@@ -158,9 +158,33 @@ fn sanitize_filename(name: &str) -> String {
         .collect()
 }
 
+/// Whether `dir` holds a saved project.
+pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
+    dir.join("project.json").is_file()
+}
+
 impl SlimphonicApp {
+    /// Saves everything currently open into `dir` and makes it this
+    /// project's folder -- nothing is cleared (unlike `start_new_project`).
+    /// Refuses a folder that already holds a different project, so a
+    /// Save As can never overwrite one.
+    pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<(), String> {
+        if is_project_dir(&dir) && self.project_dir.as_deref() != Some(dir.as_path()) {
+            return Err(format!(
+                "{} already holds another project — choose an empty folder.",
+                dir.display()
+            ));
+        }
+        self.project_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled Project".to_string());
+        self.project_dir = Some(dir);
+        self.save_project()
+    }
+
     pub(crate) fn start_new_project(&mut self, dir: PathBuf) -> Result<(), String> {
-        if dir.join("project.json").exists() {
+        if is_project_dir(&dir) {
             return Err("A project already exists in this folder — use Open instead.".to_string());
         }
         std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
@@ -1167,6 +1191,69 @@ mod stale_reference_tests {
             );
 
             std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+}
+
+#[cfg(test)]
+mod save_as_tests {
+    use super::*;
+    use crate::InstrumentKind;
+    use eframe::egui;
+
+    fn empty_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_save_as_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The reported bug: saving a never-saved project emptied it. Save As
+    /// must keep everything open and write it all to the new folder.
+    #[test]
+    fn save_as_keeps_the_open_project_and_reloads_it_intact() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let synth = app.add_track(InstrumentKind::TriadicSynth);
+            let clip = app.create_midi_clip(Some(synth));
+            app.create_midi_instance(synth, clip, 0.0);
+            app.add_track(InstrumentKind::Bus);
+            let track_count = app.tracks.len();
+
+            let dir = empty_dir("keeps");
+            app.save_project_as(dir.clone()).expect("save as");
+            assert_eq!(app.tracks.len(), track_count, "nothing may be cleared");
+            assert_eq!(app.midi_library.len(), 1);
+            assert_eq!(app.project_dir.as_deref(), Some(dir.as_path()));
+            assert!(is_project_dir(&dir));
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            assert_eq!(reopened.tracks.len(), track_count);
+            assert_eq!(reopened.midi_library.len(), 1);
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
+        crate::settings::with_temp_config_home(|| {
+            let other = empty_dir("other");
+            let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
+            first.save_project_as(other.clone()).expect("first save");
+
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_track(InstrumentKind::Bus);
+            assert!(app.save_project_as(other.clone()).is_err());
+            assert_eq!(app.project_dir, None, "a refused Save As changes nothing");
+
+            let own = empty_dir("own");
+            app.save_project_as(own.clone()).expect("save as");
+            app.save_project_as(own.clone())
+                .expect("re-saving its own folder");
+            std::fs::remove_dir_all(&other).ok();
+            std::fs::remove_dir_all(&own).ok();
         });
     }
 }

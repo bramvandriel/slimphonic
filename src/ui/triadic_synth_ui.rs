@@ -550,9 +550,13 @@ fn draw_load_popup(
                                         open_id.with("add_lib_browse_scroll"),
                                         &mut add_lib_new_folder_name,
                                         |_| None,
+                                        |_| false,
+                                        None,
                                         "Use This Folder",
+                                        true,
                                     ) {
                                         FolderPick::None => {}
+                                        FolderPick::Select(_) => {}
                                         FolderPick::BrowseInto(d) => add_lib_dir = d,
                                         FolderPick::Confirmed(d) => {
                                             if add_lib_name.trim().is_empty() {

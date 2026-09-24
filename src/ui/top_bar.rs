@@ -24,16 +24,40 @@ struct PluginCpuReading {
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
+    /// Start a fresh, empty project in a folder.
     New,
+    /// Load a saved project.
     Open,
+    /// Save everything currently open into a folder.
+    SaveAs,
 }
 
-/// The folder-navigation window for New/Open Project, built in-app so
+/// The folder-navigation window for New/Open/Save As, built in-app so
 /// there's no GTK/Qt dialog dependency.
 pub(crate) struct FolderPicker {
     mode: PickerMode,
     current_dir: PathBuf,
     new_folder_name: String,
+    /// Open only: the highlighted project folder in the list.
+    selected: Option<PathBuf>,
+}
+
+impl FolderPicker {
+    /// Starts where the current project lives (its parent folder), else
+    /// in the working directory.
+    fn new(mode: PickerMode, project_dir: Option<&std::path::Path>) -> Self {
+        let current_dir = project_dir
+            .and_then(|d| d.parent())
+            .map(|d| d.to_path_buf())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            mode,
+            current_dir,
+            new_folder_name: String::new(),
+            selected: None,
+        }
+    }
 }
 
 enum PickerAction {
@@ -339,12 +363,14 @@ impl SlimphonicApp {
     /// the "Recent" list. New/Open use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("File", |ui| {
+            let project_dir = self.project_dir.clone();
+            let picker = |mode| Some(FolderPicker::new(mode, project_dir.as_deref()));
             if ui.button("New…").clicked() {
-                self.folder_picker = Some(FolderPicker { mode: PickerMode::New, current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), new_folder_name: String::new() });
+                self.folder_picker = picker(PickerMode::New);
                 ui.close_menu();
             }
             if ui.button("Open…").clicked() {
-                self.folder_picker = Some(FolderPicker { mode: PickerMode::Open, current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), new_folder_name: String::new() });
+                self.folder_picker = picker(PickerMode::Open);
                 ui.close_menu();
             }
             if ui.button("Save").clicked() {
@@ -354,8 +380,13 @@ impl SlimphonicApp {
                         Err(e) => Some(format!("Save failed: {e}")),
                     };
                 } else {
-                    self.folder_picker = Some(FolderPicker { mode: PickerMode::New, current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), new_folder_name: String::new() });
+                    // Never saved yet: choose where, then save what's open.
+                    self.folder_picker = picker(PickerMode::SaveAs);
                 }
+                ui.close_menu();
+            }
+            if ui.button("Save As…").clicked() {
+                self.folder_picker = picker(PickerMode::SaveAs);
                 ui.close_menu();
             }
             if ui.button("Export…").clicked() {
@@ -651,11 +682,37 @@ impl SlimphonicApp {
         let mode = picker.mode;
         let title = match mode {
             PickerMode::New => "New Project — Choose an Empty Folder",
-            PickerMode::Open => "Open Project — Choose a Project Folder",
+            PickerMode::Open => "Open Project",
+            PickerMode::SaveAs => "Save Project As — Choose an Empty Folder",
         };
-        let confirm_label = match mode {
-            PickerMode::New => "Use This Folder",
-            PickerMode::Open => "Open This Folder",
+        // Open acts on the highlighted project, else on the folder being
+        // shown (if that's a project itself); New/Save As on the shown
+        // folder, which must not already hold a project.
+        let target = picker
+            .selected
+            .clone()
+            .unwrap_or_else(|| picker.current_dir.clone());
+        let target_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let target_is_project = crate::app_project_io::is_project_dir(&target);
+        let (confirm_label, confirm_enabled, hint) = match mode {
+            PickerMode::Open if target_is_project => {
+                (format!("Open \"{target_name}\""), true, None)
+            }
+            PickerMode::Open => (
+                "Open".to_string(),
+                false,
+                Some("Click a folder marked (project) to select it, double-click to open it."),
+            ),
+            PickerMode::New | PickerMode::SaveAs if target_is_project => (
+                "Use This Folder".to_string(),
+                false,
+                Some("This folder already holds a project — pick or create an empty one."),
+            ),
+            PickerMode::New => ("Use This Folder".to_string(), true, None),
+            PickerMode::SaveAs => (format!("Save Into \"{target_name}\""), true, None),
         };
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
@@ -675,22 +732,31 @@ impl SlimphonicApp {
                 // own escape hatch: a folder that already has a
                 // `project.json` gets marked "(project)", something the
                 // shared widget itself has no business knowing about.
+                let is_project = crate::app_project_io::is_project_dir;
                 match draw_folder_browser(
                     ui,
                     &picker.current_dir,
                     "folder_picker_browser",
                     &mut picker.new_folder_name,
-                    |d| {
-                        d.join("project.json")
-                            .exists()
-                            .then(|| "(project)".to_string())
-                    },
-                    confirm_label,
+                    |d| is_project(d).then(|| "(project)".to_string()),
+                    // Only Open picks a project folder as a whole, like a
+                    // file; New/Save As browse into any folder.
+                    |d| mode == PickerMode::Open && is_project(d),
+                    picker.selected.as_deref(),
+                    &confirm_label,
+                    confirm_enabled,
                 ) {
                     FolderPick::None => {}
-                    FolderPick::BrowseInto(d) => picker.current_dir = d,
+                    FolderPick::BrowseInto(d) => {
+                        picker.current_dir = d;
+                        picker.selected = None;
+                    }
+                    FolderPick::Select(d) => picker.selected = Some(d),
                     FolderPick::Confirmed(d) => action = Some(PickerAction::Confirm(d)),
                     FolderPick::Cancel => action = Some(PickerAction::Cancel),
+                }
+                if let Some(hint) = hint {
+                    ui.weak(hint);
                 }
             });
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -715,6 +781,12 @@ impl SlimphonicApp {
                         if let Err(e) = self.open_project(dir) {
                             self.status_message = Some(e);
                         }
+                    }
+                    PickerMode::SaveAs => {
+                        self.status_message = match self.save_project_as(dir) {
+                            Ok(()) => Some("Project saved.".to_string()),
+                            Err(e) => Some(format!("Save failed: {e}")),
+                        };
                     }
                 }
             }

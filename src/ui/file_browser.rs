@@ -814,12 +814,17 @@ pub(crate) fn draw_file_picker(
 }
 
 /// The outcome of one frame's interaction with [`draw_folder_browser`].
+#[derive(Debug)]
 pub(crate) enum FolderPick {
     None,
     /// Navigate into (or up out of) a folder; the caller re-draws next
     /// frame with this as the new `dir`.
     BrowseInto(PathBuf),
-    /// "Use This Folder" was clicked.
+    /// A pickable folder was clicked: the caller highlights it.
+    Select(PathBuf),
+    /// The confirm button was clicked (for the highlighted folder if
+    /// any, else the one being shown), or a pickable folder was
+    /// double-clicked.
     Confirmed(PathBuf),
     Cancel,
 }
@@ -849,13 +854,24 @@ pub(crate) enum FolderPick {
 /// `project.json`, which this shared widget has no business knowing
 /// about by itself (that's a project-browser concept, not a generic
 /// folder-browsing one). Callers with nothing to add just pass `|_| None`.
+///
+/// `pickable` marks folders that are chosen as a whole rather than
+/// browsed into (a project, for Open): like a file in a file dialog, a
+/// click highlights one (`Select`, shown via `selected`) and a
+/// double-click confirms it. The confirm button acts on `selected` if
+/// set, else on `dir`, and is enabled per `confirm_enabled`. Callers
+/// that only pick plain folders pass `|_| false`, `None`, `true`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_folder_browser(
     ui: &mut egui::Ui,
     dir: &Path,
     scroll_id: impl std::hash::Hash,
     new_folder_name: &mut String,
     entry_suffix: impl Fn(&Path) -> Option<String>,
+    pickable: impl Fn(&Path) -> bool,
+    selected: Option<&Path>,
     confirm_label: &str,
+    confirm_enabled: bool,
 ) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
@@ -888,7 +904,14 @@ pub(crate) fn draw_folder_browser(
                         Some(suffix) => format!("📁 {name}  {suffix}"),
                         None => format!("📁 {name}"),
                     };
-                    if ui.selectable_label(false, label).clicked() {
+                    if pickable(&d) {
+                        let row = ui.selectable_label(selected == Some(d.as_path()), label);
+                        if row.double_clicked() {
+                            result = FolderPick::Confirmed(d);
+                        } else if row.clicked() {
+                            result = FolderPick::Select(d);
+                        }
+                    } else if ui.selectable_label(false, label).clicked() {
                         result = FolderPick::BrowseInto(d);
                     }
                 }
@@ -908,8 +931,9 @@ pub(crate) fn draw_folder_browser(
     });
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button(confirm_label).clicked() {
-            result = FolderPick::Confirmed(dir.to_path_buf());
+        let confirm = ui.add_enabled(confirm_enabled, egui::Button::new(confirm_label));
+        if confirm.clicked() {
+            result = FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf());
         }
         if ui.button("Cancel").clicked() {
             result = FolderPick::Cancel;
@@ -2524,9 +2548,13 @@ impl SlimphonicApp {
                             "sample_library_manager_folder_browser",
                             &mut manager.new_folder_name,
                             |_| None,
+                            |_| false,
+                            None,
                             "Use This Folder",
+                            true,
                         ) {
                             FolderPick::None => {}
+                            FolderPick::Select(_) => {}
                             FolderPick::BrowseInto(d) => browse_into = Some(d),
                             FolderPick::Confirmed(d) => confirm_add = Some(d),
                             FolderPick::Cancel => {
@@ -2695,5 +2723,93 @@ mod truncating_label_tests {
             "truncating_label must show exactly one tooltip, even when its \
              text actually elides"
         );
+    }
+}
+
+#[cfg(test)]
+mod folder_browser_pick_tests {
+    use super::*;
+
+    /// A project folder is picked like a file (click highlights,
+    /// double-click opens), while a plain folder still browses in.
+    #[test]
+    fn a_pickable_folder_selects_on_click_and_confirms_on_double_click() {
+        let root = std::env::temp_dir().join(format!("slimphonic_pick_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("a_project");
+        let plain = root.join("b_plain");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(project.join("project.json"), "{}").unwrap();
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| -> FolderPick {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut pick = FolderPick::None;
+            let mut name = String::new();
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pick = draw_folder_browser(
+                        ui,
+                        &root,
+                        "pick_test",
+                        &mut name,
+                        |_| None,
+                        |d| d.join("project.json").is_file(),
+                        None,
+                        "Open",
+                        true,
+                    );
+                });
+            });
+            pick
+        };
+        let button = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = |frame: &mut dyn FnMut(Vec<egui::Event>) -> FolderPick, pos| {
+            frame(vec![egui::Event::PointerMoved(pos), button(true, pos)]);
+            frame(vec![button(false, pos)])
+        };
+
+        frame(Vec::new());
+        let mut project_row = None;
+        let mut saw_browse_into_plain = false;
+        for y in (20..200).step_by(4) {
+            let pos = egui::pos2(60.0, y as f32);
+            match click(&mut frame, pos) {
+                FolderPick::Select(d) if d == project => project_row = Some(pos),
+                FolderPick::BrowseInto(d) if d == plain => saw_browse_into_plain = true,
+                _ => {}
+            }
+            // Let the double-click window lapse between probes.
+            for _ in 0..7 {
+                frame(Vec::new());
+            }
+        }
+        let pos = project_row.expect("clicking the project row selects it");
+        assert!(saw_browse_into_plain, "a plain folder still browses in");
+
+        // Past egui's triple-click window (0.6 s), or the probes above
+        // turn the double-click below into a triple.
+        for _ in 0..20 {
+            frame(Vec::new());
+        }
+        click(&mut frame, pos);
+        let second = click(&mut frame, pos);
+        assert!(
+            matches!(&second, FolderPick::Confirmed(d) if *d == project),
+            "a double-click on the project row opens it, got {second:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
