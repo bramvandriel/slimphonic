@@ -17,6 +17,7 @@ use super::widgets::{
     checkbox_ui, pan_right_aligned_knob, pane_title, right_aligned_knob, styled_pane, KnobFormat,
     KnobSize, PILL_HEIGHT,
 };
+use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
 
 const PAD_COUNT: usize = 16;
@@ -130,10 +131,24 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     let Some(sfz_path) = sfz_path else {
         return "No .sfz file found in that folder — nothing to import.".to_string();
     };
-    let names = idf_path.as_deref().map(idf::parse_file).unwrap_or_default();
+    let mut warnings = LoadWarnings::default();
+
+    let names = match idf_path.as_deref().map(idf::parse_file) {
+        Some(Ok(names)) => names,
+        Some(Err(e)) => {
+            warnings.push(format!("couldn't read the .idf ({e}), pads left unnamed"));
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
 
     // `parse_file` resolves `#include`/`#define` first.
-    let regions = sfz::parse_file(&sfz_path);
+    let regions = match sfz::parse_file(&sfz_path) {
+        Ok(regions) => regions,
+        Err(e) => {
+            return format!("Couldn't read {}: {e}", sfz_path.display());
+        }
+    };
 
     // One pad per distinct key, keeping the highest-velocity region.
     let mut by_key: Vec<(i32, sfz::SfzRegion)> = Vec::new();
@@ -177,10 +192,13 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     } else {
         String::new()
     };
-    format!(
-        "Loaded {loaded} pad(s) from {}{idf_note}.",
+    let base = format!(
+        "Loaded {loaded} pad(s) from {}{idf_note}",
         sfz_path.file_name().unwrap_or_default().to_string_lossy()
-    )
+    );
+    warnings
+        .into_status_message(&base)
+        .unwrap_or_else(|| format!("{base}."))
 }
 
 /// This frame's drag-and-drop state (OS file drag *or* the app's own

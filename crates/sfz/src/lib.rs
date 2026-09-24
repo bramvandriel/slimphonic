@@ -25,10 +25,18 @@ pub struct SfzRegion {
 /// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive,
 /// relative to each file's directory) and `#define` substitution first;
 /// the Tchimera Drum Kit uses both. `parse` stays file-I/O-free.
-/// Best-effort: an unreadable or too-deep include contributes nothing.
-pub fn parse_file(path: &std::path::Path) -> Vec<SfzRegion> {
+///
+/// `Err` only if `path` itself can't be read -- a *nested* `#include`
+/// that's unreadable or too deep still contributes nothing rather than
+/// failing the whole parse (a missing sample file three includes deep
+/// just means fewer regions, not a reason to reject the kit the user
+/// actually pointed at), but silently returning zero regions for the
+/// file the user themselves chose reads to them as "empty kit," not
+/// "something's wrong" -- the caller can't tell those apart otherwise.
+pub fn parse_file(path: &std::path::Path) -> Result<Vec<SfzRegion>, String> {
+    std::fs::metadata(path).map_err(|e| e.to_string())?;
     let text = resolve_includes(path, 0);
-    parse(&substitute_defines(&text))
+    Ok(parse(&substitute_defines(&text)))
 }
 
 const MAX_INCLUDE_DEPTH: usize = 8;
@@ -385,7 +393,7 @@ mod tests {
         std::fs::write(dir.join("kick.sfz"), "<region> sample=kick.wav key=36").unwrap();
         std::fs::write(dir.join("main.sfz"), "#include \"kick.sfz\"").unwrap();
 
-        let regions = parse_file(&dir.join("main.sfz"));
+        let regions = parse_file(&dir.join("main.sfz")).unwrap();
         assert_eq!(regions.len(), 1);
         assert_eq!(regions[0].sample, "kick.wav");
 
@@ -410,10 +418,36 @@ mod tests {
         )
         .unwrap();
 
-        let regions = parse_file(&dir.join("kick.sfz"));
+        let regions = parse_file(&dir.join("kick.sfz")).unwrap();
         assert_eq!(regions.len(), 1);
         assert_eq!(regions[0].sample, "samples/kick/hit.wav");
         assert_eq!(regions[0].key, Some(36), "the <group>'s own key= should still apply to the region pulled in by the nested #include");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parse_file_on_a_missing_top_level_file_reports_an_error() {
+        let result = parse_file(std::path::Path::new("/nonexistent/does/not/exist.sfz"));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_file_tolerates_a_missing_nested_include() {
+        let dir =
+            std::env::temp_dir().join(format!("sfz_missing_include_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.sfz"),
+            "#include \"does_not_exist.sfz\"\n<region> sample=kick.wav key=36",
+        )
+        .unwrap();
+
+        // The top-level file is real, so this must still succeed --
+        // only the missing nested include contributes nothing.
+        let regions = parse_file(&dir.join("main.sfz")).unwrap();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].sample, "kick.wav");
 
         std::fs::remove_dir_all(&dir).ok();
     }

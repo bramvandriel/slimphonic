@@ -14,13 +14,14 @@ pub struct IdfDrumEntry {
     pub note: i32,
 }
 
-/// Reads and parses the `.idf` at `path`; an unreadable file yields an
-/// empty list.
-pub fn parse_file(path: &std::path::Path) -> Vec<IdfDrumEntry> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
-        Err(_) => Vec::new(),
-    }
+/// Reads and parses the `.idf` at `path`. `Err` if the file itself can't
+/// be read -- distinct from a real, readable `.idf` that just has no
+/// matching entries (an empty `Ok(vec![])`), so a caller can tell "this
+/// kit has no drum names" apart from "the .idf the user pointed at
+/// couldn't be opened."
+pub fn parse_file(path: &std::path::Path) -> Result<Vec<IdfDrumEntry>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(parse(&text))
 }
 
 /// Parses `text` into its named-drum list, skipping entries without a
@@ -143,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_file_on_a_missing_file_returns_empty_not_panicking() {
-        assert!(parse_file(std::path::Path::new("/nonexistent/does/not/exist.idf")).is_empty());
+    fn parse_file_on_a_missing_file_reports_an_error_not_panicking() {
+        assert!(parse_file(std::path::Path::new("/nonexistent/does/not/exist.idf")).is_err());
     }
 }
