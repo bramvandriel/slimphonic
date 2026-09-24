@@ -95,14 +95,15 @@ const MOD_GRID_SPACING: egui::Vec2 = egui::vec2(0.0, OSC_GRID_SPACING.y);
 /// still needs to fit "wheel" at a small font.
 const MOD_WHEEL_TOGGLE_SIZE: egui::Vec2 = egui::vec2(32.0, PILL_HEIGHT);
 const MOD_WHEEL_TOGGLE_FONT_SIZE: f32 = 9.0;
-/// Mod's 2x2 type matrix plus its Amount knob beside it — the pure
-/// content width, no margins. Two `MOD_PILL_WIDTH` columns, the grid's
-/// own horizontal gap between them, a small gap before the knob, and
-/// the wider of the knob's own width (`KnobSize::M`'s `20.0` — a
-/// literal, not `.px()`, so this can stay a `const`) or the mod-wheel
-/// toggle sitting above it. Feeds `mod_unison_column_width`'s own
-/// content-side budget (the title text usually wins, but this is the
-/// floor).
+/// Mod's 2x2 type matrix plus its Amount knob column beside it — the
+/// pure content width, no margins. Two `MOD_PILL_WIDTH` columns, the
+/// grid's own horizontal gap between them, a small gap, then the width
+/// of that column's own widest occupant: the mod-wheel toggle sitting
+/// above the knob (`MOD_WHEEL_TOGGLE_SIZE.x`, 32px), wider than the
+/// knob itself (`KnobSize::M`'s `20.0`) so it's what this uses — not a
+/// runtime `max()` of the two, just the known-wider one picked by
+/// inspection. Feeds `mod_unison_column_width`'s own content-side
+/// budget (the title text usually wins, but this is the floor).
 const MOD_CONTENT_WIDTH: f32 =
     MOD_PILL_WIDTH * 2.0 + MOD_GRID_SPACING.x + KNOB_SPACING + MOD_WHEEL_TOGGLE_SIZE.x;
 
@@ -1178,13 +1179,9 @@ fn mod_contents(
         push_to_floor(ui, content_height, |ui| {
             ui.horizontal(|ui| {
                 mod_type_grid(ui, ty, (salt, "modgrid", source));
-                // The Amount knob sits in its own column, offset down by
-                // one grid row (Off/FM's own height) so its top clears
-                // that row entirely, top-aligned with Off/FM -- the
-                // mod-wheel toggle goes there (`plans/20260924.
-                // PitchBendModWheel.md`'s own refined spec: smaller than
-                // `daw_toggle_button`'s usual size, since few users will
-                // ever touch it). The knob's own bottom then lands flush
+                // The mod-wheel toggle (`MOD_WHEEL_TOGGLE_SIZE`, see its
+                // own doc comment) sits above the Amount knob, top-
+                // aligned with Off/FM; the knob's own bottom lands flush
                 // with the grid's (AM/RM's) bottom, closer to where
                 // Unison's own last knob sits in its row (requested
                 // live).

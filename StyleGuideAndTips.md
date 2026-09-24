@@ -381,20 +381,25 @@ the panel's own knobs were tuned narrower). Instead:
   `.horizontal_scroll_offset()`/`.vertical_scroll_offset()` builder
   methods) instead of `scroll_with_delta`, any time a nested
   `ScrollArea` is anywhere in play.
-- **`Response::dragged()`/`.drag_started()` are button-agnostic by
-  default** — the doc comment says so plainly ("to find out which
-  button(s), use `dragged_by`"), but it's an easy thing to forget since
-  a `Sense::click_and_drag()` widget's *primary*-button behavior is
-  usually the only thing exercised during development. This produced
-  two independent, live-reported bugs in one session: a Filters &
-  Effects slot picked up and reordered on a *middle*-mouse pan gesture,
-  and a Tracks-pane clip did the same. **Rule: any drag-classification
-  code sitting in a screen area that also has a middle-mouse pan
-  gesture must scope every `.dragged()`/`.drag_started()` call to
-  `.dragged_by(egui::PointerButton::Primary)`/`.drag_started_by(...)`
-  explicitly** — scoping only the cursor-icon check, or only the
-  drag-start memory write, and missing a later plain `.dragged()` read
-  of the same gesture, leaves the bug half-fixed.
+- **`Response::dragged()`/`.drag_started()`, and `is_pointer_button_
+  down_on()` alongside them, are button-agnostic by default** — the
+  `dragged`/`drag_started` doc comments say so plainly ("to find out
+  which button(s), use `dragged_by`"), and `is_pointer_button_down_on`
+  doesn't even have a "_by" sibling to reach for. Easy to forget either
+  way, since a widget's *primary*-button behavior is usually the only
+  thing exercised during development. This produced four independent,
+  live-reported bugs in one session, once the pattern was recognized it
+  kept turning up: a Filters & Effects slot picked up and reordered on
+  a *middle*-mouse pan gesture, a Tracks-pane clip did the same, then
+  the track reorder handle, then the name-button long-press-to-rename
+  check (which needed the primary button's own global down-state as a
+  stand-in, since no `_by` variant exists to check against directly).
+  **Rule: any drag- or press-classification code sitting in a screen
+  area that also has a middle-mouse pan gesture must scope every
+  `.dragged()`/`.drag_started()`/`is_pointer_button_down_on()` call to
+  the primary button explicitly** — scoping only the cursor-icon check,
+  or only the drag-start memory write, and missing a later plain
+  `.dragged()` read of the same gesture, leaves the bug half-fixed.
 
 ## 7. Reuse before building — the standing rule
 
