@@ -1389,10 +1389,6 @@ fn draw_lane_contents(
             ),
             None => std::borrow::Cow::Borrowed(&track.automation_instances),
         };
-    // A MIDI clip on an Instrument track derives its color
-    // from the track's name.
-    let midi_color_prefix: Option<String> =
-        (track.kind == crate::TrackKind::Instrument).then(|| track.name.chars().take(2).collect());
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -1410,7 +1406,6 @@ fn draw_lane_contents(
         row.libs.automation,
         track_color(track),
         row.selected == Some(i),
-        midi_color_prefix.as_deref(),
         row.visuals,
         row.pointer_pos,
     );

@@ -788,19 +788,17 @@ fn draw_lane(
     sample_library: &[SampleLibraryClip],
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
-    // The track's hue, dimmed, as a placed sample clip's background so
-    // the border can carry the sample-name color.
+    // The track's own color (`track_color`): a placed MIDI clip's fill
+    // (a MIDI clip carries no color of its own -- the Browser's Clips
+    // tab shows it in its track's color too), and, dimmed, a placed
+    // sample clip's background so the border can carry the sample-name
+    // color.
     track_bg_color: egui::Color32,
     // The selected row leaves its lane background transparent so the
     // row's own selection tint (painted behind the row) shows through
     // the grid; every other row's lane is solid. By selection only,
     // never by track kind.
     lane_background_transparent: bool,
-    // `Some(prefix)` (the track name's first two characters) on an
-    // Instrument track: a placed MIDI clip's color is then derived from
-    // prefix + clip name, so it reads as this instrument's take on the
-    // melody. `None` elsewhere.
-    midi_color_prefix: Option<&str>,
     visuals: &egui::Visuals,
     // Current pointer position, screen space, so an automation instance's
     // interior dots can show only while actually hovered (Part B's hover
@@ -861,10 +859,7 @@ fn draw_lane(
         }
         let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
         let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
-        let fill = match midi_color_prefix {
-            Some(prefix) => name_color::color_for_name(&format!("{prefix}{name}")),
-            None => name_color::color_for_name(name),
-        };
+        let fill = track_bg_color;
         let clip_rect = egui::Rect::from_min_max(
             egui::pos2(x0, rect.top() + 2.0),
             egui::pos2(x1, rect.bottom() - 1.0),
