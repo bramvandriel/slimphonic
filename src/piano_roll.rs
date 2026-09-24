@@ -1868,235 +1868,48 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
     }
 }
 
-/// Draws the piano roll: pitch on rows, time on columns, its own snap
-/// grid, a velocity lane, and ghost notes from parallel clips.
-///
-/// - Click empty space: add a note (last length/velocity), selecting it.
-/// - Click a note: select just it; its length becomes the default.
-/// - Shift-click: toggle a note in/out of the selection.
-/// - Drag empty space: box-select (added with Shift).
-/// - Drag a body: move, axis-locked; a selection moves together.
-/// - Drag an edge: resize (snapped); that becomes the default length.
-/// - Right-click: delete the note, or the whole selection.
-/// - Velocity lane: click/drag sets velocity by height; with a selection
-///   only selected notes are affected.
-///
-/// `preview_note_on`/`off` ring edits through the resolved instrument;
-/// this module never touches audio state. Returns `Some(name)` when the
-/// name field wants a commit via `rename_midi_clip`.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_panel(
-    ui: &mut egui::Ui,
-    clip: &mut MidiClip,
-    time_sig_num: u32,
-    ghost_clips: &[GhostClip],
-    playhead_beat: Option<f32>,
-    automation_library: &[crate::automation::AutomationLibraryClip],
-    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
-    // The same persistent Snap toggle as the main timeline, by mutable
-    // reference so the toolbar button flips the shared state.
-    snap_enabled: &mut bool,
-    is_note_active: impl Fn(u8) -> bool,
-    mut preview_note_on: impl FnMut(u8, u8),
-    mut preview_note_off: impl FnMut(u8),
-) -> PanelResult {
-    let mut result = PanelResult::default();
-    let preview_id = ui.id().with("piano_roll_note_preview");
-    let now = ui.input(|i| i.time);
-    let mut sounding: Vec<u8> = ui
-        .memory(|m| m.data.get_temp::<Vec<u8>>(preview_id))
-        .unwrap_or_default();
-    let mut release_at: f64 = ui
-        .memory(|m| m.data.get_temp::<f64>(preview_id.with("release")))
-        .unwrap_or(0.0);
-    if !sounding.is_empty() && now >= release_at {
-        for p in sounding.drain(..) {
-            preview_note_off(p);
-        }
-    }
-    draw_toolbar(ui, clip, snap_enabled, &mut result);
-    let beats_per_bar_f = time_sig_num.max(1) as f32;
-    handle_edit_shortcuts(
-        ui,
-        clip,
-        beats_per_bar_f,
-        now,
-        &mut sounding,
-        &mut release_at,
-        &mut preview_note_on,
-        &mut preview_note_off,
-    );
-    let MidiClip {
+/// Everything the lower lane reads or writes; unpacks into the same names
+/// `draw_panel` uses (see `NoteGridCtx`).
+struct LowerLaneCtx<'a> {
+    notes: &'a mut Vec<MidiNote>,
+    selected_notes: &'a mut HashSet<u64>,
+    history: &'a mut crate::edit_history::EditHistory<UndoSnapshot>,
+    default_velocity: &'a mut u8,
+    grid_division: &'a mut u32,
+    snap_enabled: &'a mut bool,
+    automation_lanes: &'a mut Vec<MidiAutomationLane>,
+    active_automation_target: &'a mut Option<MidiAutomationTarget>,
+    automation_library: &'a [crate::automation::AutomationLibraryClip],
+    result: &'a mut PanelResult,
+    content_width: f32,
+    lane_height: f32,
+    view: TimelineView,
+    total_lines: u32,
+    beats_per_bar: u32,
+}
+
+/// The fixed strip under the note grid: its Vel/automation mode picker,
+/// then either the velocity bars (click/drag/scroll to set velocity) or
+/// the clip-bound automation lane (the Tracks pane's own lane drawing and
+/// point editing, reused).
+fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
+    let LowerLaneCtx {
         notes,
-        default_length,
+        selected_notes,
+        history,
         default_velocity,
         grid_division,
-        needs_scroll_reset,
-        visible_bars,
-        last_grid_width_px,
-        scroll_beats,
-        history,
-        next_note_id,
-        selected_notes,
-        show_ghost_notes,
-        loop_point,
+        snap_enabled,
         automation_lanes,
         active_automation_target,
-        ..
-    } = clip;
-
-    // This clip's own extent, rounded up to a bar, plus overscroll room.
-    let last_end = notes
-        .iter()
-        .map(|n| n.start_beat + n.length_beats)
-        .fold(0.0f32, f32::max);
-    let content_bars = (last_end / beats_per_bar_f).ceil().max(1.0);
-    let total_bars = content_bars + OVERSCROLL_BARS;
-    // Captured once so the note grid (inside the scroll area) and the
-    // velocity lane (outside) agree on the horizontal span.
-    let content_width = ui.available_width();
-
-    // Velocity only ever needs a compact bar-chart strip; a clip-bound
-    // automation curve gets the taller `AUTOMATION_LANE_HEIGHT` instead,
-    // borrowing from the note grid's own share of the window (see that
-    // constant's own doc comment).
-    let lane_height = if active_automation_target.is_some() {
-        AUTOMATION_LANE_HEIGHT
-    } else {
-        VELOCITY_LANE_HEIGHT
-    };
-    let mut scroll_area = egui::ScrollArea::vertical()
-        .id_salt("piano_roll_scroll")
-        .max_height(ui.available_height() - lane_height - 34.0);
-    if *needs_scroll_reset {
-        // Center the initial view on the first notes, or G4 for an empty clip.
-        let center_note = notes
-            .iter()
-            .map(|n| n.start_beat)
-            .fold(None, |min: Option<f32>, s| {
-                Some(min.map_or(s, |m| m.min(s)))
-            })
-            .map(|min_start| {
-                let first: Vec<u8> = notes
-                    .iter()
-                    .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
-                    .map(|n| n.note)
-                    .collect();
-                (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
-            })
-            .unwrap_or(67);
-        let viewport_h = ui.available_height();
-        let default_offset =
-            ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
-        scroll_area = scroll_area.vertical_scroll_offset(default_offset);
-        *needs_scroll_reset = false;
-    }
-
-    // A window resize must reveal more/less of the timeline at the same
-    // zoom, not restretch the current view across the new width — see
-    // `preserve_zoom_across_resize`'s own doc comment.
-    preserve_zoom_across_resize(visible_bars, last_grid_width_px, content_width);
-
-    // Shared across both the note grid and the velocity lane so their
-    // beat-to-x mapping is always identical.
-    let total_beats_val = total_bars * beats_per_bar_f;
-    let visible_beats_val = *visible_bars * beats_per_bar_f;
-    *scroll_beats = (*scroll_beats).clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
-    let view = TimelineView::new(*visible_bars, *scroll_beats, beats_per_bar_f);
-    let beats_per_bar = time_sig_num.max(1);
-    let total_lines = total_bars.ceil() as u32 * beats_per_bar;
-
-    let ruler_grid_rect = draw_loop_ruler(ui, content_width, view, loop_point, *grid_division);
-    let loop_color = crate::theme::palette().loop_point;
-
-    // Ctrl+scroll zooms, middle-drag pans, as on the track lanes. Called
-    // before `scroll_area.show`, which consumes scroll input for vertical
-    // scrolling; from inside it a Ctrl+scroll silently panned instead.
-    // The area spans the whole note-grid region.
-    let note_area_rect = egui::Rect::from_min_max(
-        ruler_grid_rect.min,
-        egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
-    );
-    apply_timeline_zoom(
-        ui.ctx(),
-        note_area_rect,
-        total_bars,
-        beats_per_bar_f,
-        0.5,
-        visible_bars,
-        scroll_beats,
-    );
-    apply_timeline_pan(
-        ui.ctx(),
-        note_area_rect,
-        total_bars,
-        beats_per_bar_f,
-        *visible_bars,
-        scroll_beats,
-    );
-    // `apply_timeline_pan` moves only the time axis; nudge the scroll
-    // area's offset too so a middle-drag pans both axes.
-    let hovering_note_area = ui
-        .ctx()
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|pos| note_area_rect.contains(pos));
-    if hovering_note_area
-        && ui
-            .ctx()
-            .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
-    {
-        let delta_y = ui.ctx().input(|i| i.pointer.delta().y);
-        if delta_y != 0.0 {
-            // `ScrollArea::id_salt(salt)` stores `Id::new(salt)`, then
-            // internally computes its persisted state's own id as
-            // `ui.make_persistent_id(that_Id)` -- a *double* hash of the
-            // original salt string. Passing the bare `&str` straight to
-            // `make_persistent_id` here (as an earlier version of this
-            // code did) hashes it only once, landing on a completely
-            // different id that nothing else ever reads or writes: a
-            // silent no-op that looked like "vertical middle-drag pan
-            // isn't implemented" but was really this mismatch. `Id::new`
-            // first replicates the exact same two-step hash.
-            let scroll_id = ui.make_persistent_id(egui::Id::new("piano_roll_scroll"));
-            if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
-                state.offset.y = (state.offset.y - delta_y).max(0.0);
-                state.store(ui.ctx(), scroll_id);
-            }
-        }
-    }
-
-    scroll_area.show(ui, |ui| {
-        draw_note_grid(
-            ui,
-            NoteGridCtx {
-                notes: &mut *notes,
-                selected_notes: &mut *selected_notes,
-                history: &mut *history,
-                default_length: &mut *default_length,
-                default_velocity: &mut *default_velocity,
-                grid_division: &mut *grid_division,
-                next_note_id: &mut *next_note_id,
-                show_ghost_notes: &mut *show_ghost_notes,
-                loop_point: &mut *loop_point,
-                snap_enabled: &mut *snap_enabled,
-                content_width,
-                view,
-                total_lines,
-                beats_per_bar,
-                loop_color,
-                ghost_clips,
-                playhead_beat,
-                note_name_overrides,
-                is_note_active: &is_note_active,
-                preview_note_on: &mut preview_note_on,
-                preview_note_off: &mut preview_note_off,
-                now,
-                sounding: &mut sounding,
-                release_at: &mut release_at,
-            },
-        )
-    });
-
+        automation_library,
+        result,
+        content_width,
+        lane_height,
+        view,
+        total_lines,
+        beats_per_bar,
+    } = ctx;
     // The velocity lane: same horizontal mapping, a fixed strip outside
     // the vertical scroll area.
     ui.separator();
@@ -2632,6 +2445,257 @@ pub fn draw_panel(
             }
         }
     }
+}
+
+/// Draws the piano roll: pitch on rows, time on columns, its own snap
+/// grid, a velocity lane, and ghost notes from parallel clips.
+///
+/// - Click empty space: add a note (last length/velocity), selecting it.
+/// - Click a note: select just it; its length becomes the default.
+/// - Shift-click: toggle a note in/out of the selection.
+/// - Drag empty space: box-select (added with Shift).
+/// - Drag a body: move, axis-locked; a selection moves together.
+/// - Drag an edge: resize (snapped); that becomes the default length.
+/// - Right-click: delete the note, or the whole selection.
+/// - Velocity lane: click/drag sets velocity by height; with a selection
+///   only selected notes are affected.
+///
+/// `preview_note_on`/`off` ring edits through the resolved instrument;
+/// this module never touches audio state. Returns `Some(name)` when the
+/// name field wants a commit via `rename_midi_clip`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_panel(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    time_sig_num: u32,
+    ghost_clips: &[GhostClip],
+    playhead_beat: Option<f32>,
+    automation_library: &[crate::automation::AutomationLibraryClip],
+    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
+    // The same persistent Snap toggle as the main timeline, by mutable
+    // reference so the toolbar button flips the shared state.
+    snap_enabled: &mut bool,
+    is_note_active: impl Fn(u8) -> bool,
+    mut preview_note_on: impl FnMut(u8, u8),
+    mut preview_note_off: impl FnMut(u8),
+) -> PanelResult {
+    let mut result = PanelResult::default();
+    let preview_id = ui.id().with("piano_roll_note_preview");
+    let now = ui.input(|i| i.time);
+    let mut sounding: Vec<u8> = ui
+        .memory(|m| m.data.get_temp::<Vec<u8>>(preview_id))
+        .unwrap_or_default();
+    let mut release_at: f64 = ui
+        .memory(|m| m.data.get_temp::<f64>(preview_id.with("release")))
+        .unwrap_or(0.0);
+    if !sounding.is_empty() && now >= release_at {
+        for p in sounding.drain(..) {
+            preview_note_off(p);
+        }
+    }
+    draw_toolbar(ui, clip, snap_enabled, &mut result);
+    let beats_per_bar_f = time_sig_num.max(1) as f32;
+    handle_edit_shortcuts(
+        ui,
+        clip,
+        beats_per_bar_f,
+        now,
+        &mut sounding,
+        &mut release_at,
+        &mut preview_note_on,
+        &mut preview_note_off,
+    );
+    let MidiClip {
+        notes,
+        default_length,
+        default_velocity,
+        grid_division,
+        needs_scroll_reset,
+        visible_bars,
+        last_grid_width_px,
+        scroll_beats,
+        history,
+        next_note_id,
+        selected_notes,
+        show_ghost_notes,
+        loop_point,
+        automation_lanes,
+        active_automation_target,
+        ..
+    } = clip;
+
+    // This clip's own extent, rounded up to a bar, plus overscroll room.
+    let last_end = notes
+        .iter()
+        .map(|n| n.start_beat + n.length_beats)
+        .fold(0.0f32, f32::max);
+    let content_bars = (last_end / beats_per_bar_f).ceil().max(1.0);
+    let total_bars = content_bars + OVERSCROLL_BARS;
+    // Captured once so the note grid (inside the scroll area) and the
+    // velocity lane (outside) agree on the horizontal span.
+    let content_width = ui.available_width();
+
+    // Velocity only ever needs a compact bar-chart strip; a clip-bound
+    // automation curve gets the taller `AUTOMATION_LANE_HEIGHT` instead,
+    // borrowing from the note grid's own share of the window (see that
+    // constant's own doc comment).
+    let lane_height = if active_automation_target.is_some() {
+        AUTOMATION_LANE_HEIGHT
+    } else {
+        VELOCITY_LANE_HEIGHT
+    };
+    let mut scroll_area = egui::ScrollArea::vertical()
+        .id_salt("piano_roll_scroll")
+        .max_height(ui.available_height() - lane_height - 34.0);
+    if *needs_scroll_reset {
+        // Center the initial view on the first notes, or G4 for an empty clip.
+        let center_note = notes
+            .iter()
+            .map(|n| n.start_beat)
+            .fold(None, |min: Option<f32>, s| {
+                Some(min.map_or(s, |m| m.min(s)))
+            })
+            .map(|min_start| {
+                let first: Vec<u8> = notes
+                    .iter()
+                    .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
+                    .map(|n| n.note)
+                    .collect();
+                (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
+            })
+            .unwrap_or(67);
+        let viewport_h = ui.available_height();
+        let default_offset =
+            ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
+        scroll_area = scroll_area.vertical_scroll_offset(default_offset);
+        *needs_scroll_reset = false;
+    }
+
+    // A window resize must reveal more/less of the timeline at the same
+    // zoom, not restretch the current view across the new width — see
+    // `preserve_zoom_across_resize`'s own doc comment.
+    preserve_zoom_across_resize(visible_bars, last_grid_width_px, content_width);
+
+    // Shared across both the note grid and the velocity lane so their
+    // beat-to-x mapping is always identical.
+    let total_beats_val = total_bars * beats_per_bar_f;
+    let visible_beats_val = *visible_bars * beats_per_bar_f;
+    *scroll_beats = (*scroll_beats).clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
+    let view = TimelineView::new(*visible_bars, *scroll_beats, beats_per_bar_f);
+    let beats_per_bar = time_sig_num.max(1);
+    let total_lines = total_bars.ceil() as u32 * beats_per_bar;
+
+    let ruler_grid_rect = draw_loop_ruler(ui, content_width, view, loop_point, *grid_division);
+    let loop_color = crate::theme::palette().loop_point;
+
+    // Ctrl+scroll zooms, middle-drag pans, as on the track lanes. Called
+    // before `scroll_area.show`, which consumes scroll input for vertical
+    // scrolling; from inside it a Ctrl+scroll silently panned instead.
+    // The area spans the whole note-grid region.
+    let note_area_rect = egui::Rect::from_min_max(
+        ruler_grid_rect.min,
+        egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
+    );
+    apply_timeline_zoom(
+        ui.ctx(),
+        note_area_rect,
+        total_bars,
+        beats_per_bar_f,
+        0.5,
+        visible_bars,
+        scroll_beats,
+    );
+    apply_timeline_pan(
+        ui.ctx(),
+        note_area_rect,
+        total_bars,
+        beats_per_bar_f,
+        *visible_bars,
+        scroll_beats,
+    );
+    // `apply_timeline_pan` moves only the time axis; nudge the scroll
+    // area's offset too so a middle-drag pans both axes.
+    let hovering_note_area = ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| note_area_rect.contains(pos));
+    if hovering_note_area
+        && ui
+            .ctx()
+            .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
+    {
+        let delta_y = ui.ctx().input(|i| i.pointer.delta().y);
+        if delta_y != 0.0 {
+            // `ScrollArea::id_salt(salt)` stores `Id::new(salt)`, then
+            // internally computes its persisted state's own id as
+            // `ui.make_persistent_id(that_Id)` -- a *double* hash of the
+            // original salt string. Passing the bare `&str` straight to
+            // `make_persistent_id` here (as an earlier version of this
+            // code did) hashes it only once, landing on a completely
+            // different id that nothing else ever reads or writes: a
+            // silent no-op that looked like "vertical middle-drag pan
+            // isn't implemented" but was really this mismatch. `Id::new`
+            // first replicates the exact same two-step hash.
+            let scroll_id = ui.make_persistent_id(egui::Id::new("piano_roll_scroll"));
+            if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
+                state.offset.y = (state.offset.y - delta_y).max(0.0);
+                state.store(ui.ctx(), scroll_id);
+            }
+        }
+    }
+
+    scroll_area.show(ui, |ui| {
+        draw_note_grid(
+            ui,
+            NoteGridCtx {
+                notes: &mut *notes,
+                selected_notes: &mut *selected_notes,
+                history: &mut *history,
+                default_length: &mut *default_length,
+                default_velocity: &mut *default_velocity,
+                grid_division: &mut *grid_division,
+                next_note_id: &mut *next_note_id,
+                show_ghost_notes: &mut *show_ghost_notes,
+                loop_point: &mut *loop_point,
+                snap_enabled: &mut *snap_enabled,
+                content_width,
+                view,
+                total_lines,
+                beats_per_bar,
+                loop_color,
+                ghost_clips,
+                playhead_beat,
+                note_name_overrides,
+                is_note_active: &is_note_active,
+                preview_note_on: &mut preview_note_on,
+                preview_note_off: &mut preview_note_off,
+                now,
+                sounding: &mut sounding,
+                release_at: &mut release_at,
+            },
+        )
+    });
+
+    draw_lower_lane(
+        ui,
+        LowerLaneCtx {
+            notes: &mut *notes,
+            selected_notes: &mut *selected_notes,
+            history: &mut *history,
+            default_velocity: &mut *default_velocity,
+            grid_division: &mut *grid_division,
+            snap_enabled: &mut *snap_enabled,
+            automation_lanes: &mut *automation_lanes,
+            active_automation_target: &mut *active_automation_target,
+            automation_library,
+            result: &mut result,
+            content_width,
+            lane_height,
+            view,
+            total_lines,
+            beats_per_bar,
+        },
+    );
 
     ui.memory_mut(|m| {
         m.data.insert_temp(preview_id, sounding);
@@ -3279,6 +3343,91 @@ mod tests {
     /// `Event::Copy`, then a second frame with an injected `Event::
     /// Paste`, so a regression in the actual `ui.input()` event wiring
     /// would be caught here even if `paste_notes` itself stayed correct.
+    /// The piano roll's safety net for splitting `draw_panel`: hover,
+    /// click and drag across the whole window, in Velocity mode and in a
+    /// clip-bound automation mode, must never panic, and must reach the
+    /// note grid for real (a click on empty grid space adds a note).
+    #[test]
+    fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        for target in [None, Some(MidiAutomationTarget::ModWheel)] {
+            let ctx = egui::Context::default();
+            let mut clip = MidiClip::new(1, "Sweep".to_string());
+            clip.notes = vec![note(90, 60, 0.0, 1.0), note(91, 64, 1.0, 2.0)];
+            clip.active_automation_target = target;
+            let mut snap_enabled = true;
+            let mut frame = |events: Vec<egui::Event>, clip: &mut MidiClip| {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        draw_panel(
+                            ui,
+                            clip,
+                            4,
+                            &[],
+                            Some(1.5),
+                            &[],
+                            &[],
+                            &mut snap_enabled,
+                            |_note: u8| false,
+                            |_pitch: u8, _vel: u8| {},
+                            |_pitch: u8| {},
+                        );
+                    });
+                });
+            };
+            let button = |button, pressed, pos| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(Vec::new(), &mut clip);
+            let start_notes = clip.notes.len();
+            for y in (10..690).step_by(30) {
+                for x in (10..890).step_by(60) {
+                    let pos = egui::pos2(x as f32, y as f32);
+                    let press = egui::PointerButton::Primary;
+                    // A plain click, then a short drag from the same spot.
+                    frame(
+                        vec![egui::Event::PointerMoved(pos), button(press, true, pos)],
+                        &mut clip,
+                    );
+                    frame(vec![button(press, false, pos)], &mut clip);
+                    frame(vec![button(press, true, pos)], &mut clip);
+                    let to = pos + egui::vec2(15.0, 8.0);
+                    frame(vec![egui::Event::PointerMoved(to)], &mut clip);
+                    frame(vec![button(press, false, to)], &mut clip);
+                }
+            }
+            for y in (10..690).step_by(60) {
+                let from = egui::pos2(400.0, y as f32);
+                let middle = egui::PointerButton::Middle;
+                frame(
+                    vec![egui::Event::PointerMoved(from), button(middle, true, from)],
+                    &mut clip,
+                );
+                frame(
+                    vec![egui::Event::PointerMoved(from + egui::vec2(-60.0, 30.0))],
+                    &mut clip,
+                );
+                frame(
+                    vec![button(middle, false, from + egui::vec2(-60.0, 30.0))],
+                    &mut clip,
+                );
+            }
+            assert_ne!(
+                clip.notes.len(),
+                start_notes,
+                "{target:?}: the sweep never reached the grid"
+            );
+        }
+    }
+
     #[test]
     fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_events() {
         let ctx = egui::Context::default();
