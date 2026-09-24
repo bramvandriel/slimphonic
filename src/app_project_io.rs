@@ -416,7 +416,19 @@ impl SlimphonicApp {
                 pending_input_reconnects.push(idx);
             }
 
+            // Each library (midi_library/sample_library/automation_library)
+            // finished loading above, before this track loop starts, so a
+            // by-id reference can be checked inline here rather than
+            // deferred like the by-position ones below (those need every
+            // track to exist first; these don't).
             for mid in td.midi_instances {
+                if !self.midi_library.iter().any(|c| c.id == mid.midi_id) {
+                    warnings.push(format!(
+                        "track {}: a MIDI clip placement pointing at a clip that no longer exists was dropped",
+                        idx + 1
+                    ));
+                    continue;
+                }
                 let id = self.next_midi_instance_id;
                 self.next_midi_instance_id += 1;
                 track.midi_instances.push(MidiClipInstance {
@@ -426,6 +438,13 @@ impl SlimphonicApp {
                 });
             }
             for sd in td.sample_instances {
+                if !self.sample_library.iter().any(|c| c.id == sd.sample_id) {
+                    warnings.push(format!(
+                        "track {}: a sample clip placement pointing at a sample that no longer exists was dropped",
+                        idx + 1
+                    ));
+                    continue;
+                }
                 let id = self.next_sample_instance_id;
                 self.next_sample_instance_id += 1;
                 track.sample_instances.push(SampleClipInstance {
@@ -435,6 +454,13 @@ impl SlimphonicApp {
                 });
             }
             for ad in td.automation_instances {
+                if !self.automation_library.iter().any(|c| c.id == ad.clip_id) {
+                    warnings.push(format!(
+                        "track {}: an automation clip placement pointing at a clip that no longer exists was dropped",
+                        idx + 1
+                    ));
+                    continue;
+                }
                 let id = self.next_automation_instance_id;
                 self.next_automation_instance_id += 1;
                 track.automation_instances.push(AutomationClipInstance {
@@ -1032,5 +1058,115 @@ impl SlimphonicApp {
             }
         }
         Ok(())
+    }
+}
+
+/// Regression tests for the "loads what it can, reports the rest"
+/// contract `open_project` is supposed to hold when project.json
+/// contains a stale by-position or by-id reference (a hand-edit, or a
+/// sibling file that failed to load) -- see
+/// plans/20260924.UntrustedInputHardening.md. Each hand-edits a
+/// freshly-saved, otherwise-valid project.json via `project::read`/
+/// `project::write` rather than raw string patching, so the mutation
+/// is precise and the rest of the file stays exactly what a real save
+/// would have produced.
+#[cfg(test)]
+mod stale_reference_tests {
+    use super::*;
+    use crate::{InstrumentKind, RouteEdge, RouteTarget};
+    use eframe::egui;
+
+    fn temp_project_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_stale_ref_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_route_to_a_track_index_that_no_longer_exists_is_dropped_and_reported() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonicApp::new(ctx, None, None);
+            let synth_idx = app.add_track(InstrumentKind::Sampler);
+            let bus_idx = app.add_track(InstrumentKind::Bus);
+            let bus_id = app.tracks[bus_idx].id;
+            app.tracks[synth_idx].route_targets = vec![RouteEdge {
+                target: RouteTarget::Track(bus_id),
+                gain: 1.0,
+            }];
+
+            let dir = temp_project_dir("route");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
+
+            // Hand-corrupt the saved route to point at a track index
+            // that doesn't exist (only 2 tracks were ever saved).
+            let mut project_file = project::read(&dir).expect("read back should succeed");
+            project_file.tracks[synth_idx].route_targets[0].target =
+                project::RouteTargetData::Track { track_index: 99 };
+            project::write(&dir, &project_file).expect("write-back should succeed");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded
+                .open_project(dir.clone())
+                .expect("a stale route must not fail the whole load");
+
+            assert_eq!(
+                reloaded.tracks[synth_idx].route_targets.len(),
+                0,
+                "the dangling route should have been dropped, not kept or panicked on"
+            );
+            let msg = reloaded.status_message.as_deref().unwrap_or_default();
+            assert!(
+                msg.contains("route"),
+                "expected the dropped route to be reported, got: {msg:?}"
+            );
+
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_midi_instance_pointing_at_a_missing_clip_is_dropped_and_reported() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonicApp::new(ctx, None, None);
+            let idx = app.add_track(InstrumentKind::Sampler);
+            let midi_id = app.create_midi_clip(Some(idx));
+            app.create_midi_instance(idx, midi_id, 0.0);
+
+            let dir = temp_project_dir("midi_instance");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
+
+            // Hand-corrupt the placement to reference a clip id that was
+            // never saved to the library -- the same shape a clip whose
+            // own .mid file failed to load would leave behind.
+            let mut project_file = project::read(&dir).expect("read back should succeed");
+            project_file.tracks[idx].midi_instances[0].midi_id = 99999;
+            project::write(&dir, &project_file).expect("write-back should succeed");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded
+                .open_project(dir.clone())
+                .expect("a stale MIDI instance must not fail the whole load");
+
+            assert_eq!(
+                reloaded.tracks[idx].midi_instances.len(),
+                0,
+                "the dangling instance should have been dropped, not kept or panicked on"
+            );
+            let msg = reloaded.status_message.as_deref().unwrap_or_default();
+            assert!(
+                msg.contains("MIDI clip placement"),
+                "expected the dropped instance to be reported, got: {msg:?}"
+            );
+
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 }

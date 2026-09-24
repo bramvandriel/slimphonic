@@ -160,12 +160,19 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     };
 
     // One pad per distinct key, keeping the highest-velocity region.
+    // A region skipped here is never individually named in the final
+    // message (the user only wants category-level insight, not a
+    // per-region skip log) -- just counted, one warning per category.
+    let mut regions_without_sample = 0;
+    let mut regions_without_key = 0;
     let mut by_key: Vec<(i32, sfz::SfzRegion)> = Vec::new();
     for region in regions {
         if region.sample.is_empty() {
+            regions_without_sample += 1;
             continue;
         }
         let Some(key) = region.key.or(region.lokey) else {
+            regions_without_key += 1;
             continue;
         };
         let this_vel = region.hivel.unwrap_or(127);
@@ -179,12 +186,25 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
         }
     }
     by_key.sort_by_key(|(key, _)| *key);
+    if regions_without_sample > 0 {
+        warnings.push("one or more regions had no sample assigned");
+    }
+    if regions_without_key > 0 {
+        warnings.push("one or more regions had no key assigned, so couldn't be placed on a pad");
+    }
+    if by_key.len() > PAD_COUNT {
+        warnings.push(format!(
+            "kit has more than {PAD_COUNT} pads — extras were not imported"
+        ));
+    }
 
     let mut loaded = 0;
     let mut named = 0;
+    let mut samples_not_found = 0;
     for (pad, (key, region)) in by_key.into_iter().take(PAD_COUNT).enumerate() {
         let sample_path = dir.join(&region.sample);
         if !load_pad(track, pad, &sample_path.display().to_string()) {
+            samples_not_found += 1;
             continue;
         }
         loaded += 1;
@@ -194,6 +214,9 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
                 named += 1;
             }
         }
+    }
+    if samples_not_found > 0 {
+        warnings.push("one or more sample files were not found or couldn't be loaded");
     }
 
     let idf_note = if idf_path.is_some() {
@@ -208,6 +231,99 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     warnings
         .into_status_message(&base)
         .unwrap_or_else(|| format!("{base}."))
+}
+
+#[cfg(test)]
+mod import_kit_warning_tests {
+    use super::*;
+
+    fn temp_kit_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_drumkit_import_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A bare `TrackHandle` (no drum kit plugin actually loaded) makes
+    /// `load_pad` fail for every region -- exercising the "sample not
+    /// found" category alongside the two purely-parse-level categories
+    /// in one pass, without needing a real CLAP instrument or WAV file.
+    #[test]
+    fn reports_one_category_warning_per_kind_of_skipped_region() {
+        let dir = temp_kit_dir("categories");
+        std::fs::write(
+            dir.join("full_kit.sfz"),
+            "<region> sample=kick.wav key=36\n\
+             <region> key=38\n\
+             <region> sample=snare.wav\n",
+        )
+        .unwrap();
+        let track = crate::audio::TrackHandle::new(1);
+
+        let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
+
+        assert!(
+            msg.contains("no sample assigned"),
+            "expected a warning for the region missing sample=, got: {msg:?}"
+        );
+        assert!(
+            msg.contains("no key assigned"),
+            "expected a warning for the region missing key=/lokey=, got: {msg:?}"
+        );
+        assert!(
+            msg.contains("not found or couldn't be loaded"),
+            "expected a warning for the region that failed to load (no plugin on this bare track), got: {msg:?}"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reports_extra_pads_beyond_pad_count_dropped() {
+        let dir = temp_kit_dir("overflow");
+        let mut sfz = String::new();
+        for key in 0..(PAD_COUNT + 1) {
+            sfz.push_str(&format!("<region> sample=s{key}.wav key={key}\n"));
+        }
+        std::fs::write(dir.join("full_kit.sfz"), sfz).unwrap();
+        let track = crate::audio::TrackHandle::new(1);
+
+        let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
+
+        assert!(
+            msg.contains("more than 16 pads"),
+            "expected a warning that extra pads beyond PAD_COUNT were dropped, got: {msg:?}"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_well_formed_kit_with_no_issues_produces_no_warning_category() {
+        // Every region here is missing a sample file and a real
+        // instrument (same bare-track limitation as above), so this
+        // still can't reach "loaded N pad(s)" > 0 -- it only proves the
+        // two purely-parse-level categories (no sample / no key) stay
+        // silent when every region is well-formed at the parse level.
+        let dir = temp_kit_dir("clean");
+        std::fs::write(
+            dir.join("full_kit.sfz"),
+            "<region> sample=kick.wav key=36\n<region> sample=snare.wav key=38\n",
+        )
+        .unwrap();
+        let track = crate::audio::TrackHandle::new(1);
+
+        let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
+
+        assert!(!msg.contains("no sample assigned"), "{msg:?}");
+        assert!(!msg.contains("no key assigned"), "{msg:?}");
+        assert!(!msg.contains("more than 16 pads"), "{msg:?}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 /// This frame's drag-and-drop state (OS file drag *or* the app's own
