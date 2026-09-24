@@ -233,6 +233,7 @@ impl SlimphonicApp {
                         &display_name,
                         &params,
                         &sample_path,
+                        None,
                         !cs.kind.supports_sample_clips(),
                     );
                 }

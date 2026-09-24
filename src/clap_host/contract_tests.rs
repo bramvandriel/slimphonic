@@ -71,34 +71,14 @@ const KNOWN_EXTENSIONS: &[&[u8]] = &[
     CLAP_EXT_DRUMKIT_PAD,
 ];
 
-struct VecOStream(Vec<u8>);
-
-unsafe extern "C" fn vec_ostream_write(
-    stream: *const ClapOStream,
-    buffer: *const c_void,
-    size: u64,
-) -> i64 {
-    let out = &mut *((*stream).ctx as *mut VecOStream);
-    out.0.extend_from_slice(std::slice::from_raw_parts(
-        buffer as *const u8,
-        size as usize,
-    ));
-    size as i64
-}
-
 unsafe fn ext<T>(plugin_ptr: *const ClapPlugin, id: &[u8]) -> Option<&'static T> {
     let p = ((*plugin_ptr).get_extension)(plugin_ptr, id.as_ptr() as *const c_char);
     (!p.is_null()).then(|| &*(p as *const T))
 }
 
+/// The host's own save path, so the contract checks what projects store.
 unsafe fn save_state(plugin_ptr: *const ClapPlugin) -> Option<Vec<u8>> {
-    let state = ext::<ClapPluginState>(plugin_ptr, CLAP_EXT_STATE)?;
-    let mut out = VecOStream(Vec::new());
-    let stream = ClapOStream {
-        ctx: &mut out as *mut VecOStream as *mut c_void,
-        write: vec_ostream_write,
-    };
-    (state.save)(plugin_ptr, &stream).then_some(out.0)
+    save_plugin_state(plugin_ptr)
 }
 
 unsafe fn load_state(plugin_ptr: *const ClapPlugin, bytes: &[u8]) -> bool {

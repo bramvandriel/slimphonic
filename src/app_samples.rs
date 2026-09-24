@@ -552,6 +552,7 @@ impl SlimphonicApp {
                 InstrumentKind::Sampler.label(),
                 &[],
                 &None,
+                None,
                 true,
             );
         }

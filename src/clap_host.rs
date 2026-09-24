@@ -1282,6 +1282,25 @@ impl ClapEffect {
         );
     }
 
+    /// The plugin's full `clap.state` blob, for project save.
+    pub fn save_state(&mut self) -> Option<Vec<u8>> {
+        unsafe { save_plugin_state(self.plugin_ptr) }
+    }
+
+    /// Restores a `save_state` blob and re-syncs the host's parameters.
+    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
+        unsafe {
+            load_plugin_state(
+                self.plugin_ptr,
+                bytes,
+                self.params_ext,
+                &self.param_ids,
+                &self.param_atomics,
+                &mut self.last_values,
+            )
+        }
+    }
+
     /// The GUI's lock-free view of this instance's meter/recorder values.
     pub fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.clone()
@@ -1611,6 +1630,75 @@ fn live_param_value(
     ok.then_some(out as f32)
 }
 
+/// A `clap.state` output stream into a `Vec`.
+struct VecOStream(Vec<u8>);
+
+unsafe extern "C" fn vec_ostream_write(
+    stream: *const ClapOStream,
+    buffer: *const c_void,
+    size: u64,
+) -> i64 {
+    let out = &mut *((*stream).ctx as *mut VecOStream);
+    out.0.extend_from_slice(std::slice::from_raw_parts(
+        buffer as *const u8,
+        size as usize,
+    ));
+    size as i64
+}
+
+/// The plugin's full `clap.state` blob (a synth's patch, a drum kit's
+/// pads, ...); `None` without the extension or if it declines. Main
+/// thread, with the instance's own lock held by the caller.
+unsafe fn save_plugin_state(plugin_ptr: *const ClapPlugin) -> Option<Vec<u8>> {
+    let ext = ((*plugin_ptr).get_extension)(plugin_ptr, CLAP_EXT_STATE.as_ptr() as *const c_char)
+        as *const ClapPluginState;
+    if ext.is_null() {
+        return None;
+    }
+    let mut out = VecOStream(Vec::new());
+    let stream = ClapOStream {
+        ctx: &mut out as *mut VecOStream as *mut c_void,
+        write: vec_ostream_write,
+    };
+    ((*ext).save)(plugin_ptr, &stream).then_some(out.0)
+}
+
+/// Restores a `save_plugin_state` blob, then re-reads every parameter
+/// into the host's atomics *and* `last_values`: otherwise the next block
+/// sends the host's pre-load values straight back and undoes the load.
+unsafe fn load_plugin_state(
+    plugin_ptr: *const ClapPlugin,
+    bytes: &[u8],
+    params_ext: *const ClapPluginParams,
+    param_ids: &[u32],
+    param_atomics: &[Arc<AtomicF32>],
+    last_values: &mut [f32],
+) -> bool {
+    let ext = ((*plugin_ptr).get_extension)(plugin_ptr, CLAP_EXT_STATE.as_ptr() as *const c_char)
+        as *const ClapPluginState;
+    if ext.is_null() {
+        return false;
+    }
+    let mut reader = SliceIStream {
+        data: bytes,
+        pos: 0,
+    };
+    let stream = ClapIStream {
+        ctx: &mut reader as *mut SliceIStream as *mut c_void,
+        read: slice_istream_read,
+    };
+    if !((*ext).load)(plugin_ptr, &stream) {
+        return false;
+    }
+    for i in 0..param_ids.len() {
+        if let Some(live) = live_param_value(params_ext, plugin_ptr, param_ids, i) {
+            param_atomics[i].set(live);
+            last_values[i] = live;
+        }
+    }
+    true
+}
+
 /// Adopts `live` (the plugin's own value) into the host's control if the
 /// plugin changed it on its own: `live` differs from the value the host
 /// last delivered (`last_values`) by more than `epsilon`, and the host has
@@ -1705,10 +1793,20 @@ unsafe fn enumerate_params(
             }
             let name = c_char_array_to_string(&param_info.name);
             let default = param_info.default_value as f32;
-            let atomic = Arc::new(AtomicF32::new(default));
+            // The plugin's *current* value, not its declared default: the
+            // two differ whenever an instance starts from something other
+            // than its defaults (a restored state, a plugin's own init
+            // patch), and the host's copy must match what's really there.
+            let mut current = param_info.default_value;
+            let current = if (params.get_value)(plugin_ptr, param_info.id, &mut current) {
+                current as f32
+            } else {
+                default
+            };
+            let atomic = Arc::new(AtomicF32::new(current));
             param_ids.push(param_info.id);
             param_atomics.push(atomic.clone());
-            last_values.push(default);
+            last_values.push(current);
             controls.push(EffectControl::new(
                 name,
                 atomic,
@@ -2860,6 +2958,25 @@ impl ClapInstrument {
             value,
             &self.readouts,
         );
+    }
+
+    /// The plugin's full `clap.state` blob, for project save.
+    pub fn save_state(&mut self) -> Option<Vec<u8>> {
+        unsafe { save_plugin_state(self.plugin_ptr) }
+    }
+
+    /// Restores a `save_state` blob and re-syncs the host's parameters.
+    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
+        unsafe {
+            load_plugin_state(
+                self.plugin_ptr,
+                bytes,
+                self.params_ext,
+                &self.param_ids,
+                &self.param_atomics,
+                &mut self.last_values,
+            )
+        }
     }
 
     pub fn set_param_by_name(&mut self, name: &str, value: f32) -> bool {

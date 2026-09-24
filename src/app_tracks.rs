@@ -91,6 +91,11 @@ impl SlimphonicApp {
         display_name: &str,
         params: &[(String, f32)],
         sample_path: &Option<PathBuf>,
+        // A saved `clap.state` blob (project load): restores the whole
+        // plugin (a synth's patch, the Drum Kit's pads) in place of
+        // `params`. Applied before `sample_path`, so the project's own
+        // copy of a sample wins over any path inside the blob.
+        saved_state: Option<&[u8]>,
         force_instrument_kind: bool,
     ) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
@@ -108,9 +113,17 @@ impl SlimphonicApp {
             Some(self.egui_ctx.clone()),
         ) {
             Ok((mut instrument, controls)) => {
-                for (name, value) in params {
-                    if let Some(control) = controls.iter().find(|c| &c.name == name) {
-                        control.value.set(*value);
+                let restored = saved_state.is_some_and(|bytes| {
+                    instrument
+                        .as_any_mut()
+                        .downcast_mut::<clap_host::ClapInstrument>()
+                        .is_some_and(|clap_instrument| clap_instrument.load_state(bytes))
+                });
+                if !restored {
+                    for (name, value) in params {
+                        if let Some(control) = controls.iter().find(|c| &c.name == name) {
+                            control.value.set(*value);
+                        }
                     }
                 }
                 if let Some(path) = sample_path {
@@ -407,6 +420,13 @@ impl SlimphonicApp {
                 .and_then(|bytes| vst3_host::Vst3SavedState::decode(&bytes)),
             _ => None,
         };
+        let clap_state = match data {
+            project::EffectSlotData::Clap {
+                state_path: Some(rel),
+                ..
+            } => std::fs::read(project_dir.join(rel)).ok(),
+            _ => None,
+        };
         self.add_effect_to_chain(chain, &plugin, saved_state.as_ref());
         let (params, bypassed) = match data {
             project::EffectSlotData::Ladspa {
@@ -421,9 +441,17 @@ impl SlimphonicApp {
         };
         let slot = chain.slots.lock_ignore_poison().last().cloned();
         if let Some(slot) = &slot {
-            for (name, value) in params {
-                if let Some(control) = slot.controls.iter().find(|c| &c.name == name) {
-                    control.value.set(*value);
+            // A saved `clap.state` restores the whole effect and re-syncs
+            // its controls; `params` are only the fallback.
+            let restored = clap_state.as_deref().is_some_and(|bytes| {
+                slot.with_clap_effect_mut(|e| e.load_state(bytes))
+                    .unwrap_or(false)
+            });
+            if !restored {
+                for (name, value) in params {
+                    if let Some(control) = slot.controls.iter().find(|c| &c.name == name) {
+                        control.value.set(*value);
+                    }
                 }
             }
             slot.bypassed
@@ -462,6 +490,7 @@ impl SlimphonicApp {
                 InstrumentKind::Sampler.label(),
                 &[],
                 &None,
+                None,
                 false,
             );
         } else {
@@ -473,6 +502,7 @@ impl SlimphonicApp {
                 kind.label(),
                 &[],
                 &None,
+                None,
                 true,
             );
         }
@@ -569,6 +599,7 @@ impl SlimphonicApp {
                 InstrumentKind::Sampler.label(),
                 &[],
                 &None,
+                None,
                 false,
             );
             if let Some(track) = self.tracks.get_mut(idx) {
@@ -584,6 +615,7 @@ impl SlimphonicApp {
             kind.label(),
             &[],
             &None,
+            None,
             true,
         );
         if let Some(track) = self.tracks.get_mut(idx) {
@@ -609,6 +641,7 @@ impl SlimphonicApp {
             display_name,
             &[],
             &None,
+            None,
             true,
         );
         self.select_track(idx);
@@ -633,6 +666,7 @@ impl SlimphonicApp {
             display_name,
             &[],
             &None,
+            None,
             true,
         );
         if let Some(track) = self.tracks.get_mut(idx) {

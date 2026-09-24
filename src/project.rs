@@ -92,6 +92,10 @@ pub enum EffectSlotData {
         params: Vec<(String, f32)>,
         bypassed: bool,
         sidechain_source_track_index: Option<usize>,
+        /// Relative path into `<project>/plugins/` to this instance's
+        /// `clap.state` blob, or `None` if the plugin has none. When
+        /// present it wins over `params` on load.
+        state_path: Option<String>,
     },
     /// A VST3 effect; `class_id` is the raw 16-byte `TUID`.
     Vst3 {
@@ -110,6 +114,16 @@ pub enum EffectSlotData {
 }
 
 impl EffectSlotData {
+    /// The saved plugin-state file under `plugins/`, if any.
+    pub fn state_path(&self) -> Option<&str> {
+        match self {
+            EffectSlotData::Ladspa { .. } => None,
+            EffectSlotData::Clap { state_path, .. } | EffectSlotData::Vst3 { state_path, .. } => {
+                state_path.as_deref()
+            }
+        }
+    }
+
     pub fn sidechain_source_track_index(&self) -> Option<usize> {
         match self {
             EffectSlotData::Ladspa {
@@ -307,6 +321,9 @@ pub enum InstrumentData {
         /// Relative path into the project folder, for a `clap.state`-backed
         /// sample (the Sampler).
         sample_path: Option<String>,
+        /// See `EffectSlotData::Clap::state_path`: the full `clap.state`
+        /// blob (a synth's patch, the Drum Kit's pads).
+        state_path: Option<String>,
     },
     /// A VST3 instrument; no `sample_path` counterpart. See
     /// `EffectSlotData::Vst3::state_path`.
@@ -317,6 +334,18 @@ pub enum InstrumentData {
         params: Vec<(String, f32)>,
         state_path: Option<String>,
     },
+}
+
+impl InstrumentData {
+    /// The saved plugin-state file under `plugins/`, if any.
+    pub fn state_path(&self) -> Option<&str> {
+        match self {
+            InstrumentData::Empty => None,
+            InstrumentData::Clap { state_path, .. } | InstrumentData::Vst3 { state_path, .. } => {
+                state_path.as_deref()
+            }
+        }
+    }
 }
 
 pub fn read(dir: &Path) -> Result<ProjectFile, String> {
@@ -558,6 +587,7 @@ mod tests {
                         display_name: "Sampler".to_string(),
                         params: vec![("Decay Tension".to_string(), 0.2)],
                         sample_path: Some("samples/kick.wav".to_string()),
+                        state_path: Some("plugins/track_1.clapstate".to_string()),
                     },
                     effects: Vec::new(),
                     route_targets: vec![RouteEdgeData {
