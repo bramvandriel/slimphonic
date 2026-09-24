@@ -392,10 +392,13 @@ impl SlimphonicApp {
                         // Stat fresh: the file could have been renamed or
                         // deleted since the menu opened.
                         if entry.path.join("project.json").is_file() {
-                            self.status_message = match self.open_project(entry.path.clone()) {
-                                Ok(()) => Some("Project ready.".to_string()),
-                                Err(e) => Some(e),
-                            };
+                            // open_project sets its own status_message on
+                            // success (a plain "ready" or any load
+                            // warnings) -- only its Err case needs
+                            // reporting here.
+                            if let Err(e) = self.open_project(entry.path.clone()) {
+                                self.status_message = Some(e);
+                            }
                         } else {
                             self.status_message = Some(format!("Can't open \"{}\" — its folder or project.json is missing (renamed or deleted since it was last opened).", entry.name));
                         }
@@ -715,14 +718,22 @@ impl SlimphonicApp {
         match action {
             Some(PickerAction::Confirm(dir)) => {
                 self.folder_picker = None;
-                let result = match mode {
-                    PickerMode::New => self.start_new_project(dir),
-                    PickerMode::Open => self.open_project(dir),
-                };
-                self.status_message = match result {
-                    Ok(()) => Some("Project ready.".to_string()),
-                    Err(e) => Some(e),
-                };
+                match mode {
+                    PickerMode::New => {
+                        self.status_message = match self.start_new_project(dir) {
+                            Ok(()) => Some("Project ready.".to_string()),
+                            Err(e) => Some(e),
+                        };
+                    }
+                    // open_project sets its own status_message on
+                    // success (a plain "ready" or any load warnings) --
+                    // only its Err case needs reporting here.
+                    PickerMode::Open => {
+                        if let Err(e) = self.open_project(dir) {
+                            self.status_message = Some(e);
+                        }
+                    }
+                }
             }
             Some(PickerAction::Cancel) => {
                 self.folder_picker = None;

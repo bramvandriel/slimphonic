@@ -171,8 +171,15 @@ impl SlimphonicApp {
 
     /// Imports a `.mid` file as a new library clip and opens its piano
     /// roll; named after the file (deduped). Never discarded on close, since
-    /// it has content.
+    /// it has content. `load_guarded`-wrapped: a genuinely unexpected panic
+    /// during import becomes a clean error instead of taking the process
+    /// down (the validation in `read_smf` below is still the primary
+    /// defense against a malformed file specifically).
     pub(crate) fn import_midi_file(&mut self, path: &Path) -> Result<u64, String> {
+        crate::load_safety::load_guarded(|| self.import_midi_file_impl(path))
+    }
+
+    fn import_midi_file_impl(&mut self, path: &Path) -> Result<u64, String> {
         let (notes, _tempo, warnings) = midi_file::read_smf(path)
             .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
         self.push_app_undo();

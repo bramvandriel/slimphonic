@@ -370,7 +370,7 @@ mod tests {
 
         let (notes_out, tempo_out, warnings) = read_smf(&path).unwrap();
         assert!(
-            warnings.is_empty(),
+            warnings.into_status_message("test").is_none(),
             "a well-formed file we just wrote ourselves should never produce a warning"
         );
         assert_eq!(notes_out.len(), 3);
@@ -470,7 +470,7 @@ mod tests {
 
         let (_notes, _tempo, warnings) = read_smf(&path).unwrap();
         assert!(
-            !warnings.is_empty(),
+            warnings.into_status_message("test").is_some(),
             "a truncated track must be reported, not silently accepted"
         );
 
@@ -498,7 +498,7 @@ mod tests {
         std::fs::write(&path, &data).unwrap();
 
         let (_notes, _tempo, warnings) = read_smf(&path).unwrap();
-        assert!(!warnings.is_empty());
+        assert!(warnings.into_status_message("test").is_some());
 
         std::fs::remove_dir_all(&dir).ok();
     }

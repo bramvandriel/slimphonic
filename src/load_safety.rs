@@ -36,8 +36,15 @@ impl LoadWarnings {
         self.0.push(reason.into());
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// Folds a nested `LoadWarnings` (e.g. one file's own partial-load
+    /// warnings, inside a project load's own collector) into this one,
+    /// tagging each with `prefix` so it's traceable back to what
+    /// produced it once everything is flushed into one combined
+    /// message.
+    pub(crate) fn extend_from(&mut self, other: LoadWarnings, prefix: &str) {
+        for reason in other.0 {
+            self.0.push(format!("{prefix}: {reason}"));
+        }
     }
 
     /// `None` if nothing was recorded (the common case — don't show the
@@ -79,7 +86,6 @@ mod tests {
     #[test]
     fn empty_warnings_produce_no_status_message() {
         let warnings = LoadWarnings::default();
-        assert!(warnings.is_empty());
         assert_eq!(warnings.into_status_message("Project loaded"), None);
     }
 
@@ -88,13 +94,24 @@ mod tests {
         let mut warnings = LoadWarnings::default();
         warnings.push("clip A: truncated");
         warnings.push("clip B: missing file");
-        assert!(!warnings.is_empty());
         let msg = warnings.into_status_message("Project loaded").unwrap();
         assert!(msg.contains("clip A: truncated"));
         assert!(msg.contains("clip B: missing file"));
         // Both warnings visible in one message is the entire point --
         // this is the scenario the overwrite bug this module fixes
         // would have lost the first of.
+    }
+
+    #[test]
+    fn extend_from_tags_each_nested_warning_with_its_prefix() {
+        let mut project_warnings = LoadWarnings::default();
+        let mut file_warnings = LoadWarnings::default();
+        file_warnings.push("track 2 was truncated");
+        project_warnings.extend_from(file_warnings, "clip_a.mid");
+        let msg = project_warnings
+            .into_status_message("Project loaded with issues")
+            .unwrap();
+        assert!(msg.contains("clip_a.mid: track 2 was truncated"));
     }
 
     #[test]

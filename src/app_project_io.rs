@@ -1,6 +1,7 @@
 //! Project file I/O (new/open/save) plus the sample-folder housekeeping
 //! that runs as part of saving.
 
+use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -192,9 +193,22 @@ impl SlimphonicApp {
     }
 
     /// Loads a project from `dir` (must contain `project.json`), replacing
-    /// whatever's currently open.
+    /// whatever's currently open. `load_guarded`-wrapped: a genuinely
+    /// unexpected panic during load becomes a clean error instead of
+    /// taking the process down (the validation and warning-collection
+    /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
+        crate::load_safety::load_guarded(|| self.open_project_impl(dir))
+    }
+
+    fn open_project_impl(&mut self, dir: PathBuf) -> Result<(), String> {
         let project_file = project::read(&dir)?;
+        // One instance for the whole load, flushed once at the end into
+        // `self.status_message` -- every sub-step below records into
+        // this instead of writing `status_message` directly, so several
+        // problems in one project don't overwrite each other down to
+        // just the last one (see load_safety.rs's own doc comment).
+        let mut warnings = LoadWarnings::default();
 
         for track in self.tracks.drain(..) {
             if let Some(audio) = &self.audio {
@@ -222,15 +236,8 @@ impl SlimphonicApp {
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             match midi_file::read_smf(&abs) {
-                Ok((notes, _tempo, warnings)) => {
-                    // TODO(Step 5): fold `warnings` into a single
-                    // project-wide LoadWarnings instead of only
-                    // reflecting the last sibling loop's own failure.
-                    if let Some(msg) = warnings
-                        .into_status_message(&format!("Loaded {} with issues", abs.display()))
-                    {
-                        self.status_message = Some(msg);
-                    }
+                Ok((notes, _tempo, smf_warnings)) => {
+                    warnings.extend_from(smf_warnings, &abs.display().to_string());
                     let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
                     clip.notes = notes
@@ -278,7 +285,7 @@ impl SlimphonicApp {
                     self.midi_library.push(clip);
                 }
                 Err(e) => {
-                    self.status_message = Some(format!("Failed to load {}: {e}", abs.display()))
+                    warnings.push(format!("{}: failed to load ({e})", abs.display()));
                 }
             }
         }
@@ -455,6 +462,7 @@ impl SlimphonicApp {
         }
 
         for (owner_idx, route_data) in pending_route_targets {
+            let original_count = route_data.len();
             let resolved: Vec<RouteEdge> = route_data
                 .into_iter()
                 .filter_map(|edge| {
@@ -470,6 +478,13 @@ impl SlimphonicApp {
                     })
                 })
                 .collect();
+            if resolved.len() < original_count {
+                warnings.push(format!(
+                    "track {}: {} route(s) to a track that no longer exists were dropped",
+                    owner_idx + 1,
+                    original_count - resolved.len()
+                ));
+            }
             if let Some(track) = self.tracks.get_mut(owner_idx) {
                 track.route_targets = resolved;
             }
@@ -528,14 +543,26 @@ impl SlimphonicApp {
                 };
             let resolved = resolve_owner(target.owner)
                 .map(|owner| parameters::ParameterId::PluginParam(owner, target.param_index));
-            if let (Some(track), Some(id)) = (self.tracks.get_mut(owner_idx), resolved) {
-                track.automation_targets.push(id);
+            match (self.tracks.get_mut(owner_idx), resolved) {
+                (Some(track), Some(id)) => track.automation_targets.push(id),
+                _ => {
+                    warnings.push(format!(
+                        "track {}: an automation target that no longer resolves was dropped",
+                        owner_idx + 1
+                    ));
+                }
             }
         }
 
         for (slot, track_index) in pending_sidechain_sources {
-            if let Some(track) = self.tracks.get(track_index) {
-                slot.set_sidechain_source(Some(track.id));
+            match self.tracks.get(track_index) {
+                Some(track) => slot.set_sidechain_source(Some(track.id)),
+                None => {
+                    warnings.push(
+                        "an effect's sidechain source track no longer exists; sidechain link dropped"
+                            .to_string(),
+                    );
+                }
             }
         }
 
@@ -547,6 +574,11 @@ impl SlimphonicApp {
         let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
         self.mark_saved();
+        self.status_message = Some(
+            warnings
+                .into_status_message("Project loaded with issues")
+                .unwrap_or_else(|| "Project ready.".to_string()),
+        );
         Ok(())
     }
 
