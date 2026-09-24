@@ -673,7 +673,7 @@ struct Track {
     /// notes`, kept separate because it targets *this* track
     /// specifically rather than whichever track the Tracks pane has
     /// selected.
-    wrapper_keyboard_held_notes: std::collections::HashMap<egui::Key, u8>,
+    wrapper_keyboard_held_notes: crate::computer_keyboard::HeldKeys,
     /// When the GUI was soft-hidden; `destroy_long_hidden_editors`
     /// reclaims it after a while.
     gui_hidden_since: Option<f64>,
@@ -733,7 +733,7 @@ impl Track {
             wrapper_tab: None,
             embedded_gui: None,
             wrapper_keys_to_daw: true,
-            wrapper_keyboard_held_notes: std::collections::HashMap::new(),
+            wrapper_keyboard_held_notes: Default::default(),
             gui_hidden_since: None,
             last_wrapper_pos: None,
             cached_effect_slots: Vec::new(),
@@ -856,10 +856,9 @@ struct SlimphonicApp {
     keyboard_as_midi_enabled: bool,
     keyboard_root: u8,
     keyboard_scale: computer_keyboard::KeyboardScale,
-    /// Physical key -> the exact note it sent, so a release always
-    /// note-offs what its own press note-on'd, even if root/scale
-    /// changed mid-hold. Never persisted.
-    keyboard_held_notes: std::collections::HashMap<egui::Key, u8>,
+    /// The keys sounding a note (`computer_keyboard::HeldKeys`). Never
+    /// persisted.
+    keyboard_held_notes: computer_keyboard::HeldKeys,
     /// The track `keyboard_held_notes` was actually sent to, tracked
     /// separately from `selected_track` so switching tracks mid-hold
     /// can release notes on the *old* track rather than stranding them.
@@ -1134,7 +1133,7 @@ impl SlimphonicApp {
             keyboard_scale: preferred_keyboard_root_scale
                 .map(|(_, scale)| scale)
                 .unwrap_or(computer_keyboard::KeyboardScale::Major),
-            keyboard_held_notes: std::collections::HashMap::new(),
+            keyboard_held_notes: Default::default(),
             keyboard_target_track: None,
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
@@ -1286,7 +1285,7 @@ impl SlimphonicApp {
     /// that track. Called when the toggle switches off, the selected
     /// track changes mid-hold, or the main window loses keyboard focus.
     fn release_all_held_keyboard_notes(&mut self, track: &Arc<audio::TrackHandle>) {
-        for (_, note) in self.keyboard_held_notes.drain() {
+        for note in self.keyboard_held_notes.release_all() {
             track.note_off(note);
         }
     }
@@ -1581,6 +1580,7 @@ impl eframe::App for SlimphonicApp {
                 self.release_all_held_keyboard_notes(&track);
             }
         } else if let Some(track) = keyboard_target {
+            let now = ctx.input(|i| i.time);
             ctx.input(|i| {
                 for event in &i.events {
                     let egui::Event::Key {
@@ -1593,25 +1593,27 @@ impl eframe::App for SlimphonicApp {
                         continue;
                     };
                     if *pressed && !*repeat {
-                        if let Some(note) = computer_keyboard::note_for_physical_key(
+                        let note = computer_keyboard::note_for_physical_key(
                             *key,
                             self.keyboard_root,
                             self.keyboard_scale,
-                        ) {
-                            if let std::collections::hash_map::Entry::Vacant(e) =
-                                self.keyboard_held_notes.entry(*key)
-                            {
-                                track.note_on(note, 100);
-                                e.insert(note);
-                            }
+                        );
+                        if let Some(note) = self.keyboard_held_notes.press(*key, note) {
+                            track.note_on(note, 100);
                         }
                     } else if !*pressed {
-                        if let Some(note) = self.keyboard_held_notes.remove(key) {
-                            track.note_off(note);
-                        }
+                        self.keyboard_held_notes.release(*key, now);
                     }
                 }
             });
+            for note in self.keyboard_held_notes.due_offs(now) {
+                track.note_off(note);
+            }
+            if self.keyboard_held_notes.has_pending_release() {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                    computer_keyboard::RELEASE_GRACE_SECS,
+                ));
+            }
         }
 
         // A ghost label follows the cursor while dragging (`ui::draw_drag_

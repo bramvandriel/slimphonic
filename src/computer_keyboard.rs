@@ -153,6 +153,142 @@ pub fn note_for_physical_key(key: Key, root: u8, scale: KeyboardScale) -> Option
     (0..=127).contains(&note).then_some(note as u8)
 }
 
+/// How long a key release waits before it becomes a note-off. OS key
+/// auto-repeat can arrive as a release immediately followed by a press of
+/// the same key -- plain X11 without detectable auto-repeat (an embedded
+/// plugin GUI's own X11 connection), and some compositors -- and egui
+/// infers `repeat` only from its own key-down set, so that press looks
+/// new. Without the grace period a held note stuttered off/on at the
+/// repeat rate; 30 ms of extra release latency is inaudible.
+pub const RELEASE_GRACE_SECS: f64 = 0.03;
+
+/// The keys currently sounding a note, for both keyboard-as-MIDI paths
+/// (the main window's egui events and an embedded plugin GUI's raw X11
+/// events). Each key remembers the exact note it sent, so a release
+/// always ends what its own press started even if root/scale changed.
+#[derive(Default)]
+pub struct HeldKeys {
+    held: std::collections::HashMap<Key, u8>,
+    /// Keys released but still sounding, with when they were released.
+    releasing: std::collections::HashMap<Key, f64>,
+}
+
+impl HeldKeys {
+    /// A key went down: the note to start, or `None` if this key is
+    /// already sounding -- a repeat, or the press half of an auto-repeat
+    /// release+press pair, which cancels that pending release instead.
+    pub fn press(&mut self, key: Key, note: Option<u8>) -> Option<u8> {
+        if self.releasing.remove(&key).is_some() || self.held.contains_key(&key) {
+            return None;
+        }
+        let note = note?;
+        self.held.insert(key, note);
+        Some(note)
+    }
+
+    /// A key went up at `now` (seconds, any monotonic clock): its
+    /// note-off waits for `RELEASE_GRACE_SECS` (see `due_offs`).
+    pub fn release(&mut self, key: Key, now: f64) {
+        if self.held.contains_key(&key) {
+            self.releasing.entry(key).or_insert(now);
+        }
+    }
+
+    /// The notes whose release has outlasted the grace period by `now`,
+    /// to note-off.
+    pub fn due_offs(&mut self, now: f64) -> Vec<u8> {
+        if self.releasing.is_empty() {
+            return Vec::new();
+        }
+        let due: Vec<Key> = self
+            .releasing
+            .iter()
+            .filter(|(_, &at)| now - at >= RELEASE_GRACE_SECS)
+            .map(|(&key, _)| key)
+            .collect();
+        due.into_iter()
+            .filter_map(|key| {
+                self.releasing.remove(&key);
+                self.held.remove(&key)
+            })
+            .collect()
+    }
+
+    /// Whether a release is still waiting out its grace period (the
+    /// caller must repaint again to deliver it).
+    pub fn has_pending_release(&self) -> bool {
+        !self.releasing.is_empty()
+    }
+
+    /// Every sounding note, immediately: the feature switched off, focus
+    /// left, or the target changed.
+    pub fn release_all(&mut self) -> Vec<u8> {
+        self.releasing.clear();
+        self.held.drain().map(|(_, note)| note).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod held_keys_tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_press_and_release_starts_and_ends_the_note() {
+        let mut keys = HeldKeys::default();
+        assert_eq!(keys.press(Key::A, Some(60)), Some(60));
+        keys.release(Key::A, 1.0);
+        assert!(keys.due_offs(1.0).is_empty(), "not before the grace period");
+        assert!(keys.has_pending_release());
+        assert_eq!(keys.due_offs(1.0 + RELEASE_GRACE_SECS), vec![60]);
+        assert!(keys.is_empty());
+    }
+
+    /// The reported bug: an OS auto-repeat arriving as release+press
+    /// pairs must keep one note sounding, never off/on at the repeat rate.
+    #[test]
+    fn auto_repeat_release_press_pairs_do_not_retrigger() {
+        let mut keys = HeldKeys::default();
+        assert_eq!(keys.press(Key::A, Some(60)), Some(60));
+        let mut t = 0.5;
+        for _ in 0..20 {
+            keys.release(Key::A, t);
+            assert_eq!(keys.press(Key::A, Some(60)), None, "no retrigger");
+            t += 0.033;
+            assert!(keys.due_offs(t).is_empty(), "no note-off while held");
+        }
+        keys.release(Key::A, t);
+        assert_eq!(keys.due_offs(t + 1.0), vec![60]);
+    }
+
+    #[test]
+    fn a_flagged_repeat_press_is_ignored_and_unmapped_keys_do_nothing() {
+        let mut keys = HeldKeys::default();
+        assert_eq!(keys.press(Key::A, Some(60)), Some(60));
+        assert_eq!(keys.press(Key::A, Some(60)), None);
+        assert_eq!(keys.press(Key::Num1, None), None);
+        keys.release(Key::Num1, 0.0);
+        assert!(!keys.has_pending_release());
+    }
+
+    /// A release that was only ever pending is still ended by
+    /// `release_all`, and exactly once.
+    #[test]
+    fn release_all_includes_notes_in_their_grace_period() {
+        let mut keys = HeldKeys::default();
+        keys.press(Key::A, Some(60));
+        keys.press(Key::S, Some(62));
+        keys.release(Key::S, 0.0);
+        let mut all = keys.release_all();
+        all.sort_unstable();
+        assert_eq!(all, vec![60, 62]);
+        assert!(keys.due_offs(10.0).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

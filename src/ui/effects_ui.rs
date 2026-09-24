@@ -2688,29 +2688,35 @@ impl SlimphonicApp {
                             *wrapper_keys_to_daw && keyboard_as_midi_enabled && own_app_focused,
                         );
                         if keyboard_as_midi_enabled && own_app_focused {
+                            // Raw X11 events from the plugin GUI's own
+                            // connection, where auto-repeat arrives as
+                            // release+press pairs (`HeldKeys` absorbs them).
+                            let now = ctx.input(|i| i.time);
                             for (key, pressed) in gui.take_alphanumeric_events() {
                                 if pressed {
-                                    if let Some(note) =
-                                        crate::computer_keyboard::note_for_physical_key(
-                                            key,
-                                            keyboard_root,
-                                            keyboard_scale,
-                                        )
+                                    let note = crate::computer_keyboard::note_for_physical_key(
+                                        key,
+                                        keyboard_root,
+                                        keyboard_scale,
+                                    );
+                                    if let Some(note) = wrapper_keyboard_held_notes.press(key, note)
                                     {
-                                        if let std::collections::hash_map::Entry::Vacant(e) =
-                                            wrapper_keyboard_held_notes.entry(key)
-                                        {
-                                            track_handle.note_on(note, 100);
-                                            e.insert(note);
-                                        }
+                                        track_handle.note_on(note, 100);
                                     }
-                                } else if let Some(note) = wrapper_keyboard_held_notes.remove(&key)
-                                {
-                                    track_handle.note_off(note);
+                                } else {
+                                    wrapper_keyboard_held_notes.release(key, now);
                                 }
                             }
+                            for note in wrapper_keyboard_held_notes.due_offs(now) {
+                                track_handle.note_off(note);
+                            }
+                            if wrapper_keyboard_held_notes.has_pending_release() {
+                                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                                    crate::computer_keyboard::RELEASE_GRACE_SECS,
+                                ));
+                            }
                         } else if !wrapper_keyboard_held_notes.is_empty() {
-                            for (_, note) in wrapper_keyboard_held_notes.drain() {
+                            for note in wrapper_keyboard_held_notes.release_all() {
                                 track_handle.note_off(note);
                             }
                         }
@@ -2719,7 +2725,7 @@ impl SlimphonicApp {
                         // The embedded GUI just closed/was torn down with
                         // keys still held -- release them rather than
                         // stranding a note.
-                        for (_, note) in wrapper_keyboard_held_notes.drain() {
+                        for note in wrapper_keyboard_held_notes.release_all() {
                             track_handle.note_off(note);
                         }
                     }
