@@ -1282,9 +1282,19 @@ impl ClapEffect {
         );
     }
 
-    /// The plugin's full `clap.state` blob, for project save.
+    /// The plugin's full `clap.state` blob, for project save; any
+    /// parameter change not yet delivered is flushed in first.
     pub fn save_state(&mut self) -> Option<Vec<u8>> {
-        unsafe { save_plugin_state(self.plugin_ptr) }
+        unsafe {
+            flush_pending_param_changes(
+                self.plugin_ptr,
+                self.params_ext,
+                &self.param_ids,
+                &self.param_atomics,
+                &mut self.last_values,
+            );
+            save_plugin_state(self.plugin_ptr)
+        }
     }
 
     /// Restores a `save_state` blob and re-syncs the host's parameters.
@@ -1644,6 +1654,60 @@ unsafe extern "C" fn vec_ostream_write(
         size as usize,
     ));
     size as i64
+}
+
+/// Delivers every host-side parameter change the plugin hasn't received
+/// yet (an atomic that differs from `last_values`: a knob moved since the
+/// last processed block, or no audio running at all) through
+/// `clap.params.flush`, the main-thread path, so a state saved right
+/// after reflects what the host shows.
+unsafe fn flush_pending_param_changes(
+    plugin_ptr: *const ClapPlugin,
+    params_ext: *const ClapPluginParams,
+    param_ids: &[u32],
+    param_atomics: &[Arc<AtomicF32>],
+    last_values: &mut [f32],
+) {
+    if params_ext.is_null() {
+        return;
+    }
+    let mut events = EventList::default();
+    for (i, &param_id) in param_ids.iter().enumerate() {
+        let value = param_atomics[i].get();
+        if (value - last_values[i]).abs() <= f32::EPSILON {
+            continue;
+        }
+        events.push(ClapEventParamValue {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id,
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: value as f64,
+        });
+        last_values[i] = value;
+    }
+    if events.offsets.is_empty() {
+        return;
+    }
+    let in_events = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let out_events = ClapOutputEvents {
+        ctx: std::ptr::null_mut(),
+        try_push: out_events_try_push,
+    };
+    ((*params_ext).flush)(plugin_ptr, &in_events, &out_events);
 }
 
 /// The plugin's full `clap.state` blob (a synth's patch, a drum kit's
@@ -2960,9 +3024,19 @@ impl ClapInstrument {
         );
     }
 
-    /// The plugin's full `clap.state` blob, for project save.
+    /// The plugin's full `clap.state` blob, for project save; any
+    /// parameter change not yet delivered is flushed in first.
     pub fn save_state(&mut self) -> Option<Vec<u8>> {
-        unsafe { save_plugin_state(self.plugin_ptr) }
+        unsafe {
+            flush_pending_param_changes(
+                self.plugin_ptr,
+                self.params_ext,
+                &self.param_ids,
+                &self.param_atomics,
+                &mut self.last_values,
+            );
+            save_plugin_state(self.plugin_ptr)
+        }
     }
 
     /// Restores a `save_state` blob and re-syncs the host's parameters.
