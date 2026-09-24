@@ -62,17 +62,30 @@ pub fn build_shape_points(
     ]
 }
 
+/// Default `Smooth` for the Audio-trigger detector, in ms.
+pub const DEFAULT_SMOOTH_MS: f32 = 5.0;
+/// Default `Retrigger Guard`, in ms.
+pub const DEFAULT_RETRIGGER_GUARD_MS: f32 = 50.0;
+
+/// How far below the threshold (as a linear ratio, -6 dB) the level must
+/// fall before the detector re-arms. Without it, a decaying kick's
+/// low-end ripple re-crossed the threshold on its way down and fired a
+/// second trigger per hit, whatever Smooth/Retrigger Guard were set to.
+const REARM_RATIO: f32 = 0.5;
+
 /// A rising-edge transient detector on a smoothed level follower, for
-/// "Audio" trigger mode: retriggers each time the smoothed level crosses
-/// `threshold_linear` from below, with `retrigger_guard_samples` so one
-/// transient's ripple can't double-fire. `smoothing_coeff` is a user
-/// knob (`Smooth`), since a fixed detector feels slow on fast material.
+/// "Audio" trigger mode: fires when the smoothed level crosses
+/// `threshold_linear`, then stays disarmed until the level falls below
+/// `threshold_linear * REARM_RATIO` (hysteresis), with
+/// `retrigger_guard_samples` as a minimum gap on top. `smoothing_coeff`
+/// is a user knob (`Smooth`), since a fixed detector feels slow on fast
+/// material.
 #[derive(Clone)]
 pub struct TransientTrigger {
     envelope: f32,
     smoothing_coeff: f32,
     threshold_linear: f32,
-    was_above: bool,
+    armed: bool,
     retrigger_guard_samples: u32,
     samples_since_trigger: u32,
 }
@@ -89,7 +102,7 @@ impl TransientTrigger {
             envelope: 0.0,
             smoothing_coeff: 1.0,
             threshold_linear: 10f32.powf(-20.0 / 20.0),
-            was_above: false,
+            armed: true,
             retrigger_guard_samples: 0,
             samples_since_trigger: u32::MAX,
         }
@@ -120,10 +133,16 @@ impl TransientTrigger {
         let level = sample.abs();
         self.envelope += (level - self.envelope) * self.smoothing_coeff;
         self.samples_since_trigger = self.samples_since_trigger.saturating_add(1);
-        let above = self.envelope > self.threshold_linear;
-        let can_retrigger = self.samples_since_trigger >= self.retrigger_guard_samples;
-        let triggered = above && !self.was_above && can_retrigger;
-        self.was_above = above;
+        if !self.armed && self.envelope < self.threshold_linear * REARM_RATIO {
+            self.armed = true;
+        }
+        if !self.armed || self.envelope <= self.threshold_linear {
+            return false;
+        }
+        // A crossing inside the guard is consumed, not deferred: it must
+        // not fire late once the guard runs out.
+        self.armed = false;
+        let triggered = self.samples_since_trigger >= self.retrigger_guard_samples;
         if triggered {
             self.samples_since_trigger = 0;
         }
@@ -132,7 +151,7 @@ impl TransientTrigger {
 
     pub fn reset(&mut self) {
         self.envelope = 0.0;
-        self.was_above = false;
+        self.armed = true;
         self.samples_since_trigger = u32::MAX;
     }
 }
@@ -391,5 +410,42 @@ mod tests {
             (engine.audio_triggered_phase() - 1.0).abs() < 1e-6,
             "expected phase to clamp at 1.0 (held at full recovery), not keep climbing or wrap"
         );
+    }
+
+    /// Triggers counted for four kicks (a 50 Hz sine decaying over
+    /// ~120 ms, one every 500 ms at 48 kHz) with the given detector
+    /// settings at the default -20 dB sensitivity.
+    fn triggers_for_four_kicks(smooth_ms: f32, guard_ms: f32) -> usize {
+        let sample_rate = 48_000.0;
+        let mut trigger = TransientTrigger::new();
+        trigger.set_params(-20.0, smooth_ms, guard_ms, sample_rate);
+        let per_kick = (0.5 * sample_rate) as usize;
+        (0..4 * per_kick)
+            .filter(|&n| {
+                let t = (n % per_kick) as f32 / sample_rate;
+                let kick = (2.0 * std::f32::consts::PI * 50.0 * t).sin() * (-t / 0.12).exp();
+                trigger.process(kick)
+            })
+            .count()
+    }
+
+    /// The Trigger pane shows only Sensitivity, so Smooth and Retrigger
+    /// Guard must default to values a plain kick triggers cleanly with:
+    /// exactly one trigger per hit, not a second one as the decaying
+    /// low end ripples back across the threshold.
+    #[test]
+    fn default_detector_settings_trigger_once_per_kick() {
+        assert_eq!(
+            triggers_for_four_kicks(DEFAULT_SMOOTH_MS, DEFAULT_RETRIGGER_GUARD_MS),
+            4
+        );
+    }
+
+    /// The hysteresis itself: even with no retrigger guard at all, a
+    /// decaying kick's ripple around the threshold must not re-fire. The
+    /// old re-arm-at-the-threshold detector fired 16 times here.
+    #[test]
+    fn a_kick_tail_rippling_around_the_threshold_does_not_retrigger() {
+        assert_eq!(triggers_for_four_kicks(3.0, 0.0), 4);
     }
 }

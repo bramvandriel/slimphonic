@@ -425,6 +425,30 @@ pub struct ClapPluginDynamicsMeter {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDynamicsMeter) -> bool,
 }
 
+// com.slimphonic.envelope.phase: a custom extension for a cyclic
+// envelope effect (Wummsgeber) to report where its envelope is, so its
+// panel can draw each cycle's audio from the left edge, in step with it.
+
+pub const CLAP_EXT_ENVELOPE_PHASE: &[u8] = b"com.slimphonic.envelope.phase\0";
+
+/// `phase`: the envelope's position at the end of the last block, `0.0..=
+/// 1.0` (`1.0` holds after an audio-triggered cycle finishes, until the
+/// next trigger). `cycle_samples`: one cycle's length in samples at the
+/// current rate and tempo.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ClapEnvelopePhase {
+    pub phase: f32,
+    pub cycle_samples: f32,
+}
+
+#[repr(C)]
+pub struct ClapPluginEnvelopePhase {
+    /// Writes the current reading into `*out`; `false` if nothing has
+    /// been processed yet. `[audio-thread]`, right after `process()`.
+    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapEnvelopePhase) -> bool,
+}
+
 // com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
 // implements, to target one pad (a WAV dropped onto pad 7) without
 // resending the whole `clap.state`. What a pad holds is read back

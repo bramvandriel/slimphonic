@@ -20,6 +20,13 @@ pub struct PluginReadouts {
     sampler_playhead: AtomicF32Opt,
     /// `None` when the plugin has no meter extension (stored as NaN).
     gain_reduction_db: AtomicF32Opt,
+    /// A cyclic envelope's phase and cycle length in samples; `None`
+    /// without the envelope-phase extension (stored as NaN). Two separate
+    /// atomics, so a read can pair one block's phase with the next
+    /// block's length -- harmless, since the length only changes with
+    /// the rate or tempo.
+    envelope_phase: AtomicF32Opt,
+    envelope_cycle_samples: AtomicF32Opt,
     recorder_present: AtomicBool,
     recorder_state: AtomicU32,
     recorder_frames_captured: AtomicU64,
@@ -87,6 +94,19 @@ impl PluginReadouts {
 
     pub fn set_gain_reduction_db(&self, v: Option<f32>) {
         self.gain_reduction_db.set(v);
+    }
+
+    /// `(phase 0..=1, cycle length in samples)`.
+    pub fn envelope_phase(&self) -> Option<(f32, f32)> {
+        Some((
+            self.envelope_phase.get()?,
+            self.envelope_cycle_samples.get()?,
+        ))
+    }
+
+    pub fn set_envelope_phase(&self, v: Option<(f32, f32)>) {
+        self.envelope_cycle_samples.set(v.map(|(_, len)| len));
+        self.envelope_phase.set(v.map(|(phase, _)| phase));
     }
 
     pub fn recorder(&self) -> Option<RecorderReadout> {

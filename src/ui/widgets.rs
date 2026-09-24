@@ -2489,16 +2489,44 @@ pub(crate) fn pill_button_sized(
 /// A row of [`pill_button`]s at `PILL_WIDTH` each with `PILL_SPACING`
 /// between them, driving a stepped param whose value is the row index.
 pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
+    let pills: Vec<(usize, &str)> = labels.iter().copied().enumerate().collect();
+    pill_row_ordered(ui, control, &pills);
+}
+
+/// [`pill_row`] with the pills in a chosen left-to-right order, each a
+/// `(param value, label)` pair -- for a param whose value order isn't
+/// the order a user reads it in.
+pub(crate) fn pill_row_ordered(
+    ui: &mut egui::Ui,
+    control: &effects::EffectControl,
+    pills: &[(usize, &str)],
+) {
     let current = control.value.get().round() as i32;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
-        for (i, label) in labels.iter().enumerate() {
-            if pill_button(ui, label, current == i as i32).clicked() {
+        for &(value, label) in pills {
+            if pill_button(ui, label, current == value as i32).clicked() {
                 parameters::record_control_touch(control);
-                control.value.set(i as f32);
+                control.value.set(value as f32);
             }
         }
     });
+}
+
+/// The width that fits the widest of `labels` in a pill (measured at the
+/// pill's own font), never narrower than `PILL_WIDTH`.
+pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    const PILL_TEXT_PADDING: f32 = 8.0;
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    labels
+        .iter()
+        .map(|label| {
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE);
+            galley.size().x + 2.0 * PILL_TEXT_PADDING
+        })
+        .fold(PILL_WIDTH, f32::max)
 }
 
 /// A checkbox whose trailing label text stays the plain neutral text

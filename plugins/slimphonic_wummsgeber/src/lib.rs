@@ -121,14 +121,14 @@ const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
         name: "Smooth",
         min: 0.1,
         max: 50.0,
-        default: 3.0,
+        default: wummsgeber_core::DEFAULT_SMOOTH_MS as f64,
         stepped: false,
     },
     ParamSpec {
         name: "Retrigger Guard",
         min: 0.0,
         max: 200.0,
-        default: 30.0,
+        default: wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS as f64,
         stepped: false,
     },
 ];
@@ -146,6 +146,10 @@ struct PluginInstance {
     /// The most recent reduction in dB (`<= 0.0`), an atomic because the
     /// meter reads it from the main thread.
     last_gain_reduction_db: AtomicF32,
+    /// The envelope's phase and cycle length at the end of the last
+    /// block, for `com.slimphonic.envelope.phase`.
+    last_phase: AtomicF32,
+    last_cycle_samples: AtomicF32,
     was_playing: bool,
     /// Chases the engine's raw gain one sample at a time: the curve jumps
     /// to full reduction instantly at each cycle start (the sound this
@@ -165,6 +169,8 @@ impl PluginInstance {
             sample_rate,
             engine: WummsgeberEngine::new(),
             last_gain_reduction_db: AtomicF32::new(0.0),
+            last_phase: AtomicF32::new(0.0),
+            last_cycle_samples: AtomicF32::new(0.0),
             was_playing: false,
             gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
         }
@@ -376,9 +382,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
     }
 
+    let block_end_beats = block_start_beats + frame_count as f64 * beats_per_sample;
+    let end_phase = if inst.audio_trigger_mode() {
+        inst.engine.audio_triggered_phase()
+    } else {
+        inst.engine.phase_at(block_end_beats)
+    };
+    inst.last_phase.set(end_phase);
+    inst.last_cycle_samples
+        .set((inst.engine.cycle_beats as f64 / beats_per_sample) as f32);
+
     if is_playing {
-        inst.engine
-            .sync_free_running_to(block_start_beats + frame_count as f64 * beats_per_sample);
+        inst.engine.sync_free_running_to(block_end_beats);
     } else {
         inst.engine
             .advance_free_running(frame_count, beats_per_sample);
@@ -485,6 +500,26 @@ static DYNAMICS_METER_EXT: ClapPluginDynamicsMeter = ClapPluginDynamicsMeter {
     get: dynamics_meter_get,
 };
 
+// com.slimphonic.envelope.phase: where the envelope is, for the panel's
+// cycle-aligned waveform
+
+unsafe extern "C" fn envelope_phase_get(
+    plugin: *const ClapPlugin,
+    out: *mut ClapEnvelopePhase,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let inst = instance_of(plugin);
+    (*out).phase = inst.last_phase.get();
+    (*out).cycle_samples = inst.last_cycle_samples.get();
+    true
+}
+
+static ENVELOPE_PHASE_EXT: ClapPluginEnvelopePhase = ClapPluginEnvelopePhase {
+    get: envelope_phase_get,
+};
+
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
@@ -496,6 +531,8 @@ unsafe extern "C" fn plugin_get_extension(
         &PARAMS_EXT as *const ClapPluginParams as *const c_void
     } else if id == CLAP_EXT_DYNAMICS_METER {
         &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
+    } else if id == CLAP_EXT_ENVELOPE_PHASE {
+        &ENVELOPE_PHASE_EXT as *const ClapPluginEnvelopePhase as *const c_void
     } else if id == CLAP_EXT_STATE {
         &STATE_EXT as *const ClapPluginState as *const c_void
     } else {

@@ -732,6 +732,8 @@ pub struct ClapEffect {
     recorder_control_ext: Option<*const ClapPluginRecorderControl>,
     /// Slimphonic's own dynamics-meter extension, `None` for other effects.
     dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
+    /// Slimphonic's own envelope-phase extension (Wummsgeber), `None` elsewhere.
+    envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,
     /// Standard extensions, queried once at construction.
     latency_ext: Option<*const ClapPluginLatency>,
     /// See `latency_samples`.
@@ -1291,6 +1293,12 @@ impl ClapEffect {
             self.readouts
                 .set_gain_reduction_db(self.dynamics_meter().map(|m| m.gain_reduction_db));
         }
+        if let Some(ext) = self.envelope_phase_ext {
+            let mut reading = ClapEnvelopePhase::default();
+            let ok = unsafe { ((*ext).get)(self.plugin_ptr, &mut reading) };
+            self.readouts
+                .set_envelope_phase(ok.then_some((reading.phase, reading.cycle_samples)));
+        }
         if self.recorder_status_ext.is_some() {
             self.readouts.set_recorder(self.recorder_status().map(|s| {
                 crate::plugin_readouts::RecorderReadout {
@@ -1789,6 +1797,8 @@ pub fn instantiate(
             query_ext::<ClapPluginPresetLoad>(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD);
         let dynamics_meter_ext =
             query_ext::<ClapPluginDynamicsMeter>(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER);
+        let envelope_phase_ext =
+            query_ext::<ClapPluginEnvelopePhase>(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE);
         // Needed by `host_thread_pool_request_exec` to call back into this
         // instance.
         let mut host_data = loaded.host_data;
@@ -1823,6 +1833,7 @@ pub fn instantiate(
             recorder_status_ext,
             recorder_control_ext,
             dynamics_meter_ext,
+            envelope_phase_ext,
             latency_ext,
             latency_cache: AtomicU32::new(0),
             tail_ext,
@@ -4201,6 +4212,27 @@ mod wummsgeber_hosting_tests {
         // One cycle later: full reduction again — a repeating envelope.
         let at_next_cycle = gain_at(&mut effect, 1.0);
         assert!((at_next_cycle - expected_full).abs() < 0.02, "expected the envelope to repeat every cycle, got {at_next_cycle} (expected ~{expected_full})");
+
+        // The envelope-phase readout the panel's cycle view follows: the
+        // last block started at beat 1.0, so a one-beat cycle (24,000
+        // samples at 120 bpm) is one 512-frame block past its start.
+        let clap_effect = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a hosted CLAP effect must downcast back to ClapEffect");
+        let (phase, cycle_samples) = clap_effect
+            .readouts()
+            .envelope_phase()
+            .expect("Slim Wummsgeber must implement com.slimphonic.envelope.phase");
+        assert!(
+            (cycle_samples - 24_000.0).abs() < 1.0,
+            "cycle length {cycle_samples}"
+        );
+        let block_beats = 512.0 / sample_rate as f32 * 2.0;
+        assert!(
+            (phase - block_beats).abs() < 1e-3,
+            "phase {phase}, expected ~{block_beats}"
+        );
     }
 
     /// Audio trigger mode must follow the sidechain input, not song
