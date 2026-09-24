@@ -6,6 +6,7 @@
 use eframe::egui;
 
 mod actions;
+mod row;
 
 use super::audio_input_ui::{self, InputDialogAction};
 use super::timeline::{
@@ -26,6 +27,7 @@ use crate::{
     NAME_COL_WIDTH, NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
+use row::RowCtx;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
 /// placed-clip kind; `natural_length` is an instance's library clip's
@@ -1475,11 +1477,24 @@ impl SlimphonicApp {
                 &mut self.tracks_visible_bars,
                 &mut self.tracks_scroll_beats,
             );
-            apply_timeline_pan(ctx, timeline_area, total_bars, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
+            apply_timeline_pan(
+                ctx,
+                timeline_area,
+                total_bars,
+                beats_per_bar,
+                self.tracks_visible_bars,
+                &mut self.tracks_scroll_beats,
+            );
             let total_beats_val = total_bars * beats_per_bar;
             let visible_beats_val = self.tracks_visible_bars * beats_per_bar;
-            self.tracks_scroll_beats = self.tracks_scroll_beats.clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
-            let view = TimelineView::new(self.tracks_visible_bars, self.tracks_scroll_beats, beats_per_bar);
+            self.tracks_scroll_beats = self
+                .tracks_scroll_beats
+                .clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
+            let view = TimelineView::new(
+                self.tracks_visible_bars,
+                self.tracks_scroll_beats,
+                beats_per_bar,
+            );
 
             let mut actions = TracksPaneActions::default();
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
@@ -1495,34 +1510,71 @@ impl SlimphonicApp {
             // The dragged instance's length, looked up before the row loop so
             // every row can draw an accurate landing preview.
             let dragging_clip_len: Option<f32> = match &self.dragging {
-                Some(DragPayload::Instance { kind: ClipKind::Midi, source_track_idx, instance_id, .. }) => self
+                Some(DragPayload::Instance {
+                    kind: ClipKind::Midi,
+                    source_track_idx,
+                    instance_id,
+                    ..
+                }) => self
                     .tracks
                     .get(*source_track_idx)
                     .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
                     .map(|inst| inst.effective_length(&self.midi_library, beats_per_bar_val)),
-                Some(DragPayload::MidiFromLibrary(midi_id)) => self.midi_library.iter().find(|c| c.id == *midi_id).map(|c| c.length_beats(beats_per_bar_val)),
-                Some(DragPayload::Instance { kind: ClipKind::Sample, source_track_idx, instance_id, .. }) => {
-                    self.tracks.get(*source_track_idx).and_then(|c| c.sample_instances.iter().find(|inst| inst.id == *instance_id)).map(|inst| inst.length_beats(&self.sample_library))
-                }
-                Some(DragPayload::Instance { kind: ClipKind::Automation, source_track_idx, instance_id, .. }) => self
+                Some(DragPayload::MidiFromLibrary(midi_id)) => self
+                    .midi_library
+                    .iter()
+                    .find(|c| c.id == *midi_id)
+                    .map(|c| c.length_beats(beats_per_bar_val)),
+                Some(DragPayload::Instance {
+                    kind: ClipKind::Sample,
+                    source_track_idx,
+                    instance_id,
+                    ..
+                }) => self
                     .tracks
                     .get(*source_track_idx)
-                    .and_then(|c| c.automation_instances.iter().find(|inst| inst.id == *instance_id))
+                    .and_then(|c| {
+                        c.sample_instances
+                            .iter()
+                            .find(|inst| inst.id == *instance_id)
+                    })
+                    .map(|inst| inst.length_beats(&self.sample_library)),
+                Some(DragPayload::Instance {
+                    kind: ClipKind::Automation,
+                    source_track_idx,
+                    instance_id,
+                    ..
+                }) => self
+                    .tracks
+                    .get(*source_track_idx)
+                    .and_then(|c| {
+                        c.automation_instances
+                            .iter()
+                            .find(|inst| inst.id == *instance_id)
+                    })
                     .map(|inst| inst.effective_length(&self.automation_library)),
-                Some(DragPayload::AutomationFromLibrary(clip_id)) => self.automation_library.iter().find(|c| c.id == *clip_id).map(|c| c.length_beats),
+                Some(DragPayload::AutomationFromLibrary(clip_id)) => self
+                    .automation_library
+                    .iter()
+                    .find(|c| c.id == *clip_id)
+                    .map(|c| c.length_beats),
                 _ => None,
             };
             // Where inside the instance it was grabbed, so the preview keeps
             // that point under the cursor.
             let dragging_grab_offset_beats: f32 = match &self.dragging {
-                Some(DragPayload::Instance { grab_offset_beats, .. }) => *grab_offset_beats,
+                Some(DragPayload::Instance {
+                    grab_offset_beats, ..
+                }) => *grab_offset_beats,
                 _ => 0.0,
             };
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
-            let automation_target_params: Vec<parameters::Parameter> =
-                parameters::list_parameters(&self.tracks, self.audio.as_ref().map(|a| a.master_effects.as_ref()));
+            let automation_target_params: Vec<parameters::Parameter> = parameters::list_parameters(
+                &self.tracks,
+                self.audio.as_ref().map(|a| a.master_effects.as_ref()),
+            );
             // The last knob the user moved anywhere, for the dialog's "Add
             // last tweaked" shortcut; cloned out before the row loop borrows
             // `self.tracks`.
@@ -1544,1132 +1596,181 @@ impl SlimphonicApp {
                     // A filled, bordered footer strip so it reads as a fixed
                     // sub-pane the list scrolls under.
                     let footer_rect = ui.max_rect();
-                    ui.painter().rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
-                    ui.painter().hline(footer_rect.x_range(), footer_rect.top(), egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
+                    ui.painter()
+                        .rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
+                    ui.painter().hline(
+                        footer_rect.x_range(),
+                        footer_rect.top(),
+                        egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+                    );
                     ui.add_space(TRACKS_SCROLLBAR_PADDING);
                     row_frame(ui, TRACKS_SCROLLBAR_HEIGHT, |ui| {
                         row_prefix_spacer(ui, TRACKS_SCROLLBAR_HEIGHT);
-                        let (scrollbar_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT), egui::Sense::hover());
-                        draw_horizontal_scrollbar(ui, scrollbar_rect, total_bars, beats_per_bar, self.tracks_visible_bars, &mut self.tracks_scroll_beats);
+                        let (scrollbar_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT),
+                            egui::Sense::hover(),
+                        );
+                        draw_horizontal_scrollbar(
+                            ui,
+                            scrollbar_rect,
+                            total_bars,
+                            beats_per_bar,
+                            self.tracks_visible_bars,
+                            &mut self.tracks_scroll_beats,
+                        );
                     });
                 });
 
-            let scroll_output = egui::ScrollArea::vertical()
-                .id_salt("tracks_scroll")
-                .show(ui, |ui| {
-                    let visuals = ui.visuals().clone();
-                    // Explicit, tight, and identical to the Mixer's own
-                    // — see `ROW_GAP`'s own doc comment.
-                    ui.spacing_mut().item_spacing.y = ROW_GAP;
+            let scroll_output =
+                egui::ScrollArea::vertical()
+                    .id_salt("tracks_scroll")
+                    .show(ui, |ui| {
+                        let visuals = ui.visuals().clone();
+                        // Explicit, tight, and identical to the Mixer's own
+                        // — see `ROW_GAP`'s own doc comment.
+                        ui.spacing_mut().item_spacing.y = ROW_GAP;
 
-                    // Ruler: reserves the same knob/name/mute width as the
-                    // rows below so its timeline starts at the same x.
-                    row_frame(ui, RULER_HEIGHT, |ui| {
-                        row_prefix_spacer(ui, RULER_HEIGHT);
-                        let (ruler_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(ui.available_width(), RULER_HEIGHT), egui::Sense::hover());
-                        actions.seek_to = draw_ruler(ui, ruler_rect, self.time_sig_num, total_bars.ceil() as u32, view, self.playhead_beats, self.playing, &visuals);
-                    });
-
-                    let selected = self.selected_track;
-                    let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
-                    for (i, track) in self.tracks.iter_mut().enumerate() {
-                    // Captured inside the closure so the whole-row drop check
-                    // can tell the lane apart from the prefix.
-                        let mut lane_rect_for_row: Option<egui::Rect> = None;
-                    // The full row is always a click target for selecting the
-                    // track, registered before the row's content so the real
-                    // widgets still win hit-testing; this catches the gaps.
-                        let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
-                        let bg_response = ui.interact(bg_rect, ui.id().with(("track_row_bg", i)), egui::Sense::click());
-                        if bg_response.clicked() {
-                            actions.select_track_idx = Some(i);
-                        }
-                        let armed_not_recording = track
-                            .audio_input
-                            .as_ref()
-                            .is_some_and(|b| b.arm != ArmState::Off)
-                            && !self.active_takes.contains_key(&track.id);
-                        // The row's regular resting tint (also what a
-                        // selected row shows, flat): a muted, panel-mixed
-                        // version of the track's own bright color, not the
-                        // bright color itself. The pulse below keeps this
-                        // exact color and varies its own *transparency*
-                        // instead, fading into the panel background rather
-                        // than to black.
-                        let regular_tint = blend_color(ui.visuals().panel_fill, track_color(track), 0.15);
-                        if armed_not_recording {
-                            // An armed-but-not-yet-recording track's row
-                            // pulses with the tempo -- the rate itself
-                            // tells you how close to actually recording it
-                            // is (`armed_pulse_period_beats`'s own doc
-                            // comment has the three tiers). Takes priority
-                            // over the plain "selected" tint below on
-                            // purpose: arming a track normally selects it
-                            // too (the input dialog only opens once
-                            // selected), so without this the pulse was
-                            // invisible on exactly the track a user had
-                            // just armed -- the one case they'd actually be
-                            // watching it on.
-                            let period_beats =
-                                armed_pulse_period_beats(self.recording, self.playing, beats_per_bar_val);
-                            let fraction = armed_pulse_fraction(
-                                self.playing,
-                                self.playhead_beats,
-                                self.ui_time,
-                                self.tempo_bpm,
-                                period_beats,
+                        // Ruler: reserves the same knob/name/mute width as the
+                        // rows below so its timeline starts at the same x.
+                        row_frame(ui, RULER_HEIGHT, |ui| {
+                            row_prefix_spacer(ui, RULER_HEIGHT);
+                            let (ruler_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), RULER_HEIGHT),
+                                egui::Sense::hover(),
                             );
-                            let alpha = (fraction.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            let tint = egui::Color32::from_rgba_unmultiplied(
-                                regular_tint.r(),
-                                regular_tint.g(),
-                                regular_tint.b(),
-                                alpha,
-                            );
-                            ui.painter().rect_filled(bg_rect, 0.0, tint);
-                            ui.ctx().request_repaint();
-                        } else if selected == Some(i) {
-                            ui.painter().rect_filled(bg_rect, 0.0, regular_tint);
-                        }
-                        let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                            let (handle_rect, handle_response) =
-                                ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::click_and_drag());
-                            // Primary-scoped: `Response::dragged`/`drag_
-                            // started` are button-agnostic by default, so a
-                            // middle-mouse pan gesture starting on this
-                            // handle would otherwise also kick off a track
-                            // reorder (the same bug class already fixed for
-                            // the clip lane and the Effects chain elsewhere
-                            // this session).
-                            if handle_response.hovered() || handle_response.dragged_by(egui::PointerButton::Primary) {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-                            }
-                            ui.painter().text(
-                                handle_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "☰",
-                                egui::FontId::proportional(12.0),
-                                ui.visuals().weak_text_color(),
-                            );
-                            if handle_response.drag_started_by(egui::PointerButton::Primary) {
-                                    // Applied after the row loop: the drag
-                                    // moves tracks live but undoes as one step.
-                                actions.push_undo_for_reorder = true;
-                                self.dragging = Some(DragPayload::TrackReorder { from_idx: i });
-                            }
-                            if handle_response.clicked() {
-                                actions.select_track_idx = Some(i);
-                            }
-
-                            if track_shows_input_knob(track) {
-                                // A bound Recording track shows a VU disc
-                                // behind the same knob so incoming signal
-                                // and clipping are visible at all times,
-                                // armed or not; a plain Instrument track keeps
-                                // its bare knob.
-                                let knob_response = match track.track.input_capture() {
-                                    Some(capture) => {
-                                        let peak = capture.peak();
-                                        let held_db =
-                                            track.input_vu_peak_hold.update(
-                                                metering::dbfs_peak(&[peak]),
-                                                ui.input(|inp| inp.stable_dt),
-                                            );
-                                        let vu_t = metering::vu_fraction(
-                                            held_db,
-                                            metering::VU_DARK_AT_DBFS,
-                                            metering::VU_FULL_AT_DBFS,
-                                        );
-                                        let vu_fill = if held_db <= metering::VU_SILENT_AT_DBFS {
-                                            egui::Color32::BLACK
-                                        } else {
-                                            name_color::scale_lightness(track_color(track), vu_t)
-                                        };
-                                        vu_knob_ui(
-                                            ui,
-                                            egui::Id::new(("track_vol", i)),
-                                            &mut track.input_volume,
-                                            0.0,
-                                            crate::VOLUME_MAX,
-                                            KnobSize::L,
-                                            crate::DEFAULT_VOLUME,
-                                            crate::ui::HOST_PERCENT_FORMAT,
-                                            Some(vu_fill),
-                                            held_db >= metering::VU_FULL_AT_DBFS,
-                                            None,
-                                        )
-                                    }
-                                    None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT, None, None),
-                                };
-                                if knob_response.clicked() {
-                                    actions.select_track_idx = Some(i);
-                                }
-                            } else {
-                                // No input to trim on a Bus/Sample/Automation
-                                // track: reserve the width so columns line up.
-                                let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
-                                if resp.clicked() {
-                                    actions.select_track_idx = Some(i);
-                                }
-                            }
-
-                            if self.renaming_track == Some(i) {
-                                // `add_sized` centers only the TextEdit's box;
-                                // the text inside stays top-left unless told
-                                // otherwise, so the name would jump on rename.
-                                let response = ui.add_sized(
-                                    [NAME_COL_WIDTH, KNOB_SIZE],
-                                    egui::TextEdit::singleline(&mut self.rename_buffer).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center),
-                                );
-                                if self.rename_needs_focus {
-                                    response.request_focus();
-                                    self.rename_needs_focus = false;
-                                }
-                                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                                if response.lost_focus() && enter {
-                                    let candidate = self.rename_buffer.trim().to_string();
-                                    if crate::is_reasonable_name(&candidate) {
-                                        actions.rename_commit = Some((i, candidate));
-                                    }
-                                    self.renaming_track = None;
-                                } else if escape || (response.lost_focus() && !enter) {
-                                    self.renaming_track = None;
-                                }
-                            } else if track.kind == crate::TrackKind::Automation {
-                                // An Automation track's name is its button
-                                // (via `draw_track_name_button`); clicking it
-                                // opens the "connect" picker directly.
-                                // The name reads as the targets: one shown by
-                                // name, several as a count.
-                                let target_names: Vec<String> = track
-                                    .automation_targets
-                                    .iter()
-                                    .map(|id| {
-                                        automation_target_params
-                                            .iter()
-                                            .find(|p| p.id == *id)
-                                            .map(|p| p.display_name.clone())
-                                            .unwrap_or_else(|| "(missing)".to_string())
-                                    })
-                                    .collect();
-                                let popup_id = egui::Id::new(("automation_targets_popup", track.id));
-                                let highlight = track_color(track);
-                                let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
-                                // Same select-then-open shape as every other
-                                // track kind's name button, via the shared
-                                // `select_or_open` helper -- a double-click
-                                // always lands the popup open (never toggles
-                                // it closed), a click-again-once-selected
-                                // toggles it, same as before.
-                                match select_or_open(&name_response, selected == Some(i)) {
-                                    SelectOpen::Open => {
-                                        actions.select_track_idx = Some(i);
-                                        if name_response.double_clicked() {
-                                            ui.memory_mut(|m| m.open_popup(popup_id));
-                                        } else {
-                                            ui.memory_mut(|m| m.toggle_popup(popup_id));
-                                        }
-                                    }
-                                    SelectOpen::Select => actions.select_track_idx = Some(i),
-                                    SelectOpen::None => {}
-                                }
-                                let action = super::automation_targets_ui::draw_automation_targets_popup(
-                                    ui,
-                                    popup_id,
-                                    &name_response,
-                                    track.id,
-                                    &automation_target_params,
-                                    &track.automation_targets,
-                                    last_touched_target.as_ref(),
-                                );
-                                match action {
-                                    Some(super::automation_targets_ui::AutomationTargetsAction::Add(id)) => {
-                                        if !track.automation_targets.contains(&id) {
-                                            track.automation_targets.push(id);
-                                        }
-                                    }
-                                    Some(super::automation_targets_ui::AutomationTargetsAction::Remove(id)) => {
-                                        track.automation_targets.retain(|t| *t != id);
-                                    }
-                                    None => {}
-                                }
-                                draw_track_context_menu(
-                                    &name_response,
-                                    || {
-                                        self.renaming_track = Some(i);
-                                        self.rename_buffer = track.name.clone();
-                                        self.rename_needs_focus = true;
-                                    },
-                                    || actions.remove_track_idx = Some(i),
-                                    // No extra options for Automation yet.
-                                    |_ui| {},
-                                );
-                                name_response.on_hover_text(match target_names.as_slice() {
-                                    [] => "Not connected — click to add automation targets".to_string(),
-                                    names => format!("Automating:\n{}", names.join("\n")),
-                                });
-                            } else if track.kind == crate::TrackKind::Recording {
-                                // A Recording track's name button opens the
-                                // input dialog once selected -- the same
-                                // "select first, open once already selected"
-                                // rule as an Instrument track's own editor.
-                                // A plain Samples track (`TrackKind::Sample`)
-                                // never reaches this branch -- it falls
-                                // through to the generic Instrument/Bus
-                                // "else" below, whose "click just selects"
-                                // path is exactly what a Samples track needs.
-                                let highlight = track_color(track);
-                                let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
-                                let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
-                                // Same select-then-open shape as every other
-                                // track kind's name button, via the shared
-                                // `select_or_open` helper.
-                                match select_or_open(&name_response, selected == Some(i)) {
-                                    SelectOpen::Open => {
-                                        actions.select_track_idx = Some(i);
-                                        actions.refresh_sources_requested = true;
-                                        if name_response.double_clicked() {
-                                            ui.memory_mut(|m| m.open_popup(input_popup_id));
-                                        } else {
-                                            ui.memory_mut(|m| m.toggle_popup(input_popup_id));
-                                        }
-                                    }
-                                    SelectOpen::Select => actions.select_track_idx = Some(i),
-                                    SelectOpen::None => {}
-                                }
-                                let action = audio_input_ui::draw_input_dialog_popup(
-                                    ui,
-                                    input_popup_id,
-                                    &name_response,
-                                    &self.input_sources,
-                                    track.id,
-                                    track.audio_input.as_ref(),
-                                    &bound_input_picks,
-                                );
-                                match action {
-                                    Some(InputDialogAction::Connect { source, channel_label, channels }) => {
-                                        actions.connect_input_action = Some((i, source, channel_label, channels));
-                                    }
-                                    Some(InputDialogAction::Disconnect) => {
-                                        actions.disconnect_input_for = Some(i);
-                                    }
-                                    Some(InputDialogAction::SetArm(arm)) => {
-                                        actions.set_arm_action = Some((i, arm));
-                                    }
-                                    Some(InputDialogAction::RecordNow) => {
-                                        actions.record_now_for = Some(i);
-                                    }
-                                    None => {}
-                                }
-                                draw_track_context_menu(
-                                    &name_response,
-                                    || {
-                                        self.renaming_track = Some(i);
-                                        self.rename_buffer = track.name.clone();
-                                        self.rename_needs_focus = true;
-                                    },
-                                    || actions.remove_track_idx = Some(i),
-                                    // Arm-mode/Record now moved to the left-click
-                                    // input dialog's own "Arm for recording"
-                                    // column -- no extra options here anymore.
-                                    |_ui| {},
-                                );
-                                let name_response = name_response.on_hover_text(match &track.audio_input {
-                                    Some(binding) => {
-                                        let underruns =
-                                            track.track.input_capture().map(|c| c.underruns()).unwrap_or(0);
-                                        if underruns > 0 {
-                                            format!(
-                                                "Input: {} ({underruns} underrun(s) since connecting)",
-                                                binding.display_name
-                                            )
-                                        } else {
-                                            format!("Input: {}", binding.display_name)
-                                        }
-                                    }
-                                    None => "Not connected — click to pick an input".to_string(),
-                                });
-                                // Long-press (without dragging) to rename, same
-                                // as every other track kind.
-                                // `is_pointer_button_down_on`/`dragged` are
-                                // both button-agnostic (egui's own
-                                // `PointerEvent::Pressed`/`Released` match
-                                // arms ignore which button entirely), so a
-                                // middle-click-and-hold here would otherwise
-                                // arm and eventually fire this rename timer
-                                // too -- the same class of bug already fixed
-                                // for the clip lane, the Effects chain and
-                                // the reorder handle elsewhere this session.
-                                // No `is_pointer_button_down_on_by` exists on
-                                // `Response`, so the primary button's own
-                                // global down-state stands in for it.
-                                if name_response.is_pointer_button_down_on()
-                                    && ui.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary))
-                                    && !name_response.dragged_by(egui::PointerButton::Primary)
-                                {
-                                    let now = ui.input(|inp| inp.time);
-                                    match self.track_long_press {
-                                        Some((idx, start)) if idx == i => {
-                                            if now - start >= LONG_PRESS_SECONDS {
-                                                self.renaming_track = Some(i);
-                                                self.rename_buffer = track.name.clone();
-                                                self.rename_needs_focus = true;
-                                                self.track_long_press = None;
-                                            }
-                                        }
-                                        _ => self.track_long_press = Some((i, now)),
-                                    }
-                                } else if self.track_long_press.map(|(idx, _)| idx) == Some(i) {
-                                    self.track_long_press = None;
-                                }
-                            } else {
-                                // Instrument and Bus share the name button;
-                                // only an empty Instrument slot's highlight
-                                // falls back to neutral grey.
-                                let highlight = track_color(track);
-                                let name_response = draw_track_name_button(ui, selected == Some(i), highlight, &truncate_label(&track.name, NAME_MAX_CHARS));
-                                // An empty Instrument track's name button picks a
-                                // plugin through a combo-box-style popup.
-                                let is_empty_instrument = track.kind == crate::TrackKind::Instrument && matches!(track.slot, InstrumentSlot::Empty);
-                                let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
-                                let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
-                                if shift_clicked {
-                                    self.renaming_track = Some(i);
-                                    self.rename_buffer = track.name.clone();
-                                    self.rename_needs_focus = true;
-                                    actions.select_track_idx = Some(i);
-                                } else if is_empty_instrument {
-                                    if name_response.clicked() || name_response.double_clicked() {
-                                        actions.select_track_idx = Some(i);
-                                        ui.memory_mut(|m| m.open_popup(instrument_popup_id));
-                                    }
-                                } else if track.kind != crate::TrackKind::Instrument {
-                                        // Bus has no user-facing editor: a
-                                        // click just selects.
-                                    if name_response.clicked() || name_response.double_clicked() {
-                                        actions.select_track_idx = Some(i);
-                                    }
-                                } else {
-                                    // The reference select-then-open shape
-                                    // every other track kind's name button
-                                    // now also goes through.
-                                    match select_or_open(&name_response, selected == Some(i)) {
-                                        SelectOpen::Open => {
-                                            actions.select_track_idx = Some(i);
-                                            actions.open_and_focus = Some(i);
-                                        }
-                                        SelectOpen::Select => actions.select_track_idx = Some(i),
-                                        SelectOpen::None => {}
-                                    }
-                                }
-                                if is_empty_instrument {
-                                    picker_popup(ui, instrument_popup_id, &name_response, 160.0, |ui| {
-                                        instrument_picker_ui(ui, &self.available_plugins, false, |slot| actions.change_instrument_action = Some((i, slot)));
-                                    });
-                                }
-                                draw_track_context_menu(
-                                    &name_response,
-                                    || {
-                                        self.renaming_track = Some(i);
-                                        self.rename_buffer = track.name.clone();
-                                        self.rename_needs_focus = true;
-                                    },
-                                    || actions.remove_track_idx = Some(i),
-                                    |ui| match track.kind {
-                                        crate::TrackKind::Instrument => {
-                                            ui.separator();
-                                            ui.menu_button("Change Instrument", |ui| {
-                                                instrument_picker_ui(ui, &self.available_plugins, true, |slot| actions.change_instrument_action = Some((i, slot)));
-                                            });
-                                        }
-                                        crate::TrackKind::Bus => {
-                                            ui.separator();
-                                            if ui.button("Clear incoming connections").on_hover_text("Unbind every other track currently routed into this bus").clicked() {
-                                                actions.clear_incoming_connections_for = Some(track.id);
-                                                ui.close_menu();
-                                            }
-                                        }
-                                        _ => {}
-                                    },
-                                );
-                                // Long-press (without dragging) to rename.
-                                // `is_pointer_button_down_on`/`dragged` are
-                                // both button-agnostic (egui's own
-                                // `PointerEvent::Pressed`/`Released` match
-                                // arms ignore which button entirely), so a
-                                // middle-click-and-hold here would otherwise
-                                // arm and eventually fire this rename timer
-                                // too -- the same class of bug already fixed
-                                // for the clip lane, the Effects chain and
-                                // the reorder handle elsewhere this session.
-                                // No `is_pointer_button_down_on_by` exists on
-                                // `Response`, so the primary button's own
-                                // global down-state stands in for it.
-                                if name_response.is_pointer_button_down_on()
-                                    && ui.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary))
-                                    && !name_response.dragged_by(egui::PointerButton::Primary)
-                                {
-                                    let now = ui.input(|inp| inp.time);
-                                    match self.track_long_press {
-                                        Some((idx, start)) if idx == i => {
-                                            if now - start >= LONG_PRESS_SECONDS {
-                                                self.renaming_track = Some(i);
-                                                self.rename_buffer = track.name.clone();
-                                                self.rename_needs_focus = true;
-                                                self.track_long_press = None;
-                                            }
-                                        }
-                                        _ => self.track_long_press = Some((i, now)),
-                                    }
-                                } else if self.track_long_press.map(|(idx, _)| idx) == Some(i) {
-                                    self.track_long_press = None;
-                                }
-                            }
-
-                        // Mute (top) and Solo (bottom) stacked into the footprint
-                        // the single Mute button used to have. Mute lights red
-                        // whenever the track is silent for either reason
-                        // (`Track::effective_muted`); Solo lights green only
-                        // while this track's own toggle is on.
-                            const MUTE_BTN_HEIGHT: f32 = 15.0; // ~45% shorter than KNOB_SIZE (28px)
-                            const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
-                            const MUTE_SOLO_FONT_SIZE: f32 = 8.0; // ~40% smaller than the default button text
-                        // `allocate_ui_with_layout`, not `ui.scope`: the row's
-                        // `horizontal_centered` can only center a child whose rect
-                        // it pre-computes; `ui.scope` handed the full row height
-                        // and painted top-anchored. An Automation track reserves
-                        // the space and draws nothing (not an early return: it
-                        // still has a lane).
-                            if !track_shows_mute_solo(track.kind) {
-                                ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
-                            } else {
-                                ui.allocate_ui_with_layout(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                // A plain `Button` floors its size at `interact_size`
-                                // and pads by `button_padding`, so the stacked pair
-                                // grew past `KNOB_SIZE` and broke row alignment.
-                                // Zeroing both lets the requested sizes win.
-                                    ui.spacing_mut().interact_size = egui::Vec2::ZERO;
-                                    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                                    ui.vertical(|ui| {
-                                        if daw_toggle_button(
-                                            ui,
-                                            egui::vec2(MUTE_COL_WIDTH, MUTE_BTN_HEIGHT),
-                                            track.effective_muted(),
-                                            "M",
-                                            Some(MUTE_SOLO_FONT_SIZE),
-                                            theme::palette().mute_active,
-                                        )
-                                        .on_hover_text("Mute")
-                                        .clicked()
-                                        {
-                                            track.muted = !track.muted;
-                                            actions.select_track_idx = Some(i);
-                                        }
-                                        if daw_toggle_button(
-                                            ui,
-                                            egui::vec2(MUTE_COL_WIDTH, SOLO_BTN_HEIGHT),
-                                            track.solo,
-                                            "S",
-                                            Some(MUTE_SOLO_FONT_SIZE),
-                                            theme::palette().active_note,
-                                        )
-                                        .on_hover_text("Solo")
-                                        .clicked()
-                                        {
-                                            actions.solo_clicked_idx = Some(i);
-                                            actions.select_track_idx = Some(i);
-                                        }
-                                    });
-                                });
-                            }
-
-                            if track.kind == crate::TrackKind::Bus {
-                            // A Bus has no lane: a plain clickable placeholder.
-                                let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
-                                let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click());
-                                lane_rect_for_row = Some(lane_rect);
-                                ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
-                                if lane_response.clicked() {
-                                    actions.select_track_idx = Some(i);
-                                }
-                                return;
-                            }
-
-                            // The full `ROW_HEIGHT`: a filled rectangle a few px
-                            // short leaves a visible seam between rows.
-                            let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
-                            let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
-                            lane_rect_for_row = Some(lane_rect);
-                            let resize_id = lane_response.id.with("instance_resize");
-
-                            // Resize cursor near an instance's edge, hovering or
-                            // mid-resize. True for a Sample or Recording
-                            // track alike -- both place and interact with
-                            // sample clips on their lane identically.
-                            let is_sample_track = track.kind.supports_sample_clips();
-                            // An Automation instance has no edge-resize gesture yet:
-                            // body-drag only.
-                            let is_automation_track = track.kind == crate::TrackKind::Automation;
-                            let resizing_now = !is_automation_track && lane_response.dragged_by(egui::PointerButton::Primary) && ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten().is_some();
-                            let near_edge = resizing_now
-                                || (lane_response
-                                        .hover_pos()
-                                        .map(|pos| {
-                                            let hit = if is_automation_track {
-                                                hit_test_edges(&track.automation_instances, |inst| inst.effective_length(&self.automation_library), view, lane_rect, pos)
-                                            } else if is_sample_track {
-                                                hit_test_edges(&track.sample_instances, |inst| inst.length_beats(&self.sample_library), view, lane_rect, pos)
-                                            } else {
-                                                hit_test_edges(&track.midi_instances, |inst| inst.effective_length(&self.midi_library, beats_per_bar_val), view, lane_rect, pos)
-                                            };
-                                            matches!(hit, Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_)))
-                                        })
-                                        .unwrap_or(false));
-                            if near_edge {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                            }
-
-                            // Automation-only hover cursor, same priority as the
-                            // press/click gestures below: an interior or end
-                            // point wins (overriding the edge cursor just set
-                            // above, exactly like an interior point already
-                            // does -- an end point coincides with the edge in
-                            // the common untrimmed case, so it must win the
-                            // same way to be grabbable at all), the curve
-                            // itself hints the double-click-to-add gesture
-                            // otherwise. Same hit tests a press would use, so
-                            // what lights up is what a click would grab.
-                            if is_automation_track {
-                                if let Some(pos) = lane_response.hover_pos() {
-                                    if let Some((_, clip, map)) = automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos) {
-                                        let beat_to_x = |t: f32| map.beat_to_x(t);
-                                        let value_to_y = |v: f32| map.value_to_y(v);
-                                        let near_point = super::automation_ui::interior_point_near(&clip.points, &beat_to_x, &value_to_y, pos, super::automation_ui::LANE_POINT_HIT_RADIUS).is_some()
-                                            || super::automation_ui::end_point_near(&clip.points, map.window(), &beat_to_x, &value_to_y, Some(pos)).is_some();
-                                        let near_curve = !near_point && super::automation_ui::curve_distance(clip, &beat_to_x, &value_to_y, pos) <= super::automation_ui::LANE_LINE_HIT_DISTANCE;
-                                        if near_point || (near_curve && !near_edge) {
-                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Double-click is kind-specific: open the clip's own
-                            // editor (Sampler, automation editor or piano roll),
-                            // or on empty space start a new clip where the kind
-                            // has one to start. Single click and right-click
-                            // below are the same for every kind.
-                            let lane_kind = track.lane_clip_kind();
-                            // A MIDI clip on a track with no instrument could
-                            // never sound, so nothing is placed there.
-                            let can_place_here = lane_kind != ClipKind::Midi || !matches!(track.slot, InstrumentSlot::Empty);
-                            if lane_response.double_clicked() {
-                                if let Some(pos) = lane_response.interact_pointer_pos() {
-                                    let beat = view.x_to_beat(lane_rect, pos.x);
-                                    match lane_kind {
-                                        ClipKind::Sample => {
-                                            if let Some((_, ClipRef::Sample(sample_id))) = libs.hit(track, lane_kind, beat) {
-                                                actions.open_sampler_for = Some((i, sample_id));
-                                                actions.select_track_idx = Some(i);
-                                                actions.open_and_focus = Some(i);
-                                            }
-                                        }
-                                        // Near the curve and off every point adds a
-                                        // point; anywhere else on a clip (a point
-                                        // included) opens the editor.
-                                        ClipKind::Automation => {
-                                            if let Some((inst, clip, map)) = automation_instance_at(view, lane_rect, &track.automation_instances, libs.automation, pos) {
-                                                let snap_step = effective_snap.then(|| self.grid_division.max(1));
-                                                match classify_automation_double_click(clip, &map, pos, snap_step) {
-                                                    AutomationDoubleClickOutcome::AddPoint { time_beats, value } => {
-                                                        actions.automation_point_edit = Some(AutomationPointEdit::Insert { clip_id: inst.clip_id, time_beats, value });
-                                                    }
-                                                    AutomationDoubleClickOutcome::OpenEditor => {
-                                                        actions.open_automation_editor_for = Some(inst.clip_id);
-                                                    }
-                                                }
-                                            } else {
-                                                actions.place_new_automation_at = Some((i, beat.max(0.0)));
-                                            }
-                                            actions.select_track_idx = Some(i);
-                                        }
-                                        ClipKind::Midi => match libs.hit(track, lane_kind, beat) {
-                                            Some((_, clip)) => {
-                                                if let ClipRef::Midi(midi_id) = clip {
-                                                    actions.open_piano_roll_for = Some(midi_id);
-                                                }
-                                                actions.select_track_idx = Some(i);
-                                            }
-                                            None if can_place_here => {
-                                                actions.place_new_midi_at = Some((i, beat));
-                                                actions.select_track_idx = Some(i);
-                                            }
-                                            None => {}
-                                        },
-                                    }
-                                }
-                            } else if lane_response.clicked() {
-                                // Shift-click a placement: rename its library clip.
-                                // Click one: select and load it onto the cursor.
-                                // Click empty space: select, and stamp the loaded
-                                // clip there if it's this lane's kind -- the one
-                                // deliberate exception to "a single click never
-                                // creates content" (a new clip is double-click's
-                                // job).
-                                let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                let beat = lane_response.interact_pointer_pos().map(|pos| view.x_to_beat(lane_rect, pos.x));
-                                let hit = beat.and_then(|beat| libs.hit(track, lane_kind, beat));
-                                match (shift_clicked, hit) {
-                                    (true, Some((_, clip))) => {
-                                        actions.start_rename_clip = Some((clip, libs.name(clip).unwrap_or_default()));
-                                    }
-                                    (false, Some((_, clip))) => {
-                                        self.loaded_clip = Some(clip);
-                                        actions.select_track_idx = Some(i);
-                                    }
-                                    (false, None) => {
-                                        if let (Some(loaded), Some(beat)) = (self.loaded_clip, beat) {
-                                            if loaded.kind() == lane_kind && can_place_here {
-                                                actions.place_loaded_at = Some((i, beat, loaded));
-                                            }
-                                        }
-                                        actions.select_track_idx = Some(i);
-                                    }
-                                    (true, None) => actions.select_track_idx = Some(i),
-                                }
-                            }
-                            // Right-click a placement: remove just it; the library
-                            // clip and other placements are untouched. On an
-                            // automation lane an interior point under the click
-                            // wins, deleting only that point.
-                            if lane_response.secondary_clicked() {
-                                if let Some(pos) = lane_response.interact_pointer_pos() {
-                                    let point_hit = if lane_kind == ClipKind::Automation {
-                                        automation_instance_at(view, lane_rect, &track.automation_instances, libs.automation, pos).and_then(|(inst, clip, map)| {
-                                            let beat_to_x = |t: f32| map.beat_to_x(t);
-                                            let value_to_y = |v: f32| map.value_to_y(v);
-                                            super::automation_ui::interior_point_near(&clip.points, &beat_to_x, &value_to_y, pos, super::automation_ui::LANE_POINT_HIT_RADIUS)
-                                                .map(|point_id| (inst.clip_id, point_id))
-                                        })
-                                    } else {
-                                        None
-                                    };
-                                    if let Some((clip_id, point_id)) = point_hit {
-                                        actions.automation_point_edit = Some(AutomationPointEdit::Delete { clip_id, point_id });
-                                    } else if let Some((instance_id, _)) = libs.hit(track, lane_kind, view.x_to_beat(lane_rect, pos.x)) {
-                                        actions.remove_instance = Some((i, lane_kind, instance_id));
-                                    }
-                                }
-                            }
-                            // Drag off an instance's body: cross-track move via
-                            // `self.dragging`. Drag off an edge: trim in place, tracked
-                            // in `ui.memory()` and applied live. On an Automation
-                            // lane, an interior point under the press wins first
-                            // (gesture priority 1 of 3, `plans/20260919.
-                            // WaveformLodAndInlineAutomation.md` Part B), tracked
-                            // the same way as the resize state below.
-                            let point_drag_id = lane_response.id.with("automation_point_drag");
-                            let segment_drag_id = lane_response.id.with("automation_segment_drag");
-                            // Middle-mouse over a clip/lane must pan the view
-                            // (`apply_timeline_pan`, above), never pick up or
-                            // resize anything underneath the cursor --
-                            // `Response::dragged`/`drag_started` are button-
-                            // agnostic by default (reported live; same class
-                            // of bug already fixed in `effects_ui.rs`'s own
-                            // reorder-drag), so every site below is scoped
-                            // to `PointerButton::Primary` explicitly.
-                            if lane_response.drag_started_by(egui::PointerButton::Primary) {
-                                // Classify the drag from the press point, not
-                                // `interact_pointer_pos()`: by the time `drag_started`
-                                // fires the pointer has moved past the drag threshold,
-                                // enough to push an edge grab outside `EDGE_PX`.
-                                let press_pos = ui.input(|inp| inp.pointer.press_origin()).or_else(|| lane_response.interact_pointer_pos());
-                                // Resolved once, shared by the point check below and
-                                // the curve/segment check further down, so both agree
-                                // on exactly the same instance/clip/mapping a press
-                                // landed on.
-                                let automation_press_hit = press_pos
-                                    .filter(|_| is_automation_track)
-                                    .and_then(|pos| automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos).map(|(inst, clip, map)| (pos, inst, clip, map)));
-                                // `(instance_id, point_id, value_only)`: an interior
-                                // grab moves both time and value; a first/last grab
-                                // (`end_point_near`) is value-only, `move_point`'s own
-                                // last-point time-drag being a library-wide
-                                // `length_beats` resize that would collide with the
-                                // lane's separate, placement-level edge-drag on the
-                                // same pixels (`plans/20260919.
-                                // WaveformLodAndInlineAutomation.md` Part C).
-                                let point_press: Option<(u64, u64, bool)> = automation_press_hit
-                                    .as_ref()
-                                    .and_then(|(pos, inst, clip, map)| {
-                                        let beat_to_x = |t: f32| map.beat_to_x(t);
-                                        let value_to_y = |v: f32| map.value_to_y(v);
-                                        if let Some(hit) = super::automation_ui::classify_automation_press(&clip.points, map.window(), &beat_to_x, &value_to_y, Some(*pos)) {
-                                            return Some((inst.id, hit.point_id, false));
-                                        }
-                                        super::automation_ui::end_point_near(&clip.points, map.window(), &beat_to_x, &value_to_y, Some(*pos))
-                                            .map(|point_id| (inst.id, point_id, true))
-                                    });
-                                // Always written, `None` included, so a later body/
-                                // resize drag on the same response id can't inherit
-                                // a stale point grab.
-                                ui.memory_mut(|m| m.data.insert_temp(point_drag_id, point_press));
-                                if point_press.is_none() {
-                                    // One classifier for every kind (`classify_press`):
-                                    // a body press starts a cross-track drag (Ctrl:
-                                    // of a fresh copy), an edge press a resize. Only
-                                    // reached when priority 1 (a point grab) above
-                                    // didn't already win this press.
-                                    let action = match lane_kind {
-                                        ClipKind::Automation => classify_press(&track.automation_instances, |inst| inst.effective_length(libs.automation), view, lane_rect, press_pos),
-                                        ClipKind::Sample => classify_press(&track.sample_instances, |inst| inst.length_beats(libs.sample), view, lane_rect, press_pos),
-                                        ClipKind::Midi => classify_press(&track.midi_instances, |inst| inst.effective_length(libs.midi, beats_per_bar_val), view, lane_rect, press_pos),
-                                    };
-                                    // Priority 3: a `Body` classification the generic
-                                    // classifier returned might actually land on the
-                                    // curve itself. This always loses to an edge --
-                                    // `classify_press` already tests edges before body
-                                    // containment (`hit_test_edges`) -- so it only ever
-                                    // overrides a `Body` outcome, never a `Resize`.
-                                    let segment_press: Option<(u64, u64)> = match &action {
-                                        Some(PressAction::Body { .. }) => automation_press_hit.as_ref().and_then(|(pos, inst, clip, map)| {
-                                            let beat_to_x = |t: f32| map.beat_to_x(t);
-                                            let value_to_y = |v: f32| map.value_to_y(v);
-                                            let near_curve = super::automation_ui::curve_distance(clip, &beat_to_x, &value_to_y, *pos) <= super::automation_ui::LANE_LINE_HIT_DISTANCE;
-                                            near_curve
-                                                .then(|| super::automation_ui::segment_at(&clip.points, map.window(), map.x_to_beat(pos.x)))
-                                                .flatten()
-                                                .map(|left_point_id| (inst.id, left_point_id))
-                                        }),
-                                        _ => None,
-                                    };
-                                    // Always written, `None` included, same reasoning
-                                    // as `point_drag_id` above.
-                                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, segment_press));
-                                    if segment_press.is_some() {
-                                        // Priority 3 already won this press: no edge/
-                                        // body gesture to remember for it.
-                                        ui.memory_mut(|m| m.data.insert_temp(resize_id, None::<InstanceDragState>));
-                                    } else {
-                                        let resize_state = match action {
-                                            Some(PressAction::Body { id, grab_offset_beats }) => {
-                                                let mut instance_id = id;
-                                                if ui.input(|inp| inp.modifiers.command) {
-                                                    // Ctrl+drag: leave the original and drag a
-                                                    // fresh copy whose id is predicted here
-                                                    // (a direct field read; the loop's borrow
-                                                    // of `self.tracks` rules out a method).
-                                                    if let Some(copy) = track.clip_instance_copy(lane_kind, id) {
-                                                        instance_id = match lane_kind {
-                                                            ClipKind::Midi => self.next_midi_instance_id,
-                                                            ClipKind::Sample => self.next_sample_instance_id,
-                                                            ClipKind::Automation => self.next_automation_instance_id,
-                                                        };
-                                                        actions.duplicate_to_create = Some((i, instance_id, copy));
-                                                    }
-                                                }
-                                                self.dragging = Some(DragPayload::Instance { kind: lane_kind, source_track_idx: i, instance_id, grab_offset_beats });
-                                                None
-                                            }
-                                            Some(PressAction::Resize(state)) => Some(state),
-                                            None => None,
-                                        };
-                                        // Always written, `None` included, so a body drag
-                                        // can't inherit stale resize state.
-                                        ui.memory_mut(|m| m.data.insert_temp(resize_id, resize_state));
-                                    }
-                                } else {
-                                    // Priority 1 already won this press: no edge/body/
-                                    // segment gesture to remember for it.
-                                    ui.memory_mut(|m| m.data.insert_temp(resize_id, None::<InstanceDragState>));
-                                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, None::<(u64, u64)>));
-                                }
-                            }
-                            if lane_response.dragged_by(egui::PointerButton::Primary) {
-                                if let Some(Some((instance_id, point_id, value_only))) = ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id)) {
-                                    // Priority 1: an interior or end point drag in
-                                    // progress. Recomputed fresh each frame from the
-                                    // grabbed instance's *current* geometry rather
-                                    // than memoized at press time -- stable
-                                    // throughout the drag, since a lane point-drag
-                                    // never touches the placement itself (an interior
-                                    // point moves in time and value but never changes
-                                    // the clip's own length; an end point moves in
-                                    // value only, `value_only`, and never in time at
-                                    // all).
-                                    if let Some(pos) = ui.input(|inp| inp.pointer.interact_pos()) {
-                                        if let Some(inst) = track.automation_instances.iter().find(|c| c.id == instance_id) {
-                                            if let Some(clip_rect) = automation_instance_rect(view, lane_rect, inst, &self.automation_library) {
-                                                let map = AutomationLaneMap::new(clip_rect, inst.trim_start, inst.effective_length(&self.automation_library));
-                                                let snap_step = effective_snap.then(|| self.grid_division.max(1));
-                                                let value = super::automation_ui::snap_value(map.y_to_value(pos.y), snap_step.is_some());
-                                                actions.automation_point_edit = Some(if value_only {
-                                                    AutomationPointEdit::MoveValueOnly {
-                                                        clip_id: inst.clip_id,
-                                                        point_id,
-                                                        value,
-                                                        first_frame: lane_response.drag_started_by(egui::PointerButton::Primary),
-                                                    }
-                                                } else {
-                                                    let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap_step);
-                                                    AutomationPointEdit::Move {
-                                                        clip_id: inst.clip_id,
-                                                        point_id,
-                                                        time_beats,
-                                                        value,
-                                                        first_frame: lane_response.drag_started_by(egui::PointerButton::Primary),
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    }
-                                } else if let Some(Some((instance_id, left_point_id))) = ui.memory(|m| m.data.get_temp::<Option<(u64, u64)>>(segment_drag_id)) {
-                                    // Priority 3: bending a segment's tension by
-                                    // dragging the curve itself -- reuses the
-                                    // editor's own `bend_segment` (`ui/automation_
-                                    // ui.rs`) so the mouse-follows-slope direction
-                                    // rule holds here too, by construction.
-                                    if let Some(inst) = track.automation_instances.iter().find(|c| c.id == instance_id) {
-                                        if let Some(clip_rect) = automation_instance_rect(view, lane_rect, inst, &self.automation_library) {
-                                            let map = AutomationLaneMap::new(clip_rect, inst.trim_start, inst.effective_length(&self.automation_library));
-                                            let delta_y_px = ui.input(|inp| inp.pointer.delta().y);
-                                            actions.automation_point_edit = Some(AutomationPointEdit::Bend {
-                                                clip_id: inst.clip_id,
-                                                left_point_id,
-                                                delta_y_px,
-                                                height_px: map.usable_height(),
-                                                first_frame: lane_response.drag_started_by(egui::PointerButton::Primary),
-                                            });
-                                        }
-                                    }
-                                } else if let Some(state) = ui.memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id)).flatten() {
-                                    if let (Some(press), Some(cur)) = (ui.input(|inp| inp.pointer.press_origin()), ui.input(|inp| inp.pointer.interact_pos())) {
-                                        let delta_beats = (cur.x - press.x) / lane_rect.width() * view.visible_beats();
-                                        // The same trim/extend for every kind; both pin
-                                        // the length, and either may stretch past the
-                                        // content (silence / the last value follows).
-                                        if is_automation_track {
-                                            apply_resize(&mut track.automation_instances, &state, delta_beats, self.grid_division, effective_snap);
-                                        } else if is_sample_track {
-                                            apply_resize(&mut track.sample_instances, &state, delta_beats, self.grid_division, effective_snap);
-                                        } else {
-                                            apply_resize(&mut track.midi_instances, &state, delta_beats, self.grid_division, effective_snap);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Hide a dragged instance in its old spot; the landing
-                            // preview under the cursor is the one shadow.
-                            let dragging_this_instance = match &self.dragging {
-                                Some(DragPayload::Instance { kind: ClipKind::Midi, source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
-                                _ => None,
-                            };
-                            let lane_instances: std::borrow::Cow<[MidiClipInstance]> = match dragging_this_instance {
-                                Some(hide_id) => std::borrow::Cow::Owned(track.midi_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
-                                None => std::borrow::Cow::Borrowed(&track.midi_instances),
-                            };
-                            let dragging_this_sample = match &self.dragging {
-                                Some(DragPayload::Instance { kind: ClipKind::Sample, source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
-                                _ => None,
-                            };
-                            let lane_sample_instances: std::borrow::Cow<[SampleClipInstance]> = match dragging_this_sample {
-                                Some(hide_id) => std::borrow::Cow::Owned(track.sample_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
-                                None => std::borrow::Cow::Borrowed(&track.sample_instances),
-                            };
-                            let dragging_this_automation = match &self.dragging {
-                                Some(DragPayload::Instance { kind: ClipKind::Automation, source_track_idx, instance_id, .. }) if *source_track_idx == i => Some(*instance_id),
-                                _ => None,
-                            };
-                            let lane_automation_instances: std::borrow::Cow<[AutomationClipInstance]> = match dragging_this_automation {
-                                Some(hide_id) => std::borrow::Cow::Owned(track.automation_instances.iter().filter(|inst| inst.id != hide_id).cloned().collect()),
-                                None => std::borrow::Cow::Borrowed(&track.automation_instances),
-                            };
-                            // A MIDI clip on an Instrument track derives its color
-                            // from the track's name.
-                            let midi_color_prefix: Option<String> =
-                                (track.kind == crate::TrackKind::Instrument).then(|| track.name.chars().take(2).collect());
-                            draw_lane(
-                                ui.painter(),
-                                lane_rect,
+                            actions.seek_to = draw_ruler(
+                                ui,
+                                ruler_rect,
                                 self.time_sig_num,
                                 total_bars.ceil() as u32,
-                                self.grid_division,
                                 view,
                                 self.playhead_beats,
                                 self.playing,
-                                &lane_instances,
-                                &self.midi_library,
-                                &lane_sample_instances,
-                                &self.sample_library,
-                                &lane_automation_instances,
-                                &self.automation_library,
-                                track_color(track),
-                                selected == Some(i),
-                                midi_color_prefix.as_deref(),
                                 &visuals,
-                                pointer_pos,
+                            );
+                        });
+
+                        let selected = self.selected_track;
+                        let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
+                        let mut row = RowCtx {
+                            view,
+                            visuals: &visuals,
+                            libs: &libs,
+                            selected,
+                            effective_snap,
+                            grid_division: self.grid_division,
+                            time_sig_num: self.time_sig_num,
+                            total_bars,
+                            beats_per_bar: beats_per_bar_val,
+                            playhead_beats: self.playhead_beats,
+                            playing: self.playing,
+                            recording: self.recording,
+                            ui_time: self.ui_time,
+                            tempo_bpm: self.tempo_bpm,
+                            pointer_pos,
+                            pointer_released,
+                            dragging_clip_len,
+                            dragging_grab_offset_beats,
+                            next_midi_instance_id: self.next_midi_instance_id,
+                            next_sample_instance_id: self.next_sample_instance_id,
+                            next_automation_instance_id: self.next_automation_instance_id,
+                            automation_target_params: &automation_target_params,
+                            last_touched_target: last_touched_target.as_ref(),
+                            input_sources: &self.input_sources,
+                            bound_input_picks: &bound_input_picks,
+                            available_plugins: &self.available_plugins,
+                            active_takes: &self.active_takes,
+                            dragging: &mut self.dragging,
+                            loaded_clip: &mut self.loaded_clip,
+                            renaming_track: &mut self.renaming_track,
+                            rename_buffer: &mut self.rename_buffer,
+                            rename_needs_focus: &mut self.rename_needs_focus,
+                            track_long_press: &mut self.track_long_press,
+                            actions: &mut actions,
+                        };
+                        for (i, track) in self.tracks.iter_mut().enumerate() {
+                            row::draw_row_background(ui, i, track, &mut row);
+                            let mut lane_rect_for_row = None;
+                            let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                                row::draw_row_header(ui, i, track, &mut row);
+                                lane_rect_for_row =
+                                    Some(row::draw_track_lane(ui, i, track, &mut row));
+                            });
+                            row::draw_row_drop_targets(
+                                ui,
+                                i,
+                                row_rect,
+                                lane_rect_for_row,
+                                &mut row,
+                            );
+                        }
+
+                        // The "add track" slot sits right after the last track: no
+                        // border, no lane, just the button aligned with a real row's
+                        // name column.
+                        let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                            ui.allocate_exact_size(
+                                egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE),
+                                egui::Sense::hover(),
+                            );
+                            ui.allocate_exact_size(
+                                egui::vec2(KNOB_SIZE, KNOB_SIZE),
+                                egui::Sense::hover(),
                             );
 
-                            // A live take in progress: a growing placeholder
-                            // (no real library sample exists until it's
-                            // stopped) with its own live waveform, folded
-                            // by the take writer as it writes (`plans/
-                            // 20260919.WaveformLodAndInlineAutomation.md`
-                            // Part A) -- the same column drawing a placed
-                            // sample clip's stored overview uses.
-                            if let Some(take) = self.active_takes.get(&track.id) {
-                                let frames = take.writer.frames_written();
-                                let length_beats = (take_writer::frames_to_beats(
-                                    frames,
-                                    take.sample_rate,
-                                    self.tempo_bpm,
-                                ) - take.trim_start_beats)
-                                    .max(0.02);
-                                let x0 = view.beat_to_x(lane_rect, take.start_beat);
-                                let x1 = view.beat_to_x(lane_rect, take.start_beat + length_beats);
-                                let rect = egui::Rect::from_min_max(
-                                    egui::pos2(x0, lane_rect.top() + 2.0),
-                                    egui::pos2(x1.max(x0 + 1.0), lane_rect.bottom() - 1.0),
-                                );
-                                let painter = ui.painter().with_clip_rect(lane_rect);
-                                painter.rect_filled(rect, 2.0, theme::palette().record_active.gamma_multiply(0.55));
-                                let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
-                                take.writer.with_buckets_so_far(|buckets| {
-                                    draw_clip_waveform(
-                                        &painter,
-                                        view,
-                                        lane_rect,
-                                        rect,
-                                        take.start_beat,
-                                        take.trim_start_beats,
-                                        take.trim_start_beats,
-                                        take.trim_start_beats + length_beats,
-                                        60.0 / self.tempo_bpm.max(1.0),
-                                        buckets,
-                                        take.writer.buckets_per_second(),
-                                        channels,
-                                        egui::Color32::WHITE.gamma_multiply(0.8),
-                                    )
-                                });
-                                painter.text(
-                                    rect.left_top() + egui::vec2(3.0, 1.0),
-                                    egui::Align2::LEFT_TOP,
-                                    "⏺ REC",
-                                    egui::FontId::proportional(10.0),
-                                    egui::Color32::WHITE,
-                                );
-                                ui.ctx().request_repaint();
+                            let response = ui.add_sized(
+                                [NAME_COL_WIDTH, KNOB_SIZE],
+                                egui::Button::new("+ Add track"),
+                            );
+                            let popup_id = ui.make_persistent_id("add_track_popup");
+                            if response.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(popup_id));
                             }
-
-                            let dragging_accepted_here = self.dragging.as_ref().is_some_and(|payload| track_accepts_clip_drop(track.kind, payload));
-                            if dragging_accepted_here {
-                                if let Some(pos) = pointer_pos {
-                                    if lane_rect.contains(pos) {
-                                        ui.painter().rect_stroke(lane_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                    // The dragged clip's exact landing spot, computed
-                                    // as `move_midi_clip` will on release.
-                                        if let Some(len) = dragging_clip_len {
-                                    // Keep the grab point under the cursor.
-                                            let raw_beat = view.x_to_beat(lane_rect, pos.x) - dragging_grab_offset_beats;
-                                            let snapped = snap_beat(raw_beat.max(0.0), self.grid_division, effective_snap);
-                                            let x0 = view.beat_to_x(lane_rect, snapped);
-                                            let x1 = view.beat_to_x(lane_rect, snapped + len);
-                                            let preview_rect =
-                                                egui::Rect::from_min_max(egui::pos2(x0, lane_rect.top() + 2.0), egui::pos2(x1, lane_rect.bottom() - 1.0));
-                                            let preview_painter = ui.painter().with_clip_rect(lane_rect);
-                                            preview_painter.rect_filled(preview_rect, 2.0, theme::palette().midi_clip_fill.gamma_multiply(0.55));
-                                            preview_painter.rect_stroke(preview_rect, 2.0, egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill));
-                                        }
-                                        if pointer_released {
-                                            actions.drop_target = Some((i, lane_rect));
-                                        }
-                                    }
+                            picker_popup(ui, popup_id, &response, 160.0, |ui| {
+                                // A bare "+ Instrument track"; picking a plugin is the
+                                // empty track's name button's job.
+                                if ui.button("+ Instrument track").clicked() {
+                                    actions.new_track_slot =
+                                        Some(PickedInstrument::EmptyInstrument);
                                 }
-                            }
+                                if ui.button("+ Samples track").clicked() {
+                                    actions.new_track_slot = Some(PickedInstrument::Sample);
+                                }
+                                if ui.button("+ Recording track").clicked() {
+                                    actions.new_track_slot = Some(PickedInstrument::Recording);
+                                }
+                                if ui.button("+ Automation track").clicked() {
+                                    actions.new_track_slot = Some(PickedInstrument::Automation);
+                                }
+                                if ui.button("+ Bus").clicked() {
+                                    actions.new_track_slot = Some(PickedInstrument::Bus);
+                                }
+                            });
                         });
 
-                    // A sample/instrument/effect drop lands anywhere on the row,
-                    // not just the lane; the lane itself is handled above.
-                        if let Some(payload) = &self.dragging {
-                            let wants_whole_row = matches!(payload, DragPayload::Wav(_) | DragPayload::Plugin(_));
-                            if wants_whole_row {
-                                if let Some(pos) = pointer_pos {
-                                    let in_lane = lane_rect_for_row.is_some_and(|r| r.contains(pos));
-                                    if row_rect.contains(pos) && !in_lane {
-                                        ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                        if pointer_released {
-                                            actions.drop_target = Some((i, lane_rect_for_row.unwrap_or(row_rect)));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                    // Track reordering applies live as the drag crosses rows.
-                        if let Some(DragPayload::TrackReorder { from_idx }) = &self.dragging {
+                        // Still a full-row drop target; only the static border went.
+                        if self.dragging.is_some() {
                             if let Some(pos) = pointer_pos {
-                                if row_rect.contains(pos) {
-                                    ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                    if *from_idx != i {
-                                        actions.reorder_target = Some((*from_idx, i));
+                                if add_rect.contains(pos) {
+                                    ui.painter().rect_stroke(
+                                        add_rect.shrink(3.0),
+                                        4.0,
+                                        egui::Stroke::new(
+                                            2.0_f32,
+                                            theme::palette().drag_drop_highlight,
+                                        ),
+                                    );
+                                    if pointer_released {
+                                        actions.drop_on_add_slot = true;
                                     }
                                 }
                             }
                         }
-                    }
-
-            // The "add track" slot sits right after the last track: no
-            // border, no lane, just the button aligned with a real row's
-            // name column.
-                    let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                        ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::hover());
-                        ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
-
-                        let response = ui.add_sized([NAME_COL_WIDTH, KNOB_SIZE], egui::Button::new("+ Add track"));
-                        let popup_id = ui.make_persistent_id("add_track_popup");
-                        if response.clicked() {
-                            ui.memory_mut(|m| m.toggle_popup(popup_id));
-                        }
-                        picker_popup(ui, popup_id, &response, 160.0, |ui| {
-                            // A bare "+ Instrument track"; picking a plugin is the
-                            // empty track's name button's job.
-                            if ui.button("+ Instrument track").clicked() {
-                                actions.new_track_slot = Some(PickedInstrument::EmptyInstrument);
-                            }
-                            if ui.button("+ Samples track").clicked() {
-                                actions.new_track_slot = Some(PickedInstrument::Sample);
-                            }
-                            if ui.button("+ Recording track").clicked() {
-                                actions.new_track_slot = Some(PickedInstrument::Recording);
-                            }
-                            if ui.button("+ Automation track").clicked() {
-                                actions.new_track_slot = Some(PickedInstrument::Automation);
-                            }
-                            if ui.button("+ Bus").clicked() {
-                                actions.new_track_slot = Some(PickedInstrument::Bus);
-                            }
-                        });
                     });
-
-            // Still a full-row drop target; only the static border went.
-                    if self.dragging.is_some() {
-                        if let Some(pos) = pointer_pos {
-                            if add_rect.contains(pos) {
-                                ui.painter().rect_stroke(add_rect.shrink(3.0), 4.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
-                                if pointer_released {
-                                    actions.drop_on_add_slot = true;
-                                }
-                            }
-                        }
-                    }
-                });
             self.tracks_scroll_y = scroll_output.state.offset.y;
 
-            focus_viewport = self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
+            focus_viewport =
+                self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
 
         self.draw_clip_rename_popup(ctx);
