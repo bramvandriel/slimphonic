@@ -270,11 +270,13 @@ impl SlimphonicApp {
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             match midi_file::read_smf(&abs) {
-                Ok((notes, _tempo, smf_warnings)) => {
+                Ok((contents, smf_warnings)) => {
                     warnings.extend_from(smf_warnings, &abs.display().to_string());
                     let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
-                    clip.notes = notes
+                    clip.loop_point = contents.loop_end_beat.unwrap_or(0.0);
+                    clip.notes = contents
+                        .notes
                         .into_iter()
                         .enumerate()
                         .map(|(i, n)| piano_roll::MidiNote {
@@ -692,8 +694,15 @@ impl SlimphonicApp {
                     velocity: n.velocity,
                 })
                 .collect();
-            midi_file::write_smf(&path, &smf_notes, self.tempo_bpm, self.time_sig_num)
-                .map_err(|e| e.to_string())?;
+            let loop_end = (clip.loop_point > 0.0).then_some(clip.loop_point);
+            midi_file::write_smf(
+                &path,
+                &smf_notes,
+                self.tempo_bpm,
+                self.time_sig_num,
+                loop_end,
+            )
+            .map_err(|e| e.to_string())?;
             // Canonicalized after writing, so the file exists.
             kept_midi_paths.insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
             let automation_lanes = clip
@@ -1250,6 +1259,26 @@ mod save_as_tests {
             reopened.open_project(dir.clone()).expect("open");
             assert_eq!(reopened.tracks.len(), track_count);
             assert_eq!(reopened.midi_library.len(), 1);
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// The reported bug: a MIDI clip's loop point was lost on reload (it
+    /// now travels in the clip's own .mid, as a loopEnd marker).
+    #[test]
+    fn a_midi_clips_loop_point_survives_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let synth = app.add_track(InstrumentKind::TriadicSynth);
+            let clip = app.create_midi_clip(Some(synth));
+            app.midi_library[0].loop_point = 3.0;
+            app.create_midi_instance(synth, clip, 0.0);
+
+            let dir = empty_dir("loop_point");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            assert_eq!(reopened.midi_library[0].loop_point, 3.0);
             std::fs::remove_dir_all(&dir).ok();
         });
     }

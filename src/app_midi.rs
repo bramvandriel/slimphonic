@@ -180,7 +180,7 @@ impl SlimphonicApp {
     }
 
     fn import_midi_file_impl(&mut self, path: &Path) -> Result<u64, String> {
-        let (notes, _tempo, warnings) = midi_file::read_smf(path)
+        let (contents, warnings) = midi_file::read_smf(path)
             .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
         self.push_app_undo();
         self.hide_all_instrument_editors();
@@ -193,7 +193,9 @@ impl SlimphonicApp {
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = piano_roll::MidiClip::new(id, name);
-        clip.notes = notes
+        clip.loop_point = contents.loop_end_beat.unwrap_or(0.0);
+        clip.notes = contents
+            .notes
             .into_iter()
             .enumerate()
             .map(|(i, n)| piano_roll::MidiNote {

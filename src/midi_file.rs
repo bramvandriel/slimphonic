@@ -41,36 +41,65 @@ fn write_vlq(buf: &mut Vec<u8>, value: u32) {
     buf.extend_from_slice(&bytes);
 }
 
+/// The Marker (`FF 06`) text a clip's loop point is stored under: the end
+/// of the looped region `[0, loop point)`. A standard meta event, so the
+/// file stays a plain SMF -- other software shows it as a marker, and
+/// "loopEnd" is the common convention loop-aware players read.
+const LOOP_END_MARKER: &str = "loopEnd";
+
+/// What `read_smf` gets back out of a file.
+pub struct SmfContents {
+    pub notes: Vec<SmfNote>,
+    /// The first tempo meta event, if any. Unused by the app (a clip
+    /// plays at the project's tempo); the round-trip tests check it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub tempo_bpm: Option<f32>,
+    /// A `loopEnd` marker's position, in beats.
+    pub loop_end_beat: Option<f32>,
+}
+
 /// Writes `notes` as a Type-0 SMF at `path`, with a tempo meta event so the
 /// file is meaningful on its own if opened elsewhere — standalone note
-/// data with no reference back to whatever instrument last played it. The
+/// data with no reference back to whatever instrument last played it —
+/// and, for a clip with a loop point, a `loopEnd` marker there. The
 /// file's total length (its End of Track position) is padded out to a
-/// whole number of `beats_per_bar`-beat bars covering the last note's end,
-/// not just cut off right after it.
+/// whole number of `beats_per_bar`-beat bars covering the last note's end
+/// (and the loop point), not just cut off right after it.
 pub fn write_smf(
     path: &Path,
     notes: &[SmfNote],
     tempo_bpm: f32,
     beats_per_bar: u32,
+    loop_end_beat: Option<f32>,
 ) -> io::Result<()> {
     struct Ev {
         tick: u32,
-        bytes: [u8; 3],
+        bytes: Vec<u8>,
     }
-    let mut events: Vec<Ev> = Vec::with_capacity(notes.len() * 2);
+    let mut events: Vec<Ev> = Vec::with_capacity(notes.len() * 2 + 1);
     let mut last_end_beat = 0.0f32;
     for n in notes {
         let start = beat_to_ticks(n.start_beat);
         let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
         events.push(Ev {
             tick: start,
-            bytes: [0x90, n.note, n.velocity.max(1)],
+            bytes: vec![0x90, n.note, n.velocity.max(1)],
         });
         events.push(Ev {
             tick: end,
-            bytes: [0x80, n.note, 0],
+            bytes: vec![0x80, n.note, 0],
         });
         last_end_beat = last_end_beat.max(n.start_beat + n.length_beats);
+    }
+    if let Some(loop_end) = loop_end_beat.filter(|&b| b > 0.0) {
+        let mut bytes = vec![0xFF, 0x06];
+        write_vlq(&mut bytes, LOOP_END_MARKER.len() as u32);
+        bytes.extend_from_slice(LOOP_END_MARKER.as_bytes());
+        events.push(Ev {
+            tick: beat_to_ticks(loop_end),
+            bytes,
+        });
+        last_end_beat = last_end_beat.max(loop_end);
     }
     events.sort_by_key(|e| e.tick);
 
@@ -166,7 +195,7 @@ impl<'a> Cursor<'a> {
 /// whole file — the caller decides what to do with the returned
 /// `LoadWarnings` (see that type's own doc comment for why this isn't
 /// just silently dropped).
-pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>, LoadWarnings)> {
+pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let data = std::fs::read(path)?;
     let mut warnings = LoadWarnings::default();
     if data.len() < 14 || &data[0..4] != b"MThd" {
@@ -188,6 +217,7 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>, LoadWarni
 
     let mut notes = Vec::new();
     let mut tempo_bpm = None;
+    let mut loop_end_beat = None;
     let mut active: std::collections::HashMap<u8, (u32, u8)> = std::collections::HashMap::new();
 
     for track_index in 0..ntrks.max(1) {
@@ -241,6 +271,16 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>, LoadWarni
                     };
                     let micros = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
                     tempo_bpm = Some(60_000_000.0 / micros.max(1) as f32);
+                } else if meta_type == 0x06 {
+                    let start = cursor.pos;
+                    if cursor.skip(len).is_none() {
+                        truncated = true;
+                        break 'events;
+                    }
+                    let text = &cursor.data[start..cursor.pos];
+                    if text.eq_ignore_ascii_case(LOOP_END_MARKER.as_bytes()) {
+                        loop_end_beat = Some(tick as f32 / division as f32);
+                    }
                 } else if cursor.skip(len).is_none() {
                     truncated = true;
                     break 'events;
@@ -312,7 +352,14 @@ pub fn read_smf(path: &Path) -> io::Result<(Vec<SmfNote>, Option<f32>, LoadWarni
         pos = track_end;
     }
 
-    Ok((notes, tempo_bpm, warnings))
+    Ok((
+        SmfContents {
+            notes,
+            tempo_bpm,
+            loop_end_beat,
+        },
+        warnings,
+    ))
 }
 
 #[cfg(test)]
@@ -366,9 +413,14 @@ mod tests {
                 velocity: 127,
             },
         ];
-        write_smf(&path, &notes_in, 140.0, 4).unwrap();
+        write_smf(&path, &notes_in, 140.0, 4, None).unwrap();
 
-        let (notes_out, tempo_out, warnings) = read_smf(&path).unwrap();
+        let (contents, warnings) = read_smf(&path).unwrap();
+        let (notes_out, tempo_out) = (contents.notes, contents.tempo_bpm);
+        assert_eq!(
+            contents.loop_end_beat, None,
+            "no loop point written, none read"
+        );
         assert!(
             warnings.into_status_message("test").is_none(),
             "a well-formed file we just wrote ourselves should never produce a warning"
@@ -397,6 +449,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A clip's loop point is stored as a standard Marker meta event
+    /// (`FF 06`, text "loopEnd") and read back from it -- even past the
+    /// last note, where the file is padded to cover it.
+    #[test]
+    fn a_loop_point_round_trips_as_a_standard_loop_end_marker() {
+        let dir = std::env::temp_dir().join(format!("smf_test_loop_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loop.mid");
+        let notes = vec![SmfNote {
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+        }];
+        write_smf(&path, &notes, 120.0, 4, Some(6.5)).unwrap();
+
+        let data = std::fs::read(&path).unwrap();
+        let marker = [&[0xFF, 0x06, 7][..], b"loopEnd"].concat();
+        assert!(
+            data.windows(marker.len()).any(|w| w == marker.as_slice()),
+            "the loop point must be a plain FF 06 Marker named loopEnd"
+        );
+        let (contents, warnings) = read_smf(&path).unwrap();
+        assert!(warnings.into_status_message("test").is_none());
+        assert_eq!(contents.loop_end_beat, Some(6.5));
+        assert_eq!(contents.notes.len(), 1);
+
+        write_smf(&path, &notes, 120.0, 4, None).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert!(
+            !data.windows(2).any(|w| w == [0xFF, 0x06]),
+            "no loop point, no marker"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn pads_length_to_a_whole_bar() {
         let dir = std::env::temp_dir().join(format!("smf_test_bar_{}", std::process::id()));
@@ -412,7 +500,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
         }];
-        write_smf(&path, &notes, 120.0, 4).unwrap();
+        write_smf(&path, &notes, 120.0, 4, None).unwrap();
 
         let data = std::fs::read(&path).unwrap();
         let track_len = u32::from_be_bytes(data[18..22].try_into().unwrap()) as usize;
@@ -459,7 +547,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
         }];
-        write_smf(&path, &notes, 120.0, 4).unwrap();
+        write_smf(&path, &notes, 120.0, 4, None).unwrap();
 
         // Chop the last 3 bytes off a well-formed file -- lands mid-event
         // (the end-of-track meta event, at minimum), simulating a file
@@ -468,7 +556,7 @@ mod tests {
         data.truncate(data.len() - 3);
         std::fs::write(&path, &data).unwrap();
 
-        let (_notes, _tempo, warnings) = read_smf(&path).unwrap();
+        let (_contents, warnings) = read_smf(&path).unwrap();
         assert!(
             warnings.into_status_message("test").is_some(),
             "a truncated track must be reported, not silently accepted"
@@ -497,7 +585,7 @@ mod tests {
         data.extend_from_slice(&[0x00, 0x90, 0xFF]); // a lone, incomplete note-on
         std::fs::write(&path, &data).unwrap();
 
-        let (_notes, _tempo, warnings) = read_smf(&path).unwrap();
+        let (_contents, warnings) = read_smf(&path).unwrap();
         assert!(warnings.into_status_message("test").is_some());
 
         std::fs::remove_dir_all(&dir).ok();
