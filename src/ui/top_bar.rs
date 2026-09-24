@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{daw_toggle_button, scale_keyboard_picker_button, vu_light_ui, KnobSize};
 use crate::{
     audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonicApp,
@@ -679,67 +680,32 @@ impl SlimphonicApp {
 
         ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                        if let Some(parent) = picker.current_dir.parent() {
-                            picker.current_dir = parent.to_path_buf();
-                        }
-                    }
-                    ui.add(egui::Label::new(picker.current_dir.display().to_string()).truncate());
-                });
-                ui.separator();
-
-                egui::ScrollArea::vertical()
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        if let Ok(read_dir) = std::fs::read_dir(&picker.current_dir) {
-                            let mut dirs: Vec<PathBuf> = read_dir
-                                .flatten()
-                                .map(|e| e.path())
-                                .filter(|p| p.is_dir())
-                                .collect();
-                            dirs.sort();
-                            for d in dirs {
-                                let name = d
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string();
-                                let is_project = d.join("project.json").exists();
-                                let label = if is_project {
-                                    format!("📁 {name}  (project)")
-                                } else {
-                                    format!("📁 {name}")
-                                };
-                                if ui.selectable_label(false, label).clicked() {
-                                    picker.current_dir = d;
-                                }
-                            }
-                        }
-                    });
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("New folder:");
-                    ui.text_edit_singleline(&mut picker.new_folder_name);
-                    if ui.button("Create").clicked() && !picker.new_folder_name.trim().is_empty() {
-                        let new_dir = picker.current_dir.join(picker.new_folder_name.trim());
-                        if std::fs::create_dir_all(&new_dir).is_ok() {
-                            picker.current_dir = new_dir;
-                            picker.new_folder_name.clear();
-                        }
-                    }
-                });
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(confirm_label).clicked() {
-                        action = Some(PickerAction::Confirm(picker.current_dir.clone()));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(PickerAction::Cancel);
-                    }
-                });
+                // The shared folder-browser widget (`file_browser.rs`,
+                // originally the Samples browser's own "Manage sample
+                // libraries" -> "+ Add Library…" flow) -- this was the
+                // third, independently hand-rolled copy of the identical
+                // up-directory/subfolder-list/create-folder/confirm shell
+                // until merged into one. `entry_suffix` is this dialog's
+                // own escape hatch: a folder that already has a
+                // `project.json` gets marked "(project)", something the
+                // shared widget itself has no business knowing about.
+                match draw_folder_browser(
+                    ui,
+                    &picker.current_dir,
+                    "folder_picker_browser",
+                    &mut picker.new_folder_name,
+                    |d| {
+                        d.join("project.json")
+                            .exists()
+                            .then(|| "(project)".to_string())
+                    },
+                    confirm_label,
+                ) {
+                    FolderPick::None => {}
+                    FolderPick::BrowseInto(d) => picker.current_dir = d,
+                    FolderPick::Confirmed(d) => action = Some(PickerAction::Confirm(d)),
+                    FolderPick::Cancel => action = Some(PickerAction::Cancel),
+                }
             });
             if ctx.input(|i| i.viewport().close_requested()) {
                 action = Some(PickerAction::Cancel);

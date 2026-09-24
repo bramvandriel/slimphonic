@@ -583,17 +583,23 @@ pub(crate) struct SampleLibraryManager {
     /// `Some(dir)` while the "add a new library" sub-view is showing,
     /// currently browsing `dir`; `None` shows the plain list.
     adding_from: Option<PathBuf>,
+    /// `draw_folder_browser`'s own in-progress "New folder" field.
+    new_folder_name: String,
 }
 
 impl SampleLibraryManager {
     pub(crate) fn new() -> Self {
-        Self { adding_from: None }
+        Self {
+            adding_from: None,
+            new_folder_name: String::new(),
+        }
     }
 
     /// Opens straight into the add-a-library sub-view at `start`.
     pub(crate) fn new_adding(start: PathBuf) -> Self {
         Self {
             adding_from: Some(start),
+            new_folder_name: String::new(),
         }
     }
 }
@@ -819,19 +825,37 @@ pub(crate) enum FolderPick {
 }
 
 /// A folder-only browser for picking a directory to use as a new
-/// library root: up-one-level, navigate into a subfolder, "Use This
-/// Folder"/"Cancel". Originally the Samples browser's own "Manage
-/// sample libraries" -> "+ Add Library…" flow; factored out here so
-/// TriadicSynth's own preset-library "+ Add library…" flow can reuse
-/// the exact same widget instead of a bare typed-path text field
-/// (requested live: "re-use that library browser... make it a generic
-/// ui element"). Purely a function of `dir` — the caller owns all
-/// persisted state (which directory is currently shown, whether the
-/// picker is even open) and decides what a `Confirmed` pick means.
+/// library root: up-one-level, navigate into a subfolder, create a new
+/// subfolder, "Use This Folder"/"Cancel". Originally the Samples
+/// browser's own "Manage sample libraries" -> "+ Add Library…" flow;
+/// factored out here so TriadicSynth's own preset-library "+ Add
+/// library…" flow and the New/Open Project folder picker
+/// (`top_bar.rs`'s `draw_folder_picker_window`, previously its own
+/// third hand-rolled copy) all reuse the exact same widget instead of
+/// three near-identical implementations (requested live: "re-use that
+/// library browser... make it a generic ui element" — and, once the
+/// New/Open picker's own "Create new folder" field surfaced during that
+/// merge, "ensure that all browsers will get that button thanks to
+/// making things more generic", which is why it's built into this
+/// function unconditionally rather than an opt-in flag one caller could
+/// forget to pass). Purely a function of `dir` and `new_folder_name` —
+/// the caller owns all persisted state (which directory is currently
+/// shown, the in-progress new-folder name, whether the picker is even
+/// open) and decides what a `Confirmed` pick means.
+///
+/// `entry_suffix` is the one deliberate escape hatch, for a caller-
+/// specific annotation next to a subfolder's own name — the New/Open
+/// picker's own "(project)" marker on a folder that already has a
+/// `project.json`, which this shared widget has no business knowing
+/// about by itself (that's a project-browser concept, not a generic
+/// folder-browsing one). Callers with nothing to add just pass `|_| None`.
 pub(crate) fn draw_folder_browser(
     ui: &mut egui::Ui,
     dir: &Path,
     scroll_id: impl std::hash::Hash,
+    new_folder_name: &mut String,
+    entry_suffix: impl Fn(&Path) -> Option<String>,
+    confirm_label: &str,
 ) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
@@ -860,7 +884,11 @@ pub(crate) fn draw_folder_browser(
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    if ui.selectable_label(false, format!("📁 {name}")).clicked() {
+                    let label = match entry_suffix(&d) {
+                        Some(suffix) => format!("📁 {name}  {suffix}"),
+                        None => format!("📁 {name}"),
+                    };
+                    if ui.selectable_label(false, label).clicked() {
                         result = FolderPick::BrowseInto(d);
                     }
                 }
@@ -868,7 +896,19 @@ pub(crate) fn draw_folder_browser(
         });
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button("Use This Folder").clicked() {
+        ui.label("New folder:");
+        ui.text_edit_singleline(new_folder_name);
+        if ui.button("Create").clicked() && !new_folder_name.trim().is_empty() {
+            let new_dir = dir.join(new_folder_name.trim());
+            if std::fs::create_dir_all(&new_dir).is_ok() {
+                result = FolderPick::BrowseInto(new_dir);
+                new_folder_name.clear();
+            }
+        }
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button(confirm_label).clicked() {
             result = FolderPick::Confirmed(dir.to_path_buf());
         }
         if ui.button("Cancel").clicked() {
@@ -2478,8 +2518,14 @@ impl SlimphonicApp {
                     Some(dir) => {
                         ui.label("Choose a folder to add as a sample library:");
                         ui.separator();
-                        match draw_folder_browser(ui, dir, "sample_library_manager_folder_browser")
-                        {
+                        match draw_folder_browser(
+                            ui,
+                            dir,
+                            "sample_library_manager_folder_browser",
+                            &mut manager.new_folder_name,
+                            |_| None,
+                            "Use This Folder",
+                        ) {
                             FolderPick::None => {}
                             FolderPick::BrowseInto(d) => browse_into = Some(d),
                             FolderPick::Confirmed(d) => confirm_add = Some(d),
