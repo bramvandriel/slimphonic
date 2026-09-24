@@ -10,8 +10,7 @@ use crate::app_midi::make_unique_name;
 use crate::{
     audio, clap_host, effects, ladspa, parameters, project, vst3_host, AnyPluginInfo,
     ClapInstrumentHandle, InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track,
-    TrackKind, Vst3InstrumentHandle, BUNDLED_COMPRESSOR_ID, BUNDLED_GATE_ID, BUNDLED_LIMITER_ID,
-    BUNDLED_PARAMETRIC_EQ_ID, BUNDLED_SAMPLER_ID, BUNDLED_SATURATION_ID, BUNDLED_WUMMSGEBER_ID,
+    TrackKind, Vst3InstrumentHandle, BUNDLED_SAMPLER_ID,
 };
 #[cfg(test)]
 use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
@@ -305,19 +304,9 @@ impl SlimphonicApp {
                         class_id: info.class_id,
                     },
                 };
-                // Only the bundled panels that draw an analyzer or waveform
-                // overlay pay for a spectrum tap.
-                let wants_spectrum_tap = matches!(
-                    source.plugin_id(),
-                    Some(
-                        BUNDLED_PARAMETRIC_EQ_ID
-                            | BUNDLED_GATE_ID
-                            | BUNDLED_COMPRESSOR_ID
-                            | BUNDLED_LIMITER_ID
-                            | BUNDLED_WUMMSGEBER_ID
-                            | BUNDLED_SATURATION_ID
-                    )
-                );
+                let wants_spectrum_tap = source
+                    .bundled_kind()
+                    .is_some_and(effects::BundledEffectKind::wants_spectrum_tap);
                 let spectrum_tap = if wants_spectrum_tap {
                     Some(effects::SpectrumTap::new())
                 } else {

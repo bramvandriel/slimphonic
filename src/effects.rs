@@ -41,6 +41,73 @@ impl EffectSource {
             EffectSource::Vst3 { .. } => None,
         }
     }
+
+    /// Which bundled effect this is, if any -- the one mapping every
+    /// dispatch site (panel, window size, spectrum tap) matches on.
+    pub fn bundled_kind(&self) -> Option<BundledEffectKind> {
+        self.plugin_id().and_then(BundledEffectKind::from_plugin_id)
+    }
+}
+
+/// A bundled effect with its own dedicated panel. Adding one means a new
+/// variant here plus its arms in `ui/effects_ui.rs`'s exhaustive matches.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BundledEffectKind {
+    ParametricEq,
+    Recorder,
+    Delay,
+    Reverb,
+    Gate,
+    Compressor,
+    Limiter,
+    Wummsgeber,
+    Saturation,
+}
+
+impl BundledEffectKind {
+    pub const ALL: [Self; 9] = [
+        Self::ParametricEq,
+        Self::Recorder,
+        Self::Delay,
+        Self::Reverb,
+        Self::Gate,
+        Self::Compressor,
+        Self::Limiter,
+        Self::Wummsgeber,
+        Self::Saturation,
+    ];
+
+    pub fn plugin_id(self) -> &'static str {
+        match self {
+            Self::ParametricEq => crate::BUNDLED_PARAMETRIC_EQ_ID,
+            Self::Recorder => crate::BUNDLED_RECORDER_ID,
+            Self::Delay => crate::BUNDLED_DELAY_ID,
+            Self::Reverb => crate::BUNDLED_REVERB_ID,
+            Self::Gate => crate::BUNDLED_GATE_ID,
+            Self::Compressor => crate::BUNDLED_COMPRESSOR_ID,
+            Self::Limiter => crate::BUNDLED_LIMITER_ID,
+            Self::Wummsgeber => crate::BUNDLED_WUMMSGEBER_ID,
+            Self::Saturation => crate::BUNDLED_SATURATION_ID,
+        }
+    }
+
+    pub fn from_plugin_id(plugin_id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.plugin_id() == plugin_id)
+    }
+
+    /// Only the panels that draw an analyzer or waveform overlay pay for
+    /// a spectrum tap.
+    pub fn wants_spectrum_tap(self) -> bool {
+        match self {
+            Self::ParametricEq
+            | Self::Gate
+            | Self::Compressor
+            | Self::Limiter
+            | Self::Wummsgeber
+            | Self::Saturation => true,
+            Self::Recorder | Self::Delay | Self::Reverb => false,
+        }
+    }
 }
 
 /// Bounded: a long chain adds up in CPU/latency; 12 is generous.
@@ -863,5 +930,38 @@ mod sidechain_tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated calls with a stable block size — the reused sidechain_scratch buffer should never need to grow again after the first call");
+    }
+}
+
+#[cfg(test)]
+mod bundled_effect_kind_tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_round_trips_through_its_own_plugin_id() {
+        for kind in BundledEffectKind::ALL {
+            assert_eq!(
+                BundledEffectKind::from_plugin_id(kind.plugin_id()),
+                Some(kind)
+            );
+        }
+        assert_eq!(
+            BundledEffectKind::from_plugin_id("com.example.not-ours"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_clap_sources_resolve_to_a_bundled_kind() {
+        let clap = EffectSource::Clap {
+            path: PathBuf::new(),
+            plugin_id: crate::BUNDLED_GATE_ID.to_string(),
+        };
+        assert_eq!(clap.bundled_kind(), Some(BundledEffectKind::Gate));
+        let ladspa = EffectSource::Ladspa {
+            path: PathBuf::new(),
+            index: 0,
+        };
+        assert_eq!(ladspa.bundled_kind(), None);
     }
 }

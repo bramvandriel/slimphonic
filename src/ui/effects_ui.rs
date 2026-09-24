@@ -952,6 +952,35 @@ fn draw_osc_control(
     });
 }
 
+/// A bundled effect's default editor-window size, wrapper bar included.
+/// Measured panels lay out inside a probe `CentralPanel`, so its margin
+/// is added back once here; otherwise the real window insets the content
+/// a second time (~12px too small, `StyleGuideAndTips.md` section 5B).
+fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
+    use effects::BundledEffectKind as K;
+    let content = match kind {
+        // The EQ graph stretches to a fixed width; only height is measured.
+        K::ParametricEq => egui::vec2(
+            super::parametric_eq_ui::PANEL_WIDTH,
+            super::parametric_eq_ui::measure_panel_height(),
+        ),
+        // Fixed-size waveform section and no `ScrollArea` fallback, so a
+        // literal size with no margin bookkeeping.
+        K::Recorder => return [480.0, 520.0 + WRAPPER_BAR_HEIGHT],
+        K::Delay => super::delay_ui::measure_panel_size(),
+        K::Reverb => super::reverb_ui::measure_panel_size(),
+        K::Gate => super::gate_ui::measure_panel_size(),
+        K::Compressor => super::compressor_ui::measure_panel_size(),
+        K::Limiter => super::limiter_ui::measure_panel_size(),
+        K::Wummsgeber => super::wummsgeber_ui::measure_panel_size(),
+        K::Saturation => super::saturation_ui::measure_panel_size(),
+    };
+    [
+        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+    ]
+}
+
 /// One effect slot's editor window: a control per parameter, writing the
 /// same atomics the processor reads. Closing clears `show_editor`.
 /// Returns whether Space was pressed in this window (its own OS window,
@@ -977,15 +1006,7 @@ fn draw_effect_editor_window(
     if !slot.show_editor.load(Ordering::Relaxed) {
         return (false, None);
     }
-    let is_parametric_eq = slot.source.plugin_id() == Some(crate::BUNDLED_PARAMETRIC_EQ_ID);
-    let is_recorder = slot.source.plugin_id() == Some(crate::BUNDLED_RECORDER_ID);
-    let is_delay = slot.source.plugin_id() == Some(crate::BUNDLED_DELAY_ID);
-    let is_reverb = slot.source.plugin_id() == Some(crate::BUNDLED_REVERB_ID);
-    let is_gate = slot.source.plugin_id() == Some(crate::BUNDLED_GATE_ID);
-    let is_compressor = slot.source.plugin_id() == Some(crate::BUNDLED_COMPRESSOR_ID);
-    let is_limiter = slot.source.plugin_id() == Some(crate::BUNDLED_LIMITER_ID);
-    let is_wummsgeber = slot.source.plugin_id() == Some(crate::BUNDLED_WUMMSGEBER_ID);
-    let is_saturation = slot.source.plugin_id() == Some(crate::BUNDLED_SATURATION_ID);
+    let bundled = slot.source.bundled_kind();
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front so the default size and the tab strip can be
     // decided before the viewport opens.
@@ -1014,68 +1035,8 @@ fn draw_effect_editor_window(
         [v.x, v.y]
     } else if gui_supported {
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
-    } else if is_parametric_eq {
-        // Height from the panel's real measured layout (see `is_delay`
-        // below for the margin bookkeeping); the graph stretches to the
-        // fixed width.
-        [
-            super::parametric_eq_ui::PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN,
-            super::parametric_eq_ui::measure_panel_height()
-                + WRAPPER_BAR_HEIGHT
-                + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_recorder {
-        // Fixed content height: the waveform section is always drawn
-        // at the same size, and there's no `ScrollArea` fallback.
-        [480.0, 520.0 + WRAPPER_BAR_HEIGHT]
-    } else if is_delay {
-        // Sized from the panel's real measured layout. The probe draws
-        // inside a `CentralPanel`, so its margin must be added back or
-        // the real window insets the content a second time (~12px too
-        // small).
-        let content = super::delay_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_reverb {
-        // Same measured-layout approach.
-        let content = super::reverb_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_gate {
-        // Same measured-layout approach as `is_delay`/`is_reverb` above.
-        let content = super::gate_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_compressor {
-        let content = super::compressor_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_limiter {
-        let content = super::limiter_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_wummsgeber {
-        let content = super::wummsgeber_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
-    } else if is_saturation {
-        let content = super::saturation_ui::measure_panel_size();
-        [
-            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        ]
+    } else if let Some(kind) = bundled {
+        dedicated_effect_window_size(kind)
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
@@ -1170,24 +1131,37 @@ fn draw_effect_editor_window(
                 viewport_id,
                 &slot.display_name,
                 |ui| {
-                    if is_parametric_eq {
-                        super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate, slot.spectrum_tap.as_ref());
-                    } else if is_recorder {
-                        recorder_action = super::recorder_ui::draw_panel(ui, slot, project_dir, tempo_bpm, beats_per_bar, playhead_beats, is_playing);
-                    } else if is_delay {
-                        super::delay_ui::draw_panel(ui, slot);
-                    } else if is_reverb {
-                        super::reverb_ui::draw_panel(ui, slot);
-                    } else if is_gate {
-                        super::gate_ui::draw_panel(ui, slot);
-                    } else if is_compressor {
-                        super::compressor_ui::draw_panel(ui, slot);
-                    } else if is_limiter {
-                        super::limiter_ui::draw_panel(ui, slot, sample_rate);
-                    } else if is_wummsgeber {
-                        super::wummsgeber_ui::draw_panel(ui, slot);
-                    } else if is_saturation {
-                        super::saturation_ui::draw_panel(ui, slot);
+                    use effects::BundledEffectKind as K;
+                    if let Some(kind) = bundled {
+                        match kind {
+                            K::ParametricEq => {
+                                super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate, slot.spectrum_tap.as_ref());
+                            }
+                            K::Recorder => {
+                                recorder_action = super::recorder_ui::draw_panel(ui, slot, project_dir, tempo_bpm, beats_per_bar, playhead_beats, is_playing);
+                            }
+                            K::Delay => {
+                                super::delay_ui::draw_panel(ui, slot);
+                            }
+                            K::Reverb => {
+                                super::reverb_ui::draw_panel(ui, slot);
+                            }
+                            K::Gate => {
+                                super::gate_ui::draw_panel(ui, slot);
+                            }
+                            K::Compressor => {
+                                super::compressor_ui::draw_panel(ui, slot);
+                            }
+                            K::Limiter => {
+                                super::limiter_ui::draw_panel(ui, slot, sample_rate);
+                            }
+                            K::Wummsgeber => {
+                                super::wummsgeber_ui::draw_panel(ui, slot);
+                            }
+                            K::Saturation => {
+                                super::saturation_ui::draw_panel(ui, slot);
+                            }
+                        }
                     } else if slot.controls.is_empty() {
                         ui.weak("No adjustable parameters.");
                     } else {
