@@ -71,6 +71,22 @@ surrounding pane balloons to fill the row.
   left-hand bar needs a bounded column (`allocate_ui_with_layout` with
   an explicit width), not a bare `horizontal`.
 
+- **Same mechanism, a different widget (2026-09-23): `ui.vertical_
+  centered` needs a *known* width to center against too**, exactly
+  like `right_to_left`/`Align::Center` above. During `draw_triadic_
+  synth_panel`'s own invisible width-measuring probe pass
+  (`fixed_width: None`), the row's own width is unbounded, so centering
+  a small vertical letter-strip (`osc_name_strip`'s O/S/C/N column)
+  inflated it to egui's own ~10,000pt headless-pass fallback,
+  ballooning the whole row — caught immediately by this bug class's own
+  regression tests (`measured_size_is_finite_and_sane`, `osc_row_does_
+  not_balloon_in_an_ultra_wide_row`). Fixed the same way as every other
+  instance here: allocate an *explicit* bounded-width column (measured
+  via `layout_no_wrap`, section 2's own pattern) instead of relying on
+  `vertical_centered`'s implicit one. Any `Align::Center`/`Align::Max`-
+  based layout is a candidate for this bug, `vertical_centered` and
+  `right_to_left` alike — the fix is always the same explicit bound.
+
 ## 2. Measure, don't guess
 
 Every width/height constant in this codebase that matters for legibility
@@ -329,6 +345,56 @@ the panel's own knobs were tuned narrower). Instead:
   Event::Copy], .. }`, since a test that only calls `paste_notes`
   directly (bypassing `ui.input()` entirely) is exactly the kind of test
   that let this bug ship unnoticed in the first place.
+- **`egui::ComboBox`'s own dropdown popup hardcodes `Order::Foreground`,
+  with no public override** (confirmed by reading egui's own source —
+  no builder method touches it). This clashes with any dialog drawn at
+  a *higher* order: `dialog_popup_with` moved to `Order::Tooltip`
+  earlier this session (to win against the Mixer's own routing-cable
+  painter, itself `Order::Foreground`), and a `ComboBox` nested *inside*
+  one of those dialogs then rendered its own dropdown list *underneath*
+  the dialog's surface instead of above it — a click meant for a
+  dropdown option fell through to whatever was actually on top,
+  unusable, and read as "the whole dialog closes itself" (two
+  independent live reports, weeks apart: the Root note/Scale picker,
+  then the Save-preset dialog's Category field). **Rule: never nest a
+  plain `egui::ComboBox` inside a `dialog_popup_with` popup.** Use an
+  inline `selectable_label` row or grid instead (`scale_keyboard_
+  picker_button`'s own scale list, `triadic_synth_ui.rs`'s Category
+  picker) — no second, separately-ordered popup surface to ever
+  misorder against the dialog itself.
+- **`Ui::scroll_with_delta` queues onto `PassState::scroll_delta`, a
+  single value shared by *every* `ScrollArea` in the whole frame, not a
+  per-`ScrollArea` channel** — confirmed by reading `scroll_area.rs`'s
+  own `Prepared::end`, which unconditionally `take()`s it "to avoid
+  leaking to other scroll areas." That guarantee only holds if exactly
+  one `ScrollArea` reads it per frame: if the intended target contains
+  *nested* child `ScrollArea`s (the Effects pane's own per-slot
+  parameter-list scroller, nested inside the row's outer horizontal
+  scroller), whichever one's own `end()` runs first drains the whole
+  value — for a nested area, that's always the *inner* one, since it
+  finishes before its own parent does. A middle-drag meant to pan the
+  outer row instead silently vanished into the first slot's own
+  vertical scroll (which genuinely applied it, just on the wrong axis/
+  area) — the outer row never panned at all. **Fix: write directly into
+  the target `ScrollArea`'s own persisted offset**
+  (`egui::scroll_area::State::load`/`.store`, or its
+  `.horizontal_scroll_offset()`/`.vertical_scroll_offset()` builder
+  methods) instead of `scroll_with_delta`, any time a nested
+  `ScrollArea` is anywhere in play.
+- **`Response::dragged()`/`.drag_started()` are button-agnostic by
+  default** — the doc comment says so plainly ("to find out which
+  button(s), use `dragged_by`"), but it's an easy thing to forget since
+  a `Sense::click_and_drag()` widget's *primary*-button behavior is
+  usually the only thing exercised during development. This produced
+  two independent, live-reported bugs in one session: a Filters &
+  Effects slot picked up and reordered on a *middle*-mouse pan gesture,
+  and a Tracks-pane clip did the same. **Rule: any drag-classification
+  code sitting in a screen area that also has a middle-mouse pan
+  gesture must scope every `.dragged()`/`.drag_started()` call to
+  `.dragged_by(egui::PointerButton::Primary)`/`.drag_started_by(...)`
+  explicitly** — scoping only the cursor-icon check, or only the
+  drag-start memory write, and missing a later plain `.dragged()` read
+  of the same gesture, leaves the bug half-fixed.
 
 ## 7. Reuse before building — the standing rule
 
@@ -428,6 +494,19 @@ extract, don't reimplement":
   reliably produce `Response::clicked() == true` in this egui version;
   splitting them into consecutive frames (matching how a real gesture
   actually arrives) does.
+- **Testing a channel-wide state change (a CC/pitch-bend-style value,
+  not per-note) needs two separately-configured track instances, not
+  two sequential renders on one.** A single voice's own phase/envelope
+  keeps evolving between `render_for_test` calls on the same track, so
+  two sequential blocks will differ from each other regardless of
+  whether the state change under test does anything at all — a test
+  shaped to pass even if the feature were never wired up, proving
+  nothing. `triadic_synth_mod_wheel_toggle_scales_modulation_by_the_
+  wheel` (`app_tracks.rs`) configures two identical fresh notes on two
+  separate track instances, differing only in the one CC value under
+  test, *before* either one's first render — isolating the one real
+  variable. The same reasoning applies to any plugin-wide (not
+  per-voice) state: pitch bend, mod wheel, aftertouch, sustain pedal.
 
 ## 9. Working in this repo generally
 
