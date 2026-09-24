@@ -702,6 +702,35 @@ fn paste_notes(
 
 /// Ctrl+D: copies the selection to the next bar boundary after its end
 /// and selects the copies.
+/// Whether shifting every selected note by `delta` semitones keeps all of
+/// them inside the keyboard. An empty selection never fits (nothing to do).
+fn selection_fits_pitch_shift(notes: &[MidiNote], selected: &HashSet<u64>, delta: i32) -> bool {
+    let mut any = false;
+    let fits = notes.iter().filter(|n| selected.contains(&n.id)).all(|n| {
+        any = true;
+        let moved = n.note as i32 + delta;
+        moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+    });
+    any && fits
+}
+
+/// Shifts every selected note by `delta` semitones (the caller checked
+/// `selection_fits_pitch_shift`); returns the moved pitches, sorted and
+/// deduplicated, for previewing and scrolling to the leading edge.
+fn shift_selected_pitches(notes: &mut [MidiNote], selected: &HashSet<u64>, delta: i32) -> Vec<u8> {
+    let mut pitches: Vec<u8> = notes
+        .iter_mut()
+        .filter(|n| selected.contains(&n.id))
+        .map(|n| {
+            n.note = (n.note as i32 + delta) as u8;
+            n.note
+        })
+        .collect();
+    pitches.sort_unstable();
+    pitches.dedup();
+    pitches
+}
+
 fn duplicate_notes(
     notes: &mut Vec<MidiNote>,
     selected: &mut HashSet<u64>,
@@ -801,80 +830,33 @@ pub struct PanelResult {
     pub newly_selected_automation_target: Option<MidiAutomationTarget>,
 }
 
-/// Draws the piano roll: pitch on rows, time on columns, its own snap
-/// grid, a velocity lane, and ghost notes from parallel clips.
-///
-/// - Click empty space: add a note (last length/velocity), selecting it.
-/// - Click a note: select just it; its length becomes the default.
-/// - Shift-click: toggle a note in/out of the selection.
-/// - Drag empty space: box-select (added with Shift).
-/// - Drag a body: move, axis-locked; a selection moves together.
-/// - Drag an edge: resize (snapped); that becomes the default length.
-/// - Right-click: delete the note, or the whole selection.
-/// - Velocity lane: click/drag sets velocity by height; with a selection
-///   only selected notes are affected.
-///
-/// `preview_note_on`/`off` ring edits through the resolved instrument;
-/// this module never touches audio state. Returns `Some(name)` when the
-/// name field wants a commit via `rename_midi_clip`.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_panel(
+/// How long an edit's note preview rings before being released; a new
+/// edit retriggers it only when the set of pitches changes.
+const PREVIEW_HOLD_SECS: f64 = 0.35;
+
+/// A keyboard move has no grabbed note; cap its preview so a chord still
+/// reads as one without becoming a wall of sound.
+const MAX_KEYBOARD_PREVIEW_NOTES: usize = 4;
+
+/// The top toolbar: the clip's name field, the shortcuts help (button and
+/// F1), Grid/Snap, undo/redo and the ghost-notes toggle.
+fn draw_toolbar(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
-    time_sig_num: u32,
-    ghost_clips: &[GhostClip],
-    playhead_beat: Option<f32>,
-    automation_library: &[crate::automation::AutomationLibraryClip],
-    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
-    // The same persistent Snap toggle as the main timeline, by mutable
-    // reference so the toolbar button flips the shared state.
     snap_enabled: &mut bool,
-    is_note_active: impl Fn(u8) -> bool,
-    mut preview_note_on: impl FnMut(u8, u8),
-    mut preview_note_off: impl FnMut(u8),
-) -> PanelResult {
+    result: &mut PanelResult,
+) {
     let MidiClip {
         notes,
-        default_length,
-        default_velocity,
         grid_division,
-        needs_scroll_reset,
-        visible_bars,
-        last_grid_width_px,
-        scroll_beats,
         history,
-        next_note_id,
         selected_notes,
         show_ghost_notes,
-        loop_point,
         show_shortcuts_help,
         name_edit,
         name_needs_focus,
-        automation_lanes,
-        active_automation_target,
         ..
     } = clip;
-    let mut result = PanelResult::default();
-
-    // A timed audition of the pitches an edit touched, retriggered only
-    // when the set changes; cleared after `PREVIEW_HOLD_SECS`.
-    const PREVIEW_HOLD_SECS: f64 = 0.35;
-    // A keyboard move has no grabbed note; cap the preview so a chord
-    // still reads as one without becoming a wall of sound.
-    const MAX_KEYBOARD_PREVIEW_NOTES: usize = 4;
-    let preview_id = ui.id().with("piano_roll_note_preview");
-    let now = ui.input(|i| i.time);
-    let mut sounding: Vec<u8> = ui
-        .memory(|m| m.data.get_temp::<Vec<u8>>(preview_id))
-        .unwrap_or_default();
-    let mut release_at: f64 = ui
-        .memory(|m| m.data.get_temp::<f64>(preview_id.with("release")))
-        .unwrap_or(0.0);
-    if !sounding.is_empty() && now >= release_at {
-        for p in sounding.drain(..) {
-            preview_note_off(p);
-        }
-    }
     ui.horizontal(|ui| {
         ui.label("Name");
         let mut output = egui::TextEdit::singleline(name_edit)
@@ -934,9 +916,33 @@ pub fn draw_panel(
         *show_shortcuts_help = !*show_shortcuts_help;
     }
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
+}
 
-    let beats_per_bar_f = time_sig_num.max(1) as f32;
-
+/// The editing shortcuts that act on the selection without the mouse:
+/// select all, delete, copy/cut/paste, duplicate, quantize, glue,
+/// legato, chop, ghost toggle, and arrow-key pitch/time nudges (which
+/// ring the moved pitches).
+#[allow(clippy::too_many_arguments)]
+fn handle_edit_shortcuts(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    beats_per_bar_f: f32,
+    now: f64,
+    sounding: &mut Vec<u8>,
+    release_at: &mut f64,
+    preview_note_on: &mut impl FnMut(u8, u8),
+    preview_note_off: &mut impl FnMut(u8),
+) {
+    let MidiClip {
+        notes,
+        selected_notes,
+        history,
+        show_ghost_notes,
+        grid_division,
+        next_note_id,
+        default_velocity,
+        ..
+    } = clip;
     // The rest of the shortcut table; no text field here to guard.
     let (
         select_all,
@@ -1066,81 +1072,41 @@ pub fn draw_panel(
     // pitches; afterwards scroll just enough to keep the leading edge
     // visible. `available_height()` approximates the viewport.
     let viewport_h = ui.available_height();
-    if (up_pressed || down_pressed) && !selected_notes.is_empty() {
-        let delta: i32 = if up_pressed { 1 } else { -1 };
-        let fits = notes
-            .iter()
-            .filter(|n| selected_notes.contains(&n.id))
-            .all(|n| {
-                let moved = n.note as i32 + delta;
-                moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
-            });
-        if fits {
-            push_undo(notes, selected_notes, history);
-            let mut pitches = Vec::new();
-            for n in notes.iter_mut() {
-                if selected_notes.contains(&n.id) {
-                    n.note = (n.note as i32 + delta) as u8;
-                    pitches.push(n.note);
-                }
-            }
-            pitches.sort_unstable();
-            pitches.dedup();
-            if let Some(&edge) = if up_pressed {
-                pitches.last()
-            } else {
-                pitches.first()
-            } {
-                scroll_to_reveal(ui, edge, viewport_h);
-            }
-            pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
-            apply_preview(
-                &pitches,
-                *default_velocity,
-                &mut sounding,
-                &mut preview_note_on,
-                &mut preview_note_off,
-            );
-            release_at = now + PREVIEW_HOLD_SECS;
+    // Up/Down move a semitone, Ctrl+Up/Down an octave; the two groups are
+    // mutually exclusive by their Ctrl check, and Up wins over Down.
+    let pitch_delta = if up_pressed {
+        Some(1)
+    } else if down_pressed {
+        Some(-1)
+    } else if octave_up {
+        Some(12)
+    } else if octave_down {
+        Some(-12)
+    } else {
+        None
+    };
+    if let Some(delta) =
+        pitch_delta.filter(|&d| selection_fits_pitch_shift(notes, selected_notes, d))
+    {
+        push_undo(notes, selected_notes, history);
+        let mut pitches = shift_selected_pitches(notes, selected_notes, delta);
+        let edge = if delta > 0 {
+            pitches.last()
+        } else {
+            pitches.first()
+        };
+        if let Some(&edge) = edge {
+            scroll_to_reveal(ui, edge, viewport_h);
         }
-    }
-    if (octave_up || octave_down) && !selected_notes.is_empty() {
-        let delta: i32 = if octave_up { 12 } else { -12 };
-        let fits = notes
-            .iter()
-            .filter(|n| selected_notes.contains(&n.id))
-            .all(|n| {
-                let moved = n.note as i32 + delta;
-                moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
-            });
-        if fits {
-            push_undo(notes, selected_notes, history);
-            let mut pitches = Vec::new();
-            for n in notes.iter_mut() {
-                if selected_notes.contains(&n.id) {
-                    n.note = (n.note as i32 + delta) as u8;
-                    pitches.push(n.note);
-                }
-            }
-            pitches.sort_unstable();
-            pitches.dedup();
-            if let Some(&edge) = if octave_up {
-                pitches.last()
-            } else {
-                pitches.first()
-            } {
-                scroll_to_reveal(ui, edge, viewport_h);
-            }
-            pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
-            apply_preview(
-                &pitches,
-                *default_velocity,
-                &mut sounding,
-                &mut preview_note_on,
-                &mut preview_note_off,
-            );
-            release_at = now + PREVIEW_HOLD_SECS;
-        }
+        pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
+        apply_preview(
+            &pitches,
+            *default_velocity,
+            sounding,
+            preview_note_on,
+            preview_note_off,
+        );
+        *release_at = now + PREVIEW_HOLD_SECS;
     }
     if (left_pressed || right_pressed) && !selected_notes.is_empty() {
         let step = 1.0 / *grid_division as f32;
@@ -1162,6 +1128,84 @@ pub fn draw_panel(
             }
         }
     }
+}
+
+/// Draws the piano roll: pitch on rows, time on columns, its own snap
+/// grid, a velocity lane, and ghost notes from parallel clips.
+///
+/// - Click empty space: add a note (last length/velocity), selecting it.
+/// - Click a note: select just it; its length becomes the default.
+/// - Shift-click: toggle a note in/out of the selection.
+/// - Drag empty space: box-select (added with Shift).
+/// - Drag a body: move, axis-locked; a selection moves together.
+/// - Drag an edge: resize (snapped); that becomes the default length.
+/// - Right-click: delete the note, or the whole selection.
+/// - Velocity lane: click/drag sets velocity by height; with a selection
+///   only selected notes are affected.
+///
+/// `preview_note_on`/`off` ring edits through the resolved instrument;
+/// this module never touches audio state. Returns `Some(name)` when the
+/// name field wants a commit via `rename_midi_clip`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_panel(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    time_sig_num: u32,
+    ghost_clips: &[GhostClip],
+    playhead_beat: Option<f32>,
+    automation_library: &[crate::automation::AutomationLibraryClip],
+    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
+    // The same persistent Snap toggle as the main timeline, by mutable
+    // reference so the toolbar button flips the shared state.
+    snap_enabled: &mut bool,
+    is_note_active: impl Fn(u8) -> bool,
+    mut preview_note_on: impl FnMut(u8, u8),
+    mut preview_note_off: impl FnMut(u8),
+) -> PanelResult {
+    let mut result = PanelResult::default();
+    let preview_id = ui.id().with("piano_roll_note_preview");
+    let now = ui.input(|i| i.time);
+    let mut sounding: Vec<u8> = ui
+        .memory(|m| m.data.get_temp::<Vec<u8>>(preview_id))
+        .unwrap_or_default();
+    let mut release_at: f64 = ui
+        .memory(|m| m.data.get_temp::<f64>(preview_id.with("release")))
+        .unwrap_or(0.0);
+    if !sounding.is_empty() && now >= release_at {
+        for p in sounding.drain(..) {
+            preview_note_off(p);
+        }
+    }
+    draw_toolbar(ui, clip, snap_enabled, &mut result);
+    let beats_per_bar_f = time_sig_num.max(1) as f32;
+    handle_edit_shortcuts(
+        ui,
+        clip,
+        beats_per_bar_f,
+        now,
+        &mut sounding,
+        &mut release_at,
+        &mut preview_note_on,
+        &mut preview_note_off,
+    );
+    let MidiClip {
+        notes,
+        default_length,
+        default_velocity,
+        grid_division,
+        needs_scroll_reset,
+        visible_bars,
+        last_grid_width_px,
+        scroll_beats,
+        history,
+        next_note_id,
+        selected_notes,
+        show_ghost_notes,
+        loop_point,
+        automation_lanes,
+        active_automation_target,
+        ..
+    } = clip;
 
     // This clip's own extent, rounded up to a bar, plus overscroll room.
     let last_end = notes
@@ -2536,6 +2580,36 @@ mod tests {
             length_beats: len,
             velocity: 100,
         }
+    }
+
+    #[test]
+    fn pitch_shift_moves_only_the_selection_and_reports_sorted_unique_pitches() {
+        let mut notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 0.0, 1.0),
+            note(3, 60, 1.0, 1.0),
+        ];
+        let selected: HashSet<u64> = [1, 3].into_iter().collect();
+        assert!(selection_fits_pitch_shift(&notes, &selected, 12));
+        let pitches = shift_selected_pitches(&mut notes, &selected, 12);
+        assert_eq!(
+            pitches,
+            vec![72],
+            "two notes landing on one pitch report it once"
+        );
+        assert_eq!(
+            notes.iter().map(|n| n.note).collect::<Vec<_>>(),
+            vec![72, 64, 72]
+        );
+    }
+
+    #[test]
+    fn pitch_shift_past_the_keyboard_or_with_nothing_selected_does_not_fit() {
+        let notes = vec![note(1, HIGH_NOTE, 0.0, 1.0), note(2, 60, 0.0, 1.0)];
+        let top: HashSet<u64> = [1].into_iter().collect();
+        assert!(!selection_fits_pitch_shift(&notes, &top, 1));
+        assert!(selection_fits_pitch_shift(&notes, &top, -12));
+        assert!(!selection_fits_pitch_shift(&notes, &HashSet::new(), 1));
     }
 
     /// The actual bug: two overlapping notes (e.g. a chord, sharing
