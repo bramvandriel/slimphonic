@@ -5,25 +5,27 @@
 
 use eframe::egui;
 
+mod actions;
+
 use super::audio_input_ui::{self, InputDialogAction};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
-use crate::app_clips::{ClipInstanceCopy, ClipLibraries};
+use crate::app_clips::ClipLibraries;
 use crate::app_midi::{first_instance_of, tracks_placing};
-use crate::audio_input::{InputChannels, InputSource};
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::ui::KnobSize;
 use crate::{
-    automation, blend_color, instance_notes, instrument_viewport_id, metering, name_color,
-    parameters, piano_roll, piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat,
-    take_writer, theme, truncate_label, AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind,
-    ClipRef, DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance,
+    automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
+    piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, take_writer, theme,
+    truncate_label, AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef,
+    DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance,
     SampleLibraryClip, SlimphonicApp, Track, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
     NAME_COL_WIDTH, NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
+use actions::TracksPaneActions;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
 /// placed-clip kind; `natural_length` is an instance's library clip's
@@ -1479,64 +1481,7 @@ impl SlimphonicApp {
             self.tracks_scroll_beats = self.tracks_scroll_beats.clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
             let view = TimelineView::new(self.tracks_visible_bars, self.tracks_scroll_beats, beats_per_bar);
 
-            let mut seek_to = None;
-            let mut drop_target: Option<(usize, egui::Rect)> = None;
-            let mut new_track_slot: Option<PickedInstrument> = None;
-            let mut drop_on_add_slot = false;
-            let mut open_and_focus: Option<usize> = None;
-            let mut select_track_idx: Option<usize> = None;
-            let mut open_piano_roll_for: Option<u64> = None;
-            let mut place_new_midi_at: Option<(usize, f32)> = None;
-            // A click on empty lane space with a clip loaded into the cursor
-            // stamps another instance there: `(track_idx, beat, clip)`,
-            // deferred since placing needs `&mut self`.
-            let mut place_loaded_at: Option<(usize, f32, ClipRef)> = None;
-            let mut place_new_automation_at: Option<(usize, f32)> = None;
-            let mut remove_instance: Option<(usize, ClipKind, u64)> = None;
-            let mut open_automation_editor_for: Option<u64> = None;
-            // A lane-driven edit to a library automation clip's own point
-            // list (insert/move/delete), deferred like every other lane
-            // mutation here: the actual mutation needs `push_app_undo`,
-            // which needs the whole `&mut self` (`StyleGuideAndTips.md`
-            // section 16).
-            let mut automation_point_edit: Option<AutomationPointEdit> = None;
-            // A placed sample clip was clicked: open the Sampler editor with
-            // that clip forced current. `(track_idx, sample_id)`.
-            let mut open_sampler_for: Option<(usize, u64)> = None;
-            // Shift-click a placed instance: rename its library entry.
-            // `(ClipRef, current name)`.
-            let mut start_rename_clip: Option<(ClipRef, String)> = None;
-            // Ctrl+drag off an instance: a duplicate is created in place and
-            // that copy is dragged. Its id is predicted here so `self.dragging`
-            // can reference it this frame; inserted after the loop.
-            let mut duplicate_to_create: Option<(usize, u64, ClipInstanceCopy)> = None;
-            let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
-            let mut remove_track_idx: Option<usize> = None;
-            // A committed track rename, deferred: uniquifying needs `&self`.
-            let mut rename_commit: Option<(usize, String)> = None;
-            // A Bus's "Clear incoming connections", deferred: it mutates every
-            // other track's routes.
-            let mut clear_incoming_connections_for: Option<u64> = None;
-            // The input dialog's/arm menu's own deferred actions --
-            // `app_inputs.rs`'s connect/disconnect/arm calls need `&mut
-            // self` in full (undo, spawning the connect worker).
-            let mut connect_input_action: Option<(usize, InputSource, String, InputChannels)> =
-                None;
-            let mut disconnect_input_for: Option<usize> = None;
-            let mut set_arm_action: Option<(usize, ArmState)> = None;
-            let mut record_now_for: Option<usize> = None;
-            // A method call (unlike a plain field write) always needs the
-            // whole `&mut self`, which conflicts with the live
-            // `self.tracks.iter_mut()` borrow below -- deferred like
-            // everything else here.
-            let mut refresh_sources_requested = false;
-            let mut reorder_target: Option<(usize, usize)> = None;
-            // Set inside the row loop, applied after it: `push_app_undo` needs
-            // `&mut self`.
-            let mut push_undo_for_reorder = false;
-            // Same deferral: exclusive solo needs every other track's
-            // `solo`/`daw_muted`, not just this row's own `&mut Track`.
-            let mut solo_clicked_idx: Option<usize> = None;
+            let mut actions = TracksPaneActions::default();
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
@@ -1623,7 +1568,7 @@ impl SlimphonicApp {
                         row_prefix_spacer(ui, RULER_HEIGHT);
                         let (ruler_rect, _) =
                             ui.allocate_exact_size(egui::vec2(ui.available_width(), RULER_HEIGHT), egui::Sense::hover());
-                        seek_to = draw_ruler(ui, ruler_rect, self.time_sig_num, total_bars.ceil() as u32, view, self.playhead_beats, self.playing, &visuals);
+                        actions.seek_to = draw_ruler(ui, ruler_rect, self.time_sig_num, total_bars.ceil() as u32, view, self.playhead_beats, self.playing, &visuals);
                     });
 
                     let selected = self.selected_track;
@@ -1638,7 +1583,7 @@ impl SlimphonicApp {
                         let bg_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_HEIGHT));
                         let bg_response = ui.interact(bg_rect, ui.id().with(("track_row_bg", i)), egui::Sense::click());
                         if bg_response.clicked() {
-                            select_track_idx = Some(i);
+                            actions.select_track_idx = Some(i);
                         }
                         let armed_not_recording = track
                             .audio_input
@@ -1710,11 +1655,11 @@ impl SlimphonicApp {
                             if handle_response.drag_started_by(egui::PointerButton::Primary) {
                                     // Applied after the row loop: the drag
                                     // moves tracks live but undoes as one step.
-                                push_undo_for_reorder = true;
+                                actions.push_undo_for_reorder = true;
                                 self.dragging = Some(DragPayload::TrackReorder { from_idx: i });
                             }
                             if handle_response.clicked() {
-                                select_track_idx = Some(i);
+                                actions.select_track_idx = Some(i);
                             }
 
                             if track_shows_input_knob(track) {
@@ -1758,14 +1703,14 @@ impl SlimphonicApp {
                                     None => knob_ui(ui, egui::Id::new(("track_vol", i)), &mut track.input_volume, 0.0, crate::VOLUME_MAX, KnobSize::L, crate::DEFAULT_VOLUME, crate::ui::HOST_PERCENT_FORMAT, None, None),
                                 };
                                 if knob_response.clicked() {
-                                    select_track_idx = Some(i);
+                                    actions.select_track_idx = Some(i);
                                 }
                             } else {
                                 // No input to trim on a Bus/Sample/Automation
                                 // track: reserve the width so columns line up.
                                 let (_, resp) = ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
                                 if resp.clicked() {
-                                    select_track_idx = Some(i);
+                                    actions.select_track_idx = Some(i);
                                 }
                             }
 
@@ -1786,7 +1731,7 @@ impl SlimphonicApp {
                                 if response.lost_focus() && enter {
                                     let candidate = self.rename_buffer.trim().to_string();
                                     if crate::is_reasonable_name(&candidate) {
-                                        rename_commit = Some((i, candidate));
+                                        actions.rename_commit = Some((i, candidate));
                                     }
                                     self.renaming_track = None;
                                 } else if escape || (response.lost_focus() && !enter) {
@@ -1820,14 +1765,14 @@ impl SlimphonicApp {
                                 // toggles it, same as before.
                                 match select_or_open(&name_response, selected == Some(i)) {
                                     SelectOpen::Open => {
-                                        select_track_idx = Some(i);
+                                        actions.select_track_idx = Some(i);
                                         if name_response.double_clicked() {
                                             ui.memory_mut(|m| m.open_popup(popup_id));
                                         } else {
                                             ui.memory_mut(|m| m.toggle_popup(popup_id));
                                         }
                                     }
-                                    SelectOpen::Select => select_track_idx = Some(i),
+                                    SelectOpen::Select => actions.select_track_idx = Some(i),
                                     SelectOpen::None => {}
                                 }
                                 let action = super::automation_targets_ui::draw_automation_targets_popup(
@@ -1857,7 +1802,7 @@ impl SlimphonicApp {
                                         self.rename_buffer = track.name.clone();
                                         self.rename_needs_focus = true;
                                     },
-                                    || remove_track_idx = Some(i),
+                                    || actions.remove_track_idx = Some(i),
                                     // No extra options for Automation yet.
                                     |_ui| {},
                                 );
@@ -1883,15 +1828,15 @@ impl SlimphonicApp {
                                 // `select_or_open` helper.
                                 match select_or_open(&name_response, selected == Some(i)) {
                                     SelectOpen::Open => {
-                                        select_track_idx = Some(i);
-                                        refresh_sources_requested = true;
+                                        actions.select_track_idx = Some(i);
+                                        actions.refresh_sources_requested = true;
                                         if name_response.double_clicked() {
                                             ui.memory_mut(|m| m.open_popup(input_popup_id));
                                         } else {
                                             ui.memory_mut(|m| m.toggle_popup(input_popup_id));
                                         }
                                     }
-                                    SelectOpen::Select => select_track_idx = Some(i),
+                                    SelectOpen::Select => actions.select_track_idx = Some(i),
                                     SelectOpen::None => {}
                                 }
                                 let action = audio_input_ui::draw_input_dialog_popup(
@@ -1905,16 +1850,16 @@ impl SlimphonicApp {
                                 );
                                 match action {
                                     Some(InputDialogAction::Connect { source, channel_label, channels }) => {
-                                        connect_input_action = Some((i, source, channel_label, channels));
+                                        actions.connect_input_action = Some((i, source, channel_label, channels));
                                     }
                                     Some(InputDialogAction::Disconnect) => {
-                                        disconnect_input_for = Some(i);
+                                        actions.disconnect_input_for = Some(i);
                                     }
                                     Some(InputDialogAction::SetArm(arm)) => {
-                                        set_arm_action = Some((i, arm));
+                                        actions.set_arm_action = Some((i, arm));
                                     }
                                     Some(InputDialogAction::RecordNow) => {
-                                        record_now_for = Some(i);
+                                        actions.record_now_for = Some(i);
                                     }
                                     None => {}
                                 }
@@ -1925,7 +1870,7 @@ impl SlimphonicApp {
                                         self.rename_buffer = track.name.clone();
                                         self.rename_needs_focus = true;
                                     },
-                                    || remove_track_idx = Some(i),
+                                    || actions.remove_track_idx = Some(i),
                                     // Arm-mode/Record now moved to the left-click
                                     // input dialog's own "Arm for recording"
                                     // column -- no extra options here anymore.
@@ -1994,17 +1939,17 @@ impl SlimphonicApp {
                                     self.renaming_track = Some(i);
                                     self.rename_buffer = track.name.clone();
                                     self.rename_needs_focus = true;
-                                    select_track_idx = Some(i);
+                                    actions.select_track_idx = Some(i);
                                 } else if is_empty_instrument {
                                     if name_response.clicked() || name_response.double_clicked() {
-                                        select_track_idx = Some(i);
+                                        actions.select_track_idx = Some(i);
                                         ui.memory_mut(|m| m.open_popup(instrument_popup_id));
                                     }
                                 } else if track.kind != crate::TrackKind::Instrument {
                                         // Bus has no user-facing editor: a
                                         // click just selects.
                                     if name_response.clicked() || name_response.double_clicked() {
-                                        select_track_idx = Some(i);
+                                        actions.select_track_idx = Some(i);
                                     }
                                 } else {
                                     // The reference select-then-open shape
@@ -2012,16 +1957,16 @@ impl SlimphonicApp {
                                     // now also goes through.
                                     match select_or_open(&name_response, selected == Some(i)) {
                                         SelectOpen::Open => {
-                                            select_track_idx = Some(i);
-                                            open_and_focus = Some(i);
+                                            actions.select_track_idx = Some(i);
+                                            actions.open_and_focus = Some(i);
                                         }
-                                        SelectOpen::Select => select_track_idx = Some(i),
+                                        SelectOpen::Select => actions.select_track_idx = Some(i),
                                         SelectOpen::None => {}
                                     }
                                 }
                                 if is_empty_instrument {
                                     picker_popup(ui, instrument_popup_id, &name_response, 160.0, |ui| {
-                                        instrument_picker_ui(ui, &self.available_plugins, false, |slot| change_instrument_action = Some((i, slot)));
+                                        instrument_picker_ui(ui, &self.available_plugins, false, |slot| actions.change_instrument_action = Some((i, slot)));
                                     });
                                 }
                                 draw_track_context_menu(
@@ -2031,18 +1976,18 @@ impl SlimphonicApp {
                                         self.rename_buffer = track.name.clone();
                                         self.rename_needs_focus = true;
                                     },
-                                    || remove_track_idx = Some(i),
+                                    || actions.remove_track_idx = Some(i),
                                     |ui| match track.kind {
                                         crate::TrackKind::Instrument => {
                                             ui.separator();
                                             ui.menu_button("Change Instrument", |ui| {
-                                                instrument_picker_ui(ui, &self.available_plugins, true, |slot| change_instrument_action = Some((i, slot)));
+                                                instrument_picker_ui(ui, &self.available_plugins, true, |slot| actions.change_instrument_action = Some((i, slot)));
                                             });
                                         }
                                         crate::TrackKind::Bus => {
                                             ui.separator();
                                             if ui.button("Clear incoming connections").on_hover_text("Unbind every other track currently routed into this bus").clicked() {
-                                                clear_incoming_connections_for = Some(track.id);
+                                                actions.clear_incoming_connections_for = Some(track.id);
                                                 ui.close_menu();
                                             }
                                         }
@@ -2121,7 +2066,7 @@ impl SlimphonicApp {
                                         .clicked()
                                         {
                                             track.muted = !track.muted;
-                                            select_track_idx = Some(i);
+                                            actions.select_track_idx = Some(i);
                                         }
                                         if daw_toggle_button(
                                             ui,
@@ -2134,8 +2079,8 @@ impl SlimphonicApp {
                                         .on_hover_text("Solo")
                                         .clicked()
                                         {
-                                            solo_clicked_idx = Some(i);
-                                            select_track_idx = Some(i);
+                                            actions.solo_clicked_idx = Some(i);
+                                            actions.select_track_idx = Some(i);
                                         }
                                     });
                                 });
@@ -2148,7 +2093,7 @@ impl SlimphonicApp {
                                 lane_rect_for_row = Some(lane_rect);
                                 ui.painter().rect_filled(lane_rect, 2.0, visuals.extreme_bg_color);
                                 if lane_response.clicked() {
-                                    select_track_idx = Some(i);
+                                    actions.select_track_idx = Some(i);
                                 }
                                 return;
                             }
@@ -2227,9 +2172,9 @@ impl SlimphonicApp {
                                     match lane_kind {
                                         ClipKind::Sample => {
                                             if let Some((_, ClipRef::Sample(sample_id))) = libs.hit(track, lane_kind, beat) {
-                                                open_sampler_for = Some((i, sample_id));
-                                                select_track_idx = Some(i);
-                                                open_and_focus = Some(i);
+                                                actions.open_sampler_for = Some((i, sample_id));
+                                                actions.select_track_idx = Some(i);
+                                                actions.open_and_focus = Some(i);
                                             }
                                         }
                                         // Near the curve and off every point adds a
@@ -2240,27 +2185,27 @@ impl SlimphonicApp {
                                                 let snap_step = effective_snap.then(|| self.grid_division.max(1));
                                                 match classify_automation_double_click(clip, &map, pos, snap_step) {
                                                     AutomationDoubleClickOutcome::AddPoint { time_beats, value } => {
-                                                        automation_point_edit = Some(AutomationPointEdit::Insert { clip_id: inst.clip_id, time_beats, value });
+                                                        actions.automation_point_edit = Some(AutomationPointEdit::Insert { clip_id: inst.clip_id, time_beats, value });
                                                     }
                                                     AutomationDoubleClickOutcome::OpenEditor => {
-                                                        open_automation_editor_for = Some(inst.clip_id);
+                                                        actions.open_automation_editor_for = Some(inst.clip_id);
                                                     }
                                                 }
                                             } else {
-                                                place_new_automation_at = Some((i, beat.max(0.0)));
+                                                actions.place_new_automation_at = Some((i, beat.max(0.0)));
                                             }
-                                            select_track_idx = Some(i);
+                                            actions.select_track_idx = Some(i);
                                         }
                                         ClipKind::Midi => match libs.hit(track, lane_kind, beat) {
                                             Some((_, clip)) => {
                                                 if let ClipRef::Midi(midi_id) = clip {
-                                                    open_piano_roll_for = Some(midi_id);
+                                                    actions.open_piano_roll_for = Some(midi_id);
                                                 }
-                                                select_track_idx = Some(i);
+                                                actions.select_track_idx = Some(i);
                                             }
                                             None if can_place_here => {
-                                                place_new_midi_at = Some((i, beat));
-                                                select_track_idx = Some(i);
+                                                actions.place_new_midi_at = Some((i, beat));
+                                                actions.select_track_idx = Some(i);
                                             }
                                             None => {}
                                         },
@@ -2279,21 +2224,21 @@ impl SlimphonicApp {
                                 let hit = beat.and_then(|beat| libs.hit(track, lane_kind, beat));
                                 match (shift_clicked, hit) {
                                     (true, Some((_, clip))) => {
-                                        start_rename_clip = Some((clip, libs.name(clip).unwrap_or_default()));
+                                        actions.start_rename_clip = Some((clip, libs.name(clip).unwrap_or_default()));
                                     }
                                     (false, Some((_, clip))) => {
                                         self.loaded_clip = Some(clip);
-                                        select_track_idx = Some(i);
+                                        actions.select_track_idx = Some(i);
                                     }
                                     (false, None) => {
                                         if let (Some(loaded), Some(beat)) = (self.loaded_clip, beat) {
                                             if loaded.kind() == lane_kind && can_place_here {
-                                                place_loaded_at = Some((i, beat, loaded));
+                                                actions.place_loaded_at = Some((i, beat, loaded));
                                             }
                                         }
-                                        select_track_idx = Some(i);
+                                        actions.select_track_idx = Some(i);
                                     }
-                                    (true, None) => select_track_idx = Some(i),
+                                    (true, None) => actions.select_track_idx = Some(i),
                                 }
                             }
                             // Right-click a placement: remove just it; the library
@@ -2313,9 +2258,9 @@ impl SlimphonicApp {
                                         None
                                     };
                                     if let Some((clip_id, point_id)) = point_hit {
-                                        automation_point_edit = Some(AutomationPointEdit::Delete { clip_id, point_id });
+                                        actions.automation_point_edit = Some(AutomationPointEdit::Delete { clip_id, point_id });
                                     } else if let Some((instance_id, _)) = libs.hit(track, lane_kind, view.x_to_beat(lane_rect, pos.x)) {
-                                        remove_instance = Some((i, lane_kind, instance_id));
+                                        actions.remove_instance = Some((i, lane_kind, instance_id));
                                     }
                                 }
                             }
@@ -2423,7 +2368,7 @@ impl SlimphonicApp {
                                                             ClipKind::Sample => self.next_sample_instance_id,
                                                             ClipKind::Automation => self.next_automation_instance_id,
                                                         };
-                                                        duplicate_to_create = Some((i, instance_id, copy));
+                                                        actions.duplicate_to_create = Some((i, instance_id, copy));
                                                     }
                                                 }
                                                 self.dragging = Some(DragPayload::Instance { kind: lane_kind, source_track_idx: i, instance_id, grab_offset_beats });
@@ -2461,7 +2406,7 @@ impl SlimphonicApp {
                                                 let map = AutomationLaneMap::new(clip_rect, inst.trim_start, inst.effective_length(&self.automation_library));
                                                 let snap_step = effective_snap.then(|| self.grid_division.max(1));
                                                 let value = super::automation_ui::snap_value(map.y_to_value(pos.y), snap_step.is_some());
-                                                automation_point_edit = Some(if value_only {
+                                                actions.automation_point_edit = Some(if value_only {
                                                     AutomationPointEdit::MoveValueOnly {
                                                         clip_id: inst.clip_id,
                                                         point_id,
@@ -2491,7 +2436,7 @@ impl SlimphonicApp {
                                         if let Some(clip_rect) = automation_instance_rect(view, lane_rect, inst, &self.automation_library) {
                                             let map = AutomationLaneMap::new(clip_rect, inst.trim_start, inst.effective_length(&self.automation_library));
                                             let delta_y_px = ui.input(|inp| inp.pointer.delta().y);
-                                            automation_point_edit = Some(AutomationPointEdit::Bend {
+                                            actions.automation_point_edit = Some(AutomationPointEdit::Bend {
                                                 clip_id: inst.clip_id,
                                                 left_point_id,
                                                 delta_y_px,
@@ -2640,7 +2585,7 @@ impl SlimphonicApp {
                                             preview_painter.rect_stroke(preview_rect, 2.0, egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill));
                                         }
                                         if pointer_released {
-                                            drop_target = Some((i, lane_rect));
+                                            actions.drop_target = Some((i, lane_rect));
                                         }
                                     }
                                 }
@@ -2657,7 +2602,7 @@ impl SlimphonicApp {
                                     if row_rect.contains(pos) && !in_lane {
                                         ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
                                         if pointer_released {
-                                            drop_target = Some((i, lane_rect_for_row.unwrap_or(row_rect)));
+                                            actions.drop_target = Some((i, lane_rect_for_row.unwrap_or(row_rect)));
                                         }
                                     }
                                 }
@@ -2670,7 +2615,7 @@ impl SlimphonicApp {
                                 if row_rect.contains(pos) {
                                     ui.painter().rect_stroke(row_rect, 2.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
                                     if *from_idx != i {
-                                        reorder_target = Some((*from_idx, i));
+                                        actions.reorder_target = Some((*from_idx, i));
                                     }
                                 }
                             }
@@ -2693,19 +2638,19 @@ impl SlimphonicApp {
                             // A bare "+ Instrument track"; picking a plugin is the
                             // empty track's name button's job.
                             if ui.button("+ Instrument track").clicked() {
-                                new_track_slot = Some(PickedInstrument::EmptyInstrument);
+                                actions.new_track_slot = Some(PickedInstrument::EmptyInstrument);
                             }
                             if ui.button("+ Samples track").clicked() {
-                                new_track_slot = Some(PickedInstrument::Sample);
+                                actions.new_track_slot = Some(PickedInstrument::Sample);
                             }
                             if ui.button("+ Recording track").clicked() {
-                                new_track_slot = Some(PickedInstrument::Recording);
+                                actions.new_track_slot = Some(PickedInstrument::Recording);
                             }
                             if ui.button("+ Automation track").clicked() {
-                                new_track_slot = Some(PickedInstrument::Automation);
+                                actions.new_track_slot = Some(PickedInstrument::Automation);
                             }
                             if ui.button("+ Bus").clicked() {
-                                new_track_slot = Some(PickedInstrument::Bus);
+                                actions.new_track_slot = Some(PickedInstrument::Bus);
                             }
                         });
                     });
@@ -2716,7 +2661,7 @@ impl SlimphonicApp {
                             if add_rect.contains(pos) {
                                 ui.painter().rect_stroke(add_rect.shrink(3.0), 4.0, egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight));
                                 if pointer_released {
-                                    drop_on_add_slot = true;
+                                    actions.drop_on_add_slot = true;
                                 }
                             }
                         }
@@ -2724,289 +2669,7 @@ impl SlimphonicApp {
                 });
             self.tracks_scroll_y = scroll_output.state.offset.y;
 
-            if let Some(beats) = seek_to {
-                self.playhead_beats = beats;
-                if let Some(audio) = &self.audio {
-                    audio.seek(beats);
-                }
-            }
-            if let Some((idx, drop_lane_rect)) = drop_target {
-                match self.dragging.take() {
-                    // A Sample track gets a new placed clip at the drop position,
-                    // or replaces an existing clip's content if dropped on one.
-                    Some(DragPayload::Wav(path)) => {
-                        if let Some(track) = self.tracks.get(idx).filter(|t| t.kind.supports_sample_clips()) {
-                            let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                            if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
-                                self.replace_sample_instance_content(idx, instance_id, &path);
-                            } else {
-                                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                        // A dropped clip loads the cursor, same as clicking one.
-                                if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
-                                    self.loaded_clip = Some(ClipRef::Sample(sample_id));
-                                }
-                            }
-                        } else {
-                            self.load_wav_as_sampler(idx, &path);
-                        }
-                    }
-                    Some(DragPayload::Instance { kind, source_track_idx, instance_id, grab_offset_beats }) => {
-                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats).unwrap_or(0.0);
-                        match kind {
-                            ClipKind::Midi => self.move_midi_instance(source_track_idx, instance_id, idx, beat, effective_snap),
-                            ClipKind::Sample => self.move_sample_instance(source_track_idx, instance_id, idx, beat, effective_snap),
-                            ClipKind::Automation => self.move_automation_instance(source_track_idx, instance_id, idx, beat, effective_snap),
-                        }
-                    }
-                    Some(DragPayload::MidiFromLibrary(midi_id)) => {
-                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                        let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                        self.create_midi_instance(idx, midi_id, snapped);
-                        // Same "loads the cursor" convenience as a fresh
-                        // sample drop above — see `loaded_clip`.
-                        self.loaded_clip = Some(ClipRef::Midi(midi_id));
-                    }
-                    Some(DragPayload::AutomationFromLibrary(clip_id)) => {
-                        let beat = pointer_pos.map(|p| view.x_to_beat(drop_lane_rect, p.x)).unwrap_or(0.0);
-                        let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                        self.create_automation_instance(idx, clip_id, snapped);
-                        self.loaded_clip = Some(ClipRef::Automation(clip_id));
-                    }
-                // An instrument plugin becomes the track's instrument; an
-                // effect selects the track and appends to its chain.
-                    Some(DragPayload::Plugin(plugin)) => match &plugin {
-                        AnyPluginInfo::Clap(info) if info.is_instrument => {
-                            self.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
-                        }
-                        AnyPluginInfo::Vst3(info) if info.is_instrument => {
-                            self.change_instrument_to_vst3_plugin(idx, &info.so_path, info.class_id, &info.name);
-                        }
-                        _ => {
-                            self.select_track(idx);
-                            if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
-                                self.add_effect_to_chain(&track.effects, &plugin, None);
-                            }
-                        }
-                    },
-                // A routing connection only means anything on a mixer dot.
-                    Some(DragPayload::RouteConnection { .. }) => {}
-                    // Applied separately, right after each row is drawn
-                    // (see `reorder_target`) — nothing left to do here.
-                    Some(DragPayload::TrackReorder { .. }) => {}
-                    None => {}
-                }
-            }
-            if let Some(slot) = new_track_slot {
-                match slot {
-                    PickedInstrument::Bus => {
-                        self.add_track(InstrumentKind::Bus);
-                    }
-                    PickedInstrument::Sample => {
-                        self.add_track(InstrumentKind::Sample);
-                    }
-                    PickedInstrument::Recording => {
-                        self.add_track(InstrumentKind::Recording);
-                    }
-                    PickedInstrument::EmptyInstrument => {
-                        self.add_empty_instrument_track();
-                    }
-                    PickedInstrument::Automation => {
-                        self.add_automation_track();
-                    }
-                    PickedInstrument::Clap { path, plugin_id, name } => {
-                        self.add_track_with_clap_plugin(&path, &plugin_id, &name);
-                    }
-                    PickedInstrument::Vst3 { so_path, class_id, name } => {
-                        self.add_track_with_vst3_plugin(&so_path, class_id, &name);
-                    }
-                }
-            }
-            if drop_on_add_slot {
-                match self.dragging.take() {
-                    Some(DragPayload::Wav(path)) => {
-                        let idx = self.add_track(InstrumentKind::Sampler);
-                        self.load_wav_as_sampler(idx, &path);
-                    }
-                // No track here yet to receive a clip.
-                    Some(DragPayload::Instance { .. }) => {}
-                    Some(DragPayload::MidiFromLibrary(_)) => {}
-                    Some(DragPayload::AutomationFromLibrary(_)) => {}
-                // An instrument plugin creates a new track.
-                    Some(DragPayload::Plugin(AnyPluginInfo::Clap(info))) if info.is_instrument => {
-                        self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                    }
-                    Some(DragPayload::Plugin(AnyPluginInfo::Vst3(info))) if info.is_instrument => {
-                        self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
-                    }
-                    Some(DragPayload::Plugin(_)) => {}
-                    Some(DragPayload::RouteConnection { .. }) => {}
-                    Some(DragPayload::TrackReorder { .. }) => {}
-                    None => {}
-                }
-            }
-            if let Some((idx, slot)) = change_instrument_action {
-                match slot {
-                    PickedInstrument::Bus => {
-                        self.change_instrument(idx, InstrumentKind::Bus);
-                    }
-                    PickedInstrument::Sample => {
-                        self.change_instrument(idx, InstrumentKind::Sample);
-                    }
-                    PickedInstrument::Recording => {
-                        self.change_instrument(idx, InstrumentKind::Recording);
-                    }
-            // Never produced by `instrument_picker_ui`; a no-op rather than
-            // `unreachable!()` so a future mis-wiring can't crash the app.
-                    PickedInstrument::EmptyInstrument | PickedInstrument::Automation => {}
-                    PickedInstrument::Clap { path, plugin_id, name } => {
-                        self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
-                    }
-                    PickedInstrument::Vst3 { so_path, class_id, name } => {
-                        self.change_instrument_to_vst3_plugin(idx, &so_path, class_id, &name);
-                    }
-                }
-            }
-            if let Some(idx) = remove_track_idx {
-                self.remove_track(idx);
-            }
-            if let Some((idx, candidate)) = rename_commit {
-            // Never assigned directly: two rows reading the same name after
-            // a rename looked exactly like "an extra track got created".
-                let unique = self.unique_name_excluding(&candidate, Some(idx));
-                if let Some(track) = self.tracks.get_mut(idx) {
-                    track.name = unique;
-                }
-            }
-            if let Some(track_id) = clear_incoming_connections_for {
-                self.clear_incoming_connections(track_id);
-            }
-            if let Some((idx, source, channel_label, channels)) = connect_input_action {
-                self.connect_track_input(idx, &source, &channel_label, channels);
-            }
-            if let Some(idx) = disconnect_input_for {
-                self.disconnect_track_input(idx);
-            }
-            if let Some((idx, arm)) = set_arm_action {
-                self.set_track_arm(idx, arm);
-            }
-            if let Some(idx) = record_now_for {
-                self.record_now(idx);
-            }
-            if refresh_sources_requested {
-                self.refresh_input_sources();
-            }
-            if push_undo_for_reorder {
-                self.push_app_undo();
-            }
-            if let Some(idx) = solo_clicked_idx {
-                self.toggle_solo_exclusive(idx);
-            }
-            if let Some((from, to)) = reorder_target {
-                self.move_track(from, to);
-            // Track the dragged row from its new spot.
-                self.dragging = Some(DragPayload::TrackReorder { from_idx: to });
-                ctx.request_repaint();
-            }
-            if let Some((idx, sample_id)) = open_sampler_for {
-                self.set_sample_editor_target(idx, sample_id);
-            }
-            if let Some(idx) = open_and_focus {
-            // Opening a synth leaves the Tracks pane: drop the clip cursor.
-                self.loaded_clip = None;
-                self.select_track(idx);
-                let now = self.ui_time;
-                for (j, c) in self.tracks.iter_mut().enumerate() {
-                    let want_open = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
-                    if want_open {
-                        c.show_editor = true;
-                    } else if c.show_editor {
-                    // Only one instrument editor at a time; a hide, not a
-                    // destroy, since switching back is ordinary.
-                        c.hide_editor(now);
-                    }
-                }
-                if let Some(c) = self.tracks.get(idx) {
-                    if !matches!(c.slot, InstrumentSlot::Empty) {
-                        focus_viewport = Some(instrument_viewport_id(c.id));
-                    }
-                }
-            }
-            if let Some(idx) = select_track_idx {
-                self.select_track(idx);
-            }
-            if let Some((idx, beat)) = place_new_midi_at {
-                let new_id = self.create_midi_clip(Some(idx));
-                let bar_start = self.floor_to_bar(beat.max(0.0));
-                self.create_midi_instance(idx, new_id, bar_start);
-                open_piano_roll_for = Some(new_id);
-            }
-        // Stamp another instance of the loaded clip, snapped; the clip
-        // stays loaded.
-            if let Some((idx, beat, clip)) = place_loaded_at {
-                self.place_clip(idx, clip, beat, effective_snap);
-            }
-        // A new automation clip, placed and opened (bar-floored, like
-        // `place_new_midi_at`).
-            if let Some((idx, beat)) = place_new_automation_at {
-                let bar_start = self.floor_to_bar(beat);
-                self.add_automation_clip_at(idx, bar_start);
-            }
-            if let Some(midi_id) = open_piano_roll_for {
-            // Opening a piano roll leaves the Tracks pane.
-                self.loaded_clip = None;
-                self.hide_all_instrument_editors();
-            // Only one piano roll at a time; a never-touched empty clip is
-            // discarded on close.
-                let to_close: Vec<u64> = self.midi_library.iter().filter(|c| c.show_piano_roll && c.id != midi_id).map(|c| c.id).collect();
-                for close_id in to_close {
-                    self.close_piano_roll(close_id);
-                }
-                if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-                    c.show_piano_roll = true;
-                    c.needs_scroll_reset = true;
-                    c.name_edit = c.name.clone();
-                    c.focus_until = Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
-                }
-            }
-            if let Some((track_idx, kind, instance_id)) = remove_instance {
-                self.remove_clip_instance(track_idx, kind, instance_id);
-            }
-            if let Some(edit) = automation_point_edit {
-                match edit {
-                    AutomationPointEdit::Insert { clip_id, time_beats, value } => {
-                        self.insert_automation_point(clip_id, time_beats, value);
-                    }
-                    AutomationPointEdit::Move { clip_id, point_id, time_beats, value, first_frame } => {
-                        self.move_automation_point(clip_id, point_id, time_beats, value, first_frame);
-                    }
-                    AutomationPointEdit::MoveValueOnly { clip_id, point_id, value, first_frame } => {
-                        self.move_automation_point_value_only(clip_id, point_id, value, first_frame);
-                    }
-                    AutomationPointEdit::Delete { clip_id, point_id } => {
-                        self.delete_automation_point(clip_id, point_id);
-                    }
-                    AutomationPointEdit::Bend { clip_id, left_point_id, delta_y_px, height_px, first_frame } => {
-                        self.bend_automation_segment(clip_id, left_point_id, delta_y_px, height_px, first_frame);
-                    }
-                }
-            }
-            if let Some((track_idx, new_id, copy)) = duplicate_to_create {
-                self.finish_duplicate_clip_instance(track_idx, new_id, copy);
-            }
-            if let Some(clip_id) = open_automation_editor_for {
-            // Only one auto-focused editor at a time; other editors are left
-            // as they were.
-                self.loaded_clip = None;
-                self.hide_all_instrument_editors();
-                if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-                    c.open_editor(self.ui_time);
-                }
-            }
-            if let Some((clip_ref, name)) = start_rename_clip {
-                self.renaming_clip = Some(clip_ref);
-                self.clip_rename_buffer = name;
-                self.clip_rename_needs_focus = true;
-            }
+            focus_viewport = self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
 
         self.draw_clip_rename_popup(ctx);
@@ -3934,5 +3597,81 @@ mod automation_lane_tests {
             classify_automation_double_click(&clip, &lane_map, last_pos, None),
             AutomationDoubleClickOutcome::OpenEditor
         ));
+    }
+}
+
+#[cfg(test)]
+mod central_panel_smoke_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+
+    /// One track of every kind, each lane holding a clip of its own kind.
+    fn populated_app() -> (SlimphonicApp, std::path::PathBuf) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, midi_id, 0.0);
+        app.add_empty_instrument_track();
+        let samples = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("central_panel_smoke", 44100, 44100);
+        app.create_sample_instance(samples, &path, 1.0);
+        let recording = app.add_track(InstrumentKind::Recording);
+        app.create_sample_instance(recording, &path, 2.0);
+        let automation = app.add_automation_track();
+        let clip_id = app.create_automation_clip(4.0);
+        app.create_automation_instance(automation, clip_id, 0.0);
+        app.add_track(InstrumentKind::Bus);
+        (app, path)
+    }
+
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+    }
+
+    /// The Tracks pane's safety net for refactoring `draw_central_panel`:
+    /// hovering and clicking across every row and column of a project
+    /// with every track kind must never panic or drop a track.
+    #[test]
+    fn every_track_kind_survives_a_hover_and_click_sweep() {
+        let (mut app, path) = populated_app();
+        let track_count = app.tracks.len();
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, Vec::new());
+        for y in (20..420).step_by(12) {
+            for x in (10..1190).step_by(90) {
+                let pos = egui::pos2(x as f32, y as f32);
+                frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            }
+        }
+        let press = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for y in (40..400).step_by(15) {
+            for x in (150..1190).step_by(25) {
+                let pos = egui::pos2(x as f32, y as f32);
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::PointerMoved(pos), press(true, pos)],
+                );
+                frame(&mut app, &ctx, vec![press(false, pos)]);
+            }
+        }
+        assert_eq!(app.tracks.len(), track_count);
+        // Proves the sweep reached real rows and a placed clip's body.
+        assert!(app.selected_track.is_some(), "no click selected a track");
+        assert!(app.loaded_clip.is_some(), "no click landed on a clip");
+        let _ = std::fs::remove_file(path);
     }
 }
