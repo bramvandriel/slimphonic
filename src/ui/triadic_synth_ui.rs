@@ -1446,16 +1446,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Filter Cutoff") {
-                labeled_knob_m(
-                    ui,
-                    "cut",
-                    (salt, "cut"),
-                    ctrl,
-                    KnobFormat::Raw {
-                        decimals: 0,
-                        suffix: " Hz",
-                    },
-                );
+                labeled_knob_m(ui, "cut", (salt, "cut"), ctrl, KnobFormat::Frequency);
             }
             if let Some(ctrl) = find(c, "Filter Resonance") {
                 labeled_knob_m(ui, "res", (salt, "res"), ctrl, percent_of_control(ctrl));

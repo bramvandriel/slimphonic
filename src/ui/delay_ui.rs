@@ -308,10 +308,7 @@ fn draw_filter_pane(
                     (salt, "highcut"),
                     ctrl,
                     KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 0,
-                        suffix: " Hz",
-                    },
+                    KnobFormat::Frequency,
                     FILTER_KNOB_WIDTH_FACTOR,
                 );
             }
@@ -322,10 +319,7 @@ fn draw_filter_pane(
                     (salt, "lowcut"),
                     ctrl,
                     KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 0,
-                        suffix: " Hz",
-                    },
+                    KnobFormat::Frequency,
                     FILTER_KNOB_WIDTH_FACTOR,
                 );
             }

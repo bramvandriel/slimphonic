@@ -56,6 +56,10 @@ pub(crate) enum KnobFormat {
     /// types; ...); typing a name back isn't supported, only a step
     /// number. Makes the knob stepped: see `knob_control_ui`.
     StepLabels(&'static [&'static str]),
+    /// An audio-frequency selector in Hz (filter cutoff, EQ band, ...):
+    /// equal rotation per octave, shown as Hz/kHz, typed back as "2.5k".
+    /// The standard for every such knob -- see `frequency_to_t`.
+    Frequency,
     /// A stepped knob showing the whole number itself (unison voices,
     /// semitones). Makes the knob stepped: see `knob_control_ui`.
     Steps {
@@ -79,6 +83,7 @@ impl KnobFormat {
             KnobFormat::Raw { decimals, suffix } => format!("{value:.decimals$}{suffix}"),
             KnobFormat::StepLabels(labels) => step_label(labels, value).to_string(),
             KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
+            KnobFormat::Frequency => format_frequency(value),
         }
     }
 
@@ -99,17 +104,24 @@ impl KnobFormat {
             // Typing a name back in isn't supported — manual entry falls
             // back to the plain step number.
             KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => format!("{:.0}", value.floor()),
+            KnobFormat::Frequency => format!("{value:.0}"),
         }
     }
 
     /// Parses typed text (in this format's display unit) back to the raw
     /// value, clamped to `[min, max]`; unparsable text leaves it untouched.
     fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
+        if let KnobFormat::Frequency = self {
+            return parse_frequency(text).map(|hz| hz.clamp(min, max));
+        }
         let typed: f32 = text.trim().parse().ok()?;
         let raw = match self {
             KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
             KnobFormat::SecondsFromMs => typed * 1000.0,
-            KnobFormat::Raw { .. } | KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => typed,
+            KnobFormat::Raw { .. }
+            | KnobFormat::StepLabels(_)
+            | KnobFormat::Steps { .. }
+            | KnobFormat::Frequency => typed,
         };
         Some(raw.clamp(min, max))
     }
@@ -633,15 +645,155 @@ fn adsr_time_from_t(t: f32, min: f32, max: f32) -> f32 {
     min + (max - min) * t.clamp(0.0, 1.0).powf(ADSR_TIME_CURVE_EXPONENT)
 }
 
+/// `KnobFormat::Frequency`'s mapping: equal rotation per octave, so the
+/// bass gets as much travel as the treble. Over 20 Hz..20 kHz that's the
+/// ten octaves 20/40/80/.../10k/20k at every tenth of the sweep; a
+/// narrower range keeps the same equal-ratio-per-turn feel over its own
+/// span. Falls back to linear for a non-positive `min`.
+fn frequency_to_t(value: f32, min: f32, max: f32) -> f32 {
+    if min <= 0.0 || max <= min {
+        return linear_to_t(value, min, max);
+    }
+    ((value.max(min) / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
+}
+
+fn frequency_from_t(t: f32, min: f32, max: f32) -> f32 {
+    if min <= 0.0 || max <= min {
+        return min + (max - min) * t.clamp(0.0, 1.0);
+    }
+    (min * (max / min).powf(t.clamp(0.0, 1.0))).clamp(min, max)
+}
+
+fn linear_to_t(value: f32, min: f32, max: f32) -> f32 {
+    if max <= min {
+        return 0.0;
+    }
+    ((value - min) / (max - min)).clamp(0.0, 1.0)
+}
+
+/// `value`'s 0..1 knob position under `format`'s mapping -- the one
+/// place painting, drag and scroll agree on.
+fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
+    match format {
+        KnobFormat::SecondsFromMs => adsr_time_to_t(value, min, max),
+        KnobFormat::Frequency => frequency_to_t(value, min, max),
+        _ => linear_to_t(value, min, max),
+    }
+}
+
+fn knob_value_from_t(t: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
+    match format {
+        KnobFormat::SecondsFromMs => adsr_time_from_t(t, min, max),
+        KnobFormat::Frequency => frequency_from_t(t, min, max),
+        _ => min + (max - min) * t.clamp(0.0, 1.0),
+    }
+}
+
 /// Steps `value` by `frac_delta` (a fraction of the full sweep) under
 /// `format`'s mapping; shared by drag and scroll handling.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
     match format {
-        KnobFormat::SecondsFromMs => {
-            let t = (adsr_time_to_t(value, min, max) + frac_delta).clamp(0.0, 1.0);
-            adsr_time_from_t(t, min, max)
+        KnobFormat::SecondsFromMs | KnobFormat::Frequency => {
+            let t = (knob_t(value, min, max, format) + frac_delta).clamp(0.0, 1.0);
+            knob_value_from_t(t, min, max, format)
         }
         _ => (value + frac_delta * (max - min)).clamp(min, max),
+    }
+}
+
+/// "20 Hz", "640 Hz", "1.28 kHz", "12.8 kHz": whole Hz below 1 kHz, three
+/// significant digits above.
+pub(crate) fn format_frequency(hz: f32) -> String {
+    if hz < 1000.0 {
+        format!("{hz:.0} Hz")
+    } else if hz < 10_000.0 {
+        format!("{:.2} kHz", hz / 1000.0)
+    } else {
+        format!("{:.1} kHz", hz / 1000.0)
+    }
+}
+
+/// Typed frequency text to Hz: "2500", "2500 Hz", "2.5k", "2.5 kHz"
+/// (case-insensitive; `,` accepted as the decimal separator).
+fn parse_frequency(text: &str) -> Option<f32> {
+    let t = text.trim().to_ascii_lowercase().replace(',', ".");
+    let t = t.strip_suffix("hz").unwrap_or(&t).trim_end();
+    let (number, scale) = match t.strip_suffix('k') {
+        Some(rest) => (rest.trim_end(), 1000.0),
+        None => (t, 1.0),
+    };
+    number.parse::<f32>().ok().map(|v| v * scale)
+}
+
+#[cfg(test)]
+mod frequency_knob_tests {
+    use super::*;
+
+    const MIN: f32 = 20.0;
+    const MAX: f32 = 20_000.0;
+
+    /// Every tenth of the sweep is (almost exactly) one octave up:
+    /// 20, 40, 80 ... 10k, 20k. 20 Hz..20 kHz is 9.97 octaves, hence
+    /// "almost".
+    #[test]
+    fn each_tenth_of_the_sweep_is_one_octave() {
+        let expected = [
+            20.0, 40.0, 80.0, 160.0, 320.0, 640.0, 1280.0, 2560.0, 5120.0, 10240.0, 20000.0,
+        ];
+        for (step, want) in expected.into_iter().enumerate() {
+            let got = frequency_from_t(step as f32 / 10.0, MIN, MAX);
+            assert!(
+                (got / want - 1.0).abs() < 0.025,
+                "step {step}: {got} Hz, want ~{want}"
+            );
+        }
+    }
+
+    /// The same drag distance moves the bass by exactly as many octaves
+    /// as the treble -- far fewer Hz, which is the whole point.
+    #[test]
+    fn a_drag_step_is_the_same_ratio_in_the_bass_and_the_treble() {
+        let format = KnobFormat::Frequency;
+        let bass = step_knob_value(40.0, MIN, MAX, 0.1, format);
+        let treble = step_knob_value(5000.0, MIN, MAX, 0.1, format);
+        assert!(((bass / 40.0) - (treble / 5000.0)).abs() < 1e-3);
+        assert!(
+            bass - 40.0 < 50.0,
+            "a tenth of a turn in the bass moved {} Hz",
+            bass - 40.0
+        );
+    }
+
+    #[test]
+    fn position_and_value_round_trip_and_clamp() {
+        for hz in [20.0, 55.0, 440.0, 1000.0, 7_300.0, 20_000.0] {
+            let back = frequency_from_t(frequency_to_t(hz, MIN, MAX), MIN, MAX);
+            assert!((back / hz - 1.0).abs() < 1e-4, "{hz} -> {back}");
+        }
+        assert_eq!(frequency_to_t(5.0, MIN, MAX), 0.0);
+        assert_eq!(frequency_to_t(30_000.0, MIN, MAX), 1.0);
+        // A narrower range still spans the whole sweep.
+        assert_eq!(frequency_to_t(2000.0, 20.0, 2000.0), 1.0);
+    }
+
+    #[test]
+    fn displays_hz_below_1k_and_khz_above() {
+        assert_eq!(format_frequency(20.0), "20 Hz");
+        assert_eq!(format_frequency(640.0), "640 Hz");
+        assert_eq!(format_frequency(1280.0), "1.28 kHz");
+        assert_eq!(format_frequency(2500.0), "2.50 kHz");
+        assert_eq!(format_frequency(12_800.0), "12.8 kHz");
+    }
+
+    #[test]
+    fn typed_entry_accepts_hz_and_k_suffixes() {
+        let f = KnobFormat::Frequency;
+        assert_eq!(f.parse("2500", MIN, MAX), Some(2500.0));
+        assert_eq!(f.parse("2.5k", MIN, MAX), Some(2500.0));
+        assert_eq!(f.parse(" 2,5 kHz ", MIN, MAX), Some(2500.0));
+        assert_eq!(f.parse("440 Hz", MIN, MAX), Some(440.0));
+        assert_eq!(f.parse("50k", MIN, MAX), Some(MAX), "clamped to the range");
+        assert_eq!(f.parse("bass", MIN, MAX), None);
     }
 }
 
@@ -1351,10 +1503,7 @@ fn knob_at_rect(
 
     // The painted rotation reflects the drag position `t`, so the pointer/
     // arc angle matches what dragging there felt like.
-    let t = match format {
-        KnobFormat::SecondsFromMs => adsr_time_to_t(*value, min, max),
-        _ => ((*value - min) / (max - min)).clamp(0.0, 1.0),
-    };
+    let t = knob_t(*value, min, max, format);
     let start_angle = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
 

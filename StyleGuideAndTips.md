@@ -442,6 +442,12 @@ extract, don't reimplement":
   Instrument" submenu. `picker_popup` applies egui's own (private) menu
   style inside a `popup_below_widget`, so "+ Add track", the effect
   chain's "+" and an Automation track's connect list all read the same.
+- **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
+  `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
+  ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed
+  entry. A linear Hz knob spends 99% of its travel above 200 Hz. Rates
+  (LFO/Mod Rate, sub-audio) and percent "damping amounts" aren't
+  frequency selectors and stay as they are.
 
 ## 8. Testing discipline for UI/layout code
 

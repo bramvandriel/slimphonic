@@ -1088,7 +1088,7 @@ fn draw_graph(
 fn draw_token_readout(ui: &egui::Ui, pointer: egui::Pos2, b: BandValues) {
     let visuals = ui.visuals();
     let font = egui::FontId::proportional(11.0);
-    let mut lines = vec![format!("{:.0} Hz", b.freq_hz)];
+    let mut lines = vec![super::widgets::format_frequency(b.freq_hz)];
     if b.kind.uses_gain() {
         lines.push(format!("{:+.1} dB", b.gain_db));
     }
@@ -1232,10 +1232,7 @@ fn draw_band_readout(
                 ("eq_band_freq", band),
                 band_control(controls, band, SLOT_FREQ),
                 KnobSize::L,
-                KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: " Hz",
-                },
+                KnobFormat::Frequency,
                 BAND_KNOB_WIDTH_FACTOR,
             );
             ui.add_enabled_ui(values.kind.uses_gain(), |ui| {

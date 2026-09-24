@@ -281,10 +281,7 @@ fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                         (salt, "sc_hp"),
                         ctrl,
                         KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: " Hz",
-                        },
+                        KnobFormat::Frequency,
                         2.6,
                     );
                 }
@@ -295,10 +292,7 @@ fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                         (salt, "sc_lp"),
                         ctrl,
                         KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: " Hz",
-                        },
+                        KnobFormat::Frequency,
                         2.6,
                     );
                 }
