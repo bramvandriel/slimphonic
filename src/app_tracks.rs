@@ -1326,6 +1326,62 @@ mod app_instrument_flow_tests {
         assert!(diff_energy > 0.01, "With the mod-wheel toggle on, a wheel at 0 vs a wheel at max should audibly differ (FM muted vs FM at full Amount): diff energy {diff_energy}");
     }
 
+    /// The other half of the mod-wheel toggle's own branch (`s->osc_mod_
+    /// wheel_enabled[slot] >= 0.5 ? amount * wheel : amount` in the C
+    /// plugin): only the ON case was covered above until an adversarial
+    /// review flagged the OFF branch as unverified -- a regression that
+    /// applied wheel-scaling unconditionally, ignoring the toggle,
+    /// would have silently muted every patch with the wheel untouched
+    /// and Amount set, and nothing would have caught it.
+    #[test]
+    pub(crate) fn triadic_synth_mod_wheel_toggle_off_ignores_the_wheel() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx_a = app.add_track(InstrumentKind::TriadicSynth);
+        let idx_b = app.add_track(InstrumentKind::TriadicSynth);
+
+        let configure = |app: &mut SlimphonicApp, idx: usize, cc_value: u8| {
+            {
+                let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+                    panic!("expected Clap slot")
+                };
+                for (name, v) in [
+                    ("Osc 1 Waveform", 1.0), // WAVE_SINE
+                    ("Attack", 0.0),
+                    ("Sustain", 1.0),
+                    ("Osc 2 Level", 1.0),
+                    ("Mod Osc 1 -> Osc 2 Type", 1.0), // MOD_FM
+                    ("Mod Osc 1 -> Osc 2 Amount", 1.0),
+                    // Mod Wheel left at its default (off) -- the point
+                    // of this test.
+                ] {
+                    handle
+                        .controls
+                        .iter()
+                        .find(|c| c.name == name)
+                        .unwrap_or_else(|| panic!("no control {name}"))
+                        .value
+                        .set(v);
+                }
+            }
+            app.tracks[idx].track.note_on(60, 127);
+            app.tracks[idx].track.control_change(1, cc_value);
+        };
+        configure(&mut app, idx_a, 0);
+        configure(&mut app, idx_b, 127);
+
+        let render = |app: &SlimphonicApp, idx: usize| -> Vec<f32> {
+            let mut block = vec![0.0f32; 1024 * 2];
+            app.tracks[idx]
+                .track
+                .render_for_test(&mut block, 2, 48000, 1.0, 1.0);
+            block
+        };
+        let a = render(&app, idx_a);
+        let b = render(&app, idx_b);
+        assert_eq!(a, b, "With the mod-wheel toggle off, CC1 must be ignored entirely -- FM Amount should apply at full strength regardless of the wheel's own position");
+    }
+
     #[test]
     pub(crate) fn add_track_loads_bundled_sampler_and_produces_audio() {
         let ctx = egui::Context::default();

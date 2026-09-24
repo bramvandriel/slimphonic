@@ -440,6 +440,7 @@ fn draw_load_popup(
     let add_lib_browsing_id = open_id.with("add_lib_browsing");
     let add_lib_dir_id = open_id.with("add_lib_dir");
     let add_lib_name_id = open_id.with("add_lib_name");
+    let add_lib_new_folder_name_id = open_id.with("add_lib_new_folder_name");
 
     let factory = presets::factory_preset_dir(plugin_id);
     // The bundled "Init" template is deliberately not offered here any
@@ -478,6 +479,9 @@ fn draw_load_popup(
         .unwrap_or_else(|| current_dir.clone());
     let mut add_lib_name: String = ui
         .memory(|m| m.data.get_temp(add_lib_name_id))
+        .unwrap_or_default();
+    let mut add_lib_new_folder_name: String = ui
+        .memory(|m| m.data.get_temp(add_lib_new_folder_name_id))
         .unwrap_or_default();
     let mut new_library: Option<settings::PresetLibraryEntry> = None;
 
@@ -544,6 +548,9 @@ fn draw_load_popup(
                                         ui,
                                         &add_lib_dir,
                                         open_id.with("add_lib_browse_scroll"),
+                                        &mut add_lib_new_folder_name,
+                                        |_| None,
+                                        "Use This Folder",
                                     ) {
                                         FolderPick::None => {}
                                         FolderPick::BrowseInto(d) => add_lib_dir = d,
@@ -654,6 +661,8 @@ fn draw_load_popup(
         m.data.insert_temp(selected_id, selected.clone());
         m.data.insert_temp(add_lib_open_id, add_lib_open);
         m.data.insert_temp(add_lib_name_id, add_lib_name);
+        m.data
+            .insert_temp(add_lib_new_folder_name_id, add_lib_new_folder_name);
     });
 
     if let Some(new_lib) = new_library {
@@ -1755,6 +1764,35 @@ mod pane_height_regression_probe {
         assert!(
             MOD_PILL_WIDTH >= widest + 2.0,
             "MOD_PILL_WIDTH ({MOD_PILL_WIDTH}px) is too narrow for the widest label ({widest}px) plus a little breathing room"
+        );
+    }
+
+    /// `MOD_PILL_WIDTH` above has its own guard for exactly this failure
+    /// mode (a hand-tuned width silently regressing past what its own
+    /// label needs); `MOD_WHEEL_TOGGLE_SIZE` picks a width for "wheel"
+    /// the same way and had no equivalent guard until an adversarial
+    /// review pointed out the inconsistency.
+    #[test]
+    fn mod_wheel_toggle_width_fits_its_own_label() {
+        let ctx = egui::Context::default();
+        let mut width = 0.0_f32;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                width = ui.fonts(|f| {
+                    f.layout_no_wrap(
+                        "wheel".to_string(),
+                        egui::FontId::proportional(MOD_WHEEL_TOGGLE_FONT_SIZE),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x
+                });
+            });
+        });
+        assert!(
+            MOD_WHEEL_TOGGLE_SIZE.x >= width + 2.0,
+            "MOD_WHEEL_TOGGLE_SIZE.x ({}px) is too narrow for \"wheel\" ({width}px) plus a little breathing room",
+            MOD_WHEEL_TOGGLE_SIZE.x
         );
     }
 }
