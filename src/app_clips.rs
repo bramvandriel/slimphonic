@@ -4,11 +4,191 @@
 //! `app_automation.rs` keep their kind-named entry points as one-line
 //! wrappers that pick the track's list, so callers and tests read as
 //! before while the behaviour lives here once.
+//!
+//! Also the kind-agnostic layer the Tracks pane's lane clicks use:
+//! `ClipLibraries` (hit-test and name lookup for any `ClipKind`) and
+//! `place_clip`/`remove_clip_instance`/`finish_duplicate_clip_instance`,
+//! each one `match` that picks the kind's own entry point.
 
+use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::PlacedClip;
-use crate::{snap_beat, SlimphonicApp, Track};
+use crate::piano_roll::MidiClip;
+use crate::ui::tracks::hit_test_body;
+use crate::{
+    snap_beat, AutomationClipInstance, ClipKind, ClipRef, MidiClipInstance, SampleClipInstance,
+    SampleLibraryClip, SlimphonicApp, Track, TrackKind,
+};
+
+impl ClipRef {
+    pub(crate) fn kind(self) -> ClipKind {
+        match self {
+            ClipRef::Midi(_) => ClipKind::Midi,
+            ClipRef::Sample(_) => ClipKind::Sample,
+            ClipRef::Automation(_) => ClipKind::Automation,
+        }
+    }
+}
+
+impl Track {
+    /// The one clip kind this track's lane places.
+    pub(crate) fn lane_clip_kind(&self) -> ClipKind {
+        if self.kind == TrackKind::Automation {
+            ClipKind::Automation
+        } else if self.kind.supports_sample_clips() {
+            ClipKind::Sample
+        } else {
+            ClipKind::Midi
+        }
+    }
+
+    /// A clone of one placement, for a Ctrl+drag duplicate.
+    pub(crate) fn clip_instance_copy(&self, kind: ClipKind, id: u64) -> Option<ClipInstanceCopy> {
+        match kind {
+            ClipKind::Midi => {
+                let inst = self.midi_instances.iter().find(|c| c.id == id)?;
+                Some(ClipInstanceCopy::Midi(inst.clone()))
+            }
+            ClipKind::Sample => {
+                let inst = self.sample_instances.iter().find(|c| c.id == id)?;
+                Some(ClipInstanceCopy::Sample(inst.clone()))
+            }
+            ClipKind::Automation => {
+                let inst = self.automation_instances.iter().find(|c| c.id == id)?;
+                Some(ClipInstanceCopy::Automation(inst.clone()))
+            }
+        }
+    }
+}
+
+/// A cloned placement of any kind, awaiting `finish_duplicate_clip_instance`.
+pub(crate) enum ClipInstanceCopy {
+    Midi(MidiClipInstance),
+    Sample(SampleClipInstance),
+    Automation(AutomationClipInstance),
+}
+
+/// Read-only view of the three clip libraries. Built from direct field
+/// borrows, so it can live alongside the Tracks pane's `self.tracks.
+/// iter_mut()` row loop, where a `&self` method call can't
+/// (`StyleGuideAndTips.md` section 16).
+pub(crate) struct ClipLibraries<'a> {
+    pub midi: &'a [MidiClip],
+    pub sample: &'a [SampleLibraryClip],
+    pub automation: &'a [AutomationLibraryClip],
+    pub beats_per_bar: f32,
+}
+
+impl ClipLibraries<'_> {
+    pub(crate) fn name(&self, clip: ClipRef) -> Option<String> {
+        match clip {
+            ClipRef::Midi(id) => self
+                .midi
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone()),
+            ClipRef::Sample(id) => self
+                .sample
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone()),
+            ClipRef::Automation(id) => self
+                .automation
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone()),
+        }
+    }
+
+    /// The placement of `kind` under `beat` on `track` (topmost on an
+    /// overlap), as `(instance id, the library clip it places)`.
+    pub(crate) fn hit(&self, track: &Track, kind: ClipKind, beat: f32) -> Option<(u64, ClipRef)> {
+        match kind {
+            ClipKind::Midi => {
+                let id = hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| {
+                    inst.effective_length(self.midi, self.beats_per_bar)
+                })?;
+                let inst = track.midi_instances.iter().find(|c| c.id == id)?;
+                Some((id, ClipRef::Midi(inst.midi_id)))
+            }
+            ClipKind::Sample => {
+                let id = hit_test_body(
+                    &track.sample_instances,
+                    beat,
+                    |inst: &SampleClipInstance| inst.length_beats(self.sample),
+                )?;
+                let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+                Some((id, ClipRef::Sample(inst.sample_id)))
+            }
+            ClipKind::Automation => {
+                let id = hit_test_body(
+                    &track.automation_instances,
+                    beat,
+                    |inst: &AutomationClipInstance| inst.effective_length(self.automation),
+                )?;
+                let inst = track.automation_instances.iter().find(|c| c.id == id)?;
+                Some((id, ClipRef::Automation(inst.clip_id)))
+            }
+        }
+    }
+}
 
 impl SlimphonicApp {
+    pub(crate) fn clip_libraries(&self) -> ClipLibraries<'_> {
+        ClipLibraries {
+            midi: &self.midi_library,
+            sample: &self.sample_library,
+            automation: &self.automation_library,
+            beats_per_bar: self.time_sig_num.max(1) as f32,
+        }
+    }
+
+    /// Stamps another placement of `clip` on a track's lane at `beat`
+    /// (snapped unless `snap` is false); the clip stays loaded.
+    pub(crate) fn place_clip(&mut self, track_idx: usize, clip: ClipRef, beat: f32, snap: bool) {
+        let start = snap_beat(beat.max(0.0), self.grid_division, snap);
+        match clip {
+            ClipRef::Midi(id) => self.create_midi_instance(track_idx, id, start),
+            ClipRef::Sample(id) => {
+                let path = self
+                    .sample_library
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.path.clone());
+                if let Some(path) = path {
+                    self.create_sample_instance(track_idx, &path, start);
+                }
+            }
+            ClipRef::Automation(id) => self.create_automation_instance(track_idx, id, start),
+        }
+    }
+
+    pub(crate) fn remove_clip_instance(&mut self, track_idx: usize, kind: ClipKind, id: u64) {
+        match kind {
+            ClipKind::Midi => self.remove_midi_instance(track_idx, id),
+            ClipKind::Sample => self.remove_sample_instance(track_idx, id),
+            ClipKind::Automation => self.remove_automation_instance(track_idx, id),
+        }
+    }
+
+    pub(crate) fn finish_duplicate_clip_instance(
+        &mut self,
+        track_idx: usize,
+        new_id: u64,
+        copy: ClipInstanceCopy,
+    ) {
+        match copy {
+            ClipInstanceCopy::Midi(dup) => {
+                self.finish_duplicate_midi_instance(track_idx, new_id, dup)
+            }
+            ClipInstanceCopy::Sample(dup) => {
+                self.finish_duplicate_sample_instance(track_idx, new_id, dup)
+            }
+            ClipInstanceCopy::Automation(dup) => {
+                self.finish_duplicate_automation_instance(track_idx, new_id, dup)
+            }
+        }
+    }
+
     /// Repositions a placed clip (snapped unless `snap` is false), moving
     /// it to another track if dropped there. `list` picks the kind's own
     /// instance list on a track.
@@ -80,5 +260,93 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.get_mut(track_idx) {
             list(track).push(dup);
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_kind_dispatch_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::InstrumentKind;
+    use eframe::egui;
+
+    fn app() -> SlimphonicApp {
+        SlimphonicApp::new(egui::Context::default(), None, None)
+    }
+
+    /// Each lane kind resolves a click to its own instance list and
+    /// library clip, and nothing on an empty stretch of lane.
+    #[test]
+    fn hit_resolves_each_kind_to_its_own_library_clip() {
+        let mut app = app();
+        let midi_track = app.add_track_with_name("Keys".into());
+        let midi_id = app.create_midi_clip(Some(midi_track));
+        app.create_midi_instance(midi_track, midi_id, 0.0);
+
+        let sample_track = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("clip_kind_hit", 44100, 44100);
+        let sample_id = app
+            .create_sample_instance(sample_track, &path, 0.0)
+            .unwrap();
+
+        let auto_track = app.add_automation_track();
+        let auto_id = app.create_automation_clip(4.0);
+        app.create_automation_instance(auto_track, auto_id, 0.0);
+
+        let libs = app.clip_libraries();
+        let cases = [
+            (midi_track, ClipKind::Midi, ClipRef::Midi(midi_id)),
+            (sample_track, ClipKind::Sample, ClipRef::Sample(sample_id)),
+            (
+                auto_track,
+                ClipKind::Automation,
+                ClipRef::Automation(auto_id),
+            ),
+        ];
+        for (idx, kind, expected) in cases {
+            let track = &app.tracks[idx];
+            assert_eq!(track.lane_clip_kind(), kind);
+            assert_eq!(
+                libs.hit(track, kind, 0.5).map(|(_, clip)| clip),
+                Some(expected)
+            );
+            assert_eq!(
+                libs.hit(track, kind, 100.0),
+                None,
+                "{kind:?}: empty lane space"
+            );
+            assert!(libs.name(expected).is_some_and(|n| !n.is_empty()));
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Stamp, Ctrl+drag duplicate and remove each go through one
+    /// kind-agnostic call and land on the right instance list.
+    #[test]
+    fn place_duplicate_and_remove_dispatch_by_kind() {
+        let mut app = app();
+        let sample_track = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("clip_kind_dispatch", 44100, 44100);
+        let sample_id = app
+            .create_sample_instance(sample_track, &path, 0.0)
+            .unwrap();
+
+        app.place_clip(sample_track, ClipRef::Sample(sample_id), 8.0, false);
+        assert_eq!(app.tracks[sample_track].sample_instances.len(), 2);
+
+        let original = app.tracks[sample_track].sample_instances[0].id;
+        let copy = app.tracks[sample_track]
+            .clip_instance_copy(ClipKind::Sample, original)
+            .unwrap();
+        let new_id = app.next_sample_instance_id;
+        app.finish_duplicate_clip_instance(sample_track, new_id, copy);
+        assert_eq!(app.tracks[sample_track].sample_instances.len(), 3);
+        assert!(app.next_sample_instance_id > new_id);
+
+        app.remove_clip_instance(sample_track, ClipKind::Sample, original);
+        let remaining = &app.tracks[sample_track].sample_instances;
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|c| c.id != original));
+        let _ = std::fs::remove_file(path);
     }
 }

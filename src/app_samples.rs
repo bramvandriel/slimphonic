@@ -629,7 +629,7 @@ mod sample_display_name_tests {
 }
 
 #[cfg(test)]
-mod sample_clip_instance_tests {
+pub(crate) mod sample_clip_instance_tests {
     use super::*;
 
     /// A minimal PCM16 mono WAV, so tests need no WAV-writing crate.

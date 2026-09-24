@@ -11,6 +11,7 @@ use super::timeline::{
     TimelineView, OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
+use crate::app_clips::{ClipInstanceCopy, ClipLibraries};
 use crate::app_midi::{first_instance_of, tracks_placing};
 use crate::audio_input::{InputChannels, InputSource};
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
@@ -1487,15 +1488,11 @@ impl SlimphonicApp {
             let mut open_piano_roll_for: Option<u64> = None;
             let mut place_new_midi_at: Option<(usize, f32)> = None;
             // A click on empty lane space with a clip loaded into the cursor
-            // stamps another instance there: `(track_idx, beat, library id)`,
+            // stamps another instance there: `(track_idx, beat, clip)`,
             // deferred since placing needs `&mut self`.
-            let mut place_loaded_midi_at: Option<(usize, f32, u64)> = None;
-            let mut place_loaded_sample_at: Option<(usize, f32, u64)> = None;
-            let mut place_loaded_automation_at: Option<(usize, f32, u64)> = None;
+            let mut place_loaded_at: Option<(usize, f32, ClipRef)> = None;
             let mut place_new_automation_at: Option<(usize, f32)> = None;
-            let mut remove_midi_instance: Option<(usize, u64)> = None;
-            let mut remove_sample_instance: Option<(usize, u64)> = None;
-            let mut remove_automation_instance: Option<(usize, u64)> = None;
+            let mut remove_instance: Option<(usize, ClipKind, u64)> = None;
             let mut open_automation_editor_for: Option<u64> = None;
             // A lane-driven edit to a library automation clip's own point
             // list (insert/move/delete), deferred like every other lane
@@ -1512,9 +1509,7 @@ impl SlimphonicApp {
             // Ctrl+drag off an instance: a duplicate is created in place and
             // that copy is dragged. Its id is predicted here so `self.dragging`
             // can reference it this frame; inserted after the loop.
-            let mut duplicate_to_create: Option<(usize, u64, MidiClipInstance)> = None;
-            let mut duplicate_sample_to_create: Option<(usize, u64, SampleClipInstance)> = None;
-            let mut duplicate_automation_to_create: Option<(usize, u64, AutomationClipInstance)> = None;
+            let mut duplicate_to_create: Option<(usize, u64, ClipInstanceCopy)> = None;
             let mut change_instrument_action: Option<(usize, PickedInstrument)> = None;
             let mut remove_track_idx: Option<usize> = None;
             // A committed track rename, deferred: uniquifying needs `&self`.
@@ -1543,6 +1538,14 @@ impl SlimphonicApp {
             // `solo`/`daw_muted`, not just this row's own `&mut Track`.
             let mut solo_clicked_idx: Option<usize> = None;
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
+            // Field borrows (not `self.clip_libraries()`), so it can live
+            // through the `self.tracks.iter_mut()` row loop below.
+            let libs = ClipLibraries {
+                midi: &self.midi_library,
+                sample: &self.sample_library,
+                automation: &self.automation_library,
+                beats_per_bar: beats_per_bar_val,
+            };
 
             // The dragged instance's length, looked up before the row loop so
             // every row can draw an accurate landing preview.
@@ -2209,215 +2212,110 @@ impl SlimphonicApp {
                                 }
                             }
 
-                            // Double-click an instance: open its clip's editor and
-                            // select the track. Single click: select and "load" the
-                            // clip into the cursor. Click empty space with a clip
-                            // loaded: stamp another instance (the clip stays
-                            // loaded). Click empty space with nothing loaded on a
-                            // track with an instrument: start a new MIDI clip and
-                            // open its piano roll; on an empty track, just surface
-                            // the MIDI tab. A Sample or Recording track never
-                            // places MIDI: clicks select, right-click removes
-                            // a sample clip.
-                            if is_sample_track {
-                                if lane_response.double_clicked() {
-                                    if let Some(pos) = lane_response.interact_pointer_pos() {
-                                        let beat = view.x_to_beat(lane_rect, pos.x);
-                                        if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
-                                        // Open the Sampler on the clip actually
-                                        // double-clicked.
-                                            if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
+                            // Double-click is kind-specific: open the clip's own
+                            // editor (Sampler, automation editor or piano roll),
+                            // or on empty space start a new clip where the kind
+                            // has one to start. Single click and right-click
+                            // below are the same for every kind.
+                            let lane_kind = track.lane_clip_kind();
+                            // A MIDI clip on a track with no instrument could
+                            // never sound, so nothing is placed there.
+                            let can_place_here = lane_kind != ClipKind::Midi || !matches!(track.slot, InstrumentSlot::Empty);
+                            if lane_response.double_clicked() {
+                                if let Some(pos) = lane_response.interact_pointer_pos() {
+                                    let beat = view.x_to_beat(lane_rect, pos.x);
+                                    match lane_kind {
+                                        ClipKind::Sample => {
+                                            if let Some((_, ClipRef::Sample(sample_id))) = libs.hit(track, lane_kind, beat) {
                                                 open_sampler_for = Some((i, sample_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                            open_and_focus = Some(i);
-                                        }
-                                    }
-                                } else if lane_response.clicked() {
-                                    let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_body(&track.sample_instances, view.x_to_beat(lane_rect, pos.x), |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)));
-                                    match (shift_clicked, hit) {
-                                        (true, Some(instance_id)) => {
-                                            if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
-                                                let name = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.name.clone()).unwrap_or_default();
-                                                start_rename_clip = Some((ClipRef::Sample(sample_id), name));
+                                                select_track_idx = Some(i);
+                                                open_and_focus = Some(i);
                                             }
                                         }
-                                        (false, Some(instance_id)) => {
-                                        // Select and load the cursor.
-                                            if let Some(sample_id) = track.sample_instances.iter().find(|c| c.id == instance_id).map(|c| c.sample_id) {
-                                                self.loaded_clip = Some(ClipRef::Sample(sample_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        (false, None) => {
-                                            if let (Some(ClipRef::Sample(sample_id)), Some(pos)) = (self.loaded_clip, lane_response.interact_pointer_pos()) {
-                                                let beat = view.x_to_beat(lane_rect, pos.x);
-                                                place_loaded_sample_at = Some((i, beat, sample_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        (true, None) => select_track_idx = Some(i),
-                                    }
-                                }
-                                if lane_response.secondary_clicked() {
-                                    if let Some(pos) = lane_response.interact_pointer_pos() {
-                                        let beat = view.x_to_beat(lane_rect, pos.x);
-                                        if let Some(instance_id) = hit_test_body(&track.sample_instances, beat, |inst: &SampleClipInstance| inst.length_beats(&self.sample_library)) {
-                                            remove_sample_instance = Some((i, instance_id));
-                                        }
-                                    }
-                                }
-                            } else if track.kind == crate::TrackKind::Automation {
-                            // Same shape as the Sample branch above, plus the
-                            // point-editing gestures Part B adds: double-click
-                            // adds a point when near the curve and off every
-                            // point, otherwise (including landing on a point)
-                            // opens the editor exactly as before.
-                                if lane_response.double_clicked() {
-                                    if let Some(pos) = lane_response.interact_pointer_pos() {
-                                        if let Some((inst, clip, map)) = automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos) {
-                                            let snap_step = effective_snap.then(|| self.grid_division.max(1));
-                                            match classify_automation_double_click(clip, &map, pos, snap_step) {
-                                                AutomationDoubleClickOutcome::AddPoint { time_beats, value } => {
-                                                    automation_point_edit = Some(AutomationPointEdit::Insert { clip_id: inst.clip_id, time_beats, value });
+                                        // Near the curve and off every point adds a
+                                        // point; anywhere else on a clip (a point
+                                        // included) opens the editor.
+                                        ClipKind::Automation => {
+                                            if let Some((inst, clip, map)) = automation_instance_at(view, lane_rect, &track.automation_instances, libs.automation, pos) {
+                                                let snap_step = effective_snap.then(|| self.grid_division.max(1));
+                                                match classify_automation_double_click(clip, &map, pos, snap_step) {
+                                                    AutomationDoubleClickOutcome::AddPoint { time_beats, value } => {
+                                                        automation_point_edit = Some(AutomationPointEdit::Insert { clip_id: inst.clip_id, time_beats, value });
+                                                    }
+                                                    AutomationDoubleClickOutcome::OpenEditor => {
+                                                        open_automation_editor_for = Some(inst.clip_id);
+                                                    }
                                                 }
-                                                AutomationDoubleClickOutcome::OpenEditor => {
-                                                    open_automation_editor_for = Some(inst.clip_id);
+                                            } else {
+                                                place_new_automation_at = Some((i, beat.max(0.0)));
+                                            }
+                                            select_track_idx = Some(i);
+                                        }
+                                        ClipKind::Midi => match libs.hit(track, lane_kind, beat) {
+                                            Some((_, clip)) => {
+                                                if let ClipRef::Midi(midi_id) = clip {
+                                                    open_piano_roll_for = Some(midi_id);
                                                 }
+                                                select_track_idx = Some(i);
                                             }
-                                            select_track_idx = Some(i);
-                                        } else {
-                                        // Empty space, double-clicked: start a
-                                        // brand new automation clip right away.
-                                        // A single click here only selects
-                                        // (below) -- a plain click on empty
-                                        // lane space must never spontaneously
-                                        // create content.
-                                            let beat = view.x_to_beat(lane_rect, pos.x);
-                                            place_new_automation_at = Some((i, beat.max(0.0)));
-                                            select_track_idx = Some(i);
-                                        }
-                                    }
-                                } else if lane_response.clicked() {
-                                    let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                    let hit = lane_response.interact_pointer_pos().and_then(|pos| hit_test_body(&track.automation_instances, view.x_to_beat(lane_rect, pos.x), |inst: &AutomationClipInstance| inst.effective_length(&self.automation_library)));
-                                    match (shift_clicked, hit) {
-                                        (true, Some(instance_id)) => {
-                                            if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
-                                                let name = self.automation_library.iter().find(|c| c.id == clip_id).map(|c| c.name.clone()).unwrap_or_default();
-                                                start_rename_clip = Some((ClipRef::Automation(clip_id), name));
+                                            None if can_place_here => {
+                                                place_new_midi_at = Some((i, beat));
+                                                select_track_idx = Some(i);
                                             }
-                                        }
-                                        (false, Some(instance_id)) => {
-                                            if let Some(clip_id) = track.automation_instances.iter().find(|c| c.id == instance_id).map(|c| c.clip_id) {
-                                                self.loaded_clip = Some(ClipRef::Automation(clip_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        // Empty space, single click: only
-                                        // "stamp" a clip that's already loaded
-                                        // on the cursor (a deliberate exception
-                                        // -- see
-                                        // plans/20260923.ClickVsDoubleClick.md).
-                                        // Spontaneously creating new content
-                                        // here is the double-click branch's
-                                        // job now.
-                                        (false, None) => {
-                                            if let (Some(ClipRef::Automation(clip_id)), Some(pos)) = (self.loaded_clip, lane_response.interact_pointer_pos()) {
-                                                let beat = view.x_to_beat(lane_rect, pos.x);
-                                                place_loaded_automation_at = Some((i, beat, clip_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        (true, None) => select_track_idx = Some(i),
+                                            None => {}
+                                        },
                                     }
                                 }
-                                if lane_response.secondary_clicked() {
-                                    if let Some(pos) = lane_response.interact_pointer_pos() {
-                                        let beat = view.x_to_beat(lane_rect, pos.x);
-                                        // An interior point under the click deletes
-                                        // just that point; otherwise the existing
-                                        // meaning (remove the whole placement).
-                                        let point_hit = automation_instance_at(view, lane_rect, &track.automation_instances, &self.automation_library, pos).and_then(|(inst, clip, map)| {
+                            } else if lane_response.clicked() {
+                                // Shift-click a placement: rename its library clip.
+                                // Click one: select and load it onto the cursor.
+                                // Click empty space: select, and stamp the loaded
+                                // clip there if it's this lane's kind -- the one
+                                // deliberate exception to "a single click never
+                                // creates content" (a new clip is double-click's
+                                // job).
+                                let shift_clicked = ui.input(|inp| inp.modifiers.shift);
+                                let beat = lane_response.interact_pointer_pos().map(|pos| view.x_to_beat(lane_rect, pos.x));
+                                let hit = beat.and_then(|beat| libs.hit(track, lane_kind, beat));
+                                match (shift_clicked, hit) {
+                                    (true, Some((_, clip))) => {
+                                        start_rename_clip = Some((clip, libs.name(clip).unwrap_or_default()));
+                                    }
+                                    (false, Some((_, clip))) => {
+                                        self.loaded_clip = Some(clip);
+                                        select_track_idx = Some(i);
+                                    }
+                                    (false, None) => {
+                                        if let (Some(loaded), Some(beat)) = (self.loaded_clip, beat) {
+                                            if loaded.kind() == lane_kind && can_place_here {
+                                                place_loaded_at = Some((i, beat, loaded));
+                                            }
+                                        }
+                                        select_track_idx = Some(i);
+                                    }
+                                    (true, None) => select_track_idx = Some(i),
+                                }
+                            }
+                            // Right-click a placement: remove just it; the library
+                            // clip and other placements are untouched. On an
+                            // automation lane an interior point under the click
+                            // wins, deleting only that point.
+                            if lane_response.secondary_clicked() {
+                                if let Some(pos) = lane_response.interact_pointer_pos() {
+                                    let point_hit = if lane_kind == ClipKind::Automation {
+                                        automation_instance_at(view, lane_rect, &track.automation_instances, libs.automation, pos).and_then(|(inst, clip, map)| {
                                             let beat_to_x = |t: f32| map.beat_to_x(t);
                                             let value_to_y = |v: f32| map.value_to_y(v);
                                             super::automation_ui::interior_point_near(&clip.points, &beat_to_x, &value_to_y, pos, super::automation_ui::LANE_POINT_HIT_RADIUS)
                                                 .map(|point_id| (inst.clip_id, point_id))
-                                        });
-                                        if let Some((clip_id, point_id)) = point_hit {
-                                            automation_point_edit = Some(AutomationPointEdit::Delete { clip_id, point_id });
-                                        } else if let Some(instance_id) = hit_test_body(&track.automation_instances, beat, |inst: &AutomationClipInstance| inst.effective_length(&self.automation_library)) {
-                                            remove_automation_instance = Some((i, instance_id));
-                                        }
-                                    }
-                                }
-                            } else if lane_response.double_clicked() {
-                                if let Some(pos) = lane_response.interact_pointer_pos() {
-                                    let beat = view.x_to_beat(lane_rect, pos.x);
-                                    match hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
-                                        Some(instance_id) => {
-                                            if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
-                                                open_piano_roll_for = Some(inst.midi_id);
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        // Empty space, double-clicked: start a
-                                        // brand new MIDI clip and open its piano
-                                        // roll right away. A single click here
-                                        // only selects (below) -- a plain click
-                                        // on empty lane space must never
-                                        // spontaneously create content.
-                                        None if !matches!(track.slot, InstrumentSlot::Empty) => {
-                                            place_new_midi_at = Some((i, beat));
-                                            select_track_idx = Some(i);
-                                        }
-                                        None => {}
-                                    }
-                                }
-                            } else if lane_response.clicked() {
-                                if let Some(pos) = lane_response.interact_pointer_pos() {
-                                    let beat = view.x_to_beat(lane_rect, pos.x);
-                                    let shift_clicked = ui.input(|inp| inp.modifiers.shift);
-                                    match hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
-                                        Some(instance_id) if shift_clicked => {
-                                            if let Some(midi_id) = track.midi_instances.iter().find(|c| c.id == instance_id).map(|c| c.midi_id) {
-                                                let name = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()).unwrap_or_default();
-                                                start_rename_clip = Some((ClipRef::Midi(midi_id), name));
-                                            }
-                                        }
-                                        Some(instance_id) => {
-                                        // Select and load the cursor.
-                                            if let Some(inst) = track.midi_instances.iter().find(|c| c.id == instance_id) {
-                                                self.loaded_clip = Some(ClipRef::Midi(inst.midi_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        // Empty space, single click: only "stamp"
-                                        // a clip that's already loaded on the
-                                        // cursor (a deliberate exception -- see
-                                        // plans/20260923.ClickVsDoubleClick.md).
-                                        // Spontaneously creating new content here
-                                        // is the double-click branch's job now.
-                                        None if !matches!(track.slot, InstrumentSlot::Empty) => {
-                                            if let Some(ClipRef::Midi(midi_id)) = self.loaded_clip {
-                                                place_loaded_midi_at = Some((i, beat, midi_id));
-                                            }
-                                            select_track_idx = Some(i);
-                                        }
-                                        None => {
-                                            select_track_idx = Some(i);
-                                        }
-                                    }
-                                }
-                            }
-                            // Right-click an instance: remove just this placement;
-                            // the library clip and other placements are untouched.
-                            if !is_sample_track && track.kind != crate::TrackKind::Automation && lane_response.secondary_clicked() {
-                                if let Some(pos) = lane_response.interact_pointer_pos() {
-                                    let beat = view.x_to_beat(lane_rect, pos.x);
-                                    if let Some(instance_id) = hit_test_body(&track.midi_instances, beat, |inst: &MidiClipInstance| inst.effective_length(&self.midi_library, beats_per_bar_val)) {
-                                        remove_midi_instance = Some((i, instance_id));
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((clip_id, point_id)) = point_hit {
+                                        automation_point_edit = Some(AutomationPointEdit::Delete { clip_id, point_id });
+                                    } else if let Some((instance_id, _)) = libs.hit(track, lane_kind, view.x_to_beat(lane_rect, pos.x)) {
+                                        remove_instance = Some((i, lane_kind, instance_id));
                                     }
                                 }
                             }
@@ -2480,12 +2378,10 @@ impl SlimphonicApp {
                                     // of a fresh copy), an edge press a resize. Only
                                     // reached when priority 1 (a point grab) above
                                     // didn't already win this press.
-                                    let action = if is_automation_track {
-                                        classify_press(&track.automation_instances, |inst| inst.effective_length(&self.automation_library), view, lane_rect, press_pos)
-                                    } else if is_sample_track {
-                                        classify_press(&track.sample_instances, |inst| inst.length_beats(&self.sample_library), view, lane_rect, press_pos)
-                                    } else {
-                                        classify_press(&track.midi_instances, |inst| inst.effective_length(&self.midi_library, beats_per_bar_val), view, lane_rect, press_pos)
+                                    let action = match lane_kind {
+                                        ClipKind::Automation => classify_press(&track.automation_instances, |inst| inst.effective_length(libs.automation), view, lane_rect, press_pos),
+                                        ClipKind::Sample => classify_press(&track.sample_instances, |inst| inst.length_beats(libs.sample), view, lane_rect, press_pos),
+                                        ClipKind::Midi => classify_press(&track.midi_instances, |inst| inst.effective_length(libs.midi, beats_per_bar_val), view, lane_rect, press_pos),
                                     };
                                     // Priority 3: a `Body` classification the generic
                                     // classifier returned might actually land on the
@@ -2515,33 +2411,22 @@ impl SlimphonicApp {
                                     } else {
                                         let resize_state = match action {
                                             Some(PressAction::Body { id, grab_offset_beats }) => {
-                                                let kind = if is_automation_track { ClipKind::Automation } else if is_sample_track { ClipKind::Sample } else { ClipKind::Midi };
                                                 let mut instance_id = id;
                                                 if ui.input(|inp| inp.modifiers.command) {
                                                     // Ctrl+drag: leave the original and drag a
-                                                    // fresh copy whose id is predicted here.
-                                                    match kind {
-                                                        ClipKind::Automation => {
-                                                            if let Some(original) = track.automation_instances.iter().find(|c| c.id == id).cloned() {
-                                                                instance_id = self.next_automation_instance_id;
-                                                                duplicate_automation_to_create = Some((i, instance_id, original));
-                                                            }
-                                                        }
-                                                        ClipKind::Sample => {
-                                                            if let Some(original) = track.sample_instances.iter().find(|c| c.id == id).cloned() {
-                                                                instance_id = self.next_sample_instance_id;
-                                                                duplicate_sample_to_create = Some((i, instance_id, original));
-                                                            }
-                                                        }
-                                                        ClipKind::Midi => {
-                                                            if let Some(original) = track.midi_instances.iter().find(|c| c.id == id).cloned() {
-                                                                instance_id = self.next_midi_instance_id;
-                                                                duplicate_to_create = Some((i, instance_id, original));
-                                                            }
-                                                        }
+                                                    // fresh copy whose id is predicted here
+                                                    // (a direct field read; the loop's borrow
+                                                    // of `self.tracks` rules out a method).
+                                                    if let Some(copy) = track.clip_instance_copy(lane_kind, id) {
+                                                        instance_id = match lane_kind {
+                                                            ClipKind::Midi => self.next_midi_instance_id,
+                                                            ClipKind::Sample => self.next_sample_instance_id,
+                                                            ClipKind::Automation => self.next_automation_instance_id,
+                                                        };
+                                                        duplicate_to_create = Some((i, instance_id, copy));
                                                     }
                                                 }
-                                                self.dragging = Some(DragPayload::Instance { kind, source_track_idx: i, instance_id, grab_offset_beats });
+                                                self.dragging = Some(DragPayload::Instance { kind: lane_kind, source_track_idx: i, instance_id, grab_offset_beats });
                                                 None
                                             }
                                             Some(PressAction::Resize(state)) => Some(state),
@@ -3057,19 +2942,8 @@ impl SlimphonicApp {
             }
         // Stamp another instance of the loaded clip, snapped; the clip
         // stays loaded.
-            if let Some((idx, beat, midi_id)) = place_loaded_midi_at {
-                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                self.create_midi_instance(idx, midi_id, snapped);
-            }
-            if let Some((idx, beat, sample_id)) = place_loaded_sample_at {
-                if let Some(path) = self.sample_library.iter().find(|c| c.id == sample_id).map(|c| c.path.clone()) {
-                    let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                    self.create_sample_instance(idx, &path, snapped);
-                }
-            }
-            if let Some((idx, beat, clip_id)) = place_loaded_automation_at {
-                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                self.create_automation_instance(idx, clip_id, snapped);
+            if let Some((idx, beat, clip)) = place_loaded_at {
+                self.place_clip(idx, clip, beat, effective_snap);
             }
         // A new automation clip, placed and opened (bar-floored, like
         // `place_new_midi_at`).
@@ -3094,14 +2968,8 @@ impl SlimphonicApp {
                     c.focus_until = Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
             }
-            if let Some((track_idx, instance_id)) = remove_midi_instance {
-                self.remove_midi_instance(track_idx, instance_id);
-            }
-            if let Some((track_idx, instance_id)) = remove_sample_instance {
-                self.remove_sample_instance(track_idx, instance_id);
-            }
-            if let Some((track_idx, instance_id)) = remove_automation_instance {
-                self.remove_automation_instance(track_idx, instance_id);
+            if let Some((track_idx, kind, instance_id)) = remove_instance {
+                self.remove_clip_instance(track_idx, kind, instance_id);
             }
             if let Some(edit) = automation_point_edit {
                 match edit {
@@ -3122,14 +2990,8 @@ impl SlimphonicApp {
                     }
                 }
             }
-            if let Some((track_idx, new_id, dup)) = duplicate_to_create {
-                self.finish_duplicate_midi_instance(track_idx, new_id, dup);
-            }
-            if let Some((track_idx, new_id, dup)) = duplicate_sample_to_create {
-                self.finish_duplicate_sample_instance(track_idx, new_id, dup);
-            }
-            if let Some((track_idx, new_id, dup)) = duplicate_automation_to_create {
-                self.finish_duplicate_automation_instance(track_idx, new_id, dup);
+            if let Some((track_idx, new_id, copy)) = duplicate_to_create {
+                self.finish_duplicate_clip_instance(track_idx, new_id, copy);
             }
             if let Some(clip_id) = open_automation_editor_for {
             // Only one auto-focused editor at a time; other editors are left

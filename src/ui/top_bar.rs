@@ -10,7 +10,7 @@ use eframe::egui;
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{daw_toggle_button, scale_keyboard_picker_button, vu_light_ui, KnobSize};
 use crate::{
-    audio, metering, name_color, theme, ClipRef, DragPayload, InstrumentSlot, SlimphonicApp,
+    audio, metering, name_color, theme, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
 };
 
@@ -325,24 +325,7 @@ impl SlimphonicApp {
                         };
                         ui.weak(format!("Dragging {what} — {hint}"));
                     } else if let Some(clip_ref) = self.loaded_clip {
-                        let name = match clip_ref {
-                            ClipRef::Midi(id) => self
-                                .midi_library
-                                .iter()
-                                .find(|c| c.id == id)
-                                .map(|c| c.name.clone()),
-                            ClipRef::Sample(id) => self
-                                .sample_library
-                                .iter()
-                                .find(|c| c.id == id)
-                                .map(|c| c.name.clone()),
-                            ClipRef::Automation(id) => self
-                                .automation_library
-                                .iter()
-                                .find(|c| c.id == id)
-                                .map(|c| c.name.clone()),
-                        };
-                        if let Some(name) = name {
+                        if let Some(name) = self.clip_libraries().name(clip_ref) {
                             ui.weak(format!(
                                 "Loaded: {name} — click a track to place another instance"
                             ));
