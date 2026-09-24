@@ -252,6 +252,17 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     }
 
     let src_rate = src_rate.ok_or("file contained no decodable audio")?;
+    // `src_rate` alone doesn't guarantee `interleaved` is non-empty: a
+    // decoded packet with a real spec but zero samples would set
+    // `src_rate` and leave `interleaved` empty, silently producing a
+    // zero-length `SampleAsset` with no indication anything was wrong
+    // (found while auditing this decode path for
+    // plans/20260924.UntrustedInputHardening.md -- channels itself is
+    // already safely clamped to 1..=2 a few lines up, so that part of
+    // the original concern didn't hold up, but this one does).
+    if interleaved.is_empty() {
+        return Err("file contained no audio data".to_string());
+    }
     Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
 }
 

@@ -156,6 +156,12 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     }
 
     let src_rate = src_rate.ok_or("file contained no decodable audio")?;
+    // See the identical check in slimphonic_sampler's own copy of this
+    // decode function (plans/20260924.UntrustedInputHardening.md):
+    // `src_rate` alone doesn't guarantee `interleaved` is non-empty.
+    if interleaved.is_empty() {
+        return Err("file contained no audio data".to_string());
+    }
     Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
 }
 

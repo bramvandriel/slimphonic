@@ -66,13 +66,13 @@ impl SampleAsset {
         }
     }
 
-    /// Frames (`data.len() / channels`); `0` if `channels == 0`.
+    /// Frames (`data.len() / channels`); `0` if `channels == 0`. Thin
+    /// wrapper over the free `safe_frame_count` below, which every
+    /// free editing function in this file (`apply_gain_range` and
+    /// friends) also routes through, rather than each repeating its own
+    /// copy of the same guarded division.
     pub fn frame_count(&self) -> usize {
-        if self.channels == 0 {
-            0
-        } else {
-            self.data.len() / self.channels as usize
-        }
+        safe_frame_count(self.data.len(), self.channels)
     }
 
     /// The untouched raw data, for a caller building its own
@@ -440,6 +440,23 @@ impl PlaybackSource for LoopedSampleSource<'_> {
 // correct, and length-changing ops (trim/delete/insert) have no
 // index-remapping story in the read-time model.
 
+/// `data_len / channels`, guarded against `channels == 0` (clamped up
+/// to 1 first, same outcome as an explicit zero-check when `data_len`
+/// is also 0, which it always is in practice alongside a genuinely
+/// zero channel count). Every one of this file's own free editing
+/// functions below repeated `let channels = channels.max(1) as usize;
+/// let frame_count = data.len() / channels;` verbatim; consolidated
+/// here as the one place that computation is written, per an
+/// adversarial-review follow-up that went looking for exactly this
+/// kind of repeated-but-not-actually-buggy duplication before treating
+/// "add a primitive" and "fix a bug" as the same task (they weren't,
+/// here: none of these call sites could actually divide by zero,
+/// `.max(1)` already prevented it everywhere checked — see
+/// `plans/20260924.UntrustedInputHardening.md`'s own corrected finding).
+fn safe_frame_count(data_len: usize, channels: u16) -> usize {
+    data_len / channels.max(1) as usize
+}
+
 /// Clamps and orders `(start, end)` against `frame_count`; `None` for an
 /// empty range, so bad input never panics on a slice.
 fn clamp_range(start: usize, end: usize, frame_count: usize) -> Option<(usize, usize)> {
@@ -455,8 +472,8 @@ fn clamp_range(start: usize, end: usize, frame_count: usize) -> Option<(usize, u
 /// Multiplies every sample in `[start, end)` (frame indices, every
 /// channel) by `gain_db`, in place.
 pub fn apply_gain_range(data: &mut [f32], channels: u16, start: usize, end: usize, gain_db: f32) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         return;
     };
@@ -483,8 +500,8 @@ pub fn apply_fade_range(
     end: usize,
     direction: FadeDirection,
 ) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         return;
     };
@@ -507,8 +524,8 @@ pub fn apply_fade_range(
 
 /// Silences `[start, end)` in place — every sample becomes `0.0`.
 pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         return;
     };
@@ -520,8 +537,8 @@ pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) 
 /// Reverses the frame order within `[start, end)` in place; channel
 /// order is untouched.
 pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         return;
     };
@@ -538,8 +555,8 @@ pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) 
 /// Removes `[start, end)` entirely, splicing the remainder together —
 /// shortens `data` by `(end - start) * channels` samples.
 pub fn delete_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         return;
     };
@@ -549,8 +566,8 @@ pub fn delete_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize
 /// Keeps only `[start, end)`, discarding everything before and after —
 /// the Recorder's own "Trim to Selection".
 pub fn trim_to_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         data.clear();
         return;
@@ -560,8 +577,8 @@ pub fn trim_to_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usiz
 
 /// Inserts `frames` frames of silence at `at` (clamped).
 pub fn insert_silence(data: &mut Vec<f32>, channels: u16, at: usize, frames: usize) {
+    let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;
-    let frame_count = data.len() / channels;
     let at = at.min(frame_count);
     let silence = vec![0.0f32; frames * channels];
     data.splice(at * channels..at * channels, silence);
