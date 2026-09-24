@@ -1,0 +1,444 @@
+# Adversarial Review Guide
+
+A reference for running the kind of skeptical, findings-producing review
+passes this project has relied on repeatedly — after a feature ships,
+before one is built, and periodically just to re-check old assumptions.
+Distilled from three sources: the reviews actually run during the
+2026-09-24 session (a correctness/reuse pass, a comments/docs pass, and
+a CPU-hot-path performance pass, all on freshly-landed code), the
+methodology several `plans/` documents already used for their own
+review-shaped work (`20260921.PluginLayoutReview.md`'s design-doc
+review, `L.ClapExtensionsReview.md`/`M.VST3Review.md`'s spec-gap
+analysis, `T.ThreadingAudioReview.md` + `U.ThreadingAudioFindings.md` +
+`Z.ArchitectureReview-20260917.md`'s literature-first threading audit),
+and current external best practice for adversarial/AI-assisted code
+review. Topics covered, each its own chapter below: the general
+discipline every review pass should follow regardless of subject
+(0); correctness, duplication, and reuse (1); comments and
+documentation (2); real-time audio safety and performance (3);
+reviewing a not-yet-built design doc (4); spec/API-surface completeness
+against an external standard (5); and re-verifying old findings across
+repeated passes over time (6). Read chapter 0 before running any review
+at all — it's the part that makes the rest trustworthy.
+
+## 0. General discipline: how to run any review, regardless of topic
+
+**Use a fresh, uninvested reviewer — never the agent that just wrote the
+code.** This is the single most load-bearing rule, and it's not just a
+Slimphonic convention: current adversarial-review research is explicit
+that the agent that wrote a change is measurably a weak checker of its
+own work, prone to confidently affirming plausible-looking bugs as
+correct because they match patterns it just produced. In this codebase,
+that means: don't ask yourself, mid-implementation, "does this look
+right?" and call it a review. Fork a subagent (`subagent_type: "fork"`
+if it needs your conversation's context to know *what* changed and
+*why*, or a fresh general-purpose agent if it doesn't) whose only job is
+to try to prove the work wrong, with no stake in having written it.
+
+**Verify every finding against real, current code before trusting it —
+this is not optional.** LLM reviewers are optimized for plausibility,
+not correctness, and can unanimously "confirm" a defect that was never
+real (a documented, real-world failure mode: dozens of independent
+review agents once endorsed a specific vulnerability in an open-source
+project's crypto code that a maintainer then showed didn't exist). Every
+review this project has run that held up did so because findings were
+checked against the actual file, at the actual current line, not
+against the diff alone or the reviewer's own paraphrase of it. Concretely:
+when a fork reports "X allocates on the hot path," read `X` yourself
+before repeating the claim to the user or committing a fix for it. Three
+real examples from this session where that check mattered: confirming
+`vec![Vec::new(); BAND_COUNT]` really does allocate unconditionally (not
+just plausible-sounding) before calling it a bug; confirming a comment
+really did still say a feature "goes there" after that feature had
+already shipped a commit later; confirming a style-guide entry's "two
+bugs" claim was stale by grepping for how many fixes actually landed.
+Discard anything you can't confirm by reading the real, current text —
+don't launder an unverified claim into a finding just because a
+subagent stated it confidently.
+
+**Give the reviewer a narrow, concrete brief, not a vague mandate.**
+"Review this for bugs" produces shallow, generic output. State exactly
+what changed (a commit range, a file list), what to check it against
+(a specific hazard class, a specific existing convention, a specific
+external spec), and what NOT to do (no fixing, no scope creep into
+unrelated files). Every review this session ran gave its fork an exact
+commit range (`git log --oneline 2c63e82..HEAD`) and an exact list of
+dimensions to check, not "look this over."
+
+**Report what's fine, not just what's broken.** `U.ThreadingAudioFindings.md`
+states this explicitly and it's worth repeating: "this codebase is
+unusually good at this" was the honest headline of that review, with
+concrete evidence, *before* the (real, but narrower) findings list. A
+review that only ever produces a list of problems either means the code
+is uniformly bad (rare) or the review is only looking for problems and
+will eventually manufacture some to justify its own existence. State
+plainly when a whole category checked out clean — it's information, and
+it stops a later reviewer from re-litigating a question that's already
+answered.
+
+**Findings need a concrete failure scenario, not just a label.** "This
+could be a problem" is not a finding. "A middle-click on the reorder
+handle starts a real track reorder instead of doing nothing" is. Every
+finding should name what breaks, under what input, and (where
+possible) point at the file:line where the actual mechanism lives —
+this is what lets the person reading the review decide whether it's
+worth fixing without re-deriving the review themselves.
+
+**Rank by actual severity, and say so explicitly.** A confirmed,
+unconditional real-time-thread allocation is not the same tier as a
+missing regression test for a cosmetic constant. Order findings
+most-to-least worth addressing (`20260921.PluginLayoutReview.md`'s own
+convention), and don't pad a short, genuinely-clean list with nitpicks
+to look thorough — a short list with one real finding is more useful
+than a long list with one real finding buried in nine trivial ones.
+
+**Fix only after the user says so, and re-run the full verification
+ritual per project touched.** A review's job is to produce a decision
+point, not to auto-apply itself. Once fixes are approved: for every
+Rust project touched (the main app, and separately *each* `plugins/*`/
+`crates/*` project, since they're independent Cargo workspaces),
+`cargo build --quiet && cargo test --quiet && cargo clippy --quiet
+--all-targets` clean, `cargo fmt`, then re-verify build+clippy after
+formatting. Any change reaching a bundled plugin needs its `.clap`
+binary rebuilt and recommitted — the source fix alone doesn't ship.
+
+## 1. Correctness, duplication, and reuse
+
+The default "did we do this well" pass for a chunk of freshly-landed
+work. Run it after a feature or fix-cluster is done and committed, on
+the actual commit range (`git log --oneline <base>..HEAD`), not on
+"the codebase in general" — an unbounded scope produces an unfocused
+review.
+
+Check, in this order:
+
+1. **Correctness bugs**, weighted toward the riskiest code touched — FFI/
+   unsafe boundaries, real-time-reachable paths, anything doing manual
+   index/offset arithmetic. Read the *current* file for each suspect
+   area, not just the diff hunk — several real bugs this project has
+   found only exist when you look at how a changed line interacts with
+   code the diff didn't touch.
+2. **Duplication and missed reuse — this project's own explicit
+   priority, not a generic nice-to-have.** `CLAUDE.md` states the rule
+   directly: a widget/behavior shared by more than one call site belongs
+   in a shared function, not copy-pasted. When reviewing, ask three
+   distinct questions, because they catch different mistakes:
+   - Did this change duplicate something that *already exists*
+     elsewhere in the codebase? (Grep for the pattern before assuming
+     it's new.)
+   - Did this change introduce a new helper/abstraction that itself
+     duplicates logic written *within the same change*, at a different
+     call site, instead of being the one shared version?
+   - Did this change add a "generic-looking" helper that in practice has
+     exactly one caller — a false consolidation that looks like reuse
+     but isn't (confirmed real instance this session:
+     `bundled_instrument_has_dedicated_panel` had one caller while two
+     other places in the same file independently re-checked the
+     identical three plugin IDs by hand — a fourth bundled instrument
+     later would have needed all three updated in sync, not just the
+     "shared" one).
+   Also check whether a newly-extracted shared function actually
+   replaced *every* pre-existing near-duplicate, not just the one or
+   two the task happened to touch — this session's folder-browser
+   extraction initially missed a third, older hand-rolled folder
+   browser elsewhere in the codebase; the reuse pass wasn't done until
+   that one was found and migrated too.
+3. **Test coverage gaps in exactly the code just changed.** Two
+   specific patterns worth checking every time: (a) a new
+   toggle/conditional's *off* path — it's common to test that turning a
+   feature on does something and never test that turning it off
+   actually stops it; (b) a new hand-tuned layout/sizing constant added
+   without the same defensive fit-test an equivalent, earlier constant
+   in the same file already got (if constant A has a regression test
+   guarding it against its own failure mode, and constant B added in
+   the very next commit has the identical failure mode and no test,
+   that's an inconsistency worth flagging by name).
+4. **Consolidation debt** — does a single concept now have more than one
+   source of truth after this change (an enum plus three independent
+   string comparisons of the same three values, say)? Prefer resolving
+   this to one canonical mapping function every call site matches on,
+   not four independent checks that can drift out of sync.
+
+## 2. Comments and documentation
+
+Run this as its own, separate pass — it catches a different class of
+problem than a logic review, and mixing the two dilutes both. Scope it
+to comments and doc comments *added or changed* in the reviewed range;
+don't re-litigate old, unrelated comments unless they're directly
+adjacent to what changed.
+
+Check every comment against three questions:
+
+1. **Is it still true, right now?** This project does a lot of
+   iterative back-and-forth editing within a single working session —
+   constants renamed, functions removed and rebuilt differently,
+   helpers added then deleted. A comment written when a feature was
+   *planned but not yet built* ("the toggle goes there") is a live
+   landmine once that feature actually ships a few commits later and
+   nobody circles back to the sentence describing it as future work.
+   Read the code the comment sits above, not just the comment, and
+   check every specific claim it makes: does the named function/
+   constant/mechanism still exist under that name; does the described
+   formula match what the code actually computes (a comment describing
+   a `max()` the code never calls is a real, confirmed instance this
+   session produced); does a stated count ("two independent bugs")
+   still match reality once later commits in the same body of work
+   added more instances.
+2. **Is it concise relative to what it conveys?** This project's own
+   `CLAUDE.md` states the rule plainly: "Comments say *why*, briefly; no
+   history narration." A comment can legitimately run long when the WHY
+   is a genuinely multi-step mechanism worth walking through — that
+   matches this codebase's own dominant, pre-existing convention and
+   isn't itself a defect. It *is* a defect when a comment is long
+   because it restates something a nearby comment (or the project's own
+   `StyleGuideAndTips.md`) already says, or narrates the debugging
+   process rather than stating the invariant. A concrete smell to check
+   for: the same justification phrase appearing twice within a few
+   dozen lines — once at a constant's own declaration and again at its
+   call site — is padding; one of the two should just point at the
+   other.
+3. **Does it explain WHY, or just restate WHAT?** A comment that
+   describes what the very next line obviously does (given well-named
+   identifiers) isn't earning its keep. Flag it if removing the comment
+   wouldn't leave a future reader confused about a hidden constraint,
+   subtle invariant, or workaround — that's the bar `CLAUDE.md` sets for
+   whether a comment should exist at all.
+
+## 3. Real-time audio safety and performance
+
+The highest-stakes review category in this codebase, because a defect
+here is audible, not just slow. Two distinct steps, and doing them in
+this order matters: build the checklist from general knowledge and the
+plugin-format specs *before* reading a single line of this project's
+own code (this is exactly how `T.ThreadingAudioReview.md` was
+deliberately written — a checklist anchored on literature, not on
+"whatever the codebase already happens to do," so it can actually catch
+a codebase-wide gap instead of just confirming existing habits); then
+map that checklist onto the real code as a separate pass.
+
+**Step 1 — identify what's actually hot.** Not everything that runs is
+worth this level of scrutiny. The real-time audio callback
+(`audio.rs`'s `mix_callback`, running once per audio block — roughly
+every 5-10ms) and everything it transitively calls into (the routing
+graph resolution, the automation-evaluation pass, every loaded plugin's
+own `process()`, the master-bus oversampled clipper) is the hot path
+that matters. A `clap.thread-pool` worker is equally hot if the audio
+thread ever blocks waiting on it. GUI-thread work (`SlimphonicApp::
+update()`, `poll_plugin_params`) runs often too (~60fps) but tolerates
+being merely fast, not real-time-safe — don't apply the same bar to it,
+but do check it's not accidentally hiding DSP-shaped work that belongs
+on a worker thread instead.
+
+**Step 2 — check every hot path found against these, in priority
+order:**
+
+- **Allocation on the audio thread is the single most important thing
+  to check, and the most common real defect.** Any `Vec::new()`/
+  `with_capacity`/`Box::new`/`.clone()` of anything heap-backed/
+  `format!`/`String` construction reachable from `mix_callback` or a
+  plugin's `process()` is a candidate bug, not a style nit — even an
+  *empty* `Vec::new()` is fine (it doesn't allocate until first push),
+  but `vec![x; n]` for a fixed `n > 0` allocates unconditionally every
+  single call, which is the exact real bug this project found and fixed
+  in its Parametric EQ. The fix pattern, applied repeatedly and
+  successfully this session: move the buffer onto the plugin's
+  persistent instance state, `clear()` it each call instead of
+  rebuilding it, and — if a helper function needs the buffer *and*
+  needs `&mut self`/`&mut Instance` as a whole, which the borrow
+  checker won't let you split — use `std::mem::take` to move the
+  capacity-retaining buffer out for the duration of the call and move
+  it back (still empty, capacity intact) at the end. When a real
+  allocation turns out to live one layer deeper, in a shared crate whose
+  API returns an owned collection by value, weigh whether reworking that
+  crate's API is actually in scope before chasing it — a conditional,
+  rarely-triggered allocation one level down is real but lower priority
+  than an unconditional one at the call site actually under review.
+- **Blocking locks.** Confirm every shared-state read reachable from the
+  audio thread goes through `try_lock` (or equivalent), never a
+  blocking acquire — re-check this for *newly added* code specifically,
+  not just the parts of the file that predate the change, since an old
+  audit's clean bill of health doesn't cover code written since.
+- **Real-time thread scheduling.** Does this hot path actually run on
+  the priority-elevated callback thread (or an equally-elevated
+  `clap.thread-pool` worker), or is DSP-shaped work quietly running on
+  an unprioritized thread? A thread pool the audio thread blocks on is a
+  second copy of the priority-inversion hazard even though it involves
+  no `Mutex` anywhere in the code — its workers need real-time priority
+  too, or the "instant" handoff becomes an unbounded wait under
+  scheduler discretion.
+- **CPU core pinning — check whether it's present, and don't
+  automatically recommend adding it.** Mainstream real-time audio
+  software (JACK, PipeWire-based DAWs) generally relies on `SCHED_FIFO`
+  plus the OS scheduler rather than explicit core affinity, because
+  pinning to a core that's still fielding hardware IRQs can make
+  latency *worse*, and doing it correctly needs system-level
+  `isolcpus`/`taskset` cooperation an ordinary desktop app can't
+  provide on its own. Treat its absence as the reasonable default, not
+  a gap, unless a specific, measured latency problem points at it.
+- **Memory and branch friendliness.** Pointer-chasing (`Vec<Arc<...>>`,
+  `HashMap` lookups, per-sample dynamic dispatch) versus flat,
+  contiguous, sequential access in the innermost per-sample loops;
+  false sharing (an atomic the audio thread reads sitting on the same
+  cache line as an unrelated atomic a different thread writes
+  frequently — genuinely hard to confirm without `#[repr(C)]` and
+  profiling evidence, so flag it as a hypothesis worth profiling, not a
+  confirmed finding, unless you can actually show the layout); whether
+  SIMD would matter here at all — at typical DSP block sizes (a 7-band
+  EQ, a modest reverb tank) scalar code auto-vectorized by the compiler
+  is usually a small fraction of the available per-block time budget,
+  so don't recommend hand-SIMD without a concrete reason to think the
+  budget is actually tight.
+- **Build/codegen configuration.** Check `[profile.release]` in the
+  root `Cargo.toml` *and* every bundled plugin's own (each is a
+  separate Cargo workspace) for `lto`/`codegen-units` — a missing LTO
+  setting is a safe, zero-correctness-risk, apply-everywhere win
+  (better cross-crate inlining into shared DSP crates), unlike
+  `-march=native` (unsafe for prebuilt binaries shipped to unknown
+  end-user CPUs — a real illegal-instruction crash risk) or a blanket
+  `-ffast-math` (changes float/NaN/denormal semantics, needs
+  case-by-case justification, not a default).
+
+**Report the CPU budget in context, not in isolation.** A finding like
+"this loop is O(n²)" means nothing without relating it to the actual
+deadline — at 512 samples/48kHz a block has roughly 10.6ms, and most
+DSP at DAW-realistic scale (tens of tracks, not thousands) consumes a
+small fraction of that even unoptimized. Say so explicitly when a
+"problem" isn't actually one at this project's current scale, so a
+future reader doesn't over-invest in optimizing something that was
+never actually close to the deadline.
+
+## 4. Reviewing a not-yet-built design doc
+
+A different shape of review from the others: the target is a plan, not
+code, and "correctness" means "will this plan actually produce the
+intended result without a foreseeable mistake," not "does this compile."
+
+**Re-verify the plan's own factual claims against the real, current
+codebase before trusting anything else in it.** A plan can be
+internally consistent and still be built on a premise that's gone
+stale since it was written (a function it names has since been renamed,
+a call-site count it states has since changed). State the exact commit
+the plan was checked against, and what was re-confirmed, before
+reviewing its actual proposal — this is what
+`20260921.PluginLayoutReview.md` did explicitly ("baseline re-verified
+against `master` @ `d6dd6bd`... every fact still holds") and it's what
+makes the rest of that review trustworthy rather than reviewing a
+document that might already be describing a codebase that no longer
+exists.
+
+**Look specifically for these plan-shaped mistakes, not just generic
+bugs:**
+- A function signature growing same-typed adjacent parameters (e.g. two
+  `Option<Color32>` params next to each other) — a real transposition
+  risk a compiler can't catch, worth calling out even though "the code
+  would still compile."
+- A hidden layout/call-site assumption the plan doesn't state as a
+  requirement anywhere (e.g. "this only works because every caller
+  happens to be the first line inside a particular kind of container")
+  — name the assumption explicitly as a one-line doc-comment addition,
+  even when no code change is needed yet.
+- A branch/code path the plan's own extension leaves permanently
+  unexercised by any real caller ("kept in case a future caller wants
+  it") — flag it as a coverage gap now, before it rots silently with no
+  test ever having run it.
+- An empirical/eyeballed constant with no test coverage of the geometric
+  invariant it's actually protecting — propose a shape-level test (not
+  a pixel-color test, which can't reasonably be asserted) that would
+  catch a future "simplification" silently reintroducing an
+  already-rejected, already-fixed layout bug.
+- A helper composition (e.g. two function calls chained together) about
+  to get a second or third call site under the plan — that's the
+  trigger point for extracting it into its own named function now,
+  rather than letting a third copy drift from the first two.
+
+**Separate "what's genuinely good, keep as-is" from the findings list.**
+A design doc that documents *why* earlier attempts failed, not just the
+final answer, is worth explicitly praising and preserving as a pattern
+— it's what stops a future implementer from quietly reintroducing a
+bug that "looks plausible" without knowing it was already tried and
+reverted.
+
+**End with a checkpointed implementation order, not just a flat list of
+changes.** Sequence steps by dependency, mark which checkpoints are
+"build-green but looks identical" versus "first point where the change
+is actually visible/audible and needs a real look," and call out
+explicitly which step (if any) touches files a *different*, recent piece
+of work also touched — that's the step that should get its own isolated
+worktree, so a regression is attributable to one thing at a time.
+
+## 5. Spec/API-surface completeness (gap analysis)
+
+For questions shaped like "what does our CLAP/VST3 host not implement
+yet" or "what does this external format/protocol offer that we're not
+using" — a coverage review against an external, authoritative reference
+rather than a hunt for bugs in existing code.
+
+**Establish ground truth first: what does this codebase actually
+implement today, read directly from the code, not recalled or
+assumed?** Grep the real call sites (which extensions/methods are
+actually queried, not just defined somewhere in an ABI crate) before
+comparing against the spec — `L.ClapExtensionsReview.md`'s own opening
+section is the model: three explicit lists (what we offer to a plugin,
+what we query on a plugin, what's defined in the ABI layer but never
+actually called), each backed by exact file:line citations, before a
+single gap is named.
+
+**Tier findings by value-per-unit-of-work, not just by spec section
+order**, and anchor every "why this matters" in a concrete, current
+consequence — not a hypothetical one. The strongest example from this
+project's own history: a plugin had already implemented its *own* half
+of `clap.latency` (reporting real added latency correctly per spec),
+while the host side never queried the extension at all — meaning that
+plugin's own correct behavior was silently going nowhere, an audible,
+real timing bug in any project using it, not a theoretical gap. That
+"we already built half of this and it's currently inert" shape is worth
+actively looking for — grep for spec-shaped code that exists but
+appears to have no caller on the other side of the boundary.
+
+**Verify against a real, independently-built artifact the moment one's
+available — don't defer this until an implementation "feels done."**
+Research and ABI transcription can be correct on paper and still miss a
+real-world case a spec's own text left ambiguous. The concrete precedent
+here: this project's VST3 ABI work was checked against a genuinely
+third-party, independently-compiled plugin from the very first line of
+code, specifically so any transcription error had something to fail
+loudly against immediately — and it found a real case (a plugin
+splitting its processor/controller into two separate classes) that had
+been planned as "probably rare, scope out for v1" until the very first
+real plugin tested against needed it anyway.
+
+**Close with an explicit, ordered "if picking a starting point"
+recommendation** — tiers alone don't tell a future reader which single
+item to pick up first; state it directly, and say what it's
+conditioned on (a bigger prerequisite feature, a blocked dependency)
+when it's not simply "do the highest tier."
+
+## 6. Re-verifying old findings across repeated passes
+
+Do this whenever a new review touches ground a past review already
+covered, or periodically for anything genuinely safety-critical (the
+real-time audio path is the standing candidate in this codebase).
+
+**Explicitly list every prior finding's current status, not just the
+new ones found this time.** `Z.ArchitectureReview-20260917.md`'s own
+convention: it built on two earlier documents (a literature-derived
+checklist, then that checklist's first mapping onto the real code) and
+closed by listing every single finding from the *previous* pass with
+its current status, rather than only reporting what was newly found.
+This is what actually proves a fix held, rather than merely having been
+applied once and never re-checked — and it's what lets "this class of
+bug hasn't recurred" become a real, checked claim instead of an
+assumption.
+
+**State the exact verification baseline every time** — the commit hash
+and test/lint state the review was run against — the same way you'd
+state it for a design-doc review (chapter 4). A review's findings are
+only as trustworthy as the reader's ability to know exactly what state
+of the code they describe.
+
+**When a past finding turns out to have already been fixed, say so
+plainly rather than silently dropping it from the list** — a reader
+comparing this pass to the last one needs "fixed, confirmed" to read
+differently from "never true in the first place" and differently again
+from "still open." All three are real, distinct outcomes worth
+recording explicitly.
