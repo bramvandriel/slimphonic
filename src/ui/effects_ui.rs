@@ -544,23 +544,43 @@ pub(crate) struct AppDrag<'a> {
     pub released: bool,
 }
 
-/// True for a bundled instrument that has its own Slimphonic-drawn
-/// panel (`draw_instrument_panel`'s own by-id dispatch below) but no
-/// real `clap.gui` of its own to embed. Unlike a hosted third-party
-/// synth's Native tab (a genuinely separate embedded window), these
-/// have no such window at all -- but they still have a *preferred,
-/// non-generic* view, the same shape as Native/Generic conceptually,
-/// just drawn in-process instead of embedded. Lets the wrapper offer
-/// the same two-tab choice either way instead of collapsing to a
-/// single, misleadingly-labeled "Generic" tab for these three
-/// specifically (requested live: TriadicSynth's own wrapper read as a
-/// different, simplified wrapper next to a third-party synth's, rather
-/// than the same wrapper whose first tab means something slightly
-/// different).
-pub(crate) fn bundled_instrument_has_dedicated_panel(plugin_id: &str) -> bool {
-    plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID
-        || plugin_id == crate::BUNDLED_SAMPLER_ID
-        || plugin_id == crate::BUNDLED_DRUMKIT_ID
+/// Which bundled instrument (if any) `plugin_id` names — the one place
+/// that resolves a plugin id into "this instrument has its own
+/// dedicated, Slimphonic-drawn panel (`draw_instrument_panel`'s own
+/// dispatch below) instead of relying on a real `clap.gui`." Unlike a
+/// hosted third-party synth's Native tab (a genuinely separate
+/// embedded window), these have no such window at all -- but they
+/// still have a *preferred, non-generic* view, the same shape as
+/// Native/Generic conceptually, just drawn in-process instead of
+/// embedded.
+///
+/// Every site that needs this (the wrapper's tab label/window sizing,
+/// `draw_instrument_panel`'s own content dispatch, the Drum Kit
+/// drag-and-drop check) matches on this one resolved value now,
+/// instead of each independently repeating the same three `plugin_id
+/// ==` comparisons — consolidated after an adversarial review found
+/// four separate copies of the identical check, meaning a fourth
+/// bundled dedicated-panel instrument would have needed updating in
+/// several places to stay in sync.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BundledInstrumentKind {
+    TriadicSynth,
+    Sampler,
+    DrumKit,
+}
+
+impl BundledInstrumentKind {
+    pub(crate) fn from_plugin_id(plugin_id: &str) -> Option<Self> {
+        if plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
+            Some(Self::TriadicSynth)
+        } else if plugin_id == crate::BUNDLED_SAMPLER_ID {
+            Some(Self::Sampler)
+        } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
+            Some(Self::DrumKit)
+        } else {
+            None
+        }
+    }
 }
 
 /// Picks the dedicated panel for a bundled instrument by exact plugin
@@ -587,21 +607,29 @@ fn draw_instrument_panel(
     drumkit_drag_resolved: &mut bool,
     force_generic: bool,
 ) {
-    if !force_generic && handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
-        super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
-    } else if !force_generic && handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
-        super::sampler_ui::draw_sampler_panel(
-            ui,
-            handle,
-            track,
-            sampler_waveform_cache,
-            tempo_bpm,
-            beats_per_bar,
-        );
-    } else if !force_generic && handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
-        *drumkit_drag_resolved = super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag);
-    } else {
-        draw_generic_instrument_panel(ui, handle, track, test_note_held);
+    let kind = (!force_generic)
+        .then(|| BundledInstrumentKind::from_plugin_id(&handle.plugin_id))
+        .flatten();
+    match kind {
+        Some(BundledInstrumentKind::TriadicSynth) => {
+            super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
+        }
+        Some(BundledInstrumentKind::Sampler) => {
+            super::sampler_ui::draw_sampler_panel(
+                ui,
+                handle,
+                track,
+                sampler_waveform_cache,
+                tempo_bpm,
+                beats_per_bar,
+            );
+        }
+        Some(BundledInstrumentKind::DrumKit) => {
+            *drumkit_drag_resolved = super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag);
+        }
+        None => {
+            draw_generic_instrument_panel(ui, handle, track, test_note_held);
+        }
     }
 }
 
@@ -2189,13 +2217,18 @@ impl SlimphonicApp {
             // Real `clap.gui` embedding (`gui_supported`) or one of our
             // own bundled instruments' dedicated panel -- either way,
             // the wrapper offers a real two-tab choice; see
-            // `bundled_instrument_has_dedicated_panel`'s own doc
-            // comment. Only `gui_supported` itself (not this) governs
-            // `native_size_hint`/`default_size` below or `draw_native_
-            // gui_or_fallback`'s embedding attempt further down -- a
-            // dedicated panel is drawn in-process, never embedded.
-            let has_dedicated_panel = matches!(&track.slot, InstrumentSlot::Clap(handle) if bundled_instrument_has_dedicated_panel(&handle.plugin_id));
-            let has_preferred_view = gui_supported || has_dedicated_panel;
+            // `BundledInstrumentKind`'s own doc comment. Only `gui_
+            // supported` itself (not this) governs `native_size_hint`/
+            // `default_size` below or `draw_native_gui_or_fallback`'s
+            // embedding attempt further down -- a dedicated panel is
+            // drawn in-process, never embedded.
+            let bundled_kind = match &track.slot {
+                InstrumentSlot::Clap(handle) => {
+                    BundledInstrumentKind::from_plugin_id(&handle.plugin_id)
+                }
+                InstrumentSlot::Vst3(_) | InstrumentSlot::Empty => None,
+            };
+            let has_preferred_view = gui_supported || bundled_kind.is_some();
             let effective_tab = track.wrapper_tab.unwrap_or(if has_preferred_view {
                 crate::WrapperTab::Native
             } else {
@@ -2203,7 +2236,7 @@ impl SlimphonicApp {
             });
 
             let viewport_id = instrument_viewport_id(track.id);
-            let is_drumkit = matches!(&track.slot, InstrumentSlot::Clap(handle) if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID);
+            let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
             // `gui_create` takes no window handle, so it can run before
             // the viewport exists purely to learn the preferred size; it's
             // idempotent. Opening at the real size avoids the visible
@@ -2226,29 +2259,34 @@ impl SlimphonicApp {
                 // the per-frame sync later.
                 [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
             } else if let InstrumentSlot::Clap(handle) = &track.slot {
-                if handle.plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
-                    // Sized from `measure_panel_size`'s real layout pass, with
-                    // the `CentralPanel` margin added back (the probe draws
-                    // inside one; without this the real window insets the
-                    // content a second time).
-                    let content = super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                    [
-                        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                    ]
-                } else if handle.plugin_id == crate::BUNDLED_SAMPLER_ID {
-                    // The Sampler's panel: envelope row, waveform view with
-                    // its rows, and the pitch/tune rows, without pre-scrolling.
-                    [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
-                } else if handle.plugin_id == crate::BUNDLED_DRUMKIT_ID {
-                    // The Drum Kit's panel, from its layout constants.
-                    let content = super::drumkit_ui::measure_panel_size();
-                    [
-                        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                    ]
-                } else {
-                    generic_default
+                match bundled_kind {
+                    Some(BundledInstrumentKind::TriadicSynth) => {
+                        // Sized from `measure_panel_size`'s real layout pass,
+                        // with the `CentralPanel` margin added back (the
+                        // probe draws inside one; without this the real
+                        // window insets the content a second time).
+                        let content =
+                            super::triadic_synth_ui::measure_panel_size(handle, &track.track);
+                        [
+                            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                        ]
+                    }
+                    Some(BundledInstrumentKind::Sampler) => {
+                        // The Sampler's panel: envelope row, waveform view
+                        // with its rows, and the pitch/tune rows, without
+                        // pre-scrolling.
+                        [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
+                    }
+                    Some(BundledInstrumentKind::DrumKit) => {
+                        // The Drum Kit's panel, from its layout constants.
+                        let content = super::drumkit_ui::measure_panel_size();
+                        [
+                            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                        ]
+                    }
+                    None => generic_default,
                 }
             } else {
                 generic_default
