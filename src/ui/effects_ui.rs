@@ -322,6 +322,39 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
     }
 }
 
+/// What a plugin wrapper needs to know about the main window.
+#[derive(Clone, Copy)]
+pub(crate) struct MainWindowView {
+    pub focused: bool,
+    /// Outer rect in the same global coordinates every viewport reports.
+    pub rect: Option<egui::Rect>,
+}
+
+struct CompanionState {
+    wrapper_focused: bool,
+    gui_has_focus: bool,
+    wrapper_moving: bool,
+    wrapper_pinned_on_top: bool,
+    main_focused: bool,
+    main_overlaps_wrapper: bool,
+}
+
+/// Whether a native plugin GUI's companion window may stay mapped. It's
+/// override-redirect, so the window manager never restacks it: while
+/// shown it floats above everything. That's right while its wrapper is
+/// in use, and wrong once another window is raised over the wrapper --
+/// another application, or this app's own main window clicked while it
+/// overlaps the wrapper (the GUI then floated over the main window with
+/// its own wrapper stuck underneath). A main window beside the wrapper
+/// leaves it visible, and a Browser drag's `AlwaysOnTop` wrapper stays
+/// above the main window.
+fn companion_may_show(s: CompanionState) -> bool {
+    s.wrapper_focused
+        || s.gui_has_focus
+        || s.wrapper_moving
+        || (s.main_focused && (s.wrapper_pinned_on_top || !s.main_overlaps_wrapper))
+}
+
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to
 /// `draw_fallback`: the create/embed/resize-follow/destroy-cooldown
 /// dance shared by the instrument and effect wrappers. `embedded_gui`/
@@ -332,17 +365,20 @@ impl PluginGuiAccess for EffectGuiAccess<'_> {
 /// EGL surface setup (`abort()`), so a global cooldown follows any
 /// plugin's destroy; plugin libraries share process-wide driver state.
 ///
-/// `main_window_focused` plus this viewport's own focus decide whether
-/// the companion window may float above other windows; `last_wrapper_pos`
-/// detects a window drag, during which many window managers report the
-/// window as unfocused (the WM owns the pointer grab) and the GUI would
-/// otherwise go black for the whole drag.
+/// `main` plus this viewport's own focus decide whether the companion
+/// window may float above other windows (`companion_may_show`);
+/// `wrapper_pinned_on_top` is set while a Browser drag holds the wrapper
+/// at `AlwaysOnTop`; `last_wrapper_pos` detects a window drag, during
+/// which many window managers report the window as unfocused (the WM
+/// owns the pointer grab) and the GUI would otherwise go black for the
+/// whole drag.
 #[allow(clippy::too_many_arguments)]
 fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     active_tab_is_native: bool,
-    main_window_focused: bool,
+    main: MainWindowView,
+    wrapper_pinned_on_top: bool,
     gui: &dyn PluginGuiAccess,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
     gui_hidden_since: &mut Option<f64>,
@@ -439,14 +475,23 @@ fn draw_native_gui_or_fallback(
         // `win.has_input_focus()`: X11 focus can sit inside the companion
         // window's subtree without the wrapper reading as focused; without
         // this the first click inside a plugin GUI unmapped it.
-        let own_app_focused = main_window_focused
-            || ctx.input(|i| i.focused)
-            || window_is_moving
-            || win.has_input_focus();
-        if !own_app_focused {
+        let may_show = companion_may_show(CompanionState {
+            wrapper_focused: ctx.input(|i| i.focused),
+            gui_has_focus: win.has_input_focus(),
+            wrapper_moving: window_is_moving,
+            wrapper_pinned_on_top,
+            main_focused: main.focused,
+            main_overlaps_wrapper: match (main.rect, ctx.input(|i| i.viewport().outer_rect)) {
+                (Some(main_rect), Some(wrapper_rect)) => main_rect.intersects(wrapper_rect),
+                // Unknown geometry: assume the worst, hide.
+                _ => true,
+            },
+        });
+        if !may_show {
             // An override-redirect window floats above every normal
-            // window, another application's included once the user
-            // switches away; unmapping is the only fix. Lighter than
+            // window -- the main window raised over the wrapper, or
+            // another application once the user switches away -- and
+            // the WM never restacks it; unmapping is the only fix. Lighter than
             // `gui_hide`: the plugin isn't told, no reclaim timer starts,
             // and `hide_for_focus_loss` keeps the reshow from stealing
             // focus back (a flicker loop otherwise).
@@ -996,7 +1041,7 @@ fn draw_effect_editor_window(
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
-    main_window_focused: bool,
+    main: MainWindowView,
     // `None` for a slot on Master's chain (no Routing tab there).
     owner_track_id: Option<u64>,
     track_picker: &[SidechainPick],
@@ -1120,7 +1165,8 @@ fn draw_effect_editor_window(
                 ctx,
                 ui,
                 effective_tab == crate::WrapperTab::Native && gui_supported,
-                main_window_focused,
+                main,
+                false,
                 &access,
                 &mut embedded_gui,
                 &mut gui_hidden_since,
@@ -2032,7 +2078,10 @@ impl SlimphonicApp {
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
-                    self.main_window_focused,
+                    MainWindowView {
+                        focused: self.main_window_focused,
+                        rect: self.main_window_rect,
+                    },
                     Some(track.id),
                     &track_picker,
                 );
@@ -2062,7 +2111,10 @@ impl SlimphonicApp {
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
-                    self.main_window_focused,
+                    MainWindowView {
+                        focused: self.main_window_focused,
+                        rect: self.main_window_rect,
+                    },
                     None,
                     &track_picker,
                 );
@@ -2359,6 +2411,10 @@ impl SlimphonicApp {
             }
 
             let main_window_focused = self.main_window_focused;
+            let main_view = MainWindowView {
+                focused: self.main_window_focused,
+                rect: self.main_window_rect,
+            };
             let slot = &track.slot;
             let test_note_held = &mut track.test_note_held;
             let sampler_waveform_cache = &mut track.sampler_waveform_cache;
@@ -2626,7 +2682,8 @@ impl SlimphonicApp {
                                     ctx,
                                     ui,
                                     effective_tab == crate::WrapperTab::Native && gui_supported,
-                                    main_window_focused,
+                                    main_view,
+                                    level == egui::WindowLevel::AlwaysOnTop,
                                     &access,
                                     embedded_gui,
                                     gui_hidden_since,
@@ -2663,7 +2720,8 @@ impl SlimphonicApp {
                                     ctx,
                                     ui,
                                     effective_tab == crate::WrapperTab::Native && gui_supported,
-                                    main_window_focused,
+                                    main_view,
+                                    level == egui::WindowLevel::AlwaysOnTop,
                                     &access,
                                     embedded_gui,
                                     gui_hidden_since,
@@ -2811,6 +2869,77 @@ impl SlimphonicApp {
             self.dragging = None;
         }
         apply_undo_events(self, undo_events);
+    }
+}
+
+#[cfg(test)]
+mod companion_visibility_tests {
+    use super::*;
+
+    fn state() -> CompanionState {
+        CompanionState {
+            wrapper_focused: false,
+            gui_has_focus: false,
+            wrapper_moving: false,
+            wrapper_pinned_on_top: false,
+            main_focused: false,
+            main_overlaps_wrapper: false,
+        }
+    }
+
+    /// The reported bug: clicking the main window over the wrapper must
+    /// hide the plugin GUI, not leave it floating above the main window.
+    #[test]
+    fn main_window_raised_over_the_wrapper_hides_the_gui() {
+        let s = CompanionState {
+            main_focused: true,
+            main_overlaps_wrapper: true,
+            ..state()
+        };
+        assert!(!companion_may_show(s));
+    }
+
+    #[test]
+    fn main_window_beside_the_wrapper_keeps_the_gui() {
+        let s = CompanionState {
+            main_focused: true,
+            ..state()
+        };
+        assert!(companion_may_show(s));
+    }
+
+    /// A Browser drag pins the wrapper above the main window, so its GUI
+    /// must stay up to receive the drop.
+    #[test]
+    fn a_wrapper_pinned_on_top_keeps_the_gui_over_the_main_window() {
+        let s = CompanionState {
+            main_focused: true,
+            main_overlaps_wrapper: true,
+            wrapper_pinned_on_top: true,
+            ..state()
+        };
+        assert!(companion_may_show(s));
+    }
+
+    #[test]
+    fn another_application_focused_hides_the_gui_and_the_wrapper_or_gui_shows_it() {
+        assert!(!companion_may_show(state()));
+        for s in [
+            CompanionState {
+                wrapper_focused: true,
+                ..state()
+            },
+            CompanionState {
+                gui_has_focus: true,
+                ..state()
+            },
+            CompanionState {
+                wrapper_moving: true,
+                ..state()
+            },
+        ] {
+            assert!(companion_may_show(s));
+        }
     }
 }
 

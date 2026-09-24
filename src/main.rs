@@ -904,6 +904,9 @@ struct SlimphonicApp {
     /// everything, so it must stop asserting itself once the user
     /// switches away.
     main_window_focused: bool,
+    /// The main window's outer rect, for telling whether it covers a
+    /// plugin wrapper (`ui::effects_ui::MainWindowView`).
+    main_window_rect: Option<egui::Rect>,
     /// The piano roll's standalone clip audition, if running (see
     /// `step_clip_preview`).
     clip_preview: Option<ClipPreview>,
@@ -1166,6 +1169,7 @@ impl SlimphonicApp {
             pending_track_removal: None,
             ui_time: 0.0,
             main_window_focused: true,
+            main_window_rect: None,
             clip_preview: None,
             any_gui_destroyed_at: None,
             cached_master_effect_slots: Vec::new(),
@@ -1405,6 +1409,7 @@ impl eframe::App for SlimphonicApp {
         }
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
+        self.main_window_rect = ctx.input(|i| i.viewport().outer_rect);
         self.step_clip_preview(ctx);
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();
