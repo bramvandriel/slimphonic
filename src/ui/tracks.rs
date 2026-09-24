@@ -1687,7 +1687,14 @@ impl SlimphonicApp {
                         let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                             let (handle_rect, handle_response) =
                                 ui.allocate_exact_size(egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE), egui::Sense::click_and_drag());
-                            if handle_response.hovered() || handle_response.dragged() {
+                            // Primary-scoped: `Response::dragged`/`drag_
+                            // started` are button-agnostic by default, so a
+                            // middle-mouse pan gesture starting on this
+                            // handle would otherwise also kick off a track
+                            // reorder (the same bug class already fixed for
+                            // the clip lane and the Effects chain elsewhere
+                            // this session).
+                            if handle_response.hovered() || handle_response.dragged_by(egui::PointerButton::Primary) {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
                             }
                             ui.painter().text(
@@ -1697,7 +1704,7 @@ impl SlimphonicApp {
                                 egui::FontId::proportional(12.0),
                                 ui.visuals().weak_text_color(),
                             );
-                            if handle_response.drag_started() {
+                            if handle_response.drag_started_by(egui::PointerButton::Primary) {
                                     // Applied after the row loop: the drag
                                     // moves tracks live but undoes as one step.
                                 push_undo_for_reorder = true;
@@ -1938,7 +1945,22 @@ impl SlimphonicApp {
                                 });
                                 // Long-press (without dragging) to rename, same
                                 // as every other track kind.
-                                if name_response.is_pointer_button_down_on() && !name_response.dragged() {
+                                // `is_pointer_button_down_on`/`dragged` are
+                                // both button-agnostic (egui's own
+                                // `PointerEvent::Pressed`/`Released` match
+                                // arms ignore which button entirely), so a
+                                // middle-click-and-hold here would otherwise
+                                // arm and eventually fire this rename timer
+                                // too -- the same class of bug already fixed
+                                // for the clip lane, the Effects chain and
+                                // the reorder handle elsewhere this session.
+                                // No `is_pointer_button_down_on_by` exists on
+                                // `Response`, so the primary button's own
+                                // global down-state stands in for it.
+                                if name_response.is_pointer_button_down_on()
+                                    && ui.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary))
+                                    && !name_response.dragged_by(egui::PointerButton::Primary)
+                                {
                                     let now = ui.input(|inp| inp.time);
                                     match self.track_long_press {
                                         Some((idx, start)) if idx == i => {
@@ -2025,7 +2047,22 @@ impl SlimphonicApp {
                                     },
                                 );
                                 // Long-press (without dragging) to rename.
-                                if name_response.is_pointer_button_down_on() && !name_response.dragged() {
+                                // `is_pointer_button_down_on`/`dragged` are
+                                // both button-agnostic (egui's own
+                                // `PointerEvent::Pressed`/`Released` match
+                                // arms ignore which button entirely), so a
+                                // middle-click-and-hold here would otherwise
+                                // arm and eventually fire this rename timer
+                                // too -- the same class of bug already fixed
+                                // for the clip lane, the Effects chain and
+                                // the reorder handle elsewhere this session.
+                                // No `is_pointer_button_down_on_by` exists on
+                                // `Response`, so the primary button's own
+                                // global down-state stands in for it.
+                                if name_response.is_pointer_button_down_on()
+                                    && ui.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary))
+                                    && !name_response.dragged_by(egui::PointerButton::Primary)
+                                {
                                     let now = ui.input(|inp| inp.time);
                                     match self.track_long_press {
                                         Some((idx, start)) if idx == i => {
