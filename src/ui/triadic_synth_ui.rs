@@ -413,12 +413,11 @@ fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
 /// the multi-library browser).
 const LOAD_LEFT_COLUMN_WIDTH: f32 = 240.0;
 const LOAD_RIGHT_COLUMN_WIDTH: f32 = 200.0;
-/// At least 20 rows of presets visible before the list needs to
-/// scroll (requested live: it had shrunk to a sliver). Approximate --
-/// `draw_file_picker`'s own row height is whatever a single line of
-/// body text plus the surrounding style's item spacing comes out to,
-/// not a fixed constant this file owns.
-const LOAD_PRESET_LIST_MIN_HEIGHT: f32 = 400.0;
+/// A floor for the preset list (it once shrank to a sliver), sized so the
+/// whole dialog fits inside the synth window: 400px made it 442px tall
+/// against a 358px panel; 267px cuts it by 30% to ~309px (about 13 rows
+/// before scrolling). Guarded by `load_dialog_fits_within_the_synth_panel`.
+const LOAD_PRESET_LIST_MIN_HEIGHT: f32 = 267.0;
 
 fn draw_load_popup(
     ui: &mut egui::Ui,
@@ -498,7 +497,7 @@ fn draw_load_popup(
                 let picked = ui
                     .vertical(|ui| {
                         ui.set_width(LOAD_LEFT_COLUMN_WIDTH);
-                        // Reserves at least 20 rows for the preset list
+                        // Reserves a floor for the preset list
                         // itself, regardless of whatever else (the
                         // library tabs, the Add-library flow below) sits
                         // in this same column -- it had shrunk to a
@@ -1478,6 +1477,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
                 control,
                 format,
                 hover: hover.to_string(),
+                centered: false,
             })
         })
         .collect();
@@ -1488,12 +1488,14 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
     });
 }
 
-/// One unlabeled mid-sized knob in a `knob_row`.
+/// One unlabeled mid-sized knob in a `knob_row`. `centered`: a bipolar
+/// knob drawn like Pan (`pan_knob_control_ui`), no arc at its midpoint.
 struct RowKnob<'a> {
     tag: &'static str,
     control: &'a effects::EffectControl,
     format: KnobFormat,
     hover: String,
+    centered: bool,
 }
 
 /// A row with its one word on the left and `knobs` right-aligned, in
@@ -1503,8 +1505,13 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
         ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             for knob in knobs.iter().rev() {
-                bare_knob(ui, (salt, knob.tag), knob.control, KnobSize::M, knob.format)
-                    .on_hover_text(&knob.hover);
+                let id = egui::Id::new((salt, knob.tag));
+                let response = if knob.centered {
+                    pan_knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
+                } else {
+                    knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
+                };
+                response.on_hover_text(&knob.hover);
             }
         });
     });
@@ -1540,6 +1547,7 @@ fn fade_row(
             control: time,
             format: KnobFormat::SecondsFromMs,
             hover: format!("{label} time"),
+            centered: false,
         },
         RowKnob {
             tag: amount_tag,
@@ -1548,6 +1556,7 @@ fn fade_row(
             hover: format!(
                 "{label}: how far below (left) or above (right) the set cutoff it starts"
             ),
+            centered: true,
         },
     ];
     knob_row(ui, label, salt, &knobs);
@@ -1564,18 +1573,6 @@ fn labeled_knob_m(
         ui.label(label);
         knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
     });
-}
-
-/// A knob with no label (the LFO and Fade rows share one word per row);
-/// the caller adds hover text to its response.
-fn bare_knob(
-    ui: &mut egui::Ui,
-    salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    size: KnobSize,
-    format: KnobFormat,
-) -> egui::Response {
-    knob_control_ui(ui, egui::Id::new(salt), control, size, format)
 }
 
 #[cfg(test)]
@@ -1925,6 +1922,52 @@ mod measure_panel_size_regression {
             size.x < 1000.0 && size.y < 1000.0,
             "measured size is implausibly large -- likely ballooned to \
              egui's unbounded-headless-pass fallback width again: {size:?}"
+        );
+    }
+
+    /// The Load dialog opens below the Load button at the top of the
+    /// synth window, so it must fit within the panel's own height or its
+    /// bottom (the Load/Add-library buttons) falls outside the window.
+    #[test]
+    fn load_dialog_fits_within_the_synth_panel() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let handle = handle.clone();
+        let panel = super::measure_panel_size(&handle, &app.tracks[idx].track);
+
+        let ctx = eframe::egui::Context::default();
+        let open_id = eframe::egui::Id::new("load_probe");
+        ctx.memory_mut(|m| m.data.insert_temp(open_id, true));
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                    let anchor = ui.button("Load");
+                    super::draw_load_popup(
+                        ui,
+                        &anchor,
+                        &handle.plugin_id,
+                        &handle,
+                        open_id,
+                        open_id.with("last"),
+                    );
+                });
+            });
+        }
+        let dialog = ctx
+            .memory(|m| m.area_rect(open_id.with("area")))
+            .expect("the dialog should have been drawn");
+        // Bottom edge, not just height: the dialog opens below the Load
+        // button, which sits in the panel's top row here as in the app.
+        assert!(
+            dialog.bottom() <= panel.y,
+            "Load dialog ends at {}px ({}px tall), the synth panel is only {}px",
+            dialog.bottom(),
+            dialog.height(),
+            panel.y
         );
     }
 }
