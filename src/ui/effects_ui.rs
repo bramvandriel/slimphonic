@@ -997,11 +997,9 @@ fn draw_effect_editor_window(
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
     main_window_focused: bool,
-    // `None` for a slot on Master's chain (no Routing tab there); `Some(id)`
-    // excludes `id` from `track_picker`, the Routing tab's source list of
-    // `(id, name, output-fader volume)`.
+    // `None` for a slot on Master's chain (no Routing tab there).
     owner_track_id: Option<u64>,
-    track_picker: &[(u64, String, f32)],
+    track_picker: &[SidechainPick],
 ) -> (bool, Option<crate::RecorderPanelAction>) {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return (false, None);
@@ -1240,19 +1238,15 @@ fn draw_sidechain_routing_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
     owner_track_id: Option<u64>,
-    track_picker: &[(u64, String, f32)],
+    track_picker: &[SidechainPick],
 ) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label("Sidechain source:");
         let current = slot.sidechain_source();
         let current_label = current
-            .and_then(|id| {
-                track_picker
-                    .iter()
-                    .find(|(tid, _, _)| *tid == id)
-                    .map(|(_, name, _)| name.clone())
-            })
+            .and_then(|id| track_picker.iter().find(|t| t.id == id))
+            .map(|t| t.name.clone())
             .unwrap_or_else(|| "None".to_string());
         egui::ComboBox::from_id_salt(("sidechain_source", slot.id))
             .selected_text(current_label)
@@ -1260,26 +1254,68 @@ fn draw_sidechain_routing_panel(
                 if ui.selectable_label(current.is_none(), "None").clicked() {
                     slot.set_sidechain_source(None);
                 }
-                let mut candidates: Vec<&(u64, String, f32)> = track_picker
-                    .iter()
-                    .filter(|(id, _, _)| Some(*id) != owner_track_id)
-                    .collect();
-                candidates
-                    .sort_by(|a, b| (a.2 > 0.0).cmp(&(b.2 > 0.0)).then_with(|| a.1.cmp(&b.1)));
-                for (id, name, volume) in candidates {
-                    let label = if *volume <= 0.0 {
-                        format!("{name} (likely candidate)")
+                let mut candidates = match owner_track_id {
+                    Some(owner) => sidechain_candidates(track_picker, owner),
+                    None => Vec::new(),
+                };
+                candidates.sort_by(|a, b| {
+                    (a.volume > 0.0)
+                        .cmp(&(b.volume > 0.0))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+                for t in candidates {
+                    let label = if t.volume <= 0.0 {
+                        format!("{} (likely candidate)", t.name)
                     } else {
-                        name.clone()
+                        t.name.clone()
                     };
-                    if ui.selectable_label(current == Some(*id), label).clicked() {
-                        slot.set_sidechain_source(Some(*id));
+                    if ui.selectable_label(current == Some(t.id), label).clicked() {
+                        slot.set_sidechain_source(Some(t.id));
                     }
                 }
             });
     });
     ui.add_space(6.0);
-    ui.weak("Any track can be a sidechain source. A track with its own\nVolume fader pulled to 0 is usually one dedicated to feeding\nthis — it still renders, it's just not heard on its own.");
+    ui.weak("Any track producing audio can be a sidechain source. A track\nwith its own Volume fader pulled to 0 is usually one dedicated to\nfeeding this — it still renders, it's just not heard on its own.");
+}
+
+/// One track as the Routing tab's source list sees it.
+pub(crate) struct SidechainPick {
+    pub id: u64,
+    pub name: String,
+    /// The track's own output-fader volume; `<= 0` marks a likely
+    /// dedicated sidechain feed.
+    pub volume: f32,
+    pub kind: crate::TrackKind,
+    /// The tracks (not Master) this one's output is routed into.
+    pub routes_to: Vec<u64>,
+}
+
+/// The tracks that can feed `owner`'s sidechain: every track producing
+/// audio except `owner` itself, leaving out an Automation track (never
+/// audio), a Bus nothing is routed into (silent), and any track `owner`
+/// feeds, directly or through buses -- tapping one would loop `owner`'s
+/// own output back into its detector.
+fn sidechain_candidates(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPick> {
+    let mut downstream = vec![owner];
+    let mut i = 0;
+    while let Some(&id) = downstream.get(i) {
+        if let Some(t) = picks.iter().find(|t| t.id == id) {
+            for &target in &t.routes_to {
+                if !downstream.contains(&target) {
+                    downstream.push(target);
+                }
+            }
+        }
+        i += 1;
+    }
+    let has_input = |id: u64| picks.iter().any(|t| t.routes_to.contains(&id));
+    picks
+        .iter()
+        .filter(|t| !downstream.contains(&t.id))
+        .filter(|t| t.kind != crate::TrackKind::Automation)
+        .filter(|t| t.kind != crate::TrackKind::Bus || has_input(t.id))
+        .collect()
 }
 
 /// Opens (or re-foregrounds) an effect slot's editor: the box's own click
@@ -1957,10 +1993,23 @@ impl SlimphonicApp {
         // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
         // The Routing tab's source list, built once.
-        let track_picker: Vec<(u64, String, f32)> = self
+        let track_picker: Vec<SidechainPick> = self
             .tracks
             .iter()
-            .map(|t| (t.id, t.name.clone(), t.track.output_gain()))
+            .map(|t| SidechainPick {
+                id: t.id,
+                name: t.name.clone(),
+                volume: t.track.output_gain(),
+                kind: t.kind,
+                routes_to: t
+                    .route_targets
+                    .iter()
+                    .filter_map(|edge| match edge.target {
+                        crate::RouteTarget::Track(id) => Some(id),
+                        crate::RouteTarget::Master => None,
+                    })
+                    .collect(),
+            })
             .collect();
         // `try_lock` on the mutex the audio thread holds for the whole
         // chain's processing. A contended frame reuses
@@ -2762,5 +2811,69 @@ impl SlimphonicApp {
             self.dragging = None;
         }
         apply_undo_events(self, undo_events);
+    }
+}
+
+#[cfg(test)]
+mod sidechain_candidate_tests {
+    use super::*;
+    use crate::TrackKind;
+
+    fn pick(id: u64, kind: TrackKind, routes_to: &[u64]) -> SidechainPick {
+        SidechainPick {
+            id,
+            name: format!("t{id}"),
+            volume: 100.0,
+            kind,
+            routes_to: routes_to.to_vec(),
+        }
+    }
+
+    fn ids(picks: &[SidechainPick], owner: u64) -> Vec<u64> {
+        sidechain_candidates(picks, owner)
+            .iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The owner itself, an Automation track, and a Bus nothing feeds are
+    /// never offered; an ordinary audio track always is.
+    #[test]
+    fn only_tracks_that_produce_audio_are_offered() {
+        let picks = [
+            pick(1, TrackKind::Instrument, &[]),
+            pick(2, TrackKind::Instrument, &[]),
+            pick(3, TrackKind::Automation, &[]),
+            pick(4, TrackKind::Bus, &[]),
+            pick(5, TrackKind::Sample, &[]),
+        ];
+        assert_eq!(ids(&picks, 1), vec![2, 5]);
+    }
+
+    /// A Bus fed by other tracks is a valid source even with no link of
+    /// its own to the owner -- picking it is what makes the sidechain.
+    #[test]
+    fn a_fed_bus_is_offered() {
+        let picks = [
+            pick(1, TrackKind::Instrument, &[]),
+            pick(2, TrackKind::Instrument, &[4]),
+            pick(4, TrackKind::Bus, &[]),
+        ];
+        assert_eq!(ids(&picks, 1), vec![2, 4]);
+    }
+
+    /// Anything the owner feeds, directly or through a chain of buses,
+    /// would loop the owner's output back into its own detector.
+    #[test]
+    fn tracks_downstream_of_the_owner_are_not_offered() {
+        let picks = [
+            pick(1, TrackKind::Instrument, &[4]),
+            pick(2, TrackKind::Instrument, &[4]),
+            pick(4, TrackKind::Bus, &[6]),
+            pick(6, TrackKind::Bus, &[]),
+        ];
+        assert_eq!(ids(&picks, 1), vec![2]);
+        // The same buses are fine for a track that doesn't feed them.
+        assert_eq!(ids(&picks, 2), vec![1]);
     }
 }
