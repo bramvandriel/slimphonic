@@ -3,9 +3,12 @@
 A reference for running the kind of skeptical, findings-producing review
 passes this project has relied on repeatedly — after a feature ships,
 before one is built, and periodically just to re-check old assumptions.
-Distilled from three sources: the reviews actually run during the
-2026-09-24 session (a correctness/reuse pass, a comments/docs pass, and
-a CPU-hot-path performance pass, all on freshly-landed code), the
+Every "this session" reference below, in every chapter, means one
+specific, already-completed past session (2026-09-24) used to write
+this guide — not the session you're reading it in now, whenever that
+is. Distilled from three sources: the reviews actually run that day (a
+correctness/reuse pass, a comments/docs pass, and a CPU-hot-path
+performance pass, all on freshly-landed code), the
 methodology several `plans/` documents already used for their own
 review-shaped work (`20260921.PluginLayoutReview.md`'s design-doc
 review, `L.ClapExtensionsReview.md`/`M.VST3Review.md`'s spec-gap
@@ -113,6 +116,14 @@ convention), and don't pad a short, genuinely-clean list with nitpicks
 to look thorough — a short list with one real finding is more useful
 than a long list with one real finding buried in nine trivial ones.
 
+**Where a review's own output goes**: report it directly in the
+conversation with the user (a plain ranked findings list, as this
+document's own chapters describe), not as a new file under `plans/`
+unless the user specifically asks for one to be kept — the finished
+`plans/` documents this guide cites (`Z.ArchitectureReview-20260917.md`
+and friends) are historical artifacts of specific past requests, not a
+convention every review is expected to reproduce on its own initiative.
+
 **Fix only after the user says so, and re-run the full verification
 ritual per project touched.** A review's job is to produce a decision
 point, not to auto-apply itself. Once fixes are approved: for every
@@ -141,8 +152,11 @@ Check, in this order:
    code the diff didn't touch.
 2. **Duplication and missed reuse — this project's own explicit
    priority, not a generic nice-to-have.** `CLAUDE.md` states the rule
-   directly: a widget/behavior shared by more than one call site belongs
-   in a shared function, not copy-pasted. When reviewing, ask three
+   directly: "a widget/behavior shared by more than one track kind or
+   panel belongs in a shared function," not copy-pasted — read as the
+   general principle it's an instance of (shared by more than one call
+   site anywhere, not literally limited to UI track/panel code). When
+   reviewing, ask three
    distinct questions, because they catch different mistakes:
    - Did this change duplicate something that *already exists*
      elsewhere in the codebase? (Grep for the pattern before assuming
@@ -152,12 +166,20 @@ Check, in this order:
      call site, instead of being the one shared version?
    - Did this change add a "generic-looking" helper that in practice has
      exactly one caller — a false consolidation that looks like reuse
-     but isn't (confirmed real instance this session:
-     `bundled_instrument_has_dedicated_panel` had one caller while two
-     other places in the same file independently re-checked the
+     but isn't. Confirmed real instance from 2026-09-24: a function
+     named `bundled_instrument_has_dedicated_panel` had one caller while
+     two other places in the same file independently re-checked the
      identical three plugin IDs by hand — a fourth bundled instrument
      later would have needed all three updated in sync, not just the
-     "shared" one).
+     "shared" one. (That specific function no longer exists under that
+     name — it was itself replaced the same session by one canonical
+     `BundledInstrumentKind::from_plugin_id` mapping, `effects_ui.rs`.
+     Left as a real, worked example of exactly the pattern this bullet
+     asks you to look for, including the fact that it got fixed —
+     re-verify a citation like this one against the current repo before
+     trusting it, the same way chapter 0 asks you to for any other
+     finding; a guide about staying current isn't exempt from going
+     stale itself.)
    Also check whether a newly-extracted shared function actually
    replaced *every* pre-existing near-duplicate, not just the one or
    two the task happened to touch — this session's folder-browser
@@ -184,9 +206,10 @@ Check, in this order:
 
 Run this as its own, separate pass — it catches a different class of
 problem than a logic review, and mixing the two dilutes both. Scope it
-to comments and doc comments *added or changed* in the reviewed range;
-don't re-litigate old, unrelated comments unless they're directly
-adjacent to what changed.
+to comments and doc comments *added or changed* within the same commit
+range chapter 1 uses (`git log --oneline <base>..HEAD`); don't
+re-litigate old, unrelated comments unless they're directly adjacent to
+what changed.
 
 Check every comment against three questions:
 
