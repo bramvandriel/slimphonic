@@ -20,8 +20,20 @@ instead of SDK crates) exist specifically to keep that true.
 > reference for *how* to build/fix things here (recurring egui layout
 > bugs, CLAP-hosting conventions, reuse-before-build notes), updated
 > whenever a new class of mistake gets made and fixed. Read it before
-> touching `ui/*.rs` or `clap_host.rs`/`crates/clap_abi`. `README.md`
-> and `CONTRIBUTING.md` are the short public-facing versions.
+> touching `ui/*.rs` or `clap_host.rs`/`crates/clap_abi`.
+>
+> `AdversarialReviewGuide.md` (tracked) is a third kind: a structured
+> checklist of review areas (correctness/duplication/reuse, comments,
+> real-time audio safety, reviewing a not-yet-built design doc, spec/
+> API-surface completeness, re-verifying old findings, untrusted
+> input) built from this project's own review history plus external
+> best-practice research. Read it, and follow its own chapters, before
+> running one of the "adversarial review" passes this project does
+> periodically — that's the standard process now, not something to
+> improvise fresh per request.
+>
+> `README.md` and `CONTRIBUTING.md` are the short public-facing
+> versions.
 
 ## Tech stack
 
@@ -488,9 +500,12 @@ placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll and
 automation editor share), `lock.rs` (`LockIgnorePoison`),
-`live_events.rs` (the MIDI/GUI-to-audio event ring), `plugin_readouts.rs`
-(lock-free per-plugin meter readouts), `metering.rs` (peak/LUFS/dB(A) measurement +
-VU-meter ballistics), `midi.rs` (device I/O via `midir`, separate from
+`load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives
+every foreign-content load path now uses — see "Established
+conventions" below), `live_events.rs` (the MIDI/GUI-to-audio event
+ring), `plugin_readouts.rs` (lock-free per-plugin meter readouts),
+`metering.rs` (peak/LUFS/dB(A) measurement + VU-meter ballistics),
+`midi.rs` (device I/O via `midir`, separate from
 `midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
 last MIDI port, etc. — separate from `project.rs`'s per-project one),
@@ -824,6 +839,34 @@ Letters are chronological. **Done** (`plans/done/`):
     `outer_rect` for centering a *newly opened* editor window was left
     alone, since positioning a window via `with_position` legitimately
     wants its own outer/window-manager position.
+- **20260924. Untrusted input hardening** — grew out of two adversarial
+  reviews (a CPU-hot-path pass, and a follow-up chapter on untrusted
+  input this app had never specifically looked at), reframed from a
+  security/exploitation lens — doesn't fit a local, single-user,
+  non-networked app — to reliability: no process isolation exists, so
+  a panic anywhere while loading foreign content used to kill the
+  whole process, and several load paths silently returned an empty or
+  degenerate result on a real failure with no `status_message` at all.
+  `load_safety.rs`'s two primitives (see "Established conventions"
+  below) now back every foreign-content entry point: `midi_file.rs`'s
+  event parser replaced raw slice indexing with a bounds-checked
+  private `Cursor`, so a truncated `.mid` file stops cleanly and
+  reports why instead of panicking; `crates/sfz`/`crates/idf`'s
+  `parse_file` return `Result` instead of silently yielding an empty
+  kit on an unreadable file, and the Drum Kit importer reports
+  category-level warnings ("one or more regions had no sample
+  assigned", ...) rather than per-entry tracking, by explicit request;
+  `crates/sample_asset` gained one canonical `safe_frame_count` (the
+  original "channels == 0 panics" claim behind this step was disproven
+  while implementing it — every call site already clamped); and
+  `open_project` threads one shared `LoadWarnings` through the whole
+  load — previously each bad MIDI clip overwrote the previous one's
+  `status_message`, and a successful load's own "Project ready."
+  overwrote all of it again one layer up — validating every by-id and
+  by-position cross-reference (MIDI/sample/automation instances,
+  automation targets, route targets, sidechain sources) instead of
+  silently constructing a dangling one. `plans/done/20260924.
+  UntrustedInputHardening.md` has the full design and findings.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -927,6 +970,21 @@ Letters are chronological. **Done** (`plans/done/`):
   button`, `hit_test_edges_generic`, ...), not copy-pasted per call
   site — several of the file's own doc comments exist specifically to
   explain which piece is the one reusable primitive.
+- **Loading foreign/untrusted content** (a file format this app didn't
+  write, a hand-edited `project.json`, a third-party drum-kit format,
+  ...) goes through `load_safety.rs`'s two primitives rather than a
+  silent `.unwrap_or_default()`/best-effort-empty-result: `LoadWarnings`
+  is the *primary* mechanism — one instance per top-level load/import
+  operation, threaded through every sub-step, flushed into
+  `status_message` exactly once at the end, so several unrelated
+  problems in one load are all reported instead of overwriting each
+  other down to just the last one — and `load_guarded` is a
+  `catch_unwind` backstop, secondary and never the first line of
+  defense: validate and report what couldn't be loaded first, and only
+  fall back to a generic "something unexpected happened" message for a
+  genuine internal bug. See the Design notes' `20260924.
+  UntrustedInputHardening` entry below for the full reasoning and
+  every call site using it today.
 - **`rust-analyzer` is installed** (`rustup component add rust-analyzer`,
   matching the active `rustc` toolchain) — use it for symbol lookup,
   go-to-definition/references, inline type/error info and rename-
