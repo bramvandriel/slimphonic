@@ -104,8 +104,17 @@ fn drumkit_browse_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 /// Imports a kit from `picked`'s directory: an `.sfz` for samples
 /// (preferring one named "full_kit") and an `.idf` for names, whichever
-/// file was clicked. Returns a status message.
+/// file was clicked. Returns a status message. `load_guarded`-wrapped:
+/// a genuinely unexpected panic while parsing/loading becomes a clean
+/// status message instead of taking the process down.
 fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
+    match crate::load_safety::load_guarded(|| Ok(import_kit_from_dir_impl(track, picked))) {
+        Ok(msg) => msg,
+        Err(e) => e,
+    }
+}
+
+fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
     let Some(dir) = picked.parent() else {
         return "Couldn't resolve that file's own folder.".to_string();
     };

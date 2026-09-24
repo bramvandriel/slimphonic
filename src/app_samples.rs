@@ -501,7 +501,19 @@ impl SlimphonicApp {
         self.load_wav_as_sampler(idx, path);
     }
 
+    /// `load_guarded`-wrapped: a genuinely unexpected panic while decoding
+    /// or loading `path` becomes a clean status message instead of taking
+    /// the process down.
     pub(crate) fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) {
+        if let Err(e) = crate::load_safety::load_guarded(|| -> Result<(), String> {
+            self.load_wav_as_sampler_impl(idx, path);
+            Ok(())
+        }) {
+            self.status_message = Some(e);
+        }
+    }
+
+    fn load_wav_as_sampler_impl(&mut self, idx: usize, path: &std::path::Path) {
         let Some(track) = self.tracks.get(idx) else {
             return;
         };
