@@ -1,0 +1,413 @@
+//! The bridge network (plan section 5): passive lumped nodes, strings
+//! attached to them through energy-consistent ports, and lossless delay
+//! segments joining nodes.
+//!
+//! A node is a set of mass-spring-damper modes plus a broadband
+//! resistance (a massless spring-damper whose spring only holds the
+//! static load: corner [`BROADBAND_CORNER_HZ`]), all driven by the same
+//! force, so their displacements add (the modal driving-point
+//! admittance). Each mode uses Bilbao's energy-conserving
+//! lumped-oscillator scheme (spring term averaged over n+1 and n-1), so
+//! its next displacement is linear in the force: `q+ = a + b F`. Every
+//! string port is linear in the node's next displacement too, so the
+//! coupled solve is one closed-form scalar (or, for the main bridge's
+//! two polarisations, 2x2) equation per sample.
+//!
+//! Node impedance is given as a ratio to the string wave impedance
+//! (plan 19.1): each mode's resistance at its own resonance is
+//! `ratio * R_s(f_mode)`, R_s the wave impedance of the excited string's
+//! scale at that pitch, so a note close to a mode meets the same
+//! string-to-bridge ratio anywhere in the compass (at A4 this is the
+//! plan's "resistive part at A4").
+
+use std::f64::consts::PI;
+
+use delay_line::DelayLine;
+
+use crate::units;
+
+/// Most modes a node carries (plan: the template's 3-4 strongest).
+pub const MAX_NODE_MODES: usize = 4;
+/// Below this the broadband resistance turns into a spring, so a static
+/// force (a bow's mean drag) deflects the bridge instead of making it
+/// creep away at constant speed.
+pub const BROADBAND_CORNER_HZ: f64 = 5.0;
+/// Longitudinal wave speed along the grain, the coupling path (plan 5).
+pub const WOOD_WAVE_SPEED: f64 = 4000.0;
+
+/// Cabinet shape templates; the spike only needs their node modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Template {
+    Upright,
+    Rounded,
+    Violin,
+}
+
+/// A template's node: (frequency Hz, Q) of its strongest modes, the
+/// modal impedance ratio, and the broadband dashpot's ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeSpec {
+    pub modes: &'static [(f64, f64)],
+    pub ratio: f64,
+    pub broadband_ratio: f64,
+}
+
+impl Template {
+    /// Node modes from the research file's signature modes: violin A0 /
+    /// B1- / B1+, guitar-like top/air pair plus dipoles, the upright's two
+    /// lowest plate modes. The broadband resistance stands for the dense
+    /// radiating mode set; its ratio (10x the modal one) is what makes a
+    /// piano's two-stage decay exist away from the node's own modes while
+    /// keeping the Init T60 at A4 >= 2.5 s (test 30).
+    pub fn node_spec(self) -> NodeSpec {
+        match self {
+            Template::Upright => NodeSpec {
+                modes: &[(60.0, 10.0), (82.0, 12.0)],
+                ratio: 300.0,
+                broadband_ratio: 400.0,
+            },
+            Template::Rounded => NodeSpec {
+                modes: &[(100.0, 15.0), (190.0, 20.0), (300.0, 20.0), (390.0, 20.0)],
+                ratio: 130.0,
+                broadband_ratio: 3000.0,
+            },
+            Template::Violin => NodeSpec {
+                modes: &[(275.0, 20.0), (462.0, 20.0), (551.0, 25.0)],
+                ratio: 45.0,
+                broadband_ratio: 1350.0,
+            },
+        }
+    }
+
+    /// The violin's B1- mode, where the wolf lives (phrase 9).
+    pub const VIOLIN_B1_MINUS_HZ: f64 = 462.0;
+}
+
+/// Scale of the strings a node is voiced against: tension and L_A4 of
+/// the instrument's first excited string.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StringScale {
+    pub tension: f64,
+    pub length_a4: f64,
+}
+
+impl StringScale {
+    pub fn impedance_at(&self, f: f64) -> f64 {
+        units::wave_impedance(self.tension, units::string_length(f, self.length_a4), f)
+    }
+}
+
+/// Oscillator slots per node: the modes plus the broadband element.
+const NODE_SLOTS: usize = MAX_NODE_MODES + 1;
+
+/// One lumped node: up to [`MAX_NODE_MODES`] modes plus the broadband
+/// resistance (stored as one more, massless, oscillator).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ModalNode {
+    count: usize,
+    mass: [f64; NODE_SLOTS],
+    spring: [f64; NODE_SLOTS],
+    inv_d: [f64; NODE_SLOTS],
+    c1: [f64; NODE_SLOTS],
+    c2: [f64; NODE_SLOTS],
+    q: [f64; NODE_SLOTS],
+    q_prev: [f64; NODE_SLOTS],
+    predicted: [f64; NODE_SLOTS],
+    k: f64,
+    /// Total displacement at n and n-1.
+    u: f64,
+    u_prev: f64,
+    velocity: f64,
+    force: f64,
+}
+
+impl ModalNode {
+    /// `mobility` scales every impedance down (plan: *Bridge mobility* /
+    /// *Coupling*, 0.25..4x); `impedance_scale` scales it up (the second
+    /// polarisation's stiffer port).
+    pub fn from_spec(
+        spec: &NodeSpec,
+        scale: &StringScale,
+        mobility: f64,
+        impedance_scale: f64,
+        f_int: f64,
+    ) -> Self {
+        let k = 1.0 / f_int;
+        let z = impedance_scale / mobility.max(1e-6);
+        let mut node = ModalNode {
+            k,
+            ..Default::default()
+        };
+        for &(f, q) in spec.modes.iter().take(MAX_NODE_MODES) {
+            let resistance = spec.ratio * z * scale.impedance_at(f);
+            let omega = 2.0 * PI * f;
+            let mass = q * resistance / omega;
+            // Pre-warped so the discrete resonance lands on f.
+            let omega_d = 2.0 / k * (omega * k / 2.0).tan();
+            node.push_mode(mass, mass * omega_d * omega_d, resistance);
+        }
+        let r_bb = spec.broadband_ratio * z * scale.impedance_at(440.0);
+        node.push_mode(0.0, r_bb * 2.0 * PI * BROADBAND_CORNER_HZ, r_bb);
+        node
+    }
+
+    fn push_mode(&mut self, mass: f64, spring: f64, resistance: f64) {
+        let k = self.k;
+        let i = self.count;
+        let d = mass / (k * k) + spring / 2.0 + resistance / (2.0 * k);
+        self.mass[i] = mass;
+        self.spring[i] = spring;
+        self.inv_d[i] = 1.0 / d;
+        self.c1[i] = 2.0 * mass / (k * k);
+        self.c2[i] = mass / (k * k) + spring / 2.0 - resistance / (2.0 * k);
+        self.count += 1;
+    }
+
+    /// Next displacement is `A + B F`; returns (A, B).
+    pub fn predict(&mut self) -> (f64, f64) {
+        let (mut a, mut b) = (0.0, 0.0);
+        for i in 0..self.count {
+            self.predicted[i] =
+                self.inv_d[i] * (self.c1[i] * self.q[i] - self.c2[i] * self.q_prev[i]);
+            a += self.predicted[i];
+            b += self.inv_d[i];
+        }
+        (a, b)
+    }
+
+    /// Advances with the solved force F (after `predict`).
+    pub fn commit(&mut self, force: f64) {
+        let mut u_next = 0.0;
+        for i in 0..self.count {
+            let next = self.predicted[i] + self.inv_d[i] * force;
+            self.q_prev[i] = self.q[i];
+            self.q[i] = next;
+            u_next += next;
+        }
+        self.velocity = (u_next - self.u_prev) / (2.0 * self.k);
+        self.force = force;
+        self.u_prev = self.u;
+        self.u = u_next;
+    }
+
+    /// Displacement at the current and previous step (after `commit`,
+    /// these are n+1 and n).
+    pub fn displacement(&self) -> (f64, f64) {
+        (self.u, self.u_prev)
+    }
+
+    /// Centred velocity at the last committed step, m/s.
+    pub fn velocity(&self) -> f64 {
+        self.velocity
+    }
+
+    /// Force the strings put into the node at the last step, N.
+    pub fn force(&self) -> f64 {
+        self.force
+    }
+
+    /// Stored energy (J): kinetic plus the averaged spring energy.
+    pub fn energy(&self) -> f64 {
+        let mut e = 0.0;
+        for i in 0..self.count {
+            let v = (self.q[i] - self.q_prev[i]) / self.k;
+            e += 0.5 * self.mass[i] * v * v
+                + 0.25 * self.spring[i] * (self.q[i].powi(2) + self.q_prev[i].powi(2));
+        }
+        e
+    }
+
+    pub fn time_step(&self) -> f64 {
+        self.k
+    }
+}
+
+/// Port sums for a 2-DOF junction (the main bridge's vertical and
+/// horizontal directions). Each string port has a unit direction d; an
+/// FDTD string end is tied to d.u, a waveguide port sees velocity d.v.
+/// The node equation `u = A + diag(B) (f - M u)` then solves in closed
+/// form.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PortSums {
+    m: [[f64; 2]; 2],
+    f: [f64; 2],
+}
+
+impl PortSums {
+    /// FDTD end: point 0 moves to `c + e F` under connection force F.
+    pub fn add_fdtd(&mut self, c: f64, e: f64, d: [f64; 2]) {
+        for i in 0..2 {
+            for j in 0..2 {
+                self.m[i][j] += d[i] * d[j] / e;
+            }
+            self.f[i] += d[i] * c / e;
+        }
+    }
+
+    /// Waveguide port of impedance `r` with incoming wave `v_in`, given
+    /// the node's displacement at n-1 (`u_prev`).
+    pub fn add_wave(&mut self, v_in: f64, r: f64, d: [f64; 2], u_prev: [f64; 2], k: f64) {
+        let du_prev = d[0] * u_prev[0] + d[1] * u_prev[1];
+        let g = r / (2.0 * k);
+        for i in 0..2 {
+            for j in 0..2 {
+                self.m[i][j] += g * d[i] * d[j];
+            }
+            self.f[i] += d[i] * r * (2.0 * v_in + du_prev / (2.0 * k));
+        }
+    }
+
+    /// Solves `(I + diag(B) M) u = A + diag(B) f`; returns (u, force on
+    /// each node direction).
+    pub fn solve(&self, a: [f64; 2], b: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+        let m = &self.m;
+        let s00 = 1.0 + b[0] * m[0][0];
+        let s01 = b[0] * m[0][1];
+        let s10 = b[1] * m[1][0];
+        let s11 = 1.0 + b[1] * m[1][1];
+        let r0 = a[0] + b[0] * self.f[0];
+        let r1 = a[1] + b[1] * self.f[1];
+        let det = s00 * s11 - s01 * s10;
+        let u = [(r0 * s11 - s01 * r1) / det, (s00 * r1 - s10 * r0) / det];
+        let force = [
+            self.f[0] - m[0][0] * u[0] - m[0][1] * u[1],
+            self.f[1] - m[1][0] * u[0] - m[1][1] * u[1],
+        ];
+        (u, force)
+    }
+}
+
+/// Connection force an FDTD string receives (N, node onto string).
+pub fn fdtd_connection_force(c: f64, e: f64, d: [f64; 2], u: [f64; 2]) -> f64 {
+    (d[0] * u[0] + d[1] * u[1] - c) / e
+}
+
+/// The port velocity d.v for a waveguide attached in direction d.
+pub fn port_velocity(d: [f64; 2], u: [f64; 2], u_prev: [f64; 2], k: f64) -> f64 {
+    (d[0] * (u[0] - u_prev[0]) + d[1] * (u[1] - u_prev[1])) / (2.0 * k)
+}
+
+/// A lossless bidirectional delay segment of impedance R joining two
+/// nodes (plan 5): d / c_wood samples each way, Lagrange-3 reads, and the
+/// mild distance falloff g = 1 / (1 + d / 2 m) on transmission.
+pub struct Segment {
+    to_far: DelayLine,
+    to_near: DelayLine,
+    delay: f32,
+    gain: f32,
+    impedance: f64,
+    in_near: f64,
+    in_far: f64,
+}
+
+impl Segment {
+    /// Capacity for `max_distance_m` at `f_int`.
+    pub fn new(max_distance_m: f64, f_int: f64) -> Self {
+        let cap = (max_distance_m / WOOD_WAVE_SPEED * f_int) as usize + 8;
+        Self {
+            to_far: DelayLine::new(cap),
+            to_near: DelayLine::new(cap),
+            delay: 1.0,
+            gain: 1.0,
+            impedance: 1.0,
+            in_near: 0.0,
+            in_far: 0.0,
+        }
+    }
+
+    pub fn configure(&mut self, distance_m: f64, impedance: f64, f_int: f64) {
+        let max = (self.to_far.capacity() - 4) as f32;
+        self.delay = ((distance_m / WOOD_WAVE_SPEED * f_int) as f32).clamp(1.0, max);
+        self.gain = (1.0 / (1.0 + distance_m / 2.0)) as f32;
+        self.impedance = impedance;
+        self.to_far.reset();
+        self.to_near.reset();
+    }
+
+    pub fn delay_samples(&self) -> f32 {
+        self.delay
+    }
+
+    pub fn impedance(&self) -> f64 {
+        self.impedance
+    }
+
+    /// Reads both arriving waves (call once per sample, before solves).
+    pub fn begin(&mut self) -> (f64, f64) {
+        self.in_near = (self.gain * self.to_near.read_lagrange3(self.delay)) as f64;
+        self.in_far = (self.gain * self.to_far.read_lagrange3(self.delay)) as f64;
+        (self.in_near, self.in_far)
+    }
+
+    /// Writes the outgoing waves given both end velocities.
+    pub fn finish(&mut self, v_near: f64, v_far: f64) {
+        self.to_far.write((v_near - self.in_near) as f32);
+        self.to_near.write((v_far - self.in_far) as f32);
+    }
+
+    /// Stored energy (J). Exact for an integer delay; for a fractional
+    /// one the interpolator's own storage is not modelled.
+    pub fn energy(&self, k: f64) -> f64 {
+        let len = self.delay.ceil() as usize;
+        self.impedance * k * (self.to_far.sum_of_squares(len) + self.to_near.sum_of_squares(len))
+    }
+}
+
+/// Closed-form solve for a node with only waveguide ports (a sympathetic
+/// string's own node): `u = (A + B f) / (1 + B m)`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScalarPorts {
+    m: f64,
+    f: f64,
+}
+
+impl ScalarPorts {
+    pub fn add_wave(&mut self, v_in: f64, r: f64, u_prev: f64, k: f64) {
+        self.m += r / (2.0 * k);
+        self.f += r * (2.0 * v_in + u_prev / (2.0 * k));
+    }
+
+    /// Returns (u next, force on the node).
+    pub fn solve(&self, a: f64, b: f64) -> (f64, f64) {
+        let u = (a + b * self.f) / (1.0 + b * self.m);
+        (u, self.f - self.m * u)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_node_rings_at_its_mode_and_loses_energy() {
+        let spec = NodeSpec {
+            modes: &[(300.0, 20.0)],
+            ratio: 100.0,
+            broadband_ratio: 1e12,
+        };
+        let scale = StringScale {
+            tension: 600.0,
+            length_a4: 0.35,
+        };
+        let fs = 48_000.0;
+        let mut node = ModalNode::from_spec(&spec, &scale, 1.0, 1.0, fs);
+        let mut last = f64::INFINITY;
+        let mut crossings = 0;
+        let mut prev_u = 0.0;
+        for i in 0..4_800 {
+            node.predict();
+            node.commit(if i == 0 { 1.0 } else { 0.0 });
+            let (u, _) = node.displacement();
+            if i > 0 {
+                assert!(node.energy() <= last * (1.0 + 1e-12));
+                if prev_u < 0.0 && u >= 0.0 {
+                    crossings += 1;
+                }
+            }
+            last = node.energy();
+            prev_u = u;
+        }
+        // Damped frequency sqrt(1 - 1/(4 Q^2)) ~ 0.9997 of 300 Hz.
+        assert!((crossings - 30i32).abs() <= 1, "{crossings}");
+    }
+}

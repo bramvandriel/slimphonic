@@ -1,0 +1,22 @@
+[package]
+name = "physmod_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Standalone workspace root: referenced by path from the Luthier plugin
+# (a separate Cargo project), like every other crate here.
+[workspace]
+
+[dependencies]
+delay_line = { path = "../delay_line" }
+
+[dev-dependencies]
+# Spectra for the spike and the aliasing test (in-repo, f32 radix-2).
+fft = { path = "../fft" }
+
+# The physics tests render seconds of f64 FDTD audio; unoptimised they
+# take minutes instead of seconds.
+[profile.test]
+opt-level = 3

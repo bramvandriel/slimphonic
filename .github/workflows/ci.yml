@@ -57,6 +57,7 @@ jobs:
             crates/fft
             crates/idf
             crates/mix_law
+            crates/physmod_core
             crates/resampling
             crates/rt_handoff
             crates/sample_asset
