@@ -203,6 +203,9 @@ Three layers, cleanly separated:
      (previewing a MIDI clip from the library/piano-roll independent
      of the song's own transport) — not to be confused with
      `app_transport.rs`'s own, separate main transport.
+   - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
+     memory, plays it, reports the dropout counters and closes (the
+     ritual's smoke run, see "Established conventions").
    - `app_undo.rs` — undo/redo: the snapshot types and the
      snapshot/push/restore/undo/redo machinery itself.
    - `app_clips.rs` — the placement operations every clip kind shares
@@ -950,10 +953,18 @@ Letters are chronological. **Done** (`plans/done/`):
   every time until v1.0 actually ships; revisit this note once it has.
 - **Before every commit:** `cargo build --quiet`, `cargo test --quiet`,
   `cargo clippy --quiet --all-targets`, and a runtime smoke test
-  (`timeout 20 cargo run --release --quiet`, redirected to a file rather
-  than piped through another command — piping alongside `timeout` has
-  silently dropped buffered stdout in practice). All four clean before
-  considering a change done. CI (`.github/workflows/ci.yml`) reruns the
+  (`SLIMPHONIC_SMOKE=1 timeout 20 cargo run --release --quiet > FILE
+  2>&1`, redirected to a file rather than piped through another command
+  — piping alongside `timeout` has silently dropped buffered stdout in
+  practice; build the release binary first so the 20 s aren't spent
+  compiling). Smoke mode (`app_smoke.rs`) plays a built-in song for
+  `SLIMPHONIC_SMOKE_SECS` (default 15), prints one `[smoke]` line with
+  the dropout counters, and closes through the normal exit path, which
+  prints `[smoke] shutdown done`. All four clean before considering a
+  change done. A change to DSP or the audio path also gets the offline
+  benchmarks, old build vs new: `cargo test --release bench_ --
+  --ignored --nocapture --test-threads=1` (`clap_host/bench.rs`, each
+  bundled plugin through the host; `audio.rs`'s `bench_mix_callback`). CI (`.github/workflows/ci.yml`) reruns the
   first three with `RUSTFLAGS=-D warnings` plus `cargo fmt --check`, for
   the app and for each `crates/*` and `plugins/*` project separately —
   so a crate's own tests must keep compiling even when only the app

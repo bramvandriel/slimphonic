@@ -13,6 +13,7 @@ mod app_inputs;
 mod app_midi;
 mod app_project_io;
 mod app_samples;
+mod app_smoke;
 mod app_tracks;
 mod app_transport;
 mod app_undo;
@@ -972,6 +973,8 @@ struct SlimphonicApp {
     rt_warnings: app_transport::RtWarningState,
     /// The dropout counters as last printed to the terminal, and when.
     dropouts_last_printed: audio::DropoutSnapshot,
+    /// `SLIMPHONIC_SMOKE` mode's progress (`app_smoke.rs`); `None` normally.
+    smoke: Option<app_smoke::SmokeRun>,
     dropouts_last_print_at: f64,
     /// The current drag payload; cleared on pointer release.
     dragging: Option<DragPayload>,
@@ -1199,6 +1202,7 @@ impl SlimphonicApp {
             audio_last_heartbeat_seen_at: 0.0,
             rt_warnings: Default::default(),
             dropouts_last_printed: audio::DropoutCounters::default().snapshot(),
+            smoke: None,
             dropouts_last_print_at: 0.0,
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
@@ -1399,6 +1403,7 @@ fn row_frame(
 
 impl eframe::App for SlimphonicApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drive_smoke_run(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
         if let Some(id) = self.pending_track_removal.take() {
@@ -1797,6 +1802,9 @@ impl eframe::App for SlimphonicApp {
             audio.stop();
         }
         self.graceful_shutdown_plugins();
+        if self.smoke.is_some() {
+            eprintln!("[smoke] shutdown done");
+        }
     }
 }
 
@@ -2264,11 +2272,9 @@ fn main() -> eframe::Result<()> {
                 }
             };
 
-            Ok(Box::new(SlimphonicApp::new(
-                cc.egui_ctx.clone(),
-                audio,
-                audio_error,
-            )))
+            let mut app = SlimphonicApp::new(cc.egui_ctx.clone(), audio, audio_error);
+            app.smoke = app_smoke::SmokeRun::from_env();
+            Ok(Box::new(app))
         }),
     )
 }

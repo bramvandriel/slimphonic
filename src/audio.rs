@@ -5485,6 +5485,85 @@ mod bus_routing_tests {
             "the finished flag must be set once the bar completes"
         );
     }
+
+    /// Offline CPU benchmark of `mix_callback`, run by hand:
+    /// `cargo test --release bench_mix_callback -- --ignored --nocapture --test-threads=1`.
+    /// Eight tracks, each a real TriadicSynth playing the smoke song's
+    /// two-bar clip (`app_smoke::smoke_clip`) on a loop, one of them into
+    /// a Reverb. Prints µs per 256-frame block, the median of several
+    /// batches, for comparing builds. `render_frames` allocates its own
+    /// output and scratch per call; that cost is the same in every build.
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+    fn bench_mix_callback() {
+        use crate::clap_host;
+        use crate::effects::{EffectSlot, EffectSource};
+        let bundled = |dir: &str, file: &str| {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins")
+                .join(dir)
+                .join(file);
+            clap_host::plugins_in_file(&path)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{file} loads"))
+        };
+        let synth = bundled("slimphonic_triadic_synth", "triadic_synth.clap");
+        let notes: Vec<PlacedMidiNote> = crate::app_smoke::smoke_clip(1)
+            .notes
+            .iter()
+            .map(|n| PlacedMidiNote {
+                note: n.note,
+                start_beat: n.start_beat,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+            })
+            .collect();
+        let tracks: Vec<Arc<TrackHandle>> = (1..=8)
+            .map(|id| {
+                let track = TrackHandle::new(id);
+                let (instrument, _) = clap_host::instantiate_instrument(&synth, 48_000, 256, None)
+                    .expect("synth loads");
+                track.set_instrument(Some(instrument));
+                track.set_midi_notes(notes.clone());
+                track
+            })
+            .collect();
+        let reverb = bundled("slimphonic_reverb", "reverb.clap");
+        let (effect, controls) =
+            clap_host::instantiate(&reverb, 48_000, 256, None).expect("reverb loads");
+        let source = EffectSource::Clap {
+            path: reverb.path.clone(),
+            plugin_id: reverb.plugin_id.clone(),
+        };
+        let slot = EffectSlot::new("Reverb".into(), source, controls, effect, None);
+        tracks[0].effects.edit(|slots| slots.push(slot));
+        let harness = MixHarness::new(tracks);
+        harness
+            .loop_length_beats_bits
+            .store(8.0f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..200 {
+            harness.render_block();
+        }
+        const BATCH: usize = 1000;
+        let mut per_block: Vec<f64> = (0..7)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                for _ in 0..BATCH {
+                    harness.render_block();
+                }
+                start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
+            })
+            .collect();
+        per_block.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "[bench] mix_callback, 8 TriadicSynth tracks + 1 Reverb: {:.2} µs per 256-frame block \
+             (median of 7 x {BATCH}); lost blocks: {:?}",
+            per_block[3],
+            harness.dropouts.snapshot()
+        );
+    }
 }
 
 #[cfg(test)]

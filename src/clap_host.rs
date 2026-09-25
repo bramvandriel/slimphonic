@@ -5094,3 +5094,6 @@ mod latency_refresh_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod bench;
