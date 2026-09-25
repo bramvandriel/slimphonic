@@ -1433,15 +1433,12 @@ mod clap_state_project_tests {
             let stem = wav.file_stem().unwrap().to_string_lossy().to_string();
             let loaded = app.tracks[idx]
                 .track
-                .with_clap_instrument_mut(|i| i.load_drum_pad(2, &wav.display().to_string()));
+                .with_clap_main_thread(|main| main.load_drum_pad(2, &wav.display().to_string()));
             assert_eq!(loaded, Some(true));
 
             let dir = empty_dir("drumkit");
             let reopened = save_and_reopen(&mut app, &dir);
-            let names = reopened.tracks[0]
-                .track
-                .with_clap_instrument_mut(|i| i.note_names())
-                .expect("a CLAP instrument");
+            let names = reopened.tracks[0].track.note_names_cached();
             assert_eq!(names[2].name, stem, "pad 3 must still hold its sample");
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&wav).ok();

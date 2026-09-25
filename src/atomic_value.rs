@@ -30,6 +30,20 @@ impl AtomicF32 {
         f32::from_bits(self.0.swap(value.to_bits(), Ordering::Relaxed))
     }
 
+    /// Stores `new` only if the value is still bit-for-bit `current`;
+    /// `Err` holds what it was instead.
+    pub fn compare_exchange(&self, current: f32, new: f32) -> Result<f32, f32> {
+        self.0
+            .compare_exchange(
+                current.to_bits(),
+                new.to_bits(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .map(f32::from_bits)
+            .map_err(f32::from_bits)
+    }
+
     /// Raises the stored value to `value` if that is larger, wait-free (one
     /// integer `fetch_max`). For non-negative values only: non-negative
     /// finite `f32`s order the same as their bit patterns, negatives and
@@ -51,6 +65,15 @@ impl AtomicF32 {
 #[cfg(test)]
 mod tests {
     use super::AtomicF32;
+
+    #[test]
+    fn compare_exchange_stores_only_over_the_expected_value() {
+        let atomic = AtomicF32::new(0.25);
+        assert_eq!(atomic.compare_exchange(0.5, 1.0), Err(0.25));
+        assert_eq!(atomic.get(), 0.25);
+        assert_eq!(atomic.compare_exchange(0.25, 1.0), Ok(0.25));
+        assert_eq!(atomic.get(), 1.0);
+    }
 
     #[test]
     fn fetch_max_on_bits_is_the_float_maximum_for_non_negative_values() {

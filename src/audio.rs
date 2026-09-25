@@ -412,11 +412,11 @@ pub struct TrackHandle {
     /// playhead). Replaced only by `set_instrument`; the audio thread
     /// never touches this mutex.
     readouts: Mutex<Arc<crate::plugin_readouts::PluginReadouts>>,
-    /// GUI-side cache of the instrument's `clap.note-name` list, which
-    /// only changes when the GUI itself loads a pad or renames one
-    /// (`invalidate_note_names`). Filled via `try_lock` so a miss on a
-    /// busy frame just retries next frame.
-    note_names_cache: Mutex<Option<Vec<crate::clap_host::ClapNoteNameEntry>>>,
+    /// The instrument's latency in samples, which the audio thread reads
+    /// for delay compensation without any lock. Set before a new
+    /// instrument is published (`set_instrument`) and refreshed through the
+    /// main-thread half (`refresh_instrument_latency`).
+    instrument_latency: AtomicU32,
     /// GUI-side copies of what was last published into `midi_notes`/
     /// `sample_notes`/`route_targets`, so the per-frame `set_*` calls
     /// only take the audio-shared mutex when something actually changed
@@ -500,7 +500,7 @@ impl TrackHandle {
             native_gui: Mutex::new(None),
             live_events: crate::live_events::LiveEventQueue::new(),
             readouts: Mutex::new(Arc::new(Default::default())),
-            note_names_cache: Mutex::new(None),
+            instrument_latency: AtomicU32::new(0),
             instrument_preset_load_supported: AtomicBool::new(false),
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
@@ -661,6 +661,7 @@ impl TrackHandle {
     /// last destroys the plugin (`clap_host::ClapPluginCore`).
     pub fn set_instrument(&self, mut instrument: Option<Box<dyn Instrument>>) {
         let mut native_gui: Option<Box<dyn crate::plugin_gui::NativeGui>> = None;
+        let mut latency = 0;
         let mut readouts: Arc<crate::plugin_readouts::PluginReadouts> =
             Arc::new(Default::default());
         let mut preset_load_supported = false;
@@ -679,7 +680,13 @@ impl TrackHandle {
                     .take_gui_state()
                     .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
             }
+            if let Some(gui) = native_gui.as_mut() {
+                latency = gui.query_latency();
+            }
         }
+        // Before the instrument is published, so compensation never sees it
+        // with the old instrument's latency for longer than one block.
+        self.instrument_latency.store(latency, Ordering::Relaxed);
         let old_gui = std::mem::replace(&mut *self.native_gui.lock_ignore_poison(), native_gui);
         let old_instrument = {
             let mut guard = self.instrument.lock_ignore_poison();
@@ -688,7 +695,6 @@ impl TrackHandle {
             self.live_events.discard_all();
             std::mem::replace(&mut *guard, instrument)
         };
-        *self.note_names_cache.lock_ignore_poison() = None;
         *self.readouts.lock_ignore_poison() = readouts;
         self.instrument_preset_load_supported
             .store(preset_load_supported, Ordering::Relaxed);
@@ -708,31 +714,27 @@ impl TrackHandle {
             .load(Ordering::Relaxed)
     }
 
-    /// The instrument's `clap.note-name` entries, cached — see
-    /// `note_names_cache`. Empty (and not cached) if the instrument is
-    /// busy rendering this frame.
+    /// The instrument's `clap.note-name` entries, cached on its
+    /// main-thread half (`ClapMainThread::note_names`); never touches
+    /// `instrument`.
     pub fn note_names_cached(&self) -> Vec<crate::clap_host::ClapNoteNameEntry> {
-        let mut cache = self.note_names_cache.lock_ignore_poison();
-        if let Some(names) = cache.as_ref() {
-            return names.clone();
-        }
-        let Ok(mut guard) = self.instrument.try_lock_ignore_poison() else {
-            return Vec::new();
-        };
-        let Some(clap_instrument) = guard.as_mut().and_then(|i| {
-            i.as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapInstrument>()
-        }) else {
-            return Vec::new();
-        };
-        let names = clap_instrument.note_names();
-        *cache = Some(names.clone());
-        names
+        self.with_clap_main_thread(|main| main.note_names())
+            .unwrap_or_default()
     }
 
-    /// Call after loading a pad or renaming one — see `note_names_cache`.
-    pub fn invalidate_note_names(&self) {
-        *self.note_names_cache.lock_ignore_poison() = None;
+    /// The instrument's latency as the audio thread reads it.
+    pub fn instrument_latency(&self) -> u32 {
+        self.instrument_latency.load(Ordering::Relaxed)
+    }
+
+    /// Main thread, once per frame: see `NativeGui::latency_if_due`.
+    pub fn refresh_instrument_latency(&self) {
+        if let Some(latency) = self
+            .with_native_gui_mut(|gui| gui.latency_if_due())
+            .flatten()
+        {
+            self.instrument_latency.store(latency, Ordering::Relaxed);
+        }
     }
 
     /// Live (MIDI-thread or GUI) note-on: lights the note immediately
@@ -840,18 +842,11 @@ impl TrackHandle {
     }
 
     /// Loads `buffer` into the instrument via `clap.state` (the bundled
-    /// Sampler); `false` if the plugin has no state extension. Main thread
-    /// only.
+    /// Sampler), through its main-thread half; `false` if the plugin has no
+    /// state extension.
     pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            if let Some(clap_instrument) = instrument
-                .as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapInstrument>()
-            {
-                return clap_instrument.load_sample(&buffer);
-            }
-        }
-        false
+        self.with_clap_main_thread(|main| main.load_sample(&buffer))
+            .unwrap_or(false)
     }
 
     /// The CLAP instrument's `clap.state` for a project save, with every
@@ -894,21 +889,7 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
-    /// `with_clap_instrument_mut` with `try_lock`, for per-frame GUI paths
-    /// that must never contend with the audio thread; `None` when busy.
-    pub fn try_with_clap_instrument_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
-    ) -> Option<R> {
-        let mut guard = self.instrument.try_lock_ignore_poison().ok()?;
-        let instrument = guard.as_mut()?;
-        let clap_instrument = instrument
-            .as_any_mut()
-            .downcast_mut::<crate::clap_host::ClapInstrument>()?;
-        Some(f(clap_instrument))
-    }
-
-    /// `try_with_clap_instrument_mut`'s VST3 sibling -- `poll_plugin_
+    /// A VST3 instrument, `try_lock`ed -- `poll_plugin_
     /// params`' catch-all uses this to adopt a value it already read
     /// from `Vst3Gui::live_param_value` into this instrument's own
     /// atomics/`last_values` (owned here, not on `Vst3Gui`, since it's
@@ -960,16 +941,6 @@ impl TrackHandle {
     /// See `gui_supported_cache`'s own field doc comment.
     pub fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
         &self.gui_supported_cache
-    }
-
-    /// Main thread, once per frame per track. `try_lock`: a skipped
-    /// refresh is inaudible and self-heals next frame.
-    pub fn refresh_instrument_latency_cache(&self) {
-        if let Ok(guard) = self.instrument.try_lock_ignore_poison() {
-            if let Some(instrument) = guard.as_ref() {
-                instrument.refresh_latency_cache();
-            }
-        }
     }
 
     /// Test-only: renders the instrument directly, without the callback.
@@ -1076,17 +1047,14 @@ pub struct DropoutCounters {
     /// An effect chain or slot was busy: that effect was bypassed (dry)
     /// for a block.
     pub lost_effect_lock: AtomicU64,
-    /// A latency read missed its lock and read 0, so delay compensation
-    /// jumped for a block.
-    pub lost_latency_read: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 8];
+pub type DropoutSnapshot = [(&'static str, u64); 7];
 
 impl DropoutCounters {
-    fn named(&self) -> [(&'static str, &AtomicU64); 8] {
+    fn named(&self) -> [(&'static str, &AtomicU64); 7] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -1095,7 +1063,6 @@ impl DropoutCounters {
             ("lost_tracks_lock", &self.lost_tracks_lock),
             ("lost_instrument_lock", &self.lost_instrument_lock),
             ("lost_effect_lock", &self.lost_effect_lock),
-            ("lost_latency_read", &self.lost_latency_read),
         ]
     }
 
@@ -2838,16 +2805,7 @@ fn mix_callback(
         // order, and every track is delayed by the global maximum minus
         // its own.
         for (i, track) in tracks.iter().enumerate() {
-            let instrument_latency = match track.instrument.try_lock_ignore_poison() {
-                Ok(guard) => guard.as_ref().map_or(0, |inst| inst.latency_samples()),
-                Err(_) => {
-                    DropoutCounters::add(&dropouts.lost_latency_read, 1);
-                    0
-                }
-            };
-            let chain = track.effects.total_latency_samples();
-            DropoutCounters::add(&dropouts.lost_latency_read, chain.missed_reads);
-            own_latency[i] = instrument_latency + chain.samples;
+            own_latency[i] = track.instrument_latency() + track.effects.total_latency_samples();
         }
         compute_latency_compensation_into(
             own_latency,
@@ -5087,8 +5045,6 @@ mod bus_routing_tests {
         let _busy = track.instrument.lock_ignore_poison();
         harness.render_block();
         assert_eq!(counter(&harness, "lost_instrument_lock"), 1);
-        // The same busy lock also hides the instrument's latency.
-        assert_eq!(counter(&harness, "lost_latency_read"), 1);
         assert_eq!(counter(&harness, "lost_tracks_lock"), 0);
     }
 

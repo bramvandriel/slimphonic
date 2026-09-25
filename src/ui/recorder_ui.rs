@@ -443,9 +443,8 @@ pub(crate) fn draw_panel(
         Some(dir) => dir.join("samples"),
         None => std::env::temp_dir().join("slimphonic_recordings"),
     };
-    // `try_`: a frame where the audio thread holds the plugin just
-    // re-sends the (unchanged) directory next frame.
-    let _ = slot.try_with_clap_effect_mut(|effect| effect.set_recorder_output_dir(&output_dir));
+    // Only reaches the plugin when the folder changed.
+    slot.with_clap_main_thread(|main| main.set_recorder_output_dir(&output_dir));
 
     let status = slot.readouts.recorder();
     let colors = theme::palette();
@@ -560,7 +559,7 @@ pub(crate) fn draw_panel(
         // state, so this grabs audio retroactively.
         let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
         if ui.button(format!("⏺ Capture last {pre_roll_seconds:.0}s")).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
-            let ok = slot.with_clap_effect_mut(|effect| effect.capture_now()).unwrap_or(false);
+            let ok = slot.with_clap_main_thread(|main| main.capture_now()).unwrap_or(false);
             if !ok {
                 action = Some(crate::RecorderPanelAction::ShowError("Can't capture right now — a normal take is already recording.".to_string()));
             }
@@ -570,7 +569,7 @@ pub(crate) fn draw_panel(
 
         // The waveform section always occupies the same space, take or no
         // take.
-        let last_take = slot.try_with_clap_effect_mut(|effect| effect.recorder_last_take_path()).flatten();
+        let last_take = slot.with_clap_main_thread(|main| main.recorder_last_take_path()).flatten();
         ui.horizontal(|ui| {
             ui.label("Last take:");
             match &last_take {

@@ -1048,7 +1048,7 @@ fn draw_effect_editor_window(
                     if ui.button("Load").clicked() {
                         let trimmed = path.trim().to_string();
                         if !trimmed.is_empty() {
-                            slot.with_clap_effect_mut(|e| e.load_preset(&trimmed));
+                            slot.with_clap_main_thread(|m| m.load_preset(&trimmed));
                         }
                     }
                     ui.memory_mut(|m| m.data.insert_temp(path_id, path));
@@ -1149,10 +1149,10 @@ fn draw_effect_editor_window(
                                 // to the real param id via `param_id_at_index`.
                                 if slot.context_menu_supported {
                                     row.response.context_menu(|ui| {
-                                        let Some(Some(param_id)) = slot.with_clap_effect_mut(|e| e.param_id_at_index(index)) else { return };
-                                        let items = slot.with_clap_effect_mut(|e| e.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id)).unwrap_or_default();
+                                        let Some(Some(param_id)) = slot.with_clap_main_thread(|m| m.param_id_at_index(index)) else { return };
+                                        let items = slot.with_clap_main_thread(|m| m.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id)).unwrap_or_default();
                                         draw_clap_menu_items(ui, &items, |action_id| {
-                                            slot.with_clap_effect_mut(|e| e.context_menu_perform(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id, action_id));
+                                            slot.with_clap_main_thread(|m| m.context_menu_perform(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id, action_id));
                                         });
                                     });
                                 }
@@ -2544,8 +2544,8 @@ impl SlimphonicApp {
                                 if ui.button("Load").clicked() {
                                     let trimmed = path.trim().to_string();
                                     if !trimmed.is_empty() {
-                                        track_handle.with_clap_instrument_mut(|inst| {
-                                            inst.load_preset(&trimmed)
+                                        track_handle.with_clap_main_thread(|main| {
+                                            main.load_preset(&trimmed)
                                         });
                                     }
                                 }

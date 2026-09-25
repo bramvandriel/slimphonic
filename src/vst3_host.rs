@@ -1911,6 +1911,8 @@ mod host_object_tests {
             resize_confirmed_unsupported: false,
             last_size: None,
             last_applied_size: None,
+            processor_obj: None,
+            last_latency_query: None,
         })
     }
 
@@ -2129,7 +2131,17 @@ pub(crate) struct Vst3Gui {
     resize_confirmed_unsupported: bool,
     last_size: Option<(u32, u32)>,
     last_applied_size: Option<(u32, u32)>,
+    /// The component's `IAudioProcessor`, with a reference of our own, for
+    /// `getLatencySamples` (a UI-thread call); `None` in a synthetic test
+    /// GUI.
+    processor_obj: Option<*mut c_void>,
+    /// When `getLatencySamples` last ran; see `latency_if_due`.
+    last_latency_query: Option<std::time::Instant>,
 }
+
+/// How often `Vst3Gui::latency_if_due` re-queries: this host doesn't hear
+/// `kLatencyChanged` yet, so polling is how a change arrives.
+const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 unsafe impl Send for Vst3Gui {}
 
@@ -2161,6 +2173,9 @@ impl Drop for Vst3Gui {
             }
             release(self.host_handler_ptr);
             release(self.host_app_ptr);
+            if let Some(processor) = self.processor_obj {
+                release(processor);
+            }
         }
     }
 }
@@ -2369,6 +2384,24 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
     fn show(&mut self) {}
     fn hide(&mut self) {}
 
+    fn query_latency(&mut self) -> u32 {
+        self.last_latency_query = Some(std::time::Instant::now());
+        let Some(processor) = self.processor_obj else {
+            return 0;
+        };
+        unsafe {
+            let vtbl = &*(*(processor as *const *const IAudioProcessorVtbl));
+            (vtbl.get_latency_samples)(processor)
+        }
+    }
+
+    fn latency_if_due(&mut self) -> Option<u32> {
+        let due = self
+            .last_latency_query
+            .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
+        due.then(|| self.query_latency())
+    }
+
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         if self.resize_confirmed_unsupported {
             return None;
@@ -2489,6 +2522,8 @@ unsafe fn build_vst3_gui(
         resize_confirmed_unsupported: false,
         last_size: None,
         last_applied_size: None,
+        processor_obj: qi(component_obj, &IID_IAUDIO_PROCESSOR),
+        last_latency_query: None,
     })
 }
 
@@ -2938,10 +2973,6 @@ impl Drop for Vst3Effect {
 impl Effect for Vst3Effect {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-
-    fn latency_samples(&self) -> u32 {
-        unsafe { ((*self.processor_vtbl).get_latency_samples)(self.processor_obj) }
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
@@ -3454,10 +3485,6 @@ impl Instrument for Vst3Instrument {
         if self.pitch_bend_param_id.is_some() {
             self.pending_pitch_bend = Some(value_14bit.min(0x3FFF) as f64 / 0x3FFF as f64);
         }
-    }
-
-    fn latency_samples(&self) -> u32 {
-        unsafe { ((*self.processor_vtbl).get_latency_samples)(self.processor_obj) }
     }
 
     fn param_cells(&self) -> &[crate::effects::ParamCell] {

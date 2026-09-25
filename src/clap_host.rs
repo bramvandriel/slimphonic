@@ -12,7 +12,7 @@
 use crate::lock::LockIgnorePoison;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::atomic_value::AtomicF32;
@@ -73,6 +73,8 @@ struct ClapGuiHostState {
     wants_undo_context_updates: bool,
     /// Result of the last `load_preset`, polled by the UI.
     pending_preset_result: Option<Result<(), String>>,
+    /// `clap.note-name`'s `changed`: `ClapMainThread::note_names` re-reads.
+    note_names_changed: bool,
 }
 
 impl ClapGuiHostState {
@@ -85,6 +87,7 @@ impl ClapGuiHostState {
             pending_undo_events: Vec::new(),
             wants_undo_context_updates: false,
             pending_preset_result: None,
+            note_names_changed: false,
         }
     }
 }
@@ -103,6 +106,10 @@ struct ClapHostData {
     /// The instance's lock-free GUI state; `request_callback` sets its
     /// `callback_requested` flag, which the GUI reads without any lock.
     readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    /// Set by `latency_changed` and `request_restart` (`[thread-safe]`
+    /// enough to be called from anywhere); `ClapMainThread::latency_if_due`
+    /// re-queries right away instead of waiting for its next poll.
+    latency_dirty: std::sync::atomic::AtomicBool,
 }
 
 /// The GUI-side host state for `host`. `[main-thread]` callbacks only,
@@ -205,14 +212,16 @@ static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
     is_audio_thread: host_is_audio_thread,
 };
 
-// clap.latency / clap.tail. `tail.get()` may be called from any thread,
-// so it's re-queried on demand. `latency.get()` is `[main-thread]` but
-// `latency_samples()` is read on the audio thread every block, so it's
-// cached (`latency_cache`, refreshed once per GUI frame); this callback
-// wakes the GUI so that refresh happens promptly.
+// clap.latency / clap.tail. `latency.get()` is `[main-thread]`, and the
+// audio thread reads the result from an atomic on the slot or track
+// (`EffectSlot::latency`, `TrackHandle::instrument_latency`), which the GUI
+// refreshes through `ClapMainThread::latency_if_due`. This callback marks
+// it due now and wakes the GUI.
 
 unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
-    if let Some(ctx) = (*((*host).host_data as *const ClapHostData)).ctx.as_ref() {
+    let data = &*((*host).host_data as *const ClapHostData);
+    data.latency_dirty.store(true, Ordering::Release);
+    if let Some(ctx) = data.ctx.as_ref() {
         ctx.request_repaint();
     }
 }
@@ -225,11 +234,13 @@ static HOST_TAIL: ClapHostTail = ClapHostTail {
     changed: host_tail_changed,
 };
 
-// clap.note-name: `TrackHandle` caches names GUI-side and invalidates
-// on its own pad edits, so this notification is a no-op (a rename the
-// plugin makes on its own isn't picked up until the next pad edit).
+// clap.note-name: `ClapMainThread` caches the names and re-reads them
+// after its own pad edits or state loads, or when the plugin says so here
+// (`[main-thread]`).
 
-unsafe extern "C" fn host_note_name_changed(_host: *const ClapHost) {}
+unsafe extern "C" fn host_note_name_changed(host: *const ClapHost) {
+    (*gui_state_ptr(host)).note_names_changed = true;
+}
 static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName {
     changed: host_note_name_changed,
 };
@@ -630,12 +641,9 @@ unsafe fn run_requested_main_thread_callback(
 
 /// `request_restart`: the plugin wants a deactivate/activate cycle (a
 /// latency change is the usual reason). This host doesn't perform it; it
-/// wakes the GUI so the per-frame latency refresh picks the new value up
-/// promptly.
+/// marks the latency for re-query, like `latency_changed`.
 unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
-    if let Some(ctx) = (*((*host).host_data as *const ClapHostData)).ctx.as_ref() {
-        ctx.request_repaint();
-    }
+    host_latency_changed(host);
 }
 
 /// Owns the C strings `ClapHost` points to; must outlive the host struct.
@@ -743,15 +751,14 @@ pub struct ClapEffect {
     /// Reused per block, see `EventList::clear`.
     pending_events: EventList,
     param_atomics: Vec<Arc<AtomicF32>>,
-    last_values: Vec<f32>,
+    /// What the plugin last received per param; see `push_param_changes`.
+    last_sent: Arc<[AtomicF32]>,
     steady_time: i64,
     max_block: usize,
     /// Transport state set by `Effect::set_transport` each block and
     /// forwarded as the CLAP transport event (the Recorder arms itself
     /// on play).
     transport: Option<(crate::instrument::TransportInfo, u64)>,
-    /// See `latency_samples`.
-    latency_cache: AtomicU32,
     /// The last `process()` return status. Not read yet (logging on error
     /// from the callback would itself be unsafe); kept for a future
     /// status-bar consumer.
@@ -784,14 +791,6 @@ impl Effect for ClapEffect {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-
-    fn latency_samples(&self) -> u32 {
-        ClapEffect::latency_samples(self)
-    }
-
-    fn refresh_latency_cache(&self) {
-        ClapEffect::refresh_latency_cache(self)
     }
 
     fn deliver_requested_params(&mut self) {
@@ -921,7 +920,7 @@ impl Effect for ClapEffect {
             &mut self.pending_events,
             &self.core.param_ids,
             &self.param_atomics,
-            &mut self.last_values,
+            &self.last_sent,
         );
         let in_events = ClapInputEvents {
             ctx: &mut self.pending_events as *mut EventList as *mut c_void,
@@ -1124,17 +1123,6 @@ unsafe extern "C" fn context_menu_builder_add_item(
 }
 
 impl ClapEffect {
-    /// Cached `clap.latency` (0 without the extension). `latency.get()`
-    /// is `[main-thread]` and this is read on the audio thread every
-    /// block; see `refresh_latency_cache`.
-    pub fn latency_samples(&self) -> u32 {
-        self.latency_cache.load(Ordering::Relaxed)
-    }
-    /// The real `[main-thread]` `latency.get()` call; once per GUI frame.
-    pub fn refresh_latency_cache(&self) {
-        self.latency_cache
-            .store(self.core.latency(), Ordering::Relaxed);
-    }
     /// Not read yet — see the field.
     #[allow(dead_code)]
     pub fn last_process_status(&self) -> i32 {
@@ -1149,47 +1137,9 @@ impl ClapEffect {
     pub fn context_menu_supported(&self) -> bool {
         self.core.context_menu_ext.is_some()
     }
-    /// See `ClapPluginCore::context_menu_populate`.
-    pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
-        self.core.context_menu_populate(target_kind, target_id)
-    }
-    /// See `ClapPluginCore::context_menu_perform`.
-    pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
-        self.core
-            .context_menu_perform(target_kind, target_id, action_id)
-    }
 
     pub fn preset_load_supported(&self) -> bool {
         self.core.preset_load_ext.is_some()
-    }
-    /// See `ClapPluginCore::load_preset`.
-    pub fn load_preset(&self, path: &str) -> bool {
-        self.core.load_preset(path)
-    }
-
-    /// The real CLAP param id for `controls[index]` (ids need not be
-    /// positional).
-    pub fn param_id_at_index(&self, index: usize) -> Option<u32> {
-        self.core.param_ids.get(index).copied()
-    }
-
-    /// The plugin's own current value of param `index` via
-    /// `clap.params.get_value` (main thread only).
-    pub fn live_param_value(&self, index: usize) -> Option<f32> {
-        self.core.live_param_value(index)
-    }
-
-    /// Adopts a value the plugin changed on its own; see the free
-    /// function of the same name.
-    pub fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
-        let live = self.live_param_value(index)?;
-        adopt_plugin_param_value(
-            live,
-            &self.param_atomics,
-            &mut self.last_values,
-            index,
-            epsilon,
-        )
     }
 
     /// See `ClapPluginCore::inject_param_value_for_test`.
@@ -1213,22 +1163,9 @@ impl ClapEffect {
             flush_pending_param_changes(
                 &self.core,
                 &self.param_atomics,
-                &mut self.last_values,
+                &self.last_sent,
                 &mut self.pending_events,
                 &self.readouts,
-            )
-        }
-    }
-
-    /// Restores a `ClapMainThread::save_state` blob and re-syncs the
-    /// host's parameters.
-    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
-        unsafe {
-            load_plugin_state(
-                &self.core,
-                bytes,
-                &self.param_atomics,
-                &mut self.last_values,
             )
         }
     }
@@ -1238,16 +1175,17 @@ impl ClapEffect {
         self.readouts.clone()
     }
 
-    /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
-    /// `[main-thread]`.
-    pub fn run_requested_main_thread_callback(&mut self) -> bool {
-        self.core.run_requested_main_thread_callback(&self.readouts)
-    }
-
     /// Stands in for the plugin calling `host.request_callback`.
     #[cfg(test)]
     pub fn simulate_callback_request(&self) {
         unsafe { host_request_callback(&*self.core._host) }
+    }
+
+    /// The main-thread half while it is still here, before `EffectSlot::new`
+    /// takes it (tests that host an effect directly).
+    #[cfg(test)]
+    pub fn main_thread_mut(&mut self) -> Option<&mut ClapMainThread> {
+        self.main_thread.as_deref_mut()
     }
 
     /// Moves the main-thread half out for `EffectSlot::new` to own;
@@ -1261,79 +1199,31 @@ impl ClapEffect {
     /// audio thread right after `process()`, so the GUI never needs the
     /// instance mutex for them.
     fn publish_readouts(&self) {
-        if self.core.dynamics_meter_ext.is_some() {
+        let plugin_ptr = self.core.plugin_ptr;
+        if let Some(ext) = self.core.dynamics_meter_ext {
+            let mut meter = ClapDynamicsMeter::default();
+            let ok = unsafe { ((*ext).get)(plugin_ptr, &mut meter) };
             self.readouts
-                .set_gain_reduction_db(self.dynamics_meter().map(|m| m.gain_reduction_db));
+                .set_gain_reduction_db(ok.then_some(meter.gain_reduction_db));
         }
         if let Some(ext) = self.core.envelope_phase_ext {
             let mut reading = ClapEnvelopePhase::default();
-            let ok = unsafe { ((*ext).get)(self.core.plugin_ptr, &mut reading) };
+            let ok = unsafe { ((*ext).get)(plugin_ptr, &mut reading) };
             self.readouts
                 .set_envelope_phase(ok.then_some((reading.phase, reading.cycle_samples)));
         }
-        if self.core.recorder_status_ext.is_some() {
-            self.readouts.set_recorder(self.recorder_status().map(|s| {
-                crate::plugin_readouts::RecorderReadout {
+        if let Some(ext) = self.core.recorder_status_ext {
+            let mut s = ClapRecorderStatus::default();
+            let ok = unsafe { ((*ext).get)(plugin_ptr, &mut s) };
+            self.readouts
+                .set_recorder(ok.then_some(crate::plugin_readouts::RecorderReadout {
                     state: s.state,
                     frames_captured: s.frames_captured,
                     peak_level: s.peak_level,
                     overrun_count: s.overrun_count,
                     pre_roll_seconds: s.pre_roll_seconds,
-                }
-            }));
+                }));
         }
-    }
-
-    pub fn recorder_status(&self) -> Option<ClapRecorderStatus> {
-        let ext = self.core.recorder_status_ext?;
-        let mut status = ClapRecorderStatus::default();
-        unsafe { ((*ext).get)(self.core.plugin_ptr, &mut status) }.then_some(status)
-    }
-
-    /// The last finished take's path, for adding it to the sample library.
-    pub fn recorder_last_take_path(&self) -> Option<std::path::PathBuf> {
-        let ext = self.core.recorder_status_ext?;
-        let plugin_ptr = self.core.plugin_ptr;
-        unsafe {
-            let ext = &*ext;
-            let needed = (ext.get_last_take_path)(plugin_ptr, std::ptr::null_mut(), 0);
-            if needed == 0 {
-                return None;
-            }
-            let mut buf = vec![0u8; needed as usize];
-            let written = (ext.get_last_take_path)(plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
-            buf.truncate(written as usize);
-            String::from_utf8(buf).ok().map(std::path::PathBuf::from)
-        }
-    }
-
-    /// Slimphonic's dynamics-meter extension, `None` elsewhere.
-    pub fn dynamics_meter(&self) -> Option<ClapDynamicsMeter> {
-        let ext = self.core.dynamics_meter_ext?;
-        let mut meter = ClapDynamicsMeter::default();
-        unsafe { ((*ext).get)(self.core.plugin_ptr, &mut meter) }.then_some(meter)
-    }
-
-    /// Where the Recorder writes its takes (a plugin can't know the
-    /// project folder).
-    pub fn set_recorder_output_dir(&self, dir: &std::path::Path) {
-        let Some(ext) = self.core.recorder_control_ext else {
-            return;
-        };
-        let text = dir.to_string_lossy();
-        let bytes = text.as_bytes();
-        unsafe {
-            ((*ext).set_output_dir)(self.core.plugin_ptr, bytes.as_ptr(), bytes.len() as u32);
-        }
-    }
-
-    /// Finalizes the pre-roll buffer as a new take now ("Capture");
-    /// `false` if a take is in progress or nothing is buffered.
-    pub fn capture_now(&self) -> bool {
-        let Some(ext) = self.core.recorder_control_ext else {
-            return false;
-        };
-        unsafe { ((*ext).capture_now)(self.core.plugin_ptr) }
     }
 }
 
@@ -1714,6 +1604,7 @@ unsafe fn load_and_activate(
         gui: gui_host.get(),
         ctx,
         readouts: Arc::new(Default::default()),
+        latency_dirty: std::sync::atomic::AtomicBool::new(false),
     });
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
@@ -1808,21 +1699,29 @@ unsafe extern "C" fn vec_ostream_write(
     size as i64
 }
 
-/// Queues a `CLAP_EVENT_PARAM_VALUE` at time 0 for every param whose host
-/// atomic differs from what was last delivered (`last_values`), and
-/// records it as delivered. Returns whether it queued anything.
+/// Whether param `i`'s host atomic differs from what was last delivered
+/// to the plugin (`last_sent`): a host change the plugin hasn't received.
+fn param_pending(param_atomics: &[Arc<AtomicF32>], last_sent: &[AtomicF32], i: usize) -> bool {
+    (param_atomics[i].get() - last_sent[i].get()).abs() > f32::EPSILON
+}
+
+/// Queues a `CLAP_EVENT_PARAM_VALUE` at time 0 for every pending param
+/// (`param_pending`), and records it as delivered. Audio half only: it
+/// is the one writer of `last_sent` besides the main thread's adoption
+/// and state load (see `adopt_plugin_param_value`). Returns whether it
+/// queued anything.
 fn push_param_changes(
     events: &mut EventList,
     param_ids: &[u32],
     param_atomics: &[Arc<AtomicF32>],
-    last_values: &mut [f32],
+    last_sent: &[AtomicF32],
 ) -> bool {
     let mut any = false;
     for (i, &param_id) in param_ids.iter().enumerate() {
-        let current = param_atomics[i].get();
-        if (current - last_values[i]).abs() <= f32::EPSILON {
+        if !param_pending(param_atomics, last_sent, i) {
             continue;
         }
+        let current = param_atomics[i].get();
         events.push(ClapEventParamValue {
             header: ClapEventHeader {
                 size: std::mem::size_of::<ClapEventParamValue>() as u32,
@@ -1839,7 +1738,7 @@ fn push_param_changes(
             key: -1,
             value: current as f64,
         });
-        last_values[i] = current;
+        last_sent[i].set(current);
         any = true;
     }
     any
@@ -1854,7 +1753,7 @@ fn push_param_changes(
 unsafe fn flush_pending_param_changes(
     core: &ClapPluginCore,
     param_atomics: &[Arc<AtomicF32>],
-    last_values: &mut [f32],
+    last_sent: &[AtomicF32],
     events: &mut EventList,
     readouts: &Arc<crate::plugin_readouts::PluginReadouts>,
 ) {
@@ -1862,7 +1761,7 @@ unsafe fn flush_pending_param_changes(
         return;
     }
     events.clear();
-    if !push_param_changes(events, &core.param_ids, param_atomics, last_values) {
+    if !push_param_changes(events, &core.param_ids, param_atomics, last_sent) {
         return;
     }
     let in_events = ClapInputEvents {
@@ -1877,71 +1776,51 @@ unsafe fn flush_pending_param_changes(
     ((*core.params_ext).flush)(core.plugin_ptr, &in_events, &out_events);
 }
 
-/// Restores a `save_plugin_state` blob, then re-reads every parameter
-/// into the host's atomics *and* `last_values`: otherwise the next block
-/// sends the host's pre-load values straight back and undoes the load.
-unsafe fn load_plugin_state(
-    core: &ClapPluginCore,
-    bytes: &[u8],
-    param_atomics: &[Arc<AtomicF32>],
-    last_values: &mut [f32],
-) -> bool {
-    let Some(ext) = core.state_ext else {
-        return false;
-    };
-    let mut reader = SliceIStream {
-        data: bytes,
-        pos: 0,
-    };
-    let stream = ClapIStream {
-        ctx: &mut reader as *mut SliceIStream as *mut c_void,
-        read: slice_istream_read,
-    };
-    if !((*ext).load)(core.plugin_ptr, &stream) {
-        return false;
-    }
-    for i in 0..core.param_ids.len() {
-        if let Some(live) = core.live_param_value(i) {
-            param_atomics[i].set(live);
-            last_values[i] = live;
-        }
-    }
-    true
-}
-
-/// Adopts `live` (the plugin's own value) into the host's control if the
-/// plugin changed it on its own: `live` differs from the value the host
-/// last delivered (`last_values`) by more than `epsilon`, and the host has
-/// no write of its own still waiting for the next block (the atomic
-/// still equals `last_values`). Both the atomic and `last_values` take
-/// the live value, so the next block doesn't send the old one back.
-/// Returns the adopted value.
+/// Adopts `live` (the plugin's own value, read on the main thread) into
+/// the host's control if the plugin changed it on its own: `live` differs
+/// from what the host last delivered (`last_sent`) by more than `epsilon`,
+/// and the host has no write of its own waiting for the next block (the
+/// atomic still equals `last_sent`). The atomic takes `live` by
+/// compare-exchange from the value just checked, then `last_sent` does,
+/// so the next block doesn't send the old value back. Returns the adopted
+/// value.
+///
+/// Races with the audio half, which reads the atomic and writes
+/// `last_sent` every block:
+/// - It reads the new atomic before `last_sent` is stored, and sends
+///   `live`, which the plugin already has. Harmless.
+/// - A knob or automation write between the check and the exchange makes
+///   the exchange fail, so nothing is adopted and the write wins.
+/// - An ABA case: the check sees `S`; the user moves to `X`; the audio
+///   thread sends `X`; the user moves back to `S`; the exchange `S -> L`
+///   succeeds. The plugin then holds `X` while the host shows `L`. The
+///   next poll sees `live = X != last_sent = L` and adopts `X`, so it heals
+///   within a frame or two. Accepted rather than guarded against.
 fn adopt_plugin_param_value(
     live: f32,
     param_atomics: &[Arc<AtomicF32>],
-    last_values: &mut [f32],
+    last_sent: &[AtomicF32],
     index: usize,
     epsilon: f32,
 ) -> Option<f32> {
-    let sent = *last_values.get(index)?;
-    if (param_atomics[index].get() - sent).abs() > epsilon {
+    let sent = last_sent.get(index)?.get();
+    let current = param_atomics[index].get();
+    if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }
-    if (live - sent).abs() <= epsilon {
-        return None;
-    }
-    param_atomics[index].set(live);
-    last_values[index] = live;
+    param_atomics[index].compare_exchange(current, live).ok()?;
+    last_sent[index].set(live);
     Some(live)
 }
 
 /// Enumerates `core`'s params once, filling `core.param_ids`, and mirrors
 /// each into a shared atomic the GUI writes; the audio half turns changes
 /// into `CLAP_EVENT_PARAM_VALUE` events each block. Returns the atomics,
-/// the values last delivered (`last_values`) and the controls.
+/// the values last delivered (`last_sent`, shared by both halves) and the
+/// controls.
 unsafe fn enumerate_params(
     core: &mut ClapPluginCore,
-) -> (Vec<Arc<AtomicF32>>, Vec<f32>, Vec<EffectControl>) {
+) -> (Vec<Arc<AtomicF32>>, Arc<[AtomicF32]>, Vec<EffectControl>) {
     let plugin_ptr = core.plugin_ptr;
     let params_ext = core.params_ext;
     let mut controls = Vec::new();
@@ -1982,7 +1861,8 @@ unsafe fn enumerate_params(
         }
     }
     core.param_ids = param_ids;
-    (param_atomics, last_values, controls)
+    let last_sent = last_values.into_iter().map(AtomicF32::new).collect();
+    (param_atomics, last_sent, controls)
 }
 
 /// Loads `info` as an effect: ports, params, extensions.
@@ -2030,11 +1910,15 @@ pub fn instantiate(
             }
         }
 
-        let (param_atomics, last_values, controls) = enumerate_params(&mut core);
+        let (param_atomics, last_sent, controls) = enumerate_params(&mut core);
         let readouts = core.host_data.readouts.clone();
         let core = Arc::new(core);
         let effect = ClapEffect {
-            main_thread: Some(Box::new(ClapMainThread::new(core.clone()))),
+            main_thread: Some(Box::new(ClapMainThread::new(
+                core.clone(),
+                param_atomics.clone(),
+                last_sent.clone(),
+            ))),
             core,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
@@ -2044,11 +1928,10 @@ pub fn instantiate(
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
             pending_events: EventList::default(),
             param_atomics,
-            last_values,
+            last_sent,
             steady_time: 0,
             max_block,
             transport: None,
-            latency_cache: AtomicU32::new(0),
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             readouts,
         };
@@ -2288,14 +2171,33 @@ impl ClapGui {
 }
 
 /// The main-thread half of a hosted CLAP instance (an effect or an
-/// instrument): `clap.gui`, the `[main-thread]` host-callback queues
-/// (undo, preset results) and state saves, all without the audio mutex.
-/// Owned by `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
+/// instrument): every `[main-thread]` call the host makes (`clap.gui`,
+/// param reads and adoption, state save and load, latency, note names,
+/// presets, the context menu, `on_main_thread`, and the bundled plugins'
+/// pad, sample and recorder calls), all without the audio mutex. Owned by
+/// `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
 /// `plugin_gui::NativeGui` trait object, so every call is serialized by
 /// that GUI-only mutex.
 pub struct ClapMainThread {
     core: Arc<ClapPluginCore>,
     gui: ClapGui,
+    /// The same atomics the controls and the audio half hold.
+    param_atomics: Vec<Arc<AtomicF32>>,
+    /// Shared with the audio half; see `adopt_plugin_param_value`.
+    last_sent: Arc<[AtomicF32]>,
+    /// `clap.note-name`'s list, read once and again only after a change
+    /// (a pad edit, a state load, the plugin's own `changed`).
+    note_names: Option<Vec<ClapNoteNameEntry>>,
+    /// The Recorder's output folder as last set, so an unchanged one
+    /// isn't sent again every frame.
+    last_recorder_dir: Option<PathBuf>,
+    /// Where the next dirty-param read starts, and how many reads the
+    /// current pass still has (0 = no pass running); see
+    /// `next_dirty_param`.
+    dirty_resume_index: usize,
+    dirty_pass_remaining: usize,
+    /// When `latency.get` last ran; see `latency_if_due`.
+    last_latency_query: Option<std::time::Instant>,
 }
 
 // `ClapGui` holds extension pointers, fixed at construction; see
@@ -2313,10 +2215,29 @@ impl Drop for ClapMainThread {
 /// the largest buffer size.
 const PARAM_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// How often `ClapMainThread::latency_if_due` re-queries a plugin that
+/// didn't announce a change: the bundled EQ and Saturation change latency
+/// with a parameter without calling `latency.changed`.
+const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl ClapMainThread {
-    fn new(core: Arc<ClapPluginCore>) -> Self {
+    fn new(
+        core: Arc<ClapPluginCore>,
+        param_atomics: Vec<Arc<AtomicF32>>,
+        last_sent: Arc<[AtomicF32]>,
+    ) -> Self {
         let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
-        Self { core, gui }
+        Self {
+            core,
+            gui,
+            param_atomics,
+            last_sent,
+            note_names: None,
+            last_recorder_dir: None,
+            dirty_resume_index: 0,
+            dirty_pass_remaining: 0,
+            last_latency_query: None,
+        }
     }
 
     // `clap.gui`/`clap.timer-support` delegations.
@@ -2377,14 +2298,83 @@ impl ClapMainThread {
         std::mem::take(&mut unsafe { self.core.gui_host() }.pending_undo_events)
     }
 
+    /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
+    pub fn run_requested_main_thread_callback(&mut self) -> bool {
+        self.core
+            .run_requested_main_thread_callback(&self.core.host_data.readouts)
+    }
+
+    /// The real CLAP param id for `controls[index]` (ids need not be
+    /// positional).
+    pub fn param_id_at_index(&self, index: usize) -> Option<u32> {
+        self.core.param_ids.get(index).copied()
+    }
+
+    /// See `ClapPluginCore::context_menu_populate`.
+    pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
+        self.core.context_menu_populate(target_kind, target_id)
+    }
+    /// See `ClapPluginCore::context_menu_perform`.
+    pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
+        self.core
+            .context_menu_perform(target_kind, target_id, action_id)
+    }
+
+    /// See `ClapPluginCore::load_preset`.
+    pub fn load_preset(&self, path: &str) -> bool {
+        self.core.load_preset(path)
+    }
+
+    /// The plugin's own current value of param `index` via
+    /// `clap.params.get_value`.
+    pub fn live_param_value(&self, index: usize) -> Option<f32> {
+        self.core.live_param_value(index)
+    }
+
+    /// Reads param `index` from the plugin and adopts it if the plugin
+    /// changed it on its own; see the free function of the same name.
+    pub fn adopt_plugin_param_value(&self, index: usize, epsilon: f32) -> Option<f32> {
+        let live = self.live_param_value(index)?;
+        adopt_plugin_param_value(live, &self.param_atomics, &self.last_sent, index, epsilon)
+    }
+
+    /// The next param to read back for a plugin that reported its own
+    /// param changes (`PluginReadouts::take_params_dirty`), or `None` once
+    /// nothing is dirty. A pass covers every param once, starting where
+    /// the last read left off, so a frame's read budget
+    /// (`SlimphonicApp::poll_plugin_params`) never leaves the high params
+    /// of a large plugin unread. The dirty bit is taken when a pass starts,
+    /// so a change reported mid-pass starts another pass after it.
+    pub fn next_dirty_param(&mut self) -> Option<usize> {
+        let count = self.core.param_ids.len();
+        if count == 0 {
+            return None;
+        }
+        if self.dirty_pass_remaining == 0 {
+            if !self.core.host_data.readouts.take_params_dirty() {
+                return None;
+            }
+            self.dirty_pass_remaining = count;
+        }
+        let index = self.dirty_resume_index % count;
+        self.dirty_resume_index = (index + 1) % count;
+        self.dirty_pass_remaining -= 1;
+        Some(index)
+    }
+
     /// Asks the audio half to deliver every host-side param change made so
     /// far, and waits until a block did: at most `PARAM_DELIVERY_TIMEOUT`,
-    /// and only while `heartbeat` (the callback's) advances. The audio
-    /// half acknowledges from `process`, or through
-    /// `deliver_requested_params` in a block where it isn't processed.
-    /// `false` if it gave up; a save then misses only changes made in
-    /// that window, which the host's atomics still hold.
+    /// and only while `heartbeat` (the callback's) advances. Returns at
+    /// once when nothing is pending. The audio half acknowledges from
+    /// `process`, or through `deliver_requested_params` in a block where
+    /// it isn't processed. `false` if it gave up; a save then misses only
+    /// changes made in that window, which the host's atomics still hold.
     pub fn await_param_delivery(&self, heartbeat: &AtomicU64) -> bool {
+        let pending = (0..self.last_sent.len())
+            .any(|i| param_pending(&self.param_atomics, &self.last_sent, i));
+        if !pending {
+            return true;
+        }
         let request = self.core.flush_request.fetch_add(1, Ordering::AcqRel) + 1;
         crate::audio::wait_while_callback_runs(
             heartbeat,
@@ -2400,6 +2390,174 @@ impl ClapMainThread {
     /// audio half with no stream).
     pub fn save_state(&mut self) -> Option<Vec<u8>> {
         self.core.save_state()
+    }
+
+    /// Restores a `save_state` blob, then re-reads every parameter into
+    /// the host's atomics and `last_sent`: otherwise the next block sends
+    /// the host's pre-load values straight back and undoes the load. The
+    /// audio half may run meanwhile; see `adopt_plugin_param_value` for
+    /// why sharing `last_sent` that way is safe.
+    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
+        let Some(ext) = self.core.state_ext else {
+            return false;
+        };
+        let mut reader = SliceIStream {
+            data: bytes,
+            pos: 0,
+        };
+        let stream = ClapIStream {
+            ctx: &mut reader as *mut SliceIStream as *mut c_void,
+            read: slice_istream_read,
+        };
+        if !unsafe { ((*ext).load)(self.core.plugin_ptr, &stream) } {
+            return false;
+        }
+        for i in 0..self.core.param_ids.len() {
+            if let Some(live) = self.core.live_param_value(i) {
+                self.param_atomics[i].set(live);
+                self.last_sent[i].set(live);
+            }
+        }
+        self.note_names = None;
+        true
+    }
+
+    /// Loads `buffer` via `clap.state.load()` (the bundled Sampler's raw
+    /// PCM form); `false` without the extension.
+    pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
+        let Some(state_ext) = self.core.state_ext else {
+            return false;
+        };
+        let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);
+        bytes.extend_from_slice(&(buffer.frames as u32).to_le_bytes());
+        for s in &buffer.samples {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut reader = SliceIStream {
+            data: &bytes,
+            pos: 0,
+        };
+        let istream = ClapIStream {
+            ctx: &mut reader as *mut SliceIStream as *mut c_void,
+            read: slice_istream_read,
+        };
+        unsafe { ((*state_ext).load)(self.core.plugin_ptr, &istream) }
+    }
+
+    /// The plugin's `clap.note-name` list (empty without the extension),
+    /// cached until something changes it.
+    pub fn note_names(&mut self) -> Vec<ClapNoteNameEntry> {
+        if std::mem::take(&mut unsafe { self.core.gui_host() }.note_names_changed) {
+            self.note_names = None;
+        }
+        if let Some(names) = &self.note_names {
+            return names.clone();
+        }
+        let names = self.read_note_names();
+        self.note_names = Some(names.clone());
+        names
+    }
+
+    fn read_note_names(&self) -> Vec<ClapNoteNameEntry> {
+        let Some(ext) = self.core.note_name_ext else {
+            return Vec::new();
+        };
+        let plugin_ptr = self.core.plugin_ptr;
+        unsafe {
+            let count = ((*ext).count)(plugin_ptr);
+            let mut names = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let mut raw: ClapNoteName = std::mem::zeroed();
+                if ((*ext).get)(plugin_ptr, i, &mut raw) {
+                    names.push(ClapNoteNameEntry {
+                        name: c_char_array_to_string(&raw.name),
+                        port: raw.port,
+                        key: raw.key,
+                        channel: raw.channel,
+                    });
+                }
+            }
+            names
+        }
+    }
+
+    /// Loads the file at `path` onto pad `pad_index` via Slimphonic's
+    /// drum-pad extension (`false` for other plugins). Real file I/O; the
+    /// plugin hands the decoded pad to `process` itself.
+    pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        unsafe {
+            ((*ext).load_pad)(
+                self.core.plugin_ptr,
+                pad_index,
+                path.as_ptr(),
+                path.len() as u32,
+            )
+        }
+    }
+
+    /// Overrides a pad's display name (the SFZ importer uses `.idf` names).
+    pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        unsafe {
+            ((*ext).set_pad_name)(
+                self.core.plugin_ptr,
+                pad_index,
+                name.as_ptr(),
+                name.len() as u32,
+            )
+        }
+    }
+
+    /// Where the Recorder writes its takes (a plugin can't know the
+    /// project folder); sent only when it changed.
+    pub fn set_recorder_output_dir(&mut self, dir: &std::path::Path) {
+        let Some(ext) = self.core.recorder_control_ext else {
+            return;
+        };
+        if self.last_recorder_dir.as_deref() == Some(dir) {
+            return;
+        }
+        let text = dir.to_string_lossy();
+        let bytes = text.as_bytes();
+        unsafe {
+            ((*ext).set_output_dir)(self.core.plugin_ptr, bytes.as_ptr(), bytes.len() as u32);
+        }
+        self.last_recorder_dir = Some(dir.to_path_buf());
+    }
+
+    /// The Recorder's last finished take, for adding it to the sample
+    /// library.
+    pub fn recorder_last_take_path(&self) -> Option<PathBuf> {
+        let ext = self.core.recorder_status_ext?;
+        let plugin_ptr = self.core.plugin_ptr;
+        unsafe {
+            let ext = &*ext;
+            let needed = (ext.get_last_take_path)(plugin_ptr, std::ptr::null_mut(), 0);
+            if needed == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; needed as usize];
+            let written = (ext.get_last_take_path)(plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
+            buf.truncate(written as usize);
+            String::from_utf8(buf).ok().map(PathBuf::from)
+        }
+    }
+
+    /// Finalizes the Recorder's pre-roll buffer as a new take now
+    /// ("Capture"); `false` if a take is in progress or nothing is
+    /// buffered.
+    pub fn capture_now(&self) -> bool {
+        let Some(ext) = self.core.recorder_control_ext else {
+            return false;
+        };
+        unsafe { ((*ext).capture_now)(self.core.plugin_ptr) }
     }
 }
 
@@ -2434,6 +2592,21 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn destroy(&mut self) {
         self.gui_destroy()
     }
+    fn query_latency(&mut self) -> u32 {
+        self.last_latency_query = Some(std::time::Instant::now());
+        self.core.latency()
+    }
+    fn latency_if_due(&mut self) -> Option<u32> {
+        let dirty = self
+            .core
+            .host_data
+            .latency_dirty
+            .swap(false, Ordering::AcqRel);
+        let due = self
+            .last_latency_query
+            .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
+        (dirty || due).then(|| self.query_latency())
+    }
     fn as_clap_main_mut(&mut self) -> Option<&mut ClapMainThread> {
         Some(self)
     }
@@ -2454,8 +2627,6 @@ pub struct ClapInstrument {
     /// without the extension.
     note_port_id: u32,
     note_dialect: u32,
-    /// See `latency_samples`.
-    latency_cache: AtomicU32,
     /// See `ClapEffect`.
     last_process_status: AtomicI32,
     out_bufs: Vec<Vec<f32>>,
@@ -2470,7 +2641,8 @@ pub struct ClapInstrument {
     /// Param names, for `set_param_by_name` (the sample-clip scheduler's
     /// "Start Offset").
     param_names: Vec<String>,
-    last_values: Vec<f32>,
+    /// See `ClapEffect::last_sent`.
+    last_sent: Arc<[AtomicF32]>,
     /// Note and raw-MIDI events queued since the last `render` call,
     /// each with the intra-block sample offset it should land on (see
     /// `Instrument::note_on_at`). Plain unsynchronized state: every
@@ -2579,14 +2751,6 @@ impl crate::instrument::Instrument for ClapInstrument {
         );
     }
 
-    fn latency_samples(&self) -> u32 {
-        ClapInstrument::latency_samples(self)
-    }
-
-    fn refresh_latency_cache(&self) {
-        ClapInstrument::refresh_latency_cache(self)
-    }
-
     fn deliver_requested_params(&mut self) {
         let request = self.core.flush_request.load(Ordering::Acquire);
         if request != self.core.flush_ack.load(Ordering::Relaxed) {
@@ -2640,7 +2804,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             &mut self.pending_events,
             &self.core.param_ids,
             &self.param_atomics,
-            &mut self.last_values,
+            &self.last_sent,
         );
         // A MIDI-dialect port gets raw `CLAP_EVENT_MIDI` bytes instead of
         // `ClapEventNote`.
@@ -2841,14 +3005,6 @@ impl crate::instrument::Instrument for ClapInstrument {
 }
 
 impl ClapInstrument {
-    /// See `ClapEffect::latency_samples`.
-    pub fn latency_samples(&self) -> u32 {
-        self.latency_cache.load(Ordering::Relaxed)
-    }
-    pub fn refresh_latency_cache(&self) {
-        self.latency_cache
-            .store(self.core.latency(), Ordering::Relaxed);
-    }
     #[allow(dead_code)]
     pub fn last_process_status(&self) -> i32 {
         self.last_process_status.load(Ordering::Relaxed)
@@ -2856,98 +3012,10 @@ impl ClapInstrument {
     pub fn preset_load_supported(&self) -> bool {
         self.core.preset_load_ext.is_some()
     }
-    /// See `ClapPluginCore::load_preset`.
-    pub fn load_preset(&self, path: &str) -> bool {
-        self.core.load_preset(path)
-    }
-    /// The plugin's `clap.note-name` list (empty without the extension).
-    /// `TrackHandle` caches this GUI-side.
-    pub fn note_names(&self) -> Vec<ClapNoteNameEntry> {
-        let Some(ext) = self.core.note_name_ext else {
-            return Vec::new();
-        };
-        let plugin_ptr = self.core.plugin_ptr;
-        unsafe {
-            let count = ((*ext).count)(plugin_ptr);
-            let mut names = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let mut raw: ClapNoteName = std::mem::zeroed();
-                if ((*ext).get)(plugin_ptr, i, &mut raw) {
-                    names.push(ClapNoteNameEntry {
-                        name: c_char_array_to_string(&raw.name),
-                        port: raw.port,
-                        key: raw.key,
-                        channel: raw.channel,
-                    });
-                }
-            }
-            names
-        }
-    }
-
-    /// Loads the file at `path` onto pad `pad_index` via Slimphonic's
-    /// drum-pad extension (`false` for other plugins). Main thread: real
-    /// file I/O.
-    pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        unsafe {
-            ((*ext).load_pad)(
-                self.core.plugin_ptr,
-                pad_index,
-                path.as_ptr(),
-                path.len() as u32,
-            )
-        }
-    }
-
-    /// Overrides a pad's display name (the SFZ importer uses `.idf` names).
-    pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        unsafe {
-            ((*ext).set_pad_name)(
-                self.core.plugin_ptr,
-                pad_index,
-                name.as_ptr(),
-                name.len() as u32,
-            )
-        }
-    }
-
-    /// Loads `buffer` via `clap.state.load()` (the Sampler); `false`
-    /// without the extension. `[main-thread]`.
-    pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
-        let Some(state_ext) = self.core.state_ext else {
-            return false;
-        };
-        let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);
-        bytes.extend_from_slice(&(buffer.frames as u32).to_le_bytes());
-        for s in &buffer.samples {
-            bytes.extend_from_slice(&s.to_le_bytes());
-        }
-        let mut reader = SliceIStream {
-            data: &bytes,
-            pos: 0,
-        };
-        let istream = ClapIStream {
-            ctx: &mut reader as *mut SliceIStream as *mut c_void,
-            read: slice_istream_read,
-        };
-        unsafe { ((*state_ext).load)(self.core.plugin_ptr, &istream) }
-    }
 
     /// The GUI's lock-free view of this instance's Sampler playhead.
     pub fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.clone()
-    }
-
-    /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
-    /// `[main-thread]`.
-    pub fn run_requested_main_thread_callback(&mut self) -> bool {
-        self.core.run_requested_main_thread_callback(&self.readouts)
     }
 
     // Audio thread only: the bundled Sampler's `Sync` argument relies on it.
@@ -2955,23 +3023,6 @@ impl ClapInstrument {
         let ext = self.core.sampler_playhead_ext?;
         let mut position = 0.0f32;
         unsafe { ((*ext).get)(self.core.plugin_ptr, &mut position) }.then_some(position)
-    }
-
-    /// See `ClapEffect::live_param_value`.
-    pub fn live_param_value(&self, index: usize) -> Option<f32> {
-        self.core.live_param_value(index)
-    }
-
-    /// See `ClapEffect::adopt_plugin_param_value`.
-    pub fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
-        let live = self.live_param_value(index)?;
-        adopt_plugin_param_value(
-            live,
-            &self.param_atomics,
-            &mut self.last_values,
-            index,
-            epsilon,
-        )
     }
 
     #[cfg(test)]
@@ -2991,21 +3042,9 @@ impl ClapInstrument {
             flush_pending_param_changes(
                 &self.core,
                 &self.param_atomics,
-                &mut self.last_values,
+                &self.last_sent,
                 &mut self.pending_events,
                 &self.readouts,
-            )
-        }
-    }
-
-    /// See `ClapEffect::load_state`.
-    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
-        unsafe {
-            load_plugin_state(
-                &self.core,
-                bytes,
-                &self.param_atomics,
-                &mut self.last_values,
             )
         }
     }
@@ -3020,6 +3059,13 @@ impl ClapInstrument {
         } else {
             false
         }
+    }
+
+    /// The main-thread half while it is still here: between instantiation
+    /// and `TrackHandle::set_instrument`, before the audio thread can see
+    /// this instrument (a project load restores its state then).
+    pub fn main_thread_mut(&mut self) -> Option<&mut ClapMainThread> {
+        self.main_thread.as_deref_mut()
     }
 
     /// Moves the main-thread half out for `TrackHandle::set_instrument` to
@@ -3086,7 +3132,7 @@ pub fn instantiate_instrument(
             }
         }
 
-        let (param_atomics, last_values, controls) = enumerate_params(&mut core);
+        let (param_atomics, last_sent, controls) = enumerate_params(&mut core);
         let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
         let param_cells: Vec<crate::effects::ParamCell> =
             controls.iter().map(|c| c.cell()).collect();
@@ -3117,11 +3163,14 @@ pub fn instantiate_instrument(
         let core = Arc::new(core);
 
         let instrument = ClapInstrument {
-            main_thread: Some(Box::new(ClapMainThread::new(core.clone()))),
+            main_thread: Some(Box::new(ClapMainThread::new(
+                core.clone(),
+                param_atomics.clone(),
+                last_sent.clone(),
+            ))),
             core,
             note_port_id,
             note_dialect,
-            latency_cache: AtomicU32::new(0),
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
@@ -3129,7 +3178,7 @@ pub fn instantiate_instrument(
             param_atomics,
             param_cells,
             param_names,
-            last_values,
+            last_sent,
             pending: Vec::new(),
             pending_choke: false,
             steady_time: 0,
@@ -3532,10 +3581,11 @@ mod gate_hosting_tests {
             .as_any_mut()
             .downcast_mut::<ClapEffect>()
             .expect("a hosted CLAP effect must downcast back to ClapEffect");
-        let meter = clap_effect
-            .dynamics_meter()
+        let gain_reduction_db = clap_effect
+            .readouts()
+            .gain_reduction_db()
             .expect("Slim Gate must implement com.slimphonic.dynamics.meter");
-        assert!(meter.gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {}", meter.gain_reduction_db);
+        assert!(gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {gain_reduction_db}");
     }
 
     /// The gate must follow the sidechain port, not the main buffer:
@@ -3912,7 +3962,7 @@ mod drumkit_hosting_tests {
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
             .expect("the Drum Kit hosts through ClapInstrument");
-        let names = clap_instrument.note_names();
+        let names = clap_instrument.main_thread_mut().unwrap().note_names();
         assert_eq!(names.len(), 16);
         assert_eq!(names[0].name, "Pad 1");
         assert_eq!(
@@ -3938,10 +3988,13 @@ mod drumkit_hosting_tests {
         let wav = temp_wav("note_name", 48_000, 4800);
         let expected_stem = wav.file_stem().unwrap().to_string_lossy().into_owned();
         assert!(
-            clap_instrument.load_drum_pad(2, &wav.display().to_string()),
+            clap_instrument
+                .main_thread_mut()
+                .unwrap()
+                .load_drum_pad(2, &wav.display().to_string()),
             "load_drum_pad should succeed for a real WAV file"
         );
-        let names = clap_instrument.note_names();
+        let names = clap_instrument.main_thread_mut().unwrap().note_names();
         assert_eq!(names[2].name, expected_stem, "pad 3's own note name should reflect the loaded sample's own file stem, not stay \"Pad 3\"");
 
         std::fs::remove_file(&wav).ok();
@@ -3964,7 +4017,10 @@ mod drumkit_hosting_tests {
                 .as_any_mut()
                 .downcast_mut::<ClapInstrument>()
                 .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+            assert!(clap_instrument
+                .main_thread_mut()
+                .unwrap()
+                .load_drum_pad(0, &wav.display().to_string()));
         }
         controls
             .iter()
@@ -4017,7 +4073,10 @@ mod drumkit_hosting_tests {
                 .as_any_mut()
                 .downcast_mut::<ClapInstrument>()
                 .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+            assert!(clap_instrument
+                .main_thread_mut()
+                .unwrap()
+                .load_drum_pad(0, &wav.display().to_string()));
         }
         let transport = crate::instrument::TransportInfo {
             tempo_bpm: 120.0,
@@ -4088,7 +4147,10 @@ mod drumkit_hosting_tests {
                 .as_any_mut()
                 .downcast_mut::<ClapInstrument>()
                 .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+            assert!(clap_instrument
+                .main_thread_mut()
+                .unwrap()
+                .load_drum_pad(0, &wav.display().to_string()));
             instrument.note_on(36, velocity);
             let mut buf = vec![0.0f32; 512 * 2];
             instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
@@ -4129,7 +4191,10 @@ mod drumkit_hosting_tests {
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
             .expect("the Drum Kit hosts through ClapInstrument");
-        assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+        assert!(clap_instrument
+            .main_thread_mut()
+            .unwrap()
+            .load_drum_pad(0, &wav.display().to_string()));
         instrument.note_on_at(36, 127, 200);
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
@@ -4160,7 +4225,10 @@ mod drumkit_hosting_tests {
                 .as_any_mut()
                 .downcast_mut::<ClapInstrument>()
                 .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument.load_drum_pad(0, &wav.display().to_string()));
+            assert!(clap_instrument
+                .main_thread_mut()
+                .unwrap()
+                .load_drum_pad(0, &wav.display().to_string()));
         }
         controls
             .iter()
@@ -4519,7 +4587,6 @@ mod saturation_hosting_tests {
     }
 
     /// `clap.latency` end to end: Off reports zero, Heavy nonzero.
-    /// `latency_samples` is cached, so process once, refresh, then read.
     #[test]
     fn hosted_plugin_reports_latency_through_the_real_host_path() {
         let Some(info) = find_saturation() else {
@@ -4543,8 +4610,11 @@ mod saturation_hosting_tests {
                 .as_any_mut()
                 .downcast_mut::<ClapEffect>()
                 .expect("Saturation is a real ClapEffect");
-            clap_effect.refresh_latency_cache();
-            clap_effect.latency_samples()
+            crate::plugin_gui::NativeGui::query_latency(
+                clap_effect
+                    .main_thread_mut()
+                    .expect("not taken in this test"),
+            )
         };
 
         assert_eq!(
@@ -4587,18 +4657,26 @@ mod plugin_param_drift_tests {
         let before = controls[1].value.get();
         let target = if before > 1000.0 { 440.0 } else { 2000.0 };
         assert_eq!(
-            clap.adopt_plugin_param_value(1, 0.1),
+            clap.main_thread_mut()
+                .unwrap()
+                .adopt_plugin_param_value(1, 0.1),
             None,
             "nothing changed yet"
         );
 
         clap.inject_param_value_for_test(1, target);
-        let live = clap.live_param_value(1).expect("get_value");
+        let live = clap
+            .main_thread_mut()
+            .unwrap()
+            .live_param_value(1)
+            .expect("get_value");
         assert!(
             (live - target).abs() < 1.0,
             "plugin should hold {target}, reads {live}"
         );
         let adopted = clap
+            .main_thread_mut()
+            .unwrap()
             .adopt_plugin_param_value(1, 0.1)
             .expect("the change should be adopted");
         assert!((adopted - target).abs() < 1.0);
@@ -4607,7 +4685,9 @@ mod plugin_param_drift_tests {
             "the shared control follows"
         );
         assert_eq!(
-            clap.adopt_plugin_param_value(1, 0.1),
+            clap.main_thread_mut()
+                .unwrap()
+                .adopt_plugin_param_value(1, 0.1),
             None,
             "adopted only once"
         );
@@ -4615,7 +4695,7 @@ mod plugin_param_drift_tests {
         let mut block = vec![0.0f32; 512 * 2];
         effect.process(&mut block, 2, 48_000);
         let clap = as_clap(&mut effect);
-        let after = clap.live_param_value(1).unwrap();
+        let after = clap.main_thread_mut().unwrap().live_param_value(1).unwrap();
         assert!(
             (after - target).abs() < 1.0,
             "the next block must not send the old value back, plugin now reads {after}"
@@ -4630,7 +4710,12 @@ mod plugin_param_drift_tests {
         let clap = as_clap(&mut effect);
         clap.inject_param_value_for_test(1, 2000.0);
         controls[1].value.set(3000.0);
-        assert_eq!(clap.adopt_plugin_param_value(1, 0.1), None);
+        assert_eq!(
+            clap.main_thread_mut()
+                .unwrap()
+                .adopt_plugin_param_value(1, 0.1),
+            None
+        );
         assert_eq!(controls[1].value.get(), 3000.0);
     }
 
@@ -4733,6 +4818,7 @@ mod request_callback_tests {
             gui: std::ptr::null_mut(),
             ctx: None,
             readouts: Arc::new(Default::default()),
+            latency_dirty: std::sync::atomic::AtomicBool::new(false),
         };
         let host = ClapHost {
             clap_version: CLAP_VERSION,
@@ -4816,8 +4902,9 @@ mod save_flush_tests {
             .as_any_mut()
             .downcast_mut::<ClapEffect>()
             .expect("a CLAP effect");
-        assert!(clap.load_state(state), "state loads");
-        clap.live_param_value(threshold).expect("Threshold reads")
+        let main = clap.main_thread_mut().expect("not taken in this test");
+        assert!(main.load_state(state), "state loads");
+        main.live_param_value(threshold).expect("Threshold reads")
     }
 
     /// Sets Threshold on the host side and saves right away, with a
@@ -4876,6 +4963,48 @@ mod save_flush_tests {
         (threshold_in(&state, threshold), wanted)
     }
 
+    /// With nothing pending, a save doesn't wait at all, even with a
+    /// heartbeat that never moves.
+    #[test]
+    fn a_save_with_nothing_pending_does_not_wait() {
+        let (slot, _) = gate_slot();
+        let heartbeat = AtomicU64::new(0);
+        let start = std::time::Instant::now();
+        assert!(slot
+            .with_clap_main_thread(|main| main.await_param_delivery(&heartbeat))
+            .unwrap());
+        assert!(start.elapsed() < std::time::Duration::from_millis(10));
+    }
+
+    /// A dirty pass reads every param once, starting where the previous
+    /// frame's budget stopped; a change reported mid-pass starts one more
+    /// pass after it.
+    #[test]
+    fn a_dirty_pass_covers_every_param_once_across_frames() {
+        let (mut effect, controls) = instantiate(&gate(), 48_000, 256, None).expect("Gate loads");
+        let count = controls.len();
+        let clap = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a CLAP effect");
+        let readouts = clap.readouts();
+        let main = clap.main_thread_mut().expect("not taken in this test");
+        assert_eq!(main.next_dirty_param(), None, "nothing dirty");
+
+        readouts.mark_params_dirty();
+        let mut pass: Vec<usize> = (0..5).map(|_| main.next_dirty_param().unwrap()).collect();
+        readouts.mark_params_dirty();
+        pass.extend((5..count).map(|_| main.next_dirty_param().unwrap()));
+        pass.sort_unstable();
+        assert_eq!(pass, (0..count).collect::<Vec<_>>(), "each param once");
+
+        let second: Vec<usize> = (0..count)
+            .map(|_| main.next_dirty_param().unwrap())
+            .collect();
+        assert_eq!(second.len(), count, "the mid-pass change got its own pass");
+        assert_eq!(main.next_dirty_param(), None, "then nothing");
+    }
+
     #[test]
     fn a_save_right_after_a_param_change_holds_it_with_no_callback() {
         let (saved, wanted) = save_right_after_a_change(None);
@@ -4894,5 +5023,74 @@ mod save_flush_tests {
     fn a_save_right_after_a_param_change_holds_it_on_a_bypassed_slot() {
         let (saved, wanted) = save_right_after_a_change(Some(true));
         assert!((saved - wanted).abs() < 1e-3, "saved {saved}, set {wanted}");
+    }
+}
+
+#[cfg(test)]
+mod latency_refresh_tests {
+    use super::*;
+    use crate::effects::{EffectSlot, EffectSource};
+
+    /// The Saturation changes latency with its Oversampling param without
+    /// calling `latency.changed`, so the slot's atomic follows through the
+    /// main-thread half: right away when the plugin announces a change,
+    /// otherwise on the next poll. The processor is never locked.
+    #[test]
+    fn a_slot_latency_follows_announced_and_silent_changes() {
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_saturation/saturation.clap");
+        let info = plugins_in_file(&file)
+            .into_iter()
+            .next()
+            .expect("the bundled Saturation");
+        let (mut effect, controls) = instantiate(&info, 48_000, 256, None).expect("loads");
+        let oversampling = controls
+            .iter()
+            .position(|c| c.name == "Oversampling")
+            .expect("an Oversampling param");
+        let heavy = |effect: &mut Box<dyn Effect>, value: f32| {
+            controls[oversampling].value.set(value);
+            let mut block = vec![0.0f32; 256 * 2];
+            effect.process(&mut block, 2, 48_000);
+        };
+        heavy(&mut effect, 0.0);
+        let source = EffectSource::Clap {
+            path: info.path.clone(),
+            plugin_id: info.plugin_id.clone(),
+        };
+        let slot = EffectSlot::new("Saturation".into(), source, controls.clone(), effect, None);
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            0,
+            "Off: queried at creation"
+        );
+
+        // Held throughout, as the audio thread would.
+        let mut processor = slot.processor.lock_ignore_poison();
+        heavy(&mut processor, 2.0);
+        slot.refresh_latency();
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            0,
+            "a silent change waits for the next poll"
+        );
+        slot.with_clap_main_thread(|main| {
+            main.core
+                .host_data
+                .latency_dirty
+                .store(true, Ordering::Relaxed)
+        });
+        slot.refresh_latency();
+        let announced = slot.latency.load(Ordering::Relaxed);
+        assert!(announced > 0, "an announced change is re-queried at once");
+
+        heavy(&mut processor, 0.0);
+        std::thread::sleep(LATENCY_POLL_INTERVAL);
+        slot.refresh_latency();
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            0,
+            "polled after the interval"
+        );
     }
 }

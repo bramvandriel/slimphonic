@@ -128,7 +128,7 @@ impl MidiManager {
                 .active_track
                 .lock_ignore_poison()
                 .as_ref()
-                .and_then(|t| t.with_clap_instrument_mut(|inst| inst.note_names()))
+                .map(|t| t.note_names_cached())
                 .unwrap_or_default();
             let label = crate::piano_roll::note_name_override(note, &overrides)
                 .map(str::to_string)
