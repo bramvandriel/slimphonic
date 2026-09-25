@@ -8,7 +8,7 @@
 /// bounded latency, so it must not run inside a callback.
 ///
 /// Three tiers: `SCHED_FIFO` directly (needs `CAP_SYS_NICE` or an
-/// `RLIMIT_RTPRIO` grant), then RealtimeKit `MakeThreadRealtime` (the
+/// `RLIMIT_RTPRIO` grant), then RealtimeKit `MakeThreadRealtimeWithPID` (the
 /// standard unprivileged path PipeWire/PulseAudio/JACK use), then
 /// RealtimeKit's nice-level grant. All failing is fine — `SCHED_OTHER`
 /// works, just with less headroom.
@@ -26,48 +26,161 @@ pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receive
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
 
+/// Direct `SCHED_FIFO` priority. Only reachable with `CAP_SYS_NICE` or an
+/// `RLIMIT_RTPRIO` grant, so it can sit well above RealtimeKit's cap.
+const FIFO_PRIORITY: i32 = 80;
+/// RealtimeKit priority: below PipeWire's own real-time threads, the
+/// usual arrangement for a client. Clamped to rtkit's
+/// `MaxRealtimePriority` before asking.
+const RTKIT_PRIORITY: u32 = 10;
+/// RealtimeKit nice level for the last tier, clamped to rtkit's
+/// `MinNiceLevel` before asking.
+const RTKIT_NICE: i32 = -10;
+
+const RTKIT_DEST: &str = "org.freedesktop.RealtimeKit1";
+const RTKIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
+
+/// RealtimeKit's advertised limits (its D-Bus properties). rtkit refuses
+/// any request outside them, so requests are clamped to these first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RtkitLimits {
+    pub max_realtime_priority: i32,
+    pub min_nice_level: i32,
+    pub rttime_usec_max: i64,
+}
+
+impl RtkitLimits {
+    /// rtkit's own compiled-in defaults, used for any property that
+    /// can't be read.
+    pub(crate) const FALLBACK: RtkitLimits = RtkitLimits {
+        max_realtime_priority: 20,
+        min_nice_level: -15,
+        rttime_usec_max: 200_000,
+    };
+}
+
+/// Reads rtkit's limits once per process. Every thread that asks for
+/// priority (the audio thread's helper plus each pool worker, possibly
+/// at the same time) shares the one result; concurrent first callers
+/// just wait on the `OnceLock` for the single set of D-Bus reads.
+#[cfg(target_os = "linux")]
+fn rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {
+    static LIMITS: std::sync::OnceLock<RtkitLimits> = std::sync::OnceLock::new();
+    *LIMITS.get_or_init(|| read_rtkit_limits(conn))
+}
+
+#[cfg(target_os = "linux")]
+fn read_rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {
+    let fallback = RtkitLimits::FALLBACK;
+    RtkitLimits {
+        max_realtime_priority: rtkit_property(conn, "MaxRealtimePriority")
+            .unwrap_or(fallback.max_realtime_priority),
+        min_nice_level: rtkit_property(conn, "MinNiceLevel").unwrap_or(fallback.min_nice_level),
+        rttime_usec_max: rtkit_property(conn, "RTTimeUSecMax").unwrap_or(fallback.rttime_usec_max),
+    }
+}
+
+/// One `org.freedesktop.DBus.Properties.Get` on rtkit, converted to the
+/// property's own integer type. Logs why and returns `None` on failure.
+#[cfg(target_os = "linux")]
+fn rtkit_property<T>(conn: &zbus::blocking::Connection, name: &str) -> Option<T>
+where
+    T: TryFrom<zbus::zvariant::OwnedValue>,
+    T::Error: std::fmt::Display,
+{
+    let result = conn
+        .call_method(
+            Some(RTKIT_DEST),
+            RTKIT_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(RTKIT_DEST, name),
+        )
+        .and_then(|reply| reply.body().deserialize::<zbus::zvariant::OwnedValue>())
+        .map_err(|e| e.to_string())
+        .and_then(|value| T::try_from(value).map_err(|e| e.to_string()));
+    match result {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("RealtimeKit: couldn't read {name}, assuming rtkit's default ({e})");
+            None
+        }
+    }
+}
+
+/// `requested` capped at rtkit's `MaxRealtimePriority` (and never below
+/// 1, the lowest real-time priority).
+pub(crate) fn clamp_rtkit_priority(requested: u32, limits: &RtkitLimits) -> u32 {
+    requested.min(limits.max_realtime_priority.max(1) as u32)
+}
+
+/// `requested` raised to rtkit's `MinNiceLevel` if it asks for more.
+pub(crate) fn clamp_rtkit_nice(requested: i32, limits: &RtkitLimits) -> i32 {
+    requested.max(limits.min_nice_level)
+}
+
 /// The escalation itself, shared with the thread-pool workers (which
 /// would otherwise be a priority inversion for the audio thread waiting
-/// on them). `label` is for the log line.
+/// on them). `label` is for the log line. Runs on a helper thread, never
+/// the audio thread, so logging each failed tier's reason is fine.
 #[cfg(target_os = "linux")]
 pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
-    let param = libc::sched_param { sched_priority: 80 };
-    let sched_fifo_ok =
-        unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) == 0 };
-    if sched_fifo_ok {
-        eprintln!("{label}: running at SCHED_FIFO real-time priority 80");
-        return;
-    }
-
-    let Ok(conn) = zbus::blocking::Connection::system() else {
-        return;
+    let param = libc::sched_param {
+        sched_priority: FIFO_PRIORITY,
     };
-    let pid = std::process::id() as u64;
-    // RealtimeKit caps real-time priority well below the kernel's 99;
-    // 10 fits any usual policy.
-    const RTKIT_PRIORITY: u32 = 10;
-    let realtime = conn.call_method(
-        Some("org.freedesktop.RealtimeKit1"),
-        "/org/freedesktop/RealtimeKit1",
-        Some("org.freedesktop.RealtimeKit1"),
-        "MakeThreadRealtime",
-        &(pid, tid as u64, RTKIT_PRIORITY),
-    );
-    if realtime.is_ok() {
-        eprintln!("{label}: running at real-time priority {RTKIT_PRIORITY} (via RealtimeKit)");
+    if unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) } == 0 {
+        eprintln!("{label}: running at SCHED_FIFO real-time priority {FIFO_PRIORITY}");
         return;
     }
+    let fifo_error = std::io::Error::last_os_error();
 
-    const RTKIT_NICE: i32 = -10;
-    let high_priority = conn.call_method(
-        Some("org.freedesktop.RealtimeKit1"),
-        "/org/freedesktop/RealtimeKit1",
-        Some("org.freedesktop.RealtimeKit1"),
-        "MakeThreadHighPriority",
-        &(pid, tid as u64, RTKIT_NICE),
+    let conn = match zbus::blocking::Connection::system() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!(
+                "{label}: staying at normal priority (SCHED_FIFO: {fifo_error}; \
+                 no D-Bus system bus for RealtimeKit: {e})"
+            );
+            return;
+        }
+    };
+    let limits = rtkit_limits(&conn);
+    let pid = std::process::id() as u64;
+    let tid = tid as u64;
+
+    let priority = clamp_rtkit_priority(RTKIT_PRIORITY, &limits);
+    let realtime = conn.call_method(
+        Some(RTKIT_DEST),
+        RTKIT_PATH,
+        Some(RTKIT_DEST),
+        "MakeThreadRealtimeWithPID",
+        &(pid, tid, priority),
     );
-    if high_priority.is_ok() {
-        eprintln!("{label}: raised to niceness {RTKIT_NICE} (via RealtimeKit)");
+    let realtime_error = match realtime {
+        Ok(_) => {
+            eprintln!("{label}: running at real-time priority {priority} (via RealtimeKit)");
+            return;
+        }
+        Err(e) => e,
+    };
+
+    let nice = clamp_rtkit_nice(RTKIT_NICE, &limits);
+    let high_priority = conn.call_method(
+        Some(RTKIT_DEST),
+        RTKIT_PATH,
+        Some(RTKIT_DEST),
+        "MakeThreadHighPriorityWithPID",
+        &(pid, tid, nice),
+    );
+    match high_priority {
+        Ok(_) => eprintln!(
+            "{label}: raised to niceness {nice} (via RealtimeKit), not real-time \
+             (SCHED_FIFO: {fifo_error}; RealtimeKit real-time: {realtime_error})"
+        ),
+        Err(nice_error) => eprintln!(
+            "{label}: staying at normal priority (SCHED_FIFO: {fifo_error}; \
+             RealtimeKit real-time: {realtime_error}; RealtimeKit nice: {nice_error})"
+        ),
     }
 }
 
@@ -117,6 +230,29 @@ pub(crate) fn current_thread_id() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtkit_requests_are_clamped_to_its_advertised_limits() {
+        let limits = RtkitLimits::FALLBACK;
+        assert_eq!(clamp_rtkit_priority(10, &limits), 10);
+        assert_eq!(clamp_rtkit_priority(50, &limits), 20);
+        assert_eq!(clamp_rtkit_nice(-10, &limits), -10);
+        assert_eq!(clamp_rtkit_nice(-20, &limits), -15);
+
+        let strict = RtkitLimits {
+            max_realtime_priority: 5,
+            min_nice_level: -5,
+            ..limits
+        };
+        assert_eq!(clamp_rtkit_priority(10, &strict), 5);
+        assert_eq!(clamp_rtkit_nice(-10, &strict), -5);
+
+        let broken = RtkitLimits {
+            max_realtime_priority: 0,
+            ..limits
+        };
+        assert_eq!(clamp_rtkit_priority(10, &broken), 1);
+    }
 
     #[test]
     fn flush_denormals_makes_a_subnormal_product_exactly_zero() {
