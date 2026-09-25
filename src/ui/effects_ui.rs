@@ -1392,10 +1392,8 @@ fn draw_effect_chain_ui(
 ) -> (Option<AnyPluginInfo>, bool) {
     let mut result = None;
     let mut gui_destroyed = false;
-    // Read once from the clone below (never a second `try_lock`: the
-    // audio thread holds `chain.slots` while it processes the chain, so
-    // a per-frame `try_lock` missed now and then and the "+" square and
-    // its popup blinked out for that frame once effects were loaded).
+    // Counted from the snapshot drawn below, so the "+" square always
+    // matches what the row shows.
     let mut slot_count = 0usize;
     // The whole row accepts a dropped effect, not just the "+" square.
     let row_rect = ui.available_rect_before_wrap();
@@ -1459,12 +1457,8 @@ fn draw_effect_chain_ui(
             ui.horizontal(|ui| {
                 let mut remove_idx: Option<usize> = None;
                 {
-                    // Clone the `Vec<Arc<EffectSlot>>` and drop the guard at once: the
-                    // audio thread `try_lock`s this mutex every block and skips the whole
-                    // chain on contention, so holding it for a drawing pass dropped
-                    // audio blocks during effect GUI interaction.
-                    let slots: Vec<Arc<effects::EffectSlot>> =
-                        chain.slots.lock_ignore_poison().clone();
+                    // The GUI mirror: drawing never touches the audio thread's lock.
+                    let slots: Vec<Arc<effects::EffectSlot>> = chain.snapshot();
                     slot_count = slots.len();
                     for (i, slot) in slots.iter().enumerate() {
                         let bypassed = slot.bypassed.load(Ordering::Relaxed);
@@ -1659,19 +1653,17 @@ fn draw_effect_chain_ui(
                     ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
                 }
                 if let Some((from, to)) = reorder {
-                    {
-                        let mut slots = chain.slots.lock_ignore_poison();
+                    chain.edit(|slots| {
                         let moved = slots.remove(from);
                         slots.insert(to, moved);
-                    }
+                    });
                     // Track the dragged effect from its new spot.
                     if !pointer_released {
                         ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
                     }
                 }
                 if let Some(idx) = remove_idx {
-                    let mut slots = chain.slots.lock_ignore_poison();
-                    if let Some(slot) = slots.get(idx) {
+                    if let Some(slot) = chain.snapshot().get(idx) {
                         // Torn down explicitly before the last `Arc` drops, so the drop
                         // and the viewport loop's teardown don't land in the same tick.
                         if slot.embedded_gui.lock_ignore_poison().is_some() {
@@ -1679,7 +1671,10 @@ fn draw_effect_chain_ui(
                         }
                         slot.close_editor();
                     }
-                    slots.remove(idx);
+                    // Dropped here, after `edit` released every lock: the
+                    // plugin's teardown never runs under the audio thread's.
+                    let removed = chain.edit(|slots| (idx < slots.len()).then(|| slots.remove(idx)));
+                    drop(removed);
                     slot_count = slot_count.saturating_sub(1);
                 }
 
@@ -2057,17 +2052,11 @@ impl SlimphonicApp {
                     .collect(),
             })
             .collect();
-        // `try_lock` on the mutex the audio thread holds for the whole
-        // chain's processing. A contended frame reuses
-        // `cached_effect_slots`: skipping `show_viewport_immediate` for one
-        // frame makes egui tear the editor down and rebuild it (visible
-        // flicker). The audio thread never writes this list.
+        // The GUI mirror, never the audio thread's lock, so every open editor
+        // is shown every frame (egui tears down a viewport skipped for even
+        // one frame: visible flicker).
         for track in &mut self.tracks {
-            if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
-                track.cached_effect_slots = slots.clone();
-            }
-            let slots = &track.cached_effect_slots;
-            for slot in slots {
+            for slot in &track.track.effects.snapshot() {
                 let (toggled, action) = draw_effect_editor_window(
                     ctx,
                     slot,
@@ -2093,13 +2082,7 @@ impl SlimphonicApp {
                 }
             }
         }
-        if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
-                self.cached_master_effect_slots = slots.clone();
-            }
-        }
-        if self.audio.is_some() {
-            let slots = self.cached_master_effect_slots.clone();
+        if let Some(slots) = self.audio.as_ref().map(|a| a.master_effects.snapshot()) {
             for slot in &slots {
                 let (toggled, action) = draw_effect_editor_window(
                     ctx,

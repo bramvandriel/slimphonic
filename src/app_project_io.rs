@@ -584,13 +584,7 @@ impl SlimphonicApp {
                             slot_index,
                         } => {
                             let track = self.tracks.get(track_index)?;
-                            let slot_id = track
-                                .track
-                                .effects
-                                .slots
-                                .lock_ignore_poison()
-                                .get(slot_index)?
-                                .id;
+                            let slot_id = track.track.effects.snapshot().get(slot_index)?.id;
                             Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
                         }
                         project::ParameterOwnerData::MasterEffect { slot_index } => {
@@ -598,8 +592,7 @@ impl SlimphonicApp {
                                 .audio
                                 .as_ref()?
                                 .master_effects
-                                .slots
-                                .lock_ignore_poison()
+                                .snapshot()
                                 .get(slot_index)?
                                 .id;
                             Some(parameters::ParameterOwner::MasterEffect(slot_id))
@@ -792,8 +785,7 @@ impl SlimphonicApp {
                         let slot_index = self.tracks[track_index]
                             .track
                             .effects
-                            .slots
-                            .lock_ignore_poison()
+                            .snapshot()
                             .iter()
                             .position(|s| s.id == slot_id)?;
                         Some(project::ParameterOwnerData::TrackEffect {
@@ -806,8 +798,7 @@ impl SlimphonicApp {
                             .audio
                             .as_ref()?
                             .master_effects
-                            .slots
-                            .lock_ignore_poison()
+                            .snapshot()
                             .iter()
                             .position(|s| s.id == slot_id)?;
                         Some(project::ParameterOwnerData::MasterEffect { slot_index })
@@ -837,8 +828,7 @@ impl SlimphonicApp {
 
         let effect_chain_data = |chain: &effects::EffectChain| -> Vec<project::EffectSlotData> {
             chain
-                .slots
-                .lock_ignore_poison()
+                .snapshot()
                 .iter()
                 .map(|slot| {
                     let params: Vec<(String, f32)> = slot

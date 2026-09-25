@@ -3,8 +3,6 @@
 //! both into the audio thread's flattened shapes every frame.
 
 use crate::app_midi::make_unique_name;
-#[cfg(test)]
-use crate::lock::LockIgnorePoison;
 use crate::ui::automation_ui;
 use crate::{
     automation, piano_roll, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind,
@@ -796,7 +794,7 @@ mod automation_persistence_tests {
                     &AnyPluginInfo::Clap(Arc::new(info)),
                     None,
                 );
-                let slots = synth_handle.effects.slots.lock_ignore_poison();
+                let slots = synth_handle.effects.snapshot();
                 let slot = slots.first().expect("EQ should have loaded into a slot");
                 slot.controls
                     .iter()
@@ -849,7 +847,7 @@ mod automation_persistence_tests {
                 })
                 .flatten();
             let pre_save_vst3_effect_state = if vst3_info.is_some() {
-                let slots = sample_handle.effects.slots.lock_ignore_poison();
+                let slots = sample_handle.effects.snapshot();
                 slots
                     .first()
                     .and_then(|slot| slot.with_vst3_effect_mut(|e| e.get_component_state()))
@@ -979,7 +977,7 @@ mod automation_persistence_tests {
 
             // Effect chains.
             if eq_available {
-                let r_synth_slots = r_synth.track.effects.slots.lock_ignore_poison();
+                let r_synth_slots = r_synth.track.effects.snapshot();
                 assert_eq!(
                     r_synth_slots.len(),
                     1,
@@ -1002,7 +1000,7 @@ mod automation_persistence_tests {
                 );
             }
             if ladspa_info.is_some() {
-                let r_bus_slots = r_bus.track.effects.slots.lock_ignore_poison();
+                let r_bus_slots = r_bus.track.effects.snapshot();
                 assert_eq!(
                     r_bus_slots.len(),
                     1,
@@ -1010,7 +1008,7 @@ mod automation_persistence_tests {
                 );
             }
             if vst3_info.is_some() {
-                let r_sample_slots = r_sample_track.track.effects.slots.lock_ignore_poison();
+                let r_sample_slots = r_sample_track.track.effects.snapshot();
                 assert_eq!(
                     r_sample_slots.len(),
                     1,

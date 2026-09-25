@@ -2,7 +2,6 @@
 //! port), the slim feedback row beneath it, and the New/Open folder-picker
 //! window those buttons launch.
 
-use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -568,7 +567,7 @@ impl SlimphonicApp {
                 });
             }
             {
-                let slots = track.track.effects.slots.lock_ignore_poison();
+                let slots = track.track.effects.snapshot();
                 for slot in slots.iter() {
                     readings.push(PluginCpuReading {
                         id: format!("effect:{}", slot.id),
@@ -580,7 +579,7 @@ impl SlimphonicApp {
         }
         if let Some(audio) = &self.audio {
             {
-                let slots = audio.master_effects.slots.lock_ignore_poison();
+                let slots = audio.master_effects.snapshot();
                 for slot in slots.iter() {
                     readings.push(PluginCpuReading {
                         id: format!("effect:{}", slot.id),

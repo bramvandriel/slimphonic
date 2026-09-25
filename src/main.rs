@@ -49,8 +49,6 @@ mod vst3_host;
 mod waveform_overview;
 
 use crate::clip_placement::{PlacedClip, Placement};
-#[cfg(test)]
-use crate::lock::LockIgnorePoison;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -681,11 +679,6 @@ struct Track {
     /// The wrapper window's last position, to tell a window drag from
     /// switching away.
     last_wrapper_pos: Option<(f32, f32)>,
-    /// The effect-slot list as last read: reused when `try_lock` loses to
-    /// the audio thread, because egui closes a viewport that isn't shown
-    /// for even one frame, which tore down and rebuilt a plugin's native
-    /// window (visible flicker).
-    cached_effect_slots: Vec<Arc<effects::EffectSlot>>,
     /// VU-meter ballistics for the mixer strip's Pan (left channel) and
     /// Gain (right channel) knobs -- independent so one channel's decay
     /// never drags the other's reading down with it.
@@ -737,7 +730,6 @@ impl Track {
             wrapper_keyboard_held_notes: Default::default(),
             gui_hidden_since: None,
             last_wrapper_pos: None,
-            cached_effect_slots: Vec::new(),
             vu_peak_hold_l: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
@@ -915,8 +907,6 @@ struct SlimphonicApp {
     /// cooldown in `ui/effects_ui.rs`. Global, not per track: plugins
     /// share driver state (Vital's crash was inside the GPU driver).
     any_gui_destroyed_at: Option<f64>,
-    /// Master's counterpart to `Track::cached_effect_slots`.
-    cached_master_effect_slots: Vec<Arc<effects::EffectSlot>>,
     /// The shared MIDI clip library.
     midi_library: Vec<piano_roll::MidiClip>,
     next_midi_clip_id: u64,
@@ -1178,7 +1168,6 @@ impl SlimphonicApp {
             main_window_rect: None,
             clip_preview: None,
             any_gui_destroyed_at: None,
-            cached_master_effect_slots: Vec::new(),
             midi_library: Vec::new(),
             next_midi_clip_id: 0,
             next_midi_instance_id: 0,
@@ -2100,7 +2089,7 @@ mod last_touched_parameter_tests {
             Box::new(NoopEffect),
             None,
         );
-        track.track.effects.slots.lock_ignore_poison().push(slot);
+        track.track.effects.edit(|slots| slots.push(slot));
         (track, instrument_control, effect_control)
     }
 
@@ -2153,7 +2142,7 @@ mod last_touched_parameter_tests {
     fn control_touch_on_a_track_effect_slot_resolves_with_the_slots_own_id() {
         let (track, _instrument_control, effect_control) = track_with_instrument_and_effect(2);
         let master_effects = effects::EffectChain::new();
-        let slot_id = track.track.effects.slots.lock_ignore_poison()[0].id;
+        let slot_id = track.track.effects.snapshot()[0].id;
 
         parameters::record_control_touch(&effect_control);
         let (weak, fallback) = match parameters::take_pending_touch() {
@@ -2192,7 +2181,7 @@ mod last_touched_parameter_tests {
             None,
         );
         let slot_id = slot.id;
-        master_effects.slots.lock_ignore_poison().push(slot);
+        master_effects.edit(|slots| slots.push(slot));
 
         parameters::record_control_touch(&master_control);
         let (weak, fallback) = match parameters::take_pending_touch() {

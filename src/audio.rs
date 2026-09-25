@@ -2615,7 +2615,7 @@ fn mix_callback(
                         // A track's insert slot.
                         crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                if let Ok(slots) = handle.effects.slots.try_lock_ignore_poison() {
+                                if let Ok(slots) = handle.effects.try_audio_slots() {
                                     if let Some(ctl) = slots
                                         .iter()
                                         .find(|s| s.id == slot_id)
@@ -2628,7 +2628,7 @@ fn mix_callback(
                         }
                         // A Master insert slot.
                         crate::parameters::ParameterOwner::MasterEffect(slot_id) => {
-                            if let Ok(slots) = master_effects.slots.try_lock_ignore_poison() {
+                            if let Ok(slots) = master_effects.try_audio_slots() {
                                 if let Some(ctl) = slots
                                     .iter()
                                     .find(|s| s.id == slot_id)
@@ -5311,7 +5311,7 @@ mod bus_routing_tests {
             None,
         );
         let slot_id = slot.id;
-        track.effects.slots.lock_ignore_poison().push(slot);
+        track.effects.edit(|slots| slots.push(slot));
 
         let harness = MixHarness::new(vec![track]);
         harness.playing.store(true, Ordering::Relaxed);

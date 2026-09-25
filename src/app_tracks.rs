@@ -275,9 +275,7 @@ impl SlimphonicApp {
         vst3_saved_state: Option<&vst3_host::Vst3SavedState>,
     ) {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let mut slots = chain.slots.lock_ignore_poison();
-        if slots.len() >= effects::MAX_CHAIN_LEN {
-            drop(slots);
+        if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
             self.status_message = Some(format!(
                 "Effect chain is full (max {}).",
                 effects::MAX_CHAIN_LEN
@@ -325,16 +323,17 @@ impl SlimphonicApp {
                 } else {
                     None
                 };
-                slots.push(effects::EffectSlot::new(
+                // Instantiated above, outside any lock; `edit` only swaps.
+                let slot = effects::EffectSlot::new(
                     Self::strip_slim_prefix(plugin.name()).to_string(),
                     source,
                     controls,
                     processor,
                     spectrum_tap,
-                ));
+                );
+                chain.edit(|slots| slots.push(slot));
             }
             Err(e) => {
-                drop(slots);
                 self.status_message = Some(format!("Failed to load {}: {e}", plugin.name()));
             }
         }
@@ -439,7 +438,7 @@ impl SlimphonicApp {
                 params, bypassed, ..
             } => (params, *bypassed),
         };
-        let slot = chain.slots.lock_ignore_poison().last().cloned();
+        let slot = chain.snapshot().last().cloned();
         if let Some(slot) = &slot {
             // A saved `clap.state` restores the whole effect and re-syncs
             // its controls; `params` are only the fallback.
@@ -760,7 +759,7 @@ impl SlimphonicApp {
         // flagged: there's no cable to notice this by.
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for other in &self.tracks {
-            for slot in other.track.effects.slots.lock_ignore_poison().iter() {
+            for slot in other.track.effects.snapshot().iter() {
                 if slot.sidechain_source() == Some(track.id) {
                     slot.sidechain_source.store(
                         effects::NO_SIDECHAIN_SOURCE,
@@ -773,7 +772,7 @@ impl SlimphonicApp {
             }
         }
         if let Some(audio) = &self.audio {
-            for slot in audio.master_effects.slots.lock_ignore_poison().iter() {
+            for slot in audio.master_effects.snapshot().iter() {
                 if slot.sidechain_source() == Some(track.id) {
                     slot.sidechain_source.store(
                         effects::NO_SIDECHAIN_SOURCE,
@@ -844,7 +843,7 @@ impl SlimphonicApp {
         while let Some(mut track) = self.tracks.pop() {
             track.close_editor();
             // Effect editors too, before `remove_track` drops the chain.
-            for slot in track.track.effects.slots.lock_ignore_poison().iter() {
+            for slot in track.track.effects.snapshot().iter() {
                 slot.close_editor();
             }
             if let Some(audio) = &self.audio {
@@ -855,8 +854,7 @@ impl SlimphonicApp {
         }
         // Master's chain, same pacing.
         if let Some(audio) = &self.audio {
-            let slots: Vec<Arc<effects::EffectSlot>> =
-                audio.master_effects.slots.lock_ignore_poison().clone();
+            let slots: Vec<Arc<effects::EffectSlot>> = audio.master_effects.snapshot();
             for slot in slots {
                 slot.close_editor();
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -884,24 +882,28 @@ impl SlimphonicApp {
                 .lock_ignore_poison()
                 .is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)
         };
-        // `try_lock`: this runs every frame on the mutex the audio thread
-        // needs, and a minutes-scale timer can wait a frame.
         for track in &self.tracks {
-            let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() else {
-                continue;
-            };
-            if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
+            if let Some(slot) = track
+                .track
+                .effects
+                .snapshot()
+                .iter()
+                .find(|s| is_overdue(s))
+            {
                 slot.close_editor();
                 self.any_gui_destroyed_at = Some(now);
                 return;
             }
         }
         if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
-                if let Some(slot) = slots.iter().find(|s| is_overdue(s)) {
-                    slot.close_editor();
-                    self.any_gui_destroyed_at = Some(now);
-                }
+            if let Some(slot) = audio
+                .master_effects
+                .snapshot()
+                .iter()
+                .find(|s| is_overdue(s))
+            {
+                slot.close_editor();
+                self.any_gui_destroyed_at = Some(now);
             }
         }
     }
@@ -913,20 +915,16 @@ impl SlimphonicApp {
     pub(crate) fn refresh_latency_caches(&self) {
         for track in &self.tracks {
             track.track.refresh_instrument_latency_cache();
-            if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
-                for slot in slots.iter() {
-                    if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
-                        processor.refresh_latency_cache();
-                    }
+            for slot in track.track.effects.snapshot().iter() {
+                if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
+                    processor.refresh_latency_cache();
                 }
             }
         }
         if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
-                for slot in slots.iter() {
-                    if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
-                        processor.refresh_latency_cache();
-                    }
+            for slot in audio.master_effects.snapshot().iter() {
+                if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
+                    processor.refresh_latency_cache();
                 }
             }
         }
@@ -1018,35 +1016,28 @@ impl SlimphonicApp {
                     control_count,
                 });
             }
-            if let Ok(slots) = track.track.effects.slots.try_lock_ignore_poison() {
-                for slot in slots.iter() {
-                    if slot.source.plugin_id().is_some()
-                        || matches!(slot.source, effects::EffectSource::Vst3 { .. })
-                    {
-                        targets.push(ParamPollTarget {
-                            owner: ParamPollOwner::TrackEffect {
-                                track_index,
-                                slot: slot.clone(),
-                            },
-                            readouts: slot.readouts.clone(),
-                            control_count: slot.controls.len(),
-                        });
-                    }
+            for slot in track.track.effects.snapshot() {
+                if slot.source.plugin_id().is_some()
+                    || matches!(slot.source, effects::EffectSource::Vst3 { .. })
+                {
+                    targets.push(ParamPollTarget {
+                        readouts: slot.readouts.clone(),
+                        control_count: slot.controls.len(),
+                        owner: ParamPollOwner::TrackEffect { track_index, slot },
+                    });
                 }
             }
         }
         if let Some(audio) = &self.audio {
-            if let Ok(slots) = audio.master_effects.slots.try_lock_ignore_poison() {
-                for slot in slots.iter() {
-                    if slot.source.plugin_id().is_some()
-                        || matches!(slot.source, effects::EffectSource::Vst3 { .. })
-                    {
-                        targets.push(ParamPollTarget {
-                            owner: ParamPollOwner::MasterEffect { slot: slot.clone() },
-                            readouts: slot.readouts.clone(),
-                            control_count: slot.controls.len(),
-                        });
-                    }
+            for slot in audio.master_effects.snapshot() {
+                if slot.source.plugin_id().is_some()
+                    || matches!(slot.source, effects::EffectSource::Vst3 { .. })
+                {
+                    targets.push(ParamPollTarget {
+                        readouts: slot.readouts.clone(),
+                        control_count: slot.controls.len(),
+                        owner: ParamPollOwner::MasterEffect { slot },
+                    });
                 }
             }
         }
@@ -2006,7 +1997,7 @@ mod track_kind_tests {
             &AnyPluginInfo::Clap(Arc::new(eq_info)),
             None,
         );
-        let slots = handle.effects.slots.lock_ignore_poison();
+        let slots = handle.effects.snapshot();
         let slot = slots
             .first()
             .expect("the EQ should have loaded into a slot");
@@ -2033,7 +2024,7 @@ mod track_kind_tests {
             &AnyPluginInfo::Clap(Arc::new(eq_info)),
             None,
         );
-        let slot = handle.effects.slots.lock_ignore_poison()[0].clone();
+        let slot = handle.effects.snapshot()[0].clone();
         // Drain the load's own touch so the poll's is the first one seen.
         let _ = parameters::take_pending_touch();
         Some((app, idx, slot))

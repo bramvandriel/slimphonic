@@ -7,7 +7,6 @@
 //! `PluginParam` addresses by index into the owner's control list,
 //! stable for a loaded instance; `project.rs` persists it by position.
 
-use crate::lock::LockIgnorePoison;
 use std::sync::{Arc, Weak};
 
 use crate::{atomic_value, effects, ui, InstrumentSlot, Track};
@@ -177,7 +176,7 @@ pub(crate) fn list_parameters(
             );
         }
         {
-            let slots = track.track.effects.slots.lock_ignore_poison();
+            let slots = track.track.effects.snapshot();
             for slot in slots.iter() {
                 push_plugin_params(
                     &mut params,
@@ -191,7 +190,7 @@ pub(crate) fn list_parameters(
     }
     if let Some(master_effects) = master_effects {
         {
-            let slots = master_effects.slots.lock_ignore_poison();
+            let slots = master_effects.snapshot();
             for slot in slots.iter() {
                 push_plugin_params(
                     &mut params,
@@ -290,7 +289,7 @@ pub(crate) fn resolve_control_touch(
             }
         }
         {
-            let slots = track.track.effects.slots.lock_ignore_poison();
+            let slots = track.track.effects.snapshot();
             for slot in slots.iter() {
                 if let Some((index, ctl)) = slot
                     .controls
@@ -310,7 +309,7 @@ pub(crate) fn resolve_control_touch(
         }
     }
     {
-        let slots = master_effects.slots.lock_ignore_poison();
+        let slots = master_effects.snapshot();
         for slot in slots.iter() {
             if let Some((index, ctl)) = slot
                 .controls
