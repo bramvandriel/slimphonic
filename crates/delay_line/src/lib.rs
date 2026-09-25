@@ -56,6 +56,56 @@ impl DelayLine {
         self.buffer[i0] * (1.0 - frac) + self.buffer[i1] * frac
     }
 
+    /// The sample exactly `delay_samples` writes back (`1` = the most
+    /// recent write), without interpolation: a waveguide whose loop is
+    /// tuned by an allpass needs integer taps only, and skips `read`'s
+    /// float index arithmetic. Clamped to the capacity like `read`.
+    pub fn read_int(&self, delay_samples: usize) -> f32 {
+        let len = self.buffer.len();
+        let delay = delay_samples.clamp(1, len);
+        self.buffer[(self.write_pos + len - delay) % len]
+    }
+
+    /// Fractional delay by third-order (4-point) Lagrange interpolation.
+    /// Unlike `read`'s linear interpolation its magnitude response barely
+    /// depends on the fractional part, so a delay that glides (a coupling
+    /// segment being dragged) doesn't also sweep a lowpass. The 4 points
+    /// straddle the target, so below 2 samples (where the newest point
+    /// would be the not-yet-written sample) it falls back to linear.
+    /// Clamped to the capacity minus the interpolation headroom.
+    pub fn read_lagrange3(&self, delay_samples: f32) -> f32 {
+        let len = self.buffer.len();
+        let max = (len - 3) as f32;
+        let d = delay_samples.clamp(1.0, max);
+        if d < 2.0 {
+            let f = d - 1.0;
+            return self.read_int(1) * (1.0 - f) + self.read_int(2) * f;
+        }
+        let i = d.floor() as usize;
+        let f = d - i as f32;
+        // Points at delays i-1, i, i+1, i+2 (offsets -1..2 from i).
+        let hm1 = -f * (f - 1.0) * (f - 2.0) / 6.0;
+        let h0 = (f + 1.0) * (f - 1.0) * (f - 2.0) / 2.0;
+        let h1 = -(f + 1.0) * f * (f - 2.0) / 2.0;
+        let h2 = (f + 1.0) * f * (f - 1.0) / 6.0;
+        hm1 * self.read_int(i - 1)
+            + h0 * self.read_int(i)
+            + h1 * self.read_int(i + 1)
+            + h2 * self.read_int(i + 2)
+    }
+
+    /// Sum of squares of the `len` most recent writes, in `f64`: the
+    /// stored energy of a waveguide section of that length (times its
+    /// impedance and time step), for passivity checks.
+    pub fn sum_of_squares(&self, len: usize) -> f64 {
+        (1..=len.min(self.buffer.len()))
+            .map(|d| {
+                let x = self.read_int(d) as f64;
+                x * x
+            })
+            .sum()
+    }
+
     pub fn write(&mut self, sample: f32) {
         self.buffer[self.write_pos] = flush_denormal(sample);
         self.write_pos = (self.write_pos + 1) % self.buffer.len();
@@ -65,6 +115,80 @@ impl DelayLine {
     /// depth against a line it didn't construct.
     pub fn capacity(&self) -> usize {
         self.buffer.len()
+    }
+}
+
+/// A first-order allpass `H(z) = (a + z^-1) / (1 + a z^-1)`, the
+/// standard way to tune a waveguide loop to a fractional length (and, in
+/// a chain, to add stiffness dispersion). Realised as `y = a x + s`,
+/// `s' = x - a y`: that form is lossless with the storage function
+/// [`FirstOrderAllpass::storage`], so a passivity check can account for
+/// the energy it holds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FirstOrderAllpass {
+    a: f32,
+    s: f32,
+}
+
+impl FirstOrderAllpass {
+    /// `a` is clamped to `(-0.999, 0.999)` so the filter stays stable.
+    pub fn new(a: f32) -> Self {
+        Self {
+            a: a.clamp(-0.999, 0.999),
+            s: 0.0,
+        }
+    }
+
+    /// Phase delay in samples of the allpass with coefficient `a` at
+    /// `omega` (radians per sample, `0 < omega < pi`).
+    pub fn phase_delay(a: f64, omega: f64) -> f64 {
+        // arg H = -omega + 2 atan(a sin w / (1 + a cos w)) ... written
+        // directly as the phase of the numerator minus the denominator.
+        let (s, c) = omega.sin_cos();
+        let num = f64::atan2(-s, a + c);
+        let den = f64::atan2(-a * s, 1.0 + a * c);
+        let phase = num - den;
+        -phase / omega
+    }
+
+    /// The coefficient whose phase delay at `omega` is exactly `delay`
+    /// samples (by bisection; phase delay falls monotonically as `a`
+    /// rises). Meant for note-on, not per sample. `delay` is clamped to
+    /// what `a` in `(-0.999, 0.999)` can reach.
+    pub fn coefficient_for_phase_delay(delay: f64, omega: f64) -> f64 {
+        let (mut lo, mut hi) = (-0.999f64, 0.999f64);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if Self::phase_delay(mid, omega) > delay {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    pub fn coefficient(&self) -> f32 {
+        self.a
+    }
+
+    pub fn reset(&mut self) {
+        self.s = 0.0;
+    }
+
+    #[inline]
+    pub fn tick(&mut self, x: f32) -> f32 {
+        let y = self.a * x + self.s;
+        self.s = flush_denormal(x - self.a * y);
+        y
+    }
+
+    /// Stored energy `s^2 / (1 - a^2)`, in the signal's squared units:
+    /// with it, `x^2 - y^2` equals the change in storage exactly.
+    pub fn storage(&self) -> f64 {
+        let a = self.a as f64;
+        let s = self.s as f64;
+        s * s / (1.0 - a * a)
     }
 }
 
@@ -174,6 +298,60 @@ mod tests {
             line.write(fed_back);
         }
         assert_eq!(line.read(1.0), 0.0, "a feedback loop built on DelayLine should settle to exact zero, not linger as a denormal");
+    }
+
+    #[test]
+    fn read_int_matches_read_at_integer_delays() {
+        let mut line = DelayLine::new(32);
+        for i in 0..50 {
+            line.write((i as f32 * 0.3).sin());
+        }
+        for d in 1..30 {
+            assert_eq!(line.read_int(d), line.read(d as f32));
+        }
+    }
+
+    #[test]
+    fn lagrange3_is_exact_on_a_cubic_and_at_integer_delays() {
+        // Lagrange-3 reproduces any cubic exactly, so reading a cubic
+        // ramp at a fractional delay must land on the cubic itself.
+        let mut line = DelayLine::new(64);
+        let f = |t: f32| 0.001 * t * t * t - 0.02 * t * t + 0.3 * t;
+        for i in 0..40 {
+            line.write(f(i as f32));
+        }
+        let newest = 39.0f32;
+        for &d in &[2.0f32, 2.25, 3.5, 7.75, 20.1] {
+            let expected = f(newest + 1.0 - d);
+            let got = line.read_lagrange3(d);
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "delay {d}: {got} vs {expected}"
+            );
+        }
+        assert_eq!(line.read_lagrange3(5.0), line.read_int(5));
+    }
+
+    #[test]
+    fn allpass_hits_its_requested_phase_delay_and_keeps_unit_gain() {
+        let omega = 2.0 * std::f64::consts::PI * 440.0 / 48_000.0;
+        for &delay in &[0.6f64, 1.0, 1.4, 2.2] {
+            let a = FirstOrderAllpass::coefficient_for_phase_delay(delay, omega);
+            let got = FirstOrderAllpass::phase_delay(a, omega);
+            assert!((got - delay).abs() < 1e-9, "{delay}: {got}");
+        }
+        // Energy balance: input energy minus output energy equals the
+        // change in stored energy, sample by sample.
+        let mut ap = FirstOrderAllpass::new(-0.4);
+        let mut stored = ap.storage();
+        for i in 0..200 {
+            let x = if i < 20 { (i as f32 * 0.7).sin() } else { 0.0 };
+            let y = ap.tick(x);
+            let now = ap.storage();
+            let balance = (x as f64).powi(2) - (y as f64).powi(2) - (now - stored);
+            assert!(balance.abs() < 1e-5, "sample {i}: {balance}");
+            stored = now;
+        }
     }
 
     #[test]
