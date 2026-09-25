@@ -226,12 +226,50 @@ pub(crate) fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiv
 /// Runs on a helper thread (or the pool/capture thread before its
 /// real-time work starts), never the audio callback, so the D-Bus round
 /// trips and logging are fine.
+///
+/// The single entry point, so the only place requests are skipped (see
+/// `realtime_disabled`): the thread is then recorded as `Normal` with
+/// the reason, exactly like a refused request.
 fn raise_thread_priority_sync(tid: i32, role: RtRole) -> RtOutcome {
-    let claimed = request_priority(tid, role.label());
-    let outcome = verify_thread_outcome(tid, claimed);
+    let outcome = match realtime_disabled() {
+        Some(reason) => RtOutcome::Normal {
+            reason: reason.to_string(),
+        },
+        None => request_and_verify_unguarded(tid, role),
+    };
     eprintln!("{}: {}", role.label(), outcome.describe());
     RT_STATUS.lock_ignore_poison().record(role, &outcome);
     outcome
+}
+
+/// Why priority requests are skipped entirely, if they are:
+/// - in a test build: the `thread_pool` tests (and any test loading a
+///   plugin that uses `clap.thread-pool`) spawn many workers, and one
+///   `cargo test` run would otherwise use up the user's whole RealtimeKit
+///   allowance (25 actions per 20 s per user by default), leaving their
+///   other audio apps, PipeWire clients included, without real-time
+///   priority for a while;
+/// - with `SLIMPHONIC_NO_REALTIME` set to anything but empty or `0`
+///   (read once), so the "not real-time" warning path can be tried on a
+///   machine where real-time works.
+fn realtime_disabled() -> Option<&'static str> {
+    if cfg!(test) {
+        return Some("test build");
+    }
+    static DISABLED_BY_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let disabled = *DISABLED_BY_ENV.get_or_init(|| {
+        std::env::var_os("SLIMPHONIC_NO_REALTIME").is_some_and(|v| !v.is_empty() && v != "0")
+    });
+    disabled.then_some("disabled by SLIMPHONIC_NO_REALTIME")
+}
+
+/// Requests priority and verifies what the kernel actually granted, with
+/// no `realtime_disabled` check and without recording it. Only
+/// `raise_thread_priority_sync` and the manual `#[ignore]` rtkit test
+/// (its bypass of the test-build guard) call it.
+fn request_and_verify_unguarded(tid: i32, role: RtRole) -> RtOutcome {
+    let claimed = request_priority(tid, role.label());
+    verify_thread_outcome(tid, claimed)
 }
 
 /// Direct `SCHED_FIFO` priority. Only reachable with `CAP_SYS_NICE` or an
@@ -767,7 +805,7 @@ mod tests {
         for round in 0..2 {
             let before = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
             let policy = std::thread::spawn(|| {
-                let _registration = raise_current_thread_priority(RtRole::PoolWorker);
+                request_and_verify_unguarded(current_thread_id(), RtRole::PoolWorker);
                 assert!(
                     is_realtime_policy(scheduling_policy(0)),
                     "the test thread must get real-time priority for this test to mean anything"
@@ -786,6 +824,21 @@ mod tests {
             );
             assert_eq!(policy, libc::SCHED_OTHER, "round {round}");
         }
+    }
+
+    #[test]
+    fn a_test_build_never_asks_for_real_time() {
+        let outcome = std::thread::spawn(|| {
+            raise_thread_priority_sync(current_thread_id(), RtRole::PoolWorker)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            outcome,
+            RtOutcome::Normal {
+                reason: "test build".to_string()
+            }
+        );
     }
 
     #[test]

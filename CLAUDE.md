@@ -90,7 +90,11 @@ instead of SDK crates) exist specifically to keep that true.
   way desktop Linux grants real-time thread priority (what PipeWire/
   PulseAudio/JACK all use too), so the audio callback thread doesn't
   need the user in a special `realtime` group. See
-  `rt_priority::raise_audio_thread_priority_async`.
+  `rt_priority::raise_audio_thread_priority_async`. Test builds never
+  request real-time priority (one `cargo test` run would otherwise use
+  up the user's whole RealtimeKit allowance), and
+  `SLIMPHONIC_NO_REALTIME=1` skips it at runtime too, to try the "not
+  real-time" warning on a machine where real-time works.
 - **Serialization:** `serde`/`serde_json` for the project file format
   (`project.rs`) — a hand-written, versioned-by-hand schema, not a
   direct `#[derive]` on the runtime session structs (see Architecture
