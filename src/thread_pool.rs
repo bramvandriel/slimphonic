@@ -50,7 +50,7 @@ pub struct ThreadPool {
 /// a job runs on at most 5 threads.
 const MAX_WORKERS: usize = 4;
 
-fn worker_count_for(available_parallelism: usize) -> usize {
+pub(crate) fn worker_count_for(available_parallelism: usize) -> usize {
     available_parallelism
         .saturating_sub(1)
         .clamp(1, MAX_WORKERS)
@@ -136,6 +136,13 @@ impl ThreadPool {
             }
         }
         s.num_tasks.store(0, Ordering::Release);
+    }
+}
+
+impl ThreadPool {
+    #[cfg(test)]
+    pub(crate) fn worker_count(&self) -> usize {
+        self.workers.len()
     }
 }
 

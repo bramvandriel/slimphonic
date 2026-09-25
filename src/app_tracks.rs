@@ -1187,6 +1187,23 @@ impl SlimphonicApp {
 mod app_instrument_flow_tests {
     use super::*;
 
+    /// Loading any CLAP plugin creates the shared `clap.thread-pool`
+    /// eagerly; it must stay within the rtkit-friendly worker cap. Read
+    /// from the pool itself rather than `rt_status()`, whose counts are
+    /// process-wide and shared with the `thread_pool` tests' own pools.
+    #[test]
+    fn loading_a_clap_plugin_creates_a_capped_thread_pool() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        app.add_track(InstrumentKind::TriadicSynth);
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        assert_eq!(
+            crate::clap_host::global_thread_pool_worker_count(),
+            crate::thread_pool::worker_count_for(cores)
+        );
+        assert!(crate::clap_host::global_thread_pool_worker_count() <= 4);
+    }
+
     /// Width was reported as doing nothing. Unison voices come in
     /// symmetric L/R pairs, so per-channel energy never changes; the side
     /// signal (L-R) is what reveals spread: zero at Width=0, clearly

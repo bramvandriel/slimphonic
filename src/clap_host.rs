@@ -254,6 +254,11 @@ static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts {
 // clap.thread-pool: `request_exec` calls back into the plugin's `exec`
 // through the pool in `thread_pool.rs`.
 
+#[cfg(test)]
+pub(crate) fn global_thread_pool_worker_count() -> usize {
+    global_thread_pool().worker_count()
+}
+
 /// Built (workers spawned) the first time this is called. `instantiate`/
 /// `instantiate_instrument` call it eagerly on the main thread so the
 /// spawn never lands on the audio thread, where `request_exec` runs.
