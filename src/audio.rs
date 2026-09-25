@@ -1096,6 +1096,7 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Result<Self, String> {
+        crate::rt_priority::init_process_limits();
         let host = cpal::default_host();
         let device = host
             .default_output_device()

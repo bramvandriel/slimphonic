@@ -2,6 +2,8 @@
 //! callback thread, the `clap.thread-pool` workers and the input capture
 //! thread. Also the per-thread FPU denormal mode those same threads set.
 
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
 /// Raises the audio thread to real-time scheduling, on a helper thread:
 /// cpal owns the callback thread (its id arrives via `tid_rx` on the
 /// first callback) and the RealtimeKit D-Bus round trip below has no
@@ -108,6 +110,170 @@ where
     }
 }
 
+/// How many times `SIGXCPU` fired because a real-time thread used up its
+/// `RLIMIT_RTTIME` soft limit. Written only by the signal handler.
+pub(crate) static RT_TIME_EXCEEDED: AtomicU32 = AtomicU32::new(0);
+
+/// rtkit's `RTTimeUSecMax` as `init_process_limits` found it, in µs
+/// (0 = not initialized yet), for `reapply_rttime_limit`.
+static RTTIME_USEC_MAX: AtomicU64 = AtomicU64::new(0);
+/// The `RLIMIT_RTTIME` pair last set, in µs (0 = not set), so the
+/// `SIGXCPU` handler can restore the soft limit.
+static RTTIME_SOFT_USEC: AtomicU64 = AtomicU64::new(0);
+static RTTIME_HARD_USEC: AtomicU64 = AtomicU64::new(0);
+
+/// Bounds how long a real-time thread may run without blocking, and turns
+/// hitting that bound into a demotion instead of a dead process. Called
+/// once from `AudioEngine::new`, before any thread asks for real-time
+/// priority; later calls are no-ops.
+///
+/// `RLIMIT_RTTIME`: rtkit's documented contract, and some builds and
+/// configurations, require its hard limit to be at most rtkit's
+/// `RTTimeUSecMax` before granting real-time. The rtkit on the dev
+/// machine grants without it, but we set it anyway, the way PipeWire's
+/// `module-rt` does: for portability, and because it bounds a hung
+/// real-time thread (a plugin stuck in a loop would otherwise starve its
+/// core forever). The limit is only ever lowered, never raised: hard =
+/// min(current hard, `RTTimeUSecMax`), soft = 3/4 of that.
+///
+/// A thread only reaches these limits by running ~150 ms at real-time
+/// priority without blocking once. At the soft limit the kernel sends
+/// `SIGXCPU`, whose default action kills the process; at the hard limit
+/// it sends `SIGKILL`, which can't be caught. So `SIGXCPU` gets a handler
+/// that counts the event (`RT_TIME_EXCEEDED`, for the GUI to report) and
+/// demotes the thread it runs on to `SCHED_OTHER`: the kernel delivers
+/// this signal preferably to the thread that exceeded the limit, and a
+/// thread that is no longer real-time stops accruing RT time, so the
+/// `SIGKILL` never comes. A demoted audio thread gets real-time priority
+/// again on the next stream rebuild.
+///
+/// The kernel also raises the process-wide soft limit by one second each
+/// time it sends `SIGXCPU`, which would leave it above the hard limit, so
+/// the next runaway thread would get `SIGKILL` with no warning first. The
+/// handler therefore puts the soft limit back.
+///
+/// Opening the output device loads PipeWire's ALSA plugin into this
+/// process, and its own `module-rt` then overwrites `RLIMIT_RTTIME` with
+/// soft = hard, which leaves no `SIGXCPU` before the `SIGKILL`. So
+/// `raise_thread_priority_sync` re-applies the limit
+/// (`reapply_rttime_limit`) right before each priority request, by which
+/// time the device is open.
+///
+/// Reading rtkit's properties is a blocking D-Bus round trip on the GUI
+/// thread, once at startup; that's acceptable here.
+#[cfg(target_os = "linux")]
+pub(crate) fn init_process_limits() {
+    static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    DONE.get_or_init(|| {
+        let rttime_max = match zbus::blocking::Connection::system() {
+            Ok(conn) => rtkit_limits(&conn).rttime_usec_max,
+            Err(e) => {
+                eprintln!(
+                    "RealtimeKit: no D-Bus system bus ({e}), assuming RTTimeUSecMax {}",
+                    RtkitLimits::FALLBACK.rttime_usec_max
+                );
+                RtkitLimits::FALLBACK.rttime_usec_max
+            }
+        };
+        RTTIME_USEC_MAX.store(rttime_max.max(1) as u64, Ordering::Relaxed);
+        reapply_rttime_limit();
+        install_sigxcpu_handler();
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn init_process_limits() {}
+
+/// The (soft, hard) `RLIMIT_RTTIME` pair, in µs, given the current hard
+/// limit and rtkit's `RTTimeUSecMax`. `RLIM_INFINITY` is `u64::MAX`, so
+/// the `min` also covers "unlimited".
+fn rttime_limits(current_hard: u64, rttime_usec_max: u64) -> (u64, u64) {
+    let hard = current_hard.min(rttime_usec_max);
+    (hard * 3 / 4, hard)
+}
+
+/// Lowers `RLIMIT_RTTIME` to our soft/hard pair; a no-op before
+/// `init_process_limits` has run (tests, or no audio engine).
+#[cfg(target_os = "linux")]
+fn reapply_rttime_limit() {
+    let rttime_usec_max = RTTIME_USEC_MAX.load(Ordering::Relaxed);
+    if rttime_usec_max == 0 {
+        return;
+    }
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut current) } != 0 {
+        let e = std::io::Error::last_os_error();
+        eprintln!("RLIMIT_RTTIME: couldn't read the current limit ({e}), leaving it alone");
+        return;
+    }
+    let (soft, hard) = rttime_limits(current.rlim_max, rttime_usec_max);
+    let limit = libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: hard,
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &limit) } != 0 {
+        let e = std::io::Error::last_os_error();
+        eprintln!("RLIMIT_RTTIME: couldn't set soft {soft} µs / hard {hard} µs ({e})");
+        return;
+    }
+    RTTIME_SOFT_USEC.store(soft, Ordering::Relaxed);
+    RTTIME_HARD_USEC.store(hard, Ordering::Relaxed);
+}
+
+/// `tid`'s scheduling policy (`0` = the calling thread), without the
+/// `SCHED_RESET_ON_FORK` flag rtkit sets on the threads it promotes.
+/// Async-signal-safe: one syscall.
+#[cfg(target_os = "linux")]
+fn scheduling_policy(tid: libc::pid_t) -> libc::c_int {
+    unsafe { libc::sched_getscheduler(tid) & !libc::SCHED_RESET_ON_FORK }
+}
+
+#[cfg(target_os = "linux")]
+fn is_realtime_policy(policy: libc::c_int) -> bool {
+    policy == libc::SCHED_FIFO || policy == libc::SCHED_RR
+}
+
+#[cfg(target_os = "linux")]
+fn install_sigxcpu_handler() {
+    // Only async-signal-safe work: atomics, plus the scheduler and
+    // rlimit syscalls on the calling thread. `SCHED_RESET_ON_FORK` stays set:
+    // rtkit sets it on the threads it promotes, and the kernel refuses
+    // (EPERM) an unprivileged thread that tries to clear it.
+    extern "C" fn on_sigxcpu(_signal: libc::c_int) {
+        // The syscalls below may set errno; the interrupted code must not see that.
+        let saved_errno = unsafe { *libc::__errno_location() };
+        RT_TIME_EXCEEDED.fetch_add(1, Ordering::Relaxed);
+        if is_realtime_policy(scheduling_policy(0)) {
+            let normal = libc::sched_param { sched_priority: 0 };
+            let policy = libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK;
+            unsafe { libc::sched_setscheduler(0, policy, &normal) };
+        }
+        let hard = RTTIME_HARD_USEC.load(Ordering::Relaxed);
+        if hard != 0 {
+            let limit = libc::rlimit {
+                rlim_cur: RTTIME_SOFT_USEC.load(Ordering::Relaxed),
+                rlim_max: hard,
+            };
+            unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &limit) };
+        }
+        unsafe { *libc::__errno_location() = saved_errno };
+    }
+
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigxcpu as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(libc::SIGXCPU, &action, std::ptr::null_mut()) != 0 {
+            let e = std::io::Error::last_os_error();
+            eprintln!("SIGXCPU: couldn't install the real-time overrun handler ({e})");
+        }
+    }
+}
+
 /// `requested` capped at rtkit's `MaxRealtimePriority` (and never below
 /// 1, the lowest real-time priority).
 pub(crate) fn clamp_rtkit_priority(requested: u32, limits: &RtkitLimits) -> u32 {
@@ -125,6 +291,7 @@ pub(crate) fn clamp_rtkit_nice(requested: i32, limits: &RtkitLimits) -> i32 {
 /// the audio thread, so logging each failed tier's reason is fine.
 #[cfg(target_os = "linux")]
 pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
+    reapply_rttime_limit();
     let param = libc::sched_param {
         sched_priority: FIFO_PRIORITY,
     };
@@ -230,6 +397,45 @@ pub(crate) fn current_thread_id() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rttime_limit_is_only_ever_lowered() {
+        assert_eq!(rttime_limits(u64::MAX, 200_000), (150_000, 200_000));
+        assert_eq!(rttime_limits(100_000, 200_000), (75_000, 100_000));
+    }
+
+    /// Manual: needs a working rtkit (or rtprio). A real-time thread that
+    /// spins past the soft limit must be demoted, not kill the process;
+    /// a second one afterwards too (the handler restores the soft limit
+    /// the kernel raised).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn a_runaway_realtime_thread_is_demoted_not_killed() {
+        init_process_limits();
+        for round in 0..2 {
+            let before = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
+            let policy = std::thread::spawn(|| {
+                raise_thread_priority_sync(current_thread_id(), "rttime test thread");
+                assert!(
+                    is_realtime_policy(scheduling_policy(0)),
+                    "the test thread must get real-time priority for this test to mean anything"
+                );
+                let start = std::time::Instant::now();
+                while start.elapsed() < std::time::Duration::from_millis(300) {
+                    std::hint::spin_loop();
+                }
+                scheduling_policy(0)
+            })
+            .join()
+            .unwrap();
+            assert!(
+                RT_TIME_EXCEEDED.load(Ordering::Relaxed) > before,
+                "round {round}"
+            );
+            assert_eq!(policy, libc::SCHED_OTHER, "round {round}");
+        }
+    }
 
     #[test]
     fn rtkit_requests_are_clamped_to_its_advertised_limits() {
