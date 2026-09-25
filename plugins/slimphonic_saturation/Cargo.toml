@@ -17,6 +17,9 @@ waveshaping = { path = "../../crates/waveshaping" }
 curve = { path = "../../crates/curve" }
 mix_law = { path = "../../crates/mix_law" }
 
+[dev-dependencies]
+clap_test_host = { path = "../../crates/clap_test_host" }
+
 [profile.release]
 opt-level = 2
 lto = true

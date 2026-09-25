@@ -14,12 +14,16 @@
 //! is sized once in `activate()`. `ui/reverb_ui.rs` is the panel; params
 //! are declared in its Space, Diffusion/Width, Modulation, Damping,
 //! Output order.
+//!
+//! Main-thread callbacks (`state_load`, `params.*`) touch only the param
+//! atomics; the DSP state is the audio thread's alone (see `PluginInstance`).
 
 mod dsp;
 
 use clap_abi::*;
 use delay_line::DelayLine;
 use dsp::{EarlyReflections, InputDiffuser, PitchShifterUp, Tank, NUM_CHANNELS};
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 
 // Parameter identity, ranges, defaults
@@ -78,9 +82,8 @@ const PREDELAY_SMOOTH_MS: f32 = 30.0;
 const SIZE_SMOOTH_MS: f32 = 60.0;
 const MIX_SMOOTH_MS: f32 = 10.0;
 
-struct PluginInstance {
-    sample_rate: f64,
-
+/// What both threads touch: atomics (and other `Sync` state) only.
+struct Shared {
     predelay_ms: AtomicF32,
     size: AtomicF32,
     decay_s: AtomicF32,
@@ -93,114 +96,9 @@ struct PluginInstance {
     lf_damping_pct: AtomicF32,
     shimmer_pct: AtomicF32,
     mix_pct: AtomicF32,
-
-    predelay_l: DelayLine,
-    predelay_r: DelayLine,
-    input_diffuser_l: InputDiffuser,
-    input_diffuser_r: InputDiffuser,
-    early_l: EarlyReflections,
-    early_r: EarlyReflections,
-    tank: Tank,
-    pitch_shifter: PitchShifterUp,
-    /// This sample's shimmer return, computed from the previous sample's
-    /// tank output and injected into this sample's input: a genuine
-    /// one-sample feedback loop, inaudible and standard.
-    shimmer_feedback: f32,
-
-    predelay_smoother: biquad::OnePoleSmoother,
-    size_smoother: biquad::OnePoleSmoother,
-    mix_smoother: biquad::OnePoleSmoother,
 }
 
-impl PluginInstance {
-    fn new() -> Self {
-        // A placeholder rate — real DSP sizing happens in `activate()`,
-        // once the host tells us the real one, same as `slimphonic_delay`.
-        let sample_rate = 48_000.0f32;
-        Self {
-            sample_rate: sample_rate as f64,
-            predelay_ms: AtomicF32::new(DEFAULT_PREDELAY_MS as f32),
-            size: AtomicF32::new(DEFAULT_SIZE as f32),
-            decay_s: AtomicF32::new(DEFAULT_DECAY_S as f32),
-            distance_pct: AtomicF32::new(DEFAULT_DISTANCE_PCT as f32),
-            diffusion_pct: AtomicF32::new(DEFAULT_DIFFUSION_PCT as f32),
-            width_pct: AtomicF32::new(DEFAULT_WIDTH_PCT as f32),
-            mod_rate_hz: AtomicF32::new(DEFAULT_MOD_RATE_HZ as f32),
-            mod_depth_pct: AtomicF32::new(DEFAULT_MOD_DEPTH_PCT as f32),
-            hf_damping_pct: AtomicF32::new(DEFAULT_HF_DAMPING_PCT as f32),
-            lf_damping_pct: AtomicF32::new(DEFAULT_LF_DAMPING_PCT as f32),
-            shimmer_pct: AtomicF32::new(DEFAULT_SHIMMER_PCT as f32),
-            mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
-            predelay_l: DelayLine::new(
-                ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
-            ),
-            predelay_r: DelayLine::new(
-                ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
-            ),
-            input_diffuser_l: InputDiffuser::new(sample_rate, 67.0, 107.0),
-            input_diffuser_r: InputDiffuser::new(sample_rate, 73.0, 113.0),
-            early_l: EarlyReflections::new(sample_rate),
-            early_r: EarlyReflections::new(sample_rate),
-            tank: Tank::new(sample_rate),
-            pitch_shifter: PitchShifterUp::new(sample_rate),
-            shimmer_feedback: 0.0,
-            predelay_smoother: biquad::OnePoleSmoother::new(
-                DEFAULT_PREDELAY_MS as f32 * 0.001 * sample_rate,
-                PREDELAY_SMOOTH_MS,
-                sample_rate,
-            ),
-            size_smoother: biquad::OnePoleSmoother::new(
-                DEFAULT_SIZE as f32,
-                SIZE_SMOOTH_MS,
-                sample_rate,
-            ),
-            mix_smoother: biquad::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
-        }
-    }
-
-    fn activate(&mut self, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        self.predelay_l = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
-        self.predelay_r = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
-        self.input_diffuser_l = InputDiffuser::new(sr, 67.0, 107.0);
-        self.input_diffuser_r = InputDiffuser::new(sr, 73.0, 113.0);
-        self.early_l = EarlyReflections::new(sr);
-        self.early_r = EarlyReflections::new(sr);
-        self.tank = Tank::new(sr);
-        self.pitch_shifter = PitchShifterUp::new(sr);
-        self.shimmer_feedback = 0.0;
-        self.predelay_smoother = biquad::OnePoleSmoother::new(
-            self.predelay_ms
-                .get()
-                .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
-                * 0.001
-                * sr,
-            PREDELAY_SMOOTH_MS,
-            sr,
-        );
-        self.size_smoother = biquad::OnePoleSmoother::new(
-            self.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32),
-            SIZE_SMOOTH_MS,
-            sr,
-        );
-        self.mix_smoother = biquad::OnePoleSmoother::new(
-            (self.mix_pct.get() / 100.0).clamp(0.0, 1.0),
-            MIX_SMOOTH_MS,
-            sr,
-        );
-    }
-
-    fn deactivate(&mut self) {
-        self.predelay_l.reset();
-        self.predelay_r.reset();
-        self.tank.reset();
-        self.early_l.reset();
-        self.early_r.reset();
-        self.pitch_shifter.reset();
-        self.shimmer_feedback = 0.0;
-    }
-
+impl Shared {
     fn apply_param_value(&self, param_id: u32, value: f64) {
         match param_id {
             PARAM_PREDELAY_MS => self.predelay_ms.set(value as f32),
@@ -236,38 +134,114 @@ impl PluginInstance {
             _ => return None,
         })
     }
+}
+
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f64,
+
+    predelay_l: DelayLine,
+    predelay_r: DelayLine,
+    input_diffuser_l: InputDiffuser,
+    input_diffuser_r: InputDiffuser,
+    early_l: EarlyReflections,
+    early_r: EarlyReflections,
+    tank: Tank,
+    pitch_shifter: PitchShifterUp,
+    /// This sample's shimmer return, computed from the previous sample's
+    /// tank output and injected into this sample's input: a genuine
+    /// one-sample feedback loop, inaudible and standard.
+    shimmer_feedback: f32,
+
+    predelay_smoother: biquad::OnePoleSmoother,
+    size_smoother: biquad::OnePoleSmoother,
+    mix_smoother: biquad::OnePoleSmoother,
+}
+
+impl AudioState {
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        self.sample_rate = sample_rate.max(1.0);
+        let sr = self.sample_rate as f32;
+        self.predelay_l = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
+        self.predelay_r = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
+        self.input_diffuser_l = InputDiffuser::new(sr, 67.0, 107.0);
+        self.input_diffuser_r = InputDiffuser::new(sr, 73.0, 113.0);
+        self.early_l = EarlyReflections::new(sr);
+        self.early_r = EarlyReflections::new(sr);
+        self.tank = Tank::new(sr);
+        self.pitch_shifter = PitchShifterUp::new(sr);
+        self.shimmer_feedback = 0.0;
+        self.predelay_smoother = biquad::OnePoleSmoother::new(
+            shared
+                .predelay_ms
+                .get()
+                .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
+                * 0.001
+                * sr,
+            PREDELAY_SMOOTH_MS,
+            sr,
+        );
+        self.size_smoother = biquad::OnePoleSmoother::new(
+            shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32),
+            SIZE_SMOOTH_MS,
+            sr,
+        );
+        self.mix_smoother = biquad::OnePoleSmoother::new(
+            (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
+            MIX_SMOOTH_MS,
+            sr,
+        );
+    }
+
+    fn deactivate(&mut self) {
+        self.predelay_l.reset();
+        self.predelay_r.reset();
+        self.tank.reset();
+        self.early_l.reset();
+        self.early_r.reset();
+        self.pitch_shifter.reset();
+        self.shimmer_feedback = 0.0;
+    }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
-    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+    fn process_block(
+        &mut self,
+        shared: &Shared,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         let sr = self.sample_rate as f32;
 
         self.predelay_smoother.set_target(
-            self.predelay_ms
+            shared
+                .predelay_ms
                 .get()
                 .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
                 * 0.001
                 * sr,
         );
         self.size_smoother
-            .set_target(self.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
+            .set_target(shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
         self.mix_smoother
-            .set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+            .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
-        let rt60 = self
+        let rt60 = shared
             .decay_s
             .get()
             .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
-        let diffusion = (self.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
-        let hf_damping = (self.hf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
-        let lf_damping = (self.lf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
-        let mod_rate = self
+        let diffusion = (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
+        let hf_damping = (shared.hf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
+        let lf_damping = (shared.lf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
+        let mod_rate = shared
             .mod_rate_hz
             .get()
             .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        let mod_depth = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
-        let distance = (self.distance_pct.get() / 100.0).clamp(0.0, 1.0);
-        let width = (self.width_pct.get() / 100.0).clamp(0.0, 1.0);
-        let shimmer_amount = (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0);
+        let mod_depth = (shared.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
+        let distance = (shared.distance_pct.get() / 100.0).clamp(0.0, 1.0);
+        let width = (shared.width_pct.get() / 100.0).clamp(0.0, 1.0);
+        let shimmer_amount = (shared.shimmer_pct.get() / 100.0).clamp(0.0, 1.0);
 
         // Damping coefficients once per block, a shape control.
         self.tank.set_damping(hf_damping, lf_damping);
@@ -325,10 +299,103 @@ impl PluginInstance {
     }
 }
 
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed.
+struct PluginInstance {
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `shared` is atomics only. `audio` is only ever dereferenced through
+// `audio_of`, and only from `process` and `reset` (audio thread) or
+// `activate`/`deactivate`/`destroy` (main thread, while no processing can
+// happen); CLAP never runs two of those at once, so at most one
+// `&mut AudioState` exists. The main-thread callbacks that may run alongside
+// `process` (`params.*`, `state.*`) read and write only `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+impl PluginInstance {
+    fn new() -> Self {
+        // A placeholder rate — real DSP sizing happens in `activate()`,
+        // once the host tells us the real one, same as `slimphonic_delay`.
+        let sample_rate = 48_000.0f32;
+        Self {
+            shared: Shared {
+                predelay_ms: AtomicF32::new(DEFAULT_PREDELAY_MS as f32),
+                size: AtomicF32::new(DEFAULT_SIZE as f32),
+                decay_s: AtomicF32::new(DEFAULT_DECAY_S as f32),
+                distance_pct: AtomicF32::new(DEFAULT_DISTANCE_PCT as f32),
+                diffusion_pct: AtomicF32::new(DEFAULT_DIFFUSION_PCT as f32),
+                width_pct: AtomicF32::new(DEFAULT_WIDTH_PCT as f32),
+                mod_rate_hz: AtomicF32::new(DEFAULT_MOD_RATE_HZ as f32),
+                mod_depth_pct: AtomicF32::new(DEFAULT_MOD_DEPTH_PCT as f32),
+                hf_damping_pct: AtomicF32::new(DEFAULT_HF_DAMPING_PCT as f32),
+                lf_damping_pct: AtomicF32::new(DEFAULT_LF_DAMPING_PCT as f32),
+                shimmer_pct: AtomicF32::new(DEFAULT_SHIMMER_PCT as f32),
+                mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate: sample_rate as f64,
+                predelay_l: DelayLine::new(
+                    ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
+                ),
+                predelay_r: DelayLine::new(
+                    ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
+                ),
+                input_diffuser_l: InputDiffuser::new(sample_rate, 67.0, 107.0),
+                input_diffuser_r: InputDiffuser::new(sample_rate, 73.0, 113.0),
+                early_l: EarlyReflections::new(sample_rate),
+                early_r: EarlyReflections::new(sample_rate),
+                tank: Tank::new(sample_rate),
+                pitch_shifter: PitchShifterUp::new(sample_rate),
+                shimmer_feedback: 0.0,
+                predelay_smoother: biquad::OnePoleSmoother::new(
+                    DEFAULT_PREDELAY_MS as f32 * 0.001 * sample_rate,
+                    PREDELAY_SMOOTH_MS,
+                    sample_rate,
+                ),
+                size_smoother: biquad::OnePoleSmoother::new(
+                    DEFAULT_SIZE as f32,
+                    SIZE_SMOOTH_MS,
+                    sample_rate,
+                ),
+                mix_smoother: biquad::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+            }),
+        }
+    }
+}
+
+/// Test conveniences over the split state: the tests drive the DSP
+/// directly, without the C ABI.
+#[cfg(test)]
+impl PluginInstance {
+    fn apply_param_value(&self, param_id: u32, value: f64) {
+        self.shared.apply_param_value(param_id, value)
+    }
+
+    fn activate(&mut self, sample_rate: f64) {
+        self.audio.get_mut().activate(&self.shared, sample_rate)
+    }
+
+    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        self.audio
+            .get_mut()
+            .process_block(&self.shared, in_l, in_r, out_l, out_r)
+    }
+}
+
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -347,12 +414,12 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    instance_of(plugin).activate(sample_rate);
+    audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
     true
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
@@ -361,12 +428,13 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
@@ -382,7 +450,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
         }
     }
 
@@ -403,7 +471,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    inst.process_block(in_l, in_r, out_l, out_r);
+    inst.process_block(shared, in_l, in_r, out_l, out_r);
     CLAP_PROCESS_CONTINUE
 }
 
@@ -592,7 +660,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     match inst.param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -658,7 +726,7 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -715,7 +783,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -732,7 +800,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let mut header = [0u8; 8];
     if !stream_read_exact(stream, &mut header) {
         return false;
@@ -1123,5 +1191,18 @@ mod tests {
         let undamped = late_energy(0.0, 0.0);
         let damped = late_energy(90.0, 90.0);
         assert!(damped < undamped, "heavy HF+LF damping should leave less late-tail energy than no damping at all: damped={damped} undamped={undamped}");
+    }
+}
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
     }
 }

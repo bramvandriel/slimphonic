@@ -2,7 +2,6 @@
 //! X11 embedding only, fixed size (`can_resize` is false), embedded
 //! only (no floating window).
 
-use crate::PluginInstance;
 use clap_abi::*;
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
@@ -79,8 +78,12 @@ fn window_settings() -> egui_baseview::EguiWindowSettings {
         .with_resizable(false)
 }
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The plugin's `clap.gui` state. Only from the `clap.gui` callbacks below,
+/// which CLAP runs on the main thread, one at a time (see
+/// `PluginInstance`'s `Sync` argument), and only once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn gui_of<'a>(plugin: *const ClapPlugin) -> &'a mut Option<GuiState> {
+    &mut *crate::shared_of(plugin).gui.get()
 }
 
 unsafe extern "C" fn is_api_supported(
@@ -115,16 +118,16 @@ unsafe extern "C" fn create(
     if !is_api_supported(plugin, api, is_floating) {
         return false;
     }
-    let inst = instance_of(plugin);
-    if inst.gui.is_none() {
-        inst.gui = Some(GuiState { window: None });
+    let gui = gui_of(plugin);
+    if gui.is_none() {
+        *gui = Some(GuiState { window: None });
     }
     true
 }
 
 unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
     // Dropping `GuiState` tears the embedded window down.
-    instance_of(plugin).gui = None;
+    *gui_of(plugin) = None;
 }
 
 unsafe extern "C" fn set_scale(_plugin: *const ClapPlugin, _scale: f64) -> bool {
@@ -182,17 +185,17 @@ unsafe extern "C" fn set_parent(plugin: *const ClapPlugin, window: *const ClapWi
     if std::ffi::CStr::from_ptr(window.api).to_bytes_with_nul() != CLAP_WINDOW_API_X11 {
         return false;
     }
-    let inst = instance_of(plugin);
-    let Some(gui) = inst.gui.as_mut() else {
+    let Some(gui) = gui_of(plugin).as_mut() else {
         return false;
     };
+    let shared = &crate::shared_of(plugin).shared;
 
     let parent = ClapParentWindow {
         window_id: window.handle,
     };
     let app = PortableGainApp {
-        drive_db: Arc::clone(&inst.drive_db),
-        output_db: Arc::clone(&inst.output_db),
+        drive_db: Arc::clone(&shared.drive_db),
+        output_db: Arc::clone(&shared.output_db),
     };
     let settings = window_settings().with_parent(Some(&parent));
 
@@ -216,16 +219,14 @@ unsafe extern "C" fn suggest_title(_plugin: *const ClapPlugin, _title: *const st
 }
 
 unsafe extern "C" fn show(plugin: *const ClapPlugin) -> bool {
-    let inst = instance_of(plugin);
-    match inst.gui.as_ref().and_then(|g| g.window.as_ref()) {
+    match gui_of(plugin).as_ref().and_then(|g| g.window.as_ref()) {
         Some(win) => win.show().is_ok(),
         None => false,
     }
 }
 
 unsafe extern "C" fn hide(plugin: *const ClapPlugin) -> bool {
-    let inst = instance_of(plugin);
-    match inst.gui.as_ref().and_then(|g| g.window.as_ref()) {
+    match gui_of(plugin).as_ref().and_then(|g| g.window.as_ref()) {
         Some(win) => win.hide().is_ok(),
         None => false,
     }

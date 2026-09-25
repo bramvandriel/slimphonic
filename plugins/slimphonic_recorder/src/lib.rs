@@ -13,7 +13,12 @@
 //! counted as an overrun); a dedicated writer thread drains it into a
 //! hand-rolled 32-bit-float WAV, re-writing the header periodically so a
 //! crash mid-take still leaves a playable file. No WAV crate.
+//!
+//! Main-thread callbacks (`params.*`, the recorder status/control
+//! extensions) touch only the param atomics and `CaptureShared`; the
+//! per-block state is the audio thread's alone (see `PluginInstance`).
 
+use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};
 use std::fs::File;
@@ -369,69 +374,22 @@ fn writer_thread_body(shared: Arc<CaptureShared>) {
 /// The peak meter's release per block: instant attack, timed release.
 const PEAK_DECAY_PER_BLOCK: f32 = 0.01;
 
-struct PluginInstance {
-    sample_rate: u32,
+/// Matches the host's `MAX_BLOCK_FRAMES`; `scratch`'s capacity and a
+/// defensive clamp.
+const MAX_BLOCK_FRAMES: usize = 8192;
+
+/// What both threads touch: atomics (and other `Sync` state) only.
+struct Shared {
     arm: AtomicF32,
     input_mode: AtomicF32,
     punch_in_enabled: AtomicF32,
     punch_in_beat: AtomicF32,
     punch_out_enabled: AtomicF32,
     punch_out_beat: AtomicF32,
-    shared: Arc<CaptureShared>,
-    writer_thread: Option<std::thread::JoinHandle<()>>,
-    /// Audio-thread-only: whether the last block was recording, for
-    /// detecting the transition block.
-    was_recording: bool,
-    /// Reused per-block scratch for the current Input Mode's own
-    /// interleaved samples, sized once so `process()` never allocates.
-    scratch: Vec<f32>,
+    capture: Arc<CaptureShared>,
 }
 
-/// Matches the host's `MAX_BLOCK_FRAMES`; `scratch`'s capacity and a
-/// defensive clamp.
-const MAX_BLOCK_FRAMES: usize = 8192;
-
-impl PluginInstance {
-    fn new() -> Self {
-        let shared = Arc::new(CaptureShared {
-            ring: Mutex::new(VecDeque::with_capacity(RING_CAPACITY_FRAMES)),
-            output_dir: Mutex::new(std::env::temp_dir().join("slimphonic_recordings")),
-            running: AtomicBool::new(true),
-            start_count: AtomicU64::new(0),
-            stop_count: AtomicU64::new(0),
-            frames_captured: AtomicU64::new(0),
-            overrun_count: AtomicU32::new(0),
-            peak_level: AtomicF32::new(0.0),
-            last_take_path: Mutex::new(None),
-            take_channels: AtomicU32::new(2),
-            take_sample_rate: AtomicU32::new(48_000),
-            is_recording: AtomicBool::new(false),
-            sample_rate: AtomicU32::new(48_000),
-            pre_roll: Mutex::new(VecDeque::with_capacity(PRE_ROLL_CAPACITY_SAMPLES)),
-            capture_count: AtomicU64::new(0),
-        });
-        let writer_thread = {
-            let shared = shared.clone();
-            std::thread::Builder::new()
-                .name("slimphonic-recorder-writer".to_string())
-                .spawn(move || writer_thread_body(shared))
-                .ok()
-        };
-        Self {
-            sample_rate: 48_000,
-            arm: AtomicF32::new(0.0),
-            input_mode: AtomicF32::new(0.0),
-            punch_in_enabled: AtomicF32::new(0.0),
-            punch_in_beat: AtomicF32::new(0.0),
-            punch_out_enabled: AtomicF32::new(0.0),
-            punch_out_beat: AtomicF32::new(0.0),
-            shared,
-            writer_thread,
-            was_recording: false,
-            scratch: Vec::with_capacity(MAX_BLOCK_FRAMES * 2),
-        }
-    }
-
+impl Shared {
     fn apply_param_value(&self, param_id: u32, value: f64) {
         match param_id {
             PARAM_ARM => self.arm.set(value as f32),
@@ -456,32 +414,112 @@ impl PluginInstance {
         }
     }
 
+    fn stop_take(&self) {
+        self.capture.stop_count.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: u32,
+    /// Audio-thread-only: whether the last block was recording, for
+    /// detecting the transition block.
+    was_recording: bool,
+    /// Reused per-block scratch for the current Input Mode's own
+    /// interleaved samples, sized once so `process()` never allocates.
+    scratch: Vec<f32>,
+}
+
+impl AudioState {
     /// Begins a take: sets the channel count/rate, resets the frame
     /// counter, bumps `start_count`.
-    fn start_take(&mut self) {
-        let mode = InputMode::from_param_value(self.input_mode.get());
-        self.shared
+    fn start_take(&mut self, shared: &Shared) {
+        let mode = InputMode::from_param_value(shared.input_mode.get());
+        shared
+            .capture
             .take_channels
             .store(mode.channels() as u32, Ordering::Relaxed);
-        self.shared
+        shared
+            .capture
             .take_sample_rate
             .store(self.sample_rate, Ordering::Relaxed);
-        self.shared.frames_captured.store(0, Ordering::Relaxed);
+        shared.capture.frames_captured.store(0, Ordering::Relaxed);
         // Reset per take: an old overrun used to stay displayed forever.
-        self.shared.overrun_count.store(0, Ordering::Relaxed);
-        self.shared.start_count.fetch_add(1, Ordering::Release);
+        shared.capture.overrun_count.store(0, Ordering::Relaxed);
+        shared.capture.start_count.fetch_add(1, Ordering::Release);
     }
+}
 
-    fn stop_take(&mut self) {
-        self.shared.stop_count.fetch_add(1, Ordering::Release);
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed.
+struct PluginInstance {
+    writer_thread: Option<std::thread::JoinHandle<()>>,
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `shared` is the param atomics plus `CaptureShared` (atomics and
+// `Mutex`es), all `Sync`; the writer thread holds only its own `Arc` of
+// `CaptureShared`. `audio` is only ever dereferenced through `audio_of`, and
+// only from `process` and `reset` (audio thread) or
+// `activate`/`deactivate`/`destroy` (main thread, while no processing can
+// happen); CLAP never runs two of those at once, so at most one
+// `&mut AudioState` exists. The main-thread callbacks that may run alongside
+// `process` (`params.*`, the recorder status/control extensions) read and
+// write only `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+impl PluginInstance {
+    fn new() -> Self {
+        let capture = Arc::new(CaptureShared {
+            ring: Mutex::new(VecDeque::with_capacity(RING_CAPACITY_FRAMES)),
+            output_dir: Mutex::new(std::env::temp_dir().join("slimphonic_recordings")),
+            running: AtomicBool::new(true),
+            start_count: AtomicU64::new(0),
+            stop_count: AtomicU64::new(0),
+            frames_captured: AtomicU64::new(0),
+            overrun_count: AtomicU32::new(0),
+            peak_level: AtomicF32::new(0.0),
+            last_take_path: Mutex::new(None),
+            take_channels: AtomicU32::new(2),
+            take_sample_rate: AtomicU32::new(48_000),
+            is_recording: AtomicBool::new(false),
+            sample_rate: AtomicU32::new(48_000),
+            pre_roll: Mutex::new(VecDeque::with_capacity(PRE_ROLL_CAPACITY_SAMPLES)),
+            capture_count: AtomicU64::new(0),
+        });
+        let writer_thread = {
+            let capture = capture.clone();
+            std::thread::Builder::new()
+                .name("slimphonic-recorder-writer".to_string())
+                .spawn(move || writer_thread_body(capture))
+                .ok()
+        };
+        Self {
+            writer_thread,
+            shared: Shared {
+                arm: AtomicF32::new(0.0),
+                input_mode: AtomicF32::new(0.0),
+                punch_in_enabled: AtomicF32::new(0.0),
+                punch_in_beat: AtomicF32::new(0.0),
+                punch_out_enabled: AtomicF32::new(0.0),
+                punch_out_beat: AtomicF32::new(0.0),
+                capture,
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate: 48_000,
+                was_recording: false,
+                scratch: Vec::with_capacity(MAX_BLOCK_FRAMES * 2),
+            }),
+        }
     }
 }
 
 impl Drop for PluginInstance {
     fn drop(&mut self) {
         // Finalize any take in progress before the writer thread exits.
-        self.stop_take();
-        self.shared.running.store(false, Ordering::Relaxed);
+        self.shared.stop_take();
+        self.shared.capture.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.writer_thread.take() {
             // Bounded by the poll interval plus a flush; main thread only.
             let _ = handle.join();
@@ -491,8 +529,16 @@ impl Drop for PluginInstance {
 
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -511,9 +557,11 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as u32;
-    inst.shared
+    shared
+        .capture
         .sample_rate
         .store(inst.sample_rate, Ordering::Relaxed);
     true
@@ -528,7 +576,8 @@ unsafe extern "C" fn plugin_reset(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
@@ -544,7 +593,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
         }
     }
 
@@ -591,11 +640,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     for i in 0..frame_count {
         peak = peak.max(in_l[i].abs()).max(in_r[i].abs());
     }
-    let decayed = (inst.shared.peak_level.get() - PEAK_DECAY_PER_BLOCK).max(0.0);
-    inst.shared.peak_level.set(peak.max(decayed));
+    let decayed = (shared.capture.peak_level.get() - PEAK_DECAY_PER_BLOCK).max(0.0);
+    shared.capture.peak_level.set(peak.max(decayed));
 
     // The "Capture" pre-roll, always rolling; best-effort `try_lock`.
-    if let Ok(mut pre_roll) = inst.shared.pre_roll.try_lock() {
+    if let Ok(mut pre_roll) = shared.capture.pre_roll.try_lock() {
         for i in 0..frame_count {
             pre_roll.push_back(in_l[i]);
             pre_roll.push_back(in_r[i]);
@@ -607,26 +656,27 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
     // The arm/sync model: no edge detection beyond "did this change since
     // last block"; punch-in/out layer on as two more gates.
-    let armed = inst.arm.get() >= 0.5;
+    let armed = shared.arm.get() >= 0.5;
     let punch_in_ok =
-        inst.punch_in_enabled.get() < 0.5 || song_pos_beats >= inst.punch_in_beat.get() as f64;
+        shared.punch_in_enabled.get() < 0.5 || song_pos_beats >= shared.punch_in_beat.get() as f64;
     let punch_out_ok =
-        inst.punch_out_enabled.get() < 0.5 || song_pos_beats < inst.punch_out_beat.get() as f64;
+        shared.punch_out_enabled.get() < 0.5 || song_pos_beats < shared.punch_out_beat.get() as f64;
     let should_record = armed && is_playing && punch_in_ok && punch_out_ok;
     if should_record != inst.was_recording {
         if should_record {
-            inst.start_take();
+            inst.start_take(shared);
         } else {
-            inst.stop_take();
+            shared.stop_take();
         }
         inst.was_recording = should_record;
-        inst.shared
+        shared
+            .capture
             .is_recording
             .store(should_record, Ordering::Relaxed);
     }
 
     if should_record {
-        let mode = InputMode::from_param_value(inst.input_mode.get());
+        let mode = InputMode::from_param_value(shared.input_mode.get());
         inst.scratch.clear();
         match mode {
             InputMode::Stereo => {
@@ -645,15 +695,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
         // Never blocks: a failed `try_lock` or a full ring drops this block
         // and counts it.
-        match inst.shared.ring.try_lock() {
+        match shared.capture.ring.try_lock() {
             Ok(mut ring) if ring.len() + inst.scratch.len() <= RING_CAPACITY_FRAMES * 2 => {
                 ring.extend(inst.scratch.iter().copied());
-                inst.shared
+                shared
+                    .capture
                     .frames_captured
                     .fetch_add(frame_count as u64, Ordering::Relaxed);
             }
             _ => {
-                inst.shared.overrun_count.fetch_add(1, Ordering::Relaxed);
+                shared.capture.overrun_count.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -777,7 +828,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     match inst.param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -855,7 +906,7 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -886,11 +937,11 @@ unsafe extern "C" fn recorder_status_get(
     if out.is_null() {
         return false;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let armed = inst.arm.get() >= 0.5;
-    // `shared.is_recording`, not `inst.was_recording`: this is a
-    // main-thread call.
-    let state = if inst.shared.is_recording.load(Ordering::Relaxed) {
+    // `capture.is_recording`, not the audio state's `was_recording`: this
+    // is a main-thread call.
+    let state = if inst.capture.is_recording.load(Ordering::Relaxed) {
         2
     } else if armed {
         1
@@ -899,9 +950,9 @@ unsafe extern "C" fn recorder_status_get(
     };
     *out = ClapRecorderStatus {
         state,
-        frames_captured: inst.shared.frames_captured.load(Ordering::Relaxed),
-        peak_level: inst.shared.peak_level.get(),
-        overrun_count: inst.shared.overrun_count.load(Ordering::Relaxed),
+        frames_captured: inst.capture.frames_captured.load(Ordering::Relaxed),
+        peak_level: inst.capture.peak_level.get(),
+        overrun_count: inst.capture.overrun_count.load(Ordering::Relaxed),
         pre_roll_seconds: PRE_ROLL_SECONDS as f32,
     };
     true
@@ -912,8 +963,8 @@ unsafe extern "C" fn recorder_status_get_last_take_path(
     out_buf: *mut u8,
     out_size: u32,
 ) -> u32 {
-    let inst = instance_of(plugin);
-    let Some(path) = inst.shared.last_take_path.lock().unwrap().clone() else {
+    let inst = &shared_of(plugin).shared;
+    let Some(path) = inst.capture.last_take_path.lock().unwrap().clone() else {
         return 0;
     };
     let text = path.to_string_lossy();
@@ -943,17 +994,17 @@ unsafe extern "C" fn recorder_control_set_output_dir(
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    let inst = instance_of(plugin);
-    *inst.shared.output_dir.lock().unwrap() = PathBuf::from(text);
+    let inst = &shared_of(plugin).shared;
+    *inst.capture.output_dir.lock().unwrap() = PathBuf::from(text);
     true
 }
 
 unsafe extern "C" fn recorder_control_capture_now(plugin: *const ClapPlugin) -> bool {
-    let inst = instance_of(plugin);
-    if inst.shared.is_recording.load(Ordering::Relaxed) {
+    let inst = &shared_of(plugin).shared;
+    if inst.capture.is_recording.load(Ordering::Relaxed) {
         return false;
     }
-    inst.shared.capture_count.fetch_add(1, Ordering::Release);
+    inst.capture.capture_count.fetch_add(1, Ordering::Release);
     true
 }
 
@@ -1087,3 +1138,16 @@ static clap_entry: ClapPluginEntry = ClapPluginEntry {
     deinit: entry_deinit,
     get_factory: entry_get_factory,
 };
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
+    }
+}

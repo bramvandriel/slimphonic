@@ -16,6 +16,9 @@ clap_abi = { path = "../../crates/clap_abi" }
 delay_line = { path = "../../crates/delay_line" }
 mix_law = { path = "../../crates/mix_law" }
 
+[dev-dependencies]
+clap_test_host = { path = "../../crates/clap_test_host" }
+
 [profile.release]
 opt-level = 2
 lto = true

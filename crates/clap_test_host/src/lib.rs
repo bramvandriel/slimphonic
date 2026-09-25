@@ -320,11 +320,16 @@ unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n
 /// The shared concurrency test. One thread runs `process` (a decaying
 /// noise input for an effect, a note every few blocks for an instrument,
 /// a `reset` now and then) for `duration`, asserting every output sample
-/// is finite. Meanwhile this thread alternates loading two states — the
-/// defaults, and every parameter moved to 70 % of its range via
-/// `params.flush` — while also saving, reading every param and the
-/// latency, and servicing `on_main_thread`. At the end the plugin's own
-/// `state_save` must equal the last state loaded.
+/// is finite. Meanwhile this thread alternates between two states — the
+/// defaults, and every parameter moved to 70 % of its range — loaded with
+/// `state_load` (or, for a plugin without `clap.state`, applied with
+/// `params.flush`), while also saving, reading every param and the
+/// latency, and servicing `on_main_thread`. At the end the plugin's state
+/// (its `state_save`, or every param value) must equal the last state
+/// loaded. That `params.flush` fallback runs on this thread while
+/// `process` runs, which is deliberately stricter than the spec (an active
+/// plugin's flush belongs on the audio thread): a plugin whose flush only
+/// writes atomics passes either way.
 pub fn process_while_loading_states(
     entry: &ClapPluginEntry,
     plugin_id: &CStr,
@@ -332,18 +337,25 @@ pub fn process_while_loading_states(
     duration: Duration,
 ) {
     let plugin = Arc::new(TestPlugin::new(entry, plugin_id));
-    let defaults = plugin.save().expect("the plugin saves its state");
-    let moved: Vec<(u32, f64)> = plugin
-        .params()
+    let params = plugin.params();
+    let defaults: Vec<(u32, f64)> = params
+        .iter()
+        .map(|&(id, _, _)| (id, plugin.get_value(id).expect("get_value")))
+        .collect();
+    let moved: Vec<(u32, f64)> = params
         .iter()
         .map(|&(id, min, max)| (id, min + (max - min) * 0.7))
         .collect();
+    let default_state = plugin.save();
     plugin.flush_values(&moved);
-    let changed = plugin.save().expect("the plugin saves its state");
-    assert_ne!(
-        defaults, changed,
-        "moving every param must change the state"
-    );
+    let moved_state = plugin.save();
+    if let (Some(a), Some(b)) = (&default_state, &moved_state) {
+        assert_ne!(a, b, "moving every param must change the state");
+    }
+    let load = |moved_wanted: bool| match (&default_state, &moved_state) {
+        (Some(a), Some(b)) => assert!(plugin.load(if moved_wanted { b } else { a }), "state_load"),
+        _ => plugin.flush_values(if moved_wanted { &moved } else { &defaults }),
+    };
 
     let stop = Arc::new(AtomicBool::new(false));
     let audio = {
@@ -382,15 +394,9 @@ pub fn process_while_loading_states(
     };
 
     let deadline = Instant::now() + duration;
-    let params = plugin.params();
     let mut loads = 0u32;
     while Instant::now() < deadline {
-        let state = if loads.is_multiple_of(2) {
-            &changed
-        } else {
-            &defaults
-        };
-        assert!(plugin.load(state), "state_load");
+        load(loads.is_multiple_of(2));
         loads += 1;
         let _ = plugin.save();
         for &(id, _, _) in &params {
@@ -399,7 +405,7 @@ pub fn process_while_loading_states(
         let _ = plugin.latency();
         plugin.on_main_thread();
     }
-    assert!(plugin.load(&changed), "state_load");
+    load(true);
     stop.store(true, Ordering::Relaxed);
     let blocks = audio.join().expect("the process thread panicked");
     plugin.on_main_thread();
@@ -409,9 +415,20 @@ pub fn process_while_loading_states(
         "the process thread really ran ({blocks} blocks)"
     );
     assert!(loads > 10, "the main thread really loaded ({loads} loads)");
-    assert_eq!(
-        plugin.save().expect("save"),
-        changed,
-        "the final state is the last one loaded"
-    );
+    match &moved_state {
+        Some(moved_state) => assert_eq!(
+            &plugin.save().expect("save"),
+            moved_state,
+            "the final state is the last one loaded"
+        ),
+        None => {
+            for &(id, value) in &moved {
+                let now = plugin.get_value(id).expect("get_value");
+                assert!(
+                    (now - value).abs() < 1e-3,
+                    "param {id} is {now}, the last value set was {value}"
+                );
+            }
+        }
+    }
 }

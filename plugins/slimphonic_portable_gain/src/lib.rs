@@ -10,11 +10,16 @@
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphonic_portable_gain.so portable_gain.clap
+//!
+//! `process` and the `clap.gui` callbacks share only the two param
+//! atomics; the DSP state is the audio thread's alone and the GUI state the
+//! main thread's (see `PluginInstance`).
 
 mod gui;
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::Arc;
 use waveshaping::{Adaa, TanhSaturate};
@@ -47,62 +52,15 @@ pub(crate) fn db_to_linear(db: f32) -> f32 {
 
 const MAX_BLOCK_FRAMES: usize = 8192;
 
-struct PluginInstance {
-    #[allow(dead_code)]
-    host: *const ClapHost,
-    sample_rate: f64,
-
+/// What both threads touch: atomics (and other `Sync` state) only.
+struct Shared {
     // `Arc`, so the GUI (on baseview's event loop thread) holds handles to
     // the same atomics the audio thread reads: no locks, no queue.
     drive_db: Arc<AtomicF32>,
     output_db: Arc<AtomicF32>,
-
-    left: Adaa<TanhSaturate>,
-    right: Adaa<TanhSaturate>,
-    drive_smoother: OnePoleSmoother,
-    output_smoother: OnePoleSmoother,
-
-    gui: Option<gui::GuiState>,
 }
 
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        let sample_rate = 48_000.0f32;
-        Self {
-            host,
-            sample_rate: sample_rate as f64,
-            drive_db: Arc::new(AtomicF32::new(DEFAULT_DRIVE_DB as f32)),
-            output_db: Arc::new(AtomicF32::new(DEFAULT_OUTPUT_DB as f32)),
-            left: Adaa::new(TanhSaturate),
-            right: Adaa::new(TanhSaturate),
-            drive_smoother: OnePoleSmoother::new(
-                DEFAULT_DRIVE_DB as f32,
-                DRIVE_SMOOTH_MS,
-                sample_rate,
-            ),
-            output_smoother: OnePoleSmoother::new(
-                DEFAULT_OUTPUT_DB as f32,
-                OUTPUT_SMOOTH_MS,
-                sample_rate,
-            ),
-            gui: None,
-        }
-    }
-
-    fn activate(&mut self, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        self.left = Adaa::new(TanhSaturate);
-        self.right = Adaa::new(TanhSaturate);
-        self.drive_smoother = OnePoleSmoother::new(self.drive_db.get(), DRIVE_SMOOTH_MS, sr);
-        self.output_smoother = OnePoleSmoother::new(self.output_db.get(), OUTPUT_SMOOTH_MS, sr);
-    }
-
-    fn deactivate(&mut self) {
-        self.left.reset();
-        self.right.reset();
-    }
-
+impl Shared {
     fn apply_param_value(&self, id: u32, value: f64) {
         match id {
             PARAM_DRIVE_DB => self.drive_db.set(value as f32),
@@ -118,15 +76,50 @@ impl PluginInstance {
             _ => return None,
         })
     }
+}
 
-    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f64,
+
+    left: Adaa<TanhSaturate>,
+    right: Adaa<TanhSaturate>,
+    drive_smoother: OnePoleSmoother,
+    output_smoother: OnePoleSmoother,
+}
+
+impl AudioState {
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        self.sample_rate = sample_rate.max(1.0);
+        let sr = self.sample_rate as f32;
+        self.left = Adaa::new(TanhSaturate);
+        self.right = Adaa::new(TanhSaturate);
+        self.drive_smoother = OnePoleSmoother::new(shared.drive_db.get(), DRIVE_SMOOTH_MS, sr);
+        self.output_smoother = OnePoleSmoother::new(shared.output_db.get(), OUTPUT_SMOOTH_MS, sr);
+    }
+
+    fn deactivate(&mut self) {
+        self.left.reset();
+        self.right.reset();
+    }
+
+    fn process_block(
+        &mut self,
+        shared: &Shared,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         self.drive_smoother.set_target(
-            self.drive_db
+            shared
+                .drive_db
                 .get()
                 .clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32),
         );
         self.output_smoother.set_target(
-            self.output_db
+            shared
+                .output_db
                 .get()
                 .clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32),
         );
@@ -141,10 +134,94 @@ impl PluginInstance {
     }
 }
 
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed.
+struct PluginInstance {
+    #[allow(dead_code)]
+    host: *const ClapHost,
+
+    /// `clap.gui` state: main thread only, reached through `gui::gui_of`.
+    gui: UnsafeCell<Option<gui::GuiState>>,
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `host` is never dereferenced. `shared` is atomics only (the GUI's
+// event-loop thread holds its own `Arc`s of the two it edits). `audio` is only
+// ever dereferenced through `audio_of`, and only from `process` and `reset`
+// (audio thread) or `activate`/`deactivate`/`destroy` (main thread, while no
+// processing can happen); CLAP never runs two of those at once, so at most one
+// `&mut AudioState` exists. The main-thread callbacks that may run alongside
+// `process` (`params.*`, `state.*`) read and write only `shared`. `gui` is
+// only dereferenced through `gui::gui_of`, from the `clap.gui` callbacks,
+// which CLAP runs on the main thread, one at a time; they read `shared`, never
+// `audio`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+impl PluginInstance {
+    fn new(host: *const ClapHost) -> Self {
+        let sample_rate = 48_000.0f32;
+        Self {
+            host,
+            gui: UnsafeCell::new(None),
+            shared: Shared {
+                drive_db: Arc::new(AtomicF32::new(DEFAULT_DRIVE_DB as f32)),
+                output_db: Arc::new(AtomicF32::new(DEFAULT_OUTPUT_DB as f32)),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate: sample_rate as f64,
+                left: Adaa::new(TanhSaturate),
+                right: Adaa::new(TanhSaturate),
+                drive_smoother: OnePoleSmoother::new(
+                    DEFAULT_DRIVE_DB as f32,
+                    DRIVE_SMOOTH_MS,
+                    sample_rate,
+                ),
+                output_smoother: OnePoleSmoother::new(
+                    DEFAULT_OUTPUT_DB as f32,
+                    OUTPUT_SMOOTH_MS,
+                    sample_rate,
+                ),
+            }),
+        }
+    }
+}
+
+/// Test conveniences over the split state: the tests drive the DSP
+/// directly, without the C ABI.
+#[cfg(test)]
+impl PluginInstance {
+    fn apply_param_value(&self, id: u32, value: f64) {
+        self.shared.apply_param_value(id, value)
+    }
+
+    fn param_value(&self, id: u32) -> Option<f64> {
+        self.shared.param_value(id)
+    }
+
+    fn activate(&mut self, sample_rate: f64) {
+        self.audio.get_mut().activate(&self.shared, sample_rate)
+    }
+
+    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        self.audio
+            .get_mut()
+            .process_block(&self.shared, in_l, in_r, out_l, out_r)
+    }
+}
+
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -163,12 +240,12 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    instance_of(plugin).activate(sample_rate);
+    audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
     true
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
@@ -177,12 +254,13 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
@@ -198,7 +276,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
         }
     }
 
@@ -219,7 +297,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    inst.process_block(in_l, in_r, out_l, out_r);
+    inst.process_block(shared, in_l, in_r, out_l, out_r);
     CLAP_PROCESS_CONTINUE
 }
 
@@ -329,7 +407,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     match inst.param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -390,7 +468,7 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -447,7 +525,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -464,7 +542,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let mut header = [0u8; 8];
     if !stream_read_exact(stream, &mut header) {
         return false;
@@ -695,5 +773,18 @@ mod tests {
         }
         assert_eq!(loaded.param_value(PARAM_DRIVE_DB), Some(12.0));
         assert_eq!(loaded.param_value(PARAM_OUTPUT_DB), Some(-3.0));
+    }
+}
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
     }
 }

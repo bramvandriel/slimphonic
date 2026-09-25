@@ -11,6 +11,10 @@
 //! Every parameter is a plain atomic read fresh each block; the one
 //! allocation is switching Character or Custom Curve mode
 //! (`dsp::ActiveCurve::switch_to`), a rare user-initiated event.
+//!
+//! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
+//! only atomics; the DSP state is the audio thread's alone (see
+//! `PluginInstance`).
 
 mod dsp;
 
@@ -20,7 +24,9 @@ use dsp::{
     Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel,
     CUSTOM_CURVE_POINT_COUNT,
 };
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 // Parameter identity
 
@@ -72,9 +78,11 @@ const RMS_TIME_CONSTANT_MS: f32 = 300.0;
 
 const MAX_BLOCK_FRAMES: usize = 8192;
 
-struct PluginInstance {
-    sample_rate: f64,
-
+/// What both threads touch: atomics (and other `Sync` state) only.
+struct Shared {
+    /// The latency in effect, published by `activate` and `process` for
+    /// `latency.get` (main thread).
+    latency: AtomicU32,
     character: AtomicF32,
     drive_db: AtomicF32,
     tone: AtomicF32,
@@ -87,94 +95,9 @@ struct PluginInstance {
     custom_tension: AtomicF32,
     custom_point_value: [AtomicF32; CUSTOM_CURVE_POINT_COUNT],
     custom_point_kind: [AtomicF32; CUSTOM_CURVE_POINT_COUNT],
-
-    left: SaturationChannel,
-    right: SaturationChannel,
-    /// Which curve `left`/`right` wrap, so a switch (and its allocation)
-    /// only happens on an actual change.
-    current_curve_kind: CurveKind,
-
-    drive_smoother: OnePoleSmoother,
-    output_smoother: OnePoleSmoother,
-    mix_smoother: OnePoleSmoother,
-    auto_gain_smoother: OnePoleSmoother,
-    dry_rms: RmsFollower,
-    wet_rms: RmsFollower,
 }
 
-impl PluginInstance {
-    fn new() -> Self {
-        // A placeholder rate; real sizing happens in `activate()`.
-        let sample_rate = 48_000.0f32;
-        let default_kind =
-            CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
-        Self {
-            sample_rate: sample_rate as f64,
-            character: AtomicF32::new(DEFAULT_CHARACTER as f32),
-            drive_db: AtomicF32::new(DEFAULT_DRIVE_DB as f32),
-            tone: AtomicF32::new(0.0),
-            mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
-            output_db: AtomicF32::new(0.0),
-            auto_gain: AtomicF32::new(0.0),
-            punish: AtomicF32::new(0.0),
-            oversampling: AtomicF32::new(DEFAULT_OVERSAMPLING as f32),
-            custom_enabled: AtomicF32::new(0.0),
-            custom_tension: AtomicF32::new(0.0),
-            // Identity defaults: each point's value equals its time, so a
-            // fresh Custom curve is a pass-through line.
-            custom_point_value: std::array::from_fn(|i| {
-                AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
-            }),
-            custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
-            left: SaturationChannel::new(sample_rate, default_kind),
-            right: SaturationChannel::new(sample_rate, default_kind),
-            current_curve_kind: default_kind,
-            drive_smoother: OnePoleSmoother::new(
-                DEFAULT_DRIVE_DB as f32,
-                DRIVE_SMOOTH_MS,
-                sample_rate,
-            ),
-            output_smoother: OnePoleSmoother::new(0.0, OUTPUT_SMOOTH_MS, sample_rate),
-            mix_smoother: OnePoleSmoother::new(
-                (DEFAULT_MIX_PCT / 100.0) as f32,
-                MIX_SMOOTH_MS,
-                sample_rate,
-            ),
-            auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
-            dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
-            wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
-        }
-    }
-
-    fn activate(&mut self, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        let kind = CurveKind::resolve(
-            Character::from_param(self.character.get()),
-            self.custom_enabled.get() >= 0.5,
-        );
-        self.left = SaturationChannel::new(sr, kind);
-        self.right = SaturationChannel::new(sr, kind);
-        self.current_curve_kind = kind;
-        self.drive_smoother = OnePoleSmoother::new(self.drive_db.get(), DRIVE_SMOOTH_MS, sr);
-        self.output_smoother = OnePoleSmoother::new(self.output_db.get(), OUTPUT_SMOOTH_MS, sr);
-        self.mix_smoother = OnePoleSmoother::new(
-            (self.mix_pct.get() / 100.0).clamp(0.0, 1.0),
-            MIX_SMOOTH_MS,
-            sr,
-        );
-        self.auto_gain_smoother = OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sr);
-        self.dry_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
-        self.wet_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
-    }
-
-    fn deactivate(&mut self) {
-        self.left.reset();
-        self.right.reset();
-        self.dry_rms.reset();
-        self.wet_rms.reset();
-    }
-
+impl Shared {
     fn apply_param_value(&self, id: u32, value: f64) {
         match id {
             PARAM_CHARACTER => self.character.set(value as f32),
@@ -232,17 +155,72 @@ impl PluginInstance {
             _ => return None,
         })
     }
+}
 
-    /// The reported `clap.latency`: zero unless oversampling is engaged.
-    fn current_latency_samples(&self) -> u32 {
-        OversamplingMode::from_param(self.oversampling.get()).latency_samples()
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f64,
+
+    left: SaturationChannel,
+    right: SaturationChannel,
+    /// Which curve `left`/`right` wrap, so a switch (and its allocation)
+    /// only happens on an actual change.
+    current_curve_kind: CurveKind,
+
+    drive_smoother: OnePoleSmoother,
+    output_smoother: OnePoleSmoother,
+    mix_smoother: OnePoleSmoother,
+    auto_gain_smoother: OnePoleSmoother,
+    dry_rms: RmsFollower,
+    wet_rms: RmsFollower,
+}
+
+impl AudioState {
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        self.sample_rate = sample_rate.max(1.0);
+        let sr = self.sample_rate as f32;
+        let kind = CurveKind::resolve(
+            Character::from_param(shared.character.get()),
+            shared.custom_enabled.get() >= 0.5,
+        );
+        self.left = SaturationChannel::new(sr, kind);
+        self.right = SaturationChannel::new(sr, kind);
+        self.current_curve_kind = kind;
+        self.drive_smoother = OnePoleSmoother::new(shared.drive_db.get(), DRIVE_SMOOTH_MS, sr);
+        self.output_smoother = OnePoleSmoother::new(shared.output_db.get(), OUTPUT_SMOOTH_MS, sr);
+        self.mix_smoother = OnePoleSmoother::new(
+            (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
+            MIX_SMOOTH_MS,
+            sr,
+        );
+        self.auto_gain_smoother = OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sr);
+        self.dry_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
+        self.wet_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
+        shared.latency.store(
+            OversamplingMode::from_param(shared.oversampling.get()).latency_samples(),
+            Ordering::Relaxed,
+        );
+    }
+
+    fn deactivate(&mut self) {
+        self.left.reset();
+        self.right.reset();
+        self.dry_rms.reset();
+        self.wet_rms.reset();
     }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
-    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+    fn process_block(
+        &mut self,
+        shared: &Shared,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         let sr = self.sample_rate as f32;
-        let character = Character::from_param(self.character.get());
-        let custom_enabled = self.custom_enabled.get() >= 0.5;
+        let character = Character::from_param(shared.character.get());
+        let custom_enabled = shared.custom_enabled.get() >= 0.5;
         let desired_kind = CurveKind::resolve(character, custom_enabled);
         if desired_kind != self.current_curve_kind {
             self.left.curve.switch_to(desired_kind);
@@ -253,17 +231,17 @@ impl PluginInstance {
 
         if custom_enabled {
             let values: [f32; CUSTOM_CURVE_POINT_COUNT] =
-                std::array::from_fn(|i| self.custom_point_value[i].get());
+                std::array::from_fn(|i| shared.custom_point_value[i].get());
             let kinds: [bool; CUSTOM_CURVE_POINT_COUNT] =
-                std::array::from_fn(|i| self.custom_point_kind[i].get() >= 0.5);
-            let tension = self.custom_tension.get().clamp(-1.0, 1.0);
+                std::array::from_fn(|i| shared.custom_point_kind[i].get() >= 0.5);
+            let tension = shared.custom_tension.get().clamp(-1.0, 1.0);
             let points = dsp::build_custom_points(&values, &kinds, tension);
             self.left.curve.rebuild_custom(&points);
             self.right.curve.rebuild_custom(&points);
         }
 
-        let punish = self.punish.get() >= 0.5;
-        let drive_db_target = self
+        let punish = shared.punish.get() >= 0.5;
+        let drive_db_target = shared
             .drive_db
             .get()
             .clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32)
@@ -274,23 +252,28 @@ impl PluginInstance {
             };
         self.drive_smoother.set_target(drive_db_target);
         self.output_smoother.set_target(
-            self.output_db
+            shared
+                .output_db
                 .get()
                 .clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32),
         );
         self.mix_smoother
-            .set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+            .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
-        let oversampling = OversamplingMode::from_param(self.oversampling.get());
+        let oversampling = OversamplingMode::from_param(shared.oversampling.get());
+        // Zero unless oversampling is engaged.
+        shared
+            .latency
+            .store(oversampling.latency_samples(), Ordering::Relaxed);
         let needs_dc_block = if custom_enabled {
             true
         } else {
             character.needs_dc_block()
         };
-        let auto_gain_on = self.auto_gain.get() >= 0.5;
+        let auto_gain_on = shared.auto_gain.get() >= 0.5;
 
         // Tone coefficients once per block, a shape control.
-        let (lo_coeffs, hi_coeffs) = dsp::tone_shelf_coeffs(self.tone.get(), sr);
+        let (lo_coeffs, hi_coeffs) = dsp::tone_shelf_coeffs(shared.tone.get(), sr);
         self.left.tone_lo_shelf.set_coeffs(lo_coeffs);
         self.right.tone_lo_shelf.set_coeffs(lo_coeffs);
         self.left.tone_hi_shelf.set_coeffs(hi_coeffs);
@@ -299,7 +282,7 @@ impl PluginInstance {
         // Crush's bit depth/downsample factor are driven by Drive, applied in
         // place via `set_params` so there's no click at the block boundary.
         if is_crush {
-            let drive_norm = (self.drive_db.get() / DRIVE_MAX_DB as f32).clamp(0.0, 1.0);
+            let drive_norm = (shared.drive_db.get() / DRIVE_MAX_DB as f32).clamp(0.0, 1.0);
             let bit_depth = 16.0 - drive_norm * 13.0;
             let downsample = 1 + (drive_norm * 15.0) as u32;
             self.left.bitcrusher.set_params(bit_depth, downsample);
@@ -366,10 +349,111 @@ impl PluginInstance {
     }
 }
 
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed.
+struct PluginInstance {
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `shared` is atomics only. `audio` is only ever dereferenced through
+// `audio_of`, and only from `process` and `reset` (audio thread) or
+// `activate`/`deactivate`/`destroy` (main thread, while no processing can
+// happen); CLAP never runs two of those at once, so at most one
+// `&mut AudioState` exists. The main-thread callbacks that may run alongside
+// `process` (`params.*`, `state.*`, `latency.get`) read and write only
+// `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+impl PluginInstance {
+    fn new() -> Self {
+        // A placeholder rate; real sizing happens in `activate()`.
+        let sample_rate = 48_000.0f32;
+        let default_kind =
+            CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
+        Self {
+            shared: Shared {
+                latency: AtomicU32::new(0),
+                character: AtomicF32::new(DEFAULT_CHARACTER as f32),
+                drive_db: AtomicF32::new(DEFAULT_DRIVE_DB as f32),
+                tone: AtomicF32::new(0.0),
+                mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
+                output_db: AtomicF32::new(0.0),
+                auto_gain: AtomicF32::new(0.0),
+                punish: AtomicF32::new(0.0),
+                oversampling: AtomicF32::new(DEFAULT_OVERSAMPLING as f32),
+                custom_enabled: AtomicF32::new(0.0),
+                custom_tension: AtomicF32::new(0.0),
+                // Identity defaults: each point's value equals its time, so a
+                // fresh Custom curve is a pass-through line.
+                custom_point_value: std::array::from_fn(|i| {
+                    AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
+                }),
+                custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate: sample_rate as f64,
+                left: SaturationChannel::new(sample_rate, default_kind),
+                right: SaturationChannel::new(sample_rate, default_kind),
+                current_curve_kind: default_kind,
+                drive_smoother: OnePoleSmoother::new(
+                    DEFAULT_DRIVE_DB as f32,
+                    DRIVE_SMOOTH_MS,
+                    sample_rate,
+                ),
+                output_smoother: OnePoleSmoother::new(0.0, OUTPUT_SMOOTH_MS, sample_rate),
+                mix_smoother: OnePoleSmoother::new(
+                    (DEFAULT_MIX_PCT / 100.0) as f32,
+                    MIX_SMOOTH_MS,
+                    sample_rate,
+                ),
+                auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
+                dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
+                wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
+            }),
+        }
+    }
+}
+
+/// Test conveniences over the split state: the tests drive the DSP
+/// directly, without the C ABI.
+#[cfg(test)]
+impl PluginInstance {
+    fn apply_param_value(&self, id: u32, value: f64) {
+        self.shared.apply_param_value(id, value)
+    }
+
+    fn param_value(&self, id: u32) -> Option<f64> {
+        self.shared.param_value(id)
+    }
+
+    fn current_latency_samples(&self) -> u32 {
+        self.shared.latency.load(Ordering::Relaxed)
+    }
+
+    fn activate(&mut self, sample_rate: f64) {
+        self.audio.get_mut().activate(&self.shared, sample_rate)
+    }
+
+    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        self.audio
+            .get_mut()
+            .process_block(&self.shared, in_l, in_r, out_l, out_r)
+    }
+}
+
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -388,12 +472,12 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    instance_of(plugin).activate(sample_rate);
+    audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
     true
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
@@ -402,12 +486,13 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
@@ -423,7 +508,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
         }
     }
 
@@ -444,7 +529,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    inst.process_block(in_l, in_r, out_l, out_r);
+    inst.process_block(shared, in_l, in_r, out_l, out_r);
     CLAP_PROCESS_CONTINUE
 }
 
@@ -510,7 +595,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.latency
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    instance_of(plugin).current_latency_samples()
+    shared_of(plugin).shared.latency.load(Ordering::Relaxed)
 }
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
@@ -654,7 +739,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     match inst.param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -747,7 +832,7 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -805,7 +890,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -822,7 +907,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let mut header = [0u8; 8];
     if !stream_read_exact(stream, &mut header) {
         return false;
@@ -1235,5 +1320,18 @@ mod tests {
                 loaded.param_value(id)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
     }
 }

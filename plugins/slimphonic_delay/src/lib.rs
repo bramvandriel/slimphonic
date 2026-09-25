@@ -13,6 +13,9 @@
 //! were scoped out. Every parameter is a plain atomic read fresh each
 //! block; the delay lines are sized once in `activate()`. Params are
 //! declared in Time, Feedback, Filter, Character, Output order.
+//!
+//! Main-thread callbacks (`state_load`, `params.*`) touch only the param
+//! atomics; the DSP state is the audio thread's alone (see `PluginInstance`).
 
 mod dsp;
 
@@ -21,6 +24,7 @@ use biquad::{
 };
 use clap_abi::*;
 use dsp::{soft_clip, DelayLine, Diffuser, Lfo};
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 
 // Musical divisions, parameter identity, defaults
@@ -149,12 +153,8 @@ impl Channel {
     }
 }
 
-struct PluginInstance {
-    sample_rate: f64,
-    /// The last tempo seen from the transport, kept across blocks so Sync
-    /// mode has a value on a block without a transport event.
-    tempo_bpm: f64,
-
+/// What both threads touch: atomics (and other `Sync` state) only.
+struct Shared {
     sync: AtomicF32,
     time_l_ms: AtomicF32,
     time_r_ms: AtomicF32,
@@ -170,96 +170,9 @@ struct PluginInstance {
     mod_depth_pct: AtomicF32,
     diffusion_pct: AtomicF32,
     mix_pct: AtomicF32,
-
-    left: Channel,
-    right: Channel,
-    mix_smoother: OnePoleSmoother,
 }
 
-impl PluginInstance {
-    fn new() -> Self {
-        // A placeholder rate; real sizing happens in `activate()`.
-        let sample_rate = 48_000.0f32;
-        Self {
-            sample_rate: sample_rate as f64,
-            tempo_bpm: 120.0,
-            // Matches `PARAM_SYNC`'s own `default_value` in `params_
-            // get_info` — synced by default.
-            sync: AtomicF32::new(1.0),
-            time_l_ms: AtomicF32::new(DEFAULT_TIME_MS as f32),
-            time_r_ms: AtomicF32::new(DEFAULT_TIME_MS as f32),
-            division_l: AtomicF32::new(DEFAULT_DIVISION_INDEX as f32),
-            division_r: AtomicF32::new(DEFAULT_DIVISION_INDEX as f32),
-            feedback_l_pct: AtomicF32::new(DEFAULT_FEEDBACK_PCT as f32),
-            feedback_r_pct: AtomicF32::new(DEFAULT_FEEDBACK_PCT as f32),
-            ping_pong: AtomicF32::new(0.0),
-            low_cut_hz: AtomicF32::new(DEFAULT_LOW_CUT_HZ as f32),
-            high_cut_hz: AtomicF32::new(DEFAULT_HIGH_CUT_HZ as f32),
-            drive_pct: AtomicF32::new(0.0),
-            mod_rate_hz: AtomicF32::new(DEFAULT_MOD_RATE_HZ as f32),
-            mod_depth_pct: AtomicF32::new(0.0),
-            diffusion_pct: AtomicF32::new(0.0),
-            mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
-            // Started 90° apart for a little stereo width in the wobble.
-            left: Channel::new(sample_rate, 0.0),
-            right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
-            mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
-        }
-    }
-
-    fn activate(&mut self, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        self.left = Channel::new(sr, 0.0);
-        self.right = Channel::new(sr, std::f32::consts::FRAC_PI_2);
-        self.mix_smoother = OnePoleSmoother::new(
-            (self.mix_pct.get() / 100.0).clamp(0.0, 1.0),
-            MIX_SMOOTH_MS,
-            sr,
-        );
-        self.left.time_smoother.snap(self.time_target_samples(true));
-        self.right
-            .time_smoother
-            .snap(self.time_target_samples(false));
-        self.left
-            .feedback_smoother
-            .snap((self.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.right
-            .feedback_smoother
-            .snap((self.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-    }
-
-    fn deactivate(&mut self) {
-        self.left.reset();
-        self.right.reset();
-    }
-
-    /// One channel's target delay in samples from Sync/Time/Division and
-    /// the last tempo; both channels funnel through this formula.
-    fn time_target_samples(&self, is_left: bool) -> f32 {
-        let synced = self.sync.get() >= 0.5;
-        let seconds = if synced {
-            let division_index = (if is_left {
-                self.division_l.get()
-            } else {
-                self.division_r.get()
-            })
-            .round()
-            .clamp(0.0, (DIVISIONS.len() - 1) as f32) as usize;
-            let quarter_note_multiplier = DIVISIONS[division_index].1;
-            let quarter_note_secs = 60.0 / self.tempo_bpm.max(1.0);
-            quarter_note_multiplier as f64 * quarter_note_secs
-        } else {
-            (if is_left {
-                self.time_l_ms.get()
-            } else {
-                self.time_r_ms.get()
-            }) as f64
-                / 1000.0
-        };
-        (seconds.clamp(TIME_MIN_MS / 1000.0, TIME_MAX_MS / 1000.0) * self.sample_rate) as f32
-    }
-
+impl Shared {
     /// Applies one `clap.params` value change, shared by the in-block
     /// event stream and `params.flush`.
     fn apply_param_value(&self, param_id: u32, value: f64) {
@@ -303,36 +216,112 @@ impl PluginInstance {
             _ => return None,
         })
     }
+}
+
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f64,
+    /// The last tempo seen from the transport, kept across blocks so Sync
+    /// mode has a value on a block without a transport event.
+    tempo_bpm: f64,
+
+    left: Channel,
+    right: Channel,
+    mix_smoother: OnePoleSmoother,
+}
+
+impl AudioState {
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        self.sample_rate = sample_rate.max(1.0);
+        let sr = self.sample_rate as f32;
+        self.left = Channel::new(sr, 0.0);
+        self.right = Channel::new(sr, std::f32::consts::FRAC_PI_2);
+        self.mix_smoother = OnePoleSmoother::new(
+            (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
+            MIX_SMOOTH_MS,
+            sr,
+        );
+        self.left
+            .time_smoother
+            .snap(self.time_target_samples(shared, true));
+        self.right
+            .time_smoother
+            .snap(self.time_target_samples(shared, false));
+        self.left
+            .feedback_smoother
+            .snap((shared.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.right
+            .feedback_smoother
+            .snap((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+    }
+
+    fn deactivate(&mut self) {
+        self.left.reset();
+        self.right.reset();
+    }
+
+    /// One channel's target delay in samples from Sync/Time/Division and
+    /// the last tempo; both channels funnel through this formula.
+    fn time_target_samples(&self, shared: &Shared, is_left: bool) -> f32 {
+        let synced = shared.sync.get() >= 0.5;
+        let seconds = if synced {
+            let division_index = (if is_left {
+                shared.division_l.get()
+            } else {
+                shared.division_r.get()
+            })
+            .round()
+            .clamp(0.0, (DIVISIONS.len() - 1) as f32) as usize;
+            let quarter_note_multiplier = DIVISIONS[division_index].1;
+            let quarter_note_secs = 60.0 / self.tempo_bpm.max(1.0);
+            quarter_note_multiplier as f64 * quarter_note_secs
+        } else {
+            (if is_left {
+                shared.time_l_ms.get()
+            } else {
+                shared.time_r_ms.get()
+            }) as f64
+                / 1000.0
+        };
+        (seconds.clamp(TIME_MIN_MS / 1000.0, TIME_MAX_MS / 1000.0) * self.sample_rate) as f32
+    }
 
     /// The per-block DSP pass: block-rate values once up front, then the
     /// per-sample loop. A plain method so tests call it without FFI.
-    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+    fn process_block(
+        &mut self,
+        shared: &Shared,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         let sr = self.sample_rate as f32;
-        let ping_pong = self.ping_pong.get() >= 0.5;
+        let ping_pong = shared.ping_pong.get() >= 0.5;
 
         self.left
             .time_smoother
-            .set_target(self.time_target_samples(true));
+            .set_target(self.time_target_samples(shared, true));
         self.right
             .time_smoother
-            .set_target(self.time_target_samples(false));
+            .set_target(self.time_target_samples(shared, false));
         self.left
             .feedback_smoother
-            .set_target((self.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+            .set_target((shared.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
         self.right
             .feedback_smoother
-            .set_target((self.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+            .set_target((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
         self.mix_smoother
-            .set_target((self.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+            .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
         // Tone coefficients recomputed once per block, not smoothed per
         // sample: a shape control, not an automation target. Kept 10Hz apart
         // so Low Cut can't cross High Cut.
-        let low_cut_hz = self
+        let low_cut_hz = shared
             .low_cut_hz
             .get()
             .clamp(LOW_CUT_MIN_HZ as f32, LOW_CUT_MAX_HZ as f32);
-        let high_cut_hz = self
+        let high_cut_hz = shared
             .high_cut_hz
             .get()
             .clamp(HIGH_CUT_MIN_HZ as f32, HIGH_CUT_MAX_HZ as f32)
@@ -360,13 +349,13 @@ impl PluginInstance {
         self.left.high_cut.set_coeffs(lp_coeffs);
         self.right.high_cut.set_coeffs(lp_coeffs);
 
-        let drive = (self.drive_pct.get() / 100.0).clamp(0.0, 1.0);
-        let diffusion = (self.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
-        let mod_rate_hz = self
+        let drive = (shared.drive_pct.get() / 100.0).clamp(0.0, 1.0);
+        let diffusion = (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
+        let mod_rate_hz = shared
             .mod_rate_hz
             .get()
             .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        let mod_depth_samples = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0)
+        let mod_depth_samples = (shared.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0)
             * (MAX_MOD_DEPTH_MS as f32 / 1000.0)
             * sr;
 
@@ -422,10 +411,94 @@ impl PluginInstance {
     }
 }
 
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed.
+struct PluginInstance {
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `shared` is atomics only. `audio` is only ever dereferenced through
+// `audio_of`, and only from `process` and `reset` (audio thread) or
+// `activate`/`deactivate`/`destroy` (main thread, while no processing can
+// happen); CLAP never runs two of those at once, so at most one
+// `&mut AudioState` exists. The main-thread callbacks that may run alongside
+// `process` (`params.*`, `state.*`) read and write only `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+impl PluginInstance {
+    fn new() -> Self {
+        // A placeholder rate; real sizing happens in `activate()`.
+        let sample_rate = 48_000.0f32;
+        Self {
+            shared: Shared {
+                // Matches `PARAM_SYNC`'s own `default_value` in `params_
+                // get_info` — synced by default.
+                sync: AtomicF32::new(1.0),
+                time_l_ms: AtomicF32::new(DEFAULT_TIME_MS as f32),
+                time_r_ms: AtomicF32::new(DEFAULT_TIME_MS as f32),
+                division_l: AtomicF32::new(DEFAULT_DIVISION_INDEX as f32),
+                division_r: AtomicF32::new(DEFAULT_DIVISION_INDEX as f32),
+                feedback_l_pct: AtomicF32::new(DEFAULT_FEEDBACK_PCT as f32),
+                feedback_r_pct: AtomicF32::new(DEFAULT_FEEDBACK_PCT as f32),
+                ping_pong: AtomicF32::new(0.0),
+                low_cut_hz: AtomicF32::new(DEFAULT_LOW_CUT_HZ as f32),
+                high_cut_hz: AtomicF32::new(DEFAULT_HIGH_CUT_HZ as f32),
+                drive_pct: AtomicF32::new(0.0),
+                mod_rate_hz: AtomicF32::new(DEFAULT_MOD_RATE_HZ as f32),
+                mod_depth_pct: AtomicF32::new(0.0),
+                diffusion_pct: AtomicF32::new(0.0),
+                mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate: sample_rate as f64,
+                tempo_bpm: 120.0,
+                // Started 90° apart for a little stereo width in the wobble.
+                left: Channel::new(sample_rate, 0.0),
+                right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
+                mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+            }),
+        }
+    }
+}
+
+/// Test conveniences over the split state: the tests drive the DSP
+/// directly, without the C ABI.
+#[cfg(test)]
+impl PluginInstance {
+    fn apply_param_value(&self, param_id: u32, value: f64) {
+        self.shared.apply_param_value(param_id, value)
+    }
+
+    fn activate(&mut self, sample_rate: f64) {
+        self.audio.get_mut().activate(&self.shared, sample_rate)
+    }
+
+    fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        self.audio
+            .get_mut()
+            .process_block(&self.shared, in_l, in_r, out_l, out_r)
+    }
+
+    fn time_target_samples(&mut self, is_left: bool) -> f32 {
+        self.audio
+            .get_mut()
+            .time_target_samples(&self.shared, is_left)
+    }
+}
+
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -444,12 +517,12 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    instance_of(plugin).activate(sample_rate);
+    audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
     true
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
@@ -458,12 +531,13 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    instance_of(plugin).deactivate();
+    audio_of(plugin).deactivate();
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     // Defensive: bounds worst-case work against a misbehaving host.
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
@@ -480,7 +554,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
         }
     }
 
@@ -508,7 +582,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    inst.process_block(in_l, in_r, out_l, out_r);
+    inst.process_block(shared, in_l, in_r, out_l, out_r);
     CLAP_PROCESS_CONTINUE
 }
 
@@ -722,7 +796,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     match inst.param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -806,7 +880,7 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -864,7 +938,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -881,7 +955,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let mut header = [0u8; 8];
     if !stream_read_exact(stream, &mut header) {
         return false;
@@ -1210,7 +1284,7 @@ mod tests {
     #[test]
     fn sync_mode_computes_delay_time_from_tempo_and_division() {
         let mut inst = instance_at(48_000.0);
-        inst.tempo_bpm = 120.0; // a quarter note is exactly 0.5s at 120bpm
+        inst.audio.get_mut().tempo_bpm = 120.0; // a quarter note is exactly 0.5s at 120bpm
         inst.apply_param_value(PARAM_SYNC, 1.0);
         // Index 5 is "1/4" in `DIVISIONS` — one full quarter note.
         inst.apply_param_value(PARAM_DIVISION_L, 5.0);
@@ -1248,5 +1322,18 @@ mod tests {
         // energy bouncing across from the left impulse.
         let right_energy: f32 = out_r.iter().map(|s| s.abs()).sum();
         assert!(right_energy > 0.01, "expected the right channel to carry energy bounced over from the left-only impulse via Ping-Pong, got total energy {right_energy}");
+    }
+}
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
     }
 }

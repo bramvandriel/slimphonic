@@ -11,9 +11,17 @@ name = "clap_abi"
 version = "0.1.0"
 
 [[package]]
+name = "clap_test_host"
+version = "0.1.0"
+dependencies = [
+ "clap_abi",
+]
+
+[[package]]
 name = "slimphonic_parametric_eq"
 version = "0.1.0"
 dependencies = [
  "biquad",
  "clap_abi",
+ "clap_test_host",
 ]

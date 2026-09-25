@@ -15,6 +15,10 @@
 //! resolved low bands worse than the biquads, for 5-40 ms of latency
 //! and pre-ringing. Every parameter is a plain atomic read fresh each
 //! block; nothing allocates on the audio thread.
+//!
+//! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
+//! only atomics; a preset load flags `derived_dirty` and `process`
+//! re-applies every band (see `PluginInstance`).
 
 #[cfg(test)]
 mod alloc_tracking;
@@ -30,7 +34,9 @@ static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
 
 use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 
@@ -203,69 +209,22 @@ impl BandParams {
     }
 }
 
-/// Everything one instance owns; `plugin_data` points at a leaked
-/// `Box<PluginInstance>` freed by `plugin_destroy`.
-struct PluginInstance {
-    /// For `request_restart` when reported latency changes.
-    host: *const ClapHost,
-    sample_rate: f64,
-    band_params: [BandParams; BAND_COUNT],
-    output_gain_db: AtomicF32,
-    /// One `EqBand` per band per channel (independent state, shared
-    /// targets); `None` until `activate()` provides a rate. Built at the
-    /// session rate or double it, see `build_bands_at_rate`.
-    bands_l: Option<Vec<EqBand>>,
-    bands_r: Option<Vec<EqBand>>,
-    /// Each channel's last built band type, so `process()` only touches
-    /// `set_kind`/`set_stage_count` on an actual change (a type change has
-    /// no glide).
-    last_band_type: [BandType; BAND_COUNT],
-    last_slope_stages: [usize; BAND_COUNT],
-    /// The 2x-oversampling stage, one per channel.
-    oversample_l: Oversample2x,
-    oversample_r: Oversample2x,
-    /// Whether the bands are built for the oversampled rate; also what
-    /// `clap.latency` reports off.
-    oversampling_active: bool,
-    /// Scratch for the 2x-rate signal, sized once.
-    os_scratch_l: Vec<f32>,
-    os_scratch_r: Vec<f32>,
-    /// Per-band param events for the block in progress, bucketed fresh
-    /// each `process()` call -- persisted here and `clear()`-ed (never
-    /// reallocated) rather than a local `vec![Vec::new(); BAND_COUNT]`,
-    /// which unconditionally heap-allocated the outer `Vec` on the
-    /// audio thread every single block regardless of whether any event
-    /// existed (a real-time-safety bug found by an adversarial
-    /// performance review). Same "generously-sized, fixed-capacity
-    /// buffer beats a dynamically-resized one on the audio thread"
-    /// reasoning `audio.rs`'s own `RoutingScratch` is built on.
-    band_events: [Vec<ParamEvent>; BAND_COUNT],
-}
-
 const SMOOTHING_TIME_CONSTANT_MS: f32 = 10.0;
 
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        Self {
-            host,
-            sample_rate: 48_000.0,
-            band_params: std::array::from_fn(|i| {
-                BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
-            }),
-            output_gain_db: AtomicF32::new(0.0),
-            bands_l: None,
-            bands_r: None,
-            last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
-            last_slope_stages: [1; BAND_COUNT],
-            oversample_l: Oversample2x::new(),
-            oversample_r: Oversample2x::new(),
-            oversampling_active: false,
-            os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
-            os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
-            band_events: std::array::from_fn(|_| Vec::new()),
-        }
-    }
+/// What both threads touch: atomics (and other `Sync` state) only.
+struct Shared {
+    /// The latency in effect, published by `activate` and `process` for
+    /// `latency.get` (main thread).
+    latency: AtomicU32,
+    /// Set when params changed without events (`state_load`, `params.flush`
+    /// from the main thread); `process` then re-applies every band from the
+    /// atomics.
+    derived_dirty: AtomicBool,
+    band_params: [BandParams; BAND_COUNT],
+    output_gain_db: AtomicF32,
+}
 
+impl Shared {
     /// A fresh set of 7 `EqBand`s from the stored atomics at `sample_rate`;
     /// shared by `activate()`, `state_load` and the oversampling rebuild.
     fn build_bands_at_rate(&self, sample_rate: f64) -> Vec<EqBand> {
@@ -293,52 +252,6 @@ impl PluginInstance {
                 )
             })
             .collect()
-    }
-
-    /// Whether any active band's frequency sits above the oversampling
-    /// threshold; the whole plugin then runs at 2x.
-    fn any_band_needs_oversampling(&self) -> bool {
-        let threshold = self.sample_rate as f32 * OVERSAMPLE_THRESHOLD_FRACTION;
-        // Reads the type atomic fresh, since `last_band_type` may be stale
-        // within a rebuild.
-        (0..BAND_COUNT).any(|i| {
-            let band_type = BandType::from_param_value(self.band_params[i].band_type.get() as f64);
-            band_type != BandType::Off && self.band_params[i].freq_hz.get() > threshold
-        })
-    }
-
-    /// Re-derives `oversampling_active` and, on a change, rebuilds both
-    /// channels' filters at the new rate and resets the oversampler.
-    fn rebuild_bands_for_current_oversampling_state(&mut self) {
-        self.oversampling_active = self.any_band_needs_oversampling();
-        let rate = if self.oversampling_active {
-            self.sample_rate * 2.0
-        } else {
-            self.sample_rate
-        };
-        self.bands_l = Some(self.build_bands_at_rate(rate));
-        self.bands_r = Some(self.build_bands_at_rate(rate));
-        self.oversample_l.reset();
-        self.oversample_r.reset();
-        for i in 0..BAND_COUNT {
-            self.last_band_type[i] =
-                BandType::from_param_value(self.band_params[i].band_type.get() as f64);
-            self.last_slope_stages[i] = self.band_params[i]
-                .slope_stages
-                .get()
-                .round()
-                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
-                as usize;
-        }
-    }
-
-    /// The reported `clap.latency`: the oversampling latency when active.
-    fn current_latency_samples(&self) -> u32 {
-        if self.oversampling_active {
-            OVERSAMPLE_LATENCY_SAMPLES
-        } else {
-            0
-        }
     }
 
     /// Applies one `clap.params` value change, shared by the in-block
@@ -379,6 +292,140 @@ impl PluginInstance {
     }
 }
 
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f64,
+    /// One `EqBand` per band per channel (independent state, shared
+    /// targets); `None` until `activate()` provides a rate. Built at the
+    /// session rate or double it, see `build_bands_at_rate`.
+    bands_l: Option<Vec<EqBand>>,
+    bands_r: Option<Vec<EqBand>>,
+    /// Each channel's last built band type, so `process()` only touches
+    /// `set_kind`/`set_stage_count` on an actual change (a type change has
+    /// no glide).
+    last_band_type: [BandType; BAND_COUNT],
+    last_slope_stages: [usize; BAND_COUNT],
+    /// The 2x-oversampling stage, one per channel.
+    oversample_l: Oversample2x,
+    oversample_r: Oversample2x,
+    /// Whether the bands are built for the oversampled rate; also what
+    /// `clap.latency` reports off.
+    oversampling_active: bool,
+    /// Scratch for the 2x-rate signal, sized once.
+    os_scratch_l: Vec<f32>,
+    os_scratch_r: Vec<f32>,
+    /// Per-band param events for the block in progress, bucketed fresh
+    /// each `process()` call -- persisted here and `clear()`-ed (never
+    /// reallocated) rather than a local `vec![Vec::new(); BAND_COUNT]`,
+    /// which unconditionally heap-allocated the outer `Vec` on the
+    /// audio thread every single block regardless of whether any event
+    /// existed (a real-time-safety bug found by an adversarial
+    /// performance review). Same "generously-sized, fixed-capacity
+    /// buffer beats a dynamically-resized one on the audio thread"
+    /// reasoning `audio.rs`'s own `RoutingScratch` is built on.
+    band_events: [Vec<ParamEvent>; BAND_COUNT],
+}
+
+impl AudioState {
+    /// Whether any active band's frequency sits above the oversampling
+    /// threshold; the whole plugin then runs at 2x.
+    fn any_band_needs_oversampling(&self, shared: &Shared) -> bool {
+        let threshold = self.sample_rate as f32 * OVERSAMPLE_THRESHOLD_FRACTION;
+        // Reads the type atomic fresh, since `last_band_type` may be stale
+        // within a rebuild.
+        (0..BAND_COUNT).any(|i| {
+            let band_type =
+                BandType::from_param_value(shared.band_params[i].band_type.get() as f64);
+            band_type != BandType::Off && shared.band_params[i].freq_hz.get() > threshold
+        })
+    }
+
+    /// Re-derives `oversampling_active` and, on a change, rebuilds both
+    /// channels' filters at the new rate and resets the oversampler.
+    fn rebuild_bands_for_current_oversampling_state(&mut self, shared: &Shared) {
+        self.oversampling_active = self.any_band_needs_oversampling(shared);
+        let rate = if self.oversampling_active {
+            self.sample_rate * 2.0
+        } else {
+            self.sample_rate
+        };
+        self.bands_l = Some(shared.build_bands_at_rate(rate));
+        self.bands_r = Some(shared.build_bands_at_rate(rate));
+        self.oversample_l.reset();
+        self.oversample_r.reset();
+        for i in 0..BAND_COUNT {
+            self.last_band_type[i] =
+                BandType::from_param_value(shared.band_params[i].band_type.get() as f64);
+            self.last_slope_stages[i] = shared.band_params[i]
+                .slope_stages
+                .get()
+                .round()
+                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
+                as usize;
+        }
+    }
+
+    /// The reported `clap.latency`: the oversampling latency when active.
+    fn current_latency_samples(&self) -> u32 {
+        if self.oversampling_active {
+            OVERSAMPLE_LATENCY_SAMPLES
+        } else {
+            0
+        }
+    }
+}
+
+/// The instance behind `plugin_data` (a leaked `Box` freed by
+/// `plugin_destroy`), split by who may touch what. No `&mut PluginInstance`
+/// is ever formed.
+struct PluginInstance {
+    /// For `request_restart` when reported latency changes.
+    host: *const ClapHost,
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `host` is immutable and `request_restart` is `[thread-safe]`.
+// `shared` is atomics only. `audio` is only ever dereferenced through
+// `audio_of`, and only from `process` and `reset` (audio thread) or
+// `activate`/`deactivate`/`destroy` (main thread, while no processing can
+// happen); CLAP never runs two of those at once, so at most one
+// `&mut AudioState` exists. The main-thread callbacks that may run alongside
+// `process` (`params.*`, `state.*`, `latency.get`) read and write only
+// `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+impl PluginInstance {
+    fn new(host: *const ClapHost) -> Self {
+        Self {
+            host,
+            shared: Shared {
+                latency: AtomicU32::new(0),
+                derived_dirty: AtomicBool::new(false),
+                band_params: std::array::from_fn(|i| {
+                    BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
+                }),
+                output_gain_db: AtomicF32::new(0.0),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate: 48_000.0,
+                bands_l: None,
+                bands_r: None,
+                last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
+                last_slope_stages: [1; BAND_COUNT],
+                oversample_l: Oversample2x::new(),
+                oversample_r: Oversample2x::new(),
+                oversampling_active: false,
+                os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
+                os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
+                // Room for a re-apply (3 events) plus automation, so a block
+                // doesn't grow them.
+                band_events: std::array::from_fn(|_| Vec::with_capacity(32)),
+            }),
+        }
+    }
+}
+
 // DSP: applying events + coefficient refresh
 
 /// A CLAP param event as a `biquad::ParamEvent` if it targets Freq/Gain/Q
@@ -400,8 +447,16 @@ fn decode_band_event(param_id: u32, sample_offset: usize, value: f64) -> Option<
 
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -420,14 +475,18 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     inst.sample_rate = sample_rate.max(1.0);
-    inst.rebuild_bands_for_current_oversampling_state();
+    inst.rebuild_bands_for_current_oversampling_state(shared);
+    shared
+        .latency
+        .store(inst.current_latency_samples(), Ordering::Relaxed);
     true
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    let inst = instance_of(plugin);
+    let inst = audio_of(plugin);
     inst.bands_l = None;
     inst.bands_r = None;
 }
@@ -438,7 +497,7 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    let inst = instance_of(plugin);
+    let inst = audio_of(plugin);
     if let Some(bands) = &mut inst.bands_l {
         for b in bands {
             b.reset();
@@ -455,7 +514,9 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let host = shared_of(plugin).host;
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     // Defensive: the scratch buffers are sized for this.
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
@@ -478,7 +539,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
             let band = (ev.param_id / 10) as usize;
             if band < BAND_COUNT {
                 match ev.param_id % 10 {
@@ -495,13 +556,31 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
     }
 
+    // Params changed without events (a preset or project load, a main-thread
+    // flush): glide every band to its atomics and re-apply Type/Slope.
+    if shared.derived_dirty.swap(false, Ordering::AcqRel) {
+        for (band, p) in shared.band_params.iter().enumerate() {
+            type_or_slope_changed[band] = true;
+            let base = band as u32 * 10;
+            for (slot, value) in [
+                (SLOT_FREQ, p.freq_hz.get()),
+                (SLOT_GAIN, p.gain_db.get()),
+                (SLOT_Q, p.q.get()),
+            ] {
+                if let Some(e) = decode_band_event(base + slot, 0, value as f64) {
+                    inst.band_events[band].insert(0, e);
+                }
+            }
+        }
+    }
+
     // A Type/Slope change has no glide: applied directly, once per block.
     for band in 0..BAND_COUNT {
         if !type_or_slope_changed[band] {
             continue;
         }
-        let band_type = BandType::from_param_value(inst.band_params[band].band_type.get() as f64);
-        let stages = inst.band_params[band]
+        let band_type = BandType::from_param_value(shared.band_params[band].band_type.get() as f64);
+        let stages = shared.band_params[band]
             .slope_stages
             .get()
             .round()
@@ -522,16 +601,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
     let latency_before = inst.current_latency_samples();
 
-    if inst.any_band_needs_oversampling() != inst.oversampling_active {
+    if inst.any_band_needs_oversampling(shared) != inst.oversampling_active {
         // Switch the whole plugin in or out of 2x as band frequencies cross
         // ~fs/4; rebuilds only on a transition.
-        inst.rebuild_bands_for_current_oversampling_state();
+        inst.rebuild_bands_for_current_oversampling_state(shared);
     }
 
-    if inst.current_latency_samples() != latency_before && !inst.host.is_null() {
+    let latency = inst.current_latency_samples();
+    shared.latency.store(latency, Ordering::Relaxed);
+    if latency != latency_before && !host.is_null() {
         // Thread-safe per `clap.latency`; calling the host's `changed`
         // from `process()` would violate its main-thread requirement.
-        ((*inst.host).request_restart)(inst.host);
+        ((*host).request_restart)(host);
     }
 
     if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
@@ -551,7 +632,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    let out_gain = db_to_linear(inst.output_gain_db.get());
+    let out_gain = db_to_linear(shared.output_gain_db.get());
     out_l.copy_from_slice(in_l);
     out_r.copy_from_slice(in_r);
 
@@ -619,7 +700,7 @@ fn db_to_linear(db: f32) -> f32 {
 // clap.latency
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    instance_of(plugin).current_latency_samples()
+    shared_of(plugin).shared.latency.load(Ordering::Relaxed)
 }
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
@@ -765,7 +846,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     match inst.param_value(param_id) {
         Some(v) => {
             *out_value = v;
@@ -838,7 +919,7 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -849,6 +930,8 @@ unsafe extern "C" fn params_flush(
         let ev = &*(header as *const ClapEventParamValue);
         inst.apply_param_value(ev.param_id, ev.value);
     }
+    // No per-sample events reach the bands this way; see `derived_dirty`.
+    inst.derived_dirty.store(true, Ordering::Release);
 }
 
 static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
@@ -897,7 +980,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -914,7 +997,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     let mut header = [0u8; 8];
     if !stream_read_exact(stream, &mut header) {
         return false;
@@ -933,11 +1016,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         let id = param_id_at_index(index).unwrap();
         inst.apply_param_value(id, value);
     }
-    // A preset load has no Type/Slope event, so rebuild the running filters
-    // here if already active; a soft click on preset change is expected.
-    if inst.bands_l.is_some() {
-        inst.rebuild_bands_for_current_oversampling_state();
-    }
+    // No events carry a preset load: `process` re-applies every band from
+    // the atomics (this is the main thread, possibly during `process`).
+    inst.derived_dirty.store(true, Ordering::Release);
     true
 }
 
@@ -1075,7 +1156,8 @@ mod band_events_alloc_tests {
     /// `plugin_process`'s full FFI surface.
     #[test]
     fn band_events_does_not_reallocate_once_warmed_up() {
-        let mut inst = PluginInstance::new(std::ptr::null());
+        let mut instance = PluginInstance::new(std::ptr::null());
+        let inst = instance.audio.get_mut();
         let sample_event = ParamEvent {
             sample_offset: 0,
             kind: ParamEventKind::Freq,
@@ -1102,5 +1184,18 @@ mod band_events_alloc_tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once every band's Vec has grown past zero capacity once");
+    }
+}
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
     }
 }
