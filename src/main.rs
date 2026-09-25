@@ -1293,7 +1293,7 @@ impl SlimphonicApp {
 
     /// Releases every note the computer keyboard currently holds on
     /// `track` (`plans/20260923.ComputerKeyboardAsMidi.md`) -- not the
-    /// bigger-hammer `TrackHandle::reset_instrument`, which would also
+    /// bigger-hammer Stop reset (`TrackHandle::apply_reset`), which would also
     /// cut off a real MIDI keyboard's or a playing clip's own notes on
     /// that track. Called when the toggle switches off, the selected
     /// track changes mid-hold, or the main window loses keyboard focus.

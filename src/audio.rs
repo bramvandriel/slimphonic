@@ -355,6 +355,10 @@ pub struct TrackHandle {
     /// let a tempo change move the deadline behind the playhead and
     /// leave the note stuck on. `i64::MAX` = nothing scheduled.
     scheduled_off_sample: [AtomicI64; 128],
+    /// The last `AudioEngine::reset_generation` this track's instrument was
+    /// reset for (`apply_reset`). Written by whoever holds `instrument` for
+    /// the reset: the audio thread, or `reset_offline` at shutdown.
+    reset_applied: AtomicU64,
     /// Insert-effect chain, run on this track's signal plus anything
     /// routed in.
     pub effects: EffectChain,
@@ -478,6 +482,7 @@ impl TrackHandle {
             instrument: Mutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
+            reset_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
             route_targets: Mutex::new(Vec::new()),
             routes_to_master: AtomicBool::new(true),
@@ -778,32 +783,55 @@ impl TrackHandle {
             .push(crate::live_events::LiveEvent::ControlChange { cc, value });
     }
 
-    /// Hard-silences the instrument (release tails included) and clears
-    /// the lit notes — transport Stop and app shutdown. `reset` first (it
-    /// also clears queued events), then an explicit note-off per held note
-    /// (a lone choke event failed to silence Vital), then a synchronous
-    /// flush so nothing waits on an audio block that may never come on
-    /// exit.
-    pub fn reset_instrument(&self) {
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            // Holding `instrument`, this thread is the queue's consumer.
-            self.live_events.discard_all();
-            instrument.reset();
-            for (note, cell) in self.active_notes.iter().enumerate() {
-                if cell.load(Ordering::Relaxed) {
-                    instrument.note_off(note as u8);
-                }
-            }
-            if let Some(clap_instrument) = instrument
-                .as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapInstrument>()
-            {
-                clap_instrument.flush_pending_events();
+    /// Hard-silences `instrument` (release tails included) and forgets
+    /// every sounding and scheduled note: transport Stop and app shutdown.
+    /// `reset` first (the queued live events are discarded too), then an
+    /// explicit note-off per held note (a lone choke event failed to
+    /// silence Vital). The caller holds `instrument`, which makes it the
+    /// live-event queue's consumer.
+    fn apply_reset(&self, instrument: &mut dyn Instrument) {
+        self.live_events.discard_all();
+        instrument.reset();
+        for (note, cell) in self.active_notes.iter().enumerate() {
+            if cell.load(Ordering::Relaxed) {
+                instrument.note_off(note as u8);
             }
         }
         for cell in &self.active_notes {
             cell.store(false, Ordering::Relaxed);
         }
+        for cell in &self.scheduled_off_sample {
+            cell.store(i64::MAX, Ordering::Relaxed);
+        }
+    }
+
+    /// `apply_reset` without the audio thread, for a track that didn't
+    /// acknowledge a reset in time (see `AudioEngine::reset_all_and_wait`),
+    /// or when there is no stream at all. Blocking-locks `instrument`
+    /// (safe: the audio thread only `try_lock`s it), then on a scoped
+    /// helper thread runs the reset plus one 64-frame render, so the
+    /// note-offs reach the plugin now. The helper is not the main thread,
+    /// which is what CLAP's thread-check treats as the audio thread.
+    pub fn reset_offline(&self, sample_rate: u32) {
+        let mut slot = self.instrument.lock_ignore_poison();
+        let Some(instrument) = slot.as_mut() else {
+            return;
+        };
+        let instrument: &mut dyn Instrument = instrument.as_mut();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                self.apply_reset(instrument);
+                let mut scratch = [0.0f32; 64 * 2];
+                let transport = crate::instrument::TransportInfo {
+                    tempo_bpm: 120.0,
+                    time_sig_num: 4,
+                    time_sig_den: 4,
+                    playing: false,
+                    song_pos_beats: 0.0,
+                };
+                instrument.render(&mut scratch, 2, sample_rate, 0.0, 0.0, &transport);
+            });
+        });
     }
 
     /// Loads `buffer` into the instrument via `clap.state` (the bundled
@@ -1156,6 +1184,11 @@ pub struct AudioEngine {
     /// it stops moving (an unrecovered ALSA underrun, observed live).
     heartbeat: Arc<AtomicU64>,
     dropouts: Arc<DropoutCounters>,
+    /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
+    /// instrument to be reset; the callback resets each track whose
+    /// `TrackHandle::reset_applied` is behind, at its next block, on the
+    /// audio thread (`apply_reset`).
+    reset_generation: Arc<AtomicU64>,
     /// The Browser's sample-audition voice.
     preview: Arc<PreviewPlayer>,
     /// Whether the top bar's metronome toggle is on -- clicked on every
@@ -1218,6 +1251,7 @@ impl AudioEngine {
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
         let dropouts = Arc::new(DropoutCounters::default());
+        let reset_generation = Arc::new(AtomicU64::new(0));
         let preview = Arc::new(PreviewPlayer::new());
         let metronome_enabled = Arc::new(AtomicBool::new(false));
         let count_in_target_samples = Arc::new(AtomicU32::new(0));
@@ -1253,6 +1287,7 @@ impl AudioEngine {
             midi_automation.clone(),
             heartbeat.clone(),
             dropouts.clone(),
+            reset_generation.clone(),
             pending_seek.clone(),
             preview.clone(),
             metronome_enabled.clone(),
@@ -1292,6 +1327,7 @@ impl AudioEngine {
             pending_seek,
             heartbeat,
             dropouts,
+            reset_generation,
             preview,
             metronome_enabled,
             count_in_target_samples,
@@ -1403,6 +1439,7 @@ impl AudioEngine {
             self.midi_automation.clone(),
             self.heartbeat.clone(),
             self.dropouts.clone(),
+            self.reset_generation.clone(),
             self.pending_seek.clone(),
             self.preview.clone(),
             self.metronome_enabled.clone(),
@@ -1426,6 +1463,11 @@ impl AudioEngine {
 
     pub fn add_track(&self, id: u64) -> Arc<TrackHandle> {
         let handle = TrackHandle::new(id);
+        // A new track has nothing to reset from an earlier Stop.
+        handle.reset_applied.store(
+            self.reset_generation.load(Ordering::Acquire),
+            Ordering::Relaxed,
+        );
         self.tracks.lock_ignore_poison().push(handle.clone());
         handle
     }
@@ -1453,7 +1495,26 @@ impl AudioEngine {
         self.count_in_finished.store(false, Ordering::Relaxed);
         // Posted for the callback to apply — see `pending_seek`.
         *self.pending_seek.lock_ignore_poison() = Some(0);
-        self.reset_all_instruments();
+        // Last, with Release: a callback that sees the new generation also
+        // sees `playing == false`, so it never schedules new notes in the
+        // block it resets in.
+        self.reset_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Resets every instrument and waits until it happened, for shutdown,
+    /// where no further audio block may come to deliver the note-offs.
+    /// Bumps the generation, then polls each track's acknowledgement every
+    /// 2 ms, for at most `timeout`, stopping early once the callback's
+    /// heartbeat hasn't moved for 50 ms (the stream is dead). Tracks that
+    /// didn't acknowledge get `TrackHandle::reset_offline`.
+    pub fn reset_all_and_wait(&self, timeout: std::time::Duration) {
+        let target = self.reset_generation.fetch_add(1, Ordering::Release) + 1;
+        let tracks = self.tracks.lock_ignore_poison().clone();
+        let unacknowledged = wait_for_reset_acks(&tracks, target, &self.heartbeat, timeout);
+        for track in unacknowledged {
+            track.reset_offline(self.sample_rate);
+            track.reset_applied.store(target, Ordering::Release);
+        }
     }
 
     pub fn set_metronome_enabled(&self, enabled: bool) {
@@ -1494,17 +1555,6 @@ impl AudioEngine {
     /// response is simply to start playback for real (`set_playing(true)`).
     pub fn take_count_in_finished(&self) -> bool {
         self.count_in_finished.swap(false, Ordering::Relaxed)
-    }
-
-    /// Hard-silences every instrument (see `TrackHandle::reset_instrument`).
-    /// Main thread only.
-    pub fn reset_all_instruments(&self) {
-        {
-            let tracks = self.tracks.lock_ignore_poison();
-            for track in tracks.iter() {
-                track.reset_instrument();
-            }
-        }
     }
 
     pub fn seek(&self, beats: f32) {
@@ -1581,6 +1631,37 @@ impl AudioEngine {
     }
 }
 
+/// `reset_all_and_wait`'s polling, pure over its inputs so it has a direct
+/// test: returns the tracks whose `reset_applied` hasn't reached `target`
+/// when every track acknowledged, `timeout` passed, or `heartbeat` stood
+/// still for 50 ms (no audio block is coming).
+fn wait_for_reset_acks(
+    tracks: &[Arc<TrackHandle>],
+    target: u64,
+    heartbeat: &AtomicU64,
+    timeout: std::time::Duration,
+) -> Vec<Arc<TrackHandle>> {
+    const POLL: std::time::Duration = std::time::Duration::from_millis(2);
+    const STREAM_DEAD_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
+    let pending = |t: &&Arc<TrackHandle>| t.reset_applied.load(Ordering::Acquire) < target;
+    let start = std::time::Instant::now();
+    let mut last_beat = heartbeat.load(Ordering::Relaxed);
+    let mut last_beat_at = start;
+    while tracks.iter().any(|t| pending(&t)) {
+        let now = std::time::Instant::now();
+        let beat = heartbeat.load(Ordering::Relaxed);
+        if beat != last_beat {
+            last_beat = beat;
+            last_beat_at = now;
+        }
+        if now - start >= timeout || now - last_beat_at >= STREAM_DEAD_AFTER {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    tracks.iter().filter(pending).cloned().collect()
+}
+
 /// Builds and starts the output stream; shared by `new` and the rebuilds.
 #[allow(clippy::too_many_arguments)]
 fn build_stream(
@@ -1610,6 +1691,7 @@ fn build_stream(
     midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
     heartbeat: Arc<AtomicU64>,
     dropouts: Arc<DropoutCounters>,
+    reset_generation: Arc<AtomicU64>,
     pending_seek: Arc<Mutex<Option<u64>>>,
     preview: Arc<PreviewPlayer>,
     metronome_enabled: Arc<AtomicBool>,
@@ -1722,6 +1804,7 @@ fn build_stream(
                         &mut oversamplers,
                         &cpu_load,
                         &dropouts,
+                        &reset_generation,
                         &automation_tracks,
                         &midi_automation,
                         &pending_seek,
@@ -2326,6 +2409,7 @@ fn mix_callback(
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
     cpu_load: &AtomicF32,
     dropouts: &DropoutCounters,
+    reset_generation: &AtomicU64,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
@@ -2371,6 +2455,10 @@ fn mix_callback(
             playhead_samples.store(target, Ordering::Relaxed);
         }
     }
+    // Before `playing`: `AudioEngine::stop` stores `playing = false` and then
+    // bumps the generation with Release, so a block that sees the new
+    // generation also sees the transport stopped.
+    let reset_generation = reset_generation.load(Ordering::Acquire);
     let is_playing = playing.load(Ordering::Relaxed);
     let base_sample = playhead_samples.load(Ordering::Relaxed);
     let tempo = load_f32(tempo_bpm_bits).max(1.0);
@@ -2744,6 +2832,19 @@ fn mix_callback(
 
         for &i in order.iter() {
             let track = &tracks[i];
+            // A pending Stop/shutdown reset, acknowledged even by a muted
+            // track or one without an instrument, so `reset_all_and_wait`
+            // never waits on them. A busy instrument retries next block.
+            if track.reset_applied.load(Ordering::Relaxed) != reset_generation {
+                if let Ok(mut slot) = track.instrument.try_lock_ignore_poison() {
+                    if let Some(instrument) = slot.as_mut() {
+                        track.apply_reset(instrument.as_mut());
+                    }
+                    track
+                        .reset_applied
+                        .store(reset_generation, Ordering::Release);
+                }
+            }
             if track.muted.load(Ordering::Relaxed) {
                 continue;
             }
@@ -3679,6 +3780,7 @@ mod bus_routing_tests {
         oversampling_factor_bits: AtomicU32,
         cpu_load: AtomicF32,
         dropouts: DropoutCounters,
+        reset_generation: AtomicU64,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_level_dbfs_bits: AtomicU32,
@@ -3716,6 +3818,7 @@ mod bus_routing_tests {
                 oversampling_factor_bits: AtomicU32::new(1),
                 cpu_load: AtomicF32::new(0.0),
                 dropouts: DropoutCounters::default(),
+                reset_generation: AtomicU64::new(0),
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -3787,6 +3890,7 @@ mod bus_routing_tests {
                 &mut oversamplers,
                 &self.cpu_load,
                 &self.dropouts,
+                &self.reset_generation,
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
@@ -3837,6 +3941,219 @@ mod bus_routing_tests {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
+    }
+
+    /// What `SpyInstrument` saw, in call order.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Spied {
+        On(u8),
+        Off(u8),
+        Reset,
+        Render(std::thread::ThreadId),
+    }
+
+    /// Records every call; `note_on`/`note_off` also cover the `_at`
+    /// variants through `Instrument`'s defaults.
+    struct SpyInstrument {
+        calls: Arc<Mutex<Vec<Spied>>>,
+    }
+    impl Instrument for SpyInstrument {
+        fn note_on(&mut self, note: u8, _velocity: u8) {
+            self.calls.lock_ignore_poison().push(Spied::On(note));
+        }
+        fn note_off(&mut self, note: u8) {
+            self.calls.lock_ignore_poison().push(Spied::Off(note));
+        }
+        fn render(
+            &mut self,
+            _output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+            self.calls
+                .lock_ignore_poison()
+                .push(Spied::Render(std::thread::current().id()));
+        }
+        fn reset(&mut self) {
+            self.calls.lock_ignore_poison().push(Spied::Reset);
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn spy_track(id: u64) -> (Arc<TrackHandle>, Arc<Mutex<Vec<Spied>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(id);
+        track.set_instrument(Some(Box::new(SpyInstrument {
+            calls: calls.clone(),
+        })));
+        (track, calls)
+    }
+
+    /// `calls` without the renders, for asserting on note traffic.
+    fn notes_and_resets(calls: &Mutex<Vec<Spied>>) -> Vec<Spied> {
+        calls
+            .lock_ignore_poison()
+            .iter()
+            .filter(|c| !matches!(c, Spied::Render(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// A Stop (as `AudioEngine::stop` does it: transport stopped, playhead
+    /// back to 0, generation bumped) resets on the audio thread in the next
+    /// block: one `reset`, a note-off for every sounding pitch (clip notes
+    /// and a held live key), every deadline cleared. Playing again from 0
+    /// then attacks each clip note exactly once.
+    #[test]
+    fn a_stop_resets_every_instrument_on_the_next_block() {
+        let (track, calls) = spy_track(1);
+        track.set_midi_notes(vec![
+            PlacedMidiNote {
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 3.0,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 64,
+                start_beat: 0.0,
+                length_beats: 3.0,
+                velocity: 100,
+            },
+        ]);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.render_block();
+        track.note_on(70, 100);
+        harness.render_block();
+        assert_eq!(
+            notes_and_resets(&calls),
+            vec![Spied::On(60), Spied::On(64), Spied::On(70)]
+        );
+        calls.lock_ignore_poison().clear();
+
+        harness.playing.store(false, Ordering::Relaxed);
+        harness.playhead_samples.store(0, Ordering::Relaxed);
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        harness.render_block();
+        assert_eq!(
+            notes_and_resets(&calls),
+            vec![Spied::Reset, Spied::Off(60), Spied::Off(64), Spied::Off(70)]
+        );
+        assert_eq!(track.reset_applied.load(Ordering::Relaxed), 1);
+        for pitch in [60, 64, 70] {
+            assert!(!track.is_note_active(pitch));
+            assert_eq!(track.scheduled_note_off_sample(pitch), i64::MAX);
+        }
+
+        calls.lock_ignore_poison().clear();
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..20 {
+            harness.render_block();
+        }
+        let calls = notes_and_resets(&calls);
+        for pitch in [60, 64] {
+            let ons = calls.iter().filter(|c| **c == Spied::On(pitch)).count();
+            assert_eq!(
+                ons, 1,
+                "exactly one attack of {pitch} after Stop: {calls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn muted_and_instrument_less_tracks_acknowledge_a_reset_in_one_block() {
+        let (muted, calls) = spy_track(1);
+        muted.set_muted(true);
+        let bus = TrackHandle::new(2);
+        let harness = MixHarness::new(vec![muted.clone(), bus.clone()]);
+        harness.reset_generation.store(3, Ordering::Release);
+        harness.render_block();
+        assert_eq!(muted.reset_applied.load(Ordering::Relaxed), 3);
+        assert_eq!(bus.reset_applied.load(Ordering::Relaxed), 3);
+        assert_eq!(notes_and_resets(&calls), vec![Spied::Reset]);
+    }
+
+    #[test]
+    fn a_busy_instrument_acknowledges_the_reset_on_a_later_block() {
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.reset_generation.store(1, Ordering::Release);
+        {
+            let _busy = track.instrument.lock_ignore_poison();
+            harness.render_block();
+        }
+        assert_eq!(track.reset_applied.load(Ordering::Relaxed), 0);
+        harness.render_block();
+        assert_eq!(track.reset_applied.load(Ordering::Relaxed), 1);
+        assert_eq!(notes_and_resets(&calls), vec![Spied::Reset]);
+    }
+
+    #[test]
+    fn waiting_for_acks_returns_nothing_while_the_callback_runs() {
+        let (track, _calls) = spy_track(1);
+        let harness = Arc::new(MixHarness::new(vec![track.clone()]));
+        let heartbeat = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let callback = {
+            let (harness, heartbeat, stop) = (harness.clone(), heartbeat.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    heartbeat.fetch_add(1, Ordering::Relaxed);
+                    harness.render_block();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            })
+        };
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        let left = wait_for_reset_acks(
+            std::slice::from_ref(&track),
+            1,
+            &heartbeat,
+            std::time::Duration::from_secs(2),
+        );
+        stop.store(true, Ordering::Relaxed);
+        callback.join().unwrap();
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn waiting_for_acks_gives_up_early_on_a_dead_stream() {
+        let (track, _calls) = spy_track(1);
+        let heartbeat = AtomicU64::new(0);
+        let start = std::time::Instant::now();
+        let left = wait_for_reset_acks(
+            std::slice::from_ref(&track),
+            1,
+            &heartbeat,
+            std::time::Duration::from_secs(2),
+        );
+        assert_eq!(left.len(), 1);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn reset_offline_resets_and_renders_once_off_the_calling_thread() {
+        let (track, calls) = spy_track(1);
+        track.note_on(60, 100);
+        track.reset_offline(48_000);
+        let calls = calls.lock_ignore_poison().clone();
+        assert_eq!(&calls[..2], &[Spied::Reset, Spied::Off(60)]);
+        assert_eq!(calls.len(), 3);
+        let Spied::Render(thread) = calls[2] else {
+            panic!("expected one render last, got {calls:?}");
+        };
+        assert_ne!(
+            thread,
+            std::thread::current().id(),
+            "rendered on a helper thread"
+        );
+        assert!(!track.is_note_active(60));
     }
 
     /// `OffsetTrackingInstrument`'s shared event log.
@@ -4844,6 +5161,7 @@ mod bus_routing_tests {
                 &mut oversamplers,
                 &harness.cpu_load,
                 &harness.dropouts,
+                &harness.reset_generation,
                 &harness.automation_tracks,
                 &harness.midi_automation,
                 &harness.pending_seek,
@@ -4865,8 +5183,10 @@ mod bus_routing_tests {
         let before = crate::alloc_tracking::thread_alloc_count();
         run_one_block(); // a loop wrap
         let wrapped_to = harness.playhead_samples.load(Ordering::Relaxed);
-        // The dropout-counting paths too: a busy instrument, then a busy
-        // track list.
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        run_one_block(); // a Stop's reset
+                         // The dropout-counting paths too: a busy instrument, then a busy
+                         // track list.
         {
             let _busy = source.instrument.lock_ignore_poison();
             run_one_block();
@@ -4878,6 +5198,11 @@ mod bus_routing_tests {
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
         assert_eq!(wrapped_to, 256 - 100, "the measured block really wrapped");
+        assert_eq!(
+            source.reset_applied.load(Ordering::Relaxed),
+            1,
+            "the measured window really reset"
+        );
         assert_eq!(
             harness
                 .dropouts
@@ -5180,61 +5505,5 @@ mod sample_rate_selection_tests {
     fn an_interface_without_48k_or_44_1k_still_gets_its_own_highest_rate() {
         // No 48k/44.1k available: climb to the highest known rate in range.
         assert_eq!(pick_target_sample_rate(88_200, 96_000), 96_000);
-    }
-}
-
-/// An explicit Stop's `reset_instrument`.
-#[cfg(test)]
-mod reset_instrument_tests {
-    use super::*;
-
-    /// Records which `Instrument` methods were called.
-    #[derive(Default)]
-    struct SpyInstrument {
-        reset_calls: Arc<Mutex<u32>>,
-        note_offs: Arc<Mutex<Vec<u8>>>,
-    }
-    impl Instrument for SpyInstrument {
-        fn note_on(&mut self, _note: u8, _velocity: u8) {}
-        fn note_off(&mut self, note: u8) {
-            self.note_offs.lock_ignore_poison().push(note);
-        }
-        fn render(
-            &mut self,
-            _output: &mut [f32],
-            _out_channels: usize,
-            _sample_rate: u32,
-            _gain_l: f32,
-            _gain_r: f32,
-            _transport: &crate::instrument::TransportInfo,
-        ) {
-        }
-        fn reset(&mut self) {
-            *self.reset_calls.lock_ignore_poison() += 1;
-        }
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
-    }
-
-    #[test]
-    fn reset_instrument_still_calls_instrument_reset_for_an_explicit_stop() {
-        let track = TrackHandle::new(1);
-        let reset_calls = Arc::new(Mutex::new(0u32));
-        let note_offs = Arc::new(Mutex::new(Vec::new()));
-        track.set_instrument(Some(Box::new(SpyInstrument {
-            reset_calls: reset_calls.clone(),
-            note_offs: note_offs.clone(),
-        })));
-        track.note_on(60, 100);
-
-        track.reset_instrument();
-
-        assert_eq!(
-            *reset_calls.lock_ignore_poison(),
-            1,
-            "an explicit Stop must still get the harder full-DSP reset"
-        );
-        assert_eq!(*note_offs.lock_ignore_poison(), vec![60]);
     }
 }

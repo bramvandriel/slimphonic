@@ -2797,12 +2797,12 @@ impl crate::instrument::Instrument for ClapInstrument {
     }
 
     fn reset(&mut self) {
+        // `[audio-thread]`: called from the audio callback's Stop reset, or
+        // from `TrackHandle::reset_offline`'s helper thread, never the main
+        // thread, so thread-check already answers "audio thread".
         unsafe {
             let plugin = &*self.plugin_ptr;
-            // `reset` is `[audio-thread]`; see `pretend_audio_thread`.
-            self.host_data.thread_check.pretend_audio_thread = true;
             (plugin.reset)(self.plugin_ptr);
-            self.host_data.thread_check.pretend_audio_thread = false;
         }
         self.pending.clear();
         // A choke event on the next render: `reset` clears state but
@@ -2936,23 +2936,6 @@ impl ClapInstrument {
         unsafe {
             ((*ext).set_pad_name)(self.plugin_ptr, pad_index, name.as_ptr(), name.len() as u32)
         }
-    }
-
-    /// One synchronous `render` (output discarded) with `clap.thread-check`
-    /// answering "audio thread", so queued note-offs/choke reach the
-    /// plugin now — the audio thread's next block may never come on exit.
-    pub fn flush_pending_events(&mut self) {
-        self.host_data.thread_check.pretend_audio_thread = true;
-        let mut scratch = [0.0f32; 64];
-        let transport = crate::instrument::TransportInfo {
-            tempo_bpm: 120.0,
-            time_sig_num: 4,
-            time_sig_den: 4,
-            playing: false,
-            song_pos_beats: 0.0,
-        };
-        crate::instrument::Instrument::render(self, &mut scratch, 2, 48000, 0.0, 0.0, &transport);
-        self.host_data.thread_check.pretend_audio_thread = false;
     }
 
     /// Loads `buffer` via `clap.state.load()` (the Sampler); `false`

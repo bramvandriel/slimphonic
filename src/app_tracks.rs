@@ -827,9 +827,17 @@ impl SlimphonicApp {
     /// but a JUCE synth's teardown may not be as synchronous as the spec
     /// asks.
     pub(crate) fn graceful_shutdown_plugins(&mut self) {
-        // Phase 1: release every voice.
-        for track in &self.tracks {
-            track.track.reset_instrument();
+        // Phase 1: release every voice, on the audio thread where it's
+        // still running; the only place that waits for it.
+        match &self.audio {
+            Some(audio) => audio.reset_all_and_wait(std::time::Duration::from_millis(200)),
+            // No stream: the rate only matters to the one render that
+            // delivers the note-offs.
+            None => {
+                for track in &self.tracks {
+                    track.track.reset_offline(48_000);
+                }
+            }
         }
         // Phases 2 and 3: close each GUI, then pull the track out of the
         // graph and drop it, one at a time.
