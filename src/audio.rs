@@ -1106,6 +1106,12 @@ pub fn dropout_breakdown(snapshot: &DropoutSnapshot) -> String {
 /// in the output timeline: longer than the previous callback's frames
 /// last, plus a tolerance of `max(1 ms, a quarter block)` for scheduling
 /// jitter.
+///
+/// This measures the callback timeline, not the device's: one late
+/// callback that the device buffer (several periods) absorbs, with a burst
+/// of short callbacks catching up afterwards, counts too. Accepted: the
+/// gaps actually seen on the dev machine were longer than the whole
+/// buffer with no catch-up burst after them, i.e. real underruns.
 fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate: u32) -> bool {
     let block = std::time::Duration::from_secs_f64(prev_frames as f64 / sample_rate.max(1) as f64);
     let tolerance = (block / 4).max(std::time::Duration::from_millis(1));
@@ -4639,11 +4645,30 @@ mod bus_routing_tests {
         };
 
         run_one_block(); // warm-up: lets every scratch buffer grow once
+        let source = harness.tracks.lock_ignore_poison()[0].clone();
 
         let before = crate::alloc_tracking::thread_alloc_count();
         run_one_block();
+        // The dropout-counting paths too: a busy instrument, then a busy
+        // track list.
+        {
+            let _busy = source.instrument.lock_ignore_poison();
+            run_one_block();
+        }
+        {
+            let _busy = harness.tracks.lock_ignore_poison();
+            run_one_block();
+        }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
+        assert_eq!(
+            harness
+                .dropouts
+                .lost_instrument_lock
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(harness.dropouts.lost_tracks_lock.load(Ordering::Relaxed), 1);
     }
 
     /// A tempo change mid-note used to leave the note stuck on: its end
