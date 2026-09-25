@@ -90,7 +90,7 @@ instead of SDK crates) exist specifically to keep that true.
   way desktop Linux grants real-time thread priority (what PipeWire/
   PulseAudio/JACK all use too), so the audio callback thread doesn't
   need the user in a special `realtime` group. See
-  `audio::raise_audio_thread_priority_async`.
+  `rt_priority::raise_audio_thread_priority_async`.
 - **Serialization:** `serde`/`serde_json` for the project file format
   (`project.rs`) — a hand-written, versioned-by-hand schema, not a
   direct `#[derive]` on the runtime session structs (see Architecture
@@ -509,6 +509,9 @@ ring), `plugin_readouts.rs` (lock-free per-plugin meter readouts),
 `midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
 last MIDI port, etc. — separate from `project.rs`'s per-project one),
+`rt_priority.rs` (real-time scheduling for every thread that renders
+audio — the callback thread, the `clap.thread-pool` workers, the input
+capture thread — plus the FTZ/DAZ denormal mode they all set),
 `theme.rs` (the OKLCH color palette), `thread_pool.rs` (the host
 side of `clap.thread-pool`, see "Audio engine" above for why its
 workers are raised to the same real-time priority the callback thread

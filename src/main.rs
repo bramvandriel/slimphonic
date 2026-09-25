@@ -38,6 +38,7 @@ mod plugin_gui;
 mod plugin_readouts;
 mod presets;
 mod project;
+mod rt_priority;
 mod sample_preview;
 mod settings;
 mod take_writer;
