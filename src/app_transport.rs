@@ -125,6 +125,24 @@ impl SlimphonicApp {
         }
     }
 
+    /// At most once a second, prints the dropout counters to the terminal
+    /// when they changed (the developer's main feedback loop while testing
+    /// from a terminal). A reset to all-zero is noted silently.
+    pub(crate) fn report_dropouts(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        let snapshot = audio.dropouts().snapshot();
+        if snapshot == self.dropouts_last_printed
+            || self.ui_time - self.dropouts_last_print_at < 1.0
+        {
+            return;
+        }
+        self.dropouts_last_printed = snapshot;
+        self.dropouts_last_print_at = self.ui_time;
+        if snapshot.iter().any(|(_, n)| *n > 0) {
+            eprintln!("[dropouts] {}", crate::audio::dropout_breakdown(&snapshot));
+        }
+    }
+
     /// Rebuilds the stream if the callback's heartbeat hasn't moved for
     /// `WATCHDOG_TIMEOUT_SECS`; nothing else could notice a dead stream.
     /// Only the device connection is recreated.

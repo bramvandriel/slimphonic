@@ -1016,6 +1016,102 @@ fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConf
 /// `sample_rate_range`), high to low.
 pub const KNOWN_SAMPLE_RATES: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
 
+/// Every way the audio thread can lose (part of) a block, counted so a
+/// glitch is visible instead of silent. Owned by `AudioEngine`, survives
+/// stream rebuilds. The audio thread only ever `fetch_add`s (Relaxed);
+/// the GUI reads a `snapshot` and may `reset`. Printing happens on the
+/// GUI side, never from the audio thread.
+#[derive(Default)]
+pub struct DropoutCounters {
+    /// The callback took longer than its block's real-time budget.
+    pub overrun_blocks: AtomicU64,
+    /// A gap in the output timeline between two callbacks (see
+    /// `is_timeline_gap`).
+    pub xruns: AtomicU64,
+    /// An error the audio backend reported for the stream.
+    pub stream_errors: AtomicU64,
+    /// The callback panicked; that block was silent.
+    pub panicked_blocks: AtomicU64,
+    /// `tracks` was busy: the whole mix lost a block.
+    pub lost_tracks_lock: AtomicU64,
+    /// A track's instrument was busy: that track lost a block.
+    pub lost_instrument_lock: AtomicU64,
+    /// An effect chain or slot was busy: that effect was bypassed (dry)
+    /// for a block.
+    pub lost_effect_lock: AtomicU64,
+    /// A latency read missed its lock and read 0, so delay compensation
+    /// jumped for a block.
+    pub lost_latency_read: AtomicU64,
+}
+
+/// A `DropoutCounters` reading: each counter's name and value, in a fixed
+/// order.
+pub type DropoutSnapshot = [(&'static str, u64); 8];
+
+impl DropoutCounters {
+    fn named(&self) -> [(&'static str, &AtomicU64); 8] {
+        [
+            ("overrun_blocks", &self.overrun_blocks),
+            ("xruns", &self.xruns),
+            ("stream_errors", &self.stream_errors),
+            ("panicked_blocks", &self.panicked_blocks),
+            ("lost_tracks_lock", &self.lost_tracks_lock),
+            ("lost_instrument_lock", &self.lost_instrument_lock),
+            ("lost_effect_lock", &self.lost_effect_lock),
+            ("lost_latency_read", &self.lost_latency_read),
+        ]
+    }
+
+    pub fn snapshot(&self) -> DropoutSnapshot {
+        self.named()
+            .map(|(name, c)| (name, c.load(Ordering::Relaxed)))
+    }
+
+    pub fn reset(&self) {
+        for (_, c) in self.named() {
+            c.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Audio-thread increment; a no-op for 0 so callers can pass a
+    /// "misses this block" count without a branch of their own.
+    fn add(counter: &AtomicU64, n: u32) {
+        if n > 0 {
+            counter.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The number the Top menu's "⚠ N" shows: every counter except
+/// `stream_errors`, which describes the backend rather than a lost block.
+pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
+    snapshot
+        .iter()
+        .filter(|(name, _)| *name != "stream_errors")
+        .map(|(_, n)| n)
+        .sum()
+}
+
+/// `name=value` for every non-zero counter, space-separated.
+pub fn dropout_breakdown(snapshot: &DropoutSnapshot) -> String {
+    snapshot
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| format!("{name}={n}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether the time between two callbacks' output timestamps shows a gap
+/// in the output timeline: longer than the previous callback's frames
+/// last, plus a tolerance of `max(1 ms, a quarter block)` for scheduling
+/// jitter.
+fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate: u32) -> bool {
+    let block = std::time::Duration::from_secs_f64(prev_frames as f64 / sample_rate.max(1) as f64);
+    let tolerance = (block / 4).max(std::time::Duration::from_millis(1));
+    elapsed > block + tolerance
+}
+
 pub struct AudioEngine {
     _stream: cpal::Stream,
     pub sample_rate: u32,
@@ -1076,6 +1172,7 @@ pub struct AudioEngine {
     /// Incremented per callback; the GUI watchdog rebuilds the stream if
     /// it stops moving (an unrecovered ALSA underrun, observed live).
     heartbeat: Arc<AtomicU64>,
+    dropouts: Arc<DropoutCounters>,
     /// Set by the callback on a loop wrap; the GUI sends note-offs (a
     /// CLAP main-thread call) in response.
     loop_wrapped: Arc<AtomicBool>,
@@ -1140,6 +1237,7 @@ impl AudioEngine {
             Arc::new(Mutex::new(Vec::new()));
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
+        let dropouts = Arc::new(DropoutCounters::default());
         let loop_wrapped = Arc::new(AtomicBool::new(false));
         let preview = Arc::new(PreviewPlayer::new());
         let metronome_enabled = Arc::new(AtomicBool::new(false));
@@ -1175,6 +1273,7 @@ impl AudioEngine {
             automation_tracks.clone(),
             midi_automation.clone(),
             heartbeat.clone(),
+            dropouts.clone(),
             pending_seek.clone(),
             loop_wrapped.clone(),
             preview.clone(),
@@ -1214,6 +1313,7 @@ impl AudioEngine {
             midi_automation_shadow: Mutex::new(Vec::new()),
             pending_seek,
             heartbeat,
+            dropouts,
             loop_wrapped,
             preview,
             metronome_enabled,
@@ -1242,6 +1342,11 @@ impl AudioEngine {
     /// See `heartbeat`.
     pub fn heartbeat(&self) -> u64 {
         self.heartbeat.load(Ordering::Relaxed)
+    }
+
+    /// See `DropoutCounters`.
+    pub fn dropouts(&self) -> &DropoutCounters {
+        &self.dropouts
     }
 
     /// Called every GUI frame; see `publish_if_changed`.
@@ -1326,6 +1431,7 @@ impl AudioEngine {
             self.automation_tracks.clone(),
             self.midi_automation.clone(),
             self.heartbeat.clone(),
+            self.dropouts.clone(),
             self.pending_seek.clone(),
             self.loop_wrapped.clone(),
             self.preview.clone(),
@@ -1545,6 +1651,7 @@ fn build_stream(
     automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
     midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
     heartbeat: Arc<AtomicU64>,
+    dropouts: Arc<DropoutCounters>,
     pending_seek: Arc<Mutex<Option<u64>>>,
     loop_wrapped: Arc<AtomicBool>,
     preview: Arc<PreviewPlayer>,
@@ -1594,20 +1701,36 @@ fn build_stream(
     // syscall and a channel send.
     let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
     raise_audio_thread_priority_async(tid_rx);
+    // The previous callback's output timestamp and frame count, for xrun
+    // detection. Fresh per stream, so the first callback after a rebuild
+    // is never compared against the old stream's.
+    let mut previous_callback: Option<(cpal::StreamInstant, usize)> = None;
+    let stream_error_dropouts = dropouts.clone();
 
     let stream = device
         .build_output_stream(
             &config,
-            move |output: &mut [f32], _info: &cpal::OutputCallbackInfo| {
+            move |output: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 if !priority_tid_sent {
                     let _ = tid_tx.send(current_thread_id());
                     priority_tid_sent = true;
                     enable_flush_denormals();
                 }
-                observed_buffer_frames.store(
-                    (output.len() / out_channels.max(1)) as u32,
-                    Ordering::Relaxed,
-                );
+                let frames = output.len() / out_channels.max(1);
+                observed_buffer_frames.store(frames as u32, Ordering::Relaxed);
+                // cpal 0.15's ALSA backend, measured here: playback
+                // timestamps advance by frames/rate per callback (jitter
+                // well under 0.1 ms), so a longer step is a real gap.
+                let playback = info.timestamp().playback;
+                if let Some((previous, previous_frames)) = previous_callback {
+                    if playback
+                        .duration_since(&previous)
+                        .is_some_and(|d| is_timeline_gap(d, previous_frames, sample_rate))
+                    {
+                        dropouts.xruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                previous_callback = Some((playback, frames));
                 // A plain counter, never a timestamp: nothing here can stall.
                 heartbeat.fetch_add(1, Ordering::Relaxed);
                 // A panic would kill the cpal thread for good while the GUI's
@@ -1641,6 +1764,7 @@ fn build_stream(
                         &mut master_k_weighting,
                         &mut oversamplers,
                         &cpu_load,
+                        &dropouts,
                         &automation_tracks,
                         &midi_automation,
                         &pending_seek,
@@ -1654,11 +1778,18 @@ fn build_stream(
                     );
                 }));
                 if mixed.is_err() {
+                    // Counted, not printed: this is the audio thread (the
+                    // GUI reports `DropoutCounters`).
                     output.fill(0.0);
-                    eprintln!("audio callback panicked; this block is silent, stream stays alive");
+                    dropouts.panicked_blocks.fetch_add(1, Ordering::Relaxed);
                 }
             },
-            |err| eprintln!("audio stream error: {err}"),
+            move |err| {
+                stream_error_dropouts
+                    .stream_errors
+                    .fetch_add(1, Ordering::Relaxed);
+                eprintln!("audio stream error: {err}");
+            },
             None,
         )
         .map_err(|e| e.to_string())?;
@@ -1997,6 +2128,7 @@ fn mix_callback(
     master_k_weighting: &mut [crate::metering::KWeighting],
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
     cpu_load: &AtomicF32,
+    dropouts: &DropoutCounters,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
@@ -2020,6 +2152,9 @@ fn mix_callback(
             0.0
         };
         cpu_load.fetch_max(load_percent);
+        if load_percent >= 100.0 {
+            dropouts.overrun_blocks.fetch_add(1, Ordering::Relaxed);
+        }
     };
 
     output.fill(0.0);
@@ -2345,13 +2480,16 @@ fn mix_callback(
         // order, and every track is delayed by the global maximum minus
         // its own.
         for (i, track) in tracks.iter().enumerate() {
-            let instrument_latency = track
-                .instrument
-                .try_lock_ignore_poison()
-                .ok()
-                .and_then(|g| g.as_ref().map(|inst| inst.latency_samples()))
-                .unwrap_or(0);
-            own_latency[i] = instrument_latency + track.effects.total_latency_samples();
+            let instrument_latency = match track.instrument.try_lock_ignore_poison() {
+                Ok(guard) => guard.as_ref().map_or(0, |inst| inst.latency_samples()),
+                Err(_) => {
+                    DropoutCounters::add(&dropouts.lost_latency_read, 1);
+                    0
+                }
+            };
+            let chain = track.effects.total_latency_samples();
+            DropoutCounters::add(&dropouts.lost_latency_read, chain.missed_reads);
+            own_latency[i] = instrument_latency + chain.samples;
         }
         compute_latency_compensation_into(
             own_latency,
@@ -2574,6 +2712,8 @@ fn mix_callback(
                         );
                     }
                 }
+            } else {
+                DropoutCounters::add(&dropouts.lost_instrument_lock, 1);
             }
 
             // Live external input (a bound Recording track, `plans/
@@ -2611,7 +2751,7 @@ fn mix_callback(
 
             // Insert effects run on the combined signal — post-gain,
             // pre-mix — before it's forwarded onward.
-            track.effects.process(
+            let missed = track.effects.process(
                 track_scratch,
                 out_channels,
                 sample_rate,
@@ -2620,6 +2760,7 @@ fn mix_callback(
                 sidechain_scratch,
                 &mut sidechain_lookup,
             );
+            DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 
             // Publish the post-effects, pre-fader signal for sidechain
             // consumers.
@@ -2724,12 +2865,14 @@ fn mix_callback(
                 }
             }
         }
+    } else {
+        DropoutCounters::add(&dropouts.lost_tracks_lock, 1);
     }
 
     // Master inserts, on the summed mix. No sidechain here: the per-track
     // taps live under the `tracks` lock already released above, and the
     // UI hides the Routing tab for Master slots.
-    master_effects.process(
+    let missed = master_effects.process(
         output,
         out_channels,
         sample_rate,
@@ -2738,6 +2881,7 @@ fn mix_callback(
         sidechain_scratch,
         &mut |_source_id, _scratch| false,
     );
+    DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 
     // Master pan, ramped (see `ramp_gain`).
     if out_channels >= 2 {
@@ -3463,6 +3607,7 @@ mod bus_routing_tests {
         loop_length_beats_bits: AtomicU32,
         oversampling_factor_bits: AtomicU32,
         cpu_load: AtomicF32,
+        dropouts: DropoutCounters,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_level_dbfs_bits: AtomicU32,
@@ -3500,6 +3645,7 @@ mod bus_routing_tests {
                 // 1x: a plain clip, so tests can assert exact sample values.
                 oversampling_factor_bits: AtomicU32::new(1),
                 cpu_load: AtomicF32::new(0.0),
+                dropouts: DropoutCounters::default(),
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -3566,6 +3712,7 @@ mod bus_routing_tests {
                 &mut k_weighting,
                 &mut oversamplers,
                 &self.cpu_load,
+                &self.dropouts,
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
@@ -4346,6 +4493,72 @@ mod bus_routing_tests {
     /// inspection. Every scratch buffer is built once outside the measured
     /// call, exactly like `build_stream`. Two routed tracks give the graph
     /// real data. The first call is a warm-up that lets every buffer grow.
+    fn counter(harness: &MixHarness, name: &str) -> u64 {
+        harness
+            .dropouts
+            .snapshot()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_busy_instrument_counts_one_lost_instrument_block() {
+        let track = TrackHandle::new(0);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        track.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.render_block();
+        assert_eq!(dropout_total(&harness.dropouts.snapshot()), 0);
+
+        let _busy = track.instrument.lock_ignore_poison();
+        harness.render_block();
+        assert_eq!(counter(&harness, "lost_instrument_lock"), 1);
+        // The same busy lock also hides the instrument's latency.
+        assert_eq!(counter(&harness, "lost_latency_read"), 1);
+        assert_eq!(counter(&harness, "lost_tracks_lock"), 0);
+    }
+
+    #[test]
+    fn a_busy_track_list_counts_one_lost_mix_block() {
+        let track = TrackHandle::new(0);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        let harness = MixHarness::new(vec![track]);
+        let _busy = harness.tracks.lock_ignore_poison();
+        harness.render_block();
+        assert_eq!(counter(&harness, "lost_tracks_lock"), 1);
+        assert_eq!(counter(&harness, "lost_instrument_lock"), 0);
+    }
+
+    #[test]
+    fn dropout_total_leaves_out_stream_errors_and_breakdown_lists_non_zero_ones() {
+        let counters = DropoutCounters::default();
+        counters.stream_errors.fetch_add(3, Ordering::Relaxed);
+        counters.xruns.fetch_add(2, Ordering::Relaxed);
+        counters.lost_effect_lock.fetch_add(1, Ordering::Relaxed);
+        let snapshot = counters.snapshot();
+        assert_eq!(dropout_total(&snapshot), 3);
+        assert_eq!(
+            dropout_breakdown(&snapshot),
+            "xruns=2 stream_errors=3 lost_effect_lock=1"
+        );
+        counters.reset();
+        assert_eq!(dropout_breakdown(&counters.snapshot()), "");
+    }
+
+    #[test]
+    fn a_timeline_gap_needs_more_than_the_block_plus_its_tolerance() {
+        use std::time::Duration;
+        // 128 frames at 48 kHz = 2.667 ms; tolerance max(1 ms, 0.67 ms).
+        assert!(!is_timeline_gap(Duration::from_micros(2_700), 128, 48_000));
+        assert!(!is_timeline_gap(Duration::from_micros(3_600), 128, 48_000));
+        assert!(is_timeline_gap(Duration::from_micros(3_700), 128, 48_000));
+        // 2048 frames = 42.7 ms; tolerance a quarter block, 10.7 ms.
+        assert!(!is_timeline_gap(Duration::from_millis(53), 2048, 48_000));
+        assert!(is_timeline_gap(Duration::from_millis(54), 2048, 48_000));
+    }
+
     #[test]
     fn mix_callback_does_not_allocate_once_warmed_up() {
         let source = TrackHandle::new(0);
@@ -4411,6 +4624,7 @@ mod bus_routing_tests {
                 &mut k_weighting,
                 &mut oversamplers,
                 &harness.cpu_load,
+                &harness.dropouts,
                 &harness.automation_tracks,
                 &harness.midi_automation,
                 &harness.pending_seek,

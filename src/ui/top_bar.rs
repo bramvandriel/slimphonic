@@ -593,6 +593,30 @@ impl SlimphonicApp {
         readings
     }
 
+    /// "⚠ N" next to the CPU light while any `DropoutCounters` counter is
+    /// non-zero (see `audio::dropout_total` for what N sums); hover for the
+    /// breakdown, click to reset.
+    fn draw_dropout_indicator(&self, ui: &mut egui::Ui) {
+        let Some(audio) = &self.audio else { return };
+        let snapshot = audio.dropouts().snapshot();
+        if snapshot.iter().all(|(_, n)| *n == 0) {
+            return;
+        }
+        let text = egui::RichText::new(format!("⚠ {}", audio::dropout_total(&snapshot)))
+            .color(ui.visuals().warn_fg_color);
+        let mut hover = String::from("Audio dropouts since the last reset:");
+        for (name, n) in snapshot {
+            hover.push_str(&format!("\n{name}: {n}"));
+        }
+        hover.push_str("\n\nClick to reset.");
+        let response = ui
+            .add(egui::Label::new(text).sense(egui::Sense::click()))
+            .on_hover_text(hover);
+        if response.clicked() {
+            audio.dropouts().reset();
+        }
+    }
+
     /// The CPU light as a button: its dropdown breaks the aggregate down
     /// per plugin, sorted by load. Each row has its own `PeakHold` in
     /// `plugin_cpu_peak_holds`, only touched while the popup is open
@@ -630,6 +654,7 @@ impl SlimphonicApp {
             cpu_overloaded,
         )
         .on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
+        self.draw_dropout_indicator(ui);
 
         let is_open = ui.memory(|m| m.is_popup_open(popup_id));
         egui::popup::popup_below_widget(
@@ -824,7 +849,8 @@ mod transport_button_glyph_tests {
     #[test]
     fn every_transport_glyph_has_real_font_coverage() {
         let ctx = egui::Context::default();
-        let glyphs = ['⏹', '▶', '⏺', '♩'];
+        // ⚠ is the dropout indicator next to the CPU light.
+        let glyphs = ['⏹', '▶', '⏺', '♩', '⚠'];
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |_ui| {
                 for c in glyphs {

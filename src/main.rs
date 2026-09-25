@@ -981,6 +981,9 @@ struct SlimphonicApp {
     rt_warning_shown: bool,
     /// `RtStatus::rt_time_exceeded` as last reported to the user.
     rt_time_exceeded_seen: u32,
+    /// The dropout counters as last printed to the terminal, and when.
+    dropouts_last_printed: audio::DropoutSnapshot,
+    dropouts_last_print_at: f64,
     /// The current drag payload; cleared on pointer release.
     dragging: Option<DragPayload>,
 
@@ -1208,6 +1211,8 @@ impl SlimphonicApp {
             audio_last_heartbeat_seen_at: 0.0,
             rt_warning_shown: false,
             rt_time_exceeded_seen: 0,
+            dropouts_last_printed: audio::DropoutCounters::default().snapshot(),
+            dropouts_last_print_at: 0.0,
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filters: ui::BrowserFilters::default(),
@@ -1477,6 +1482,7 @@ impl eframe::App for SlimphonicApp {
         }
         self.check_audio_watchdog();
         self.check_realtime_status();
+        self.report_dropouts();
         if self.playing {
             ctx.request_repaint();
         }

@@ -626,6 +626,14 @@ mod spectrum_tap_tests {
     }
 }
 
+/// `EffectChain::total_latency_samples`'s result: the latency it could
+/// read, and how many of its `try_lock`s missed (each read as 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LatencyRead {
+    pub samples: u32,
+    pub missed_reads: u32,
+}
+
 /// An ordered list of effect slots. `process` `try_lock`s everything; it
 /// never blocks the audio thread.
 pub struct EffectChain {
@@ -639,22 +647,27 @@ impl EffectChain {
         }
     }
 
-    /// Sum of every non-bypassed slot's latency; a contended lock reads as
-    /// 0 for the block (the same staleness the routing graph accepts).
-    pub fn total_latency_samples(&self) -> u32 {
+    /// Sum of every non-bypassed slot's latency. A contended lock reads as
+    /// 0 for the block (the same staleness the routing graph accepts) and
+    /// counts in `missed_reads`, for `DropoutCounters::lost_latency_read`.
+    pub fn total_latency_samples(&self) -> LatencyRead {
         let Ok(slots) = self.slots.try_lock_ignore_poison() else {
-            return 0;
+            return LatencyRead {
+                samples: 0,
+                missed_reads: 1,
+            };
         };
-        slots
-            .iter()
-            .filter(|slot| !slot.bypassed.load(Ordering::Relaxed))
-            .filter_map(|slot| {
-                slot.processor
-                    .try_lock_ignore_poison()
-                    .ok()
-                    .map(|p| p.latency_samples())
-            })
-            .sum()
+        let mut read = LatencyRead::default();
+        for slot in slots.iter() {
+            if slot.bypassed.load(Ordering::Relaxed) {
+                continue;
+            }
+            match slot.processor.try_lock_ignore_poison() {
+                Ok(processor) => read.samples += processor.latency_samples(),
+                Err(_) => read.missed_reads += 1,
+            }
+        }
+        read
     }
 
     /// Calls `f` with every track id some slot uses as its sidechain
@@ -671,6 +684,11 @@ impl EffectChain {
     /// `sidechain_lookup(source_track_id, scratch)` fills `scratch` with
     /// that track's latest block and returns whether it did; `scratch` is
     /// caller-owned and reused so nothing allocates here.
+    ///
+    /// Returns how many `try_lock`s missed this block (the whole chain, or
+    /// one slot, passed the signal through dry), for the caller to add to
+    /// `DropoutCounters::lost_effect_lock`; the chain itself holds no
+    /// shared counter.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &self,
@@ -681,7 +699,8 @@ impl EffectChain {
         playhead_samples: u64,
         sidechain_scratch: &mut Vec<f32>,
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
-    ) {
+    ) -> u32 {
+        let mut missed = 0;
         if let Ok(slots) = self.slots.try_lock_ignore_poison() {
             // The block's real-time budget, for each slot's CPU-load reading.
             let budget_secs = buffer
@@ -709,12 +728,17 @@ impl EffectChain {
                             (call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
                         );
                     }
+                } else {
+                    missed += 1;
                 }
                 if let Some(tap) = &slot.spectrum_tap {
                     tap.push_post(buffer, channels);
                 }
             }
+        } else {
+            missed += 1;
         }
+        missed
     }
 }
 
@@ -780,6 +804,46 @@ mod sidechain_tests {
         slot.set_sidechain_source(Some(sidechain_source));
         chain.slots.lock_ignore_poison().push(slot);
         chain
+    }
+
+    #[test]
+    fn process_and_latency_report_every_missed_lock() {
+        let effect = RecordingEffect {
+            last_sidechain: Mutex::new(None),
+        };
+        let chain = chain_with_sidechain_slot(Box::new(effect), 42);
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
+        let mut buffer = vec![0.0f32; 8];
+        let mut scratch = Vec::new();
+        let mut process = |chain: &EffectChain| {
+            chain.process(
+                &mut buffer,
+                2,
+                48_000,
+                &transport,
+                0,
+                &mut scratch,
+                &mut |_, _| false,
+            )
+        };
+        assert_eq!(process(&chain), 0);
+        assert_eq!(chain.total_latency_samples().missed_reads, 0);
+
+        let slot = chain.slots.lock_ignore_poison()[0].clone();
+        {
+            let _busy = slot.processor.lock_ignore_poison();
+            assert_eq!(process(&chain), 1, "a busy slot is one miss");
+            assert_eq!(chain.total_latency_samples().missed_reads, 1);
+        }
+        let _busy = chain.slots.lock_ignore_poison();
+        assert_eq!(process(&chain), 1, "a busy chain is one miss");
+        assert_eq!(chain.total_latency_samples().missed_reads, 1);
     }
 
     #[test]
