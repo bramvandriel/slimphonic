@@ -39,16 +39,33 @@ pub struct ThreadPool {
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 
+/// Each worker asks RealtimeKit for real-time priority, and rtkit's
+/// limits are per *user*, shared with PipeWire and every other audio app:
+/// by default at most 25 real-time threads per user, and at most 25
+/// requests per 20 s burst (that burst limit was hit in practice when every
+/// pool asked for one worker per core: rtkit then denied requests,
+/// PipeWire clients' included, for ~20 s). A handful of workers is also
+/// all `clap.thread-pool` users (per-voice synthesis) gain from at DAW
+/// scale, so the pool stays small; with the calling audio thread helping,
+/// a job runs on at most 5 threads.
+const MAX_WORKERS: usize = 4;
+
+fn worker_count_for(available_parallelism: usize) -> usize {
+    available_parallelism
+        .saturating_sub(1)
+        .clamp(1, MAX_WORKERS)
+}
+
 impl ThreadPool {
-    /// `available_parallelism() - 1` workers (the calling thread pitches
-    /// in as one more), at least 1 so a single-core box still gets a
-    /// working pool.
+    /// `min(available_parallelism() - 1, MAX_WORKERS)` workers (the
+    /// calling thread pitches in as one more), at least 1 so a
+    /// single-core box still gets a working pool.
     pub fn new() -> Self {
-        let worker_count = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(2)
-            .saturating_sub(1)
-            .max(1);
+        let worker_count = worker_count_for(
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2),
+        );
         let shared = Arc::new(Shared {
             generation: AtomicU32::new(0),
             exec: AtomicUsize::new(0),
@@ -177,6 +194,15 @@ fn worker_loop(shared: &Arc<Shared>) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn worker_count_is_one_less_than_the_cores_capped_at_four() {
+        assert_eq!(worker_count_for(1), 1);
+        assert_eq!(worker_count_for(2), 1);
+        assert_eq!(worker_count_for(4), 3);
+        assert_eq!(worker_count_for(5), 4);
+        assert_eq!(worker_count_for(16), 4);
+    }
 
     /// A real `exec` needs a `*const ClapPlugin`, but nothing here
     /// dereferences it, so tests pass null and record through statics
