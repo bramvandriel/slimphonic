@@ -398,10 +398,10 @@ pub struct TrackHandle {
     /// first check: a transient `try_lock` miss used to read as "no GUI"
     /// and hide an embedded window for a frame.
     gui_supported_cache: std::sync::OnceLock<bool>,
-    /// The instrument's native-GUI state (`plugin_gui::NativeGui`; a CLAP
-    /// `ClapGuiState` or a VST3 `Vst3Gui`), behind its own mutex so GUI
-    /// upkeep never contends with `process()`. Replaced together with
-    /// `instrument` by `set_instrument`.
+    /// The instrument's main-thread half (`plugin_gui::NativeGui`; a CLAP
+    /// `ClapMainThread` or a VST3 `Vst3Gui`), behind its own mutex so GUI
+    /// upkeep and state saves never contend with `process()`. Replaced
+    /// together with `instrument` by `set_instrument`.
     native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
     /// Live note/controller events from the MIDI thread and the GUI,
     /// drained by the audio thread while it holds `instrument` — see
@@ -441,15 +441,13 @@ pub struct TrackHandle {
     input: Mutex<Option<Arc<dyn crate::audio_input::InputCapture>>>,
 }
 
-/// Tears down the native-GUI resources while `instrument` (declared
-/// above, so dropped later) is still valid: the plugin's own shutdown
-/// may still call a GUI/timer host callback that reaches this state.
-/// Freeing it earlier was a real use-after-free inside `destroy()`.
+/// Drops the main-thread half before `instrument`, as `set_instrument`
+/// does: a VST3 controller and view must go before the processor
+/// (`vst3_host::Vst3Instrument`'s `Drop`). A CLAP plugin doesn't care; its
+/// `ClapPluginCore` goes with whichever half is dropped last.
 impl Drop for TrackHandle {
     fn drop(&mut self) {
-        if let Some(gui_state) = self.native_gui.lock_ignore_poison().as_mut() {
-            gui_state.destroy();
-        }
+        drop(self.native_gui.lock_ignore_poison().take());
     }
 }
 
@@ -656,49 +654,46 @@ impl TrackHandle {
         );
     }
 
-    /// The only place `instrument`/`native_gui` are replaced, in two
-    /// phases: tear down the old GUI state while the old instrument is
-    /// still alive (its shutdown may call back into it), drop the old
-    /// instrument, then free the old GUI state and install the new
-    /// instrument's.
-    pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
-        if let Some(gui_state) = self.native_gui.lock_ignore_poison().as_mut() {
-            gui_state.destroy();
+    /// The only place `instrument`/`native_gui` are replaced. The new
+    /// instrument's main-thread half moves into `native_gui` before the
+    /// instrument itself becomes visible to the audio thread; the old
+    /// halves are dropped last, outside both locks, and whichever goes
+    /// last destroys the plugin (`clap_host::ClapPluginCore`).
+    pub fn set_instrument(&self, mut instrument: Option<Box<dyn Instrument>>) {
+        let mut native_gui: Option<Box<dyn crate::plugin_gui::NativeGui>> = None;
+        let mut readouts: Arc<crate::plugin_readouts::PluginReadouts> =
+            Arc::new(Default::default());
+        let mut preset_load_supported = false;
+        if let Some(instrument) = instrument.as_mut() {
+            let any = instrument.as_any_mut();
+            if let Some(clap_instrument) = any.downcast_mut::<crate::clap_host::ClapInstrument>() {
+                native_gui = clap_instrument
+                    .take_main_thread()
+                    .map(|main| main as Box<dyn crate::plugin_gui::NativeGui>);
+                readouts = clap_instrument.readouts();
+                preset_load_supported = clap_instrument.preset_load_supported();
+            } else if let Some(vst3_instrument) =
+                any.downcast_mut::<crate::vst3_host::Vst3Instrument>()
+            {
+                native_gui = vst3_instrument
+                    .take_gui_state()
+                    .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
+            }
         }
-        let old_instrument =
-            std::mem::replace(&mut *self.instrument.lock_ignore_poison(), instrument);
-        drop(old_instrument);
-        self.native_gui.lock_ignore_poison().take();
-        let mut guard = self.instrument.lock_ignore_poison();
-        // Holding `instrument`, this thread is the queue's consumer —
-        // stale live events must not reach the new instrument.
-        self.live_events.discard_all();
+        let old_gui = std::mem::replace(&mut *self.native_gui.lock_ignore_poison(), native_gui);
+        let old_instrument = {
+            let mut guard = self.instrument.lock_ignore_poison();
+            // Holding `instrument`, this thread is the queue's consumer —
+            // stale live events must not reach the new instrument.
+            self.live_events.discard_all();
+            std::mem::replace(&mut *guard, instrument)
+        };
         *self.note_names_cache.lock_ignore_poison() = None;
-        if let Some(clap_instrument) = guard.as_mut().and_then(|i| {
-            i.as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapInstrument>()
-        }) {
-            *self.native_gui.lock_ignore_poison() = clap_instrument
-                .take_gui_state()
-                .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
-            *self.readouts.lock_ignore_poison() = clap_instrument.readouts();
-            self.instrument_preset_load_supported
-                .store(clap_instrument.preset_load_supported(), Ordering::Relaxed);
-        } else if let Some(vst3_instrument) = guard.as_mut().and_then(|i| {
-            i.as_any_mut()
-                .downcast_mut::<crate::vst3_host::Vst3Instrument>()
-        }) {
-            *self.native_gui.lock_ignore_poison() = vst3_instrument
-                .take_gui_state()
-                .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
-            *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
-            self.instrument_preset_load_supported
-                .store(false, Ordering::Relaxed);
-        } else {
-            *self.readouts.lock_ignore_poison() = Arc::new(Default::default());
-            self.instrument_preset_load_supported
-                .store(false, Ordering::Relaxed);
-        }
+        *self.readouts.lock_ignore_poison() = readouts;
+        self.instrument_preset_load_supported
+            .store(preset_load_supported, Ordering::Relaxed);
+        drop(old_gui);
+        drop(old_instrument);
     }
 
     /// The Sampler's playhead as of the last rendered block, `None` when
@@ -752,6 +747,18 @@ impl TrackHandle {
         self.mark_note_off(note);
         self.live_events
             .push(crate::live_events::LiveEvent::NoteOff { note });
+    }
+
+    /// Audio thread, for a track not rendered this block: see
+    /// `Instrument::deliver_requested_params`. A busy lock retries next
+    /// block.
+    fn deliver_requested_params(&self) {
+        if let Ok(mut slot) = self.instrument.try_lock_ignore_poison() {
+            if let Some(instrument) = slot.as_mut() {
+                instrument.deliver_requested_params();
+            }
+        }
+        self.effects.deliver_requested_params();
     }
 
     /// Hands every queued live event to `instrument` — the audio
@@ -818,19 +825,17 @@ impl TrackHandle {
             return;
         };
         let instrument: &mut dyn Instrument = instrument.as_mut();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                self.apply_reset(instrument);
-                let mut scratch = [0.0f32; 64 * 2];
-                let transport = crate::instrument::TransportInfo {
-                    tempo_bpm: 120.0,
-                    time_sig_num: 4,
-                    time_sig_den: 4,
-                    playing: false,
-                    song_pos_beats: 0.0,
-                };
-                instrument.render(&mut scratch, 2, sample_rate, 0.0, 0.0, &transport);
-            });
+        crate::audio_role::run_as_audio_role(|| {
+            self.apply_reset(instrument);
+            let mut scratch = [0.0f32; 64 * 2];
+            let transport = crate::instrument::TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: false,
+                song_pos_beats: 0.0,
+            };
+            instrument.render(&mut scratch, 2, sample_rate, 0.0, 0.0, &transport);
         });
     }
 
@@ -847,6 +852,33 @@ impl TrackHandle {
             }
         }
         false
+    }
+
+    /// The CLAP instrument's `clap.state` for a project save, with every
+    /// host-side param change delivered first: by the callback while the
+    /// stream runs (`heartbeat` is its counter), or directly with no
+    /// stream. `None` for a non-CLAP instrument or a plugin without state.
+    pub fn save_clap_instrument_state(&self, heartbeat: Option<&AtomicU64>) -> Option<Vec<u8>> {
+        match heartbeat {
+            Some(heartbeat) => {
+                self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
+            }
+            None => {
+                self.with_clap_instrument_mut(|i| i.deliver_pending_params_offline())?;
+            }
+        }
+        self.with_clap_main_thread(|main| main.save_state())
+            .flatten()
+    }
+
+    /// Runs `f` on the CLAP instrument's main-thread half, if there is one.
+    /// Never touches `instrument`.
+    pub fn with_clap_main_thread<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapMainThread) -> R,
+    ) -> Option<R> {
+        self.with_native_gui_mut(|gui| gui.as_clap_main_mut().map(f))
+            .flatten()
     }
 
     /// Runs `f` on the CLAP instrument, if there is one. Main thread only.
@@ -1346,6 +1378,12 @@ impl AudioEngine {
         self.preview.play_stream(stream);
     }
 
+    /// The callback's heartbeat itself, for a GUI-side wait on the audio
+    /// thread (`wait_while_callback_runs`).
+    pub fn heartbeat_counter(&self) -> &AtomicU64 {
+        &self.heartbeat
+    }
+
     /// See `heartbeat`.
     pub fn heartbeat(&self) -> u64 {
         self.heartbeat.load(Ordering::Relaxed)
@@ -1641,13 +1679,34 @@ fn wait_for_reset_acks(
     heartbeat: &AtomicU64,
     timeout: std::time::Duration,
 ) -> Vec<Arc<TrackHandle>> {
-    const POLL: std::time::Duration = std::time::Duration::from_millis(2);
-    const STREAM_DEAD_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
     let pending = |t: &&Arc<TrackHandle>| t.reset_applied.load(Ordering::Acquire) < target;
+    wait_while_callback_runs(
+        heartbeat,
+        timeout,
+        std::time::Duration::from_millis(2),
+        || !tracks.iter().any(|t| pending(&t)),
+    );
+    tracks.iter().filter(pending).cloned().collect()
+}
+
+/// Polls `done` every `poll` until it holds (returns `true`), `timeout`
+/// passed, or the callback's `heartbeat` stood still for 50 ms (no audio
+/// block is coming). For a GUI-side wait on something only the audio
+/// thread does.
+pub(crate) fn wait_while_callback_runs(
+    heartbeat: &AtomicU64,
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    const STREAM_DEAD_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
     let start = std::time::Instant::now();
     let mut last_beat = heartbeat.load(Ordering::Relaxed);
     let mut last_beat_at = start;
-    while tracks.iter().any(|t| pending(&t)) {
+    loop {
+        if done() {
+            return true;
+        }
         let now = std::time::Instant::now();
         let beat = heartbeat.load(Ordering::Relaxed);
         if beat != last_beat {
@@ -1655,11 +1714,10 @@ fn wait_for_reset_acks(
             last_beat_at = now;
         }
         if now - start >= timeout || now - last_beat_at >= STREAM_DEAD_AFTER {
-            break;
+            return false;
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(poll);
     }
-    tracks.iter().filter(pending).cloned().collect()
 }
 
 /// Builds and starts the output stream; shared by `new` and the rebuilds.
@@ -2847,6 +2905,8 @@ fn mix_callback(
                 }
             }
             if track.muted.load(Ordering::Relaxed) {
+                // Not processed, but a save may be waiting on its plugins.
+                track.deliver_requested_params();
                 continue;
             }
             let in_gain = load_f32(&track.input_gain_bits) / 100.0;

@@ -524,7 +524,10 @@ ring), `plugin_readouts.rs` (lock-free per-plugin meter readouts),
 `midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
 last MIDI port, etc. — separate from `project.rs`'s per-project one),
-`rt_priority.rs` (real-time scheduling for every thread that renders
+`audio_role.rs` (`run_as_audio_role`: a plugin's `[audio-thread]` call
+made on a helper thread while nothing processes that plugin, such as at
+load, at teardown or with no stream), `rt_priority.rs` (real-time
+scheduling for every thread that renders
 audio — the callback thread, the `clap.thread-pool` workers, the input
 capture thread — plus the FTZ/DAZ denormal mode they all set),
 `theme.rs` (the OKLCH color palette), `thread_pool.rs` (the host
@@ -911,11 +914,9 @@ Letters are chronological. **Done** (`plans/done/`):
   controller/processor is connected through `IConnectionPoint`; every
   `initialize()` gets a real context instead of `null`. One new
   `plugin_gui::NativeGui` trait unifies the wrapper/companion-window
-  machinery across formats — `ClapGuiState` implements it too now, and
-  `ui/effects_ui.rs`'s `InstrumentGuiAccess`/`EffectGuiAccess` no longer
-  name CLAP specifically (an `EffectSlot`'s own `native_gui` mutex is
-  deliberately separate from a CLAP effect's still-in-processor one —
-  unifying those is a later cleanup, not part of this pass). Parameters
+  machinery across formats — CLAP's `ClapMainThread` implements it too,
+  and `ui/effects_ui.rs`'s one `NativeGuiAccess` reaches either format
+  through `TrackHandle::native_gui`/`EffectSlot::native_gui`. Parameters
   mirror both ways (`Vst3Gui::pump`, skipping a control mid-drag).
   Verified against real Surge XT Effects/Surge XT (`vst3_host.rs`'s own
   `surge_xt_*_gui_creates_and_tears_down_twice_cleanly` tests): view

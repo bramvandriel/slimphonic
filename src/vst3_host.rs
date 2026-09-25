@@ -2715,7 +2715,7 @@ pub fn instantiate(
             sample_rate: sample_rate as f64,
         };
         (processor_vtbl.setup_processing)(processor_obj, &mut setup);
-        (processor_vtbl.set_processing)(processor_obj, 1);
+        set_processing_as_audio_role(processor_obj, processor_vtbl, 1);
 
         // Parameters, if a controller was found.
         let mut param_ids = Vec::new();
@@ -2897,6 +2897,24 @@ impl Vst3Effect {
     }
 }
 
+/// `IAudioProcessor::setProcessing`, which the SDK calls from the audio
+/// thread, on an audio-role thread (`run_as_audio_role`): at load and at
+/// teardown, when nothing processes the plugin.
+unsafe fn set_processing_as_audio_role(
+    processor_obj: *mut c_void,
+    processor_vtbl: *const IAudioProcessorVtbl,
+    state: TBool,
+) {
+    struct Processor(*mut c_void, *const IAudioProcessorVtbl);
+    // Only the helper thread touches it, while the caller waits.
+    unsafe impl Send for Processor {}
+    let processor = Processor(processor_obj, processor_vtbl);
+    crate::audio_role::run_as_audio_role(move || {
+        let processor = processor;
+        unsafe { ((*processor.1).set_processing)(processor.0, state) };
+    });
+}
+
 impl Drop for Vst3Effect {
     fn drop(&mut self) {
         unsafe {
@@ -2907,8 +2925,7 @@ impl Drop for Vst3Effect {
             // that even if it was never taken (e.g. this instance never
             // made it into a slot).
             self.gui = None;
-            let processor_vtbl = &*self.processor_vtbl;
-            (processor_vtbl.set_processing)(self.processor_obj, 0);
+            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
             release(self.processor_obj);
             let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
             (component_vtbl.set_active)(self.component_obj, 0);
@@ -3209,7 +3226,7 @@ pub fn instantiate_instrument(
             sample_rate: sample_rate as f64,
         };
         (processor_vtbl.setup_processing)(processor_obj, &mut setup);
-        (processor_vtbl.set_processing)(processor_obj, 1);
+        set_processing_as_audio_role(processor_obj, processor_vtbl, 1);
 
         let mut param_ids = Vec::new();
         let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
@@ -3388,8 +3405,7 @@ impl Drop for Vst3Instrument {
         unsafe {
             // See `Vst3Effect::drop`'s own comment on this ordering.
             self.gui = None;
-            let processor_vtbl = &*self.processor_vtbl;
-            (processor_vtbl.set_processing)(self.processor_obj, 0);
+            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
             release(self.processor_obj);
             let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
             (component_vtbl.set_active)(self.component_obj, 0);

@@ -59,6 +59,8 @@ pub trait Instrument: Send {
     }
     /// See `effects::Effect::refresh_latency_cache`.
     fn refresh_latency_cache(&self) {}
+    /// See `effects::Effect::deliver_requested_params`.
+    fn deliver_requested_params(&mut self) {}
     /// This instrument's parameters as `ParamCell`s, so the automation
     /// pass can write through `&dyn Instrument`.
     fn param_cells(&self) -> &[crate::effects::ParamCell] {

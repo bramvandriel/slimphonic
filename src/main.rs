@@ -1,5 +1,6 @@
 mod audio;
 mod audio_input;
+mod audio_role;
 mod automation;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.

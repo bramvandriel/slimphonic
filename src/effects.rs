@@ -154,6 +154,10 @@ pub trait Effect: Send {
     /// (`clap.latency.get()` is `[main-thread]`; calling it on the audio
     /// thread made a real plugin assert). Once per GUI frame.
     fn refresh_latency_cache(&self) {}
+    /// Audio thread, in a block where `process` isn't called (a bypassed
+    /// slot, a muted track): hands the plugin any param changes a save is
+    /// waiting on (see `clap_host::ClapMainThread::await_param_delivery`).
+    fn deliver_requested_params(&mut self) {}
 }
 
 /// One editable parameter, shared lock-free between the GUI and the
@@ -286,17 +290,20 @@ pub struct EffectSlot {
     pub has_sidechain_port: bool,
     pub preset_load_supported: bool,
     pub context_menu_supported: bool,
-    /// A VST3 slot's native-GUI state (`plugin_gui::NativeGui`, a
-    /// `Vst3Gui`), behind its own mutex the audio thread never touches --
-    /// deliberately a *separate* mechanism from a CLAP slot's own native
-    /// GUI, which still lives inside `processor` under the try-locked
-    /// processor mutex (`with_clap_effect_mut`). Unifying the two is a
-    /// worthwhile later cleanup, not part of `plans/20260920.Vst3Gui.md`.
-    /// Always `None` for LADSPA/CLAP.
+    /// The plugin's main-thread half (`plugin_gui::NativeGui`: a CLAP
+    /// `ClapMainThread` or a VST3 `Vst3Gui`), behind its own mutex the
+    /// audio thread never touches. `None` for LADSPA.
     pub native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// See `audio::TrackHandle`'s `Drop`: the main-thread half goes first.
+impl Drop for EffectSlot {
+    fn drop(&mut self) {
+        drop(self.native_gui.lock_ignore_poison().take());
+    }
+}
 
 impl EffectSlot {
     pub fn new(
@@ -316,12 +323,15 @@ impl EffectSlot {
             .as_any_mut()
             .downcast_mut::<crate::clap_host::ClapEffect>()
         {
+            let main = clap
+                .take_main_thread()
+                .map(|m| m as Box<dyn crate::plugin_gui::NativeGui>);
             (
                 clap.readouts(),
                 clap.has_sidechain_port(),
                 clap.preset_load_supported(),
                 clap.context_menu_supported(),
-                None,
+                main,
             )
         } else if let Some(vst3) = processor
             .as_any_mut()
@@ -360,14 +370,45 @@ impl EffectSlot {
         })
     }
 
-    /// Runs `f` on the VST3 slot's native-GUI state, if it has one. See
-    /// `native_gui`'s own field doc comment.
+    /// Runs `f` on the slot's main-thread half, if it has one.
     pub fn with_native_gui_mut<R>(
         &self,
         f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
     ) -> Option<R> {
         let mut guard = self.native_gui.lock_ignore_poison();
         Some(f(&mut **guard.as_mut()?))
+    }
+
+    /// Runs `f` on a CLAP slot's main-thread half. Never touches
+    /// `processor`.
+    pub fn with_clap_main_thread<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapMainThread) -> R,
+    ) -> Option<R> {
+        self.with_native_gui_mut(|gui| gui.as_clap_main_mut().map(f))
+            .flatten()
+    }
+
+    /// See `audio::TrackHandle::save_clap_instrument_state`.
+    pub fn save_clap_state(&self, heartbeat: Option<&AtomicU64>) -> Option<Vec<u8>> {
+        match heartbeat {
+            Some(heartbeat) => {
+                self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
+            }
+            None => {
+                self.with_clap_effect_mut(|e| e.deliver_pending_params_offline())?;
+            }
+        }
+        self.with_clap_main_thread(|main| main.save_state())
+            .flatten()
+    }
+
+    /// Audio thread, for a slot `process` skips this block; a busy
+    /// processor just retries next block.
+    fn deliver_requested_params(&self) {
+        if let Ok(mut processor) = self.processor.try_lock_ignore_poison() {
+            processor.deliver_requested_params();
+        }
     }
 
     pub fn sidechain_source(&self) -> Option<u64> {
@@ -441,13 +482,9 @@ impl EffectSlot {
 
     /// Destroys the native GUI for good (slot removal, exit); the caller
     /// updates the app-level recreate cooldown. Mirrors
-    /// `Track::close_editor`. Tears down whichever of the two native-GUI
-    /// mechanisms this slot's format actually uses (see `native_gui`'s
-    /// own field doc comment) -- exactly one of the two calls below ever
-    /// finds anything to destroy.
+    /// `Track::close_editor`.
     pub fn close_editor(&self) {
         if self.embedded_gui.lock_ignore_poison().is_some() {
-            self.with_clap_effect_mut(|e| e.gui_destroy());
             self.with_native_gui_mut(|gui| gui.destroy());
         }
         *self.embedded_gui.lock_ignore_poison() = None;
@@ -461,7 +498,6 @@ impl EffectSlot {
         if let Some(win) = self.embedded_gui.lock_ignore_poison().as_mut() {
             win.hide();
         }
-        self.with_clap_effect_mut(|e| e.gui_hide());
         self.with_native_gui_mut(|gui| gui.hide());
         self.show_editor.store(false, Ordering::Relaxed);
         if self.embedded_gui.lock_ignore_poison().is_some() {
@@ -706,6 +742,16 @@ impl EffectChain {
         read
     }
 
+    /// Audio thread, for a chain that isn't processed this block (its
+    /// track is muted): see `Effect::deliver_requested_params`.
+    pub fn deliver_requested_params(&self) {
+        if let Ok(slots) = self.slots.try_lock_ignore_poison() {
+            for slot in slots.iter() {
+                slot.deliver_requested_params();
+            }
+        }
+    }
+
     /// Calls `f` with every track id some slot uses as its sidechain
     /// source (audio thread, `try_lock`).
     pub fn for_each_sidechain_source(&self, mut f: impl FnMut(u64)) {
@@ -746,6 +792,7 @@ impl EffectChain {
                 .unwrap_or(0.0);
             for slot in slots.iter() {
                 if slot.bypassed.load(Ordering::Relaxed) {
+                    slot.deliver_requested_params();
                     continue;
                 }
                 if let Some(tap) = &slot.spectrum_tap {
