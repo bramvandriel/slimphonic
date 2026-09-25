@@ -2455,9 +2455,10 @@ fn mix_callback(
             playhead_samples.store(target, Ordering::Relaxed);
         }
     }
-    // Before `playing`: `AudioEngine::stop` stores `playing = false` and then
-    // bumps the generation with Release, so a block that sees the new
-    // generation also sees the transport stopped.
+    // Loaded before `playing`, with Acquire pairing with the Release
+    // `fetch_add` at the end of `AudioEngine::stop`: stop stores `playing =
+    // false` first, so a block that sees the new generation also sees the
+    // transport stopped and never schedules notes in the block it resets.
     let reset_generation = reset_generation.load(Ordering::Acquire);
     let is_playing = playing.load(Ordering::Relaxed);
     let base_sample = playhead_samples.load(Ordering::Relaxed);

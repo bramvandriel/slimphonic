@@ -302,9 +302,19 @@ fn raise_pipewire_data_loops() {
         .collect();
     for tid in pipewire_data_loop_tids(&tasks) {
         match already_realtime(tid) {
-            Some(outcome) => RT_STATUS
-                .lock_ignore_poison()
-                .record(RtRole::BackendThread, &outcome),
+            Some(outcome) => {
+                let priority = match outcome {
+                    RtOutcome::Fifo(n) | RtOutcome::RtkitRealtime(n) => n,
+                    _ => 0,
+                };
+                eprintln!(
+                    "{}: already real-time (priority {priority})",
+                    RtRole::BackendThread.label()
+                );
+                RT_STATUS
+                    .lock_ignore_poison()
+                    .record(RtRole::BackendThread, &outcome);
+            }
             None => {
                 raise_thread_priority_sync(tid, RtRole::BackendThread);
             }
