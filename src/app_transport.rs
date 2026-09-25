@@ -116,11 +116,7 @@ impl SlimphonicApp {
     /// (see `realtime_status_message`).
     pub(crate) fn check_realtime_status(&mut self) {
         let status = crate::rt_priority::rt_status();
-        if let Some(message) = realtime_status_message(
-            &status,
-            &mut self.rt_warning_shown,
-            &mut self.rt_time_exceeded_seen,
-        ) {
+        if let Some(message) = realtime_status_message(&status, &mut self.rt_warnings) {
             self.status_message = Some(message.to_string());
         }
     }
@@ -191,51 +187,73 @@ impl SlimphonicApp {
     }
 }
 
-/// What `check_realtime_status` should say this frame, if anything: the
-/// "not real-time" warning once per app run (the first time the callback's
-/// outcome is known and isn't `Fifo`/`RtkitRealtime`, nice included; a
-/// stream rebuild never repeats it), and the
-/// overrun message each time `rt_time_exceeded` grows.
+/// What `check_realtime_status` has already told the user this run.
+#[derive(Default)]
+pub(crate) struct RtWarningState {
+    audio_warned: bool,
+    backend_warned: bool,
+    rt_time_exceeded_seen: u32,
+}
+
+/// What `check_realtime_status` should say this frame, if anything:
+/// - the overrun message each time `rt_time_exceeded` grows;
+/// - once per app run each, the first time the outcome is known and isn't
+///   `Fifo`/`RtkitRealtime` (nice included; a stream rebuild never
+///   repeats it): one warning for our audio thread, one for PipeWire's
+///   data loop, which drives it and matters as much.
+///
+/// At most one message per frame; the rest follow on later frames.
 fn realtime_status_message(
     status: &crate::rt_priority::RtStatus,
-    warning_shown: &mut bool,
-    exceeded_seen: &mut u32,
+    state: &mut RtWarningState,
 ) -> Option<&'static str> {
-    if status.rt_time_exceeded > *exceeded_seen {
-        *exceeded_seen = status.rt_time_exceeded;
+    if status.rt_time_exceeded > state.rt_time_exceeded_seen {
+        state.rt_time_exceeded_seen = status.rt_time_exceeded;
         return Some(
             "A real-time audio thread ran too long without pausing (a plugin may have hung)",
         );
     }
-    let outcome = status.audio_callback.as_ref()?;
-    if *warning_shown || outcome.is_realtime() {
-        return None;
+    let not_realtime =
+        |o: &Option<crate::rt_priority::RtOutcome>| o.as_ref().is_some_and(|o| !o.is_realtime());
+    if !state.audio_warned && not_realtime(&status.audio_callback) {
+        state.audio_warned = true;
+        return Some(
+            "Audio is not running at real-time priority; expect glitches under CPU load. \
+             See Audio settings.",
+        );
     }
-    *warning_shown = true;
-    Some(
-        "Audio is not running at real-time priority; expect glitches under CPU load. \
-         See Audio settings.",
-    )
+    if !state.backend_warned && not_realtime(&status.backend_thread) {
+        state.backend_warned = true;
+        return Some(
+            "PipeWire's audio thread is not running at real-time priority; expect glitches \
+             under CPU load. See Audio settings.",
+        );
+    }
+    None
 }
 
 #[cfg(test)]
 mod realtime_status_message_tests {
-    use super::realtime_status_message;
+    use super::{realtime_status_message, RtWarningState};
     use crate::rt_priority::{RtOutcome, RtStatus};
+
+    fn normal() -> Option<RtOutcome> {
+        Some(RtOutcome::Normal {
+            reason: "x".to_string(),
+        })
+    }
 
     #[test]
     fn warns_once_per_run_and_once_per_overrun() {
-        let (mut shown, mut seen) = (false, 0);
+        let mut state = RtWarningState::default();
         let mut status = RtStatus::default();
-        let mut next = |s: &RtStatus| realtime_status_message(s, &mut shown, &mut seen);
+        let mut next = |s: &RtStatus| realtime_status_message(s, &mut state);
 
         assert_eq!(next(&status), None, "outcome not known yet");
         status.audio_callback = Some(RtOutcome::RtkitNice(-10));
         assert!(next(&status).unwrap().starts_with("Audio is not running"));
         assert_eq!(next(&status), None, "only once");
-        status.audio_callback = Some(RtOutcome::Normal {
-            reason: "rebuilt".to_string(),
-        });
+        status.audio_callback = normal();
         assert_eq!(next(&status), None, "not again after a stream rebuild");
 
         status.rt_time_exceeded = 1;
@@ -249,18 +267,39 @@ mod realtime_status_message_tests {
 
     #[test]
     fn a_realtime_audio_thread_gets_no_warning_until_a_rebuild_loses_it() {
-        let (mut shown, mut seen) = (false, 0);
+        let mut state = RtWarningState::default();
         let mut status = RtStatus {
             audio_callback: Some(RtOutcome::RtkitRealtime(10)),
             ..RtStatus::default()
         };
-        assert_eq!(
-            realtime_status_message(&status, &mut shown, &mut seen),
-            None
-        );
-        status.audio_callback = Some(RtOutcome::Normal {
-            reason: "rtkit refused".to_string(),
-        });
-        assert!(realtime_status_message(&status, &mut shown, &mut seen).is_some());
+        assert_eq!(realtime_status_message(&status, &mut state), None);
+        status.audio_callback = normal();
+        assert!(realtime_status_message(&status, &mut state).is_some());
+    }
+
+    #[test]
+    fn a_non_realtime_pipewire_thread_warns_once_on_its_own() {
+        let mut state = RtWarningState::default();
+        let mut status = RtStatus {
+            audio_callback: Some(RtOutcome::RtkitRealtime(10)),
+            backend_thread: Some(RtOutcome::RtkitRealtime(20)),
+            ..RtStatus::default()
+        };
+        assert_eq!(realtime_status_message(&status, &mut state), None);
+        status.backend_thread = normal();
+        assert!(realtime_status_message(&status, &mut state)
+            .unwrap()
+            .starts_with("PipeWire's audio thread"));
+        assert_eq!(realtime_status_message(&status, &mut state), None);
+
+        // Both at once: two messages on successive frames.
+        let mut state = RtWarningState::default();
+        status.audio_callback = normal();
+        assert!(realtime_status_message(&status, &mut state)
+            .unwrap()
+            .starts_with("Audio is not running"));
+        assert!(realtime_status_message(&status, &mut state)
+            .unwrap()
+            .starts_with("PipeWire's audio thread"));
     }
 }

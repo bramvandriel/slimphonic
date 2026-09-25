@@ -57,6 +57,9 @@ pub(crate) enum RtRole {
     AudioCallback,
     PoolWorker,
     InputCapture,
+    /// The audio backend's own thread inside our process (PipeWire's
+    /// client data loop, see `PIPEWIRE_DATA_LOOP_COMM`).
+    BackendThread,
 }
 
 impl RtRole {
@@ -65,6 +68,18 @@ impl RtRole {
             RtRole::AudioCallback => "Audio thread",
             RtRole::PoolWorker => "clap.thread-pool worker",
             RtRole::InputCapture => "audio input capture",
+            RtRole::BackendThread => "PipeWire data loop",
+        }
+    }
+
+    /// The (`SCHED_FIFO`, RealtimeKit) priority to ask for.
+    fn requested_priority(self) -> (i32, u32) {
+        match self {
+            RtRole::BackendThread => (
+                PIPEWIRE_DATA_LOOP_PRIORITY as i32,
+                PIPEWIRE_DATA_LOOP_PRIORITY,
+            ),
+            _ => (FIFO_PRIORITY, RTKIT_PRIORITY),
         }
     }
 }
@@ -75,6 +90,10 @@ pub(crate) struct RtStatus {
     /// The current callback thread's outcome, overwritten on every stream
     /// (re)build.
     pub audio_callback: Option<RtOutcome>,
+    /// PipeWire's client data loop in this process, as of the latest
+    /// stream (re)build; `None` without one (plain ALSA, JACK). The worst
+    /// outcome if there are several.
+    pub backend_thread: Option<RtOutcome>,
     /// Live `clap.thread-pool` workers that are real-time, out of all.
     pub pool_workers_ok: u32,
     pub pool_workers_total: u32,
@@ -87,17 +106,20 @@ pub(crate) struct RtStatus {
 
 impl RtStatus {
     /// The Audio popup's "Real-time priority" row: `audio: <outcome> ·
-    /// plugin workers: <ok>/<total> · input: <outcome>`, the input part
-    /// only while a capture thread exists, `…` for a not-yet-known outcome.
+    /// pipewire: <outcome> · plugin workers: <ok>/<total> · input:
+    /// <outcome>`, the pipewire and input parts only while such a thread
+    /// exists, `…` for a not-yet-known outcome.
     pub(crate) fn summary(&self) -> String {
         let label =
             |o: &Option<RtOutcome>| o.as_ref().map_or("…".to_string(), |o| o.short_label());
-        let mut text = format!(
-            "audio: {} · plugin workers: {}/{}",
-            label(&self.audio_callback),
-            self.pool_workers_ok,
-            self.pool_workers_total
-        );
+        let mut text = format!("audio: {}", label(&self.audio_callback));
+        if self.backend_thread.is_some() {
+            text.push_str(&format!(" · pipewire: {}", label(&self.backend_thread)));
+        }
+        text.push_str(&format!(
+            " · plugin workers: {}/{}",
+            self.pool_workers_ok, self.pool_workers_total
+        ));
         if self.input_capture.is_some() {
             text.push_str(&format!(" · input: {}", label(&self.input_capture)));
         }
@@ -124,13 +146,25 @@ impl Registry {
                 self.live_input_captures += 1;
                 self.status.input_capture = Some(outcome.clone());
             }
+            // Keep the worst of one scan's threads (`clear_backend_threads`
+            // starts each scan).
+            RtRole::BackendThread => {
+                let keep_current = self
+                    .status
+                    .backend_thread
+                    .as_ref()
+                    .is_some_and(|current| !current.is_realtime());
+                if !keep_current {
+                    self.status.backend_thread = Some(outcome.clone());
+                }
+            }
         }
     }
 
     /// Undoes `record` when a pool worker or capture thread ends.
     fn unrecord(&mut self, role: RtRole, was_realtime: bool) {
         match role {
-            RtRole::AudioCallback => {}
+            RtRole::AudioCallback | RtRole::BackendThread => {}
             RtRole::PoolWorker => {
                 self.status.pool_workers_total = self.status.pool_workers_total.saturating_sub(1);
                 if was_realtime {
@@ -154,6 +188,7 @@ impl Registry {
 static RT_STATUS: Mutex<Registry> = Mutex::new(Registry {
     status: RtStatus {
         audio_callback: None,
+        backend_thread: None,
         pool_workers_ok: 0,
         pool_workers_total: 0,
         input_capture: None,
@@ -213,7 +248,85 @@ pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receive
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
         raise_thread_priority_sync(tid, RtRole::AudioCallback);
+        // The stream is running by now, so the backend's threads exist.
+        raise_pipewire_data_loops();
     });
+}
+
+/// The `comm` name of PipeWire's client data loop, the thread inside our
+/// process that drives the output callback when ALSA routes to PipeWire.
+///
+/// PipeWire's own `module-rt` is supposed to make it real-time, but on
+/// PipeWire 1.0.5 with xdg-desktop-portal 1.20 it doesn't: module-rt asks
+/// the portal's `Realtime` interface, the portal rejects it ("Realtime
+/// error: Could not get pidns: pidns required but no pidfd provided" in
+/// the user journal), and module-rt still logs that it acquired real-time
+/// priority. The thread stays `SCHED_OTHER`, and under CPU load that
+/// alone caused ~100 xruns in 30 s. So we raise it ourselves. A
+/// workaround matched by name: if PipeWire renames the thread, this
+/// silently does nothing.
+const PIPEWIRE_DATA_LOOP_COMM: &str = "pw-data-loop";
+
+/// What PipeWire intends for its data loop: module-rt's default
+/// `rt.prio`. Above our own callback, as the loop that drives it should
+/// be; RealtimeKit requests are clamped to its `MaxRealtimePriority`.
+const PIPEWIRE_DATA_LOOP_PRIORITY: u32 = 83;
+
+/// The thread ids among `(tid, comm)` pairs that are PipeWire data loops
+/// (`comm` as read from `/proc`, trailing newline included or not).
+fn pipewire_data_loop_tids(tasks: &[(i32, String)]) -> Vec<i32> {
+    tasks
+        .iter()
+        .filter(|(_, comm)| comm.trim_end() == PIPEWIRE_DATA_LOOP_COMM)
+        .map(|(tid, _)| *tid)
+        .collect()
+}
+
+/// Finds this process's PipeWire data-loop threads (`/proc/self/task/*/
+/// comm`) and raises each one that isn't real-time yet, recording them as
+/// `RtRole::BackendThread`. One already real-time (module-rt did work) is
+/// recorded as found, without another RealtimeKit request.
+#[cfg(target_os = "linux")]
+fn raise_pipewire_data_loops() {
+    RT_STATUS.lock_ignore_poison().status.backend_thread = None;
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    let tasks: Vec<(i32, String)> = dir
+        .flatten()
+        .filter_map(|entry| {
+            let tid = entry.file_name().to_str()?.parse().ok()?;
+            let comm = std::fs::read_to_string(entry.path().join("comm")).ok()?;
+            Some((tid, comm))
+        })
+        .collect();
+    for tid in pipewire_data_loop_tids(&tasks) {
+        match already_realtime(tid) {
+            Some(outcome) => RT_STATUS
+                .lock_ignore_poison()
+                .record(RtRole::BackendThread, &outcome),
+            None => {
+                raise_thread_priority_sync(tid, RtRole::BackendThread);
+            }
+        }
+    }
+}
+
+/// `tid`'s current real-time outcome if it already is real-time (`RR` is
+/// what RealtimeKit grants, so it reads as `RtkitRealtime`).
+#[cfg(target_os = "linux")]
+fn already_realtime(tid: i32) -> Option<RtOutcome> {
+    let policy = scheduling_policy(tid);
+    if !is_realtime_policy(policy) {
+        return None;
+    }
+    let mut param = libc::sched_param { sched_priority: 0 };
+    unsafe { libc::sched_getparam(tid, &mut param) };
+    Some(if policy == libc::SCHED_FIFO {
+        RtOutcome::Fifo(param.sched_priority)
+    } else {
+        RtOutcome::RtkitRealtime(param.sched_priority)
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -268,7 +381,7 @@ fn realtime_disabled() -> Option<&'static str> {
 /// `raise_thread_priority_sync` and the manual `#[ignore]` rtkit test
 /// (its bypass of the test-build guard) call it.
 fn request_and_verify_unguarded(tid: i32, role: RtRole) -> RtOutcome {
-    let claimed = request_priority(tid, role.label());
+    let claimed = request_priority(tid, role);
     verify_thread_outcome(tid, claimed)
 }
 
@@ -529,17 +642,19 @@ pub(crate) fn clamp_rtkit_nice(requested: i32, limits: &RtkitLimits) -> i32 {
     requested.max(limits.min_nice_level)
 }
 
-/// The three tiers, as the kernel/RealtimeKit replied. When real-time is
-/// refused and only the nice tier succeeds, logs why real-time failed
-/// (the returned `RtkitNice` has no room for it).
+/// The three tiers, as the kernel/RealtimeKit replied, at `role`'s
+/// priority. When real-time is refused and only the nice tier succeeds,
+/// logs why real-time failed (the returned `RtkitNice` has no room for it).
 #[cfg(target_os = "linux")]
-fn request_priority(tid: i32, label: &str) -> RtOutcome {
+fn request_priority(tid: i32, role: RtRole) -> RtOutcome {
     reapply_rttime_limit();
+    let label = role.label();
+    let (fifo_priority, rtkit_priority) = role.requested_priority();
     let param = libc::sched_param {
-        sched_priority: FIFO_PRIORITY,
+        sched_priority: fifo_priority,
     };
     if unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) } == 0 {
-        return RtOutcome::Fifo(FIFO_PRIORITY);
+        return RtOutcome::Fifo(fifo_priority);
     }
     let fifo_error = std::io::Error::last_os_error();
 
@@ -557,7 +672,7 @@ fn request_priority(tid: i32, label: &str) -> RtOutcome {
     let pid = std::process::id() as u64;
     let tid = tid as u64;
 
-    let priority = clamp_rtkit_priority(RTKIT_PRIORITY, &limits);
+    let priority = clamp_rtkit_priority(rtkit_priority, &limits);
     let realtime = conn.call_method(
         Some(RTKIT_DEST),
         RTKIT_PATH,
@@ -596,7 +711,7 @@ fn request_priority(tid: i32, label: &str) -> RtOutcome {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn request_priority(_tid: i32, _label: &str) -> RtOutcome {
+fn request_priority(_tid: i32, _role: RtRole) -> RtOutcome {
     RtOutcome::Normal {
         reason: "real-time scheduling is only implemented on Linux".to_string(),
     }
@@ -744,6 +859,41 @@ mod tests {
             reason: "x".to_string(),
         });
         assert!(status.summary().starts_with("audio: normal ·"));
+    }
+
+    #[test]
+    fn only_pipewire_data_loop_threads_are_picked() {
+        let tasks = [
+            (10, "slimphonic\n"),
+            (11, "pw-data-loop\n"),
+            (12, "alsa-pipewire\n"),
+            (13, "cpal_alsa_out\n"),
+            (14, "pw-data-loop"),
+            (15, "pw-data-loop-2\n"),
+        ];
+        let tasks = tasks.map(|(tid, comm)| (tid, comm.to_string()));
+        assert_eq!(pipewire_data_loop_tids(&tasks), vec![11, 14]);
+    }
+
+    #[test]
+    fn backend_status_keeps_the_worst_thread_of_a_scan() {
+        let mut registry = Registry::default();
+        let normal = RtOutcome::Normal {
+            reason: "x".to_string(),
+        };
+        registry.record(RtRole::BackendThread, &RtOutcome::RtkitRealtime(20));
+        registry.record(RtRole::BackendThread, &normal);
+        registry.record(RtRole::BackendThread, &RtOutcome::RtkitRealtime(20));
+        assert_eq!(registry.status.backend_thread, Some(normal));
+        assert_eq!(
+            RtStatus {
+                audio_callback: Some(RtOutcome::RtkitRealtime(10)),
+                backend_thread: Some(RtOutcome::RtkitRealtime(20)),
+                ..RtStatus::default()
+            }
+            .summary(),
+            "audio: RT 10 (RealtimeKit) · pipewire: RT 20 (RealtimeKit) · plugin workers: 0/0"
+        );
     }
 
     #[test]

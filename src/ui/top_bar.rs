@@ -534,7 +534,7 @@ impl SlimphonicApp {
                 ui.end_row();
 
                 let rt = crate::rt_priority::rt_status();
-                let mut rt_hover = "Whether the audio threads got real-time scheduling. If not, either add your user to the `audio` group with an rtprio limit (e.g. a file in /etc/security/limits.d with `@audio - rtprio 95`, then log in again), or make sure `rtkit-daemon` is running.".to_string();
+                let mut rt_hover = "Whether the audio threads got real-time scheduling. If not, either add your user to the `audio` group with an rtprio limit (e.g. a file in /etc/security/limits.d with `@audio - rtprio 95`, then log in again), or make sure `rtkit-daemon` is running.\n\nPipeWire's own audio thread (\"pipewire\") is raised by this app when PipeWire's portal request fails. To fix it for every app: copy /usr/share/pipewire/client-rt.conf to ~/.config/pipewire/ and add `rtportal.enabled = false` to the libpipewire-module-rt args.".to_string();
                 if let Some(crate::rt_priority::RtOutcome::Normal { reason }) = &rt.audio_callback {
                     rt_hover.push_str(&format!("\n\nAudio thread: {reason}"));
                 }

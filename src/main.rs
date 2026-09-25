@@ -977,10 +977,8 @@ struct SlimphonicApp {
     /// The watchdog's last heartbeat reading and when it was seen.
     audio_last_heartbeat: u64,
     audio_last_heartbeat_seen_at: f64,
-    /// Whether the "not real-time" warning was already shown this run.
-    rt_warning_shown: bool,
-    /// `RtStatus::rt_time_exceeded` as last reported to the user.
-    rt_time_exceeded_seen: u32,
+    /// What the real-time warnings already told the user this run.
+    rt_warnings: app_transport::RtWarningState,
     /// The dropout counters as last printed to the terminal, and when.
     dropouts_last_printed: audio::DropoutSnapshot,
     dropouts_last_print_at: f64,
@@ -1209,8 +1207,7 @@ impl SlimphonicApp {
             status_message: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
-            rt_warning_shown: false,
-            rt_time_exceeded_seen: 0,
+            rt_warnings: Default::default(),
             dropouts_last_printed: audio::DropoutCounters::default().snapshot(),
             dropouts_last_print_at: 0.0,
             left_tab: ui::LeftTab::Samples,
