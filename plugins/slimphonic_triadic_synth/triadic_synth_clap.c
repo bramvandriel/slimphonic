@@ -259,68 +259,6 @@ typedef struct {
     double filter_ic1eq[2], filter_ic2eq[2]; /* [0] = left, [1] = right */
 } Voice;
 
-typedef struct {
-    clap_plugin_t plugin;
-    const clap_host_t *host;
-    Voice voices[MAX_VOICES];
-    double sample_rate;
-    /* The one LFO's phase (0..1, wraps) — free-running and shared by
-     * every voice (not reset per note-on), advanced once per sample in
-     * `plugin_process` regardless of how many voices are sounding. */
-    double lfo_phase;
-
-    double osc_waveform[NUM_OSC]; /* stored as a plain double per clap_param convention (stepped) */
-    double osc_level[NUM_OSC];
-    double osc_coarse[NUM_OSC]; /* semitones, stepped */
-    double osc_fine[NUM_OSC];   /* cents */
-    double osc_pan[NUM_OSC];    /* -1..+1, see `pan_gains` */
-    double osc_unison_voices[NUM_OSC]; /* 1..MAX_UNISON, stepped */
-    double osc_unison_detune[NUM_OSC]; /* cents, spread across voices */
-    double osc_unison_width[NUM_OSC];  /* 0..100, stereo spread across voices */
-    /* Cross-modulation: exactly 2 slots, a fixed serial chain (see
-     * `osc_mod_param_info`) — index 0 is "Osc 1 -> Osc 2", index 1 is
-     * "Osc 2 -> Osc 3". `osc_mod_type` holds a `ModType`, stepped. */
-    double osc_mod_type[NUM_OSC - 1];
-    double osc_mod_amount[NUM_OSC - 1]; /* 0..1 */
-    /* 0/1 stepped bool: when on, this slot's *effective* Amount (used in
-     * `plugin_process`'s cross-mod section) is scaled by `mod_wheel`
-     * live, 0 at wheel-down muting the modulation regardless of the
-     * knob, 1 at wheel-up passing the knob's own value through
-     * unchanged. Off (the default) ignores the wheel entirely — nobody's
-     * patch changes just from rebuilding this plugin. */
-    double osc_mod_wheel_enabled[NUM_OSC - 1];
-    double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
-    /* Filter — one 2-pole SVF (LP/HP/BP) per voice, coefficients
-     * recomputed per sample from `filter_cutoff` swept by the per-voice
-     * cutoff fade (`voice_fade_cutoff`) and modulated by
-     * `filter_keytrack`/the LFO's own Filter Depth. `filter_type` holds
-     * a `FilterType`, stepped. */
-    double filter_type;
-    double filter_cutoff;   /* Hz */
-    double filter_resonance; /* 0..100 */
-    double filter_keytrack;   /* 0..100 */
-    /* Cutoff fade: on note-on the cutoff sweeps from `fade_target_hz(
-     * cutoff, filter_fade_in_amount)` to the set cutoff over
-     * `filter_fade_in_ms`; on note-off from wherever it is to
-     * `fade_target_hz(cutoff, filter_fade_out_amount)` over
-     * `filter_fade_out_ms`. Amounts are -1..+1: negative reaches down
-     * towards 0 Hz, positive up towards 22 kHz, 0 is no fade. */
-    double filter_fade_in_ms, filter_fade_in_amount, filter_fade_out_ms, filter_fade_out_amount;
-    /* LFO */
-    double lfo_rate;        /* Hz */
-    double lfo_pitch_depth; /* 0..100 -> +-50 cents */
-    double lfo_filter_depth; /* 0..100 */
-    double lfo_amp_depth;    /* 0..100 */
-    /* Raw MIDI, not CLAP params -- set from `CLAP_EVENT_MIDI` in
-     * `plugin_process`, never persisted (`clap.state`) and never listed
-     * by `params_get_info`, the same way a real hardware synth's pitch
-     * wheel/mod wheel aren't "settings." Channel-wide, not per-voice: a
-     * pitch/mod wheel move is a single message, not addressed to one
-     * note. */
-    double pitch_bend; /* -1..+1 (~), 0 centered */
-    double mod_wheel;  /* 0..1 */
-} SynthPlugin;
-
 enum {
     PARAM_OSC1_WAVE = 0,
     PARAM_OSC1_LEVEL,
@@ -382,6 +320,74 @@ enum {
     PARAM_LFO_AMP_DEPTH,
     PARAM_COUNT,
 };
+
+typedef struct {
+    clap_plugin_t plugin;
+    const clap_host_t *host;
+    Voice voices[MAX_VOICES];
+    double sample_rate;
+    /* The one LFO's phase (0..1, wraps) — free-running and shared by
+     * every voice (not reset per note-on), advanced once per sample in
+     * `plugin_process` regardless of how many voices are sounding. */
+    double lfo_phase;
+
+    double osc_waveform[NUM_OSC]; /* stored as a plain double per clap_param convention (stepped) */
+    double osc_level[NUM_OSC];
+    double osc_coarse[NUM_OSC]; /* semitones, stepped */
+    double osc_fine[NUM_OSC];   /* cents */
+    double osc_pan[NUM_OSC];    /* -1..+1, see `pan_gains` */
+    double osc_unison_voices[NUM_OSC]; /* 1..MAX_UNISON, stepped */
+    double osc_unison_detune[NUM_OSC]; /* cents, spread across voices */
+    double osc_unison_width[NUM_OSC];  /* 0..100, stereo spread across voices */
+    /* Cross-modulation: exactly 2 slots, a fixed serial chain (see
+     * `osc_mod_param_info`) — index 0 is "Osc 1 -> Osc 2", index 1 is
+     * "Osc 2 -> Osc 3". `osc_mod_type` holds a `ModType`, stepped. */
+    double osc_mod_type[NUM_OSC - 1];
+    double osc_mod_amount[NUM_OSC - 1]; /* 0..1 */
+    /* 0/1 stepped bool: when on, this slot's *effective* Amount (used in
+     * `plugin_process`'s cross-mod section) is scaled by `mod_wheel`
+     * live, 0 at wheel-down muting the modulation regardless of the
+     * knob, 1 at wheel-up passing the knob's own value through
+     * unchanged. Off (the default) ignores the wheel entirely — nobody's
+     * patch changes just from rebuilding this plugin. */
+    double osc_mod_wheel_enabled[NUM_OSC - 1];
+    double attack_ms, attack_tension, hold_ms, decay_ms, decay_tension, sustain_v, release_ms, release_tension;
+    /* Filter — one 2-pole SVF (LP/HP/BP) per voice, coefficients
+     * recomputed per sample from `filter_cutoff` swept by the per-voice
+     * cutoff fade (`voice_fade_cutoff`) and modulated by
+     * `filter_keytrack`/the LFO's own Filter Depth. `filter_type` holds
+     * a `FilterType`, stepped. */
+    double filter_type;
+    double filter_cutoff;   /* Hz */
+    double filter_resonance; /* 0..100 */
+    double filter_keytrack;   /* 0..100 */
+    /* Cutoff fade: on note-on the cutoff sweeps from `fade_target_hz(
+     * cutoff, filter_fade_in_amount)` to the set cutoff over
+     * `filter_fade_in_ms`; on note-off from wherever it is to
+     * `fade_target_hz(cutoff, filter_fade_out_amount)` over
+     * `filter_fade_out_ms`. Amounts are -1..+1: negative reaches down
+     * towards 0 Hz, positive up towards 22 kHz, 0 is no fade. */
+    double filter_fade_in_ms, filter_fade_in_amount, filter_fade_out_ms, filter_fade_out_amount;
+    /* LFO */
+    double lfo_rate;        /* Hz */
+    double lfo_pitch_depth; /* 0..100 -> +-50 cents */
+    double lfo_filter_depth; /* 0..100 */
+    double lfo_amp_depth;    /* 0..100 */
+    /* Raw MIDI, not CLAP params -- set from `CLAP_EVENT_MIDI` in
+     * `plugin_process`, never persisted (`clap.state`) and never listed
+     * by `params_get_info`, the same way a real hardware synth's pitch
+     * wheel/mod wheel aren't "settings." Channel-wide, not per-voice: a
+     * pitch/mod wheel move is a single message, not addressed to one
+     * note. */
+    double pitch_bend; /* -1..+1 (~), 0 centered */
+    double mod_wheel;  /* 0..1 */
+    /* Every param's value as `double` bits, indexed by id: what
+     * `params_get_value` (main thread) reads while `plugin_process`
+     * (audio thread) runs. The fields above are the audio thread's own;
+     * reading them from the main thread would be a data race. Seeded at
+     * creation, then written only by `apply_param`. */
+    uint64_t param_mirror[PARAM_COUNT];
+} SynthPlugin;
 
 static bool plugin_init(const clap_plugin_t *plugin) {
     (void)plugin;
@@ -448,7 +454,7 @@ static const clap_plugin_note_ports_t note_ports_ext = {.count = note_ports_coun
  * end of the param list (see the enum's own comment for why appended,
  * not interleaved with Waveform/Level) — this decodes `index`/`id` into
  * (which oscillator 0..2, which of the 3 within it) once, shared by
- * `params_get_info`/`params_get_value`/`apply_param` so the "3 params
+ * `params_get_info`/`param_field`/`set_param_field` so the "3 params
  * per osc, in coarse/fine/pan order" layout is only encoded here.
  * Returns `false` (leaving `*osc`/`*which` untouched) for any other id,
  * so a caller can just fall through to its own switch on those. */
@@ -715,8 +721,25 @@ static bool params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_pa
         }
     }
 }
-static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *out) {
-    SynthPlugin *s = (SynthPlugin *)plugin->plugin_data;
+/* Relaxed is enough: each param is one independent value, and a reader
+ * only needs some value the audio thread really applied. The bits go
+ * through `memcpy` because `__atomic_*_n` takes integers, not `double`. */
+static void param_mirror_store(SynthPlugin *s, clap_id id, double value) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    __atomic_store_n(&s->param_mirror[id], bits, __ATOMIC_RELAXED);
+}
+static double param_mirror_load(const SynthPlugin *s, clap_id id) {
+    uint64_t bits = __atomic_load_n(&s->param_mirror[id], __ATOMIC_RELAXED);
+    double value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+/* Reads a param's field. Only from the thread that owns the fields: the
+ * audio thread, or the main thread before the instance is shared
+ * (`factory_create_plugin` seeding the mirror). */
+static bool param_field(const SynthPlugin *s, clap_id id, double *out) {
     int osc, which;
     if (osc_tune_pan_param_info(id, &osc, &which)) {
         *out = which == 0 ? s->osc_coarse[osc] : which == 1 ? s->osc_fine[osc] : s->osc_pan[osc];
@@ -761,6 +784,13 @@ static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *ou
         default: return false;
     }
 }
+/* `[main-thread]`, possibly during `plugin_process`: the mirror only. */
+static bool params_get_value(const clap_plugin_t *plugin, clap_id id, double *out) {
+    const SynthPlugin *s = (const SynthPlugin *)plugin->plugin_data;
+    if (id >= PARAM_COUNT) return false;
+    *out = param_mirror_load(s, id);
+    return true;
+}
 static bool params_value_to_text(const clap_plugin_t *plugin, clap_id id, double value, char *buf, uint32_t cap) {
     (void)plugin;
     (void)id;
@@ -773,7 +803,7 @@ static bool params_text_to_value(const clap_plugin_t *plugin, clap_id id, const 
     *out = atof(text);
     return true;
 }
-static void apply_param(SynthPlugin *s, clap_id id, double value) {
+static void set_param_field(SynthPlugin *s, clap_id id, double value) {
     int osc, which;
     if (osc_tune_pan_param_info(id, &osc, &which)) {
         if (which == 0) s->osc_coarse[osc] = value;
@@ -822,6 +852,14 @@ static void apply_param(SynthPlugin *s, clap_id id, double value) {
         case PARAM_LFO_FILTER_DEPTH: s->lfo_filter_depth = value; break;
         case PARAM_LFO_AMP_DEPTH: s->lfo_amp_depth = value; break;
     }
+}
+/* The one writer of a param: the field the DSP reads, then its mirror.
+ * Runs on the audio thread (`plugin_process`, `params_flush` while
+ * active) or on the main thread while inactive (`params_flush`). */
+static void apply_param(SynthPlugin *s, clap_id id, double value) {
+    if (id >= PARAM_COUNT) return;
+    set_param_field(s, id, value);
+    param_mirror_store(s, id, value);
 }
 static void params_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
     (void)out;
@@ -1239,6 +1277,11 @@ static const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *f
     s->lfo_pitch_depth = 0.0;
     s->lfo_filter_depth = 0.0;
     s->lfo_amp_depth = 0.0;
+    for (clap_id id = 0; id < PARAM_COUNT; id++) {
+        double value = 0.0;
+        param_field(s, id, &value);
+        param_mirror_store(s, id, value);
+    }
     return &s->plugin;
 }
 static const clap_plugin_factory_t plugin_factory = {

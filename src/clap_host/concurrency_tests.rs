@@ -1,0 +1,129 @@
+//! Every committed `plugins/*/*.clap`, loaded from disk the way a host
+//! loads it, runs `clap_test_host`'s shared concurrency test: `process`
+//! on one thread while the main thread saves and loads state, reads every
+//! param and the latency, and services `on_main_thread`. The Sampler and
+//! Drum Kit also get their sample loads (raw PCM through `clap.state`, a
+//! file through the drum-pad extension) in the same loop.
+//!
+//! This is what covers the C TriadicSynth, which has no Cargo project of
+//! its own, and it checks the binaries that actually ship rather than a
+//! fresh build of their source.
+
+use super::contract_tests::bundled_plugin_files;
+use super::*;
+use std::time::Duration;
+
+const SAMPLER_ID: &str = "com.slimphonic.sampler";
+const DRUMKIT_ID: &str = "com.slimphonic.drumkit";
+const TRIADIC_SYNTH_ID: &str = "com.slimphonic.triwave_synth";
+
+/// A Sampler `clap.state` blob carrying raw PCM (the host's own
+/// `load_sample` format: a frame count, then interleaved stereo `f32`): a
+/// short ramp whose length varies by round.
+fn sampler_raw_pcm(round: u32) -> Vec<u8> {
+    let frames = 1_000 + round % 500;
+    let mut bytes = Vec::with_capacity(4 + frames as usize * 8);
+    bytes.extend_from_slice(&frames.to_le_bytes());
+    for i in 0..frames {
+        let s = (i as f32 / frames as f32 * 0.5).to_le_bytes();
+        bytes.extend_from_slice(&s);
+        bytes.extend_from_slice(&s);
+    }
+    bytes
+}
+
+/// One plugin's run, with its own main-thread extras.
+fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path) {
+    let lib = unsafe { libloading::Library::new(&info.path) }
+        .unwrap_or_else(|e| panic!("{}: {e}", info.path.display()));
+    let entry: &ClapPluginEntry = unsafe {
+        let symbol: libloading::Symbol<*const ClapPluginEntry> =
+            lib.get(b"clap_entry\0").expect("clap_entry");
+        &**symbol
+    };
+    let path = CString::new(info.path.to_string_lossy().as_bytes()).unwrap();
+    {
+        // Entry calls are serialized process-wide, as for the host's own
+        // loads (other tests load these same files concurrently).
+        let _entry = CLAP_ENTRY_LOCK.lock_ignore_poison();
+        assert!(
+            unsafe { (entry.init)(path.as_ptr()) },
+            "{}: init",
+            info.plugin_id
+        );
+    }
+    let id = CString::new(info.plugin_id.as_str()).unwrap();
+    let pad_path = pad_wav.to_string_lossy().into_owned();
+    let duration = Duration::from_secs(1);
+    clap_test_host::process_while_main_thread_runs(
+        entry,
+        &id,
+        info.is_instrument,
+        duration,
+        |plugin, round| match info.plugin_id.as_str() {
+            SAMPLER_ID => assert!(plugin.load(&sampler_raw_pcm(round)), "sample load"),
+            DRUMKIT_ID => unsafe {
+                let ext = plugin
+                    .extension::<ClapPluginDrumkitPad>(CLAP_EXT_DRUMKIT_PAD)
+                    .expect("drum-pad extension");
+                let loaded = (ext.load_pad)(
+                    plugin.ptr(),
+                    round % 16,
+                    pad_path.as_ptr(),
+                    pad_path.len() as u32,
+                );
+                assert!(loaded, "pad load");
+            },
+            _ => {}
+        },
+    );
+    let _entry = CLAP_ENTRY_LOCK.lock_ignore_poison();
+    unsafe { (entry.deinit)() };
+    // Never `dlclose`d, like the host's own `LeakedLibrary`.
+    std::mem::forget(lib);
+}
+
+#[test]
+fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
+    let dir = std::env::temp_dir().join(format!("slim_concurrency_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pad_wav = dir.join("pad.wav");
+    let tone: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    let interleaved: Vec<f32> = tone.iter().flat_map(|&s| [s, s]).collect();
+    crate::audio::write_wav_stereo_f32(&pad_wav, 48_000, &interleaved).unwrap();
+
+    let plugins: Vec<ClapPluginInfo> = bundled_plugin_files()
+        .iter()
+        .flat_map(|file| plugins_in_file(file))
+        .collect();
+    assert!(plugins.len() >= 13, "expected every bundled plugin");
+    for id in [SAMPLER_ID, DRUMKIT_ID, TRIADIC_SYNTH_ID] {
+        assert!(
+            plugins.iter().any(|p| p.plugin_id == id),
+            "{id} must be among the bundled plugins"
+        );
+    }
+    // All at once: one second in total, and more cross-plugin contention
+    // than running them one by one.
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = plugins
+            .iter()
+            .map(|info| {
+                let pad_wav = &pad_wav;
+                (
+                    &info.plugin_id,
+                    std::thread::Builder::new()
+                        .name(info.plugin_id.clone())
+                        .spawn_scoped(scope, move || run(info, pad_wav))
+                        .unwrap(),
+                )
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|(id, h)| h.join().is_err().then(|| id.clone()))
+            .collect()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}

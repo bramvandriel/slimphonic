@@ -20,7 +20,7 @@ const SAMPLE_RATE: u32 = 48_000;
 const BLOCK: usize = 512;
 
 /// Every committed `plugins/*/*.clap`, in a stable order.
-fn bundled_plugin_files() -> Vec<PathBuf> {
+pub(super) fn bundled_plugin_files() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .expect("plugins/ must exist")

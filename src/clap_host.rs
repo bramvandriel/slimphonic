@@ -25,6 +25,8 @@ use eframe::egui;
 use clap_abi::*;
 
 #[cfg(test)]
+mod concurrency_tests;
+#[cfg(test)]
 mod contract_tests;
 
 /// Host-callback state reachable from inside `process()`

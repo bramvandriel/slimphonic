@@ -54,6 +54,11 @@ zbus = { version = "5.19.0", features = ["blocking-api"] }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
 
+# The shared plugin concurrency test (src/clap_host/concurrency_tests.rs
+# runs it against every committed .clap).
+[dev-dependencies]
+clap_test_host = { path = "crates/clap_test_host" }
+
 [profile.release]
 opt-level = 2
 lto = true

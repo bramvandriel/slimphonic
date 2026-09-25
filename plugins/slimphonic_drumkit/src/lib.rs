@@ -425,24 +425,40 @@ impl PluginInstance {
     /// hands the sample to `process` through the pad's mailbox; `false`
     /// for a bad index or an undecodable file, leaving the pad untouched.
     fn load_pad(&self, pad_index: usize, path: &str) -> bool {
-        let Some(swap) = self.shared.swaps.get(pad_index) else {
+        if pad_index >= PAD_COUNT {
             return false;
-        };
-        swap.collect_retired();
+        }
         let Ok(asset) = load_audio_file(path) else {
             return false;
         };
+        self.offer_pad(pad_index, Some((asset, path)));
+        true
+    }
+
+    /// Empties `pad_index` if it holds a sample (main thread only), so a
+    /// loaded state with no sample on that pad really has none.
+    fn clear_pad(&self, pad_index: usize) {
+        if self.pad_info()[pad_index].sample_path.is_some() {
+            self.offer_pad(pad_index, None);
+        }
+    }
+
+    /// Hands `pad_index` its new sample (or none) through its mailbox and
+    /// updates the main-thread mirror. `pad_index` must be in range.
+    fn offer_pad(&self, pad_index: usize, sample: Option<(SampleAsset, &str)>) {
+        let swap = &self.shared.swaps[pad_index];
+        swap.collect_retired();
         let sample_rate = f64::from_bits(self.shared.sample_rate_bits.load(Ordering::Relaxed));
+        let (asset, path) = sample.unzip();
         #[cfg(test)]
         LIVE_PAD_SWAPS.fetch_add(1, Ordering::Relaxed);
         swap.offer(Box::new(PadSwap {
-            sample: Some(asset),
+            sample: asset,
             voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
         }));
         let mut info = self.pad_info();
-        info[pad_index].sample_name = sample_display_name(path);
-        info[pad_index].sample_path = Some(path.to_string());
-        true
+        info[pad_index].sample_name = path.map(sample_display_name).unwrap_or_default();
+        info[pad_index].sample_path = path.map(str::to_string);
     }
 
     /// Overrides `pad_index`'s display name (see `set_pad_name` in
@@ -1199,10 +1215,12 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         if !stream_read_exact(stream, &mut path_buf) {
             return false;
         }
-        if let Ok(path) = String::from_utf8(path_buf) {
-            if !path.is_empty() {
-                inst.load_pad(pad_index, &path);
-            }
+        // A pad with no sample, or one whose file can't be decoded, ends
+        // up empty, as on a fresh instance.
+        let loaded = String::from_utf8(path_buf)
+            .is_ok_and(|path| !path.is_empty() && inst.load_pad(pad_index, &path));
+        if !loaded {
+            inst.clear_pad(pad_index);
         }
     }
     true
@@ -1595,6 +1613,39 @@ mod handoff_tests {
         let dir = std::env::temp_dir().join(format!("slim_drumkit_{tag}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A loaded state with no sample on a pad, or a sample file that can't
+    /// be decoded, empties that pad (as on a fresh instance), so the kit
+    /// saved afterwards is the kit that was loaded.
+    #[test]
+    fn a_state_without_a_usable_pad_sample_clears_that_pad() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("clear");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 2_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let missing = dir.join("missing.wav");
+        let missing = missing.to_str().unwrap();
+        let plugin = Plugin::new();
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+
+        assert!(plugin.load_pad(3, &kick));
+        assert!(plugin.load_pad(5, &kick));
+        plugin.process_into(&mut l, &mut r, &[]);
+        assert_eq!(plugin.pad_frames(3), Some(2_000));
+        assert_eq!(plugin.pad_frames(5), Some(2_000));
+
+        let mut paths = [""; PAD_COUNT];
+        paths[5] = missing;
+        assert!(plugin.state_load(&plugin.state_blob(&paths)));
+        plugin.process_into(&mut l, &mut r, &[]);
+        plugin.on_main_thread();
+        assert_eq!(plugin.pad_frames(3), None, "no sample in the state");
+        assert_eq!(plugin.pad_frames(5), None, "an undecodable sample file");
+        assert_eq!(plugin.note_name(3), "Pad 4", "back to its default name");
+        assert_eq!(plugin.note_name(5), "Pad 6", "back to its default name");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One thread plays a pattern (with choke groups and Glue/Warmth on)

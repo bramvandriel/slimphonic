@@ -710,6 +710,13 @@ name = "clap_abi"
 version = "0.1.0"
 
 [[package]]
+name = "clap_test_host"
+version = "0.1.0"
+dependencies = [
+ "clap_abi",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3278,6 +3285,7 @@ version = "0.7.0"
 dependencies = [
  "biquad",
  "clap_abi",
+ "clap_test_host",
  "cpal",
  "curve",
  "delay_line",

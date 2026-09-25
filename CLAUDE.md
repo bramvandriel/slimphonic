@@ -426,10 +426,12 @@ independently `cargo test`-able:
   CLAP plugin build against — one shared, byte-for-byte-correct
   source of truth for the wire format, not copied per plugin.
 - `clap_test_host` — test-only (a dev-dependency of the bundled
-  plugins): a minimal in-process CLAP host that drives a plugin through
-  its real C ABI, plus the shared concurrency test every bundled plugin
-  runs (`process` on one thread while another saves/loads state and
-  reads params and latency).
+  plugins and the app): a minimal in-process CLAP host that drives a
+  plugin through its real C ABI, plus the shared concurrency test
+  (`process` on one thread while another saves/loads state and reads
+  params and latency). The Rust plugins run it in-crate; the app's
+  `clap_host/concurrency_tests.rs` runs it on every committed `.clap`,
+  which is what covers the C TriadicSynth.
 - `compressor` / `dynamics_core` — `compressor` is an older, small
   bus-compressor core; `dynamics_core` is the newer shared core behind
   the three real Dynamics plugins (Gate, Compressor, Limiter) — check

@@ -10,7 +10,7 @@
 
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,7 +73,11 @@ impl TestPlugin {
         self.ptr
     }
 
-    unsafe fn extension<T>(&self, id: &[u8]) -> Option<&T> {
+    /// The plugin's extension `id` as `T`, for plugin-specific calls.
+    ///
+    /// # Safety
+    /// `T` must be the struct the plugin returns for `id`.
+    pub unsafe fn extension<T>(&self, id: &[u8]) -> Option<&T> {
         let p = ((*self.ptr).get_extension)(self.ptr, id.as_ptr() as *const c_char);
         (!p.is_null()).then(|| &*(p as *const T))
     }
@@ -177,8 +181,9 @@ impl TestPlugin {
         }
     }
 
-    /// Sets params through `clap.params.flush` (a main-thread call while
-    /// not processing, or alongside `process` as a host may).
+    /// Sets params through `clap.params.flush`. Per the spec that's a
+    /// main-thread call only while inactive; while active it belongs to
+    /// the processing thread, between `process` calls, never alongside one.
     pub fn flush_values(&self, values: &[(u32, f64)]) {
         unsafe {
             let Some(ext) = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS) else {
@@ -326,15 +331,29 @@ unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n
 /// `params.flush`), while also saving, reading every param and the
 /// latency, and servicing `on_main_thread`. At the end the plugin's state
 /// (its `state_save`, or every param value) must equal the last state
-/// loaded. That `params.flush` fallback runs on this thread while
-/// `process` runs, which is deliberately stricter than the spec (an active
-/// plugin's flush belongs on the audio thread): a plugin whose flush only
-/// writes atomics passes either way.
+/// loaded. The plugin is active throughout, so that `params.flush`
+/// fallback is requested from this thread but runs on the process thread
+/// between blocks, as the spec requires.
 pub fn process_while_loading_states(
     entry: &ClapPluginEntry,
     plugin_id: &CStr,
     is_instrument: bool,
     duration: Duration,
+) {
+    process_while_main_thread_runs(entry, plugin_id, is_instrument, duration, |_, _| {});
+}
+
+/// [`process_while_loading_states`], plus `extra(plugin, round)` on the
+/// main thread every round, between the state loads: a plugin's own
+/// main-thread entry points (a Drum Kit pad load, a Sampler sample load).
+/// The final state check still holds, because the last call is a full
+/// state load.
+pub fn process_while_main_thread_runs(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    is_instrument: bool,
+    duration: Duration,
+    extra: impl Fn(&TestPlugin, u32),
 ) {
     let plugin = Arc::new(TestPlugin::new(entry, plugin_id));
     let params = plugin.params();
@@ -347,25 +366,45 @@ pub fn process_while_loading_states(
         .map(|&(id, min, max)| (id, min + (max - min) * 0.7))
         .collect();
     let default_state = plugin.save();
+    // No process thread exists yet, so this thread is the one processing.
     plugin.flush_values(&moved);
     let moved_state = plugin.save();
     if let (Some(a), Some(b)) = (&default_state, &moved_state) {
         assert_ne!(a, b, "moving every param must change the state");
     }
-    let load = |moved_wanted: bool| match (&default_state, &moved_state) {
+
+    // The `params.flush` fallback: request `n << 1 | moved_wanted` here,
+    // and the process thread flushes that set between blocks and
+    // acknowledges `n`.
+    let flush_request = Arc::new(AtomicU64::new(0));
+    let flush_ack = Arc::new(AtomicU64::new(0));
+    let mut flush_seq = 0u64;
+    let mut load = |moved_wanted: bool| match (&default_state, &moved_state) {
         (Some(a), Some(b)) => assert!(plugin.load(if moved_wanted { b } else { a }), "state_load"),
-        _ => plugin.flush_values(if moved_wanted { &moved } else { &defaults }),
+        _ => {
+            flush_seq += 1;
+            flush_request.store(flush_seq << 1 | moved_wanted as u64, Ordering::Release);
+        }
     };
 
     let stop = Arc::new(AtomicBool::new(false));
     let audio = {
         let (plugin, stop) = (plugin.clone(), stop.clone());
+        let (flush_request, flush_ack) = (flush_request.clone(), flush_ack.clone());
+        let (defaults, moved) = (defaults.clone(), moved.clone());
         std::thread::spawn(move || {
             let (mut in_l, mut in_r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
             let (mut out_l, mut out_r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
             let mut seed = 0x1234_5678u32;
             let mut blocks = 0u64;
+            let mut flushed = 0u64;
             while !stop.load(Ordering::Relaxed) {
+                let request = flush_request.load(Ordering::Acquire);
+                if request >> 1 > flushed {
+                    flushed = request >> 1;
+                    plugin.flush_values(if request & 1 == 1 { &moved } else { &defaults });
+                    flush_ack.store(flushed, Ordering::Release);
+                }
                 for (l, r) in in_l.iter_mut().zip(in_r.iter_mut()) {
                     seed ^= seed << 13;
                     seed ^= seed >> 17;
@@ -403,9 +442,18 @@ pub fn process_while_loading_states(
             assert!(plugin.get_value(id).is_some(), "get_value({id})");
         }
         let _ = plugin.latency();
+        extra(&plugin, loads);
         plugin.on_main_thread();
     }
     load(true);
+    let waiting_since = Instant::now();
+    while flush_ack.load(Ordering::Acquire) < flush_seq {
+        assert!(
+            waiting_since.elapsed() < Duration::from_secs(5),
+            "the process thread never flushed the last params"
+        );
+        std::thread::yield_now();
+    }
     stop.store(true, Ordering::Relaxed);
     let blocks = audio.join().expect("the process thread panicked");
     plugin.on_main_thread();
