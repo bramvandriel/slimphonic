@@ -130,6 +130,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rt_handoff"
+version = "0.1.0"
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -165,6 +169,7 @@ dependencies = [
  "clap_abi",
  "compressor",
  "resampling",
+ "rt_handoff",
  "sample_asset",
  "saturation",
  "symphonia",

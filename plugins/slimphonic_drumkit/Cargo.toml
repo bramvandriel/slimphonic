@@ -16,6 +16,7 @@ sample_asset = { path = "../../crates/sample_asset" }
 compressor = { path = "../../crates/compressor" }
 saturation = { path = "../../crates/saturation" }
 clap_abi = { path = "../../crates/clap_abi" }
+rt_handoff = { path = "../../crates/rt_handoff" }
 # The same decode formats as the main binary (WAV/FLAC are defaults).
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
 
