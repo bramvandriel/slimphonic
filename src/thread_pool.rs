@@ -67,9 +67,8 @@ impl ThreadPool {
                         // Same real-time class as the audio thread: it waits
                         // on these workers, so an ordinary-priority worker
                         // would be a priority-inversion hazard.
-                        crate::rt_priority::raise_thread_priority_sync(
-                            crate::rt_priority::current_thread_id(),
-                            "clap.thread-pool worker",
+                        let _rt = crate::rt_priority::raise_current_thread_priority(
+                            crate::rt_priority::RtRole::PoolWorker,
                         );
                         crate::rt_priority::enable_flush_denormals();
                         worker_loop(&shared)

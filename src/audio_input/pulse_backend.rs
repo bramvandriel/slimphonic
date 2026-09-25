@@ -397,10 +397,8 @@ fn capture_thread_body(
     // Same real-time class as the audio callback: a capture thread that
     // gets starved by ordinary-priority work is exactly the underrun
     // this pattern (see `thread_pool.rs`'s workers) exists to avoid.
-    crate::rt_priority::raise_thread_priority_sync(
-        crate::rt_priority::current_thread_id(),
-        "audio input capture",
-    );
+    let _rt =
+        crate::rt_priority::raise_current_thread_priority(crate::rt_priority::RtRole::InputCapture);
     crate::rt_priority::enable_flush_denormals();
 
     let source_channels = source_channels.max(1);

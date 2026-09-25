@@ -2,7 +2,172 @@
 //! callback thread, the `clap.thread-pool` workers and the input capture
 //! thread. Also the per-thread FPU denormal mode those same threads set.
 
+use crate::lock::LockIgnorePoison;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// What a thread actually ended up with, verified against the kernel
+/// after the request (see `verify_outcome`), never just the reply.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RtOutcome {
+    /// `SCHED_FIFO` set directly, at this priority.
+    Fifo(i32),
+    /// Real-time via RealtimeKit, at this priority.
+    RtkitRealtime(i32),
+    /// Not real-time; RealtimeKit only granted this nice level.
+    RtkitNice(i32),
+    Normal {
+        reason: String,
+    },
+}
+
+impl RtOutcome {
+    pub(crate) fn is_realtime(&self) -> bool {
+        matches!(self, RtOutcome::Fifo(_) | RtOutcome::RtkitRealtime(_))
+    }
+
+    /// The log-line wording, after "<role>: ".
+    fn describe(&self) -> String {
+        match self {
+            RtOutcome::Fifo(n) => format!("running at SCHED_FIFO real-time priority {n}"),
+            RtOutcome::RtkitRealtime(n) => {
+                format!("running at real-time priority {n} (via RealtimeKit)")
+            }
+            RtOutcome::RtkitNice(n) => {
+                format!("raised to niceness {n} (via RealtimeKit), not real-time")
+            }
+            RtOutcome::Normal { reason } => format!("staying at normal priority ({reason})"),
+        }
+    }
+}
+
+/// Which kind of audio-rendering thread asked, for the status registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RtRole {
+    AudioCallback,
+    PoolWorker,
+    InputCapture,
+}
+
+impl RtRole {
+    fn label(self) -> &'static str {
+        match self {
+            RtRole::AudioCallback => "Audio thread",
+            RtRole::PoolWorker => "clap.thread-pool worker",
+            RtRole::InputCapture => "audio input capture",
+        }
+    }
+}
+
+/// What every audio-rendering thread got, for the GUI (`rt_status`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RtStatus {
+    /// The current callback thread's outcome, overwritten on every stream
+    /// (re)build.
+    pub audio_callback: Option<RtOutcome>,
+    /// Live `clap.thread-pool` workers that are real-time, out of all.
+    pub pool_workers_ok: u32,
+    pub pool_workers_total: u32,
+    /// The most recently started input capture thread's outcome; `None`
+    /// while no capture thread is running.
+    pub input_capture: Option<RtOutcome>,
+    /// `RT_TIME_EXCEEDED` at the time of the snapshot.
+    pub rt_time_exceeded: u32,
+}
+
+/// `RtStatus` plus the bookkeeping behind its live counts.
+#[derive(Default)]
+struct Registry {
+    status: RtStatus,
+    live_input_captures: u32,
+}
+
+impl Registry {
+    fn record(&mut self, role: RtRole, outcome: &RtOutcome) {
+        match role {
+            RtRole::AudioCallback => self.status.audio_callback = Some(outcome.clone()),
+            RtRole::PoolWorker => {
+                self.status.pool_workers_total += 1;
+                self.status.pool_workers_ok += outcome.is_realtime() as u32;
+            }
+            RtRole::InputCapture => {
+                self.live_input_captures += 1;
+                self.status.input_capture = Some(outcome.clone());
+            }
+        }
+    }
+
+    /// Undoes `record` when a pool worker or capture thread ends.
+    fn unrecord(&mut self, role: RtRole, was_realtime: bool) {
+        match role {
+            RtRole::AudioCallback => {}
+            RtRole::PoolWorker => {
+                self.status.pool_workers_total = self.status.pool_workers_total.saturating_sub(1);
+                if was_realtime {
+                    self.status.pool_workers_ok = self.status.pool_workers_ok.saturating_sub(1);
+                }
+            }
+            RtRole::InputCapture => {
+                self.live_input_captures = self.live_input_captures.saturating_sub(1);
+                if self.live_input_captures == 0 {
+                    self.status.input_capture = None;
+                }
+            }
+        }
+    }
+}
+
+/// Written only by the non-real-time helper threads that request
+/// priority (and by pool/capture threads as they start and end, before
+/// and after their real-time work), read by the GUI. Never touched by
+/// the audio callback itself, so a plain `Mutex` is fine.
+static RT_STATUS: Mutex<Registry> = Mutex::new(Registry {
+    status: RtStatus {
+        audio_callback: None,
+        pool_workers_ok: 0,
+        pool_workers_total: 0,
+        input_capture: None,
+        rt_time_exceeded: 0,
+    },
+    live_input_captures: 0,
+});
+
+/// A snapshot of what every audio-rendering thread got.
+#[expect(
+    dead_code,
+    reason = "no GUI reader yet; the Audio popup row is the next step"
+)]
+pub(crate) fn rt_status() -> RtStatus {
+    let mut status = RT_STATUS.lock_ignore_poison().status.clone();
+    status.rt_time_exceeded = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
+    status
+}
+
+/// Held by a pool worker or input capture thread for its lifetime, so
+/// `RtStatus` counts only threads that still exist.
+#[must_use = "dropping it immediately unregisters the thread"]
+pub(crate) struct RtRegistration {
+    role: RtRole,
+    was_realtime: bool,
+}
+
+impl Drop for RtRegistration {
+    fn drop(&mut self) {
+        RT_STATUS
+            .lock_ignore_poison()
+            .unrecord(self.role, self.was_realtime);
+    }
+}
+
+/// Raises the calling thread (a pool worker or an input capture thread)
+/// and registers it until the returned guard drops.
+pub(crate) fn raise_current_thread_priority(role: RtRole) -> RtRegistration {
+    let outcome = raise_thread_priority_sync(current_thread_id(), role);
+    RtRegistration {
+        role,
+        was_realtime: outcome.is_realtime(),
+    }
+}
 
 /// Raises the audio thread to real-time scheduling, on a helper thread:
 /// cpal owns the callback thread (its id arrives via `tid_rx` on the
@@ -21,12 +186,27 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
-        raise_thread_priority_sync(tid, "Audio thread");
+        raise_thread_priority_sync(tid, RtRole::AudioCallback);
     });
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn raise_audio_thread_priority_async(_tid_rx: std::sync::mpsc::Receiver<i32>) {}
+
+/// The escalation itself, shared with the thread-pool workers (which
+/// would otherwise be a priority inversion for the audio thread waiting
+/// on them) and the input capture threads. Requests, then verifies the
+/// result against the kernel, logs it and records it in `RT_STATUS`.
+/// Runs on a helper thread (or the pool/capture thread before its
+/// real-time work starts), never the audio callback, so the D-Bus round
+/// trips and logging are fine.
+fn raise_thread_priority_sync(tid: i32, role: RtRole) -> RtOutcome {
+    let claimed = request_priority(tid, role.label());
+    let outcome = verify_thread_outcome(tid, claimed);
+    eprintln!("{}: {}", role.label(), outcome.describe());
+    RT_STATUS.lock_ignore_poison().record(role, &outcome);
+    outcome
+}
 
 /// Direct `SCHED_FIFO` priority. Only reachable with `CAP_SYS_NICE` or an
 /// `RLIMIT_RTPRIO` grant, so it can sit well above RealtimeKit's cap.
@@ -155,7 +335,7 @@ static RTTIME_HARD_USEC: AtomicU64 = AtomicU64::new(0);
 /// Opening the output device loads PipeWire's ALSA plugin into this
 /// process, and its own `module-rt` then overwrites `RLIMIT_RTTIME` with
 /// soft = hard, which leaves no `SIGXCPU` before the `SIGKILL`. So
-/// `raise_thread_priority_sync` re-applies the limit
+/// `request_priority` re-applies the limit
 /// (`reapply_rttime_limit`) right before each priority request, by which
 /// time the device is open.
 ///
@@ -285,30 +465,28 @@ pub(crate) fn clamp_rtkit_nice(requested: i32, limits: &RtkitLimits) -> i32 {
     requested.max(limits.min_nice_level)
 }
 
-/// The escalation itself, shared with the thread-pool workers (which
-/// would otherwise be a priority inversion for the audio thread waiting
-/// on them). `label` is for the log line. Runs on a helper thread, never
-/// the audio thread, so logging each failed tier's reason is fine.
+/// The three tiers, as the kernel/RealtimeKit replied. When real-time is
+/// refused and only the nice tier succeeds, logs why real-time failed
+/// (the returned `RtkitNice` has no room for it).
 #[cfg(target_os = "linux")]
-pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
+fn request_priority(tid: i32, label: &str) -> RtOutcome {
     reapply_rttime_limit();
     let param = libc::sched_param {
         sched_priority: FIFO_PRIORITY,
     };
     if unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) } == 0 {
-        eprintln!("{label}: running at SCHED_FIFO real-time priority {FIFO_PRIORITY}");
-        return;
+        return RtOutcome::Fifo(FIFO_PRIORITY);
     }
     let fifo_error = std::io::Error::last_os_error();
 
     let conn = match zbus::blocking::Connection::system() {
         Ok(conn) => conn,
         Err(e) => {
-            eprintln!(
-                "{label}: staying at normal priority (SCHED_FIFO: {fifo_error}; \
-                 no D-Bus system bus for RealtimeKit: {e})"
-            );
-            return;
+            return RtOutcome::Normal {
+                reason: format!(
+                    "SCHED_FIFO: {fifo_error}; no D-Bus system bus for RealtimeKit: {e}"
+                ),
+            }
         }
     };
     let limits = rtkit_limits(&conn);
@@ -324,10 +502,7 @@ pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
         &(pid, tid, priority),
     );
     let realtime_error = match realtime {
-        Ok(_) => {
-            eprintln!("{label}: running at real-time priority {priority} (via RealtimeKit)");
-            return;
-        }
+        Ok(_) => return RtOutcome::RtkitRealtime(priority as i32),
         Err(e) => e,
     };
 
@@ -340,19 +515,69 @@ pub(crate) fn raise_thread_priority_sync(tid: i32, label: &str) {
         &(pid, tid, nice),
     );
     match high_priority {
-        Ok(_) => eprintln!(
-            "{label}: raised to niceness {nice} (via RealtimeKit), not real-time \
-             (SCHED_FIFO: {fifo_error}; RealtimeKit real-time: {realtime_error})"
-        ),
-        Err(nice_error) => eprintln!(
-            "{label}: staying at normal priority (SCHED_FIFO: {fifo_error}; \
-             RealtimeKit real-time: {realtime_error}; RealtimeKit nice: {nice_error})"
-        ),
+        Ok(_) => {
+            eprintln!(
+                "{label}: real-time refused (SCHED_FIFO: {fifo_error}; \
+                 RealtimeKit: {realtime_error})"
+            );
+            RtOutcome::RtkitNice(nice)
+        }
+        Err(nice_error) => RtOutcome::Normal {
+            reason: format!(
+                "SCHED_FIFO: {fifo_error}; RealtimeKit real-time: {realtime_error}; \
+                 RealtimeKit nice: {nice_error}"
+            ),
+        },
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn raise_thread_priority_sync(_tid: i32, _label: &str) {}
+fn request_priority(_tid: i32, _label: &str) -> RtOutcome {
+    RtOutcome::Normal {
+        reason: "real-time scheduling is only implemented on Linux".to_string(),
+    }
+}
+
+/// Reads back what `tid` really runs at and checks it against `claimed`.
+#[cfg(target_os = "linux")]
+fn verify_thread_outcome(tid: i32, claimed: RtOutcome) -> RtOutcome {
+    let policy = scheduling_policy(tid as libc::pid_t);
+    // `getpriority` can legitimately return -1, so errno tells failure apart.
+    let nice = unsafe {
+        *libc::__errno_location() = 0;
+        let nice = libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t);
+        (nice != -1 || *libc::__errno_location() == 0).then_some(nice)
+    };
+    verify_outcome(claimed, policy, nice)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_thread_outcome(_tid: i32, claimed: RtOutcome) -> RtOutcome {
+    claimed
+}
+
+/// `claimed` if the thread's actual scheduling `policy` (without
+/// `SCHED_RESET_ON_FORK`) and `nice` level (`None` = unreadable) bear it
+/// out, otherwise `Normal` saying what the kernel reports instead. A
+/// reply is not proof: a grant can be undone, or refer to another thread.
+#[cfg(target_os = "linux")]
+fn verify_outcome(claimed: RtOutcome, policy: i32, nice: Option<i32>) -> RtOutcome {
+    let confirmed = match &claimed {
+        RtOutcome::Fifo(_) | RtOutcome::RtkitRealtime(_) => is_realtime_policy(policy),
+        RtOutcome::RtkitNice(n) => nice == Some(*n),
+        RtOutcome::Normal { .. } => return claimed,
+    };
+    if confirmed {
+        return claimed;
+    }
+    let actual = match nice {
+        Some(nice) => format!("policy {policy}, nice {nice}"),
+        None => format!("policy {policy}"),
+    };
+    RtOutcome::Normal {
+        reason: format!("granted {claimed:?}, but the kernel reports {actual}"),
+    }
+}
 
 /// Puts the calling thread's FPU into flush-to-zero / denormals-are-zero
 /// mode. Denormal (subnormal) floats are handled in microcode, tens of
@@ -399,6 +624,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reported_grant_counts_only_if_the_kernel_confirms_it() {
+        let rr = libc::SCHED_RR;
+        let other = libc::SCHED_OTHER;
+        assert_eq!(
+            verify_outcome(RtOutcome::RtkitRealtime(10), rr, Some(0)),
+            RtOutcome::RtkitRealtime(10)
+        );
+        assert_eq!(
+            verify_outcome(RtOutcome::Fifo(80), libc::SCHED_FIFO, Some(0)),
+            RtOutcome::Fifo(80)
+        );
+        assert!(matches!(
+            verify_outcome(RtOutcome::RtkitRealtime(10), other, Some(0)),
+            RtOutcome::Normal { .. }
+        ));
+        assert_eq!(
+            verify_outcome(RtOutcome::RtkitNice(-10), other, Some(-10)),
+            RtOutcome::RtkitNice(-10)
+        );
+        assert!(matches!(
+            verify_outcome(RtOutcome::RtkitNice(-10), other, Some(0)),
+            RtOutcome::Normal { .. }
+        ));
+        assert!(matches!(
+            verify_outcome(RtOutcome::RtkitNice(-10), other, None),
+            RtOutcome::Normal { .. }
+        ));
+        let refused = RtOutcome::Normal {
+            reason: "refused".to_string(),
+        };
+        assert_eq!(verify_outcome(refused.clone(), other, Some(0)), refused);
+    }
+
+    #[test]
+    fn registry_counts_only_live_workers_and_capture_threads() {
+        let mut registry = Registry::default();
+        let normal = RtOutcome::Normal {
+            reason: "x".to_string(),
+        };
+
+        registry.record(RtRole::AudioCallback, &normal);
+        registry.record(RtRole::AudioCallback, &RtOutcome::RtkitRealtime(10));
+        assert_eq!(
+            registry.status.audio_callback,
+            Some(RtOutcome::RtkitRealtime(10)),
+            "a stream rebuild overwrites the callback's outcome"
+        );
+
+        registry.record(RtRole::PoolWorker, &RtOutcome::RtkitRealtime(10));
+        registry.record(RtRole::PoolWorker, &normal);
+        assert_eq!(
+            (
+                registry.status.pool_workers_ok,
+                registry.status.pool_workers_total
+            ),
+            (1, 2)
+        );
+        registry.unrecord(RtRole::PoolWorker, true);
+        assert_eq!(
+            (
+                registry.status.pool_workers_ok,
+                registry.status.pool_workers_total
+            ),
+            (0, 1)
+        );
+
+        registry.record(RtRole::InputCapture, &RtOutcome::Fifo(80));
+        registry.record(RtRole::InputCapture, &normal);
+        registry.unrecord(RtRole::InputCapture, true);
+        assert_eq!(registry.status.input_capture, Some(normal));
+        registry.unrecord(RtRole::InputCapture, false);
+        assert_eq!(registry.status.input_capture, None);
+    }
+
+    #[test]
     fn rttime_limit_is_only_ever_lowered() {
         assert_eq!(rttime_limits(u64::MAX, 200_000), (150_000, 200_000));
         assert_eq!(rttime_limits(100_000, 200_000), (75_000, 100_000));
@@ -416,7 +716,7 @@ mod tests {
         for round in 0..2 {
             let before = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
             let policy = std::thread::spawn(|| {
-                raise_thread_priority_sync(current_thread_id(), "rttime test thread");
+                let _registration = raise_current_thread_priority(RtRole::PoolWorker);
                 assert!(
                     is_realtime_policy(scheduling_policy(0)),
                     "the test thread must get real-time priority for this test to mean anything"
