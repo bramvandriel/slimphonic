@@ -474,14 +474,12 @@ impl EffectSlot {
 /// analyzer's STFT window.
 pub const SPECTRUM_RING_CAPACITY: usize = 1 << 15;
 
-/// A fixed-capacity ring of (pre, post) mono sample pairs: the audio
-/// thread pushes a block's pairs together under one `try_lock`, the GUI
-/// reads both channels under one lock, so the two always cover the
-/// identical span of time. They used to be two rings with two locks:
-/// each dropped its own blocks whenever the GUI held it, and the GUI
-/// read them a moment apart, so Pre and Post drifted against each
-/// other and an unfiltered signal analyzed differently on the two --
-/// most visibly in the treble, where content changes fastest.
+/// A fixed-capacity ring of (pre, post) mono sample pairs, the GUI's own
+/// history (`SpectrumTap::history`). Pairs always travel together, so
+/// the two channels cover the identical span of time: two separate rings
+/// used to drift against each other, and an unfiltered signal analyzed
+/// differently on the two -- most visibly in the treble, where content
+/// changes fastest.
 pub struct SpectrumRing {
     pre: Vec<f32>,
     post: Vec<f32>,
@@ -534,22 +532,36 @@ impl SpectrumRing {
     }
 }
 
+/// Pairs the audio thread can hand over before the GUI drains them: a
+/// few GUI frames' worth. While nothing reads (the panel is closed) the
+/// ring fills and further blocks are dropped; the history the GUI shows
+/// catches up within a frame of reopening.
+const SPECTRUM_TRANSFER_PAIRS: usize = 8192;
+
 /// Pre/post mono audio history for one slot's analyzer or meter (the
 /// Parametric EQ, Limiter and dynamics panels). The audio thread calls
 /// `capture_pre` before the slot processes a block and `push_post`
-/// after; a block's pairs land in the ring together or not at all.
+/// after, handing the block's (pre, post) pairs over through a wait-free
+/// `SpscRing`; the GUI drains that into its own `history`, so neither
+/// side ever waits on or blocks the other.
 pub struct SpectrumTap {
-    ring: Mutex<SpectrumRing>,
-    /// The block's pre-processing downmix, held between `capture_pre`
-    /// and `push_post`; only the audio thread ever locks it.
-    pre_scratch: Mutex<Vec<f32>>,
+    /// Interleaved (pre, post) pairs. The capacity is odd so its usable
+    /// size (one slot always stays empty) is even: every push and pop is
+    /// whole pairs, so a pair never splits.
+    transfer: rt_handoff::SpscRing,
+    /// Audio thread only: the block's pairs being assembled, pre in the
+    /// even slots (`capture_pre`), post in the odd ones (`push_post`).
+    pairs_scratch: Mutex<Vec<f32>>,
+    /// GUI only: the history the panels read.
+    history: Mutex<SpectrumRing>,
 }
 
 impl SpectrumTap {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            ring: Mutex::new(SpectrumRing::new()),
-            pre_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES]),
+            transfer: rt_handoff::SpscRing::new(SPECTRUM_TRANSFER_PAIRS * 2 + 1),
+            pairs_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES * 2]),
+            history: Mutex::new(SpectrumRing::new()),
         })
     }
 
@@ -558,26 +570,47 @@ impl SpectrumTap {
         if channels == 0 {
             return;
         }
-        if let Ok(mut scratch) = self.pre_scratch.try_lock_ignore_poison() {
-            for (frame, slot) in buffer.chunks_exact(channels).zip(scratch.iter_mut()) {
-                *slot = frame.iter().sum::<f32>() / channels as f32;
+        if let Ok(mut scratch) = self.pairs_scratch.try_lock_ignore_poison() {
+            for (frame, pair) in buffer
+                .chunks_exact(channels)
+                .zip(scratch.as_chunks_mut::<2>().0)
+            {
+                pair[0] = frame.iter().sum::<f32>() / channels as f32;
             }
         }
     }
 
     /// Audio thread, after the slot processed `buffer` in place: pairs
-    /// the captured pre downmix with the post one. A `try_lock` miss
-    /// (the GUI is reading) drops the whole block for both channels.
+    /// the captured pre downmix with the post one and hands the block
+    /// over (as much of it as fits; see `SPECTRUM_TRANSFER_PAIRS`).
     pub fn push_post(&self, buffer: &[f32], channels: usize) {
         if channels == 0 {
             return;
         }
-        let Ok(scratch) = self.pre_scratch.try_lock_ignore_poison() else {
+        let Ok(mut scratch) = self.pairs_scratch.try_lock_ignore_poison() else {
             return;
         };
-        if let Ok(mut ring) = self.ring.try_lock_ignore_poison() {
-            for (frame, &pre) in buffer.chunks_exact(channels).zip(scratch.iter()) {
-                ring.push_pair(pre, frame.iter().sum::<f32>() / channels as f32);
+        let mut frames = 0;
+        for (frame, pair) in buffer
+            .chunks_exact(channels)
+            .zip(scratch.as_chunks_mut::<2>().0)
+        {
+            pair[1] = frame.iter().sum::<f32>() / channels as f32;
+            frames += 1;
+        }
+        self.transfer.push(&scratch[..frames * 2]);
+    }
+
+    /// GUI: moves every pair the audio thread handed over into `history`.
+    fn drain(&self, history: &mut SpectrumRing) {
+        let mut chunk = [0.0f32; 1024];
+        loop {
+            let n = self.transfer.pop(&mut chunk);
+            for pair in chunk[..n].as_chunks::<2>().0 {
+                history.push_pair(pair[0], pair[1]);
+            }
+            if n < chunk.len() {
+                break;
             }
         }
     }
@@ -585,16 +618,16 @@ impl SpectrumTap {
     /// GUI: the latest pairs, oldest first, both channels over one and
     /// the same span of time; returns how many were available.
     pub fn copy_latest(&self, pre_out: &mut [f32], post_out: &mut [f32]) -> usize {
-        self.ring
-            .lock_ignore_poison()
-            .copy_latest(Some(pre_out), Some(post_out))
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        history.copy_latest(Some(pre_out), Some(post_out))
     }
 
     /// GUI: only the post channel.
     pub fn copy_latest_post(&self, post_out: &mut [f32]) -> usize {
-        self.ring
-            .lock_ignore_poison()
-            .copy_latest(None, Some(post_out))
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        history.copy_latest(None, Some(post_out))
     }
 }
 

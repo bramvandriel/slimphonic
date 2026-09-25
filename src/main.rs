@@ -40,6 +40,7 @@ mod plugin_gui;
 mod plugin_readouts;
 mod presets;
 mod project;
+mod published;
 mod rt_priority;
 mod sample_preview;
 mod settings;
@@ -1449,6 +1450,9 @@ impl eframe::App for SlimphonicApp {
         self.service_plugin_callbacks();
         self.poll_plugin_params();
         if let Some(audio) = &self.audio {
+            // Frees, on this thread, whatever the audio thread replaced
+            // since the last frame (see `published.rs`).
+            audio.collect_retired();
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);

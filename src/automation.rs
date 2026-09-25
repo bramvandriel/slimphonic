@@ -38,10 +38,21 @@ impl AutomationPoint {
 
 /// The curve's value at `time_beats` (clip-relative), clamped outside
 /// its span; `None` only with no points.
+/// `curve::evaluate_curve`'s lookup, converting only the segment's two
+/// points: this runs on the audio thread every block, where collecting a
+/// converted copy of the whole curve allocated.
 pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Option<f32> {
-    // A small conversion into `curve`'s own point type.
-    let converted: Vec<curve::CurvePoint> = points.iter().map(|p| p.to_curve()).collect();
-    curve::evaluate_curve(&converted, time_beats)
+    let (first, last) = (points.first()?, points.last()?);
+    if time_beats <= first.time_beats {
+        return Some(first.value);
+    }
+    if time_beats >= last.time_beats {
+        return Some(last.value);
+    }
+    points
+        .windows(2)
+        .find(|w| time_beats >= w[0].time_beats && time_beats < w[1].time_beats)
+        .map(|w| curve::interpolate(&w[0].to_curve(), &w[1].to_curve(), time_beats))
 }
 
 /// A reusable automation curve in the project library.

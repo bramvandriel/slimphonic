@@ -112,13 +112,21 @@ Three layers, cleanly separated:
      stored via their bit pattern — see `store_f32`/`load_f32`), owned
      by `TrackHandle`. The GUI thread writes these directly; there is no
      command queue.
-   - Anything the audio thread needs that *isn't* a single atomic value
-     (the track list itself, per-track note/automation lists, the
-     instrument slot) lives behind a `Mutex`, and the audio thread only
-     ever `try_lock()`s it — it never blocks waiting for the GUI thread.
-     A `try_lock` failure just means that block skips whatever it was
-     about to read, never a stall. The GUI thread is free to use a
-     normal blocking `.lock()`. Every lock site goes through
+   - A GUI-built value that *isn't* a single atomic (the track list
+     itself, each track's notes, routes and bound input, the automation
+     lists, the preview source) is handed over through `published::
+     Published` (an `rt_handoff::Mailbox`): the GUI publishes a new
+     copy, the audio thread installs it at block start and retires the
+     old one, and the GUI frees that (`AudioEngine::collect_retired`,
+     once per frame). No lock is shared, so neither side can make the
+     other miss or wait, and the audio thread never allocates or frees
+     for it. What's left behind a `Mutex` the audio thread `try_lock()`s
+     is either audio-thread-only (commented as such at the field) or one
+     of the render-critical plugin locks (the instrument slot, an
+     effect chain's `slots`, an effect slot's `processor`), which other
+     threads take only for rare structural edits. A `try_lock` failure
+     just means that block skips whatever it was about to read, never a
+     stall. Every lock site goes through
      `lock::LockIgnorePoison` rather than `.lock().unwrap()`: the
      callback's `catch_unwind` (below) would otherwise leave a poisoned
      mutex that reads as "busy" forever.
@@ -136,8 +144,8 @@ Three layers, cleanly separated:
      Fader/pan/master gain ramp linearly across the block (`ramp_gain`),
      and the audio threads enable FTZ/DAZ so denormals can't stall them.
    - Per-frame GUI-to-audio snapshots (note lists, automation) are
-     republished only when they changed (`publish_if_changed`), so the
-     audio thread's `try_lock` on them almost never misses.
+     republished only when they changed (`Published::
+     publish_if_changed`).
    - The callback itself is wrapped in `std::panic::catch_unwind` — a
      panic anywhere inside it produces one silent block instead of
      permanently killing the stream (a real, previously-shipped bug
@@ -213,9 +221,9 @@ Three layers, cleanly separated:
      `clip_placement::PlacedClip`; the kind-named entry points in
      `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
      wrappers over these.
-   - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator, so
-     one specific test (`effects::sidechain_tests`) can prove a hot
-     path doesn't allocate; never compiled into a real build.
+   - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator
+     (allocations and frees, per thread), so tests can prove a hot path
+     neither allocates nor frees; never compiled into a real build.
    - `piano_roll.rs`/`automation.rs` hold the underlying *data* these
      lean on (`MidiClip`, `AutomationPoint`/curve evaluation, ...), as
      before — unaffected by this split.
@@ -520,6 +528,8 @@ placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll and
 automation editor share), `lock.rs` (`LockIgnorePoison`),
+`published.rs` (`Published<T>`, the GUI-to-audio handoff described
+under "Audio engine" above),
 `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives
 every foreign-content load path now uses — see "Established
 conventions" below), `live_events.rs` (the MIDI/GUI-to-audio event
