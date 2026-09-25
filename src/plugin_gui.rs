@@ -1,16 +1,14 @@
 //! `NativeGui`: the format-agnostic native-GUI surface `TrackHandle::
 //! native_gui`/`effects::EffectSlot::native_gui` hold, and
 //! `ui/effects_ui.rs`'s `PluginGuiAccess` drives. `clap_host::
-//! ClapGuiState` and `vst3_host::Vst3Gui` are the two implementations —
+//! ClapMainThread` and `vst3_host::Vst3Gui` are the two implementations;
 //! everything above this trait (the companion X11 window, the wrapper's
 //! Native/Generic tab, the recreate cooldown, the focus dance, the Space
-//! grab) was written against `ClapGuiState` alone and needs no format
-//! knowledge at all; it already only ever called these ten methods.
-//! See `plans/20260920.Vst3Gui.md` for the design this generalizes.
+//! grab) needs no format knowledge and only calls these methods.
 
-/// Ten methods, `[main-thread]` throughout (never called from the audio
-/// callback): the same lifecycle `clap.gui`/`clap.timer-support` already
-/// gave a CLAP plugin, now named without the format.
+/// `[main-thread]` throughout (never called from the audio callback): the
+/// lifecycle `clap.gui`/`clap.timer-support` gives a CLAP plugin, named
+/// without the format, plus the latency query.
 pub(crate) trait NativeGui: Send {
     /// Whether this plugin can embed a native GUI at all. Checked once
     /// and cached by the caller (`TrackHandle::gui_supported_cache`/
@@ -44,18 +42,23 @@ pub(crate) trait NativeGui: Send {
     /// Frees the GUI's resources; safe if never created.
     fn destroy(&mut self);
 
-    /// Downcast escape hatch for the one format-specific extra surface
-    /// this trait deliberately doesn't generalize: CLAP's `clap.undo`/
-    /// `clap.preset-load`/`clap.context-menu`, reached today through
-    /// `ClapGuiState`'s own inherent methods. VST3 has no equivalent of
-    /// any of these (`plans/20260920.Vst3Gui.md`'s "Out of scope"), so
-    /// the default -- and `Vst3Gui`'s own impl -- is `None`; only
-    /// `ClapGuiState` overrides it.
-    fn as_clap_gui_mut(&mut self) -> Option<&mut crate::clap_host::ClapGuiState> {
+    /// The plugin's latency in samples, asked now (CLAP `latency.get`,
+    /// VST3 `getLatencySamples`, both main-thread calls). The audio thread
+    /// reads the answer from an atomic the caller stores it in.
+    fn query_latency(&mut self) -> u32;
+    /// `query_latency`, if the plugin announced a change or a poll is due
+    /// (about 4 times a second); `None` otherwise. Once per GUI frame.
+    fn latency_if_due(&mut self) -> Option<u32>;
+
+    /// Downcast to the CLAP main-thread half, for what this trait
+    /// deliberately doesn't generalize: CLAP's `clap.undo`/
+    /// `clap.preset-load` queues and state saves. VST3 has no equivalent
+    /// of the first two, so only `ClapMainThread` overrides this.
+    fn as_clap_main_mut(&mut self) -> Option<&mut crate::clap_host::ClapMainThread> {
         None
     }
 
-    /// The mirror image of `as_clap_gui_mut`: `poll_plugin_params`'
+    /// The mirror image of `as_clap_main_mut`: `poll_plugin_params`'
     /// catch-all needs `Vst3Gui::live_param_value` (a read straight off
     /// the controller, independent of whether a view is even open --
     /// CLAP's own catch-all reaches this through `ClapInstrument`/

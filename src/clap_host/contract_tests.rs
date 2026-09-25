@@ -76,11 +76,6 @@ unsafe fn ext<T>(plugin_ptr: *const ClapPlugin, id: &[u8]) -> Option<&'static T>
     (!p.is_null()).then(|| &*(p as *const T))
 }
 
-/// The host's own save path, so the contract checks what projects store.
-unsafe fn save_state(plugin_ptr: *const ClapPlugin) -> Option<Vec<u8>> {
-    save_plugin_state(plugin_ptr)
-}
-
 unsafe fn load_state(plugin_ptr: *const ClapPlugin, bytes: &[u8]) -> bool {
     let Some(state) = ext::<ClapPluginState>(plugin_ptr, CLAP_EXT_STATE) else {
         return false;
@@ -96,7 +91,8 @@ unsafe fn load_state(plugin_ptr: *const ClapPlugin, bytes: &[u8]) -> bool {
     (state.load)(plugin_ptr, &stream)
 }
 
-/// Sets params through `clap.params.flush`, the main-thread path.
+/// Sets params through `clap.params.flush`. The plugin is active, so this
+/// runs on an audio-role thread (see `run_as_audio_role`).
 unsafe fn flush_params(plugin_ptr: *const ClapPlugin, values: &[(u32, f64)]) {
     let Some(params) = ext::<ClapPluginParams>(plugin_ptr, CLAP_EXT_PARAMS) else {
         return;
@@ -170,9 +166,15 @@ fn hex_lines(out: &mut String, bytes: &[u8]) {
     }
 }
 
-/// Runs one silent block through `process` with buffers shaped by the
-/// plugin's own audio ports; returns the status.
-unsafe fn process_silence(plugin_ptr: *const ClapPlugin, loaded: &mut LoadedClapPlugin) -> i32 {
+/// Runs one silent block through `process`, on an audio-role thread; see
+/// `process_silence_here`.
+fn process_silence(core: &ClapPluginCore) -> i32 {
+    crate::audio_role::run_as_audio_role(move || unsafe { process_silence_here(core.plugin_ptr) })
+}
+
+/// One silent block through `process` with buffers shaped by the plugin's
+/// own audio ports, on the calling thread; returns the status.
+unsafe fn process_silence_here(plugin_ptr: *const ClapPlugin) -> i32 {
     let ports = ext::<ClapPluginAudioPorts>(plugin_ptr, CLAP_EXT_AUDIO_PORTS);
     let port_channels = |is_input: bool| -> Vec<u32> {
         let Some(ports) = ports else {
@@ -232,22 +234,11 @@ unsafe fn process_silence(plugin_ptr: *const ClapPlugin, loaded: &mut LoadedClap
         in_events: &in_events,
         out_events: &out_events,
     };
-    loaded.host_data.thread_check.pretend_audio_thread = true;
-    let status = ((*plugin_ptr).process)(plugin_ptr, &process);
-    loaded.host_data.thread_check.pretend_audio_thread = false;
-    status
+    ((*plugin_ptr).process)(plugin_ptr, &process)
 }
 
-unsafe fn teardown(loaded: &mut LoadedClapPlugin) {
-    let plugin = &*loaded.plugin_ptr;
-    loaded.host_data.thread_check.pretend_audio_thread = true;
-    (plugin.stop_processing)(loaded.plugin_ptr);
-    loaded.host_data.thread_check.pretend_audio_thread = false;
-    (plugin.deactivate)(loaded.plugin_ptr);
-    (plugin.destroy)(loaded.plugin_ptr);
-}
-
-fn load(info: &ClapPluginInfo) -> LoadedClapPlugin {
+/// Loaded, activated and processing; dropping it tears the plugin down.
+fn load(info: &ClapPluginInfo) -> ClapPluginCore {
     unsafe {
         load_and_activate(
             &info.path,
@@ -264,8 +255,8 @@ fn load(info: &ClapPluginInfo) -> LoadedClapPlugin {
 /// The whole contract of one plugin as text, calling every callback.
 fn contract(info: &ClapPluginInfo) -> String {
     let mut out = String::new();
-    let mut loaded = load(info);
-    let p = loaded.plugin_ptr;
+    let core = load(info);
+    let p = core.plugin_ptr;
     unsafe {
         let desc = &*(*p).desc;
         let _ = writeln!(out, "id {}", c_str_to_string(desc.id));
@@ -395,17 +386,19 @@ fn contract(info: &ClapPluginInfo) -> String {
             }
         }
 
-        if let Some(bytes) = save_state(p) {
+        if let Some(bytes) = core.save_state() {
             let _ = writeln!(out, "state_default {} bytes", bytes.len());
             hex_lines(&mut out, &bytes);
         }
-        flush_params(p, &first_last);
+        let core_ref = &core;
+        let values = &first_last;
+        crate::audio_role::run_as_audio_role(move || flush_params(core_ref.plugin_ptr, values));
         let changed_values = param_values(p);
-        if let Some(bytes) = save_state(p) {
+        if let Some(bytes) = core.save_state() {
             let _ = writeln!(out, "state_after_first_min_last_max {} bytes", bytes.len());
             hex_lines(&mut out, &bytes);
             // The saved state must round-trip into a fresh instance.
-            let mut fresh = load(info);
+            let fresh = load(info);
             assert!(
                 load_state(fresh.plugin_ptr, &bytes),
                 "{}: state load",
@@ -417,16 +410,18 @@ fn contract(info: &ClapPluginInfo) -> String {
                 "{}: reloaded state must restore every param",
                 info.plugin_id
             );
-            teardown(&mut fresh);
+            drop(fresh);
         }
 
-        let status = process_silence(p, &mut loaded);
+        let status = process_silence(&core);
         let _ = writeln!(out, "process(silence) {status}");
-        ((*p).reset)(p);
+        crate::audio_role::run_as_audio_role(move || {
+            ((*core_ref.plugin_ptr).reset)(core_ref.plugin_ptr)
+        });
         ((*p).on_main_thread)(p);
-        let status = process_silence(p, &mut loaded);
+        let status = process_silence(&core);
         let _ = writeln!(out, "process(silence) after reset {status}");
-        teardown(&mut loaded);
+        drop(core);
     }
     out
 }

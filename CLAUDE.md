@@ -306,12 +306,15 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `EffectControl.value` and reported as a last-touched-parameter touch,
   so automation binding and the DAW's own panels follow it. Cheap by
   construction: a small round-robin budget of reads per frame (smaller
-  while playing), every read a `try_lock` that just skips on a miss.
-  CLAP additionally jumps the queue: the plugin's own `CLAP_EVENT_
+  while playing). A CLAP read goes through the plugin's main-thread half
+  (`clap_host::ClapMainThread`), never the audio mutex; a VST3 adoption
+  still `try_lock`s its processor and just skips on a miss. CLAP
+  additionally jumps the queue: the plugin's own `CLAP_EVENT_
   PARAM_VALUE` output events (`clap_host::out_events_try_push`, which
   carries the instance's `PluginReadouts` as its context) set a
-  per-instance dirty bit that makes that instance poll in full next
-  frame, ahead of the round-robin share. VST3 has no equivalent
+  per-instance dirty bit that makes that instance read in full passes
+  (`ClapMainThread::next_dirty_param`, 256 reads per frame in total),
+  ahead of the round-robin share. VST3 has no equivalent
   per-block signal (this host doesn't wire an output parameter-changes
   queue for it), so a VST3 target's dirty bit never lights up and it
   always falls to the plain round-robin share — real coverage, just
@@ -320,9 +323,12 @@ mechanism (see `plans/D.Automation.md` for the full design):
   parallel copies of the same pure logic, not shared code — see
   `vst3_host.rs`'s own top-of-file doc comment on why the two host
   files stay independent): the live value is compared against what the
-  host *last delivered* (`last_values`), never against `EffectControl.
-  value`, so a knob drag or automation write the audio thread hasn't
-  processed yet is never overwritten. For VST3 specifically, the read
+  host *last delivered* (`last_sent` for CLAP, shared by both halves;
+  `last_values` for VST3), never against `EffectControl.value`, so a knob
+  drag or automation write the audio thread hasn't processed yet is
+  never overwritten; CLAP adopts by compare-exchange, since its audio
+  half runs concurrently (see `clap_host::adopt_plugin_param_value`).
+  For VST3 specifically, the read
   (`Vst3Gui::live_param_value`, off the controller, independent of
   whether a view is even open) and the write (into `Vst3Effect`/
   `Vst3Instrument`'s own atomics) are two separate locks, since the
@@ -524,7 +530,10 @@ ring), `plugin_readouts.rs` (lock-free per-plugin meter readouts),
 `midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
 last MIDI port, etc. — separate from `project.rs`'s per-project one),
-`rt_priority.rs` (real-time scheduling for every thread that renders
+`audio_role.rs` (`run_as_audio_role`: a plugin's `[audio-thread]` call
+made on a helper thread while nothing processes that plugin, such as at
+load, at teardown or with no stream), `rt_priority.rs` (real-time
+scheduling for every thread that renders
 audio — the callback thread, the `clap.thread-pool` workers, the input
 capture thread — plus the FTZ/DAZ denormal mode they all set),
 `theme.rs` (the OKLCH color palette), `thread_pool.rs` (the host
@@ -911,11 +920,9 @@ Letters are chronological. **Done** (`plans/done/`):
   controller/processor is connected through `IConnectionPoint`; every
   `initialize()` gets a real context instead of `null`. One new
   `plugin_gui::NativeGui` trait unifies the wrapper/companion-window
-  machinery across formats — `ClapGuiState` implements it too now, and
-  `ui/effects_ui.rs`'s `InstrumentGuiAccess`/`EffectGuiAccess` no longer
-  name CLAP specifically (an `EffectSlot`'s own `native_gui` mutex is
-  deliberately separate from a CLAP effect's still-in-processor one —
-  unifying those is a later cleanup, not part of this pass). Parameters
+  machinery across formats — CLAP's `ClapMainThread` implements it too,
+  and `ui/effects_ui.rs`'s one `NativeGuiAccess` reaches either format
+  through `TrackHandle::native_gui`/`EffectSlot::native_gui`. Parameters
   mirror both ways (`Vst3Gui::pump`, skipping a control mid-drag).
   Verified against real Surge XT Effects/Surge XT (`vst3_host.rs`'s own
   `surge_xt_*_gui_creates_and_tears_down_twice_cleanly` tests): view

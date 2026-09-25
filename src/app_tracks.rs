@@ -19,14 +19,19 @@ use eframe::egui;
 
 /// Round-robin parameter polls per frame (`poll_plugin_params`): the
 /// idle budget keeps a 39-parameter EQ fully refreshed in well under a
-/// second, the playing one keeps the GUI thread off the instance locks.
+/// second; the playing one keeps the GUI thread's time in third-party
+/// `get_value` small, and a VST3 plugin's adoption still `try_lock`s its
+/// processor.
 const PARAM_POLL_BUDGET_IDLE: usize = 8;
 const PARAM_POLL_BUDGET_PLAYING: usize = 2;
+/// Reads per frame, across every instance, for plugins that reported
+/// their own param changes: `get_value` is third-party code and Vital has
+/// about 700 params. See `ClapMainThread::next_dirty_param`.
+const PARAM_POLL_DIRTY_BUDGET: usize = 256;
 
 /// One hosted CLAP instance as `poll_plugin_params` sees it.
 struct ParamPollTarget {
     owner: ParamPollOwner,
-    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
     control_count: usize,
 }
 
@@ -113,11 +118,18 @@ impl SlimphonicApp {
             Some(self.egui_ctx.clone()),
         ) {
             Ok((mut instrument, controls)) => {
-                let restored = saved_state.is_some_and(|bytes| {
+                // Not yet visible to the audio thread, so its main-thread
+                // half is still inside it.
+                fn main_thread(
+                    instrument: &mut Box<dyn crate::instrument::Instrument>,
+                ) -> Option<&mut clap_host::ClapMainThread> {
                     instrument
                         .as_any_mut()
-                        .downcast_mut::<clap_host::ClapInstrument>()
-                        .is_some_and(|clap_instrument| clap_instrument.load_state(bytes))
+                        .downcast_mut::<clap_host::ClapInstrument>()?
+                        .main_thread_mut()
+                }
+                let restored = saved_state.is_some_and(|bytes| {
+                    main_thread(&mut instrument).is_some_and(|main| main.load_state(bytes))
                 });
                 if !restored {
                     for (name, value) in params {
@@ -128,11 +140,8 @@ impl SlimphonicApp {
                 }
                 if let Some(path) = sample_path {
                     if let Ok(buffer) = audio::load_audio_file_resampled(path, sample_rate) {
-                        if let Some(clap_instrument) = instrument
-                            .as_any_mut()
-                            .downcast_mut::<clap_host::ClapInstrument>()
-                        {
-                            clap_instrument.load_sample(&buffer);
+                        if let Some(main) = main_thread(&mut instrument) {
+                            main.load_sample(&buffer);
                         }
                     }
                 }
@@ -443,7 +452,7 @@ impl SlimphonicApp {
             // A saved `clap.state` restores the whole effect and re-syncs
             // its controls; `params` are only the fallback.
             let restored = clap_state.as_deref().is_some_and(|bytes| {
-                slot.with_clap_effect_mut(|e| e.load_state(bytes))
+                slot.with_clap_main_thread(|main| main.load_state(bytes))
                     .unwrap_or(false)
             });
             if !restored {
@@ -908,35 +917,28 @@ impl SlimphonicApp {
         }
     }
 
-    /// Refreshes every plugin's cached latency once per frame on the main
-    /// thread (the only place `clap.latency.get()` is called). Everything
-    /// is `try_lock`: a blocking lock here collided with the audio thread
-    /// often enough to cause audible stutter while a native GUI was busy.
+    /// Re-queries plugin latency through each plugin's main-thread half,
+    /// right away after a plugin announced a change and otherwise about 4
+    /// times a second (`NativeGui::latency_if_due`), into the atomics the
+    /// audio thread reads. Never touches an audio mutex.
     pub(crate) fn refresh_latency_caches(&self) {
         for track in &self.tracks {
-            track.track.refresh_instrument_latency_cache();
+            track.track.refresh_instrument_latency();
             for slot in track.track.effects.snapshot().iter() {
-                if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
-                    processor.refresh_latency_cache();
-                }
+                slot.refresh_latency();
             }
         }
         if let Some(audio) = &self.audio {
             for slot in audio.master_effects.snapshot().iter() {
-                if let Ok(processor) = slot.processor.try_lock_ignore_poison() {
-                    processor.refresh_latency_cache();
-                }
+                slot.refresh_latency();
             }
         }
     }
 
     /// Once per frame: calls `on_main_thread` on every CLAP plugin that
-    /// asked for it (`request_callback`). The request flag is read
-    /// lock-free; only a flagged instance's lock is tried, and a busy one
-    /// keeps its flag and is retried next frame.
+    /// asked for it (`request_callback`), through its main-thread half. The
+    /// request flag is read lock-free.
     pub(crate) fn service_plugin_callbacks(&self) {
-        // TODO(2.12): call through the main-thread half, not the
-        // processor/instrument lock the `try_with_*` accessors take.
         for track in &self.tracks {
             if track
                 .track
@@ -945,51 +947,49 @@ impl SlimphonicApp {
             {
                 track
                     .track
-                    .try_with_clap_instrument_mut(|i| i.run_requested_main_thread_callback());
+                    .with_clap_main_thread(|main| main.run_requested_main_thread_callback());
             }
             for slot in track.track.effects.snapshot() {
                 if slot.readouts.main_thread_callback_pending() {
-                    slot.try_with_clap_effect_mut(|e| e.run_requested_main_thread_callback());
+                    slot.with_clap_main_thread(|main| main.run_requested_main_thread_callback());
                 }
             }
         }
         if let Some(audio) = &self.audio {
             for slot in audio.master_effects.snapshot() {
                 if slot.readouts.main_thread_callback_pending() {
-                    slot.try_with_clap_effect_mut(|e| e.run_requested_main_thread_callback());
+                    slot.with_clap_main_thread(|main| main.run_requested_main_thread_callback());
                 }
             }
         }
     }
 
-    /// Reads back parameters a hosted CLAP plugin changed on its own (a
-    /// knob dragged in its native GUI) so the DAW's own controls,
-    /// automation and the last-touched-parameter readout follow. Instances
-    /// that pushed a param event since the last frame (`params_dirty`)
-    /// are polled in full first; the rest share a small round-robin budget
-    /// per frame, smaller while playing. `clap.params.get_value` is a
-    /// main-thread call that needs the instance lock, so every read is a
-    /// `try_lock` and a miss just waits for the next frame. Returns how
-    /// many parameters were read.
+    /// Reads back parameters a hosted plugin changed on its own (a knob
+    /// dragged in its native GUI) so the DAW's own controls, automation and
+    /// the last-touched-parameter readout follow. A CLAP instance that
+    /// pushed a param event (`params_dirty`) is read in full passes first,
+    /// `PARAM_POLL_DIRTY_BUDGET` reads per frame in total; the rest share a
+    /// small round-robin budget per frame, smaller while playing. CLAP
+    /// reads go through the main-thread half; a VST3 adoption `try_lock`s
+    /// its processor, and a miss just waits for the next frame. Returns
+    /// how many parameters were read.
     pub(crate) fn poll_plugin_params(&mut self) -> usize {
         let targets = self.param_poll_targets();
         let mut polled = 0;
+        let mut dirty_budget = PARAM_POLL_DIRTY_BUDGET;
         for target in &targets {
-            if !target.readouts.take_params_dirty() {
-                continue;
-            }
-            for index in 0..target.control_count {
-                match self.poll_plugin_param(target, index) {
-                    Some(adopted) => {
-                        polled += 1;
-                        if adopted.is_some() {
-                            self.record_plugin_param_touch(target, index);
-                        }
-                    }
-                    None => {
-                        // Busy; ask again next frame.
-                        target.readouts.mark_params_dirty();
-                        break;
+            while dirty_budget > 0 {
+                let Some(index) = self
+                    .with_poll_target_clap_main(target, |main| main.next_dirty_param())
+                    .flatten()
+                else {
+                    break;
+                };
+                dirty_budget -= 1;
+                if let Some(adopted) = self.poll_plugin_param(target, index) {
+                    polled += 1;
+                    if adopted.is_some() {
+                        self.record_plugin_param_touch(target, index);
                     }
                 }
             }
@@ -1044,7 +1044,6 @@ impl SlimphonicApp {
             if let Some(control_count) = control_count {
                 targets.push(ParamPollTarget {
                     owner: ParamPollOwner::Instrument { track_index },
-                    readouts: track.track.instrument_readouts(),
                     control_count,
                 });
             }
@@ -1053,7 +1052,6 @@ impl SlimphonicApp {
                     || matches!(slot.source, effects::EffectSource::Vst3 { .. })
                 {
                     targets.push(ParamPollTarget {
-                        readouts: slot.readouts.clone(),
                         control_count: slot.controls.len(),
                         owner: ParamPollOwner::TrackEffect { track_index, slot },
                     });
@@ -1066,7 +1064,6 @@ impl SlimphonicApp {
                     || matches!(slot.source, effects::EffectSource::Vst3 { .. })
                 {
                     targets.push(ParamPollTarget {
-                        readouts: slot.readouts.clone(),
                         control_count: slot.controls.len(),
                         owner: ParamPollOwner::MasterEffect { slot },
                     });
@@ -1099,9 +1096,9 @@ impl SlimphonicApp {
                 match &track.slot {
                     InstrumentSlot::Clap(handle) => {
                         let eps = epsilon(&handle.controls);
-                        track.track.try_with_clap_instrument_mut(|i| {
-                            i.adopt_plugin_param_value(index, eps)
-                        })
+                        track
+                            .track
+                            .with_clap_main_thread(|main| main.adopt_plugin_param_value(index, eps))
                     }
                     InstrumentSlot::Vst3(handle) => {
                         let eps = epsilon(&handle.controls);
@@ -1132,8 +1129,24 @@ impl SlimphonicApp {
                         e.adopt_plugin_param_value(index, live as f32, eps)
                     })
                 } else {
-                    slot.try_with_clap_effect_mut(|e| e.adopt_plugin_param_value(index, eps))
+                    slot.with_clap_main_thread(|main| main.adopt_plugin_param_value(index, eps))
                 }
+            }
+        }
+    }
+
+    /// Runs `f` on a poll target's CLAP main-thread half; `None` for VST3.
+    fn with_poll_target_clap_main<R>(
+        &self,
+        target: &ParamPollTarget,
+        f: impl FnOnce(&mut clap_host::ClapMainThread) -> R,
+    ) -> Option<R> {
+        match &target.owner {
+            ParamPollOwner::Instrument { track_index } => {
+                self.tracks[*track_index].track.with_clap_main_thread(f)
+            }
+            ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
+                slot.with_clap_main_thread(f)
             }
         }
     }
@@ -1218,11 +1231,10 @@ impl SlimphonicApp {
 mod app_instrument_flow_tests {
     use super::*;
 
-    /// A callback requested while the effect's processor is busy (the
-    /// audio thread rendering it) stays pending and is serviced on a later
-    /// frame, not lost.
+    /// A callback is serviced through the main-thread half, even while
+    /// the audio thread holds the effect's processor, and only once.
     #[test]
-    fn a_callback_requested_while_the_processor_is_busy_is_serviced_later() {
+    fn a_callback_is_serviced_while_the_processor_is_busy() {
         let gate_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_gate/gate.clap");
         let info = clap_host::plugins_in_file(&gate_path)
@@ -1242,18 +1254,11 @@ mod app_instrument_flow_tests {
 
         slot.with_clap_effect_mut(|e| e.simulate_callback_request());
         assert!(slot.readouts.main_thread_callback_pending());
-        {
-            let _rendering = slot.processor.lock_ignore_poison();
-            app.service_plugin_callbacks();
-            assert!(
-                slot.readouts.main_thread_callback_pending(),
-                "a busy processor keeps the request for the next frame"
-            );
-        }
+        let _rendering = slot.processor.lock_ignore_poison();
         app.service_plugin_callbacks();
         assert!(
             !slot.readouts.main_thread_callback_pending(),
-            "serviced once free"
+            "serviced without the processor"
         );
     }
 

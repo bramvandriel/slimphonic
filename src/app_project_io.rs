@@ -826,6 +826,9 @@ impl SlimphonicApp {
                 .collect()
         };
 
+        // Plugin states wait for the callback to deliver pending param
+        // changes while it runs (`TrackHandle::save_clap_instrument_state`).
+        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let effect_chain_data = |chain: &effects::EffectChain| -> Vec<project::EffectSlotData> {
             chain
                 .snapshot()
@@ -852,13 +855,10 @@ impl SlimphonicApp {
                             }
                         }
                         effects::EffectSource::Clap { path, plugin_id } => {
-                            let state_path = slot
-                                .with_clap_effect_mut(|e| e.save_state())
-                                .flatten()
-                                .and_then(|bytes| {
-                                    let file_name = format!("effect_{}.clapstate", slot.id);
-                                    write_plugin_state_file(&dir, &file_name, &bytes)
-                                });
+                            let state_path = slot.save_clap_state(heartbeat).and_then(|bytes| {
+                                let file_name = format!("effect_{}.clapstate", slot.id);
+                                write_plugin_state_file(&dir, &file_name, &bytes)
+                            });
                             project::EffectSlotData::Clap {
                                 plugin_path: path.display().to_string(),
                                 plugin_id: plugin_id.clone(),
@@ -937,14 +937,12 @@ impl SlimphonicApp {
                         .lock_ignore_poison()
                         .as_ref()
                         .map(|p| project::relative_to(&dir, p)),
-                    state_path: track
-                        .track
-                        .with_clap_instrument_mut(|i| i.save_state())
-                        .flatten()
-                        .and_then(|bytes| {
+                    state_path: track.track.save_clap_instrument_state(heartbeat).and_then(
+                        |bytes| {
                             let file_name = format!("track_{}.clapstate", track.id);
                             write_plugin_state_file(&dir, &file_name, &bytes)
-                        }),
+                        },
+                    ),
                 },
                 InstrumentSlot::Vst3(handle) => {
                     let state_path = vst3_instrument_saved_state(&track.track).and_then(|state| {
@@ -1379,8 +1377,7 @@ mod clap_state_project_tests {
             note_energy(&app, idx);
             let saved = app.tracks[idx]
                 .track
-                .with_clap_instrument_mut(|i| i.save_state())
-                .flatten()
+                .save_clap_instrument_state(None)
                 .expect("Vital implements clap.state");
 
             let dir = empty_dir("vital");
@@ -1390,10 +1387,7 @@ mod clap_state_project_tests {
                 .iter()
                 .position(|t| t.name.starts_with("Vital"))
                 .expect("the Vital track");
-            let restored = reopened.tracks[ridx]
-                .track
-                .with_clap_instrument_mut(|i| i.save_state())
-                .flatten();
+            let restored = reopened.tracks[ridx].track.save_clap_instrument_state(None);
             // Vital regenerates its built-in "White Noise" sample per
             // instance, so its embedded sample data is masked out; every
             // other byte of the patch must match.
@@ -1439,15 +1433,12 @@ mod clap_state_project_tests {
             let stem = wav.file_stem().unwrap().to_string_lossy().to_string();
             let loaded = app.tracks[idx]
                 .track
-                .with_clap_instrument_mut(|i| i.load_drum_pad(2, &wav.display().to_string()));
+                .with_clap_main_thread(|main| main.load_drum_pad(2, &wav.display().to_string()));
             assert_eq!(loaded, Some(true));
 
             let dir = empty_dir("drumkit");
             let reopened = save_and_reopen(&mut app, &dir);
-            let names = reopened.tracks[0]
-                .track
-                .with_clap_instrument_mut(|i| i.note_names())
-                .expect("a CLAP instrument");
+            let names = reopened.tracks[0].track.note_names_cached();
             assert_eq!(names[2].name, stem, "pad 3 must still hold its sample");
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&wav).ok();

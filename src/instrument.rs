@@ -52,13 +52,8 @@ pub trait Instrument: Send {
     fn reset(&mut self);
     /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
-    /// Reported latency in samples (0 by default); a cached read, called
-    /// on the audio thread every block.
-    fn latency_samples(&self) -> u32 {
-        0
-    }
-    /// See `effects::Effect::refresh_latency_cache`.
-    fn refresh_latency_cache(&self) {}
+    /// See `effects::Effect::deliver_requested_params`.
+    fn deliver_requested_params(&mut self) {}
     /// This instrument's parameters as `ParamCell`s, so the automation
     /// pass can write through `&dyn Instrument`.
     fn param_cells(&self) -> &[crate::effects::ParamCell] {

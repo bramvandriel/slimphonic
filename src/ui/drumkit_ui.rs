@@ -44,27 +44,19 @@ fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
 }
 
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphonic.
-/// drumkit.pad` extension (`clap_host::ClapInstrument::load_drum_pad`).
+/// drumkit.pad` extension (`clap_host::ClapMainThread::load_drum_pad`).
 fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
-    let ok = track
-        .with_clap_instrument_mut(|inst| inst.load_drum_pad(pad as u32, path))
-        .unwrap_or(false);
-    if ok {
-        track.invalidate_note_names();
-    }
-    ok
+    track
+        .with_clap_main_thread(|main| main.load_drum_pad(pad as u32, path))
+        .unwrap_or(false)
 }
 
 /// Overrides `pad`'s own display name — see `crates/clap_abi`'s own
 /// `set_pad_name` doc comment.
 fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) -> bool {
-    let ok = track
-        .with_clap_instrument_mut(|inst| inst.set_drum_pad_name(pad as u32, name))
-        .unwrap_or(false);
-    if ok {
-        track.invalidate_note_names();
-    }
-    ok
+    track
+        .with_clap_main_thread(|main| main.set_drum_pad_name(pad as u32, name))
+        .unwrap_or(false)
 }
 
 /// The default folder for "Browse for a Drum Kit…": `assets/drumkits`
