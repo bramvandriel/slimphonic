@@ -1,3 +1,4 @@
+use crate::atomic_value::AtomicF32;
 use crate::lock::LockIgnorePoison;
 use crate::rt_priority::{
     current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
@@ -386,9 +387,9 @@ pub struct TrackHandle {
     /// allocate). See `mix_callback`'s pre-pass.
     compensation_delay_l: Mutex<delay_line::DelayLine>,
     compensation_delay_r: Mutex<delay_line::DelayLine>,
-    /// The instrument's latest-block CPU load as a percentage of the
-    /// block's real-time budget.
-    instrument_cpu_load_bits: AtomicU32,
+    /// The instrument's highest per-block CPU load since the GUI last took
+    /// it, as a percentage of the block's real-time budget.
+    instrument_cpu_load: AtomicF32,
     /// Whether the instrument implements a native GUI, cached after the
     /// first check: a transient `try_lock` miss used to read as "no GUI"
     /// and hide an embedded window for a frame.
@@ -459,14 +460,14 @@ impl TrackHandle {
             input_gain_bits: AtomicU32::new(100f32.to_bits()),
             volume_control: crate::effects::EffectControl::new(
                 "Volume".to_string(),
-                Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_VOLUME)),
+                Arc::new(AtomicF32::new(crate::DEFAULT_VOLUME)),
                 0.0,
                 crate::VOLUME_MAX,
                 crate::DEFAULT_VOLUME,
             ),
             pan_control: crate::effects::EffectControl::new(
                 "Pan".to_string(),
-                Arc::new(crate::atomic_value::AtomicF32::new(crate::DEFAULT_PAN)),
+                Arc::new(AtomicF32::new(crate::DEFAULT_PAN)),
                 0.0,
                 100.0,
                 crate::DEFAULT_PAN,
@@ -491,7 +492,7 @@ impl TrackHandle {
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(
                 MAX_COMPENSATION_SAMPLES + 8,
             )),
-            instrument_cpu_load_bits: AtomicU32::new(0f32.to_bits()),
+            instrument_cpu_load: AtomicF32::new(0.0),
             gui_supported_cache: std::sync::OnceLock::new(),
             native_gui: Mutex::new(None),
             live_events: crate::live_events::LiveEventQueue::new(),
@@ -558,9 +559,9 @@ impl TrackHandle {
             .unwrap_or(i64::MAX)
     }
 
-    /// See `instrument_cpu_load_bits`.
-    pub fn instrument_cpu_load_percent(&self) -> f32 {
-        load_f32(&self.instrument_cpu_load_bits)
+    /// The instrument's peak CPU load since the last call; resets it.
+    pub fn take_instrument_cpu_load_peak_percent(&self) -> f32 {
+        self.instrument_cpu_load.swap(0.0)
     }
 
     /// Post-fader left-channel peak level in dBFS from the latest block.
@@ -1038,9 +1039,11 @@ pub struct AudioEngine {
     loop_length_beats_bits: Arc<AtomicU32>,
     /// Master hard-clip oversampling factor (1/2/4/8, see `oversampling`).
     oversampling_factor_bits: Arc<AtomicU32>,
-    /// Latest block's share of its real-time budget, 0..100 (past 100 on
-    /// an overrun); the GUI adds peak-hold.
-    cpu_load_bits: Arc<AtomicU32>,
+    /// The highest per-block share of the real-time budget since the GUI
+    /// last took it, 0..100 (past 100 on an overrun). A peak, not the
+    /// latest block, so a one-block spike between two GUI frames still
+    /// shows; the GUI adds peak-hold on top.
+    cpu_load: Arc<AtomicF32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     /// Master peak level in dBFS, post hard-clip (combined, both
@@ -1120,7 +1123,7 @@ impl AudioEngine {
         let loop_length_beats_bits = Arc::new(AtomicU32::new(total_beats(4).to_bits()));
         let oversampling_factor_bits =
             Arc::new(AtomicU32::new(default_oversampling_factor(target_rate)));
-        let cpu_load_bits = Arc::new(AtomicU32::new(0f32.to_bits()));
+        let cpu_load = Arc::new(AtomicF32::new(0.0));
         let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
         let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
         let master_level_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
@@ -1158,7 +1161,7 @@ impl AudioEngine {
             time_sig_den.clone(),
             loop_length_beats_bits.clone(),
             oversampling_factor_bits.clone(),
-            cpu_load_bits.clone(),
+            cpu_load.clone(),
             master_volume_bits.clone(),
             master_pan_bits.clone(),
             master_level_dbfs_bits.clone(),
@@ -1195,7 +1198,7 @@ impl AudioEngine {
             time_sig_den,
             loop_length_beats_bits,
             oversampling_factor_bits,
-            cpu_load_bits,
+            cpu_load,
             master_volume_bits,
             master_pan_bits,
             master_level_dbfs_bits,
@@ -1309,7 +1312,7 @@ impl AudioEngine {
             self.time_sig_den.clone(),
             self.loop_length_beats_bits.clone(),
             self.oversampling_factor_bits.clone(),
-            self.cpu_load_bits.clone(),
+            self.cpu_load.clone(),
             self.master_volume_bits.clone(),
             self.master_pan_bits.clone(),
             self.master_level_dbfs_bits.clone(),
@@ -1469,9 +1472,9 @@ impl AudioEngine {
             .store(factor, Ordering::Relaxed);
     }
 
-    /// See `cpu_load_bits`.
-    pub fn cpu_load_percent(&self) -> f32 {
-        load_f32(&self.cpu_load_bits)
+    /// The peak CPU load since the last call (see `cpu_load`); resets it.
+    pub fn take_cpu_load_peak_percent(&self) -> f32 {
+        self.cpu_load.swap(0.0)
     }
 
     pub fn set_master_volume(&self, v: f32) {
@@ -1528,7 +1531,7 @@ fn build_stream(
     time_sig_den: Arc<AtomicU32>,
     loop_length_beats_bits: Arc<AtomicU32>,
     oversampling_factor_bits: Arc<AtomicU32>,
-    cpu_load_bits: Arc<AtomicU32>,
+    cpu_load: Arc<AtomicF32>,
     master_volume_bits: Arc<AtomicU32>,
     master_pan_bits: Arc<AtomicU32>,
     master_level_dbfs_bits: Arc<AtomicU32>,
@@ -1637,7 +1640,7 @@ fn build_stream(
                         &mut master_a_weighting,
                         &mut master_k_weighting,
                         &mut oversamplers,
-                        &cpu_load_bits,
+                        &cpu_load,
                         &automation_tracks,
                         &midi_automation,
                         &pending_seek,
@@ -1993,7 +1996,7 @@ fn mix_callback(
     master_a_weighting: &mut [crate::metering::AWeighting],
     master_k_weighting: &mut [crate::metering::KWeighting],
     oversamplers: &mut [crate::oversampling::ChannelOversampler],
-    cpu_load_bits: &AtomicU32,
+    cpu_load: &AtomicF32,
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
@@ -2016,7 +2019,7 @@ fn mix_callback(
         } else {
             0.0
         };
-        store_f32(cpu_load_bits, load_percent);
+        cpu_load.fetch_max(load_percent);
     };
 
     output.fill(0.0);
@@ -2566,14 +2569,10 @@ fn mix_callback(
                     );
                     let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
                     if budget_secs > 0.0 {
-                        store_f32(
-                            &track.instrument_cpu_load_bits,
+                        track.instrument_cpu_load.fetch_max(
                             (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
                         );
                     }
-                } else {
-                    // No instrument: 0%, not a stale reading.
-                    store_f32(&track.instrument_cpu_load_bits, 0.0);
                 }
             }
 
@@ -3463,7 +3462,7 @@ mod bus_routing_tests {
         time_sig_den: AtomicU32,
         loop_length_beats_bits: AtomicU32,
         oversampling_factor_bits: AtomicU32,
-        cpu_load_bits: AtomicU32,
+        cpu_load: AtomicF32,
         master_volume_bits: AtomicU32,
         master_pan_bits: AtomicU32,
         master_level_dbfs_bits: AtomicU32,
@@ -3500,7 +3499,7 @@ mod bus_routing_tests {
                 loop_length_beats_bits: AtomicU32::new(total_beats(4).to_bits()),
                 // 1x: a plain clip, so tests can assert exact sample values.
                 oversampling_factor_bits: AtomicU32::new(1),
-                cpu_load_bits: AtomicU32::new(0f32.to_bits()),
+                cpu_load: AtomicF32::new(0.0),
                 master_volume_bits: AtomicU32::new(100f32.to_bits()),
                 master_pan_bits: AtomicU32::new(50f32.to_bits()),
                 master_level_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -3566,7 +3565,7 @@ mod bus_routing_tests {
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
-                &self.cpu_load_bits,
+                &self.cpu_load,
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
@@ -4411,7 +4410,7 @@ mod bus_routing_tests {
                 &mut a_weighting,
                 &mut k_weighting,
                 &mut oversamplers,
-                &harness.cpu_load_bits,
+                &harness.cpu_load,
                 &harness.automation_tracks,
                 &harness.midi_automation,
                 &harness.pending_seek,
@@ -4514,7 +4513,7 @@ mod bus_routing_tests {
         let track = TrackHandle::new(1);
         let control = crate::effects::EffectControl::new(
             "Amount".to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+            Arc::new(AtomicF32::new(0.0)),
             0.0,
             200.0,
             0.0,

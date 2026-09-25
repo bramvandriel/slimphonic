@@ -261,8 +261,10 @@ pub struct EffectSlot {
     /// The wrapper window's last position (tells a window drag from
     /// switching away). GUI-thread only.
     pub last_wrapper_pos: Mutex<Option<(f32, f32)>>,
-    /// This slot's latest-block CPU load, percent of the block's budget;
-    /// smoothed display-side.
+    /// This slot's highest per-block CPU load since the GUI last took it
+    /// (`fetch_max` here, `swap(0.0)` there), percent of the block's
+    /// budget; smoothed display-side. A bypassed slot writes nothing, so
+    /// it reads 0.
     pub cpu_load: AtomicF32,
     /// The track whose output feeds this slot's sidechain, or
     /// `NO_SIDECHAIN_SOURCE`. Read every block.
@@ -689,8 +691,6 @@ impl EffectChain {
                 .unwrap_or(0.0);
             for slot in slots.iter() {
                 if slot.bypassed.load(Ordering::Relaxed) {
-                    // Bypassed: 0%, not a stale reading.
-                    slot.cpu_load.set(0.0);
                     continue;
                 }
                 if let Some(tap) = &slot.spectrum_tap {
@@ -705,8 +705,9 @@ impl EffectChain {
                     let call_start = std::time::Instant::now();
                     processor.process_with_sidechain(buffer, sidechain, channels, sample_rate);
                     if budget_secs > 0.0 {
-                        slot.cpu_load
-                            .set((call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32);
+                        slot.cpu_load.fetch_max(
+                            (call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
+                        );
                     }
                 }
                 if let Some(tap) = &slot.spectrum_tap {

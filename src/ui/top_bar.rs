@@ -550,9 +550,9 @@ impl SlimphonicApp {
         self.audio_settings_child_combo_open = child_combo_open;
     }
 
-    /// Every loaded plugin's latest CPU reading (instruments, track chains,
-    /// Master's chain), unsorted.
-    fn collect_plugin_cpu_readings(&self) -> Vec<PluginCpuReading> {
+    /// Every loaded plugin's peak CPU load since the last call (instruments,
+    /// track chains, Master's chain), unsorted; taking them resets them.
+    fn take_plugin_cpu_peaks(&self) -> Vec<PluginCpuReading> {
         let mut readings = Vec::new();
         for track in &self.tracks {
             let instrument_label = match &track.slot {
@@ -564,7 +564,7 @@ impl SlimphonicApp {
                 readings.push(PluginCpuReading {
                     id: format!("instrument:{}", track.id),
                     label: format!("{} — {label}", track.name),
-                    raw_percent: track.track.instrument_cpu_load_percent(),
+                    raw_percent: track.track.take_instrument_cpu_load_peak_percent(),
                 });
             }
             {
@@ -573,7 +573,7 @@ impl SlimphonicApp {
                     readings.push(PluginCpuReading {
                         id: format!("effect:{}", slot.id),
                         label: format!("{} — {}", track.name, slot.display_name),
-                        raw_percent: slot.cpu_load.get(),
+                        raw_percent: slot.cpu_load.swap(0.0),
                     });
                 }
             }
@@ -585,7 +585,7 @@ impl SlimphonicApp {
                     readings.push(PluginCpuReading {
                         id: format!("effect:{}", slot.id),
                         label: format!("Master — {}", slot.display_name),
-                        raw_percent: slot.cpu_load.get(),
+                        raw_percent: slot.cpu_load.swap(0.0),
                     });
                 }
             }
@@ -603,7 +603,7 @@ impl SlimphonicApp {
         let cpu_load = self
             .audio
             .as_ref()
-            .map(|a| a.cpu_load_percent())
+            .map(|a| a.take_cpu_load_peak_percent())
             .unwrap_or(0.0);
         let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
         let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
@@ -617,6 +617,9 @@ impl SlimphonicApp {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
             if !was_open {
                 self.plugin_cpu_peak_holds.clear();
+                // Nothing drains these while the popup is closed, so they
+                // hold the peak since it was last open; start fresh.
+                let _ = self.take_plugin_cpu_peaks();
             }
         }
         vu_light_ui(
@@ -638,7 +641,7 @@ impl SlimphonicApp {
                 ui.set_min_width(280.0);
                 ui.strong("CPU load by plugin");
                 ui.separator();
-                let readings = self.collect_plugin_cpu_readings();
+                let readings = self.take_plugin_cpu_peaks();
                 if readings.is_empty() {
                     ui.weak("No plugins loaded.");
                     return;
