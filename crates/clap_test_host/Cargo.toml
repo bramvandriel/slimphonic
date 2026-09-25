@@ -1,0 +1,14 @@
+[package]
+name = "clap_test_host"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Test-only: a dev-dependency of the bundled plugins, never shipped.
+[dependencies]
+clap_abi = { path = "../clap_abi" }
+
+# Standalone workspace root: referenced by path from the bundled plugins,
+# which are separate Cargo projects.
+[workspace]

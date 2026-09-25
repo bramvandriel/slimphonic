@@ -14,6 +14,9 @@ crate-type = ["cdylib"]
 dynamics_core = { path = "../../crates/dynamics_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 
+[dev-dependencies]
+clap_test_host = { path = "../../crates/clap_test_host" }
+
 [profile.release]
 opt-level = 2
 lto = true

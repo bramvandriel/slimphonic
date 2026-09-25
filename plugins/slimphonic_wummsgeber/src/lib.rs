@@ -5,12 +5,17 @@
 //! a live meter and curve. v1: single band; multiband and MIDI trigger
 //! are later phases.
 //!
+//! Every parameter is a plain atomic read fresh each block; main-thread
+//! callbacks (`state_load`, `params.*`, the meter and phase getters) touch
+//! only atomics (see `PluginInstance`).
+//!
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphonic_wummsgeber.so wummsgeber.clap
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{cycle_beats_for_rate_index, WummsgeberEngine};
 
@@ -135,47 +140,18 @@ const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
 
 const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
 
-struct PluginInstance {
-    /// Never read: this plugin reports no latency, so nothing needs
-    /// `request_restart`. Kept for symmetry with the other plugins.
-    #[allow(dead_code)]
-    host: *const ClapHost,
+/// What both threads touch: atomics only.
+struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
-    sample_rate: f32,
-    engine: WummsgeberEngine,
-    /// The most recent reduction in dB (`<= 0.0`), an atomic because the
-    /// meter reads it from the main thread.
+    /// The most recent reduction in dB (`<= 0.0`), for the meter.
     last_gain_reduction_db: AtomicF32,
     /// The envelope's phase and cycle length at the end of the last
     /// block, for `com.slimphonic.envelope.phase`.
     last_phase: AtomicF32,
     last_cycle_samples: AtomicF32,
-    was_playing: bool,
-    /// Chases the engine's raw gain one sample at a time: the curve jumps
-    /// to full reduction instantly at each cycle start (the sound this
-    /// plugin is for), but applied raw that discontinuity is a periodic
-    /// click. Audio-thread-only, kept out of the engine so the GUI draws
-    /// the ideal unsmoothed shape.
-    gain_smoother: OnePoleSmoother,
 }
 
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        let sample_rate = 48_000.0;
-        let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
-        Self {
-            host,
-            params,
-            sample_rate,
-            engine: WummsgeberEngine::new(),
-            last_gain_reduction_db: AtomicF32::new(0.0),
-            last_phase: AtomicF32::new(0.0),
-            last_cycle_samples: AtomicF32::new(0.0),
-            was_playing: false,
-            gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
-        }
-    }
-
+impl Shared {
     fn param_value(&self, id: u32) -> Option<f64> {
         self.params.get(id as usize).map(|p| p.get() as f64)
     }
@@ -186,38 +162,100 @@ impl PluginInstance {
         }
     }
 
-    /// Recomputes the engine's shape/rate/depth/output gain from the
-    /// atomics, once per block: the envelope is a pure function of song
-    /// position, so per-sample timing isn't needed.
-    fn apply_derived_state(&mut self) {
-        let rate_index = self.params[PARAM_RATE as usize]
-            .get()
-            .round()
-            .clamp(0.0, 5.0) as u32;
-        self.engine.cycle_beats = cycle_beats_for_rate_index(rate_index);
-        let attack_frac = self.params[PARAM_ATTACK as usize].get() / 100.0;
-        let hold_frac = self.params[PARAM_HOLD as usize].get() / 100.0;
-        let release_frac = self.params[PARAM_RELEASE as usize].get() / 100.0;
-        let tension = self.params[PARAM_CURVE as usize].get();
-        self.engine
-            .set_shape(attack_frac, hold_frac, release_frac, tension);
-        self.engine.depth_db = self.params[PARAM_DEPTH as usize].get();
-        self.engine.output_gain_db = self.params[PARAM_OUTPUT_GAIN as usize].get();
-        self.engine.trigger.set_params(
-            self.params[PARAM_SENSITIVITY as usize].get(),
-            self.params[PARAM_SMOOTH as usize].get(),
-            self.params[PARAM_RETRIGGER_GUARD as usize].get(),
-            self.sample_rate,
-        );
-    }
-
     fn audio_trigger_mode(&self) -> bool {
         self.params[PARAM_TRIGGER_MODE as usize].get() >= 0.5
     }
 }
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f32,
+    engine: WummsgeberEngine,
+    was_playing: bool,
+    /// Chases the engine's raw gain one sample at a time: the curve jumps
+    /// to full reduction instantly at each cycle start (the sound this
+    /// plugin is for), but applied raw that discontinuity is a periodic
+    /// click. Kept out of the engine so the GUI draws the ideal
+    /// unsmoothed shape.
+    gain_smoother: OnePoleSmoother,
+}
+
+impl AudioState {
+    /// Recomputes the engine's shape/rate/depth/output gain from the
+    /// atomics, once per block: the envelope is a pure function of song
+    /// position, so per-sample timing isn't needed.
+    fn apply_derived_state(&mut self, shared: &Shared) {
+        let rate_index = shared.params[PARAM_RATE as usize]
+            .get()
+            .round()
+            .clamp(0.0, 5.0) as u32;
+        self.engine.cycle_beats = cycle_beats_for_rate_index(rate_index);
+        let attack_frac = shared.params[PARAM_ATTACK as usize].get() / 100.0;
+        let hold_frac = shared.params[PARAM_HOLD as usize].get() / 100.0;
+        let release_frac = shared.params[PARAM_RELEASE as usize].get() / 100.0;
+        let tension = shared.params[PARAM_CURVE as usize].get();
+        self.engine
+            .set_shape(attack_frac, hold_frac, release_frac, tension);
+        self.engine.depth_db = shared.params[PARAM_DEPTH as usize].get();
+        self.engine.output_gain_db = shared.params[PARAM_OUTPUT_GAIN as usize].get();
+        self.engine.trigger.set_params(
+            shared.params[PARAM_SENSITIVITY as usize].get(),
+            shared.params[PARAM_SMOOTH as usize].get(),
+            shared.params[PARAM_RETRIGGER_GUARD as usize].get(),
+            self.sample_rate,
+        );
+    }
+}
+
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed. This plugin reports no latency,
+/// so it never calls the host back and keeps no host pointer.
+struct PluginInstance {
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `shared` is atomics only. `audio` is only
+// ever dereferenced through `audio_of`, and only from `process` and
+// `reset` (audio thread) or `activate`/`deactivate`/`destroy` (main
+// thread, while no processing can happen); CLAP never runs two of those at
+// once, so at most one `&mut AudioState` exists. The main-thread callbacks
+// that may run alongside `process` (`params.*`, `state.*` and the other
+// getters) read and write only `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+
+impl PluginInstance {
+    fn new(_host: *const ClapHost) -> Self {
+        let sample_rate = 48_000.0;
+        let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
+        Self {
+            shared: Shared {
+                params,
+                last_gain_reduction_db: AtomicF32::new(0.0),
+                last_phase: AtomicF32::new(0.0),
+                last_cycle_samples: AtomicF32::new(0.0),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate,
+                engine: WummsgeberEngine::new(),
+                was_playing: false,
+                gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
+            }),
+        }
+    }
+}
+
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 // clap_plugin
@@ -237,9 +275,10 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as f32;
-    inst.apply_derived_state();
+    inst.apply_derived_state(shared);
     // Rebuilt at the real rate and snapped to unity: a fresh activation has
     // no stream to glide from.
     inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
@@ -253,7 +292,7 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    let inst = instance_of(plugin);
+    let inst = audio_of(plugin);
     inst.engine.sync_free_running_to(0.0);
     inst.engine.trigger.reset();
     inst.was_playing = false;
@@ -261,7 +300,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(8192);
 
@@ -277,10 +317,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
         }
     }
-    inst.apply_derived_state();
+    // Re-derived every block: param changes from `state_load`/`flush`
+    // (main thread) only write the atomics.
+    inst.apply_derived_state(shared);
 
     // The host's tempo/song position from `transport`, falling back to
     // 120bpm/not playing.
@@ -336,7 +378,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             in_l
         };
 
-        if inst.audio_trigger_mode() {
+        if shared.audio_trigger_mode() {
             // The sidechain input (port 1) when connected, else the main
             // signal so Audio mode still does something. Mono-downmixed.
             let sidechain: Option<(&[f32], &[f32])> =
@@ -361,7 +403,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 inst.gain_smoother
                     .set_target(inst.engine.gain_linear_at_phase(phase));
                 let gain = inst.gain_smoother.tick();
-                inst.last_gain_reduction_db
+                shared
+                    .last_gain_reduction_db
                     .set(inst.engine.reduction_db_at_phase(phase));
                 out_l[i] = in_l[i] * gain;
                 out_r[i] = in_r[i] * gain;
@@ -374,7 +417,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 inst.gain_smoother
                     .set_target(inst.engine.gain_linear_at_phase(phase));
                 let gain = inst.gain_smoother.tick();
-                inst.last_gain_reduction_db
+                shared
+                    .last_gain_reduction_db
                     .set(inst.engine.reduction_db_at_phase(phase));
                 out_l[i] = in_l[i] * gain;
                 out_r[i] = in_r[i] * gain;
@@ -383,13 +427,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     }
 
     let block_end_beats = block_start_beats + frame_count as f64 * beats_per_sample;
-    let end_phase = if inst.audio_trigger_mode() {
+    let end_phase = if shared.audio_trigger_mode() {
         inst.engine.audio_triggered_phase()
     } else {
         inst.engine.phase_at(block_end_beats)
     };
-    inst.last_phase.set(end_phase);
-    inst.last_cycle_samples
+    shared.last_phase.set(end_phase);
+    shared
+        .last_cycle_samples
         .set((inst.engine.cycle_beats as f64 / beats_per_sample) as f32);
 
     if is_playing {
@@ -440,7 +485,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -456,7 +501,9 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    // Main thread, possibly during `process`: only the atomics; `process`
+    // re-derives from them each block.
+    let inst = &shared_of(plugin).shared;
     let mut magic_buf = [0u8; 4];
     if !stream_read_exact(stream, &mut magic_buf) || u32::from_le_bytes(magic_buf) != STATE_MAGIC {
         return false;
@@ -474,7 +521,6 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         }
         inst.apply_param_value(id, f64::from_le_bytes(buf));
     }
-    inst.apply_derived_state();
     true
 }
 
@@ -492,7 +538,7 @@ unsafe extern "C" fn dynamics_meter_get(
     if out.is_null() {
         return false;
     }
-    (*out).gain_reduction_db = instance_of(plugin).last_gain_reduction_db.get();
+    (*out).gain_reduction_db = shared_of(plugin).shared.last_gain_reduction_db.get();
     true
 }
 
@@ -510,7 +556,7 @@ unsafe extern "C" fn envelope_phase_get(
     if out.is_null() {
         return false;
     }
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     (*out).phase = inst.last_phase.get();
     (*out).cycle_samples = inst.last_cycle_samples.get();
     true
@@ -652,7 +698,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    match instance_of(plugin).param_value(param_id) {
+    match shared_of(plugin).shared.param_value(param_id) {
         Some(v) => {
             *out_value = v;
             true
@@ -721,7 +767,8 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    // Either thread; only the atomics (`process` re-derives each block).
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -732,7 +779,6 @@ unsafe extern "C" fn params_flush(
         let ev = &*(header as *const ClapEventParamValue);
         inst.apply_param_value(ev.param_id, ev.value);
     }
-    inst.apply_derived_state();
 }
 
 static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
@@ -848,3 +894,16 @@ pub static clap_entry: ClapPluginEntry = ClapPluginEntry {
     deinit: entry_deinit,
     get_factory: entry_get_factory,
 };
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
+    }
+}

@@ -11,6 +11,13 @@ name = "clap_abi"
 version = "0.1.0"
 
 [[package]]
+name = "clap_test_host"
+version = "0.1.0"
+dependencies = [
+ "clap_abi",
+]
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
@@ -35,5 +42,6 @@ name = "slimphonic_gate"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "clap_test_host",
  "dynamics_core",
 ]

@@ -10,7 +10,9 @@
 //!   cp target/release/libslimphonic_limiter.so limiter.clap
 //!
 //! Every parameter is a plain atomic read fresh each block; the dither
-//! PRNG state is per instance, audio thread only.
+//! PRNG state is per instance, audio thread only. Main-thread callbacks
+//! (`state_load`, `params.*`, `latency.get`) touch only atomics (see
+//! `PluginInstance`).
 
 use clap_abi::*;
 use dither::TpdfDither;
@@ -18,7 +20,9 @@ use dynamics_core::{
     db_to_linear, linear_to_db, link_levels, EnvelopeFollower, GainComputer, GainMode,
     LookaheadBuffer, TruePeakDetector,
 };
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(test)]
 mod alloc_tracking;
@@ -137,9 +141,29 @@ const AUTO_RELEASE_FAST_MS: f32 = 30.0;
 const AUTO_RELEASE_SLOW_MS: f32 = 400.0;
 const AUTO_RELEASE_FULLY_ENGAGED_DB: f32 = 12.0;
 
-struct PluginInstance {
-    host: *const ClapHost,
+/// What both threads touch: atomics only.
+struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
+    /// For the meter (main thread).
+    last_gain_reduction_db: AtomicF32,
+    /// The latency in effect, published by `activate` and `process` for
+    /// `latency.get` (main thread).
+    latency: AtomicU32,
+}
+
+impl Shared {
+    fn param_value(&self, id: u32) -> Option<f64> {
+        self.params.get(id as usize).map(|p| p.get() as f64)
+    }
+    fn apply_param_value(&self, id: u32, value: f64) {
+        if let Some(p) = self.params.get(id as usize) {
+            p.set(value as f32);
+        }
+    }
+}
+
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
     sample_rate: f32,
     computer: GainComputer,
     envelope_l: EnvelopeFollower,
@@ -150,65 +174,32 @@ struct PluginInstance {
     lookahead_r: LookaheadBuffer,
     dither_l: TpdfDither,
     dither_r: TpdfDither,
-    /// An atomic because the meter reads it from the main thread.
-    last_gain_reduction_db: AtomicF32,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
-    /// `plugin_process` call, rather than a local `Vec::new()` rebuilt
-    /// every block (found by an adversarial performance review).
+    /// `plugin_process` call.
     events: Vec<(u32, u32, f64)>,
 }
 
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        let sample_rate = 48_000.0;
-        let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
-        Self {
-            host,
-            params,
-            sample_rate,
-            computer: GainComputer::new(GainMode::Compress, -0.3, FIXED_RATIO, 1.0),
-            envelope_l: EnvelopeFollower::new(FIXED_ATTACK_SECS, 0.1, sample_rate),
-            envelope_r: EnvelopeFollower::new(FIXED_ATTACK_SECS, 0.1, sample_rate),
-            true_peak_l: TruePeakDetector::new(),
-            true_peak_r: TruePeakDetector::new(),
-            lookahead_l: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
-            lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
-            dither_l: TpdfDither::new(0x9E37_79B9),
-            dither_r: TpdfDither::new(0x8564_1234),
-            last_gain_reduction_db: AtomicF32::new(0.0),
-            events: Vec::new(),
-        }
-    }
-
-    fn param_value(&self, id: u32) -> Option<f64> {
-        self.params.get(id as usize).map(|p| p.get() as f64)
-    }
-    fn apply_param_value(&self, id: u32, value: f64) {
-        if let Some(p) = self.params.get(id as usize) {
-            p.set(value as f32);
-        }
-    }
-
-    fn apply_derived_state(&mut self) {
-        let ceiling_db = self.params[PARAM_CEILING as usize].get();
-        let knee_db = self.params[PARAM_KNEE as usize].get();
+impl AudioState {
+    fn apply_derived_state(&mut self, shared: &Shared) {
+        let ceiling_db = shared.params[PARAM_CEILING as usize].get();
+        let knee_db = shared.params[PARAM_KNEE as usize].get();
         self.computer = GainComputer::new(GainMode::Compress, ceiling_db, FIXED_RATIO, knee_db);
 
-        let auto_release = self.params[PARAM_AUTO_RELEASE as usize].get() >= 0.5;
+        let auto_release = shared.params[PARAM_AUTO_RELEASE as usize].get() >= 0.5;
         let release_ms = if auto_release {
-            let engagement = (-self.last_gain_reduction_db.get() / AUTO_RELEASE_FULLY_ENGAGED_DB)
+            let engagement = (-shared.last_gain_reduction_db.get() / AUTO_RELEASE_FULLY_ENGAGED_DB)
                 .clamp(0.0, 1.0);
             AUTO_RELEASE_FAST_MS + (AUTO_RELEASE_SLOW_MS - AUTO_RELEASE_FAST_MS) * engagement
         } else {
-            self.params[PARAM_RELEASE as usize].get()
+            shared.params[PARAM_RELEASE as usize].get()
         };
         self.envelope_l
             .set_times(FIXED_ATTACK_SECS, release_ms / 1000.0, self.sample_rate);
         self.envelope_r
             .set_times(FIXED_ATTACK_SECS, release_ms / 1000.0, self.sample_rate);
 
-        let lookahead_samples = ((self.params[PARAM_LOOKAHEAD as usize].get() / 1000.0)
+        let lookahead_samples = ((shared.params[PARAM_LOOKAHEAD as usize].get() / 1000.0)
             * self.sample_rate)
             .round()
             .clamp(0.0, MAX_LOOKAHEAD_SAMPLES as f32) as u32;
@@ -220,21 +211,76 @@ impl PluginInstance {
         self.lookahead_l.delay_samples()
     }
 
-    fn detect_db(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let true_peak = self.params[PARAM_TRUE_PEAK as usize].get() >= 0.5;
+    fn detect_db(&mut self, shared: &Shared, l: f32, r: f32) -> (f32, f32) {
+        let true_peak = shared.params[PARAM_TRUE_PEAK as usize].get() >= 0.5;
         let (level_l, level_r) = if true_peak {
             (self.true_peak_l.process(l), self.true_peak_r.process(r))
         } else {
             (l.abs(), r.abs())
         };
-        let stereo_link = self.params[PARAM_STEREO_LINK as usize].get() / 100.0;
+        let stereo_link = shared.params[PARAM_STEREO_LINK as usize].get() / 100.0;
         let (linked_l, linked_r) = link_levels(level_l, level_r, stereo_link);
         (linear_to_db(linked_l), linear_to_db(linked_r))
     }
 }
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance behind `plugin_data`, split by who may touch what. No
+/// `&mut PluginInstance` is ever formed.
+struct PluginInstance {
+    host: *const ClapHost,
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `host` is immutable and the host's callbacks this plugin uses
+// are `[thread-safe]`. `shared` is atomics only. `audio` is only
+// ever dereferenced through `audio_of`, and only from `process` and
+// `reset` (audio thread) or `activate`/`deactivate`/`destroy` (main
+// thread, while no processing can happen); CLAP never runs two of those at
+// once, so at most one `&mut AudioState` exists. The main-thread callbacks
+// that may run alongside `process` (`params.*`, `state.*` and the other
+// getters) read and write only `shared`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+
+impl PluginInstance {
+    fn new(host: *const ClapHost) -> Self {
+        let sample_rate = 48_000.0;
+        let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
+        Self {
+            host,
+            shared: Shared {
+                params,
+                last_gain_reduction_db: AtomicF32::new(0.0),
+                latency: AtomicU32::new(0),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate,
+                computer: GainComputer::new(GainMode::Compress, -0.3, FIXED_RATIO, 1.0),
+                envelope_l: EnvelopeFollower::new(FIXED_ATTACK_SECS, 0.1, sample_rate),
+                envelope_r: EnvelopeFollower::new(FIXED_ATTACK_SECS, 0.1, sample_rate),
+                true_peak_l: TruePeakDetector::new(),
+                true_peak_r: TruePeakDetector::new(),
+                lookahead_l: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
+                lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
+                dither_l: TpdfDither::new(0x9E37_79B9),
+                dither_r: TpdfDither::new(0x8564_1234),
+                events: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
+/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 // clap_plugin
@@ -252,11 +298,15 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     inst.sample_rate = sample_rate.max(1.0) as f32;
     inst.envelope_l = EnvelopeFollower::new(FIXED_ATTACK_SECS, 0.1, inst.sample_rate);
     inst.envelope_r = EnvelopeFollower::new(FIXED_ATTACK_SECS, 0.1, inst.sample_rate);
-    inst.apply_derived_state();
+    inst.apply_derived_state(shared);
+    shared
+        .latency
+        .store(inst.current_latency_samples(), Ordering::Relaxed);
     true
 }
 unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {}
@@ -265,7 +315,7 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 }
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    let inst = instance_of(plugin);
+    let inst = audio_of(plugin);
     inst.envelope_l.reset();
     inst.envelope_r.reset();
     inst.true_peak_l.reset();
@@ -276,7 +326,9 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let host = shared_of(plugin).host;
+    let shared = &shared_of(plugin).shared;
+    let inst = audio_of(plugin);
     let proc = &*process;
     let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
@@ -293,16 +345,20 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 continue;
             }
             let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
+            shared.apply_param_value(ev.param_id, ev.value);
             inst.events.push(((*header).time, ev.param_id, ev.value));
         }
         inst.events.sort_by_key(|&(time, _, _)| time);
     }
 
+    // Re-derived every block: param changes from `state_load`/`flush`
+    // (main thread) only write the atomics.
     let latency_before = inst.current_latency_samples();
-    inst.apply_derived_state();
-    if inst.current_latency_samples() != latency_before && !inst.host.is_null() {
-        ((*inst.host).request_restart)(inst.host);
+    inst.apply_derived_state(shared);
+    let latency = inst.current_latency_samples();
+    shared.latency.store(latency, Ordering::Relaxed);
+    if latency != latency_before && !host.is_null() {
+        ((*host).request_restart)(host);
     }
 
     if proc.audio_outputs_count == 0 || frame_count == 0 {
@@ -337,16 +393,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             any_applied = true;
         }
         if any_applied {
-            inst.apply_derived_state();
+            inst.apply_derived_state(shared);
         }
         let segment_end = inst
             .events
             .get(event_idx)
             .map(|&(t, _, _)| (t as usize).min(frame_count))
             .unwrap_or(frame_count);
-        let delta_monitor = inst.params[PARAM_DELTA_MONITOR as usize].get() >= 0.5;
-        let dither_on = inst.params[PARAM_DITHER as usize].get() >= 0.5;
-        let dither_bits = if inst.params[PARAM_DITHER_BIT_DEPTH as usize].get() >= 0.5 {
+        let delta_monitor = shared.params[PARAM_DELTA_MONITOR as usize].get() >= 0.5;
+        let dither_on = shared.params[PARAM_DITHER as usize].get() >= 0.5;
+        let dither_bits = if shared.params[PARAM_DITHER_BIT_DEPTH as usize].get() >= 0.5 {
             24
         } else {
             16
@@ -354,12 +410,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for i in segment_start..segment_end {
             let dl = inst.lookahead_l.process(main_l[i]);
             let dr = inst.lookahead_r.process(main_r[i]);
-            let (level_l_db, level_r_db) = inst.detect_db(main_l[i], main_r[i]);
+            let (level_l_db, level_r_db) = inst.detect_db(shared, main_l[i], main_r[i]);
             let target_l = inst.computer.gain_db(level_l_db);
             let target_r = inst.computer.gain_db(level_r_db);
             let smoothed_l = inst.envelope_l.process(target_l);
             let smoothed_r = inst.envelope_r.process(target_r);
-            inst.last_gain_reduction_db
+            shared
+                .last_gain_reduction_db
                 .set((smoothed_l + smoothed_r) * 0.5);
             let limited_l = dl * db_to_linear(smoothed_l);
             let limited_r = dr * db_to_linear(smoothed_r);
@@ -392,7 +449,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.latency
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    instance_of(plugin).current_latency_samples()
+    shared_of(plugin).shared.latency.load(Ordering::Relaxed)
 }
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
@@ -432,7 +489,7 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let inst = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
@@ -448,7 +505,9 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    // Main thread, possibly during `process`: only the atomics; `process`
+    // re-derives from them each block.
+    let inst = &shared_of(plugin).shared;
     let mut magic_buf = [0u8; 4];
     if !stream_read_exact(stream, &mut magic_buf) || u32::from_le_bytes(magic_buf) != STATE_MAGIC {
         return false;
@@ -466,7 +525,6 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         }
         inst.apply_param_value(id, f64::from_le_bytes(buf));
     }
-    inst.apply_derived_state();
     true
 }
 
@@ -484,7 +542,7 @@ unsafe extern "C" fn dynamics_meter_get(
     if out.is_null() {
         return false;
     }
-    (*out).gain_reduction_db = instance_of(plugin).last_gain_reduction_db.get();
+    (*out).gain_reduction_db = shared_of(plugin).shared.last_gain_reduction_db.get();
     true
 }
 
@@ -588,7 +646,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    match instance_of(plugin).param_value(param_id) {
+    match shared_of(plugin).shared.param_value(param_id) {
         Some(v) => {
             *out_value = v;
             true
@@ -656,7 +714,8 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    // Either thread; only the atomics (`process` re-derives each block).
+    let inst = &shared_of(plugin).shared;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -667,7 +726,6 @@ unsafe extern "C" fn params_flush(
         let ev = &*(header as *const ClapEventParamValue);
         inst.apply_param_value(ev.param_id, ev.value);
     }
-    inst.apply_derived_state();
 }
 static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
     count: params_count,
@@ -791,7 +849,8 @@ mod scratch_alloc_tests {
     /// rather than reallocated.
     #[test]
     fn events_does_not_reallocate_once_warmed_up() {
-        let mut inst = PluginInstance::new(std::ptr::null());
+        let mut instance = PluginInstance::new(std::ptr::null());
+        let inst = instance.audio.get_mut();
 
         // Warm-up, deliberately excluded from the count.
         inst.events.push((0, 0, 0.0));
@@ -804,5 +863,18 @@ mod scratch_alloc_tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once events has grown past zero capacity once");
+    }
+}
+
+#[cfg(test)]
+mod thread_safety_tests {
+    #[test]
+    fn process_runs_safely_while_state_is_loaded_and_read() {
+        clap_test_host::process_while_loading_states(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            std::time::Duration::from_secs(1),
+        );
     }
 }

@@ -1,0 +1,417 @@
+//! A minimal in-process CLAP host for the bundled plugins' own tests: it
+//! drives a plugin through its real C ABI (`clap_entry`, factory,
+//! `process`, `clap.params`, `clap.state`, `clap.latency`) from one or
+//! more threads, the way the app's host does. A dev-dependency only.
+//!
+//! [`process_while_loading_states`] is the shared concurrency test every
+//! bundled plugin runs: `process` on one thread while another thread keeps
+//! saving and loading state and reading params and latency, as CLAP allows
+//! for `[main-thread]` calls.
+
+use clap_abi::*;
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How often any test plugin called `host.request_callback`.
+pub static CALLBACK_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn host_get_extension(_: *const ClapHost, _: *const c_char) -> *const c_void {
+    std::ptr::null()
+}
+unsafe extern "C" fn host_noop(_: *const ClapHost) {}
+unsafe extern "C" fn host_request_callback(_: *const ClapHost) {
+    CALLBACK_REQUESTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A created, activated and processing plugin instance; `destroy`s itself
+/// on drop. Every method is a thin wrapper over one ABI call, so tests
+/// can call main-thread and audio-thread entry points from different
+/// threads at once, as a real host may.
+pub struct TestPlugin {
+    ptr: *const ClapPlugin,
+    _host: Box<ClapHost>,
+}
+
+// The plugin's own thread-safety rules are what the tests check; the
+// wrapper only carries the pointers.
+unsafe impl Send for TestPlugin {}
+unsafe impl Sync for TestPlugin {}
+
+impl TestPlugin {
+    /// Creates `plugin_id` from `entry`, then `init`, `activate(48 kHz)`
+    /// and `start_processing`.
+    pub fn new(entry: &ClapPluginEntry, plugin_id: &CStr) -> Self {
+        let host = Box::new(ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: c"clap_test_host".as_ptr(),
+            vendor: c"Slimphonic".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0".as_ptr(),
+            get_extension: host_get_extension,
+            request_restart: host_noop,
+            request_process: host_noop,
+            request_callback: host_request_callback,
+        });
+        unsafe {
+            let factory = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
+                as *const ClapPluginFactory;
+            assert!(!factory.is_null(), "no plugin factory");
+            let ptr = ((*factory).create_plugin)(factory, &*host, plugin_id.as_ptr());
+            assert!(!ptr.is_null(), "create_plugin failed");
+            assert!(((*ptr).init)(ptr), "init failed");
+            assert!(((*ptr).activate)(ptr, 48_000.0, 1, 8192), "activate failed");
+            assert!(((*ptr).start_processing)(ptr), "start_processing failed");
+            Self { ptr, _host: host }
+        }
+    }
+
+    /// The raw plugin pointer, for plugin-specific calls.
+    pub fn ptr(&self) -> *const ClapPlugin {
+        self.ptr
+    }
+
+    unsafe fn extension<T>(&self, id: &[u8]) -> Option<&T> {
+        let p = ((*self.ptr).get_extension)(self.ptr, id.as_ptr() as *const c_char);
+        (!p.is_null()).then(|| &*(p as *const T))
+    }
+
+    /// One block: `input` (stereo, may be empty for an instrument) into
+    /// `out_l`/`out_r`, with note-ons for `keys` at offset 0. Allocates
+    /// nothing itself.
+    pub fn process(
+        &self,
+        input: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        keys: &[i16],
+    ) {
+        let note = |key: i16| ClapEventNote {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventNote>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_NOTE_ON,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity: 1.0,
+        };
+        let mut notes = [note(0), note(0), note(0), note(0)];
+        let count = keys.len().min(notes.len());
+        for (note, &key) in notes.iter_mut().zip(keys) {
+            note.key = key;
+        }
+        let events = NoteList(&notes[..count]);
+        let in_events = ClapInputEvents {
+            ctx: &events as *const NoteList as *mut c_void,
+            size: note_list_size,
+            get: note_list_get,
+        };
+        let frames = out_l.len().min(out_r.len());
+        let mut in_channels = [std::ptr::null_mut::<f32>(); 2];
+        let input_buffer = input.map(|(l, r)| {
+            in_channels = [l.as_ptr() as *mut f32, r.as_ptr() as *mut f32];
+            ClapAudioBuffer {
+                data32: in_channels.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
+                latency: 0,
+                constant_mask: 0,
+            }
+        });
+        let mut out_channels = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let mut output = ClapAudioBuffer {
+            data32: out_channels.as_mut_ptr(),
+            data64: std::ptr::null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let out_events = discard_out_events();
+        let process = ClapProcess {
+            steady_time: -1,
+            frames_count: frames as u32,
+            transport: std::ptr::null(),
+            audio_inputs: input_buffer
+                .as_ref()
+                .map_or(std::ptr::null(), |b| b as *const ClapAudioBuffer),
+            audio_outputs: &mut output,
+            audio_inputs_count: input_buffer.is_some() as u32,
+            audio_outputs_count: 1,
+            in_events: &in_events,
+            out_events: &out_events,
+        };
+        unsafe { ((*self.ptr).process)(self.ptr, &process) };
+    }
+
+    /// `(id, min, max)` of every parameter.
+    pub fn params(&self) -> Vec<(u32, f64, f64)> {
+        unsafe {
+            let Some(ext) = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS) else {
+                return Vec::new();
+            };
+            (0..(ext.count)(self.ptr))
+                .filter_map(|i| {
+                    let mut info: ClapParamInfo = std::mem::zeroed();
+                    (ext.get_info)(self.ptr, i, &mut info).then_some((
+                        info.id,
+                        info.min_value,
+                        info.max_value,
+                    ))
+                })
+                .collect()
+        }
+    }
+
+    pub fn get_value(&self, id: u32) -> Option<f64> {
+        unsafe {
+            let ext = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS)?;
+            let mut value = 0.0;
+            (ext.get_value)(self.ptr, id, &mut value).then_some(value)
+        }
+    }
+
+    /// Sets params through `clap.params.flush` (a main-thread call while
+    /// not processing, or alongside `process` as a host may).
+    pub fn flush_values(&self, values: &[(u32, f64)]) {
+        unsafe {
+            let Some(ext) = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS) else {
+                return;
+            };
+            let events: Vec<ClapEventParamValue> = values
+                .iter()
+                .map(|&(id, value)| ClapEventParamValue {
+                    header: ClapEventHeader {
+                        size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        event_type: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: id,
+                    cookie: std::ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value,
+                })
+                .collect();
+            let list = ParamList(&events);
+            let in_events = ClapInputEvents {
+                ctx: &list as *const ParamList as *mut c_void,
+                size: param_list_size,
+                get: param_list_get,
+            };
+            (ext.flush)(self.ptr, &in_events, &discard_out_events());
+        }
+    }
+
+    pub fn save(&self) -> Option<Vec<u8>> {
+        unsafe {
+            let ext = self.extension::<ClapPluginState>(CLAP_EXT_STATE)?;
+            let mut bytes: Vec<u8> = Vec::new();
+            let stream = ClapOStream {
+                ctx: &mut bytes as *mut Vec<u8> as *mut c_void,
+                write: vec_write,
+            };
+            (ext.save)(self.ptr, &stream).then_some(bytes)
+        }
+    }
+
+    pub fn load(&self, bytes: &[u8]) -> bool {
+        unsafe {
+            let Some(ext) = self.extension::<ClapPluginState>(CLAP_EXT_STATE) else {
+                return false;
+            };
+            let mut reader = Reader(bytes, 0);
+            let stream = ClapIStream {
+                ctx: &mut reader as *mut Reader as *mut c_void,
+                read: reader_read,
+            };
+            (ext.load)(self.ptr, &stream)
+        }
+    }
+
+    pub fn latency(&self) -> Option<u32> {
+        unsafe {
+            let ext = self.extension::<ClapPluginLatency>(CLAP_EXT_LATENCY)?;
+            Some((ext.get)(self.ptr))
+        }
+    }
+
+    pub fn reset(&self) {
+        unsafe { ((*self.ptr).reset)(self.ptr) }
+    }
+
+    pub fn on_main_thread(&self) {
+        unsafe { ((*self.ptr).on_main_thread)(self.ptr) }
+    }
+}
+
+impl Drop for TestPlugin {
+    fn drop(&mut self) {
+        unsafe {
+            ((*self.ptr).stop_processing)(self.ptr);
+            ((*self.ptr).deactivate)(self.ptr);
+            ((*self.ptr).destroy)(self.ptr);
+        }
+    }
+}
+
+struct NoteList<'a>(&'a [ClapEventNote]);
+unsafe extern "C" fn note_list_size(list: *const ClapInputEvents) -> u32 {
+    let list = &*((*list).ctx as *const NoteList);
+    list.0.len() as u32
+}
+unsafe extern "C" fn note_list_get(list: *const ClapInputEvents, i: u32) -> *const ClapEventHeader {
+    let list = &*((*list).ctx as *const NoteList);
+    &list.0[i as usize].header
+}
+
+struct ParamList<'a>(&'a [ClapEventParamValue]);
+unsafe extern "C" fn param_list_size(list: *const ClapInputEvents) -> u32 {
+    let list = &*((*list).ctx as *const ParamList);
+    list.0.len() as u32
+}
+unsafe extern "C" fn param_list_get(
+    list: *const ClapInputEvents,
+    i: u32,
+) -> *const ClapEventHeader {
+    let list = &*((*list).ctx as *const ParamList);
+    &list.0[i as usize].header
+}
+
+unsafe extern "C" fn discard_try_push(
+    _: *const ClapOutputEvents,
+    _: *const ClapEventHeader,
+) -> bool {
+    true
+}
+/// An output-event list that accepts and drops everything.
+fn discard_out_events() -> ClapOutputEvents {
+    ClapOutputEvents {
+        ctx: std::ptr::null_mut(),
+        try_push: discard_try_push,
+    }
+}
+
+unsafe extern "C" fn vec_write(stream: *const ClapOStream, buf: *const c_void, n: u64) -> i64 {
+    let bytes = &mut *((*stream).ctx as *mut Vec<u8>);
+    bytes.extend_from_slice(std::slice::from_raw_parts(buf as *const u8, n as usize));
+    n as i64
+}
+
+struct Reader<'a>(&'a [u8], usize);
+unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n: u64) -> i64 {
+    let r = &mut *((*stream).ctx as *mut Reader);
+    let n = (n as usize).min(r.0.len() - r.1);
+    std::ptr::copy_nonoverlapping(r.0[r.1..].as_ptr(), buf as *mut u8, n);
+    r.1 += n;
+    n as i64
+}
+
+/// The shared concurrency test. One thread runs `process` (a decaying
+/// noise input for an effect, a note every few blocks for an instrument,
+/// a `reset` now and then) for `duration`, asserting every output sample
+/// is finite. Meanwhile this thread alternates loading two states — the
+/// defaults, and every parameter moved to 70 % of its range via
+/// `params.flush` — while also saving, reading every param and the
+/// latency, and servicing `on_main_thread`. At the end the plugin's own
+/// `state_save` must equal the last state loaded.
+pub fn process_while_loading_states(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    is_instrument: bool,
+    duration: Duration,
+) {
+    let plugin = Arc::new(TestPlugin::new(entry, plugin_id));
+    let defaults = plugin.save().expect("the plugin saves its state");
+    let moved: Vec<(u32, f64)> = plugin
+        .params()
+        .iter()
+        .map(|&(id, min, max)| (id, min + (max - min) * 0.7))
+        .collect();
+    plugin.flush_values(&moved);
+    let changed = plugin.save().expect("the plugin saves its state");
+    assert_ne!(
+        defaults, changed,
+        "moving every param must change the state"
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let audio = {
+        let (plugin, stop) = (plugin.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let (mut in_l, mut in_r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let (mut out_l, mut out_r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let mut seed = 0x1234_5678u32;
+            let mut blocks = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                for (l, r) in in_l.iter_mut().zip(in_r.iter_mut()) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *l = (seed as f32 / u32::MAX as f32 - 0.5) * 1.5;
+                    *r = -*l * 0.5;
+                }
+                let keys: &[i16] = if is_instrument && blocks.is_multiple_of(5) {
+                    &[60]
+                } else {
+                    &[]
+                };
+                let input = (!is_instrument).then_some((in_l.as_slice(), in_r.as_slice()));
+                plugin.process(input, &mut out_l, &mut out_r, keys);
+                assert!(
+                    out_l.iter().chain(&out_r).all(|s| s.is_finite()),
+                    "non-finite output in block {blocks}"
+                );
+                if blocks % 97 == 96 {
+                    plugin.reset();
+                }
+                blocks += 1;
+            }
+            blocks
+        })
+    };
+
+    let deadline = Instant::now() + duration;
+    let params = plugin.params();
+    let mut loads = 0u32;
+    while Instant::now() < deadline {
+        let state = if loads.is_multiple_of(2) {
+            &changed
+        } else {
+            &defaults
+        };
+        assert!(plugin.load(state), "state_load");
+        loads += 1;
+        let _ = plugin.save();
+        for &(id, _, _) in &params {
+            assert!(plugin.get_value(id).is_some(), "get_value({id})");
+        }
+        let _ = plugin.latency();
+        plugin.on_main_thread();
+    }
+    assert!(plugin.load(&changed), "state_load");
+    stop.store(true, Ordering::Relaxed);
+    let blocks = audio.join().expect("the process thread panicked");
+    plugin.on_main_thread();
+
+    assert!(
+        blocks > 50,
+        "the process thread really ran ({blocks} blocks)"
+    );
+    assert!(loads > 10, "the main thread really loaded ({loads} loads)");
+    assert_eq!(
+        plugin.save().expect("save"),
+        changed,
+        "the final state is the last one loaded"
+    );
+}

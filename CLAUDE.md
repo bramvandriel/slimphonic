@@ -410,7 +410,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP,
-18 of them) and `plugins/` (the bundled CLAP plugins themselves, 13 of
+19 of them) and `plugins/` (the bundled CLAP plugins themselves, 13 of
 them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -425,6 +425,11 @@ independently `cargo test`-able:
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
   source of truth for the wire format, not copied per plugin.
+- `clap_test_host` — test-only (a dev-dependency of the bundled
+  plugins): a minimal in-process CLAP host that drives a plugin through
+  its real C ABI, plus the shared concurrency test every bundled plugin
+  runs (`process` on one thread while another saves/loads state and
+  reads params and latency).
 - `compressor` / `dynamics_core` — `compressor` is an older, small
   bus-compressor core; `dynamics_core` is the newer shared core behind
   the three real Dynamics plugins (Gate, Compressor, Limiter) — check
