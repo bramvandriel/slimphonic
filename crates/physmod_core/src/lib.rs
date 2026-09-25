@@ -16,7 +16,6 @@ pub mod energy;
 pub mod engine;
 pub mod exciters;
 pub mod fdtd_string;
-pub mod halfband;
 pub mod playability;
 pub mod resonator;
 pub mod spread;

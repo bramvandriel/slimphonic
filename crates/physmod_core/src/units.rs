@@ -85,10 +85,21 @@ impl LossRates {
     }
 }
 
+/// How far a held note's frequency-dependent loss may rise above its
+/// note-on value (a Brightness or Damping move) before it is clamped:
+/// the grid is allocated for it, so it costs a little resolution.
+pub const SIGMA1_HEADROOM: f64 = 2.0;
+
 /// Required grid points, N_req = clamp(2 ceil(20000 / f0) + 6, 12, 24)
 /// (plan 4.1 bandwidth rule).
 pub fn required_points(f0: f64) -> usize {
     (2 * (20_000.0 / f0).ceil() as usize + 6).clamp(12, 24)
+}
+
+/// Samples of storage a string (FDTD grid points or waveguide line) needs
+/// at `f_int` for the lowest allowed pitch: N <= f_int / (2 MIN_F0_HZ).
+pub fn max_string_samples(f_int: f64) -> usize {
+    (f_int / (2.0 * MIN_F0_HZ)) as usize + 8
 }
 
 /// Smallest stable grid spacing for the explicit stiff-string scheme
@@ -111,6 +122,12 @@ pub struct GridSpec {
     /// Courant number gamma k / h at the nominal pitch (< 1 by the bend
     /// headroom).
     pub lambda: f64,
+    /// The largest gamma, sigma1 and kappa this grid is stable for
+    /// *together*: a held note's runtime parameters are clamped to them
+    /// ([`crate::fdtd_string::FdtdString::set_physical`]).
+    pub gamma_max: f64,
+    pub sigma1_max: f64,
+    pub kappa_max: f64,
 }
 
 /// Stiffness-corrected scaled wave speed gamma = 2 f0 / sqrt(1 + B).
@@ -118,59 +135,58 @@ pub fn nominal_gamma(f0: f64, b: f64) -> f64 {
     2.0 * f0 / (1.0 + b).sqrt()
 }
 
+/// gamma pre-warped against the scheme's own numerical dispersion so the
+/// fundamental of a rigid-bridge string on grid spacing `h` is exactly
+/// `f0`. Lossless discrete dispersion of mode 1 on a simply supported
+/// grid: (4/k^2) sin^2(w k/2) = g^2 s1 + kappa^2 s1^2 with
+/// s1 = (4/h^2) sin^2(pi h/2), kappa = g sqrt(B)/pi.
+pub fn prewarped_gamma(f0: f64, b: f64, h: f64, k: f64) -> f64 {
+    let omega = 2.0 * PI * f0;
+    let s1 = 4.0 / (h * h) * (PI * h / 2.0).sin().powi(2);
+    let lhs = 4.0 / (k * k) * (omega * k / 2.0).sin().powi(2);
+    (lhs / (s1 + b * s1 * s1 / (PI * PI))).sqrt()
+}
+
 /// The grid for one note at internal rate `f_int`: N from the stability
 /// bound at gamma_max = gamma 2^(bend/12) (upward bends are then always
-/// stable), then gamma pre-warped against the scheme's own numerical
-/// dispersion so the fundamental is exact on the rigid-bridge string.
-/// Whether N is *enough* is [`choose_oversampling`]'s question.
+/// stable) and sigma1_max = [`SIGMA1_HEADROOM`] x sigma1, then gamma
+/// pre-warped so the fundamental is exact on the rigid-bridge string.
+/// Whether N is *enough* is [`fdtd_fits`]'s question.
 pub fn grid_for(f0: f64, b: f64, bend_semitones: f64, sigma1: f64, f_int: f64) -> GridSpec {
     let k = 1.0 / f_int;
     let headroom = 2f64.powf(bend_semitones.max(0.0) / 12.0);
-    let omega = 2.0 * PI * f0;
-    let prewarp = |h: f64| {
-        // Lossless discrete dispersion of mode 1 on a simply supported
-        // grid: (4/k^2) sin^2(w k/2) = g^2 s1 + kappa^2 s1^2 with
-        // s1 = (4/h^2) sin^2(pi h/2), kappa = g sqrt(B)/pi.
-        let s1 = 4.0 / (h * h) * (PI * h / 2.0).sin().powi(2);
-        let lhs = 4.0 / (k * k) * (omega * k / 2.0).sin().powi(2);
-        (lhs / (s1 + b * s1 * s1 / (PI * PI))).sqrt()
-    };
+    let sigma1_max = SIGMA1_HEADROOM * sigma1.max(0.0);
     let mut gamma = nominal_gamma(f0, b);
     let mut n = 1usize;
-    // Two passes: the pre-warped gamma is a hair above the nominal one,
-    // so N is recomputed against it.
+    let (mut g_max, mut kappa_max) = (gamma, 0.0);
+    // The pre-warped gamma is a hair above the nominal one, so N is
+    // recomputed against it.
     for _ in 0..3 {
-        let g_max = gamma * headroom;
-        let kappa_max = g_max * b.sqrt() / PI;
-        let h_min = min_grid_spacing(g_max, kappa_max, sigma1, k);
+        g_max = gamma * headroom;
+        kappa_max = g_max * b.sqrt() / PI;
+        let h_min = min_grid_spacing(g_max, kappa_max, sigma1_max, k);
         n = ((1.0 / h_min).floor() as usize).max(1);
-        gamma = prewarp(1.0 / n as f64);
+        gamma = prewarped_gamma(f0, b, 1.0 / n as f64, k);
     }
     let h = 1.0 / n as f64;
-    let kappa = gamma * b.sqrt() / PI;
     GridSpec {
         n,
         h,
         gamma,
-        kappa,
+        kappa: gamma * b.sqrt() / PI,
         lambda: gamma * k / h,
+        gamma_max: g_max,
+        sigma1_max,
+        kappa_max,
     }
 }
 
-/// Oversampling factor (1, 2 or 4) that gives at least `required_points`
-/// grid intervals at `f_host`, or `None` when even 4x is not enough and
-/// the voice should use the waveguide engine instead (plan 4.1).
-pub fn choose_oversampling(
-    f0: f64,
-    b: f64,
-    bend_semitones: f64,
-    sigma1: f64,
-    f_host: f64,
-) -> Option<u32> {
-    let need = required_points(f0);
-    [1u32, 2, 4]
-        .into_iter()
-        .find(|&os| grid_for(f0, b, bend_semitones, sigma1, f_host * os as f64).n >= need)
+/// Whether a note can use the FDTD engine at `f_host` (plan 21.3: no
+/// oversampling): its stable grid has at least N_req points (and never
+/// fewer than 5, the scheme's own minimum). Otherwise the note uses the
+/// waveguide engine.
+pub fn fdtd_fits(f0: f64, b: f64, bend_semitones: f64, sigma1: f64, f_host: f64) -> bool {
+    grid_for(f0, b, bend_semitones, sigma1, f_host).n >= required_points(f0).max(5)
 }
 
 #[cfg(test)]
@@ -207,22 +223,25 @@ mod tests {
     }
 
     #[test]
-    fn oversampling_follows_the_bandwidth_rule() {
-        // Plan 4.1's cost example has C7 at 2x, but its own rule gives 4x:
-        // with 2 semitones of bend headroom C7 gets ~20 points at 2x, fewer
-        // than N_req = 24.
+    fn fdtd_ends_where_the_bandwidth_rule_says() {
+        // Without oversampling (plan 21.3) a note stays on FDTD only while
+        // its host-rate grid has N_req points.
         let s1 = LossRates::from_t60(4.0, 0.6).sigma1;
-        assert_eq!(
-            choose_oversampling(220.0, 0.0005, 2.0, s1, 48_000.0),
-            Some(1)
-        );
-        assert_eq!(
-            choose_oversampling(2093.0, 0.001, 2.0, s1, 48_000.0),
-            Some(4)
-        );
-        assert_eq!(
-            choose_oversampling(midi_to_hz(120.0), 0.001, 2.0, s1, 48_000.0),
-            None
-        );
+        assert!(fdtd_fits(220.0, 0.0005, 2.0, s1, 48_000.0));
+        assert!(!fdtd_fits(2093.0, 0.001, 2.0, s1, 48_000.0));
+        assert!(!fdtd_fits(midi_to_hz(120.0), 0.001, 2.0, s1, 48_000.0));
+    }
+
+    #[test]
+    fn the_grid_is_stable_at_its_own_maxima() {
+        let k = 1.0 / 48_000.0;
+        for note in [36.0, 60.0, 84.0] {
+            let f0 = midi_to_hz(note);
+            let s1 = LossRates::from_t60(4.0, 0.6).sigma1;
+            let g = grid_for(f0, 0.001, 2.0, s1, 48_000.0);
+            let h_min = min_grid_spacing(g.gamma_max, g.kappa_max, g.sigma1_max, k);
+            assert!(g.h >= h_min);
+            assert!(g.gamma <= g.gamma_max && g.kappa <= g.kappa_max);
+        }
     }
 }

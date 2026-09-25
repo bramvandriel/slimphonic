@@ -151,21 +151,54 @@ impl FirstOrderAllpass {
         -phase / omega
     }
 
-    /// The coefficient whose phase delay at `omega` is exactly `delay`
-    /// samples (by bisection; phase delay falls monotonically as `a`
-    /// rises). Meant for note-on, not per sample. `delay` is clamped to
-    /// what `a` in `(-0.999, 0.999)` can reach.
+    /// d(phase delay)/da at `omega`, for Newton's method.
+    fn phase_delay_slope(a: f64, omega: f64) -> f64 {
+        let (s, c) = omega.sin_cos();
+        let d_num = s / ((a + c).powi(2) + s * s);
+        let d_den = -s / ((1.0 + a * c).powi(2) + (a * s).powi(2));
+        -(d_num - d_den) / omega
+    }
+
+    /// The coefficient whose phase delay at `omega` is `delay` samples:
+    /// Thiran's low-frequency estimate `a = (1 - D) / (1 + D)`, polished
+    /// by a few Newton steps (phase delay falls monotonically as `a`
+    /// rises). A handful of transcendental calls, cheap enough to retune
+    /// a held note. `delay` is clamped to what `a` in `(-0.999, 0.999)`
+    /// can reach.
     pub fn coefficient_for_phase_delay(delay: f64, omega: f64) -> f64 {
-        let (mut lo, mut hi) = (-0.999f64, 0.999f64);
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if Self::phase_delay(mid, omega) > delay {
-                lo = mid;
-            } else {
-                hi = mid;
+        const LIMIT: f64 = 0.999;
+        let lo_delay = Self::phase_delay(LIMIT, omega);
+        let hi_delay = Self::phase_delay(-LIMIT, omega);
+        let delay = delay.clamp(lo_delay, hi_delay);
+        let mut a = ((1.0 - delay) / (1.0 + delay)).clamp(-LIMIT, LIMIT);
+        let (mut lo, mut hi) = (-LIMIT, LIMIT);
+        for _ in 0..8 {
+            let err = Self::phase_delay(a, omega) - delay;
+            if err.abs() < 1e-12 {
+                break;
             }
+            // Delay too long -> a must rise.
+            if err > 0.0 {
+                lo = a;
+            } else {
+                hi = a;
+            }
+            let slope = Self::phase_delay_slope(a, omega);
+            let next = a - err / slope;
+            a = if next > lo && next < hi && slope < 0.0 {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
         }
-        0.5 * (lo + hi)
+        a
+    }
+
+    /// Changes the coefficient keeping the state (a held note's retune).
+    /// The storage function's weight changes with `a`; a passivity check
+    /// accounts for the difference.
+    pub fn set_coefficient(&mut self, a: f32) {
+        self.a = a.clamp(-0.999, 0.999);
     }
 
     pub fn coefficient(&self) -> f32 {
@@ -335,7 +368,7 @@ mod tests {
     #[test]
     fn allpass_hits_its_requested_phase_delay_and_keeps_unit_gain() {
         let omega = 2.0 * std::f64::consts::PI * 440.0 / 48_000.0;
-        for &delay in &[0.6f64, 1.0, 1.4, 2.2] {
+        for &delay in &[0.05f64, 0.6, 1.0, 1.4, 2.2, 5.0, 40.0] {
             let a = FirstOrderAllpass::coefficient_for_phase_delay(delay, omega);
             let got = FirstOrderAllpass::phase_delay(a, omega);
             assert!((got - delay).abs() < 1e-9, "{delay}: {got}");

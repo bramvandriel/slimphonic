@@ -3,10 +3,15 @@
 //! segments joining nodes.
 //!
 //! A node is a set of mass-spring-damper modes plus a broadband
-//! resistance (a massless spring-damper whose spring only holds the
-//! static load: corner [`BROADBAND_CORNER_HZ`]), all driven by the same
-//! force, so their displacements add (the modal driving-point
-//! admittance). Each mode uses Bilbao's energy-conserving
+//! resistance, all driven by the same force, so their displacements add
+//! (the modal driving-point admittance). The broadband element is a model
+//! choice (plan 21.5): it stands for the dense radiating mode set, which
+//! a piano's two-stage decay needs away from the node's own modes. Its
+//! spring only holds the static load (corner [`BROADBAND_CORNER_HZ`]),
+//! and it carries a tiny mass, R k / 2: with no mass the scheme's
+//! even and odd samples decouple into a slowly decaying Nyquist
+//! parasitic that nothing damps; with that mass the parasitic root is
+//! exactly 0 (the element's inertia only matters above ~f_s / 3). Each mode uses Bilbao's energy-conserving
 //! lumped-oscillator scheme (spring term averaged over n+1 and n-1), so
 //! its next displacement is linear in the force: `q+ = a + b F`. Every
 //! string port is linear in the node's next displacement too, so the
@@ -28,6 +33,9 @@ use crate::units;
 
 /// Most modes a node carries (plan: the template's 3-4 strongest).
 pub const MAX_NODE_MODES: usize = 4;
+/// Magnitudes below this are flushed to zero at block end (plan 3:
+/// portable denormal protection).
+pub const DENORMAL_FLOOR: f64 = 1e-30;
 /// Below this the broadband resistance turns into a spring, so a static
 /// force (a bow's mean drag) deflects the bridge instead of making it
 /// creep away at constant speed.
@@ -142,12 +150,15 @@ impl ModalNode {
             let resistance = spec.ratio * z * scale.impedance_at(f);
             let omega = 2.0 * PI * f;
             let mass = q * resistance / omega;
-            // Pre-warped so the discrete resonance lands on f.
-            let omega_d = 2.0 / k * (omega * k / 2.0).tan();
-            node.push_mode(mass, mass * omega_d * omega_d, resistance);
+            // With the spring averaged over n+1 and n-1 the undamped
+            // discrete resonance is K/m = 4 sin^2(w k/2) / (k^2 cos w k);
+            // choosing K that way lands it exactly on f.
+            let (sin, cos) = (omega * k / 2.0).sin_cos();
+            let stiffness_per_mass = 4.0 * sin * sin / (k * k * (cos * cos - sin * sin));
+            node.push_mode(mass, mass * stiffness_per_mass, resistance);
         }
         let r_bb = spec.broadband_ratio * z * scale.impedance_at(440.0);
-        node.push_mode(0.0, r_bb * 2.0 * PI * BROADBAND_CORNER_HZ, r_bb);
+        node.push_mode(r_bb * k / 2.0, r_bb * 2.0 * PI * BROADBAND_CORNER_HZ, r_bb);
         node
     }
 
@@ -188,6 +199,26 @@ impl ModalNode {
         self.force = force;
         self.u_prev = self.u;
         self.u = u_next;
+    }
+
+    /// Zeroes the state (the per-instance guard's reset).
+    pub fn reset(&mut self) {
+        self.q = [0.0; NODE_SLOTS];
+        self.q_prev = [0.0; NODE_SLOTS];
+        self.predicted = [0.0; NODE_SLOTS];
+        self.u = 0.0;
+        self.u_prev = 0.0;
+        self.velocity = 0.0;
+        self.force = 0.0;
+    }
+
+    /// Flushes state below [`DENORMAL_FLOOR`] to zero (block end).
+    pub fn flush_denormals(&mut self) {
+        for x in self.q.iter_mut().chain(self.q_prev.iter_mut()) {
+            if x.abs() < DENORMAL_FLOOR {
+                *x = 0.0;
+            }
+        }
     }
 
     /// Displacement at the current and previous step (after `commit`,
@@ -409,5 +440,63 @@ mod tests {
         }
         // Damped frequency sqrt(1 - 1/(4 Q^2)) ~ 0.9997 of 300 Hz.
         assert!((crossings - 30i32).abs() <= 1, "{crossings}");
+    }
+
+    /// A force impulse into the broadband element alone: its response
+    /// must carry no alternating (Nyquist) component beyond the first
+    /// couple of samples. Without the tiny mass it rang for ~60 ms.
+    #[test]
+    fn broadband_element_has_no_nyquist_parasitic() {
+        let spec = NodeSpec {
+            modes: &[],
+            ratio: 100.0,
+            broadband_ratio: 400.0,
+        };
+        let scale = StringScale {
+            tension: 600.0,
+            length_a4: 0.35,
+        };
+        let mut node = ModalNode::from_spec(&spec, &scale, 1.0, 1.0, 48_000.0);
+        let mut u = Vec::new();
+        for i in 0..200 {
+            node.predict();
+            node.commit(if i == 0 { 1.0 } else { 0.0 });
+            u.push(node.displacement().0);
+        }
+        // Second difference isolates the alternating part from the slow
+        // spring return.
+        let peak = u.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let worst = (4..199)
+            .map(|i| (u[i + 1] - 2.0 * u[i] + u[i - 1]).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            worst < 1e-6 * peak,
+            "alternating residue {worst:e} vs {peak:e}"
+        );
+    }
+
+    /// The pre-warped mode rings exactly at its frequency even where the
+    /// averaged-spring scheme's warping is large.
+    #[test]
+    fn mode_frequency_is_prewarped_exactly() {
+        let fs = 8_000.0;
+        let spec = NodeSpec {
+            modes: &[(1_500.0, 1e6)],
+            ratio: 100.0,
+            broadband_ratio: 1e15,
+        };
+        let scale = StringScale {
+            tension: 600.0,
+            length_a4: 0.35,
+        };
+        let mut node = ModalNode::from_spec(&spec, &scale, 1.0, 1.0, fs);
+        let mut out = vec![0.0f32; 8_000];
+        for (i, o) in out.iter_mut().enumerate() {
+            node.predict();
+            node.commit(if i == 0 { 1.0 } else { 0.0 });
+            *o = node.displacement().0 as f32;
+        }
+        let f = crate::analysis::peak_frequency(&out, fs, 1_500.0, 0.05);
+        assert!((f / 1_500.0 - 1.0).abs() < 1e-4, "{f}");
     }
 }

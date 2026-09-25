@@ -917,7 +917,8 @@ fn cost(out: &Path) {
     let mut best_rate = 0.0f64;
     for f0 in [55.0, 110.0, 220.0, 440.0] {
         let mut s = FdtdString::new(FS);
-        s.configure(&defaults::init_string(f0));
+        s.configure(&defaults::init_string(f0))
+            .expect("these notes stay on FDTD");
         let n = s.points();
         let samples = 48_000;
         let dt = time_it(
@@ -1025,7 +1026,7 @@ fn cost(out: &Path) {
          \x20 B: waveguide + table bow:                         {bowed_b:>7.1} ns  (table bow {:.1} ns)\n",
         FdtdString::new(FS).points().max({
             let mut s = FdtdString::new(FS);
-            s.configure(&a3);
+            s.configure(&a3).expect("A3 stays on FDTD");
             s.points()
         }),
         bowed_a - base_a,

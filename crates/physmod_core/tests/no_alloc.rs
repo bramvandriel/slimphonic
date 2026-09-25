@@ -1,6 +1,7 @@
 //! Test 13: nothing on the per-block path allocates — note-on, note-off,
 //! bow changes and `process`, for every exciter and both string models,
-//! with oversampling and a sympathetic string. A counting global
+//! with a sympathetic string, through a network reset and a voice
+//! retiring. A counting global
 //! allocator local to this test binary (the app's `alloc_tracking.rs`
 //! is `pub(crate)`; its pattern is copied here).
 
@@ -58,7 +59,6 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
 #[test]
 fn test_13_process_path_does_not_allocate() {
     let mut config = EngineConfig::new(48_000.0, Template::Rounded);
-    config.oversampling = 2;
     config.sympathetic = Some(SympatheticSpec {
         string: defaults::init_string(330.0),
         distance_m: 0.3,
@@ -126,6 +126,20 @@ fn test_13_process_path_does_not_allocate() {
     for _ in 0..40 {
         engine.process(&mut out);
     }
+    // A steal fade, then a NaN reaching the bridge: the per-instance
+    // guard resets the whole network, still without allocating.
+    engine.fade_voice(voices[1]);
+    for _ in 0..4 {
+        engine.process(&mut out);
+    }
+    assert!(
+        !engine.voice_active(voices[1]),
+        "a faded voice frees its slot"
+    );
+    engine.corrupt_voice(voices[2]);
+    engine.process(&mut out);
+    assert_eq!(engine.stats().network_resets, 1);
+    assert!(out.iter().all(|v| v.is_finite()));
     let _ = engine.stats();
     let _ = engine.total_energy();
     assert_eq!(allocations() - before, 0, "the per-block path allocated");

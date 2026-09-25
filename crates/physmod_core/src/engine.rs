@@ -1,15 +1,15 @@
-//! Phase-0 assembly: excited strings (FDTD or waveguide, each with a
-//! second polarisation) on the main bridge, plus one sympathetic
-//! waveguide on its own node joined by a delay segment. Enough to render
-//! the spike's phrases and run the network-level tests; the plugin's
-//! engine (voices, budget, stealing, mics, body) grows from this in
-//! later phases.
+//! The string network: excited strings (FDTD or waveguide, each with a
+//! second polarisation) on the main bridge node, plus one optional
+//! sympathetic waveguide on its own node joined by a delay segment.
+//! The playable instrument (voices, parameters, body, mic) builds on
+//! top of it; the spike and the physics tests drive this layer directly.
 //!
-//! The whole network runs at one internal rate (host rate times the
-//! oversampling factor) and the output is decimated. Output is the
-//! bridge's radiating velocity: the main node's vertical velocity, half
-//! its horizontal one, and the sympathetic node's — there is no body or
-//! mic yet, so this is "listening at the bridge".
+//! Everything runs at the host rate (plan 21.3: no oversampling; a note
+//! the FDTD grid cannot resolve at this rate plays on the waveguide).
+//! [`Engine::process`] outputs the bridge's radiating velocity — the
+//! main node's vertical velocity, half its horizontal one, and the
+//! sympathetic node's — "listening at the bridge", for the spike and the
+//! tests; the instrument reads [`Engine::step`] instead.
 
 use crate::bridge::{self, ModalNode, PortSums, ScalarPorts, Segment, StringScale, Template};
 use crate::energy::RunawayGuard;
@@ -18,23 +18,26 @@ use crate::exciters::hammer::{CommutedHammer, Hammer, HammerParams};
 use crate::exciters::plectrum::{Plectrum, PlectrumParams, RaisedCosinePluck};
 use crate::exciters::ContactPort;
 use crate::fdtd_string::{FdtdString, StringParams};
-use crate::halfband::Decimator;
 use crate::spread::Spread;
 use crate::waveguide_string::WaveguideString;
 
-pub const MAX_VOICES: usize = 8;
+/// Voice slots: the instrument's 16 voices plus 4 for stolen voices that
+/// are still fading out.
+pub const MAX_VOICES: usize = 20;
 pub const MAX_STRINGS: usize = 3;
 /// A released voice whose strings hold less than this is retired (J).
 const SILENCE_J: f64 = 1e-14;
-/// Runaway-guard check interval, internal samples.
+/// Runaway-guard check interval, samples.
 const GUARD_BLOCK: usize = 32;
-/// Longest sympathetic coupling segment the spike allocates for (m).
+/// Longest sympathetic coupling segment allocated for (m).
 const MAX_SEGMENT_M: f64 = 3.0;
-/// DC blocker corner on the output (plan 3).
+/// DC blocker corner on [`Engine::process`]'s output (plan 3).
 const DC_BLOCK_HZ: f64 = 15.0;
 /// How much of the horizontal bridge motion radiates (it moves the
 /// soundboard edge-on, far less efficiently than the vertical).
 const HORIZONTAL_RADIATION: f64 = 0.5;
+/// A stolen voice's fade reaches -60 dB in this long (plan 4.1).
+pub const STEAL_FADE_S: f64 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StringModel {
@@ -81,9 +84,43 @@ pub struct NoteSpec {
     pub exciter: ExciterSpec,
     /// Exciter position, scaled from the bridge.
     pub position: f64,
-    /// Energy share the exciter gives the second polarisation (plan
-    /// 19.16: hammer 0.1, pick Rest 0.2 / Free 0.55, bow 0).
+    /// Share of the exciter's stroke that lies in the second
+    /// polarisation's plane (plan 19.16: hammer 0.1, pick Rest 0.2 / Free
+    /// 0.55, bow 0). The exciter pushes along the direction (c, s) with
+    /// c^2 = 1 - share, s^2 = share, and sees both strings' compliance
+    /// along it, so this is the split of the exciter's work between the
+    /// two planes (exactly, for two identical strings).
     pub secondary_share: f64,
+}
+
+impl NoteSpec {
+    fn is_finite(&self) -> bool {
+        let p = &self.string;
+        [
+            p.f0,
+            p.tension,
+            p.length_a4,
+            p.stiffness,
+            p.t60,
+            p.brightness,
+            p.bend_range,
+            self.position,
+            self.secondary_share,
+        ]
+        .iter()
+        .chain(self.detune_cents.iter())
+        .chain(self.strength.iter())
+        .all(|v| v.is_finite())
+    }
+}
+
+/// Why a note did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteError {
+    /// Every voice slot is busy (the instrument steals before this).
+    NoFreeVoice,
+    /// A non-finite value in the note's parameters.
+    Invalid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +134,6 @@ pub struct SympatheticSpec {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EngineConfig {
     pub sample_rate: f64,
-    pub oversampling: usize,
     pub template: Template,
     pub scale: StringScale,
     pub bridge_mobility: f64,
@@ -112,7 +148,6 @@ impl EngineConfig {
     pub fn new(sample_rate: f64, template: Template) -> Self {
         Self {
             sample_rate,
-            oversampling: 1,
             template,
             scale: StringScale {
                 tension: 600.0,
@@ -123,10 +158,6 @@ impl EngineConfig {
             polarisation_stiffness: 3.0,
             sympathetic: None,
         }
-    }
-
-    pub fn internal_rate(&self) -> f64 {
-        self.sample_rate * self.oversampling as f64
     }
 }
 
@@ -168,6 +199,19 @@ impl Exciter {
     }
 }
 
+/// The port an exciter pushing along (c, s) sees, from the two
+/// polarisations' own ports.
+fn stroke_port(c: f64, s: f64, p1: &ContactPort, p2: &ContactPort) -> ContactPort {
+    ContactPort {
+        u_free: c * p1.u_free + s * p2.u_free,
+        u_now: c * p1.u_now + s * p2.u_now,
+        u_prev: c * p1.u_prev + s * p2.u_prev,
+        zeta_u: c * c * p1.zeta_u + s * s * p2.zeta_u,
+        v_free: c * p1.v_free + s * p2.v_free,
+        zeta_v: c * c * p1.zeta_v + s * s * p2.zeta_v,
+    }
+}
+
 struct StringSlot {
     fdtd: FdtdString,
     wave: WaveguideString,
@@ -175,7 +219,10 @@ struct StringSlot {
     model: StringModel,
     spread: Spread,
     exciter: Exciter,
-    secondary_gain: f64,
+    /// Stroke direction (c, s): primary and secondary components.
+    stroke: [f64; 2],
+    /// This string's unison detune as a frequency ratio.
+    detune: f64,
     port_c: f64,
     /// The main node's displacement along this string's direction when
     /// the note started: the string's end follows the node relative to
@@ -184,6 +231,10 @@ struct StringSlot {
     /// offset does no work.
     bridge_offset: f64,
     port_e: f64,
+    /// Exciter work into each polarisation since note-on (J).
+    exciter_work: [f64; 2],
+    /// The exciter pushed at the previous sample (for contact onsets).
+    was_pushing: bool,
     active: bool,
 }
 
@@ -199,20 +250,26 @@ impl StringSlot {
                 weights: [0.0; 4],
             },
             exciter: Exciter::None,
-            secondary_gain: 0.0,
+            stroke: [1.0, 0.0],
+            detune: 1.0,
             port_c: 0.0,
             bridge_offset: 0.0,
             port_e: 1.0,
+            exciter_work: [0.0; 2],
+            was_pushing: false,
             active: false,
         }
     }
 
-    fn energy(&self) -> f64 {
-        let primary = match self.model {
+    fn primary_energy(&self) -> f64 {
+        match self.model {
             StringModel::Fdtd => self.fdtd.energy(),
             StringModel::Waveguide => self.wave.energy(),
-        };
-        primary + self.secondary.energy()
+        }
+    }
+
+    fn energy(&self) -> f64 {
+        self.primary_energy() + self.secondary.energy()
     }
 }
 
@@ -220,7 +277,25 @@ impl StringSlot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineStats {
     pub bow: BowStats,
+    /// Per-voice guard trips (the voice was reset).
     pub runaway_voices: u32,
+    /// Per-instance guard trips: a non-finite value reached the shared
+    /// bridge and the whole network was reset.
+    pub network_resets: u32,
+    /// Notes asked for FDTD that the host rate sent to the waveguide.
+    pub fdtd_fallbacks: u32,
+    /// Runtime parameter changes clamped to what a note's grid allows.
+    pub parameter_clamps: u32,
+}
+
+/// What one sample of the network produced.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StepOut {
+    /// Radiating bridge velocity (m/s), as [`Engine::process`] outputs.
+    pub velocity: f64,
+    /// Force the strings put on the main node, vertical (N): what drives
+    /// the body.
+    pub force: f64,
 }
 
 pub struct Engine {
@@ -233,22 +308,27 @@ pub struct Engine {
     strings: Vec<StringSlot>,
     voice_active: [bool; MAX_VOICES],
     voice_released: [bool; MAX_VOICES],
+    /// Note-on order, for stealing the oldest voice.
+    voice_age: [u64; MAX_VOICES],
+    /// Samples of fade left (0 = not fading).
+    voice_fade: [u32; MAX_VOICES],
+    /// Bit per voice: an exciter started pushing this sample.
+    onsets: u32,
     sympathetic: Option<(WaveguideString, ModalNode, Segment)>,
-    decimator: Decimator,
-    os_buffer: [f64; 4],
     dc_x1: f64,
     dc_y1: f64,
     dc_r: f64,
     note_counter: u64,
     guard_phase: usize,
     guards: [RunawayGuard; MAX_VOICES],
+    stats: EngineStats,
 }
 
 impl Engine {
     /// Allocates everything for the configuration's maxima; nothing
     /// after this allocates.
     pub fn new(config: EngineConfig) -> Self {
-        let f_int = config.internal_rate();
+        let f_int = config.sample_rate;
         let spec = config.template.node_spec();
         let vertical =
             ModalNode::from_spec(&spec, &config.scale, config.bridge_mobility, 1.0, f_int);
@@ -287,15 +367,17 @@ impl Engine {
                 .collect(),
             voice_active: [false; MAX_VOICES],
             voice_released: [false; MAX_VOICES],
+            voice_age: [0; MAX_VOICES],
+            voice_fade: [0; MAX_VOICES],
+            onsets: 0,
             sympathetic,
-            decimator: Decimator::new(config.oversampling, config.sample_rate),
-            os_buffer: [0.0; 4],
             dc_x1: 0.0,
             dc_y1: 0.0,
             dc_r: (-2.0 * std::f64::consts::PI * DC_BLOCK_HZ / config.sample_rate).exp(),
             note_counter: 0,
             guard_phase: 0,
             guards: [RunawayGuard::default(); MAX_VOICES],
+            stats: EngineStats::default(),
             config,
         }
     }
@@ -304,29 +386,48 @@ impl Engine {
         &self.config
     }
 
-    /// Starts a note on the first free voice; `None` if all are busy.
-    pub fn note_on(&mut self, note: &NoteSpec) -> Option<usize> {
-        let voice = self.voice_active.iter().position(|a| !a)?;
+    /// Starts a note on the first free voice slot. A note asked for on
+    /// FDTD whose grid cannot resolve it at this rate plays on the
+    /// waveguide (counted in [`EngineStats::fdtd_fallbacks`]).
+    pub fn note_on(&mut self, note: &NoteSpec) -> Result<usize, NoteError> {
+        if !note.is_finite() {
+            return Err(NoteError::Invalid);
+        }
+        let voice = self
+            .voice_active
+            .iter()
+            .position(|a| !a)
+            .ok_or(NoteError::NoFreeVoice)?;
         self.voice_active[voice] = true;
         self.voice_released[voice] = false;
+        self.voice_fade[voice] = 0;
         self.note_counter += 1;
+        self.voice_age[voice] = self.note_counter;
         let k = self.k;
         let (u_v, _) = self.vertical.displacement();
         let (u_h, _) = self.horizontal.displacement();
         let d = self.d_primary;
-        let share = note.secondary_share.clamp(0.0, 0.95);
+        let share = note.secondary_share.clamp(0.0, 1.0);
         for s in 0..note.strings.clamp(1, MAX_STRINGS) {
             let slot = &mut self.strings[voice * MAX_STRINGS + s];
             let mut p = note.string;
-            p.f0 *= 2f64.powf(note.detune_cents[s] / 1200.0);
+            slot.detune = 2f64.powf(note.detune_cents[s] / 1200.0);
+            p.f0 *= slot.detune;
             slot.model = note.model;
-            match note.model {
-                StringModel::Fdtd => {
-                    slot.fdtd.configure(&p);
-                    slot.bridge_offset = d[0] * u_v + d[1] * u_h;
-                    slot.spread = slot.fdtd.spread_at(note.position);
+            if note.model == StringModel::Fdtd {
+                match slot.fdtd.configure(&p) {
+                    Ok(()) => {
+                        slot.bridge_offset = d[0] * u_v + d[1] * u_h;
+                        slot.spread = slot.fdtd.spread_at(note.position);
+                    }
+                    Err(_) => {
+                        slot.model = StringModel::Waveguide;
+                        self.stats.fdtd_fallbacks += 1;
+                    }
                 }
-                StringModel::Waveguide => slot.wave.configure(&p, note.position),
+            }
+            if slot.model == StringModel::Waveguide {
+                slot.wave.configure(&p, note.position);
             }
             slot.secondary.configure(&p, note.position);
             let strength = note.strength[s];
@@ -374,16 +475,18 @@ impl Engine {
                 } => Exciter::TableBow(TableBow::new(force, speed, friction)),
                 ExciterSpec::None => Exciter::None,
             };
-            // Force ratio for an energy split share : (1 - share).
-            slot.secondary_gain = (share / (1.0 - share)).sqrt();
+            slot.stroke = [(1.0 - share).sqrt(), share.sqrt()];
+            slot.exciter_work = [0.0; 2];
+            slot.was_pushing = false;
             slot.active = true;
         }
-        self.guards[voice].reset();
-        Some(voice)
+        // The strings start at rest: zero stored energy.
+        self.guards[voice].reset(0.0);
+        Ok(voice)
     }
 
-    /// Lifts a voice's bows; picks and hammers ring on (no damper yet).
-    /// The voice is retired once it has rung out.
+    /// Lifts a voice's bows; picks and hammers ring on. The voice is
+    /// retired once it has rung out.
     pub fn note_off(&mut self, voice: usize) {
         self.voice_released[voice] = true;
         for slot in self.voice_slots_mut(voice) {
@@ -395,21 +498,124 @@ impl Engine {
         }
     }
 
-    /// Changes a held bow's force and speed (per control block).
+    /// Changes a held bow's force and speed, reached over 10 ms.
     pub fn set_bow(&mut self, voice: usize, force: f64, speed: f64) {
         for slot in self.voice_slots_mut(voice) {
             match &mut slot.exciter {
-                Exciter::Bow(b) => {
-                    b.force = force;
-                    b.speed = speed;
-                }
-                Exciter::TableBow(b) => {
-                    b.force = force;
-                    b.speed = speed;
-                }
+                Exciter::Bow(b) => b.set_target(force, speed),
+                Exciter::TableBow(b) => b.set_target(force, speed),
                 _ => {}
             }
         }
+    }
+
+    /// Runtime string parameters for a held voice (call once per 32-sample
+    /// sub-block with interpolated values, plan 3). `p` is the voice's
+    /// nominal string; each string keeps its own unison detune. FDTD
+    /// strings take pitch, stiffness and loss (clamped to their grid);
+    /// waveguide strings take loss only — their loop length is fixed at
+    /// note-on. The change in stored energy the new coefficients imply
+    /// is booked as parameter work, so the guard stays exact.
+    pub fn set_voice_string(&mut self, voice: usize, p: &StringParams) {
+        let mut clamps = 0;
+        let range = voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS;
+        let mut work = 0.0;
+        let loss = p.loss();
+        for slot in self.strings[range].iter_mut().filter(|s| s.active) {
+            let before = slot.energy();
+            match slot.model {
+                StringModel::Fdtd => {
+                    let q = StringParams {
+                        f0: p.f0 * slot.detune,
+                        ..*p
+                    };
+                    clamps += u32::from(slot.fdtd.set_physical(&q));
+                }
+                StringModel::Waveguide => slot.wave.set_loss(&loss),
+            }
+            slot.secondary.set_loss(&loss);
+            work += slot.energy() - before;
+        }
+        self.guards[voice].add_work(work);
+        self.stats.parameter_clamps += clamps;
+    }
+
+    /// Starts a stolen voice's passive fade (-60 dB over
+    /// [`STEAL_FADE_S`]); its exciters stop at once and the slot frees
+    /// itself when the fade ends.
+    pub fn fade_voice(&mut self, voice: usize) {
+        if !self.voice_active[voice] || self.voice_fade[voice] > 0 {
+            return;
+        }
+        let samples = (STEAL_FADE_S * self.config.sample_rate).ceil().max(1.0);
+        let rho = 1e-3f64.powf(1.0 / samples);
+        self.voice_fade[voice] = samples as u32;
+        self.voice_released[voice] = true;
+        for slot in self.voice_slots_mut(voice) {
+            slot.exciter = Exciter::None;
+            slot.fdtd.set_fade(rho);
+            slot.wave.set_fade(rho);
+            slot.secondary.set_fade(rho);
+        }
+    }
+
+    /// Frees a voice at once (no fade): a guard trip or a hard steal.
+    pub fn kill_voice(&mut self, voice: usize) {
+        for s in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            s.active = false;
+            s.exciter = Exciter::None;
+        }
+        self.voice_active[voice] = false;
+        self.voice_fade[voice] = 0;
+    }
+
+    pub fn voice_active(&self, voice: usize) -> bool {
+        self.voice_active[voice]
+    }
+
+    pub fn voice_fading(&self, voice: usize) -> bool {
+        self.voice_fade[voice] > 0
+    }
+
+    pub fn voice_released(&self, voice: usize) -> bool {
+        self.voice_released[voice]
+    }
+
+    /// Note-on order of a voice (higher = newer).
+    pub fn voice_age(&self, voice: usize) -> u64 {
+        self.voice_age[voice]
+    }
+
+    /// Model the voice's first string actually runs on.
+    pub fn voice_model(&self, voice: usize) -> StringModel {
+        self.strings[voice * MAX_STRINGS].model
+    }
+
+    /// FDTD grid points of the voice's active strings (0 for waveguides),
+    /// for pricing it (`cost.rs`).
+    pub fn voice_points(&self, voice: usize) -> usize {
+        self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS]
+            .iter()
+            .filter(|s| s.active && s.model == StringModel::Fdtd)
+            .map(|s| s.fdtd.points())
+            .sum()
+    }
+
+    /// Voices whose exciter first touched the string this sample (bit
+    /// per voice), for the Mechanics layer; cleared by every step.
+    pub fn onsets(&self) -> u32 {
+        self.onsets
+    }
+
+    /// Exciter work since note-on into the voice's (primary, secondary)
+    /// polarisations (J).
+    pub fn exciter_work(&self, voice: usize) -> (f64, f64) {
+        self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS]
+            .iter()
+            .filter(|s| s.active)
+            .fold((0.0, 0.0), |(a, b), s| {
+                (a + s.exciter_work[0], b + s.exciter_work[1])
+            })
     }
 
     fn voice_slots_mut(&mut self, voice: usize) -> impl Iterator<Item = &mut StringSlot> {
@@ -440,19 +646,14 @@ impl Engine {
     }
 
     pub fn stats(&self) -> EngineStats {
-        let mut bow = BowStats::default();
+        let mut stats = self.stats;
         for s in &self.strings {
             if let Exciter::Bow(b) = &s.exciter {
-                let st = b.stats();
-                bow.solves += st.solves;
-                bow.non_converged += st.non_converged;
-                bow.iterations += st.iterations;
+                stats.bow.add(&b.stats());
             }
         }
-        EngineStats {
-            bow,
-            runaway_voices: self.guards.iter().map(|g| g.trips()).sum(),
-        }
+        stats.runaway_voices = self.guards.iter().map(|g| g.trips()).sum();
+        stats
     }
 
     /// Total discrete energy of every string, node and segment (J).
@@ -472,36 +673,73 @@ impl Engine {
     /// Energies per part, for the second-polarisation test: (primary
     /// strings, secondary strings).
     pub fn polarisation_energies(&self) -> (f64, f64) {
-        let mut primary = 0.0;
-        let mut secondary = 0.0;
-        for s in self.strings.iter().filter(|s| s.active) {
-            primary += match s.model {
-                StringModel::Fdtd => s.fdtd.energy(),
-                StringModel::Waveguide => s.wave.energy(),
-            };
-            secondary += s.secondary.energy();
-        }
-        (primary, secondary)
+        self.strings
+            .iter()
+            .filter(|s| s.active)
+            .fold((0.0, 0.0), |(a, b), s| {
+                (a + s.primary_energy(), b + s.secondary.energy())
+            })
     }
 
-    /// Renders `out.len()` host samples.
+    /// Renders `out.len()` samples of the bridge's radiating velocity
+    /// (DC-blocked).
     pub fn process(&mut self, out: &mut [f32]) {
-        let os = self.config.oversampling;
         for o in out.iter_mut() {
-            for i in 0..os {
-                self.os_buffer[i] = self.tick();
-            }
-            let x = self.decimator.process(&self.os_buffer[..os]);
+            let x = self.step().velocity;
             let y = x - self.dc_x1 + self.dc_r * self.dc_y1;
             self.dc_x1 = x;
             self.dc_y1 = y;
             *o = y as f32;
         }
+        self.end_block();
     }
 
-    /// One internal-rate sample of the whole network.
-    fn tick(&mut self) -> f64 {
+    /// Block-end housekeeping (plan 3): flushes the nodes' state below
+    /// 1e-30 so a host without FTZ never meets denormals there.
+    pub fn end_block(&mut self) {
+        self.vertical.flush_denormals();
+        self.horizontal.flush_denormals();
+        if let Some((_, node, _)) = self.sympathetic.as_mut() {
+            node.flush_denormals();
+        }
+    }
+
+    /// Test hook: poisons one of the voice's strings with a NaN.
+    #[doc(hidden)]
+    pub fn corrupt_voice(&mut self, voice: usize) {
+        if let Some(slot) = self.voice_slots_mut(voice).next() {
+            match slot.model {
+                StringModel::Fdtd => slot.fdtd.corrupt(),
+                StringModel::Waveguide => slot.wave.apply_force(f64::NAN),
+            }
+        }
+    }
+
+    /// The per-instance guard's action: every voice, node and the
+    /// sympathetic string back to rest.
+    fn reset_network(&mut self) {
+        for v in 0..MAX_VOICES {
+            self.kill_voice(v);
+        }
+        self.vertical.reset();
+        self.horizontal.reset();
+        if let (Some((string, node, segment)), Some(spec)) =
+            (self.sympathetic.as_mut(), self.config.sympathetic)
+        {
+            string.configure(&spec.string, 0.5);
+            node.reset();
+            let r = segment.impedance();
+            segment.configure(spec.distance_m, r, self.config.sample_rate);
+        }
+        self.dc_x1 = 0.0;
+        self.dc_y1 = 0.0;
+        self.stats.network_resets += 1;
+    }
+
+    /// One sample of the whole network.
+    pub fn step(&mut self) -> StepOut {
         let k = self.k;
+        self.onsets = 0;
         let (a_v, b_v) = self.vertical.predict();
         let (a_h, b_h) = self.horizontal.predict();
         // displacement() holds (n, n-1); port velocities are centred on n.
@@ -516,26 +754,58 @@ impl Engine {
             if !slot.active {
                 continue;
             }
-            let guard = &mut self.guards[i / MAX_STRINGS];
-            let (f, v) = match slot.model {
+            let voice = i / MAX_STRINGS;
+            let guard = &mut self.guards[voice];
+            let p1 = match slot.model {
                 StringModel::Fdtd => {
                     slot.fdtd.compute_free();
-                    let port = slot.fdtd.contact_port(&slot.spread);
-                    let f = slot.exciter.step(&port, k);
-                    if f != 0.0 {
-                        slot.fdtd.apply_force(&slot.spread, f);
-                    }
-                    let (c, e) = slot.fdtd.port();
-                    slot.port_c = c;
-                    slot.port_e = e;
-                    ports.add_fdtd(c + slot.bridge_offset, e, dp);
-                    (f, port.v_free + port.zeta_v * f)
+                    slot.fdtd.contact_port(&slot.spread)
                 }
                 StringModel::Waveguide => {
                     slot.wave.begin();
-                    let port = slot.wave.contact_port();
-                    let f = slot.exciter.step(&port, k);
-                    slot.wave.apply_force(f);
+                    slot.wave.contact_port()
+                }
+            };
+            slot.secondary.begin();
+            let [c, s] = slot.stroke;
+            let (f, v1, v2) = if s == 0.0 {
+                let f = slot.exciter.step(&p1, k);
+                (f, p1.v_free + p1.zeta_v * f, 0.0)
+            } else {
+                let p2 = slot.secondary.contact_port();
+                let f = slot.exciter.step(&stroke_port(c, s, &p1, &p2), k);
+                (
+                    f,
+                    p1.v_free + p1.zeta_v * c * f,
+                    p2.v_free + p2.zeta_v * s * f,
+                )
+            };
+            let pushing = f != 0.0;
+            if pushing && !slot.was_pushing {
+                self.onsets |= 1 << voice;
+            }
+            slot.was_pushing = pushing;
+            if pushing {
+                let w = [k * c * f * v1, k * s * f * v2];
+                slot.exciter_work[0] += w[0];
+                slot.exciter_work[1] += w[1];
+                guard.add_work(w[0] + w[1]);
+                if s != 0.0 {
+                    slot.secondary.apply_force(s * f);
+                }
+            }
+            match slot.model {
+                StringModel::Fdtd => {
+                    if pushing {
+                        slot.fdtd.apply_force(&slot.spread, c * f);
+                    }
+                    let (pc, e) = slot.fdtd.port();
+                    slot.port_c = pc;
+                    slot.port_e = e;
+                    ports.add_fdtd(pc + slot.bridge_offset, e, dp);
+                }
+                StringModel::Waveguide => {
+                    slot.wave.apply_force(c * f);
                     ports.add_wave(
                         slot.wave.bridge_incoming(),
                         slot.wave.impedance(),
@@ -543,16 +813,7 @@ impl Engine {
                         u_prev,
                         k,
                     );
-                    (f, port.v_free + port.zeta_v * f)
                 }
-            };
-            guard.add_work(k * f * v);
-            slot.secondary.begin();
-            if f != 0.0 && slot.secondary_gain > 0.0 {
-                let fs = f * slot.secondary_gain;
-                let sp = slot.secondary.contact_port();
-                slot.secondary.apply_force(fs);
-                guard.add_work(k * fs * (sp.v_free + sp.zeta_v * fs));
             }
             ports.add_wave(
                 slot.secondary.bridge_incoming(),
@@ -571,6 +832,12 @@ impl Engine {
         }
 
         let (u, force) = ports.solve([a_v, a_h], [b_v, b_h]);
+        if !(u[0].is_finite() && u[1].is_finite() && force[0].is_finite() && force[1].is_finite()) {
+            // Per-instance guard (plan 5): a non-finite value would reach
+            // every voice through the shared node.
+            self.reset_network();
+            return StepOut::default();
+        }
         self.vertical.commit(force[0]);
         self.horizontal.commit(force[1]);
         let v_primary = bridge::port_velocity(dp, u, u_prev, k);
@@ -618,13 +885,27 @@ impl Engine {
             sym_velocity = v_far;
         }
 
+        for v in 0..MAX_VOICES {
+            if self.voice_fade[v] > 0 {
+                self.voice_fade[v] -= 1;
+                if self.voice_fade[v] == 0 {
+                    self.kill_voice(v);
+                }
+            }
+        }
+
         self.guard_phase += 1;
         if self.guard_phase >= GUARD_BLOCK {
             self.guard_phase = 0;
             self.check_guards();
         }
 
-        self.vertical.velocity() + HORIZONTAL_RADIATION * self.horizontal.velocity() + sym_velocity
+        StepOut {
+            velocity: self.vertical.velocity()
+                + HORIZONTAL_RADIATION * self.horizontal.velocity()
+                + sym_velocity,
+            force: force[0],
+        }
     }
 
     fn check_guards(&mut self) {
@@ -632,20 +913,21 @@ impl Engine {
             if !self.voice_active[voice] {
                 continue;
             }
-            let stored: f64 = self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS]
-                .iter()
-                .filter(|s| s.active)
-                .map(|s| s.energy())
-                .sum();
-            // Phase 0 only counts trips; the plugin fades and resets.
-            self.guards[voice].check(stored);
-            let slots = &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS];
+            let slots = &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS];
+            let stored: f64 = slots.iter().filter(|s| s.active).map(|s| s.energy()).sum();
             let exciting = slots.iter().any(|s| s.active && s.exciter.is_active());
-            if self.voice_released[voice] && !exciting && stored < SILENCE_J {
-                for s in slots {
-                    s.active = false;
-                }
-                self.voice_active[voice] = false;
+            // A fading voice is being scaled down on purpose (and ends in
+            // a few ms): only non-finite energy counts there.
+            let tripped = if self.voice_fade[voice] > 0 {
+                !stored.is_finite()
+            } else {
+                self.guards[voice].check(stored)
+            };
+            // A trip resets the voice; a released voice that has rung out
+            // retires.
+            let rung_out = self.voice_released[voice] && !exciting && stored < SILENCE_J;
+            if tripped || rung_out {
+                self.kill_voice(voice);
             }
         }
     }

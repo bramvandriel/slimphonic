@@ -21,12 +21,78 @@ use delay_line::{DelayLine, FirstOrderAllpass};
 
 use crate::exciters::ContactPort;
 use crate::fdtd_string::StringParams;
-use crate::units;
+use crate::units::{self, LossRates};
 
 /// Stiffness allpass sections (plan 4.4).
 const DISPERSION_SECTIONS: usize = 4;
 /// Highest partial the loss and dispersion designs match.
 const MATCH_PARTIAL: f64 = 8.0;
+/// Most negative loss-filter pole (the darkest loop it can make).
+const MIN_LOSS_POLE: f64 = -0.95;
+/// A held note's Damping/Brightness may move the loss filter's phase
+/// delay at f0 by this much (samples) and still retune exactly: the line
+/// lengths leave that room for the lossiest setting the knobs reach
+/// (Damping 0.2 s, Brightness 0), capped here because a longer tuning
+/// allpass sharpens the upper partials. Beyond it a held note goes
+/// sharp by the remainder.
+const RETUNE_HEADROOM_SAMPLES: f64 = 4.5;
+/// The knobs' lossiest setting (Damping's minimum, s).
+const LOSSIEST_T60_S: f64 = 0.2;
+
+/// Phase delay of the whole dispersion chain with coefficient `a`.
+fn chain_delay(a: f64, w: f64) -> f64 {
+    DISPERSION_SECTIONS as f64 * FirstOrderAllpass::phase_delay(a, w)
+}
+
+/// The dispersion chain's coefficient: its extra delay at `w1` over `wm`
+/// is `needed`, and its delay at `w1` stays within `budget`. The delay
+/// difference rises monotonically as `a` falls from 0, so a safeguarded
+/// secant (Illinois regula falsi) on [-0.95, 0] converges in a few steps
+/// instead of a 50-step bisection.
+fn dispersion_coefficient(needed: f64, budget: f64, w1: f64, wm: f64) -> f64 {
+    let excess = |a: f64| chain_delay(a, w1) - chain_delay(a, wm) - needed;
+    let (mut lo, mut hi) = (-0.95f64, 0.0f64);
+    let (mut f_lo, mut f_hi) = (excess(lo), excess(hi));
+    let mut a = if f_lo <= 0.0 {
+        lo // even the strongest chain falls short: use it
+    } else {
+        let mut a = hi;
+        let mut side = 0i8;
+        for _ in 0..12 {
+            a = (lo * f_hi - hi * f_lo) / (f_hi - f_lo);
+            let f = excess(a);
+            if f.abs() < 1e-6 {
+                break;
+            }
+            if f > 0.0 {
+                lo = a;
+                f_lo = f;
+                if side == -1 {
+                    f_hi *= 0.5;
+                }
+                side = -1;
+            } else {
+                hi = a;
+                f_hi = f;
+                if side == 1 {
+                    f_lo *= 0.5;
+                }
+                side = 1;
+            }
+        }
+        a
+    };
+    // The budget caps the chain's own delay at w1: Thiran's estimate for
+    // the per-section delay, polished by the allpass's own solver.
+    if chain_delay(a, w1) > budget {
+        let per_section = (budget / DISPERSION_SECTIONS as f64).max(0.05);
+        a = a.max(FirstOrderAllpass::coefficient_for_phase_delay(
+            per_section,
+            w1,
+        ));
+    }
+    a
+}
 
 /// Bank's one-pole loss filter `H(z) = b / (1 + a z^-1)`, `b = g (1 + a)`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,10 +117,12 @@ impl LossFilter {
             let disc = (qb * qb - 4.0 * qa * qa).max(0.0).sqrt();
             let r1 = (-qb + disc) / (2.0 * qa);
             let r2 = (-qb - disc) / (2.0 * qa);
-            [r1, r2]
-                .into_iter()
-                .find(|r| (-0.999..=0.0).contains(r))
-                .unwrap_or(0.0)
+            // The roots multiply to 1: take the one inside the unit circle.
+            // Past the matchable range (a very lossy, very dark loop) it
+            // falls below -1; clamping keeps the lowpass instead of
+            // dropping it (the first version fell back to a = 0).
+            let inside = if r1.abs() <= r2.abs() { r1 } else { r2 };
+            inside.clamp(MIN_LOSS_POLE, 0.0)
         };
         let g = (g1 * (1.0 + 2.0 * a * c1 + a * a).sqrt() / (1.0 + a)).min(1.0 - 1e-9);
         let b = g * (1.0 + a);
@@ -108,12 +176,21 @@ pub struct WaveguideString {
     tension: f64,
     length: f64,
     position: f64,
+    /// Loop design kept for runtime retuning (`set_loss`).
+    w1: f64,
+    wm: f64,
+    match_partial: f64,
+    a_disp: f64,
+    lines: f64,
+    /// Gains on the writes into the n1- and n2-long lines: rho^n1 and
+    /// rho^n2 for a per-sample fade factor rho (1 except while fading).
+    damping: [f32; 2],
 }
 
 impl WaveguideString {
     /// Lines long enough for a 20 Hz loop at `f_int`; sized once.
     pub fn new(f_int: f64) -> Self {
-        let cap = (f_int / (2.0 * units::MIN_F0_HZ)) as usize + 8;
+        let cap = units::max_string_samples(f_int);
         Self {
             to_junction: DelayLine::new(cap),
             to_bridge: DelayLine::new(cap),
@@ -136,6 +213,12 @@ impl WaveguideString {
             tension: 1.0,
             length: 1.0,
             position: 0.5,
+            w1: 0.1,
+            wm: 0.8,
+            match_partial: MATCH_PARTIAL,
+            a_disp: 0.0,
+            lines: 4.0,
+            damping: [1.0; 2],
         }
     }
 
@@ -144,52 +227,44 @@ impl WaveguideString {
     pub fn configure(&mut self, p: &StringParams, position: f64) {
         let fs = 1.0 / self.k;
         let f0 = p.f0.max(units::MIN_F0_HZ);
-        let b = p.stiffness;
-        let loss = p.loss();
+        let b = p.stiffness.max(0.0);
         let partial = |n: f64| n * f0 * (1.0 + b * n * n).sqrt() / (1.0 + b).sqrt();
         // Highest matched partial must sit below 0.45 fs.
         let mut m = MATCH_PARTIAL;
         while m > 2.0 && partial(m) > 0.45 * fs {
             m -= 1.0;
         }
-        let w1 = 2.0 * PI * partial(1.0) / fs;
-        let wm = 2.0 * PI * partial(m) / fs;
-        // Loop gain per round trip (n / f_n seconds) at each partial.
-        let g1 = (-loss.rate(1.0) / partial(1.0)).exp();
-        let gm = (-loss.rate(m) * m / partial(m)).exp();
-        self.loss = LossFilter::design(g1, w1, gm, wm);
+        self.w1 = 2.0 * PI * partial(1.0) / fs;
+        self.wm = 2.0 * PI * partial(m) / fs;
+        self.match_partial = m;
+        self.loss = self.loss_design(&p.loss());
+        let (w1, wm) = (self.w1, self.wm);
         let a_loss = self.loss.a as f64;
         let loss_delay = |w: f64| LossFilter::phase_delay(a_loss, w);
 
         let period = 2.0 * PI / w1;
         let dispersion_needed = period - 2.0 * PI * m / wm - (loss_delay(w1) - loss_delay(wm));
-        let sections = DISPERSION_SECTIONS as f64;
-        let chain_delay = |a: f64, w: f64| sections * FirstOrderAllpass::phase_delay(a, w);
         // The chain may not eat the loop: keep >= 4 samples of line and
         // the tuning allpass's minimum fraction.
         let budget = period - loss_delay(w1) - 4.6;
-        let mut a_disp = 0.0;
-        if dispersion_needed > 0.0 {
-            let (mut lo, mut hi) = (-0.95f64, 0.0f64);
-            for _ in 0..50 {
-                let mid = 0.5 * (lo + hi);
-                let diff = chain_delay(mid, w1) - chain_delay(mid, wm);
-                if diff > dispersion_needed || chain_delay(mid, w1) > budget {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            a_disp = hi;
-        }
+        let a_disp = if dispersion_needed > 0.0 {
+            dispersion_coefficient(dispersion_needed, budget, w1, wm)
+        } else {
+            0.0
+        };
+        self.a_disp = a_disp;
         for ap in &mut self.dispersion {
             *ap = FirstOrderAllpass::new(a_disp as f32);
         }
         let needed = period - chain_delay(a_disp, w1) - loss_delay(w1);
-        let lines = (2.0 * ((needed - 0.6) / 2.0).floor()).max(4.0);
-        let fraction = needed - lines;
+        let lossiest = self.loss_design(&LossRates::from_t60(LOSSIEST_T60_S, 0.0));
+        let headroom = (LossFilter::phase_delay(lossiest.a as f64, w1) - loss_delay(w1))
+            .clamp(0.0, RETUNE_HEADROOM_SAMPLES);
+        let lines = (2.0 * ((needed - headroom - 0.6) / 2.0).floor()).max(4.0);
+        self.lines = lines;
         self.tuning = FirstOrderAllpass::new(FirstOrderAllpass::coefficient_for_phase_delay(
-            fraction, w1,
+            needed - lines,
+            w1,
         ) as f32);
         let half = (lines / 2.0) as usize;
         self.n1 = ((position * half as f64).round() as usize).clamp(1, half - 1);
@@ -198,6 +273,7 @@ impl WaveguideString {
         self.tension = p.tension;
         self.length = p.length();
         self.position = self.n1 as f64 / half as f64;
+        self.damping = [1.0; 2];
         for line in [
             &mut self.to_junction,
             &mut self.to_bridge,
@@ -209,6 +285,50 @@ impl WaveguideString {
         self.junction_force = 0.0;
         self.junction_u = 0.0;
         self.junction_u_prev = 0.0;
+    }
+
+    /// Bank's loss filter for `loss` at this loop's matched partials.
+    fn loss_design(&self, loss: &LossRates) -> LossFilter {
+        let (w1, wm, m) = (self.w1, self.wm, self.match_partial);
+        let fs = 1.0 / self.k;
+        let (f1, fm) = (w1 * fs / (2.0 * PI), wm * fs / (2.0 * PI));
+        // Loop gain per round trip (n / f_n seconds) at each partial.
+        let g1 = (-loss.rate(1.0) / f1).exp();
+        let gm = (-loss.rate(m) * m / fm).exp();
+        LossFilter::design(g1, w1, gm, wm)
+    }
+
+    /// Runtime loss change on a held note (Damping, Brightness, the
+    /// Release damper): redesigns the loss filter and retunes through
+    /// the tuning allpass, keeping the lines and every filter's state. If
+    /// the new loss filter's phase delay would need more retuning than
+    /// the allpass can give, the pitch drifts by the remainder rather
+    /// than the loop length jumping. The stored energy's definition
+    /// changes with the coefficients: the caller accounts for it.
+    pub fn set_loss(&mut self, loss: &LossRates) {
+        let new = self.loss_design(loss);
+        self.loss.b = new.b;
+        self.loss.a = new.a;
+        self.loss.storage = new.storage;
+        let w1 = self.w1;
+        let needed = 2.0 * PI / w1
+            - chain_delay(self.a_disp, w1)
+            - LossFilter::phase_delay(new.a as f64, w1);
+        let fraction = (needed - self.lines).max(0.05);
+        self.tuning
+            .set_coefficient(FirstOrderAllpass::coefficient_for_phase_delay(fraction, w1) as f32);
+    }
+
+    /// Every wave loses a factor `rho` (<= 1) per sample in flight from
+    /// now on: a passive fade whose time does not depend on the pitch
+    /// (a stolen voice's 5 ms fade, plan 4.1). Each line is written once
+    /// per passage, so a line of length n gets rho^n on its write.
+    pub fn set_fade(&mut self, rho: f64) {
+        let rho = rho.clamp(0.0, 1.0);
+        self.damping = [
+            rho.powi(self.n1 as i32) as f32,
+            rho.powi(self.n2 as i32) as f32,
+        ];
     }
 
     /// Wave impedance R = sqrt(T mu) (kg/s).
@@ -271,11 +391,12 @@ impl WaveguideString {
         let phi = self.junction_force / (2.0 * self.impedance);
         let right = self.at_junction_r as f64 + phi;
         let left = self.at_junction_l as f64 + phi;
+        let [g1, g2] = self.damping;
         self.to_junction
-            .write((v_bridge - self.at_bridge as f64) as f32);
-        self.to_bridge.write(left as f32);
-        self.to_nut.write(right as f32);
-        self.from_nut.write(self.nut_out);
+            .write(g1 * (v_bridge - self.at_bridge as f64) as f32);
+        self.to_bridge.write(g1 * left as f32);
+        self.to_nut.write(g2 * right as f32);
+        self.from_nut.write(g2 * self.nut_out);
         self.junction_u_prev = self.junction_u;
         self.junction_u += self.k * (self.at_junction_r as f64 + self.at_junction_l as f64 + phi);
         self.junction_force = 0.0;
@@ -318,6 +439,7 @@ mod tests {
         let mut s = WaveguideString::new(48_000.0);
         s.configure(&params(220.0, 0.0005), 0.2);
         let mut last = f64::INFINITY;
+        let mut window_peak = f64::INFINITY;
         for i in 0..48_000 {
             s.begin();
             if i < 10 {
@@ -325,10 +447,55 @@ mod tests {
             }
             s.finish(0.0);
             let e = s.energy();
+            // Per sample, only f32 rounding of the in-flight waves (zero
+            // mean, ~1e-8 relative); the first version allowed 1e-6/sample,
+            // i.e. ~5 %/s of systematic growth.
             if i >= 10 {
-                assert!(e <= last * (1.0 + 1e-6), "sample {i}: {e} > {last}");
+                assert!(e <= last * (1.0 + 1e-7), "sample {i}: {e} > {last}");
+            }
+            // No systematic growth: each 10 ms window's peak energy is
+            // below the previous one's.
+            if i >= 10 && i % 480 == 10 {
+                assert!(e < window_peak, "sample {i}: {e} >= {window_peak}");
+                window_peak = e;
             }
             last = e;
         }
+    }
+
+    /// A runtime loss change tunes the loop like a fresh note-on with that
+    /// loss would (the tuning allpass absorbs the loss filter's new phase
+    /// delay).
+    #[test]
+    fn set_loss_retunes_instead_of_detuning() {
+        let fs = 48_000.0;
+        let f0 = 220.0;
+        let (t60, brightness) = (0.5, 0.1);
+        let pitch = |change: bool| {
+            let mut s = WaveguideString::new(fs);
+            let mut p = params(f0, 0.0005);
+            if change {
+                s.configure(&p, 0.2);
+                s.set_loss(&LossRates::from_t60(t60, brightness));
+            } else {
+                p.t60 = t60;
+                p.brightness = brightness;
+                s.configure(&p, 0.2);
+            }
+            let mut out = vec![0.0f32; 24_000];
+            for (i, o) in out.iter_mut().enumerate() {
+                s.begin();
+                if i < 10 {
+                    s.apply_force(0.1);
+                }
+                *o = s.bridge_incoming() as f32;
+                s.finish(0.0);
+            }
+            crate::analysis::peak_frequency(&out[2_000..], fs, f0, 0.02)
+        };
+        let (a, b) = (pitch(true), pitch(false));
+        println!("set_loss {a:.3} Hz, fresh {b:.3} Hz");
+        let cents = crate::units::cents(a / b).abs();
+        assert!(cents < 1.0, "{cents} cents");
     }
 }

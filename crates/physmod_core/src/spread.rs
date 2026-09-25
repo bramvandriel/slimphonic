@@ -21,6 +21,9 @@ impl Spread {
     /// never shares a point with a boundary or a node connection.
     pub fn at(x: f64, n: usize, lo: usize, hi: usize) -> Self {
         debug_assert!(hi >= lo + 3);
+        // A non-finite position (never produced by a knob, but FFI- or
+        // automation-sourced values are not trusted) lands mid-string.
+        let x = if x.is_finite() { x } else { 0.5 };
         let pos = (x * n as f64).clamp(lo as f64 + 1.0, hi as f64 - 1.0 - 1e-9);
         let i = pos.floor() as usize;
         let f = pos - i as f64;
@@ -87,7 +90,7 @@ mod tests {
     #[test]
     fn support_stays_inside_the_allowed_range() {
         let n = 12;
-        for &x in &[0.0, 0.01, 0.5, 0.99, 1.0] {
+        for &x in &[0.0, 0.01, 0.5, 0.99, 1.0, f64::NAN, f64::INFINITY] {
             let s = Spread::at(x, n, 1, n - 1);
             assert!(s.start >= 1 && s.start + 3 < n, "x {x}: {s:?}");
         }

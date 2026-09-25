@@ -56,19 +56,15 @@ pub fn bow_note(
     )
 }
 
-/// Engine config at `FS` with the oversampling the FDTD bandwidth rule
-/// asks for at `f0` (1 if the note would fall back to the waveguide).
-pub fn config_for(template: Template, string: &StringParams) -> EngineConfig {
-    let mut c = EngineConfig::new(FS, template);
-    c.oversampling = units::choose_oversampling(
-        string.f0,
-        string.stiffness,
-        string.bend_range,
-        string.loss().sigma1,
-        FS,
-    )
-    .unwrap_or(1) as usize;
-    c
+/// Engine config at `FS`. (No oversampling since plan 21.3; a note the
+/// FDTD grid cannot resolve plays on the waveguide.)
+pub fn config_for(template: Template, _string: &StringParams) -> EngineConfig {
+    EngineConfig::new(FS, template)
+}
+
+/// Whether the Init-like string `s` stays on FDTD at `FS`.
+pub fn stays_fdtd(s: &StringParams) -> bool {
+    units::fdtd_fits(s.f0, s.stiffness, s.bend_range, s.loss().sigma1, FS)
 }
 
 pub fn render(config: EngineConfig, note: &NoteSpec, seconds: f64) -> (Vec<f32>, Engine) {
