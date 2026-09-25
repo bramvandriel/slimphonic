@@ -20,6 +20,7 @@ use std::time::Instant;
 
 use physmod_core::analysis;
 use physmod_core::bridge::{ModalNode, PortSums, StringScale, Template, WOOD_WAVE_SPEED};
+use physmod_core::cost;
 use physmod_core::defaults;
 use physmod_core::engine::{
     Engine, EngineConfig, EngineStats, ExciterSpec, NoteSpec, StringModel, SympatheticSpec,
@@ -27,6 +28,7 @@ use physmod_core::engine::{
 use physmod_core::exciters::bow::FrictionParams;
 use physmod_core::exciters::Collision;
 use physmod_core::fdtd_string::{FdtdString, StringParams};
+use physmod_core::instrument::Instrument;
 use physmod_core::playability::{self, BowModel};
 use physmod_core::units::{self, midi_to_hz};
 use physmod_core::waveguide_string::WaveguideString;
@@ -1114,6 +1116,45 @@ fn cost(out: &Path) {
         txt,
         "Main-node solve (vertical 4 modes + horizontal 4 modes, 3 ports, 2x2 closed form): {:.1} ns/sample",
         dt / 48_000.0 * 1e9
+    );
+    // The instrument as the plugin runs it: the numbers behind cost.rs.
+    let mut per_voice = Vec::new();
+    let _ = writeln!(
+        txt,
+        "\nInstrument (phase 1: waveguide pluck + both polarisations, Rounded node, body, mic):"
+    );
+    for voices in [0usize, 4, 8, 16] {
+        let mut inst = Instrument::new();
+        inst.set_budget_ns_at_48k(1e9);
+        inst.activate(FS, 256);
+        for v in 0..voices {
+            inst.note_on(40 + 2 * v as u8, 0.8, 0);
+        }
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        for _ in 0..100 {
+            inst.process(&mut l, &mut r); // past the plucks' contact
+        }
+        let blocks = (2.0 * FS / 256.0) as usize;
+        let dt = time_it(
+            || {
+                for _ in 0..blocks {
+                    inst.process(&mut l, &mut r);
+                }
+            },
+            1,
+        );
+        let ns = dt * 1e9 / (blocks * 256) as f64;
+        per_voice.push((voices, ns));
+        let _ = writeln!(txt, "  {voices:>2} sustained voices: {ns:.1} ns per sample");
+    }
+    let idle = per_voice[0].1;
+    let (n, full) = per_voice[per_voice.len() - 1];
+    let _ = writeln!(
+        txt,
+        "  -> network {idle:.0} ns, {:.0} ns per voice; cost.rs has network {} ns, voice {} ns",
+        (full - idle) / n as f64,
+        cost::NETWORK_NS,
+        cost::voice_ns(1, 0, false),
     );
     let _ = writeln!(
         txt,

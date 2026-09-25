@@ -1,8 +1,10 @@
 //! Physical-modelling DSP core for Slim Luthier (plan
 //! `20260925.Luthier.md`): f64 FDTD stiff strings in physical units,
 //! f32 waveguide strings for the Eco tier / second polarisation /
-//! sympathetic strings, pluck/hammer/bow exciters, and the passive
-//! bridge network they all couple through. Pure DSP — no CLAP, no UI.
+//! sympathetic strings, pluck/hammer/bow exciters, the passive bridge
+//! network they all couple through, and (`instrument`) the playable
+//! instrument on top: voices, parameters, body, mic. Pure DSP — no CLAP,
+//! no UI.
 //!
 //! Real-time rules: everything is sized at construction (`Engine::new`,
 //! `FdtdString::new`, ...); per-sample and per-block paths never
@@ -11,13 +13,18 @@
 
 pub mod analysis;
 pub mod bridge;
+pub mod cost;
 pub mod defaults;
 pub mod energy;
 pub mod engine;
 pub mod exciters;
 pub mod fdtd_string;
+pub mod instrument;
+pub mod mechanics;
+pub mod mics;
+pub mod modal_bank;
+pub mod params;
 pub mod playability;
-pub mod resonator;
 pub mod spread;
 pub mod units;
 pub mod waveguide_string;

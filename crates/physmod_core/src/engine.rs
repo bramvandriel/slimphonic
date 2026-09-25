@@ -559,6 +559,21 @@ impl Engine {
         }
     }
 
+    /// The Gated damper on a released voice (phase 1's stand-in for the
+    /// damper object, plan 4.4): every wave loses `rho` per sample in
+    /// flight, on top of the string's own loss. Broadband, so it needs no
+    /// retune; passive, so the guard's balance still holds.
+    pub fn set_voice_damper(&mut self, voice: usize, rho: f64) {
+        if self.voice_fade[voice] > 0 {
+            return; // a steal fade is already faster
+        }
+        for slot in self.voice_slots_mut(voice) {
+            slot.fdtd.set_fade(rho);
+            slot.wave.set_fade(rho);
+            slot.secondary.set_fade(rho);
+        }
+    }
+
     /// Frees a voice at once (no fade): a guard trip or a hard steal.
     pub fn kill_voice(&mut self, voice: usize) {
         for s in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {

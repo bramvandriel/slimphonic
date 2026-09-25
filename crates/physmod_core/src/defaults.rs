@@ -20,8 +20,12 @@ pub const HAMMER_MASS_A4_KG: f64 = 0.006;
 /// *Hardness* default: force at 1 mm, N (log knob 20..400, mid ~90).
 pub const HAMMER_F1MM_N: f64 = 80.0;
 pub const HAMMER_FELT: f64 = 0.5;
-/// Pick protrusion at A4 (m); P(f0) = P_A4 (440 / f0)^0.5.
+/// Pick protrusion at A4 (m); P(f0) = P_A4 (440 / f0)^PROTRUSION_SLOPE.
 pub const PROTRUSION_A4_M: f64 = 0.002;
+/// The pick's voicing law exponent (plan 4.2 proposed 0.5). Measured by
+/// test 3 on the waveguide pluck: 0.5 left the bass 7.5 dB louder than
+/// the treble in bridge-force RMS, 0.3 keeps MIDI 36..96 within 2.4 dB.
+pub const PROTRUSION_SLOPE: f64 = 0.3;
 pub const PICK_STIFFNESS_N_PER_M: f64 = 1500.0;
 /// Pick position (Init: 0.18 L).
 pub const PICK_POSITION: f64 = 0.18;
@@ -76,7 +80,7 @@ pub fn hammer(f0: f64, velocity: u8) -> HammerParams {
 
 pub fn plectrum(f0: f64, velocity: u8) -> PlectrumParams {
     PlectrumParams {
-        protrusion: PROTRUSION_A4_M * (440.0 / f0).powf(0.5),
+        protrusion: PROTRUSION_A4_M * (440.0 / f0).powf(PROTRUSION_SLOPE),
         stiffness: PICK_STIFFNESS_N_PER_M,
         hand_velocity: pick_velocity(velocity),
     }

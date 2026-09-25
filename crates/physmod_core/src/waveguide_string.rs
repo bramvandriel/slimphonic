@@ -273,6 +273,7 @@ impl WaveguideString {
         self.tension = p.tension;
         self.length = p.length();
         self.position = self.n1 as f64 / half as f64;
+
         self.damping = [1.0; 2];
         for line in [
             &mut self.to_junction,
@@ -361,11 +362,17 @@ impl WaveguideString {
         self.nut_out = -self.tuning.tick(x);
     }
 
+    /// The junction as a contact partner. Its displacement is integrated
+    /// centred, u(n+1) = u(n-1) + 2k v(n), so a collision solved against
+    /// it (whose energy step uses u(n+1) - u(n-1)) takes exactly the power
+    /// f v(n) the junction receives. With a forward integral the two
+    /// differed by f (v(n) - v(n-1)) / 2 per sample, which a long, slow
+    /// pick push accumulated into a pluck many times too loud.
     pub fn contact_port(&self) -> ContactPort {
         let w = self.at_junction_r as f64 + self.at_junction_l as f64;
-        let zeta_u = self.k / (2.0 * self.impedance);
+        let zeta_u = self.k / self.impedance;
         ContactPort {
-            u_free: self.junction_u + self.k * w,
+            u_free: self.junction_u_prev + 2.0 * self.k * w,
             u_now: self.junction_u,
             u_prev: self.junction_u_prev,
             zeta_u,
@@ -397,8 +404,10 @@ impl WaveguideString {
         self.to_bridge.write(g1 * left as f32);
         self.to_nut.write(g2 * right as f32);
         self.from_nut.write(g2 * self.nut_out);
+        let next = self.junction_u_prev
+            + 2.0 * self.k * (self.at_junction_r as f64 + self.at_junction_l as f64 + phi);
         self.junction_u_prev = self.junction_u;
-        self.junction_u += self.k * (self.at_junction_r as f64 + self.at_junction_l as f64 + phi);
+        self.junction_u = next;
         self.junction_force = 0.0;
     }
 

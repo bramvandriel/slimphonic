@@ -14,6 +14,8 @@ use physmod_core::engine::{
     Engine, EngineConfig, ExciterSpec, NoteSpec, StringModel, SympatheticSpec,
 };
 use physmod_core::exciters::bow::FrictionParams;
+use physmod_core::instrument::Instrument;
+use physmod_core::params;
 
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
@@ -143,4 +145,49 @@ fn test_13_process_path_does_not_allocate() {
     let _ = engine.stats();
     let _ = engine.total_energy();
     assert_eq!(allocations() - before, 0, "the per-block path allocated");
+}
+
+/// Test 13 on the plugin's path: after `activate`, notes (past the
+/// polyphony, so voices are stolen and spare slots cut short), parameter
+/// changes at frame offsets, releases, a voice retiring and a network
+/// reset — none of it allocates.
+#[test]
+fn test_13_instrument_path_does_not_allocate() {
+    let mut inst = Instrument::new();
+    inst.activate(48_000.0, 256);
+    let mut l = vec![0.0f32; 256];
+    let mut r = vec![0.0f32; 256];
+    // Warm up: the first process after activate touches nothing new, but
+    // keep the measurement to steady-state calls.
+    inst.process(&mut l, &mut r);
+    let before = allocations();
+    for block in 0..200u32 {
+        if block < 30 {
+            inst.note_on(30 + block as u8, 0.4 + 0.02 * block as f64, block * 7 % 256);
+            inst.set_param_at(params::DAMPING, 1.0 + block as f64 * 0.1, 64);
+            inst.set_param_at(params::OUTPUT, -3.0, 128);
+        }
+        if block == 40 {
+            inst.all_notes_off(0);
+        }
+        if block == 60 {
+            inst.note_on(60, 0.9, 0);
+        }
+        if block == 70 {
+            inst.corrupt_a_voice();
+        }
+        if block == 80 {
+            inst.note_on(62, 0.9, 10);
+            inst.note_off(62, 200);
+        }
+        inst.process(&mut l, &mut r);
+    }
+    let _ = inst.readouts();
+    assert_eq!(
+        allocations() - before,
+        0,
+        "the instrument's block path allocated"
+    );
+    assert_eq!(inst.readouts().engine.network_resets, 1);
+    assert!(l.iter().all(|v| v.is_finite()));
 }
