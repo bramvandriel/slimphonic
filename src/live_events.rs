@@ -14,7 +14,7 @@
 //! Producers (MIDI thread, GUI) are serialized among themselves by a
 //! small mutex that the audio thread never takes. The consumer role
 //! belongs to whoever holds `TrackHandle::instrument`: the callback
-//! normally, or a GUI-side `reset_instrument`/`stop_all_notes` that
+//! normally, or a GUI-side `reset_instrument` that
 //! discards stale events under that same lock.
 
 use crate::lock::LockIgnorePoison;

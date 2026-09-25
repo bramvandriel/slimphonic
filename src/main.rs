@@ -1293,7 +1293,7 @@ impl SlimphonicApp {
 
     /// Releases every note the computer keyboard currently holds on
     /// `track` (`plans/20260923.ComputerKeyboardAsMidi.md`) -- not the
-    /// bigger-hammer `TrackHandle::stop_all_notes`, which would also
+    /// bigger-hammer `TrackHandle::reset_instrument`, which would also
     /// cut off a real MIDI keyboard's or a playing clip's own notes on
     /// that track. Called when the toggle switches off, the selected
     /// track changes mid-hold, or the main window loses keyboard focus.
@@ -1471,11 +1471,6 @@ impl eframe::App for SlimphonicApp {
             }
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
-            // On a loop wrap send note-offs, not a full instrument reset: a
-            // reset hard-cuts evolving pads every pass.
-            if audio.take_loop_wrapped() {
-                audio.stop_all_notes();
-            }
         }
         self.check_audio_watchdog();
         self.check_realtime_status();

@@ -806,29 +806,6 @@ impl TrackHandle {
         }
     }
 
-    /// Note-offs for everything held, *without* `Instrument::reset` — used
-    /// on a loop wrap so an evolving pad or long release keeps running
-    /// naturally instead of snapping to its startup state every pass.
-    pub fn stop_all_notes(&self) {
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            self.live_events.discard_all();
-            for (note, cell) in self.active_notes.iter().enumerate() {
-                if cell.load(Ordering::Relaxed) {
-                    instrument.note_off(note as u8);
-                }
-            }
-            if let Some(clap_instrument) = instrument
-                .as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapInstrument>()
-            {
-                clap_instrument.flush_pending_events();
-            }
-        }
-        for cell in &self.active_notes {
-            cell.store(false, Ordering::Relaxed);
-        }
-    }
-
     /// Loads `buffer` into the instrument via `clap.state` (the bundled
     /// Sampler); `false` if the plugin has no state extension. Main thread
     /// only.
@@ -1179,9 +1156,6 @@ pub struct AudioEngine {
     /// it stops moving (an unrecovered ALSA underrun, observed live).
     heartbeat: Arc<AtomicU64>,
     dropouts: Arc<DropoutCounters>,
-    /// Set by the callback on a loop wrap; the GUI sends note-offs (a
-    /// CLAP main-thread call) in response.
-    loop_wrapped: Arc<AtomicBool>,
     /// The Browser's sample-audition voice.
     preview: Arc<PreviewPlayer>,
     /// Whether the top bar's metronome toggle is on -- clicked on every
@@ -1196,7 +1170,7 @@ pub struct AudioEngine {
     count_in_elapsed_samples: Arc<AtomicU32>,
     /// Set once by the callback when a count-in finishes; the GUI polls
     /// and clears it (`take_count_in_finished`), then starts playback for
-    /// real -- same shape as `loop_wrapped`.
+    /// real.
     count_in_finished: Arc<AtomicBool>,
 }
 
@@ -1244,7 +1218,6 @@ impl AudioEngine {
         let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let heartbeat = Arc::new(AtomicU64::new(0));
         let dropouts = Arc::new(DropoutCounters::default());
-        let loop_wrapped = Arc::new(AtomicBool::new(false));
         let preview = Arc::new(PreviewPlayer::new());
         let metronome_enabled = Arc::new(AtomicBool::new(false));
         let count_in_target_samples = Arc::new(AtomicU32::new(0));
@@ -1281,7 +1254,6 @@ impl AudioEngine {
             heartbeat.clone(),
             dropouts.clone(),
             pending_seek.clone(),
-            loop_wrapped.clone(),
             preview.clone(),
             metronome_enabled.clone(),
             count_in_target_samples.clone(),
@@ -1320,7 +1292,6 @@ impl AudioEngine {
             pending_seek,
             heartbeat,
             dropouts,
-            loop_wrapped,
             preview,
             metronome_enabled,
             count_in_target_samples,
@@ -1337,12 +1308,6 @@ impl AudioEngine {
     /// See `PreviewPlayer::play_stream`.
     pub fn preview_play_stream(&self, stream: Arc<PreviewStream>) {
         self.preview.play_stream(stream);
-    }
-
-    /// Whether the playhead wrapped since last asked (cleared on read).
-    /// The GUI answers with `stop_all_notes`.
-    pub fn take_loop_wrapped(&self) -> bool {
-        self.loop_wrapped.swap(false, Ordering::Relaxed)
     }
 
     /// See `heartbeat`.
@@ -1439,7 +1404,6 @@ impl AudioEngine {
             self.heartbeat.clone(),
             self.dropouts.clone(),
             self.pending_seek.clone(),
-            self.loop_wrapped.clone(),
             self.preview.clone(),
             self.metronome_enabled.clone(),
             self.count_in_target_samples.clone(),
@@ -1526,9 +1490,8 @@ impl AudioEngine {
             .store(bar_samples, Ordering::Release);
     }
 
-    /// Whether a count-in just finished, cleared on read -- same shape as
-    /// `take_loop_wrapped`. The GUI's response is simply to start
-    /// playback for real (`set_playing(true)`).
+    /// Whether a count-in just finished, cleared on read. The GUI's
+    /// response is simply to start playback for real (`set_playing(true)`).
     pub fn take_count_in_finished(&self) -> bool {
         self.count_in_finished.swap(false, Ordering::Relaxed)
     }
@@ -1540,17 +1503,6 @@ impl AudioEngine {
             let tracks = self.tracks.lock_ignore_poison();
             for track in tracks.iter() {
                 track.reset_instrument();
-            }
-        }
-    }
-
-    /// Note-offs for everything held, without a DSP reset — the loop-wrap
-    /// case (see `TrackHandle::stop_all_notes`).
-    pub fn stop_all_notes(&self) {
-        {
-            let tracks = self.tracks.lock_ignore_poison();
-            for track in tracks.iter() {
-                track.stop_all_notes();
             }
         }
     }
@@ -1659,7 +1611,6 @@ fn build_stream(
     heartbeat: Arc<AtomicU64>,
     dropouts: Arc<DropoutCounters>,
     pending_seek: Arc<Mutex<Option<u64>>>,
-    loop_wrapped: Arc<AtomicBool>,
     preview: Arc<PreviewPlayer>,
     metronome_enabled: Arc<AtomicBool>,
     count_in_target_samples: Arc<AtomicU32>,
@@ -1774,7 +1725,6 @@ fn build_stream(
                         &automation_tracks,
                         &midi_automation,
                         &pending_seek,
-                        &loop_wrapped,
                         &preview,
                         &metronome_enabled,
                         &count_in_target_samples,
@@ -2073,19 +2023,260 @@ fn queue_onset(
     velocity: u8,
     offset: u32,
     end_sample: i64,
-    block_start: i64,
-    frame_count: usize,
+    segment: &Segment,
 ) {
     let prior_due = track.scheduled_note_off_sample(pitch);
     if prior_due < i64::MAX {
-        note_offs.push((
-            pitch,
-            block_offset(prior_due, block_start, frame_count).min(offset),
-        ));
+        note_offs.push((pitch, segment.offset_of(prior_due).min(offset)));
     }
     track.mark_note_on(pitch);
     track.schedule_note_off(pitch, end_sample);
     note_ons.push((pitch, velocity, offset));
+}
+
+/// One block's clip-note scheduling for one track, sample-accurate.
+///
+/// Without a wrap it is one segment, `[base, base + frames)`. With a loop
+/// wrap at offset `w` (`wrap_at`, see `loop_wrap_offset`) it is:
+/// 1. the segment up to the loop end, `[base, base + w)`, skipped when
+///    `w == 0`;
+/// 2. every note still sounding from clip playback (a scheduled deadline)
+///    cut at `w`. Live keys have no deadline, so a held key keeps sounding
+///    across the wrap;
+/// 3. the segment from the loop start, `[0, frames - w)`, delivered at
+///    offsets `w..`, with no catch-up onsets (nothing before sample 0 can
+///    be owed).
+#[allow(clippy::too_many_arguments)]
+fn schedule_block(
+    track: &TrackHandle,
+    instrument: &mut dyn Instrument,
+    note_offs: &mut Vec<(u8, u32)>,
+    note_ons: &mut Vec<(u8, u8, u32)>,
+    base: i64,
+    frames: usize,
+    wrap_at: Option<u32>,
+    tempo64: f64,
+    sr64: f64,
+) {
+    let Some(w) = wrap_at else {
+        schedule_segment(
+            track, instrument, note_offs, note_ons, base, frames, 0, true, tempo64, sr64,
+        );
+        sweep_note_offs(track, instrument, base, frames, 0);
+        return;
+    };
+    let w_frames = w as usize;
+    if w_frames > 0 {
+        schedule_segment(
+            track, instrument, note_offs, note_ons, base, w_frames, 0, true, tempo64, sr64,
+        );
+        sweep_note_offs(track, instrument, base, w_frames, 0);
+    }
+    for pitch in 0u8..128 {
+        if track.scheduled_note_off_sample(pitch) < i64::MAX {
+            instrument.note_off_at(pitch, w);
+            track.mark_note_off(pitch);
+            track.clear_scheduled_note_off(pitch);
+        }
+    }
+    let rest = frames - w_frames;
+    if rest > 0 {
+        schedule_segment(
+            track, instrument, note_offs, note_ons, 0, rest, w, false, tempo64, sr64,
+        );
+        sweep_note_offs(track, instrument, 0, rest, w);
+    }
+}
+
+/// Onsets of the track's clip notes (MIDI and sample clips) that fall in
+/// the song-time segment `[seg_start, seg_start + seg_len)`, delivered at
+/// `offset_base + (onset - seg_start)` in the block. With `allow_catch_up`,
+/// a note whose start already passed without firing (playback started or
+/// jumped past it, or a tempo change moved it) fires at the segment's
+/// first frame. `seg_len` must be at least 1.
+///
+/// Onsets and their paired note-offs are collected first, then delivered
+/// offs before ons: a pitch still sounding from an earlier note gets that
+/// note's own note-off no later than the new onset. `sweep_note_offs` runs
+/// *after* this, so a note ending in this segment isn't first marked
+/// inactive and then re-fired as a catch-up onset.
+#[allow(clippy::too_many_arguments)]
+fn schedule_segment(
+    track: &TrackHandle,
+    instrument: &mut dyn Instrument,
+    note_offs: &mut Vec<(u8, u32)>,
+    note_ons: &mut Vec<(u8, u8, u32)>,
+    seg_start: i64,
+    seg_len: usize,
+    offset_base: u32,
+    allow_catch_up: bool,
+    tempo64: f64,
+    sr64: f64,
+) {
+    let seg_end = seg_start + seg_len as i64;
+    let segment = Segment {
+        start: seg_start,
+        len: seg_len,
+        offset_base,
+    };
+    note_offs.clear();
+    note_ons.clear();
+
+    if let Ok(notes) = track.midi_notes.try_lock_ignore_poison() {
+        for note in notes.iter() {
+            let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
+            let end_sample = beats_to_sample(
+                note.start_beat as f64 + note.length_beats as f64,
+                tempo64,
+                sr64,
+            );
+            let ordinary_onset = start_sample >= seg_start && start_sample < seg_end;
+            // `!is_note_active` alone decides: it also lets two genuinely
+            // overlapping same-pitch notes both trigger via `ordinary_onset`.
+            let catch_up_onset = allow_catch_up
+                && start_sample < seg_start
+                && end_sample > seg_start
+                && !track.is_note_active(note.note);
+            if ordinary_onset || catch_up_onset {
+                let offset = if ordinary_onset {
+                    segment.offset_of(start_sample)
+                } else {
+                    offset_base
+                };
+                queue_onset(
+                    track,
+                    note_offs,
+                    note_ons,
+                    note.note,
+                    note.velocity,
+                    offset,
+                    end_sample,
+                    &segment,
+                );
+            }
+        }
+    }
+    // Sample-clip playback: the same onset scan, triggering a fixed
+    // note/velocity (see `PlacedSampleNote`) on the bundled Sampler — an
+    // always-empty list on any other track kind.
+    if let Ok(notes) = track.sample_notes.try_lock_ignore_poison() {
+        for note in notes.iter() {
+            let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
+            let end_sample = beats_to_sample(
+                note.start_beat as f64 + note.length_beats as f64,
+                tempo64,
+                sr64,
+            );
+            let ordinary_onset = start_sample >= seg_start && start_sample < seg_end;
+            let catch_up_onset = allow_catch_up
+                && start_sample < seg_start
+                && end_sample > seg_start
+                && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
+            if ordinary_onset || catch_up_onset {
+                // How far into the sample this trigger begins: the clip's
+                // trim, plus — on a catch-up — how far past the clip's
+                // nominal start this segment already is.
+                let extra_beats = if catch_up_onset {
+                    ((seg_start as f64 / sr64 / 60.0 * tempo64) - note.start_beat as f64).max(0.0)
+                } else {
+                    0.0
+                };
+                let offset_beats = note.trim_start_beats as f64 + extra_beats;
+                let offset_fraction = if note.natural_length_beats > 0.0 {
+                    (offset_beats / note.natural_length_beats as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                if let Some(clap_instrument) = instrument
+                    .as_any_mut()
+                    .downcast_mut::<crate::clap_host::ClapInstrument>()
+                {
+                    clap_instrument.set_param_by_name("Start Offset", offset_fraction);
+                }
+                let offset = if ordinary_onset {
+                    segment.offset_of(start_sample)
+                } else {
+                    offset_base
+                };
+                queue_onset(
+                    track,
+                    note_offs,
+                    note_ons,
+                    SAMPLE_CLIP_TRIGGER_NOTE,
+                    127,
+                    offset,
+                    end_sample,
+                    &segment,
+                );
+            }
+        }
+    }
+    for &(pitch, offset) in note_offs.iter() {
+        instrument.note_off_at(pitch, offset);
+    }
+    for &(pitch, velocity, offset) in note_ons.iter() {
+        instrument.note_on_at(pitch, velocity, offset);
+    }
+}
+
+/// Note-off sweep over one segment (see `schedule_segment`): every pitch
+/// whose scheduled deadline falls inside (or, after a tempo change,
+/// before) it. Deadlines are frozen at onset time
+/// (`TrackHandle::scheduled_off_sample`), so a tempo change can't move one
+/// behind the playhead and leave the note stuck on.
+fn sweep_note_offs(
+    track: &TrackHandle,
+    instrument: &mut dyn Instrument,
+    seg_start: i64,
+    seg_len: usize,
+    offset_base: u32,
+) {
+    let segment = Segment {
+        start: seg_start,
+        len: seg_len,
+        offset_base,
+    };
+    let seg_end = seg_start + seg_len as i64;
+    for pitch in 0u8..128 {
+        let due_at = track.scheduled_note_off_sample(pitch);
+        if due_at < i64::MAX && due_at < seg_end {
+            track.mark_note_off(pitch);
+            track.clear_scheduled_note_off(pitch);
+            instrument.note_off_at(pitch, segment.offset_of(due_at));
+        }
+    }
+}
+
+/// A stretch of song time `[start, start + len)` delivered at block offsets
+/// `offset_base..offset_base + len`.
+struct Segment {
+    start: i64,
+    len: usize,
+    offset_base: u32,
+}
+
+impl Segment {
+    /// Where a song-time sample lands in the block (see `block_offset`).
+    fn offset_of(&self, sample: i64) -> u32 {
+        self.offset_base + block_offset(sample, self.start, self.len)
+    }
+}
+
+/// Where this block wraps back to the loop start, if it does, as a frame
+/// offset: `Some(0)` when the block starts at or past the loop end (the
+/// loop was shortened live, or the previous block ended exactly on it),
+/// `Some(w)` with `0 < w < frames` when the loop end falls strictly inside
+/// the block, else `None`. `total == 0` means no loop.
+fn loop_wrap_offset(base: u64, frames: usize, total: u64) -> Option<u32> {
+    if total == 0 {
+        None
+    } else if base >= total {
+        Some(0)
+    } else if base + frames as u64 > total {
+        Some((total - base) as u32)
+    } else {
+        None
+    }
 }
 
 /// Resizes a `Vec<Vec<T>>` to `n`, clearing surviving inner `Vec`s so
@@ -2138,7 +2329,6 @@ fn mix_callback(
     automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
     midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
     pending_seek: &Mutex<Option<u64>>,
-    loop_wrapped: &AtomicBool,
     preview: &PreviewPlayer,
     metronome_enabled: &AtomicBool,
     count_in_target_samples: &AtomicU32,
@@ -2187,7 +2377,22 @@ fn mix_callback(
     let master = load_f32(master_volume_bits) / 100.0;
     let sr64 = sample_rate as f64;
     let tempo64 = tempo as f64;
-    let song_pos_beats = base_sample as f64 / sr64 / 60.0 * tempo64;
+    // The loop wraps inside this callback, at its exact frame (see
+    // `loop_wrap_offset`, `schedule_block`). The loop is always on: its
+    // length is pushed every frame from the song's length.
+    let loop_total_samples = if is_playing {
+        let loop_length_beats = load_f32(loop_length_beats_bits).max(1.0);
+        beats_to_sample(loop_length_beats as f64, tempo64, sr64).max(0) as u64
+    } else {
+        0
+    };
+    let wrap_at = loop_wrap_offset(base_sample, frame_count, loop_total_samples);
+    // Where this block's song time starts for everything block-level
+    // (automation, transport, metronome, effect playheads): a block that
+    // starts at or past the loop end plays from the loop start, so nothing
+    // ever runs at a position past the loop.
+    let effective_base = if wrap_at == Some(0) { 0 } else { base_sample };
+    let song_pos_beats = effective_base as f64 / sr64 / 60.0 * tempo64;
     let transport = crate::instrument::TransportInfo {
         tempo_bpm: tempo,
         time_sig_num: time_sig_num.load(Ordering::Relaxed),
@@ -2228,7 +2433,7 @@ fn mix_callback(
         }
     } else if is_playing && metronome_enabled.load(Ordering::Relaxed) {
         let time_sig_num_val = time_sig_num.load(Ordering::Relaxed).max(1) as i64;
-        let block_end = base_sample + frame_count as u64;
+        let block_end = effective_base + frame_count as u64;
         let mut beat = song_pos_beats.floor() as i64;
         // Bounded: a block is always far shorter than one beat at any
         // real tempo, so this finds at most one boundary in practice.
@@ -2237,9 +2442,9 @@ fn mix_callback(
             if beat_sample >= block_end {
                 break;
             }
-            if beat_sample >= base_sample {
+            if beat_sample >= effective_base {
                 let accent = beat.rem_euclid(time_sig_num_val) == 0;
-                metronome_trigger = Some(((beat_sample - base_sample) as usize, accent));
+                metronome_trigger = Some(((beat_sample - effective_base) as usize, accent));
                 break;
             }
             beat += 1;
@@ -2558,149 +2763,17 @@ fn mix_callback(
                     // the instrument with its own frame offset
                     // (`Instrument::note_on_at`/`note_off_at`).
                     if is_playing {
-                        let block_start = base_sample as i64;
-                        let block_end = block_start + frame_count as i64;
-
-                        note_offs.clear();
-                        note_ons.clear();
-
-                        // Onsets first, then the note-off sweep, both
-                        // deferred so their delivery order can be fixed
-                        // up: a pitch still sounding from an earlier
-                        // note gets that note's own note-off no later
-                        // than the new onset, delivered before it. The
-                        // sweep runs *after* the onset scan so a note
-                        // ending in this block isn't first marked
-                        // inactive and then re-fired as a "catch-up"
-                        // onset (it still ends after `block_start`).
-                        if let Ok(notes) = track.midi_notes.try_lock_ignore_poison() {
-                            for note in notes.iter() {
-                                let start_sample =
-                                    beats_to_sample(note.start_beat as f64, tempo64, sr64);
-                                let end_sample = beats_to_sample(
-                                    note.start_beat as f64 + note.length_beats as f64,
-                                    tempo64,
-                                    sr64,
-                                );
-                                let ordinary_onset =
-                                    start_sample >= block_start && start_sample < block_end;
-                                // The note's start already passed without
-                                // it firing: playback started or jumped
-                                // past it, or a tempo change moved it.
-                                // `!is_note_active` alone decides — it
-                                // also lets two genuinely overlapping
-                                // same-pitch notes both trigger via
-                                // `ordinary_onset`.
-                                let catch_up_onset = start_sample < block_start
-                                    && end_sample > block_start
-                                    && !track.is_note_active(note.note);
-                                if ordinary_onset || catch_up_onset {
-                                    let offset = if ordinary_onset {
-                                        block_offset(start_sample, block_start, frame_count)
-                                    } else {
-                                        0
-                                    };
-                                    queue_onset(
-                                        track,
-                                        note_offs,
-                                        note_ons,
-                                        note.note,
-                                        note.velocity,
-                                        offset,
-                                        end_sample,
-                                        block_start,
-                                        frame_count,
-                                    );
-                                }
-                            }
-                        }
-                        // Sample-clip playback: the same onset scan,
-                        // triggering a fixed note/velocity (see
-                        // `PlacedSampleNote`) on the bundled Sampler —
-                        // an always-empty list on any other track kind.
-                        if let Ok(notes) = track.sample_notes.try_lock_ignore_poison() {
-                            for note in notes.iter() {
-                                let start_sample =
-                                    beats_to_sample(note.start_beat as f64, tempo64, sr64);
-                                let end_sample = beats_to_sample(
-                                    note.start_beat as f64 + note.length_beats as f64,
-                                    tempo64,
-                                    sr64,
-                                );
-                                let ordinary_onset =
-                                    start_sample >= block_start && start_sample < block_end;
-                                let catch_up_onset = start_sample < block_start
-                                    && end_sample > block_start
-                                    && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
-                                if ordinary_onset || catch_up_onset {
-                                    // How far into the sample this trigger
-                                    // begins: the clip's trim, plus — on a
-                                    // catch-up — how far past the clip's
-                                    // nominal start this block already is.
-                                    let extra_beats = if catch_up_onset {
-                                        ((block_start as f64 / sr64 / 60.0 * tempo64)
-                                            - note.start_beat as f64)
-                                            .max(0.0)
-                                    } else {
-                                        0.0
-                                    };
-                                    let offset_beats = note.trim_start_beats as f64 + extra_beats;
-                                    let offset_fraction = if note.natural_length_beats > 0.0 {
-                                        (offset_beats / note.natural_length_beats as f64)
-                                            .clamp(0.0, 1.0)
-                                            as f32
-                                    } else {
-                                        0.0
-                                    };
-                                    if let Some(clap_instrument) = instrument
-                                        .as_any_mut()
-                                        .downcast_mut::<crate::clap_host::ClapInstrument>(
-                                    ) {
-                                        clap_instrument
-                                            .set_param_by_name("Start Offset", offset_fraction);
-                                    }
-                                    let offset = if ordinary_onset {
-                                        block_offset(start_sample, block_start, frame_count)
-                                    } else {
-                                        0
-                                    };
-                                    queue_onset(
-                                        track,
-                                        note_offs,
-                                        note_ons,
-                                        SAMPLE_CLIP_TRIGGER_NOTE,
-                                        127,
-                                        offset,
-                                        end_sample,
-                                        block_start,
-                                        frame_count,
-                                    );
-                                }
-                            }
-                        }
-                        for &(pitch, offset) in note_offs.iter() {
-                            instrument.note_off_at(pitch, offset);
-                        }
-                        for &(pitch, velocity, offset) in note_ons.iter() {
-                            instrument.note_on_at(pitch, velocity, offset);
-                        }
-                        // Note-off sweep: every pitch whose scheduled
-                        // deadline falls inside (or, after a tempo
-                        // change, before) this block. Frozen at onset
-                        // time (`TrackHandle::scheduled_off_sample`) so a
-                        // tempo change can't move a deadline behind the
-                        // playhead and leave the note stuck on.
-                        for pitch in 0u8..128 {
-                            let due_at = track.scheduled_note_off_sample(pitch);
-                            if due_at < i64::MAX && due_at < block_end {
-                                track.mark_note_off(pitch);
-                                track.clear_scheduled_note_off(pitch);
-                                instrument.note_off_at(
-                                    pitch,
-                                    block_offset(due_at, block_start, frame_count),
-                                );
-                            }
-                        }
+                        schedule_block(
+                            track,
+                            instrument.as_mut(),
+                            note_offs,
+                            note_ons,
+                            effective_base as i64,
+                            frame_count,
+                            wrap_at,
+                            tempo64,
+                            sr64,
+                        );
                     }
                     let render_start = std::time::Instant::now();
                     instrument.render(
@@ -2762,7 +2835,7 @@ fn mix_callback(
                 out_channels,
                 sample_rate,
                 &transport,
-                base_sample,
+                effective_base,
                 sidechain_scratch,
                 &mut sidechain_lookup,
             );
@@ -2883,7 +2956,7 @@ fn mix_callback(
         out_channels,
         sample_rate,
         &transport,
-        base_sample,
+        effective_base,
         sidechain_scratch,
         &mut |_source_id, _scratch| false,
     );
@@ -2976,21 +3049,13 @@ fn mix_callback(
     }
 
     if is_playing {
-        // Loop length is pushed every frame from the song's length.
-        let loop_length_beats = load_f32(loop_length_beats_bits).max(1.0);
-        let total_samples = beats_to_sample(loop_length_beats as f64, tempo64, sr64) as u64;
-        let new_pos = base_sample + frame_count as u64;
-        let wrapped = if total_samples > 0 {
-            new_pos % total_samples
-        } else {
-            new_pos
+        // Without a wrap the playhead may land exactly on the loop end;
+        // the next block then wraps at offset 0 (`loop_wrap_offset`).
+        let next = match wrap_at {
+            None => base_sample + frame_count as u64,
+            Some(w) => (frame_count - w as usize) as u64,
         };
-        // A wrap is flagged for the GUI, which sends the note-offs (a
-        // blocking lock plus CLAP main-thread calls — not allowed here).
-        if total_samples > 0 && new_pos >= total_samples {
-            loop_wrapped.store(true, Ordering::Relaxed);
-        }
-        playhead_samples.store(wrapped, Ordering::Relaxed);
+        playhead_samples.store(next, Ordering::Relaxed);
     }
 
     report_load(frame_count);
@@ -3625,7 +3690,6 @@ mod bus_routing_tests {
         automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
         midi_automation: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
         pending_seek: Mutex<Option<u64>>,
-        loop_wrapped: AtomicBool,
         preview: PreviewPlayer,
         metronome_enabled: AtomicBool,
         count_in_target_samples: AtomicU32,
@@ -3663,7 +3727,6 @@ mod bus_routing_tests {
                 automation_tracks: Mutex::new(Vec::new()),
                 midi_automation: Mutex::new(Vec::new()),
                 pending_seek: Mutex::new(None),
-                loop_wrapped: AtomicBool::new(false),
                 preview: PreviewPlayer::new(),
                 metronome_enabled: AtomicBool::new(false),
                 count_in_target_samples: AtomicU32::new(0),
@@ -3676,7 +3739,12 @@ mod bus_routing_tests {
 
         /// Renders one 256-frame stereo block and returns it.
         fn render_block(&self) -> Vec<f32> {
-            let mut output = vec![0.0f32; 256 * 2];
+            self.render_frames(256)
+        }
+
+        /// Renders one `frames`-frame stereo block and returns it.
+        fn render_frames(&self, frames: usize) -> Vec<f32> {
+            let mut output = vec![0.0f32; frames * 2];
             let mut track_scratch = Vec::new();
             let mut sidechain_scratch = Vec::new();
             let mut input_scratch = Vec::new();
@@ -3688,7 +3756,7 @@ mod bus_routing_tests {
                 .map(|_| crate::metering::KWeighting::new(48000.0))
                 .collect();
             let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2)
-                .map(|_| crate::oversampling::ChannelOversampler::new(256))
+                .map(|_| crate::oversampling::ChannelOversampler::new(frames))
                 .collect();
             mix_callback(
                 &mut output,
@@ -3722,7 +3790,6 @@ mod bus_routing_tests {
                 &self.automation_tracks,
                 &self.midi_automation,
                 &self.pending_seek,
-                &self.loop_wrapped,
                 &self.preview,
                 &self.metronome_enabled,
                 &self.count_in_target_samples,
@@ -3770,6 +3837,158 @@ mod bus_routing_tests {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
+    }
+
+    /// `OffsetTrackingInstrument`'s shared event log.
+    type NoteEvents = Arc<Mutex<Vec<(u8, bool, u32)>>>;
+
+    /// A 2-beat loop at 120 BPM / 48 kHz is 48 000 samples. Note A (60)
+    /// starts the loop; note B (64) starts at beat 1.5 and runs past the
+    /// loop end. The harness starts at `playhead` with a 4-beat loop, so a
+    /// first 512-frame block (events discarded) catches B up and it is
+    /// sounding; then the loop is set to 2 beats.
+    fn loop_wrap_setup(playhead: u64) -> (MixHarness, NoteEvents) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+            events: events.clone(),
+        })));
+        track.set_midi_notes(vec![
+            PlacedMidiNote {
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 0.5,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 64,
+                start_beat: 1.5,
+                length_beats: 1.0,
+                velocity: 100,
+            },
+        ]);
+        let harness = MixHarness::new(vec![track]);
+        harness
+            .loop_length_beats_bits
+            .store(4.0f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.playhead_samples.store(playhead, Ordering::Relaxed);
+        harness.render_frames(512);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(64, true, 0)],
+            "setup: B is caught up and sounding"
+        );
+        events.lock_ignore_poison().clear();
+        harness
+            .loop_length_beats_bits
+            .store(2.0f32.to_bits(), Ordering::Relaxed);
+        (harness, events)
+    }
+
+    /// Renders `blocks` more 512-frame blocks and returns how often note A
+    /// started.
+    fn onsets_of_a_over(
+        harness: &MixHarness,
+        events: &Mutex<Vec<(u8, bool, u32)>>,
+        blocks: usize,
+    ) -> usize {
+        events.lock_ignore_poison().clear();
+        for _ in 0..blocks {
+            harness.render_frames(512);
+        }
+        let events = events.lock_ignore_poison();
+        events.iter().filter(|e| e.0 == 60 && e.1).count()
+    }
+
+    #[test]
+    fn a_mid_block_wrap_cuts_clip_notes_and_restarts_at_the_exact_frame() {
+        // Block 1 is [47288, 47800); the wrap block [47800, 48312) wraps at 200.
+        let (harness, events) = loop_wrap_setup(48_000 - 200 - 512);
+        harness.render_frames(512);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(64, false, 200), (60, true, 200)]
+        );
+        assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 312);
+        assert_eq!(
+            onsets_of_a_over(&harness, &events, 50),
+            0,
+            "no second attack of A"
+        );
+    }
+
+    #[test]
+    fn a_block_ending_exactly_on_the_loop_end_wraps_at_the_next_block_start() {
+        // Block 2 is [47488, 48000): no wrap inside it.
+        let (harness, events) = loop_wrap_setup(48_000 - 1024);
+        harness.render_frames(512);
+        assert_eq!(*events.lock_ignore_poison(), vec![]);
+        assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+        harness.render_frames(512);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(64, false, 0), (60, true, 0)]
+        );
+        assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 512);
+        assert_eq!(
+            onsets_of_a_over(&harness, &events, 50),
+            0,
+            "no second attack of A"
+        );
+    }
+
+    #[test]
+    fn a_loop_shortened_behind_the_playhead_cuts_at_offset_0_and_plays_from_0() {
+        // 50 000 is inside the 4-beat loop, past the 2-beat one.
+        let (harness, events) = loop_wrap_setup(50_000 - 512);
+        harness.render_frames(512);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(64, false, 0), (60, true, 0)]
+        );
+        assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 512);
+        assert_eq!(
+            onsets_of_a_over(&harness, &events, 50),
+            0,
+            "no second attack of A"
+        );
+    }
+
+    #[test]
+    fn a_held_live_key_keeps_sounding_across_the_wrap() {
+        let (harness, events) = loop_wrap_setup(48_000 - 200 - 512);
+        harness.tracks.lock_ignore_poison()[0].note_on(70, 100);
+        harness.render_frames(512);
+        let events = events.lock_ignore_poison();
+        assert!(
+            events.contains(&(70, true, 0)),
+            "the live key was delivered"
+        );
+        assert!(
+            !events.iter().any(|e| e.0 == 70 && !e.1),
+            "the wrap must not cut a held live key: {events:?}"
+        );
+        assert!(harness.tracks.lock_ignore_poison()[0].is_note_active(70));
+    }
+
+    #[test]
+    fn loop_wrap_offset_covers_every_case() {
+        assert_eq!(loop_wrap_offset(0, 512, 48_000), None);
+        assert_eq!(
+            loop_wrap_offset(47_488, 512, 48_000),
+            None,
+            "ends exactly on the loop end"
+        );
+        assert_eq!(loop_wrap_offset(47_800, 512, 48_000), Some(200));
+        assert_eq!(loop_wrap_offset(48_000, 512, 48_000), Some(0));
+        assert_eq!(
+            loop_wrap_offset(60_000, 512, 48_000),
+            Some(0),
+            "shortened loop"
+        );
+        assert_eq!(loop_wrap_offset(47_999, 512, 48_000), Some(1));
+        assert_eq!(loop_wrap_offset(123, 512, 0), None, "no loop");
     }
 
     /// 120 BPM at 48kHz: one beat is 24000 samples, so a note placed at
@@ -4408,37 +4627,6 @@ mod bus_routing_tests {
         );
     }
 
-    /// The wrap flag must be set exactly on a real wrap.
-    #[test]
-    fn loop_wrapped_flag_is_set_only_when_a_wrap_actually_happens() {
-        let harness = MixHarness::new(vec![]);
-        harness
-            .tempo_bpm_bits
-            .store(120f32.to_bits(), Ordering::Relaxed);
-        harness
-            .loop_length_beats_bits
-            .store(2.0f32.to_bits(), Ordering::Relaxed);
-        harness.playing.store(true, Ordering::Relaxed);
-
-        // Nowhere near the loop point — no wrap this block.
-        harness.playhead_samples.store(1000, Ordering::Relaxed);
-        harness.render_block();
-        assert!(
-            !harness.loop_wrapped.load(Ordering::Relaxed),
-            "expected no wrap flagged when playback is nowhere near the loop point"
-        );
-
-        // 200 samples before the loop point, so this block crosses it.
-        harness
-            .playhead_samples
-            .store(48000 - 200, Ordering::Relaxed);
-        harness.render_block();
-        assert!(
-            harness.loop_wrapped.load(Ordering::Relaxed),
-            "expected the wrap to be flagged when the playhead actually crosses the loop point"
-        );
-    }
-
     /// A manual knob drag wins over automation until released.
     #[test]
     fn manual_volume_drag_wins_over_automation_until_released() {
@@ -4581,9 +4769,34 @@ mod bus_routing_tests {
         bus.set_routes_to_master(true);
 
         source.set_route_targets(vec![(bus.clone(), 100.0)]);
+        // A note from before the loop end to past it, and one at the loop
+        // start, so a wrap block cuts one and starts the other.
+        source.set_midi_notes(vec![
+            PlacedMidiNote {
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 0.5,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 64,
+                start_beat: 1.5,
+                length_beats: 1.0,
+                velocity: 100,
+            },
+        ]);
 
         let harness = MixHarness::new(vec![source, bus]);
         harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .loop_length_beats_bits
+            .store(2.0f32.to_bits(), Ordering::Relaxed);
+        // 2 beats at 120 BPM / 48 kHz: each block below starts 100 samples
+        // before the loop end, so it wraps.
+        let before_loop_end = 48_000 - 100;
+        harness
+            .playhead_samples
+            .store(before_loop_end, Ordering::Relaxed);
 
         let mut output = vec![0.0f32; 256 * 2];
         let mut track_scratch = Vec::new();
@@ -4634,7 +4847,6 @@ mod bus_routing_tests {
                 &harness.automation_tracks,
                 &harness.midi_automation,
                 &harness.pending_seek,
-                &harness.loop_wrapped,
                 &harness.preview,
                 &harness.metronome_enabled,
                 &harness.count_in_target_samples,
@@ -4646,9 +4858,13 @@ mod bus_routing_tests {
 
         run_one_block(); // warm-up: lets every scratch buffer grow once
         let source = harness.tracks.lock_ignore_poison()[0].clone();
+        harness
+            .playhead_samples
+            .store(before_loop_end, Ordering::Relaxed);
 
         let before = crate::alloc_tracking::thread_alloc_count();
-        run_one_block();
+        run_one_block(); // a loop wrap
+        let wrapped_to = harness.playhead_samples.load(Ordering::Relaxed);
         // The dropout-counting paths too: a busy instrument, then a busy
         // track list.
         {
@@ -4661,6 +4877,7 @@ mod bus_routing_tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
+        assert_eq!(wrapped_to, 256 - 100, "the measured block really wrapped");
         assert_eq!(
             harness
                 .dropouts
@@ -4966,10 +5183,9 @@ mod sample_rate_selection_tests {
     }
 }
 
-/// `stop_all_notes` vs `reset_instrument`: the loop-wrap path must not
-/// reset DSP state.
+/// An explicit Stop's `reset_instrument`.
 #[cfg(test)]
-mod stop_all_notes_tests {
+mod reset_instrument_tests {
     use super::*;
 
     /// Records which `Instrument` methods were called.
@@ -4999,30 +5215,6 @@ mod stop_all_notes_tests {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
-    }
-
-    #[test]
-    fn stop_all_notes_sends_note_offs_but_never_calls_instrument_reset() {
-        let track = TrackHandle::new(1);
-        let reset_calls = Arc::new(Mutex::new(0u32));
-        let note_offs = Arc::new(Mutex::new(Vec::new()));
-        track.set_instrument(Some(Box::new(SpyInstrument {
-            reset_calls: reset_calls.clone(),
-            note_offs: note_offs.clone(),
-        })));
-        track.note_on(60, 100);
-        track.note_on(64, 100);
-
-        track.stop_all_notes();
-
-        assert_eq!(*reset_calls.lock_ignore_poison(), 0, "stop_all_notes must never call Instrument::reset — that's reset_instrument's job, used only by an explicit Stop");
-        let mut offs = note_offs.lock_ignore_poison().clone();
-        offs.sort_unstable();
-        assert_eq!(
-            offs,
-            vec![60, 64],
-            "stop_all_notes must send a note_off for every note that was actually held"
-        );
     }
 
     #[test]
