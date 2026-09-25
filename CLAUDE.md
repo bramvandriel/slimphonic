@@ -309,9 +309,9 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `EffectControl.value` and reported as a last-touched-parameter touch,
   so automation binding and the DAW's own panels follow it. Cheap by
   construction: a small round-robin budget of reads per frame (smaller
-  while playing). A CLAP read goes through the plugin's main-thread half
-  (`clap_host::ClapMainThread`), never the audio mutex; a VST3 adoption
-  still `try_lock`s its processor and just skips on a miss. CLAP
+  while playing). A read goes through the plugin's main-thread half
+  (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`), never an audio
+  mutex. CLAP
   additionally jumps the queue: the plugin's own `CLAP_EVENT_
   PARAM_VALUE` output events (`clap_host::out_events_try_push`, which
   carries the instance's `PluginReadouts` as its context) set a
@@ -326,17 +326,13 @@ mechanism (see `plans/D.Automation.md` for the full design):
   parallel copies of the same pure logic, not shared code — see
   `vst3_host.rs`'s own top-of-file doc comment on why the two host
   files stay independent): the live value is compared against what the
-  host *last delivered* (`last_sent` for CLAP, shared by both halves;
-  `last_values` for VST3), never against `EffectControl.value`, so a knob
-  drag or automation write the audio thread hasn't processed yet is
-  never overwritten; CLAP adopts by compare-exchange, since its audio
-  half runs concurrently (see `clap_host::adopt_plugin_param_value`).
-  For VST3 specifically, the read
-  (`Vst3Gui::live_param_value`, off the controller, independent of
-  whether a view is even open) and the write (into `Vst3Effect`/
-  `Vst3Instrument`'s own atomics) are two separate locks, since the
-  controller now lives on `Vst3Gui` rather than on the processor.
-  LADSPA has no GUI at all, so nothing to poll.
+  host *last delivered* (`last_sent`, shared by both halves), never
+  against `EffectControl.value`, so a knob drag or automation write the
+  audio thread hasn't processed yet is never overwritten; the adoption
+  is a compare-exchange, since the audio half runs concurrently (see
+  `clap_host::adopt_plugin_param_value`). A VST3 read comes off the
+  controller (`Vst3Gui::live_param_value`), whether or not a view is
+  open. LADSPA has no GUI at all, so nothing to poll.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
@@ -932,14 +928,20 @@ Letters are chronological. **Done** (`plans/done/`):
   create → destroy → recreate → destroy, then drop while the processor
   is still alive, all clean. `poll_plugin_params` now also covers VST3
   instruments/effects (`Vst3Gui::live_param_value` off the controller,
-  independent of whether a view is open, adopted through `Vst3Effect`/
-  `Vst3Instrument::adopt_plugin_param_value`'s own three-way guard) —
+  independent of whether a view is open, adopted by `Vst3Gui::adopt_
+  plugin_param_value` with no audio lock) —
   always the plain round-robin share, never the priority path, since
   this host doesn't wire an output parameter-changes queue for VST3 and
   so has no real per-block dirty signal the way CLAP's does. Still open,
   deliberately deferred: state save/load (`getState`/`setState`
   persistence — the plan's own step 4). `plans/20260920.Vst3Gui.md` has
-  the full design; not moved to `plans/done/` until that lands.
+  the full design; not moved to `plans/done/` until that lands. Since
+  `plans/20260924.AudioRealtimeHardening.md` step 2.15 the plugin
+  instance itself is a shared `Vst3Core` (component, processor, library)
+  held by both the audio half and `Vst3Gui`, so `getState` (project
+  save) and `getLatencySamples` run on the main thread with no audio
+  lock; `restartComponent(kLatencyChanged)` triggers an immediate
+  latency re-query (no activation cycle yet, `TODO(restart)`).
 ## Established conventions
 
 - **Pre-1.0, backward compatibility is not a goal.** No released version

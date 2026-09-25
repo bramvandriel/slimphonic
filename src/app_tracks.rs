@@ -1073,18 +1073,10 @@ impl SlimphonicApp {
         targets
     }
 
-    /// One `adopt_plugin_param_value` call; outer `None` means the
-    /// instance lock was busy (or, for VST3, its `Vst3Gui` read of the
-    /// live value came back empty -- treated the same as busy: ask
-    /// again next frame), inner `Some` the value adopted.
-    ///
-    /// VST3's own read is two separate locks, not one: `Vst3Gui::live_
-    /// param_value` (the controller, behind `native_gui`, a plain
-    /// blocking lock only this thread ever takes) supplies the live
-    /// value, and `Vst3Effect`/`Vst3Instrument::adopt_plugin_param_value`
-    /// (behind `processor`/`instrument`, `try_lock`'d since the audio
-    /// thread also wants it) applies the same three-way guard CLAP's
-    /// own version uses. Never blocks the audio thread either way.
+    /// One `adopt_plugin_param_value` call, through the plugin's
+    /// main-thread half (`ClapMainThread` or `Vst3Gui`, behind
+    /// `native_gui`); no audio lock is taken. Outer `None` means there was
+    /// no main-thread half to ask, inner `Some` the value adopted.
     fn poll_plugin_param(&self, target: &ParamPollTarget, index: usize) -> Option<Option<f32>> {
         let epsilon = |controls: &[effects::EffectControl]| {
             let ctl = &controls[index];
@@ -1102,15 +1094,9 @@ impl SlimphonicApp {
                     }
                     InstrumentSlot::Vst3(handle) => {
                         let eps = epsilon(&handle.controls);
-                        let live = track
-                            .track
-                            .with_native_gui_mut(|gui| {
-                                gui.as_vst3_gui_mut()
-                                    .and_then(|g| g.live_param_value(index))
-                            })
-                            .flatten()?;
-                        track.track.try_with_vst3_instrument_mut(|i| {
-                            i.adopt_plugin_param_value(index, live as f32, eps)
+                        track.track.with_native_gui_mut(|gui| {
+                            gui.as_vst3_gui_mut()
+                                .and_then(|g| g.adopt_plugin_param_value(index, eps))
                         })
                     }
                     InstrumentSlot::Empty => Some(None),
@@ -1119,14 +1105,9 @@ impl SlimphonicApp {
             ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
                 let eps = epsilon(&slot.controls);
                 if matches!(slot.source, effects::EffectSource::Vst3 { .. }) {
-                    let live = slot
-                        .with_native_gui_mut(|gui| {
-                            gui.as_vst3_gui_mut()
-                                .and_then(|g| g.live_param_value(index))
-                        })
-                        .flatten()?;
-                    slot.try_with_vst3_effect_mut(|e| {
-                        e.adopt_plugin_param_value(index, live as f32, eps)
+                    slot.with_native_gui_mut(|gui| {
+                        gui.as_vst3_gui_mut()
+                            .and_then(|g| g.adopt_plugin_param_value(index, eps))
                     })
                 } else {
                     slot.with_clap_main_thread(|main| main.adopt_plugin_param_value(index, eps))

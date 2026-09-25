@@ -889,39 +889,6 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
-    /// A VST3 instrument, `try_lock`ed -- `poll_plugin_
-    /// params`' catch-all uses this to adopt a value it already read
-    /// from `Vst3Gui::live_param_value` into this instrument's own
-    /// atomics/`last_values` (owned here, not on `Vst3Gui`, since it's
-    /// the same bookkeeping `process()`'s own block-granular diff needs
-    /// to stay in sync with).
-    pub fn try_with_vst3_instrument_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Instrument) -> R,
-    ) -> Option<R> {
-        let mut guard = self.instrument.try_lock_ignore_poison().ok()?;
-        let instrument = guard.as_mut()?;
-        let vst3_instrument = instrument
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Instrument>()?;
-        Some(f(vst3_instrument))
-    }
-
-    /// `with_clap_instrument_mut`'s VST3 sibling -- the blocking
-    /// counterpart to `try_with_vst3_instrument_mut`, for `save_project`'s
-    /// `getState` pull. Main thread only, never from the audio thread.
-    pub fn with_vst3_instrument_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Instrument) -> R,
-    ) -> Option<R> {
-        let mut guard = self.instrument.lock_ignore_poison();
-        let instrument = guard.as_mut()?;
-        let vst3_instrument = instrument
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Instrument>()?;
-        Some(f(vst3_instrument))
-    }
-
     /// The current instrument's readouts handle (see `plugin_readouts`).
     pub fn instrument_readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.lock_ignore_poison().clone()

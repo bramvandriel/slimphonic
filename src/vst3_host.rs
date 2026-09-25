@@ -26,8 +26,12 @@
 //!   forwarding into the view, no `IContextMenu`, no content-scale
 //!   handling beyond querying it (Linux/X11 view coordinates are
 //!   already physical pixels, unlike Windows).
-//! - No `getState`/`setState` persistence yet (`IBStreamVtbl` exists;
-//!   `plans/20260920.Vst3Gui.md`'s own state step is still open).
+//! - Project save/load persists component and controller state
+//!   (`Vst3SavedState`), read on the main thread through `Vst3Gui`.
+//! - The plugin instance itself is a `Vst3Core`, shared by the audio half
+//!   (`Vst3Effect`/`Vst3Instrument`) and `Vst3Gui`; main-thread calls
+//!   (`getState`, `getLatencySamples`, param adoption) never take an
+//!   audio lock.
 //! - Parameter changes reach the processor block-granular, one
 //!   `(sampleOffset: 0, value)` point per changed parameter per block,
 //!   same as before; the GUI-thread mirror above is a separate path
@@ -1892,7 +1896,8 @@ mod host_object_tests {
         param_ids: Vec<u32>,
         controller_obj: Option<*mut c_void>,
     ) -> Box<Vst3Gui> {
-        let last_synced = controls.iter().map(|c| c.value.get()).collect();
+        let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
+        let last_sent = last_sent_for(&last_synced);
         Box::new(Vst3Gui {
             controller_obj,
             controller_is_separate_object: false,
@@ -1911,8 +1916,10 @@ mod host_object_tests {
             resize_confirmed_unsupported: false,
             last_size: None,
             last_applied_size: None,
-            processor_obj: None,
             last_latency_query: None,
+            latency_dirty: false,
+            last_sent,
+            core: None,
         })
     }
 
@@ -2022,41 +2029,104 @@ mod host_object_tests {
 
     // ---- poll_plugin_params' catch-all: the adoption guard --------------
 
+    fn gain(value: f32) -> EffectControl {
+        EffectControl::new(
+            "Gain".to_string(),
+            Arc::new(AtomicF32::new(value)),
+            0.0,
+            1.0,
+            0.0,
+        )
+    }
+
     #[test]
     fn adopt_plugin_param_value_adopts_a_genuine_plugin_side_change() {
-        let atomics = [Arc::new(AtomicF32::new(0.3))];
-        let mut last_values = [0.3f32];
+        let controls = [gain(0.3)];
+        let last_sent = last_sent_for(&[0.3]);
         // The plugin's own controller now reports 0.7; nothing local is
         // still pending (the atomic still equals what was last sent).
-        let adopted = adopt_plugin_param_value(0.7, &atomics, &mut last_values, 0, 1e-6);
+        let adopted = adopt_plugin_param_value(0.7, &controls, &last_sent, 0, 1e-6);
         assert_eq!(adopted, Some(0.7));
-        assert_eq!(atomics[0].get(), 0.7);
-        assert_eq!(last_values[0], 0.7);
+        assert_eq!(controls[0].value.get(), 0.7);
+        assert_eq!(last_sent[0].get(), 0.7);
     }
 
     #[test]
     fn adopt_plugin_param_value_declines_when_a_local_write_is_still_pending() {
-        let atomics = [Arc::new(AtomicF32::new(0.9))]; // e.g. a knob drag or automation write
-        let mut last_values = [0.3f32]; // ...not yet delivered to the plugin
+        let controls = [gain(0.9)]; // e.g. a knob drag or automation write
+        let last_sent = last_sent_for(&[0.3]); // ...not yet delivered to the plugin
         let stale_live = 0.3; // the plugin still reports the pre-write value
-        let adopted = adopt_plugin_param_value(stale_live, &atomics, &mut last_values, 0, 1e-6);
+        let adopted = adopt_plugin_param_value(stale_live, &controls, &last_sent, 0, 1e-6);
         assert_eq!(
             adopted, None,
             "must not clobber a local write the plugin hasn't processed yet"
         );
         assert_eq!(
-            atomics[0].get(),
+            controls[0].value.get(),
             0.9,
             "the pending local value must survive untouched"
         );
+        assert_eq!(last_sent[0].get(), 0.3);
     }
 
     #[test]
     fn adopt_plugin_param_value_is_a_no_op_when_nothing_actually_changed() {
-        let atomics = [Arc::new(AtomicF32::new(0.5))];
-        let mut last_values = [0.5f32];
-        let adopted = adopt_plugin_param_value(0.5, &atomics, &mut last_values, 0, 1e-6);
+        let controls = [gain(0.5)];
+        let last_sent = last_sent_for(&[0.5]);
+        let adopted = adopt_plugin_param_value(0.5, &controls, &last_sent, 0, 1e-6);
         assert_eq!(adopted, None);
+    }
+
+    /// The whole main-thread path: `Vst3Gui` reads the controller and
+    /// adopts into the control and the shared `last_sent`, with no audio
+    /// half involved.
+    #[test]
+    fn vst3_gui_adopts_a_controller_side_change_into_the_shared_last_sent() {
+        let controller = new_fake_edit_controller();
+        let control = gain(0.3);
+        let gui = synthetic_gui(vec![control.clone()], vec![5], Some(controller));
+        unsafe {
+            let c = &*(controller as *const FakeEditController);
+            c.set_calls.borrow_mut().push((5, 0.7));
+        }
+        let adopted = gui.adopt_plugin_param_value(0, 1e-6);
+        assert!(adopted.is_some_and(|v| (v - 0.7).abs() < 1e-6));
+        assert!((control.value.get() - 0.7).abs() < 1e-6);
+        assert!((gui.last_sent[0].get() - 0.7).abs() < 1e-6);
+        assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None, "adopted once");
+    }
+
+    /// The audio half's per-block diff sends only what moved, and records
+    /// it in `last_sent`, so an adoption right after sees it as delivered.
+    #[test]
+    fn push_param_changes_sends_only_moved_params_and_records_them() {
+        let atomics = [Arc::new(AtomicF32::new(0.2)), Arc::new(AtomicF32::new(0.4))];
+        let last_sent = last_sent_for(&[0.2, 0.1]);
+        let mut changes = ParamChangesObj {
+            vtbl: &PARAM_CHANGES_VTBL,
+            queues: Vec::new(),
+        };
+        push_param_changes(&mut changes, &[10, 11], &atomics, &last_sent);
+        assert_eq!(changes.queues.len(), 1);
+        assert_eq!(changes.queues[0].param_id, 11);
+        assert_eq!(last_sent[1].get(), 0.4);
+        push_param_changes(&mut changes, &[10, 11], &atomics, &last_sent);
+        assert!(changes.queues.is_empty(), "nothing moved since");
+    }
+
+    /// `restartComponent(kLatencyChanged)` makes the next `latency_if_due`
+    /// re-query right away, even with the editor closed (no `pump`).
+    #[test]
+    fn latency_changed_restart_requeries_without_waiting_for_the_poll() {
+        let mut gui = synthetic_gui(vec![], vec![], None);
+        assert_eq!(gui.latency_if_due(), Some(0), "the first call queries");
+        assert_eq!(gui.latency_if_due(), None, "not due again yet");
+        unsafe {
+            let vtbl = &*(*(gui.host_handler_ptr as *const *const IComponentHandlerVtbl));
+            (vtbl.restart_component)(gui.host_handler_ptr, RESTART_LATENCY_CHANGED);
+        }
+        assert_eq!(gui.latency_if_due(), Some(0), "the restart forces a query");
+        assert_eq!(gui.latency_if_due(), None, "and clears once served");
     }
 
     // ---- Vst3SavedState on-disk format -----------------------------
@@ -2131,16 +2201,23 @@ pub(crate) struct Vst3Gui {
     resize_confirmed_unsupported: bool,
     last_size: Option<(u32, u32)>,
     last_applied_size: Option<(u32, u32)>,
-    /// The component's `IAudioProcessor`, with a reference of our own, for
-    /// `getLatencySamples` (a UI-thread call); `None` in a synthetic test
-    /// GUI.
-    processor_obj: Option<*mut c_void>,
     /// When `getLatencySamples` last ran; see `latency_if_due`.
     last_latency_query: Option<std::time::Instant>,
+    /// `restartComponent(kLatencyChanged)` arrived; `latency_if_due`
+    /// re-queries on its next call instead of waiting for the poll.
+    latency_dirty: bool,
+    /// What the audio half last delivered for each control, shared with it;
+    /// see `adopt_plugin_param_value`.
+    last_sent: Arc<[AtomicF32]>,
+    /// The plugin itself, shared with the audio half. Last, so it drops
+    /// after `Drop::drop` has released the controller: the SDK tears the
+    /// controller down before the component. `None` only in a synthetic
+    /// test GUI.
+    core: Option<Arc<Vst3Core>>,
 }
 
-/// How often `Vst3Gui::latency_if_due` re-queries: this host doesn't hear
-/// `kLatencyChanged` yet, so polling is how a change arrives.
+/// How often `Vst3Gui::latency_if_due` re-queries without a
+/// `kLatencyChanged`: not every plugin sends one.
 const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 unsafe impl Send for Vst3Gui {}
@@ -2173,9 +2250,66 @@ impl Drop for Vst3Gui {
             }
             release(self.host_handler_ptr);
             release(self.host_app_ptr);
-            if let Some(processor) = self.processor_obj {
-                release(processor);
+        }
+    }
+}
+
+// ============================================================
+// Vst3Core — the plugin instance itself, shared by the audio half
+// (`Vst3Effect`/`Vst3Instrument`) and the main-thread half (`Vst3Gui`);
+// whichever drops last tears it down.
+// ============================================================
+
+pub(crate) struct Vst3Core {
+    component_obj: *mut c_void,
+    processor_obj: *mut c_void,
+    processor_vtbl: *const IAudioProcessorVtbl,
+    /// Kept alive for the instance's lifetime; never read after load.
+    _lib: Arc<LeakedLibrary>,
+}
+
+// SAFETY: COM reference counts are atomic, and each interface is called
+// only on the thread the VST3 spec names for that call: `process` from
+// the audio half; `getState`, `getLatencySamples` and teardown from the
+// main thread (teardown's `setProcessing` through `run_as_audio_role`).
+unsafe impl Send for Vst3Core {}
+unsafe impl Sync for Vst3Core {}
+
+impl Vst3Core {
+    /// `IComponent::getState`, `[main-thread]`; the spec allows it while
+    /// the audio thread processes. `None` when the plugin declines.
+    fn get_component_state(&self) -> Option<Vec<u8>> {
+        unsafe {
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
+            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            if (component_vtbl.get_state)(self.component_obj, state_ptr) == K_RESULT_OK {
+                Some(state.data)
+            } else {
+                None
             }
+        }
+    }
+
+    /// `IAudioProcessor::process`, `[audio-thread]`.
+    unsafe fn process(&self, data: &mut ProcessData) {
+        ((*self.processor_vtbl).process)(self.processor_obj, data);
+    }
+}
+
+impl Drop for Vst3Core {
+    fn drop(&mut self) {
+        unsafe {
+            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
+            release(self.processor_obj);
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            (component_vtbl.set_active)(self.component_obj, 0);
+            (component_vtbl.terminate)(self.component_obj);
+            release(self.component_obj);
         }
     }
 }
@@ -2257,6 +2391,13 @@ impl Vst3Gui {
                 if flags & RESTART_PARAM_VALUES_CHANGED != 0 {
                     resync_all = true;
                 }
+                // TODO(restart): the spec asks the host to deactivate and
+                // reactivate the component for a latency change; this only
+                // re-queries it (and so re-applies compensation). Full
+                // restart handling is its own piece of work.
+                if flags & RESTART_LATENCY_CHANGED != 0 {
+                    self.latency_dirty = true;
+                }
                 continue;
             }
             let Some(index) = self.param_ids.iter().position(|&id| id == edit.param_id) else {
@@ -2328,10 +2469,23 @@ impl Vst3Gui {
         }
     }
 
+    /// `IComponent::getState`, `[main-thread]`, allowed while the audio
+    /// thread processes; takes no audio lock. `None` when the plugin
+    /// declines (or in a synthetic test GUI).
+    pub(crate) fn get_component_state(&self) -> Option<Vec<u8>> {
+        self.core.as_ref()?.get_component_state()
+    }
+
+    /// Reads control `index` from the controller and adopts it if the
+    /// plugin changed it on its own; see the free function of the same
+    /// name. Takes no audio lock.
+    pub(crate) fn adopt_plugin_param_value(&self, index: usize, epsilon: f32) -> Option<f32> {
+        let live = self.live_param_value(index)? as f32;
+        adopt_plugin_param_value(live, &self.controls, &self.last_sent, index, epsilon)
+    }
+
     /// `IEditController::getState`, `[main-thread]`. `None` when there's
-    /// no controller at all, or the plugin declines. See `Vst3Effect::
-    /// get_component_state`'s own doc comment on the locking rule this
-    /// shares.
+    /// no controller at all, or the plugin declines.
     pub(crate) fn get_controller_state(&self) -> Option<Vec<u8>> {
         let controller = self.controller_obj?;
         unsafe {
@@ -2386,20 +2540,21 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 
     fn query_latency(&mut self) -> u32 {
         self.last_latency_query = Some(std::time::Instant::now());
-        let Some(processor) = self.processor_obj else {
+        self.latency_dirty = false;
+        let Some(core) = &self.core else {
             return 0;
         };
-        unsafe {
-            let vtbl = &*(*(processor as *const *const IAudioProcessorVtbl));
-            (vtbl.get_latency_samples)(processor)
-        }
+        unsafe { ((*core.processor_vtbl).get_latency_samples)(core.processor_obj) }
     }
 
     fn latency_if_due(&mut self) -> Option<u32> {
+        // `pump` only runs while the editor is open; a `restartComponent`
+        // can arrive at any time, so drain the handler here too.
+        unsafe { self.apply_pending_component_edits() };
         let due = self
             .last_latency_query
             .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
-        due.then(|| self.query_latency())
+        (self.latency_dirty || due).then(|| self.query_latency())
     }
 
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
@@ -2474,13 +2629,15 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 /// `host_app_ptr` must already be the context both `initialize()` calls
 /// used; `Vst3Gui` becomes its one remaining owner.
 unsafe fn build_vst3_gui(
-    component_obj: *mut c_void,
+    core: Arc<Vst3Core>,
     controller: Option<*mut c_void>,
     controller_is_separate_object: bool,
     host_app_ptr: *mut c_void,
     param_ids: Vec<u32>,
     controls: Vec<EffectControl>,
+    last_sent: Arc<[AtomicF32]>,
 ) -> Box<Vst3Gui> {
+    let component_obj = core.component_obj;
     let mut component_connection = None;
     let mut controller_connection = None;
     if let Some(controller_obj) = controller {
@@ -2522,8 +2679,10 @@ unsafe fn build_vst3_gui(
         resize_confirmed_unsupported: false,
         last_size: None,
         last_applied_size: None,
-        processor_obj: qi(component_obj, &IID_IAUDIO_PROCESSOR),
         last_latency_query: None,
+        latency_dirty: false,
+        last_sent,
+        core: Some(core),
     })
 }
 
@@ -2783,20 +2942,26 @@ pub fn instantiate(
             }
         }
 
-        let gui = build_vst3_gui(
+        let core = Arc::new(Vst3Core {
             component_obj,
+            processor_obj,
+            processor_vtbl,
+            _lib: lib,
+        });
+        let last_sent = last_sent_for(&last_values);
+        let gui = build_vst3_gui(
+            core.clone(),
             controller,
             controller_is_separate_object,
             host_app_ptr,
             param_ids.clone(),
             controls.clone(),
+            last_sent.clone(),
         );
 
         let effect = Vst3Effect {
-            _lib: lib,
-            component_obj,
-            processor_obj,
-            processor_vtbl,
+            gui: Some(gui),
+            core,
             sample_rate: sample_rate as f64,
             max_block,
             stereo_in,
@@ -2806,46 +2971,80 @@ pub fn instantiate(
             out_r: vec![0.0; max_block],
             param_ids,
             param_atomics,
-            last_values,
+            last_sent,
             param_changes: Box::new(ParamChangesObj {
                 vtbl: &PARAM_CHANGES_VTBL,
                 queues: Vec::new(),
             }),
-            gui: Some(gui),
         };
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
     }
 }
 
-/// See `clap_host`'s own function of the same name and shape -- a
-/// parallel copy of the same pure logic (`vst3_host.rs` and
-/// `clap_host.rs` stay independent below the `Effect`/`Instrument`
-/// trait line), shared by `Vst3Effect`/`Vst3Instrument`'s own `adopt_
-/// plugin_param_value`. Adopts `live` (the plugin's own current value)
-/// only if the plugin changed it on its own: `live` differs from what
-/// was last delivered (`last_values`) by more than `epsilon`, and
-/// nothing local is still waiting to be delivered (the atomic still
-/// equals `last_values`) -- otherwise a stale poll would clobber a
-/// fresh, not-yet-processed write. Both the atomic and `last_values`
-/// take the live value on adoption, so the next block doesn't send the
-/// old one back.
+/// The values each control last delivered to the plugin, shared by the
+/// audio half (which writes it every block) and `Vst3Gui`.
+fn last_sent_for(values: &[f32]) -> Arc<[AtomicF32]> {
+    values.iter().map(|&v| AtomicF32::new(v)).collect()
+}
+
+/// A parallel copy of `clap_host`'s function of the same name (the two
+/// host files stay independent below the `Effect`/`Instrument` trait
+/// line). Adopts `live` (the controller's current value, read on the main
+/// thread) into control `index` if the plugin changed it on its own:
+/// `live` differs from what the host last delivered (`last_sent`) by more
+/// than `epsilon`, and the host has no write of its own waiting for the
+/// next block (the atomic still equals `last_sent`). The atomic takes
+/// `live` by compare-exchange from the value just checked, then
+/// `last_sent` does, so the next block doesn't send the old value back.
+///
+/// Races with the audio half, which reads the atomic and writes
+/// `last_sent` every block:
+/// - It reads the new atomic before `last_sent` is stored, and sends
+///   `live`, which the plugin already has. Harmless.
+/// - A knob or automation write between the check and the exchange makes
+///   the exchange fail, so nothing is adopted and the write wins.
+/// - An ABA case (`S`, a write of `X` delivered, back to `S`, then the
+///   exchange `S -> L`) leaves the plugin at `X` while the host shows `L`;
+///   the next poll sees `live = X != last_sent = L` and adopts `X`.
+///   Accepted rather than guarded against.
 fn adopt_plugin_param_value(
     live: f32,
-    param_atomics: &[Arc<AtomicF32>],
-    last_values: &mut [f32],
+    controls: &[EffectControl],
+    last_sent: &[AtomicF32],
     index: usize,
     epsilon: f32,
 ) -> Option<f32> {
-    let sent = *last_values.get(index)?;
-    if (param_atomics[index].get() - sent).abs() > epsilon {
+    let sent = last_sent.get(index)?.get();
+    let atomic = &controls.get(index)?.value;
+    let current = atomic.get();
+    if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }
-    if (live - sent).abs() <= epsilon {
-        return None;
-    }
-    param_atomics[index].set(live);
-    last_values[index] = live;
+    atomic.compare_exchange(current, live).ok()?;
+    last_sent[index].set(live);
     Some(live)
+}
+
+/// Diffs every param against `last_sent` into `changes` (block-granular,
+/// one point at offset 0 per changed param), storing what it sends.
+fn push_param_changes(
+    changes: &mut ParamChangesObj,
+    param_ids: &[u32],
+    param_atomics: &[Arc<AtomicF32>],
+    last_sent: &[AtomicF32],
+) {
+    changes.queues.clear();
+    for (i, &param_id) in param_ids.iter().enumerate() {
+        let current = param_atomics[i].get();
+        if (current - last_sent[i].get()).abs() > f32::EPSILON {
+            changes.queues.push(ParamValueQueueObj {
+                vtbl: &PARAM_VALUE_QUEUE_VTBL,
+                param_id,
+                value: current as f64,
+            });
+            last_sent[i].set(current);
+        }
+    }
 }
 
 // ============================================================
@@ -2853,12 +3052,12 @@ fn adopt_plugin_param_value(
 // ============================================================
 
 pub struct Vst3Effect {
-    #[allow(dead_code)]
-    // Kept alive for the instance's lifetime; never read after `instantiate`.
-    _lib: Arc<LeakedLibrary>,
-    component_obj: *mut c_void,
-    processor_obj: *mut c_void,
-    processor_vtbl: *const IAudioProcessorVtbl,
+    /// The controller and every GUI-hosting object -- see `Vst3Gui`'s
+    /// own doc comment. `EffectSlot::new` takes it (`take_gui_state`);
+    /// `None` once taken. Before `core`, so an untaken GUI releases the
+    /// controller before the component goes.
+    gui: Option<Box<Vst3Gui>>,
+    core: Arc<Vst3Core>,
     sample_rate: f64,
     max_block: usize,
     stereo_in: bool,
@@ -2868,67 +3067,18 @@ pub struct Vst3Effect {
     out_r: Vec<f32>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
-    last_values: Vec<f32>,
+    /// Shared with `Vst3Gui`; see `adopt_plugin_param_value`.
+    last_sent: Arc<[AtomicF32]>,
     param_changes: Box<ParamChangesObj>,
-    /// The controller and every GUI-hosting object -- see `Vst3Gui`'s
-    /// own doc comment for why it's a separate object with its own
-    /// lifetime rather than fields on `Vst3Effect` itself. `take_gui_
-    /// state` hands it to `EffectSlot::new`, the same shape `ClapInstrument
-    /// ::take_gui_state` already uses; `None` once taken.
-    gui: Option<Box<Vst3Gui>>,
 }
 
-// The raw pointers are only touched by whichever single thread owns this
-// `Box<dyn Effect>` at a time; same reasoning as `ClapEffect`.
+// `ParamChangesObj` holds raw vtable pointers; it is only touched by
+// whichever single thread owns this `Box<dyn Effect>` at a time.
 unsafe impl Send for Vst3Effect {}
 
 impl Vst3Effect {
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
-    }
-
-    /// See `ClapEffect::adopt_plugin_param_value` (the two host files
-    /// stay independent below the `Effect`/`Instrument` trait line, so
-    /// this is a parallel copy of the same pure logic, not a shared
-    /// call -- see `vst3_host.rs`'s own top-of-file doc comment on why).
-    /// `live` comes from `Vst3Gui::live_param_value`, read separately
-    /// (the controller lives there now, not on `Vst3Effect` itself).
-    pub(crate) fn adopt_plugin_param_value(
-        &mut self,
-        index: usize,
-        live: f32,
-        epsilon: f32,
-    ) -> Option<f32> {
-        adopt_plugin_param_value(
-            live,
-            &self.param_atomics,
-            &mut self.last_values,
-            index,
-            epsilon,
-        )
-    }
-
-    /// `IComponent::getState`, `[main-thread]` (never from the audio
-    /// thread -- see `TrackHandle::with_vst3_instrument_mut`'s own doc
-    /// comment on why this needs the blocking lock). `None` on a plugin
-    /// that declines (returns anything but `kResultOk`), the same
-    /// best-effort spirit as the existing getState -> setComponentState
-    /// round trip in `instantiate`.
-    pub(crate) fn get_component_state(&mut self) -> Option<Vec<u8>> {
-        unsafe {
-            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
-            let mut state = Box::new(MemBStreamObj {
-                vtbl: &MEM_BSTREAM_VTBL,
-                data: Vec::new(),
-                pos: 0,
-            });
-            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
-            if (component_vtbl.get_state)(self.component_obj, state_ptr) == K_RESULT_OK {
-                Some(state.data)
-            } else {
-                None
-            }
-        }
     }
 }
 
@@ -2948,26 +3098,6 @@ unsafe fn set_processing_as_audio_role(
         let processor = processor;
         unsafe { ((*processor.1).set_processing)(processor.0, state) };
     });
-}
-
-impl Drop for Vst3Effect {
-    fn drop(&mut self) {
-        unsafe {
-            // `Vst3Gui` (if still here -- normally already taken by
-            // `EffectSlot::new`) must release the controller before the
-            // component/processor go, the same ordering `Vst3Gui`'s own
-            // `Drop` documents; dropping it explicitly first guarantees
-            // that even if it was never taken (e.g. this instance never
-            // made it into a slot).
-            self.gui = None;
-            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
-            release(self.processor_obj);
-            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
-            (component_vtbl.set_active)(self.component_obj, 0);
-            (component_vtbl.terminate)(self.component_obj);
-            release(self.component_obj);
-        }
-    }
 }
 
 impl Effect for Vst3Effect {
@@ -2995,18 +3125,12 @@ impl Effect for Vst3Effect {
         }
 
         // Block-granular parameter diffing (see the module doc).
-        self.param_changes.queues.clear();
-        for i in 0..self.param_ids.len() {
-            let current = self.param_atomics[i].get();
-            if (current - self.last_values[i]).abs() > f32::EPSILON {
-                self.param_changes.queues.push(ParamValueQueueObj {
-                    vtbl: &PARAM_VALUE_QUEUE_VTBL,
-                    param_id: self.param_ids[i],
-                    value: current as f64,
-                });
-                self.last_values[i] = current;
-            }
-        }
+        push_param_changes(
+            &mut self.param_changes,
+            &self.param_ids,
+            &self.param_atomics,
+            &self.last_sent,
+        );
 
         let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
         let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
@@ -3045,9 +3169,7 @@ impl Effect for Vst3Effect {
             process_context: &mut ctx,
         };
 
-        unsafe {
-            ((*self.processor_vtbl).process)(self.processor_obj, &mut data);
-        }
+        unsafe { self.core.process(&mut data) };
 
         for frame in 0..frame_count {
             let base = frame * channels;
@@ -3311,20 +3433,26 @@ pub fn instantiate_instrument(
             }
         }
 
-        let gui = build_vst3_gui(
+        let core = Arc::new(Vst3Core {
             component_obj,
+            processor_obj,
+            processor_vtbl,
+            _lib: lib,
+        });
+        let last_sent = last_sent_for(&last_values);
+        let gui = build_vst3_gui(
+            core.clone(),
             controller,
             controller_is_separate_object,
             host_app_ptr,
             param_ids.clone(),
             controls.clone(),
+            last_sent.clone(),
         );
 
         let instrument = Vst3Instrument {
-            _lib: lib,
-            component_obj,
-            processor_obj,
-            processor_vtbl,
+            gui: Some(gui),
+            core,
             sample_rate: sample_rate as f64,
             max_block,
             has_event_in,
@@ -3333,7 +3461,7 @@ pub fn instantiate_instrument(
             param_ids,
             param_atomics,
             param_cells,
-            last_values,
+            last_sent,
             param_changes: Box::new(ParamChangesObj {
                 vtbl: &PARAM_CHANGES_VTBL,
                 queues: Vec::new(),
@@ -3346,7 +3474,6 @@ pub fn instantiate_instrument(
             held_notes: Vec::new(),
             pitch_bend_param_id,
             pending_pitch_bend: None,
-            gui: Some(gui),
         };
         Ok((Box::new(instrument) as Box<dyn Instrument>, controls))
     }
@@ -3356,11 +3483,9 @@ pub fn instantiate_instrument(
 // and `Send` mirror `Vst3Effect`.
 
 pub struct Vst3Instrument {
-    #[allow(dead_code)]
-    _lib: Arc<LeakedLibrary>,
-    component_obj: *mut c_void,
-    processor_obj: *mut c_void,
-    processor_vtbl: *const IAudioProcessorVtbl,
+    /// See `Vst3Effect::gui`.
+    gui: Option<Box<Vst3Gui>>,
+    core: Arc<Vst3Core>,
     sample_rate: f64,
     max_block: usize,
     has_event_in: bool,
@@ -3370,7 +3495,8 @@ pub struct Vst3Instrument {
     param_atomics: Vec<Arc<AtomicF32>>,
     /// See `ClapInstrument::param_cells`.
     param_cells: Vec<crate::effects::ParamCell>,
-    last_values: Vec<f32>,
+    /// See `Vst3Effect::last_sent`.
+    last_sent: Arc<[AtomicF32]>,
     param_changes: Box<ParamChangesObj>,
     event_list: Box<EventListObj>,
     /// Notes queued since the last `render`; only reached under the outer
@@ -3385,8 +3511,6 @@ pub struct Vst3Instrument {
     /// The latest pitch-bend value (normalized, 0.5 = center) since the
     /// last `render`; last write in a block wins.
     pending_pitch_bend: Option<f64>,
-    /// See `Vst3Effect::gui`'s own doc comment.
-    gui: Option<Box<Vst3Gui>>,
 }
 
 unsafe impl Send for Vst3Instrument {}
@@ -3394,55 +3518,6 @@ unsafe impl Send for Vst3Instrument {}
 impl Vst3Instrument {
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
-    }
-
-    /// See `Vst3Effect::adopt_plugin_param_value`.
-    pub(crate) fn adopt_plugin_param_value(
-        &mut self,
-        index: usize,
-        live: f32,
-        epsilon: f32,
-    ) -> Option<f32> {
-        adopt_plugin_param_value(
-            live,
-            &self.param_atomics,
-            &mut self.last_values,
-            index,
-            epsilon,
-        )
-    }
-
-    /// See `Vst3Effect::get_component_state`.
-    pub(crate) fn get_component_state(&mut self) -> Option<Vec<u8>> {
-        unsafe {
-            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
-            let mut state = Box::new(MemBStreamObj {
-                vtbl: &MEM_BSTREAM_VTBL,
-                data: Vec::new(),
-                pos: 0,
-            });
-            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
-            if (component_vtbl.get_state)(self.component_obj, state_ptr) == K_RESULT_OK {
-                Some(state.data)
-            } else {
-                None
-            }
-        }
-    }
-}
-
-impl Drop for Vst3Instrument {
-    fn drop(&mut self) {
-        unsafe {
-            // See `Vst3Effect::drop`'s own comment on this ordering.
-            self.gui = None;
-            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
-            release(self.processor_obj);
-            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
-            (component_vtbl.set_active)(self.component_obj, 0);
-            (component_vtbl.terminate)(self.component_obj);
-            release(self.component_obj);
-        }
     }
 }
 
@@ -3508,18 +3583,12 @@ impl Instrument for Vst3Instrument {
             return;
         }
 
-        self.param_changes.queues.clear();
-        for i in 0..self.param_ids.len() {
-            let current = self.param_atomics[i].get();
-            if (current - self.last_values[i]).abs() > f32::EPSILON {
-                self.param_changes.queues.push(ParamValueQueueObj {
-                    vtbl: &PARAM_VALUE_QUEUE_VTBL,
-                    param_id: self.param_ids[i],
-                    value: current as f64,
-                });
-                self.last_values[i] = current;
-            }
-        }
+        push_param_changes(
+            &mut self.param_changes,
+            &self.param_ids,
+            &self.param_atomics,
+            &self.last_sent,
+        );
         // Pitch bend rides the same parameter queue on the mapped `ParamID`.
         if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take())
         {
@@ -3572,9 +3641,7 @@ impl Instrument for Vst3Instrument {
             process_context: &mut ctx,
         };
 
-        unsafe {
-            ((*self.processor_vtbl).process)(self.processor_obj, &mut data);
-        }
+        unsafe { self.core.process(&mut data) };
 
         for frame in 0..frame_count {
             let base = frame * out_channels;
@@ -3954,6 +4021,71 @@ mod surge_xt_hosting_tests {
         gui.destroy();
         drop(gui);
         drop(instrument);
+    }
+
+    /// The `Vst3Core` split: the main-thread half serializes state and
+    /// reads latency while another thread renders, with no lock between
+    /// them; then either half can be the last one dropped.
+    #[test]
+    fn surge_xt_instrument_state_reads_run_while_rendering_and_either_half_drops_last() {
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no Surge XT instrument VST3 class found");
+            return;
+        };
+        use crate::plugin_gui::NativeGui;
+        for gui_dropped_first in [true, false] {
+            let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512, None)
+                .expect("Surge XT instrument should instantiate cleanly");
+            let mut gui = instrument
+                .as_any_mut()
+                .downcast_mut::<Vst3Instrument>()
+                .expect("a VST3 instrument")
+                .take_gui_state()
+                .expect("a GUI half");
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let blocks = std::sync::atomic::AtomicU32::new(0);
+            let transport = TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: true,
+                song_pos_beats: 0.0,
+            };
+            let instrument = std::thread::scope(|scope| {
+                let render = scope.spawn(|| {
+                    let mut buffer = vec![0.0f32; 512 * 2];
+                    let mut n = 0u32;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        if n.is_multiple_of(8) {
+                            instrument.note_on(60, 100);
+                        }
+                        buffer.fill(0.0);
+                        instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+                        assert!(buffer.iter().all(|s| s.is_finite()));
+                        n += 1;
+                        blocks.store(n, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    instrument
+                });
+                for _ in 0..5 {
+                    assert!(gui.get_component_state().is_some(), "Surge saves its state");
+                    let _ = gui.get_controller_state();
+                    let _ = gui.query_latency();
+                }
+                while blocks.load(std::sync::atomic::Ordering::Relaxed) < 20 {
+                    std::thread::yield_now();
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                render.join().expect("render thread")
+            });
+            if gui_dropped_first {
+                drop(gui);
+                drop(instrument);
+            } else {
+                drop(instrument);
+                drop(gui);
+            }
+        }
     }
 
     #[test]

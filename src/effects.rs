@@ -444,37 +444,6 @@ impl EffectSlot {
         Some(f(clap_effect))
     }
 
-    /// The VST3 processor, `try_lock`ed -- see `audio::
-    /// TrackHandle::try_with_vst3_instrument_mut`'s own doc comment for
-    /// why this owns the atomics/`last_values` `poll_plugin_params`'
-    /// catch-all adopts a polled value into, separate from `Vst3Gui`.
-    pub fn try_with_vst3_effect_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Effect) -> R,
-    ) -> Option<R> {
-        let mut guard = self.processor.try_lock_ignore_poison().ok()?;
-        let vst3_effect = guard
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Effect>()?;
-        Some(f(vst3_effect))
-    }
-
-    /// `with_clap_effect_mut`'s VST3 sibling -- the blocking counterpart
-    /// to `try_with_vst3_effect_mut`, for `save_project`'s `getState`
-    /// pull (main-thread only, never from the audio thread, and a save
-    /// should never silently skip a slot just because the audio thread
-    /// happened to hold the lock this frame).
-    pub fn with_vst3_effect_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Effect) -> R,
-    ) -> Option<R> {
-        let mut guard = self.processor.lock_ignore_poison();
-        let vst3_effect = guard
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Effect>()?;
-        Some(f(vst3_effect))
-    }
-
     /// Destroys the native GUI for good (slot removal, exit); the caller
     /// updates the app-level recreate cooldown. Mirrors
     /// `Track::close_editor`.
