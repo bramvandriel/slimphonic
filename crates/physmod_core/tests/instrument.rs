@@ -238,3 +238,21 @@ fn released_notes_retire() {
     render(&mut inst, 48_000);
     assert_eq!(inst.readouts().voices, 0);
 }
+
+/// A host `reset` silences everything and restarts the render: the same
+/// events after it render the same samples as after `activate`.
+#[test]
+fn reset_restarts_the_render() {
+    let run = |inst: &mut Instrument| {
+        inst.note_on(52, 0.7, 3);
+        render(inst, 4_096)
+    };
+    let mut inst = Instrument::new();
+    inst.activate(FS, 256);
+    let a = run(&mut inst);
+    inst.note_on(70, 1.0, 0);
+    render(&mut inst, 1_000);
+    inst.reset();
+    let b = run(&mut inst);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+}

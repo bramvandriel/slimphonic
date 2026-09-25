@@ -196,6 +196,20 @@ impl Instrument {
         }
     }
 
+    /// Silences everything and restarts the note counter (a host's
+    /// `reset`, a transport start), keeping parameters. Never allocates.
+    pub fn reset(&mut self) {
+        self.engine.reset();
+        self.body.reset();
+        self.mic.reset();
+        self.scrapes = [Scrape::new(self.sample_rate); MAX_VOICES];
+        self.voices = [Voice::default(); MAX_VOICES];
+        self.events.clear();
+        self.scrape_counter = 0;
+        self.sub_phase = 0;
+        self.snap_smoothing();
+    }
+
     fn snap_smoothing(&mut self) {
         self.log_t60 = self.params.get(params::DAMPING).ln();
         self.brightness = self.params.get(params::BRIGHTNESS);

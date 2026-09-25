@@ -91,6 +91,7 @@ jobs:
             plugins/slimphonic_drumkit
             plugins/slimphonic_gate
             plugins/slimphonic_limiter
+            plugins/slimphonic_luthier
             plugins/slimphonic_parametric_eq
             plugins/slimphonic_portable_gain
             plugins/slimphonic_recorder

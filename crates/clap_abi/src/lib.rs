@@ -425,6 +425,35 @@ pub struct ClapPluginDynamicsMeter {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDynamicsMeter) -> bool,
 }
 
+// com.slimphonic.luthier.readouts: Slim Luthier's engine readouts (plan
+// 12): voices sounding, the CPU budget in audio-thread nanoseconds per
+// host sample, and the guards' counters. Read by the host right after
+// each `process`, like the meters above.
+
+pub const CLAP_EXT_LUTHIER_READOUTS: &[u8] = b"com.slimphonic.luthier.readouts\0";
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ClapLuthierReadouts {
+    pub voices: u32,
+    pub max_voices: u32,
+    pub budget_used_ns: f32,
+    pub budget_ns: f32,
+    /// Voices reset by the per-voice energy guard since activation.
+    pub runaway_voices: u32,
+    /// Whole-network resets by the per-instance guard.
+    pub network_resets: u32,
+    /// Notes the FDTD grid could not resolve, played on the waveguide.
+    pub fdtd_fallbacks: u32,
+}
+
+#[repr(C)]
+pub struct ClapPluginLuthierReadouts {
+    /// Writes the readings after the last `process` into `*out`; `false`
+    /// before the first one. `[thread-safe]` (atomics plugin-side).
+    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapLuthierReadouts) -> bool,
+}
+
 // com.slimphonic.envelope.phase: a custom extension for a cyclic
 // envelope effect (Wummsgeber) to report where its envelope is, so its
 // panel can draw each cycle's audio from the left edge, in step with it.

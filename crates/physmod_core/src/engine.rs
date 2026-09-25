@@ -730,9 +730,22 @@ impl Engine {
         }
     }
 
+    /// Everything back to rest, as after `new` (a host's `reset`). Never
+    /// allocates.
+    pub fn reset(&mut self) {
+        self.reset_state();
+        self.note_counter = 0;
+        self.guard_phase = 0;
+    }
+
     /// The per-instance guard's action: every voice, node and the
-    /// sympathetic string back to rest.
+    /// sympathetic string back to rest, counted.
     fn reset_network(&mut self) {
+        self.reset_state();
+        self.stats.network_resets += 1;
+    }
+
+    fn reset_state(&mut self) {
         for v in 0..MAX_VOICES {
             self.kill_voice(v);
         }
@@ -748,7 +761,7 @@ impl Engine {
         }
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
-        self.stats.network_resets += 1;
+        self.onsets = 0;
     }
 
     /// One sample of the whole network.
