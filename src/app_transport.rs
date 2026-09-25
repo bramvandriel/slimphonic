@@ -111,6 +111,20 @@ impl SlimphonicApp {
         }
     }
 
+    /// Tells the user, via `status_message`, when the audio thread isn't
+    /// real-time and when a real-time thread overran its `RLIMIT_RTTIME`
+    /// (see `realtime_status_message`).
+    pub(crate) fn check_realtime_status(&mut self) {
+        let status = crate::rt_priority::rt_status();
+        if let Some(message) = realtime_status_message(
+            &status,
+            &mut self.rt_warning_shown,
+            &mut self.rt_time_exceeded_seen,
+        ) {
+            self.status_message = Some(message.to_string());
+        }
+    }
+
     /// Rebuilds the stream if the callback's heartbeat hasn't moved for
     /// `WATCHDOG_TIMEOUT_SECS`; nothing else could notice a dead stream.
     /// Only the device connection is recreated.
@@ -156,5 +170,79 @@ impl SlimphonicApp {
         // timeout, not every frame.
         self.audio_last_heartbeat = audio.heartbeat();
         self.audio_last_heartbeat_seen_at = self.ui_time;
+    }
+}
+
+/// What `check_realtime_status` should say this frame, if anything: the
+/// "not real-time" warning once per app run (the first time the callback's
+/// outcome is known and isn't `Fifo`/`RtkitRealtime`, nice included; a
+/// stream rebuild never repeats it), and the
+/// overrun message each time `rt_time_exceeded` grows.
+fn realtime_status_message(
+    status: &crate::rt_priority::RtStatus,
+    warning_shown: &mut bool,
+    exceeded_seen: &mut u32,
+) -> Option<&'static str> {
+    if status.rt_time_exceeded > *exceeded_seen {
+        *exceeded_seen = status.rt_time_exceeded;
+        return Some(
+            "A real-time audio thread ran too long without pausing (a plugin may have hung)",
+        );
+    }
+    let outcome = status.audio_callback.as_ref()?;
+    if *warning_shown || outcome.is_realtime() {
+        return None;
+    }
+    *warning_shown = true;
+    Some(
+        "Audio is not running at real-time priority; expect glitches under CPU load. \
+         See Audio settings.",
+    )
+}
+
+#[cfg(test)]
+mod realtime_status_message_tests {
+    use super::realtime_status_message;
+    use crate::rt_priority::{RtOutcome, RtStatus};
+
+    #[test]
+    fn warns_once_per_run_and_once_per_overrun() {
+        let (mut shown, mut seen) = (false, 0);
+        let mut status = RtStatus::default();
+        let mut next = |s: &RtStatus| realtime_status_message(s, &mut shown, &mut seen);
+
+        assert_eq!(next(&status), None, "outcome not known yet");
+        status.audio_callback = Some(RtOutcome::RtkitNice(-10));
+        assert!(next(&status).unwrap().starts_with("Audio is not running"));
+        assert_eq!(next(&status), None, "only once");
+        status.audio_callback = Some(RtOutcome::Normal {
+            reason: "rebuilt".to_string(),
+        });
+        assert_eq!(next(&status), None, "not again after a stream rebuild");
+
+        status.rt_time_exceeded = 1;
+        assert!(next(&status)
+            .unwrap()
+            .starts_with("A real-time audio thread"));
+        assert_eq!(next(&status), None);
+        status.rt_time_exceeded = 3;
+        assert!(next(&status).is_some());
+    }
+
+    #[test]
+    fn a_realtime_audio_thread_gets_no_warning_until_a_rebuild_loses_it() {
+        let (mut shown, mut seen) = (false, 0);
+        let mut status = RtStatus {
+            audio_callback: Some(RtOutcome::RtkitRealtime(10)),
+            ..RtStatus::default()
+        };
+        assert_eq!(
+            realtime_status_message(&status, &mut shown, &mut seen),
+            None
+        );
+        status.audio_callback = Some(RtOutcome::Normal {
+            reason: "rtkit refused".to_string(),
+        });
+        assert!(realtime_status_message(&status, &mut shown, &mut seen).is_some());
     }
 }

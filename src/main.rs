@@ -977,6 +977,10 @@ struct SlimphonicApp {
     /// The watchdog's last heartbeat reading and when it was seen.
     audio_last_heartbeat: u64,
     audio_last_heartbeat_seen_at: f64,
+    /// Whether the "not real-time" warning was already shown this run.
+    rt_warning_shown: bool,
+    /// `RtStatus::rt_time_exceeded` as last reported to the user.
+    rt_time_exceeded_seen: u32,
     /// The current drag payload; cleared on pointer release.
     dragging: Option<DragPayload>,
 
@@ -1202,6 +1206,8 @@ impl SlimphonicApp {
             status_message: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
+            rt_warning_shown: false,
+            rt_time_exceeded_seen: 0,
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filters: ui::BrowserFilters::default(),
@@ -1470,6 +1476,7 @@ impl eframe::App for SlimphonicApp {
             }
         }
         self.check_audio_watchdog();
+        self.check_realtime_status();
         if self.playing {
             ctx.request_repaint();
         }

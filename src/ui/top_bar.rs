@@ -532,6 +532,16 @@ impl SlimphonicApp {
                 });
                 child_combo_open |= egui::ComboBox::is_open(ui.ctx(), buf_combo.response.id);
                 ui.end_row();
+
+                let rt = crate::rt_priority::rt_status();
+                let mut rt_hover = "Whether the audio threads got real-time scheduling. If not, either add your user to the `audio` group with an rtprio limit (e.g. a file in /etc/security/limits.d with `@audio - rtprio 95`, then log in again), or make sure `rtkit-daemon` is running.".to_string();
+                if let Some(crate::rt_priority::RtOutcome::Normal { reason }) = &rt.audio_callback {
+                    rt_hover.push_str(&format!("\n\nAudio thread: {reason}"));
+                }
+                ui.label("Real-time priority").on_hover_text(rt_hover.as_str());
+                // No wrapping: the row reads as one line and sizes the popup.
+                ui.add(egui::Label::new(rt.summary()).extend()).on_hover_text(rt_hover);
+                ui.end_row();
             });
             });
             });
@@ -823,5 +833,35 @@ mod transport_button_glyph_tests {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod audio_settings_popup_tests {
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    /// The "Real-time priority" row is one long label; it must widen the
+    /// popup to fit, not grow it without bound (StyleGuideAndTips.md
+    /// section 1), and its separator glyphs must render.
+    #[test]
+    fn realtime_row_keeps_the_audio_popup_a_sane_width() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.audio_settings_popup_open = true;
+        for _ in 0..3 {
+            let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
+        }
+        for c in ['·', '…'] {
+            assert!(
+                ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                "glyph {c:?} has no covering font"
+            );
+        }
+        let width = app.audio_settings_popup_rect.expect("popup drawn").width();
+        assert!(
+            (220.0..600.0).contains(&width),
+            "Audio popup width {width} should fit the row, not stretch"
+        );
     }
 }

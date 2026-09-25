@@ -26,6 +26,16 @@ impl RtOutcome {
         matches!(self, RtOutcome::Fifo(_) | RtOutcome::RtkitRealtime(_))
     }
 
+    /// The compact form the Audio popup's "Real-time priority" row shows.
+    pub(crate) fn short_label(&self) -> String {
+        match self {
+            RtOutcome::Fifo(n) => format!("RT {n} (FIFO)"),
+            RtOutcome::RtkitRealtime(n) => format!("RT {n} (RealtimeKit)"),
+            RtOutcome::RtkitNice(n) => format!("nice {n}"),
+            RtOutcome::Normal { .. } => "normal".to_string(),
+        }
+    }
+
     /// The log-line wording, after "<role>: ".
     fn describe(&self) -> String {
         match self {
@@ -73,6 +83,26 @@ pub(crate) struct RtStatus {
     pub input_capture: Option<RtOutcome>,
     /// `RT_TIME_EXCEEDED` at the time of the snapshot.
     pub rt_time_exceeded: u32,
+}
+
+impl RtStatus {
+    /// The Audio popup's "Real-time priority" row: `audio: <outcome> ·
+    /// plugin workers: <ok>/<total> · input: <outcome>`, the input part
+    /// only while a capture thread exists, `…` for a not-yet-known outcome.
+    pub(crate) fn summary(&self) -> String {
+        let label =
+            |o: &Option<RtOutcome>| o.as_ref().map_or("…".to_string(), |o| o.short_label());
+        let mut text = format!(
+            "audio: {} · plugin workers: {}/{}",
+            label(&self.audio_callback),
+            self.pool_workers_ok,
+            self.pool_workers_total
+        );
+        if self.input_capture.is_some() {
+            text.push_str(&format!(" · input: {}", label(&self.input_capture)));
+        }
+        text
+    }
 }
 
 /// `RtStatus` plus the bookkeeping behind its live counts.
@@ -133,10 +163,6 @@ static RT_STATUS: Mutex<Registry> = Mutex::new(Registry {
 });
 
 /// A snapshot of what every audio-rendering thread got.
-#[expect(
-    dead_code,
-    reason = "no GUI reader yet; the Audio popup row is the next step"
-)]
 pub(crate) fn rt_status() -> RtStatus {
     let mut status = RT_STATUS.lock_ignore_poison().status.clone();
     status.rt_time_exceeded = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
@@ -655,6 +681,31 @@ mod tests {
             reason: "refused".to_string(),
         };
         assert_eq!(verify_outcome(refused.clone(), other, Some(0)), refused);
+    }
+
+    #[test]
+    fn status_row_formats_each_outcome_and_omits_a_missing_input() {
+        let mut status = RtStatus {
+            pool_workers_ok: 3,
+            pool_workers_total: 4,
+            ..RtStatus::default()
+        };
+        assert_eq!(status.summary(), "audio: … · plugin workers: 3/4");
+        status.audio_callback = Some(RtOutcome::RtkitRealtime(10));
+        assert_eq!(
+            status.summary(),
+            "audio: RT 10 (RealtimeKit) · plugin workers: 3/4"
+        );
+        status.audio_callback = Some(RtOutcome::Fifo(80));
+        status.input_capture = Some(RtOutcome::RtkitNice(-10));
+        assert_eq!(
+            status.summary(),
+            "audio: RT 80 (FIFO) · plugin workers: 3/4 · input: nice -10"
+        );
+        status.audio_callback = Some(RtOutcome::Normal {
+            reason: "x".to_string(),
+        });
+        assert!(status.summary().starts_with("audio: normal ·"));
     }
 
     #[test]
