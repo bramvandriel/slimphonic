@@ -290,8 +290,8 @@ pub struct PulseInputCapture {
 /// thread is still inside a blocking read.
 struct CaptureShared {
     pick: InputChannels,
-    monitor: super::SpscRing,
-    take: super::SpscRing,
+    monitor: rt_handoff::SpscRing,
+    take: rt_handoff::SpscRing,
     peak: AtomicF32,
     latency_frames: AtomicU32,
     underruns: AtomicU32,
@@ -305,8 +305,8 @@ impl CaptureShared {
         let rate = output_rate.max(1) as usize;
         Self {
             pick,
-            monitor: super::SpscRing::new(rate * MONITOR_RING_SECONDS * 2),
-            take: super::SpscRing::new(rate * TAKE_RING_SECONDS * pick.count() as usize),
+            monitor: rt_handoff::SpscRing::new(rate * MONITOR_RING_SECONDS * 2),
+            take: rt_handoff::SpscRing::new(rate * TAKE_RING_SECONDS * pick.count() as usize),
             peak: AtomicF32::new(0.0),
             latency_frames: AtomicU32::new(0),
             underruns: AtomicU32::new(0),

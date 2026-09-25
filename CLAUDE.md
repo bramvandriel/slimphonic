@@ -410,7 +410,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP,
-17 of them) and `plugins/` (the bundled CLAP plugins themselves, 13 of
+18 of them) and `plugins/` (the bundled CLAP plugins themselves, 13 of
 them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -441,6 +441,10 @@ independently `cargo test`-able:
 - `mix_law` — the one shared dry/wet mixing curve.
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
   own voice architecture.
+- `rt_handoff` — wait-free handoff to the audio thread with no
+  allocation or deallocation there: `Mailbox<T>` (owned values in, the
+  replaced ones handed back to be freed elsewhere) and `SpscRing` (the
+  `f32` sample ring the input capture and preview streams use).
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
   UI all actually edit.
@@ -493,8 +497,8 @@ implements — start there for "how does a hosted effect/instrument
 actually plug in" questions. Smaller, single-purpose modules:
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_input.rs` (a Sample track's external
-input: the `AudioInputBackend`/`InputCapture` traits, `SpscRing`, and
-the libpulse backend — `crates/`-style DSP-adjacent code, but small
+input: the `AudioInputBackend`/`InputCapture` traits and the libpulse
+backend — `crates/`-style DSP-adjacent code, but small
 enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
 rs`/`ui/audio_input_ui.rs`), `take_writer.rs` (the crash-safe WAV
 writer thread a running take drains its capture into — the same

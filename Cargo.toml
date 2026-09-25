@@ -39,6 +39,7 @@ dynamics_core = { path = "crates/dynamics_core" }
 curve = { path = "crates/curve" }
 wummsgeber_core = { path = "crates/wummsgeber_core" }
 waveshaping = { path = "crates/waveshaping" }
+rt_handoff = { path = "crates/rt_handoff" }
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the

@@ -43,7 +43,7 @@ pub struct AudioBuffer {
 /// whatever is still in the ring -- the Browser cursor moved on. The
 /// consumer side touches only atomics and its own `head`.
 pub struct PreviewStream {
-    ring: crate::audio_input::SpscRing,
+    ring: rt_handoff::SpscRing,
     finished: AtomicBool,
     cancelled: AtomicBool,
 }
@@ -53,7 +53,7 @@ impl PreviewStream {
     /// full from empty.
     pub fn new(capacity: usize) -> Self {
         Self {
-            ring: crate::audio_input::SpscRing::new(capacity),
+            ring: rt_handoff::SpscRing::new(capacity),
             finished: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
         }
