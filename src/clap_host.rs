@@ -3014,7 +3014,8 @@ impl ClapInstrument {
         unsafe { run_requested_main_thread_callback(&self.readouts, self.plugin_ptr) }
     }
 
-    pub fn sampler_playhead(&mut self) -> Option<f32> {
+    // Audio thread only: the bundled Sampler's `Sync` argument relies on it.
+    fn sampler_playhead(&mut self) -> Option<f32> {
         let ext = self.sampler_playhead_ext?;
         let mut position = 0.0f32;
         unsafe {

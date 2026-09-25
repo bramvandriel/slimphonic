@@ -9,18 +9,25 @@
 //!   cp target/release/libslimphonic_sampler.so sampler.clap
 //!
 //! Real-time safety: every parameter is a plain atomic read fresh each
-//! block; file loading (`state_load`) runs on the main thread only.
+//! block. A new sample is decoded on the main thread (`state_load`) and
+//! handed to `process` through an `rt_handoff::Mailbox`; the replaced one
+//! comes back to `on_main_thread` to be freed, so `process` never
+//! allocates or frees for it (see `PluginInstance`).
 //! `clap.note-ports`/`clap.voice-info` are implemented honestly even
 //! though Slimphonic's host only partly exercises them.
 
 use resampling::{
     anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool,
 };
+use rt_handoff::Mailbox;
 use sample_asset::{
     LoopMode, LoopSettings, LoopedSampleSource, NormalizeMode, SampleAsset, SampleAssetChannel,
     SampleEdits,
 };
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 
@@ -356,23 +363,10 @@ enum Pending {
     Choke,
 }
 
-struct PluginInstance {
-    sample_rate: f64,
-    asset: SampleAsset,
-    /// The path last loaded, persisted by `clap.state`; `None` while
-    /// playing the default tone.
-    sample_path: Option<String>,
-    voice_pool: VoicePool,
-    /// The `PARAM_POLYPHONY` value `voice_pool` was built for; a change
-    /// needs a fresh pool, detected once per block.
-    voice_pool_capacity: usize,
-    /// Bumped whenever `asset` is replaced; part of the cache's key.
-    asset_generation: u64,
-    /// Cache for the cubic anti-aliasing pre-pass: rebuilding a filtered
-    /// copy of the whole sample every block is nowhere near real-time
-    /// safe. Rebuilt only when the asset, edits or rounded cutoff change.
-    band_limit_cache: Option<BandLimitCache>,
-
+/// Every parameter as an atomic: written by param events and
+/// `params_flush` (either thread) and by `state_load` (main thread), read
+/// fresh each block by `process` and by the main-thread getters.
+struct Params {
     root_key: AtomicF32,
     keyboard_tracking: AtomicF32,
     coarse_tune: AtomicF32,
@@ -398,27 +392,15 @@ struct PluginInstance {
     output_gain_db: AtomicF32,
     start_offset: AtomicF32,
     envelope_active: AtomicF32,
-    /// Per-block scratch for `plugin_process` -- persisted and fully
-    /// drained (never reallocated) each call, rather than a local `Vec::
-    /// new()` rebuilt every block. See `Pending`'s own doc comment.
-    segments: Vec<(u32, Pending)>,
-    finished_notes: Vec<(u32, u8, i64)>,
 }
 
 /// C5, matching `SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` on the host side;
 /// Sample-track playback triggers note 72 expecting rate 1.0 there.
 const DEFAULT_ROOT_KEY: f32 = 72.0;
 
-impl PluginInstance {
-    fn new(_host: *const ClapHost) -> Self {
+impl Params {
+    fn new() -> Self {
         Self {
-            sample_rate: DEFAULT_TONE_SAMPLE_RATE as f64,
-            asset: build_default_tone_asset(),
-            sample_path: None,
-            voice_pool: VoicePool::new(DEFAULT_POLYPHONY as usize, DEFAULT_TONE_SAMPLE_RATE as f32),
-            voice_pool_capacity: DEFAULT_POLYPHONY as usize,
-            asset_generation: 0,
-            band_limit_cache: None,
             root_key: AtomicF32::new(DEFAULT_ROOT_KEY),
             keyboard_tracking: AtomicF32::new(1.0),
             coarse_tune: AtomicF32::new(0.0),
@@ -444,9 +426,15 @@ impl PluginInstance {
             output_gain_db: AtomicF32::new(0.0),
             start_offset: AtomicF32::new(0.0),
             envelope_active: AtomicF32::new(0.0),
-            segments: Vec::new(),
-            finished_notes: Vec::new(),
         }
+    }
+
+    /// How many voices may sound at once, from `PARAM_POLYPHONY`.
+    fn polyphony_limit(&self) -> usize {
+        self.polyphony
+            .get()
+            .round()
+            .clamp(1.0, MAX_POLYPHONY as f32) as usize
     }
 
     /// `AdsrParams` is in seconds; the params are stored in milliseconds
@@ -479,65 +467,26 @@ impl PluginInstance {
         }
     }
 
-    /// The tuning ratio combined with the ratio between the asset's native
-    /// rate and the session rate, so a 44.1kHz sample in a 48kHz session
-    /// isn't ~9% sharp. `resampling` is deliberately rate-agnostic.
-    fn playback_ratio_for_note(&self, key: i32) -> f32 {
-        let tuning_ratio = resampling::playback_ratio(
-            key,
-            self.root_key.get().round() as i32,
-            self.keyboard_tracking.get() >= 0.5,
-            self.coarse_tune.get().round(),
-            self.fine_tune.get(),
-        );
-        let sample_rate_ratio = self.asset.sample_rate as f32 / self.sample_rate as f32;
-        tuning_ratio * sample_rate_ratio
-    }
-
-    /// Loop settings in real frames from the normalized `PARAM_LOOP_START`/
-    /// `_END` (fractions of the current asset, since a fixed CLAP range
-    /// can't depend on which sample is loaded).
-    fn loop_settings(&self) -> LoopSettings {
-        let frame_count = self.asset.frame_count();
-        if frame_count == 0 {
-            return LoopSettings::default();
-        }
-        let mode = loop_mode_from_param(self.loop_mode.get());
-        let start = (self.loop_start.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize;
-        let end = ((self.loop_end.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize)
-            .max(start + 1)
-            .min(frame_count);
-        let loop_len = end - start;
-        let crossfade = ((self.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64)
-            as usize)
-            .min(max_crossfade_len(loop_len));
-        LoopSettings {
-            mode,
-            start,
-            end,
-            crossfade_len: crossfade,
-        }
-    }
-
-    /// Applies the edit-toggle params to `asset.edits` and recomputes
-    /// caches, once per block; the rescan only runs when something changed.
-    fn sync_edits_from_params(&mut self) {
+    /// Applies the edit-toggle params to `asset.edits` and recomputes its
+    /// caches; the rescan only runs when something changed. Used on a new
+    /// sample before it is handed to `process`, and by `process` itself.
+    fn apply_edits(&self, asset: &mut SampleAsset) {
         let reverse = self.reverse.get() >= 0.5;
         let swap_stereo = self.swap_stereo.get() >= 0.5;
         let remove_dc_offset = self.remove_dc.get() >= 0.5;
         let normalize = normalize_mode_from_param(self.normalize_mode.get());
-        let unchanged = self.asset.edits.reverse == reverse
-            && self.asset.edits.swap_stereo == swap_stereo
-            && self.asset.edits.remove_dc_offset == remove_dc_offset
-            && self.asset.edits.normalize == normalize;
+        let unchanged = asset.edits.reverse == reverse
+            && asset.edits.swap_stereo == swap_stereo
+            && asset.edits.remove_dc_offset == remove_dc_offset
+            && asset.edits.normalize == normalize;
         if unchanged {
             return;
         }
-        self.asset.edits.reverse = reverse;
-        self.asset.edits.swap_stereo = swap_stereo;
-        self.asset.edits.remove_dc_offset = remove_dc_offset;
-        self.asset.edits.normalize = normalize;
-        self.asset.recompute_caches();
+        asset.edits.reverse = reverse;
+        asset.edits.swap_stereo = swap_stereo;
+        asset.edits.remove_dc_offset = remove_dc_offset;
+        asset.edits.normalize = normalize;
+        asset.recompute_caches();
     }
 
     /// The current value of param `id`.
@@ -605,10 +554,235 @@ impl PluginInstance {
     }
 }
 
+/// A new sample on its way from `state_load` (main thread) to `process`
+/// through `Shared::swap`, with a voice pool built for it off the audio
+/// thread; after the swap the same box carries the replaced asset and
+/// pool back, to be freed on the main thread.
+struct SamplerSwap {
+    asset: SampleAsset,
+    voice_pool: VoicePool,
+    /// The new `AudioState::asset_generation`.
+    generation: u64,
+}
+
+/// Live `SamplerSwap`s, so a test can prove none leak.
+#[cfg(test)]
+static LIVE_SWAPS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(test)]
+impl Drop for SamplerSwap {
+    fn drop(&mut self) {
+        LIVE_SWAPS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// What both threads touch: atomics, a `Mutex` only the main thread
+/// locks, and the handoff mailbox.
+struct Shared {
+    params: Params,
+    /// The rate `activate` last got (`f64` bits), for main-thread callers.
+    sample_rate_bits: AtomicU64,
+    /// The path last loaded, persisted by `clap.state`; `None` while
+    /// playing the default tone or raw PCM. Main thread only.
+    sample_path: Mutex<Option<String>>,
+    swap: Mailbox<SamplerSwap>,
+    /// Main thread only: the last generation handed out.
+    next_generation: AtomicU64,
+    /// `process` publishes the live voice count for `clap.voice-info`.
+    active_voices: AtomicU32,
+}
+
+impl Shared {
+    fn sample_rate(&self) -> f64 {
+        f64::from_bits(self.sample_rate_bits.load(Ordering::Relaxed))
+    }
+}
+
+/// What only the audio-thread callbacks touch (see `audio_of`).
+struct AudioState {
+    sample_rate: f64,
+    asset: SampleAsset,
+    voice_pool: VoicePool,
+    /// The `PARAM_POLYPHONY` limit the pool is set to, checked once per
+    /// block.
+    voice_pool_capacity: usize,
+    /// Changes whenever `asset` is replaced; part of the cache's key.
+    asset_generation: u64,
+    /// Cache for the cubic anti-aliasing pre-pass: rebuilding a filtered
+    /// copy of the whole sample every block is nowhere near real-time
+    /// safe. Rebuilt only when the asset, edits or rounded cutoff change.
+    band_limit_cache: Option<BandLimitCache>,
+    /// Per-block scratch for `plugin_process` -- persisted and fully
+    /// drained (never reallocated) each call, rather than a local `Vec::
+    /// new()` rebuilt every block. See `Pending`'s own doc comment.
+    segments: Vec<(u32, Pending)>,
+    finished_notes: Vec<(u32, u8, i64)>,
+}
+
+/// A voice pool that never reallocates: storage for `MAX_POLYPHONY`
+/// voices, limited to `polyphony`. Built off the audio thread.
+fn new_voice_pool(sample_rate: f64, polyphony: usize) -> VoicePool {
+    let mut pool = VoicePool::new(MAX_POLYPHONY as usize, sample_rate as f32);
+    pool.set_active_limit(polyphony);
+    pool
+}
+
+impl AudioState {
+    /// The tuning ratio combined with the ratio between the asset's native
+    /// rate and the session rate, so a 44.1kHz sample in a 48kHz session
+    /// isn't ~9% sharp. `resampling` is deliberately rate-agnostic.
+    fn playback_ratio_for_note(&self, params: &Params, key: i32) -> f32 {
+        let tuning_ratio = resampling::playback_ratio(
+            key,
+            params.root_key.get().round() as i32,
+            params.keyboard_tracking.get() >= 0.5,
+            params.coarse_tune.get().round(),
+            params.fine_tune.get(),
+        );
+        let sample_rate_ratio = self.asset.sample_rate as f32 / self.sample_rate as f32;
+        tuning_ratio * sample_rate_ratio
+    }
+
+    /// Loop settings in real frames from the normalized `PARAM_LOOP_START`/
+    /// `_END` (fractions of the current asset, since a fixed CLAP range
+    /// can't depend on which sample is loaded).
+    fn loop_settings(&self, params: &Params) -> LoopSettings {
+        let frame_count = self.asset.frame_count();
+        if frame_count == 0 {
+            return LoopSettings::default();
+        }
+        let mode = loop_mode_from_param(params.loop_mode.get());
+        let start = (params.loop_start.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize;
+        let end = ((params.loop_end.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize)
+            .max(start + 1)
+            .min(frame_count);
+        let loop_len = end - start;
+        let crossfade = ((params.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64)
+            as usize)
+            .min(max_crossfade_len(loop_len));
+        LoopSettings {
+            mode,
+            start,
+            end,
+            crossfade_len: crossfade,
+        }
+    }
+
+    /// Installs `swap`'s asset and pool, leaving the replaced ones in
+    /// `swap` for the caller to retire. Swaps and field writes only: no
+    /// allocation, no free.
+    fn install(&mut self, swap: &mut SamplerSwap, params: &Params) {
+        std::mem::swap(&mut self.asset, &mut swap.asset);
+        std::mem::swap(&mut self.voice_pool, &mut swap.voice_pool);
+        std::mem::swap(&mut self.asset_generation, &mut swap.generation);
+        self.voice_pool.set_sample_rate(self.sample_rate as f32);
+        self.voice_pool_capacity = params.polyphony_limit();
+        self.voice_pool.set_active_limit(self.voice_pool_capacity);
+    }
+}
+
+/// The instance behind `plugin_data`, split by who may touch what:
+/// `shared` is `Sync` on its own; `audio` is reached only through
+/// `audio_of`. No `&mut PluginInstance` is ever formed, so a main-thread
+/// callback running during `process` (which CLAP allows) never aliases
+/// the audio thread's `&mut AudioState`.
+struct PluginInstance {
+    /// The host, for `request_callback`; null in unit tests.
+    host: *const ClapHost,
+    shared: Shared,
+    audio: UnsafeCell<AudioState>,
+}
+
+// SAFETY: `host` is an immutable pointer the host keeps valid for the
+// plugin's lifetime, and `clap_host::request_callback` is `[thread-safe]`.
+// `shared` is atomics, a `Mutex` and a `Mailbox`, all `Sync`. `audio` is
+// only ever dereferenced through `audio_of`, and only from the callbacks
+// CLAP runs on the audio thread (`process`, `reset`, and this plugin's own
+// `sampler_playhead.get`, which the host calls right after `process`) or
+// on the main thread while no processing can happen (`activate`,
+// `deactivate`, `destroy`). CLAP never runs two of those at once, so at
+// most one `&mut AudioState` exists at any time, and no main-thread
+// callback that may run alongside `process` (`params.*`, `state.*`,
+// `voice-info.get`, `on_main_thread`) touches `audio`.
+unsafe impl Sync for PluginInstance {}
+unsafe impl Send for PluginInstance {}
+
+impl PluginInstance {
+    fn new(host: *const ClapHost) -> Self {
+        let sample_rate = DEFAULT_TONE_SAMPLE_RATE as f64;
+        Self {
+            host,
+            shared: Shared {
+                params: Params::new(),
+                sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
+                sample_path: Mutex::new(None),
+                swap: Mailbox::new(),
+                next_generation: AtomicU64::new(0),
+                active_voices: AtomicU32::new(0),
+            },
+            audio: UnsafeCell::new(AudioState {
+                sample_rate,
+                asset: build_default_tone_asset(),
+                voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize),
+                voice_pool_capacity: DEFAULT_POLYPHONY as usize,
+                asset_generation: 0,
+                band_limit_cache: None,
+                segments: Vec::new(),
+                finished_notes: Vec::new(),
+            }),
+        }
+    }
+
+    /// Asks the host for `on_main_thread`, where the retired swap is freed.
+    fn request_main_thread_callback(&self) {
+        if !self.host.is_null() {
+            // SAFETY: the host outlives the plugin; `request_callback` is
+            // `[thread-safe]`.
+            unsafe { ((*self.host).request_callback)(self.host) };
+        }
+    }
+
+    /// Installs a pending new sample, if `process`/`activate` may take one.
+    /// Audio-thread state; the caller holds `audio`.
+    fn install_pending_swap(&self, audio: &mut AudioState) -> bool {
+        let Some(mut swap) = self.shared.swap.take() else {
+            return false;
+        };
+        audio.install(&mut swap, &self.shared.params);
+        self.shared.swap.retire(swap);
+        true
+    }
+
+    /// Hands a newly decoded sample to `process`. Main thread.
+    fn offer_asset(&self, mut asset: SampleAsset) {
+        self.shared.params.apply_edits(&mut asset);
+        let generation = self.shared.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(test)]
+        LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
+        self.shared.swap.offer(Box::new(SamplerSwap {
+            asset,
+            voice_pool: new_voice_pool(
+                self.shared.sample_rate(),
+                self.shared.params.polyphony_limit(),
+            ),
+            generation,
+        }));
+    }
+}
+
 // clap_plugin vtable
 
-unsafe fn instance_of<'a>(plugin: *const ClapPlugin) -> &'a mut PluginInstance {
-    &mut *((*plugin).plugin_data as *mut PluginInstance)
+/// The instance, shared: for every callback. Never `&mut`.
+unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
+    &*((*plugin).plugin_data as *const PluginInstance)
+}
+
+/// The audio-thread state. Only from `activate`, `deactivate`, `reset`,
+/// `process` and `sampler_playhead.get` (see `PluginInstance`'s `Sync`
+/// argument), and only once per call.
+#[allow(clippy::mut_from_ref)]
+unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
+    &mut *shared_of(plugin).audio.get()
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
@@ -627,15 +801,17 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    let inst = instance_of(plugin);
-    inst.sample_rate = sample_rate.max(1.0);
-    let capacity = inst
-        .polyphony
-        .get()
-        .round()
-        .clamp(1.0, MAX_POLYPHONY as f32) as usize;
-    inst.voice_pool = VoicePool::new(capacity, inst.sample_rate as f32);
-    inst.voice_pool_capacity = capacity;
+    let inst = shared_of(plugin);
+    let audio = audio_of(plugin);
+    audio.sample_rate = sample_rate.max(1.0);
+    inst.shared
+        .sample_rate_bits
+        .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
+    audio.voice_pool_capacity = inst.shared.params.polyphony_limit();
+    audio.voice_pool = new_voice_pool(audio.sample_rate, audio.voice_pool_capacity);
+    // A sample loaded before activation; main thread, so collected at once.
+    inst.install_pending_swap(audio);
+    inst.shared.swap.collect_retired();
     true
 }
 
@@ -647,8 +823,7 @@ unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool
 unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    let inst = instance_of(plugin);
-    inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
+    audio_of(plugin).voice_pool.reset();
 }
 
 /// Sends a `CLAP_EVENT_NOTE_END` for `(note, note_id)` at `time`. A host
@@ -678,22 +853,26 @@ unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let inst = instance_of(plugin);
+    let shared = shared_of(plugin);
+    let inst = audio_of(plugin);
+    let params = &shared.shared.params;
     let proc = &*process;
     let frame_count = proc.frames_count as usize;
 
-    // A `PARAM_POLYPHONY` change needs a fresh `VoicePool` (its capacity
-    // is fixed at construction) — checked once per block, not per event.
-    let capacity = inst
-        .polyphony
-        .get()
-        .round()
-        .clamp(1.0, MAX_POLYPHONY as f32) as usize;
+    // A sample `state_load` decoded on the main thread: installed by
+    // swapping, and the replaced one handed back to be freed there.
+    if shared.install_pending_swap(inst) {
+        shared.request_main_thread_callback();
+    }
+
+    // Polyphony: a limit on a pool built for `MAX_POLYPHONY`, so a change
+    // never reallocates.
+    let capacity = params.polyphony_limit();
     if capacity != inst.voice_pool_capacity {
-        inst.voice_pool = VoicePool::new(capacity, inst.sample_rate as f32);
+        inst.voice_pool.set_active_limit(capacity);
         inst.voice_pool_capacity = capacity;
     }
-    inst.sync_edits_from_params();
+    params.apply_edits(&mut inst.asset);
 
     if proc.audio_outputs_count == 0 || frame_count == 0 {
         return CLAP_PROCESS_CONTINUE;
@@ -722,7 +901,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             match (*header).event_type {
                 CLAP_EVENT_PARAM_VALUE => {
                     let ev = &*(header as *const ClapEventParamValue);
-                    inst.apply_param_value(ev.param_id, ev.value);
+                    params.apply_param_value(ev.param_id, ev.value);
                 }
                 CLAP_EVENT_NOTE_ON => {
                     let ev = &*(header as *const ClapEventNote);
@@ -757,8 +936,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
     // Every `PARAM_VALUE` event was applied in the scan above, so every
     // segment sees the block's final param state.
-    let interp_quality = interp_quality_from_param(inst.interp_quality.get());
-    let loop_settings = inst.loop_settings();
+    let interp_quality = interp_quality_from_param(params.interp_quality.get());
+    let loop_settings = inst.loop_settings(params);
 
     let mut cursor = 0u32;
     // `(finish offset, note, note_id)` so `NOTE_END` carries the real
@@ -812,11 +991,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 note_id,
                 velocity,
             } => {
-                let ratio = inst.playback_ratio_for_note(key as i32);
-                let envelope = inst.envelope_params();
+                let ratio = inst.playback_ratio_for_note(params, key as i32);
+                let envelope = params.envelope_params();
                 // Read once at note-on; a later change doesn't move a playing
                 // voice.
-                let start_frame = inst.start_offset.get().clamp(0.0, 1.0) as f64
+                let start_frame = params.start_offset.get().clamp(0.0, 1.0) as f64
                     * inst.asset.frame_count() as f64;
                 inst.voice_pool
                     .note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
@@ -826,10 +1005,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             // `LoopMode::UntilRelease`.
             Pending::NoteOff { key } => inst
                 .voice_pool
-                .note_off(key, inst.envelope_active.get() >= 0.5),
-            Pending::Choke => {
-                inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
-            }
+                .note_off(key, params.envelope_active.get() >= 0.5),
+            Pending::Choke => inst.voice_pool.reset(),
         }
         cursor = time;
     }
@@ -861,7 +1038,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         );
     }
 
-    let gain = db_to_linear(inst.output_gain_db.get());
+    let gain = db_to_linear(params.output_gain_db.get());
     if gain != 1.0 {
         for i in 0..frame_count {
             out_l[i] *= gain;
@@ -873,6 +1050,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // any) builds on today's capacity instead of starting from zero.
     inst.segments = segments;
     inst.finished_notes = finished_notes;
+    shared.shared.active_voices.store(
+        inst.voice_pool.active_voice_count() as u32,
+        Ordering::Relaxed,
+    );
 
     CLAP_PROCESS_CONTINUE
 }
@@ -885,7 +1066,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 /// shared cutoff; a slower voice gets a stricter cutoff than it needs.
 #[allow(clippy::too_many_arguments)]
 fn render_segment(
-    inst: &mut PluginInstance,
+    inst: &mut AudioState,
     quality: InterpolationQuality,
     loop_settings: LoopSettings,
     out_l: &mut [f32],
@@ -1021,10 +1202,10 @@ unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVo
     if info.is_null() {
         return false;
     }
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
     let info = &mut *info;
-    info.voice_count = inst.voice_pool.active_voice_count() as u32;
-    info.voice_capacity = inst.voice_pool_capacity as u32;
+    info.voice_count = shared.active_voices.load(Ordering::Relaxed);
+    info.voice_capacity = shared.params.polyphony_limit() as u32;
     info.flags = 0;
     true
 }
@@ -1039,7 +1220,8 @@ unsafe extern "C" fn sampler_playhead_get(
     plugin: *const ClapPlugin,
     out_position: *mut f32,
 ) -> bool {
-    let inst = instance_of(plugin);
+    let params = &shared_of(plugin).shared.params;
+    let inst = audio_of(plugin);
     let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else {
         return false;
     };
@@ -1047,7 +1229,7 @@ unsafe extern "C" fn sampler_playhead_get(
     if frame_count == 0 {
         return false;
     }
-    let loop_settings = inst.loop_settings();
+    let loop_settings = inst.loop_settings(params);
     let source = LoopedSampleSource {
         asset: &inst.asset,
         channel: 0,
@@ -1209,8 +1391,7 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = instance_of(plugin);
-    match inst.param_value(param_id) {
+    match shared_of(plugin).shared.params.param_value(param_id) {
         Some(v) => {
             *out_value = v;
             true
@@ -1302,7 +1483,8 @@ unsafe extern "C" fn params_flush(
     if in_events.is_null() {
         return;
     }
-    let inst = instance_of(plugin);
+    // Either thread; touches only the param atomics.
+    let params = &shared_of(plugin).shared.params;
     let events = &*in_events;
     let n = (events.size)(in_events);
     for i in 0..n {
@@ -1311,7 +1493,7 @@ unsafe extern "C" fn params_flush(
             continue;
         }
         let ev = &*(header as *const ClapEventParamValue);
-        inst.apply_param_value(ev.param_id, ev.value);
+        params.apply_param_value(ev.param_id, ev.value);
     }
 }
 
@@ -1360,19 +1542,20 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = instance_of(plugin);
+    let shared = &shared_of(plugin).shared;
     if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
         || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
     {
         return false;
     }
     for &id in &PARAM_IDS {
-        let value = inst.param_value(id).unwrap_or(0.0);
+        let value = shared.params.param_value(id).unwrap_or(0.0);
         if !stream_write_all(stream, &value.to_le_bytes()) {
             return false;
         }
     }
-    let path_bytes = inst.sample_path.as_deref().unwrap_or("").as_bytes();
+    let path = shared.sample_path.lock().unwrap_or_else(|e| e.into_inner());
+    let path_bytes = path.as_deref().unwrap_or("").as_bytes();
     if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
         || !stream_write_all(stream, path_bytes)
     {
@@ -1387,7 +1570,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 /// `state_load` must keep recognizing it. The host pre-resamples to the
 /// session rate, so the asset's rate is the current session rate.
 unsafe fn state_load_raw_pcm(
-    inst: &mut PluginInstance,
+    inst: &PluginInstance,
     stream: *const ClapIStream,
     frame_count: u32,
 ) -> bool {
@@ -1402,26 +1585,28 @@ unsafe fn state_load_raw_pcm(
         .iter()
         .map(|&c| f32::from_le_bytes(c))
         .collect();
-    inst.asset = SampleAsset::new(2, inst.sample_rate.max(1.0) as u32, data);
-    inst.asset_generation += 1;
-    inst.sample_path = None;
-    inst.sync_edits_from_params();
+    let rate = inst.shared.sample_rate().max(1.0) as u32;
+    inst.offer_asset(SampleAsset::new(2, rate, data));
+    *inst
+        .shared
+        .sample_path
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     true
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = instance_of(plugin);
+    // Main thread, possibly while `process` runs: decodes here and hands
+    // the result over through the mailbox, never touching `audio`.
+    let inst = shared_of(plugin);
+    inst.shared.swap.collect_retired();
     let mut first4 = [0u8; 4];
     if !stream_read_exact(stream, &mut first4) {
         return false;
     }
     let first_u32 = u32::from_le_bytes(first4);
     if first_u32 != STATE_MAGIC {
-        let ok = state_load_raw_pcm(inst, stream, first_u32);
-        if ok {
-            inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
-        }
-        return ok;
+        return state_load_raw_pcm(inst, stream, first_u32);
     }
     let mut version_buf = [0u8; 4];
     if !stream_read_exact(stream, &mut version_buf) {
@@ -1436,7 +1621,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         if !stream_read_exact(stream, &mut buf) {
             return false;
         }
-        inst.apply_param_value(id, f64::from_le_bytes(buf));
+        inst.shared
+            .params
+            .apply_param_value(id, f64::from_le_bytes(buf));
     }
     let mut len_buf = [0u8; 4];
     if !stream_read_exact(stream, &mut len_buf) {
@@ -1451,19 +1638,17 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         let Ok(path) = String::from_utf8(path_buf) else {
             return false;
         };
-        match load_audio_file(&path) {
-            Ok(asset) => {
-                inst.asset = asset;
-                inst.asset_generation += 1;
-                inst.sample_path = Some(path);
-                inst.sync_edits_from_params();
-            }
-            // A missing file must not fail the whole load: keep what's
-            // loaded and remember the path for a later re-point.
-            Err(_) => inst.sample_path = Some(path),
+        // A missing file must not fail the whole load: keep what's loaded
+        // and remember the path for a later re-point.
+        if let Ok(asset) = load_audio_file(&path) {
+            inst.offer_asset(asset);
         }
+        *inst
+            .shared
+            .sample_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(path);
     }
-    inst.voice_pool = VoicePool::new(inst.voice_pool_capacity, inst.sample_rate as f32);
     true
 }
 
@@ -1494,7 +1679,10 @@ unsafe extern "C" fn plugin_get_extension(
     }
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
+/// Frees what `process` retired (see `PluginInstance::install_pending_swap`).
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    shared_of(plugin).shared.swap.collect_retired();
+}
 
 // Descriptor, factory, entry point
 
@@ -1644,7 +1832,8 @@ mod scratch_alloc_tests {
     /// fields' own allocation behavior.
     #[test]
     fn segments_and_finished_notes_do_not_reallocate_once_warmed_up() {
-        let mut inst = PluginInstance::new(std::ptr::null());
+        let mut instance = PluginInstance::new(std::ptr::null());
+        let inst = instance.audio.get_mut();
 
         // Warm-up: each Vec grows once, deliberately excluded from the
         // count.
@@ -1670,5 +1859,345 @@ mod scratch_alloc_tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once both Vecs have grown past zero capacity once");
+    }
+}
+
+/// The sample handoff (`SamplerSwap` through `Shared::swap`) driven
+/// through the real C ABI, with a stub host.
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Arc;
+
+    /// Tests that count `LIVE_SWAPS` run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    static CALLBACK_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn host_get_extension(_: *const ClapHost, _: *const c_char) -> *const c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn host_noop(_: *const ClapHost) {}
+    unsafe extern "C" fn host_request_callback(_: *const ClapHost) {
+        CALLBACK_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stub_host() -> Box<ClapHost> {
+        Box::new(ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: std::ptr::null(),
+            vendor: std::ptr::null(),
+            url: std::ptr::null(),
+            version: std::ptr::null(),
+            get_extension: host_get_extension,
+            request_restart: host_noop,
+            request_process: host_noop,
+            request_callback: host_request_callback,
+        })
+    }
+
+    /// A created, activated, processing plugin; `destroy` on drop.
+    struct Plugin {
+        ptr: *const ClapPlugin,
+        _host: Box<ClapHost>,
+    }
+    unsafe impl Send for Plugin {}
+    unsafe impl Sync for Plugin {}
+
+    impl Plugin {
+        fn new() -> Self {
+            let host = stub_host();
+            unsafe {
+                let ptr = factory_create_plugin(std::ptr::null(), &*host, PLUGIN_ID.as_ptr());
+                assert!(!ptr.is_null());
+                assert!(((*ptr).init)(ptr));
+                assert!(((*ptr).activate)(ptr, 48_000.0, 1, 512));
+                assert!(((*ptr).start_processing)(ptr));
+                Self { ptr, _host: host }
+            }
+        }
+
+        /// One block of `frames` with note-ons for `keys` at offset 0;
+        /// returns both output channels.
+        fn process(&self, frames: usize, keys: &[i16]) -> (Vec<f32>, Vec<f32>) {
+            let mut l = vec![0.0f32; frames];
+            let mut r = vec![0.0f32; frames];
+            self.process_into(&mut l, &mut r, keys);
+            (l, r)
+        }
+
+        /// `process` into caller-owned buffers (no allocation here).
+        fn process_into(&self, l: &mut [f32], r: &mut [f32], keys: &[i16]) {
+            let note = |key: i16| ClapEventNote {
+                header: ClapEventHeader {
+                    size: std::mem::size_of::<ClapEventNote>() as u32,
+                    time: 0,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    event_type: CLAP_EVENT_NOTE_ON,
+                    flags: 0,
+                },
+                note_id: -1,
+                port_index: 0,
+                channel: 0,
+                key,
+                velocity: 1.0,
+            };
+            let mut notes = [note(0), note(0), note(0), note(0)];
+            let count = keys.len().min(notes.len());
+            for (note, &key) in notes.iter_mut().zip(keys) {
+                note.key = key;
+            }
+            struct Events<'a>(&'a [ClapEventNote]);
+            unsafe extern "C" fn size(list: *const ClapInputEvents) -> u32 {
+                let events = &*((*list).ctx as *const Events);
+                events.0.len() as u32
+            }
+            unsafe extern "C" fn get(
+                list: *const ClapInputEvents,
+                i: u32,
+            ) -> *const ClapEventHeader {
+                let events = &*((*list).ctx as *const Events);
+                &events.0[i as usize].header
+            }
+            let events = Events(&notes[..count]);
+            let in_events = ClapInputEvents {
+                ctx: &events as *const Events as *mut c_void,
+                size,
+                get,
+            };
+            let mut channels = [l.as_mut_ptr(), r.as_mut_ptr()];
+            let mut output = ClapAudioBuffer {
+                data32: channels.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
+                latency: 0,
+                constant_mask: 0,
+            };
+            let process = ClapProcess {
+                steady_time: -1,
+                frames_count: l.len() as u32,
+                transport: std::ptr::null(),
+                audio_inputs: std::ptr::null(),
+                audio_outputs: &mut output,
+                audio_inputs_count: 0,
+                audio_outputs_count: 1,
+                in_events: &in_events,
+                out_events: std::ptr::null(),
+            };
+            unsafe { ((*self.ptr).process)(self.ptr, &process) };
+        }
+
+        /// `state_load` from `bytes`.
+        fn load(&self, bytes: &[u8]) -> bool {
+            struct Reader<'a>(&'a [u8], usize);
+            unsafe extern "C" fn read(s: *const ClapIStream, buf: *mut c_void, n: u64) -> i64 {
+                let r = &mut *((*s).ctx as *mut Reader);
+                let n = (n as usize).min(r.0.len() - r.1);
+                std::ptr::copy_nonoverlapping(r.0[r.1..].as_ptr(), buf as *mut u8, n);
+                r.1 += n;
+                n as i64
+            }
+            let mut reader = Reader(bytes, 0);
+            let stream = ClapIStream {
+                ctx: &mut reader as *mut Reader as *mut c_void,
+                read,
+            };
+            unsafe { state_load(self.ptr, &stream) }
+        }
+
+        fn on_main_thread(&self) {
+            unsafe { ((*self.ptr).on_main_thread)(self.ptr) };
+        }
+
+        fn audio(&self) -> &AudioState {
+            unsafe { &*shared_of(self.ptr).audio.get() }
+        }
+    }
+
+    impl Drop for Plugin {
+        fn drop(&mut self) {
+            unsafe {
+                ((*self.ptr).stop_processing)(self.ptr);
+                ((*self.ptr).deactivate)(self.ptr);
+                ((*self.ptr).destroy)(self.ptr);
+            }
+        }
+    }
+
+    /// The raw-PCM `state_load` format: frame count, then stereo `value`s.
+    fn raw_pcm(frames: u32, value: f32) -> Vec<u8> {
+        let mut bytes = frames.to_le_bytes().to_vec();
+        for _ in 0..frames * 2 {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// A full `clap.state` blob that names `path`, with default params.
+    fn state_with_path(path: &str) -> Vec<u8> {
+        let params = Params::new();
+        let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
+        for &id in &PARAM_IDS {
+            bytes.extend_from_slice(&params.param_value(id).unwrap().to_le_bytes());
+        }
+        bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(path.as_bytes());
+        bytes
+    }
+
+    /// A mono 16-bit WAV of `frames` samples at `value`.
+    fn write_wav(path: &std::path::Path, frames: u32, value: i16) {
+        let data_len = frames * 2;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&48_000u32.to_le_bytes());
+        bytes.extend_from_slice(&(48_000u32 * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for _ in 0..frames {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// One thread renders (with notes) for ~2 s while another keeps loading
+    /// samples (raw PCM and by path), reading every param and servicing
+    /// `on_main_thread`, as CLAP allows. Output stays finite, the last load
+    /// wins, and no `SamplerSwap` leaks.
+    #[test]
+    fn loading_while_processing_is_safe_and_the_last_load_wins() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let live_before = LIVE_SWAPS.load(Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("slim_sampler_handoff_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_a = dir.join("a.wav");
+        let wav_b = dir.join("b.wav");
+        write_wav(&wav_a, 3_000, 8_000);
+        write_wav(&wav_b, 5_000, -8_000);
+
+        let plugin = Arc::new(Plugin::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let audio = {
+            let (plugin, stop) = (plugin.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut blocks = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let key = 48 + (blocks % 36) as i16;
+                    let keys: &[i16] = if blocks.is_multiple_of(8) {
+                        &[key]
+                    } else {
+                        &[]
+                    };
+                    let (l, r) = plugin.process(256, keys);
+                    assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+                    if blocks.is_multiple_of(97) {
+                        unsafe { ((*plugin.ptr).reset)(plugin.ptr) };
+                    }
+                    blocks += 1;
+                }
+                blocks
+            })
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut loads = 0u32;
+        let mut value = 0.0f32;
+        while std::time::Instant::now() < deadline {
+            loads += 1;
+            match loads % 3 {
+                0 => assert!(plugin.load(&state_with_path(wav_a.to_str().unwrap()))),
+                1 => assert!(plugin.load(&state_with_path(wav_b.to_str().unwrap()))),
+                _ => {
+                    value = loads as f32 / 1_000_000.0;
+                    assert!(plugin.load(&raw_pcm(1_000 + loads % 500, value)));
+                }
+            }
+            for &id in &PARAM_IDS {
+                let mut out = 0.0;
+                unsafe {
+                    assert!(params_get_value(plugin.ptr, id, &mut out));
+                }
+            }
+            plugin.on_main_thread();
+        }
+        // End on a known raw-PCM load, then let the audio side install it.
+        let final_frames = 777;
+        let final_value = 0.25f32;
+        assert!(plugin.load(&raw_pcm(final_frames, final_value)));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        stop.store(true, Ordering::Relaxed);
+        let blocks = audio.join().unwrap();
+        plugin.on_main_thread();
+        plugin.process(256, &[]);
+        plugin.on_main_thread();
+
+        assert!(
+            blocks > 100,
+            "the audio thread really ran ({blocks} blocks)"
+        );
+        assert!(
+            loads > 10,
+            "the main thread really loaded ({loads} loads, last {value})"
+        );
+        let asset = &plugin.audio().asset;
+        assert_eq!(
+            asset.frame_count(),
+            final_frames as usize,
+            "the last load won"
+        );
+        assert_eq!(&asset.raw_data()[..2], &[final_value, final_value]);
+
+        drop(plugin);
+        assert_eq!(
+            LIVE_SWAPS.load(Ordering::Relaxed),
+            live_before,
+            "no SamplerSwap leaked"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Installing a new sample in `process`, and `reset`, neither allocate
+    /// nor free on the processing thread.
+    #[test]
+    fn a_swap_install_and_a_reset_neither_allocate_nor_free() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = Plugin::new();
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_into(&mut l, &mut r, &[60]);
+        assert!(plugin.load(&raw_pcm(2_000, 0.5)));
+        let requests_before = CALLBACK_REQUESTS.load(Ordering::Relaxed);
+
+        let allocs = crate::alloc_tracking::thread_alloc_count();
+        let frees = crate::alloc_tracking::thread_free_count();
+        plugin.process_into(&mut l, &mut r, &[]); // installs the swap
+        unsafe { ((*plugin.ptr).reset)(plugin.ptr) };
+        plugin.process_into(&mut l, &mut r, &[]);
+        assert_eq!(
+            crate::alloc_tracking::thread_alloc_count(),
+            allocs,
+            "allocations"
+        );
+        assert_eq!(crate::alloc_tracking::thread_free_count(), frees, "frees");
+
+        assert_eq!(
+            plugin.audio().asset.frame_count(),
+            2_000,
+            "the new sample is installed"
+        );
+        assert!(
+            CALLBACK_REQUESTS.load(Ordering::Relaxed) > requests_before,
+            "asked to collect"
+        );
+        plugin.on_main_thread();
     }
 }

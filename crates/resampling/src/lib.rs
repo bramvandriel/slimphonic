@@ -555,6 +555,34 @@ impl VoicePool {
         self.voices.len()
     }
 
+    /// Kills every voice at once, keeping the allocation: real-time safe.
+    pub fn reset(&mut self) {
+        self.voices.clear();
+        self.next_age = 0;
+    }
+
+    /// The rate new voices' envelopes run at. A field write, no allocation.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate;
+    }
+
+    /// Caps how many voices may sound at once, up to the capacity the pool
+    /// was built with (so it never reallocates). Voices past the new limit
+    /// are stopped, oldest first.
+    pub fn set_active_limit(&mut self, limit: usize) {
+        self.capacity = limit.clamp(1, self.voices.capacity().max(1));
+        while self.voices.len() > self.capacity {
+            if let Some((oldest, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age) {
+                self.voices.remove(oldest);
+            }
+        }
+    }
+
+    /// How many voices may sound at once.
+    pub fn active_limit(&self) -> usize {
+        self.capacity
+    }
+
     /// The highest active `playback_ratio`, for picking one shared
     /// anti-aliasing cutoff before rendering a block.
     pub fn max_active_playback_ratio(&self) -> Option<f32> {
@@ -705,6 +733,26 @@ impl VoicePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_and_rate_and_limit_changes_never_reallocate() {
+        let mut pool = VoicePool::new(8, 48_000.0);
+        for n in 0..8 {
+            pool.note_on(60 + n, n as i64, 1.0, AdsrParams::default(), 1.0);
+        }
+        let storage = pool.voices.as_ptr();
+        pool.set_active_limit(3);
+        assert_eq!(pool.active_voice_count(), 3, "oldest voices stopped first");
+        let notes: Vec<u8> = pool.voices.iter().map(|v| v.note).collect();
+        assert_eq!(notes, vec![65, 66, 67]);
+        pool.set_active_limit(100);
+        assert_eq!(pool.active_limit(), 8, "never above the built capacity");
+        pool.set_sample_rate(44_100.0);
+        pool.reset();
+        assert_eq!(pool.active_voice_count(), 0);
+        pool.note_on(60, 0, 1.0, AdsrParams::default(), 1.0);
+        assert_eq!(pool.voices.as_ptr(), storage, "same allocation throughout");
+    }
     use std::f32::consts::PI;
 
     // --- playback_ratio -----------------------------------------------
