@@ -1440,6 +1440,7 @@ impl eframe::App for SlimphonicApp {
             });
         }
         self.refresh_latency_caches();
+        self.service_plugin_callbacks();
         self.poll_plugin_params();
         if let Some(audio) = &self.audio {
             audio.set_tempo(self.tempo_bpm);

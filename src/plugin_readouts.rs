@@ -38,6 +38,11 @@ pub struct PluginReadouts {
     /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
     /// first instead of waiting for its round-robin turn.
     params_dirty: AtomicBool,
+    /// Set by the host's `request_callback` (any thread, the plugin's
+    /// choice); the GUI's per-frame pass (`SlimphonicApp::
+    /// service_plugin_callbacks`) then calls the plugin's
+    /// `on_main_thread` and clears it.
+    callback_requested: AtomicBool,
 }
 
 /// An `AtomicF32` whose NaN means "no value".
@@ -73,6 +78,21 @@ pub struct RecorderReadout {
 impl PluginReadouts {
     pub fn mark_params_dirty(&self) {
         self.params_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn request_main_thread_callback(&self) {
+        self.callback_requested.store(true, Ordering::Release);
+    }
+
+    /// Whether `on_main_thread` is owed, without clearing it: the GUI checks
+    /// this lock-free before trying the instance's lock.
+    pub fn main_thread_callback_pending(&self) -> bool {
+        self.callback_requested.load(Ordering::Acquire)
+    }
+
+    /// Reads and clears the callback request.
+    pub fn take_main_thread_callback(&self) -> bool {
+        self.callback_requested.swap(false, Ordering::AcqRel)
     }
 
     /// Reads and clears the dirty flag.

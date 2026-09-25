@@ -930,6 +930,38 @@ impl SlimphonicApp {
         }
     }
 
+    /// Once per frame: calls `on_main_thread` on every CLAP plugin that
+    /// asked for it (`request_callback`). The request flag is read
+    /// lock-free; only a flagged instance's lock is tried, and a busy one
+    /// keeps its flag and is retried next frame.
+    pub(crate) fn service_plugin_callbacks(&self) {
+        // TODO(2.12): call through the main-thread half, not the
+        // processor/instrument lock the `try_with_*` accessors take.
+        for track in &self.tracks {
+            if track
+                .track
+                .instrument_readouts()
+                .main_thread_callback_pending()
+            {
+                track
+                    .track
+                    .try_with_clap_instrument_mut(|i| i.run_requested_main_thread_callback());
+            }
+            for slot in track.track.effects.snapshot() {
+                if slot.readouts.main_thread_callback_pending() {
+                    slot.try_with_clap_effect_mut(|e| e.run_requested_main_thread_callback());
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.snapshot() {
+                if slot.readouts.main_thread_callback_pending() {
+                    slot.try_with_clap_effect_mut(|e| e.run_requested_main_thread_callback());
+                }
+            }
+        }
+    }
+
     /// Reads back parameters a hosted CLAP plugin changed on its own (a
     /// knob dragged in its native GUI) so the DAW's own controls,
     /// automation and the last-touched-parameter readout follow. Instances
@@ -1185,6 +1217,45 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod app_instrument_flow_tests {
     use super::*;
+
+    /// A callback requested while the effect's processor is busy (the
+    /// audio thread rendering it) stays pending and is serviced on a later
+    /// frame, not lost.
+    #[test]
+    fn a_callback_requested_while_the_processor_is_busy_is_serviced_later() {
+        let gate_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_gate/gate.clap");
+        let info = clap_host::plugins_in_file(&gate_path)
+            .into_iter()
+            .next()
+            .expect("the bundled Gate");
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let chain_owner = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(
+            &chain_owner.effects,
+            &AnyPluginInfo::Clap(Arc::new(info)),
+            None,
+        );
+        let slot = chain_owner.effects.snapshot()[0].clone();
+
+        slot.with_clap_effect_mut(|e| e.simulate_callback_request());
+        assert!(slot.readouts.main_thread_callback_pending());
+        {
+            let _rendering = slot.processor.lock_ignore_poison();
+            app.service_plugin_callbacks();
+            assert!(
+                slot.readouts.main_thread_callback_pending(),
+                "a busy processor keeps the request for the next frame"
+            );
+        }
+        app.service_plugin_callbacks();
+        assert!(
+            !slot.readouts.main_thread_callback_pending(),
+            "serviced once free"
+        );
+    }
 
     /// Loading any CLAP plugin creates the shared `clap.thread-pool`
     /// eagerly; it must stay within the rtkit-friendly worker cap. Read

@@ -6,8 +6,8 @@
 //! slot) and `ClapInstrument` (note input, params, optional `clap.state`
 //! for sample loading) — every bundled instrument is a real CLAP plugin.
 //! Both can embed a native `clap.gui` (`ClapGui`, via `embedded_gui.rs`).
-//! `request_callback` is a no-op, so a plugin that needs a scheduled
-//! main-thread callback to finish initializing may not fully come up.
+//! `request_callback` is honoured: the GUI's per-frame pass calls the
+//! plugin's `on_main_thread` (`SlimphonicApp::service_plugin_callbacks`).
 
 use crate::lock::LockIgnorePoison;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -109,6 +109,9 @@ struct ClapHostData {
     /// `request_restart` can wake the next frame promptly.
     /// `request_repaint` is safe from any thread.
     ctx: Option<egui::Context>,
+    /// The instance's lock-free GUI state; `request_callback` sets its
+    /// `callback_requested` flag, which the GUI reads without any lock.
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
 }
 
 /// The GUI-side half for `host`. `[main-thread]` callbacks only; valid
@@ -609,6 +612,29 @@ unsafe extern "C" fn clap_host_get_extension(
     }
 }
 unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
+
+/// `request_callback` (`[thread-safe]`): the plugin wants `on_main_thread`
+/// called. Flagged for the GUI's next frame, which is woken now.
+unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
+    let data = &*((*host).host_data as *const ClapHostData);
+    data.readouts.request_main_thread_callback();
+    if let Some(ctx) = data.ctx.as_ref() {
+        ctx.request_repaint();
+    }
+}
+
+/// Calls `on_main_thread` if `readouts` holds a request, clearing it.
+/// `[main-thread]`; returns whether it called.
+unsafe fn run_requested_main_thread_callback(
+    readouts: &crate::plugin_readouts::PluginReadouts,
+    plugin_ptr: *const ClapPlugin,
+) -> bool {
+    if !readouts.take_main_thread_callback() {
+        return false;
+    }
+    ((*plugin_ptr).on_main_thread)(plugin_ptr);
+    true
+}
 
 /// `request_restart`: the plugin wants a deactivate/activate cycle (a
 /// latency change is the usual reason). This host doesn't perform it; it
@@ -1321,6 +1347,18 @@ impl ClapEffect {
         self.readouts.clone()
     }
 
+    /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
+    /// `[main-thread]`.
+    pub fn run_requested_main_thread_callback(&mut self) -> bool {
+        unsafe { run_requested_main_thread_callback(&self.readouts, self.plugin_ptr) }
+    }
+
+    /// Stands in for the plugin calling `host.request_callback`.
+    #[cfg(test)]
+    pub fn simulate_callback_request(&self) {
+        unsafe { host_request_callback(&*self._host) }
+    }
+
     /// Polls this plugin's own meter/recorder extensions (cheap plugin-
     /// side reads) and stores the values for the GUI — called on the
     /// audio thread right after `process()`, so the GUI never needs the
@@ -1575,6 +1613,7 @@ unsafe fn load_and_activate(
         thread_check: ClapThreadCheckState::new(),
         gui: gui_host_state_ptr,
         ctx,
+        readouts: Arc::new(Default::default()),
     });
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
@@ -1589,7 +1628,7 @@ unsafe fn load_and_activate(
         get_extension: clap_host_get_extension,
         request_restart: host_request_restart,
         request_process: clap_host_noop,
-        request_callback: clap_host_noop,
+        request_callback: host_request_callback,
     });
     let host_ptr: *const ClapHost = &*host;
 
@@ -1972,6 +2011,7 @@ pub fn instantiate(
         // Needed by `host_thread_pool_request_exec` to call back into this
         // instance.
         let mut host_data = loaded.host_data;
+        let readouts = host_data.readouts.clone();
         host_data.thread_check.plugin_ptr = plugin_ptr;
         if let Some(ext) =
             query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
@@ -2011,7 +2051,7 @@ pub fn instantiate(
             preset_load_ext,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             gui: ClapGui::lookup(plugin_ptr),
-            readouts: Arc::new(Default::default()),
+            readouts,
         };
 
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
@@ -2968,6 +3008,12 @@ impl ClapInstrument {
         self.readouts.clone()
     }
 
+    /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
+    /// `[main-thread]`.
+    pub fn run_requested_main_thread_callback(&mut self) -> bool {
+        unsafe { run_requested_main_thread_callback(&self.readouts, self.plugin_ptr) }
+    }
+
     pub fn sampler_playhead(&mut self) -> Option<f32> {
         let ext = self.sampler_playhead_ext?;
         let mut position = 0.0f32;
@@ -3152,6 +3198,7 @@ pub fn instantiate_instrument(
             query_ext::<ClapPluginDrumkitPad>(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD);
         // For `host_thread_pool_request_exec`, set regardless of support.
         let mut host_data = loaded.host_data;
+        let readouts = host_data.readouts.clone();
         host_data.thread_check.plugin_ptr = plugin_ptr;
         if let Some(ext) =
             query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
@@ -3218,7 +3265,7 @@ pub fn instantiate_instrument(
             pending_choke: false,
             steady_time: 0,
             max_block,
-            readouts: Arc::new(Default::default()),
+            readouts,
         };
 
         Ok((
@@ -4754,5 +4801,109 @@ mod plugin_param_drift_tests {
         };
         event.header.event_type = CLAP_EVENT_PARAM_VALUE;
         assert!(unsafe { out_events_try_push(&null_ctx, &event.header) });
+    }
+}
+
+#[cfg(test)]
+mod request_callback_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    /// What the fake plugin's `on_main_thread` saw.
+    #[derive(Default)]
+    struct Calls {
+        count: AtomicUsize,
+        threads: Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    unsafe extern "C" fn fake_on_main_thread(plugin: *const ClapPlugin) {
+        let calls = &*((*plugin).plugin_data as *const Calls);
+        calls.count.fetch_add(1, Ordering::Relaxed);
+        calls
+            .threads
+            .lock_ignore_poison()
+            .push(std::thread::current().id());
+    }
+    unsafe extern "C" fn fake_bool(_: *const ClapPlugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn fake_void(_: *const ClapPlugin) {}
+    unsafe extern "C" fn fake_activate(_: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
+        true
+    }
+    unsafe extern "C" fn fake_process(_: *const ClapPlugin, _: *const ClapProcess) -> i32 {
+        CLAP_PROCESS_CONTINUE
+    }
+    unsafe extern "C" fn fake_extension(_: *const ClapPlugin, _: *const c_char) -> *const c_void {
+        std::ptr::null()
+    }
+
+    /// A plugin that asks for a callback (from another thread, as a real one
+    /// may from `process`) gets `on_main_thread` exactly once per request,
+    /// on the thread that services it.
+    #[test]
+    fn each_request_gets_exactly_one_on_main_thread_call() {
+        let calls = Calls::default();
+        let plugin = ClapPlugin {
+            desc: std::ptr::null(),
+            plugin_data: &calls as *const Calls as *mut c_void,
+            init: fake_bool,
+            destroy: fake_void,
+            activate: fake_activate,
+            deactivate: fake_void,
+            start_processing: fake_bool,
+            stop_processing: fake_void,
+            reset: fake_void,
+            process: fake_process,
+            get_extension: fake_extension,
+            on_main_thread: fake_on_main_thread,
+        };
+        let host_data = ClapHostData {
+            thread_check: ClapThreadCheckState::new(),
+            gui: std::ptr::null_mut(),
+            ctx: None,
+            readouts: Arc::new(Default::default()),
+        };
+        let host = ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: &host_data as *const ClapHostData as *mut c_void,
+            name: std::ptr::null(),
+            vendor: std::ptr::null(),
+            url: std::ptr::null(),
+            version: std::ptr::null(),
+            get_extension: clap_host_get_extension,
+            request_restart: host_request_restart,
+            request_process: clap_host_noop,
+            request_callback: host_request_callback,
+        };
+        struct HostPtr(*const ClapHost);
+        unsafe impl Send for HostPtr {}
+        let request_from_another_thread = |host: HostPtr| {
+            std::thread::spawn(move || {
+                let host = host;
+                unsafe { ((*host.0).request_callback)(host.0) }
+            })
+            .join()
+            .unwrap()
+        };
+        let service =
+            || unsafe { run_requested_main_thread_callback(&host_data.readouts, &plugin) };
+
+        assert!(!service(), "nothing requested yet");
+        request_from_another_thread(HostPtr(&host));
+        request_from_another_thread(HostPtr(&host));
+        assert!(
+            service(),
+            "two requests before servicing fold into one call"
+        );
+        assert!(!service());
+        assert_eq!(calls.count.load(Ordering::Relaxed), 1);
+
+        request_from_another_thread(HostPtr(&host));
+        assert!(service());
+        assert_eq!(calls.count.load(Ordering::Relaxed), 2);
+        let me = std::thread::current().id();
+        assert!(calls.threads.lock_ignore_poison().iter().all(|t| *t == me));
     }
 }
