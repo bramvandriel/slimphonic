@@ -99,16 +99,13 @@ jobs:
             plugins/slimphonic_reverb
             plugins/slimphonic_sampler
             plugins/slimphonic_saturation
+            plugins/slimphonic_triadic_synth
             plugins/slimphonic_wummsgeber
-      - name: Build and test every Rust plugin on its own
+      - name: Build and test every plugin on its own
         run: |
           set -euo pipefail
           for dir in plugins/slimphonic_*/; do
-            [ -f "$dir/Cargo.toml" ] || continue
             echo "::group::$dir"
             (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets)
             echo "::endgroup::"
           done
-      - name: Build the C synth against the vendored CLAP headers
-        working-directory: plugins/slimphonic_triadic_synth
-        run: gcc -shared -fPIC -O2 -Wall -I../../third_party/clap/include -o /tmp/triadic_synth.clap triadic_synth_clap.c -lm

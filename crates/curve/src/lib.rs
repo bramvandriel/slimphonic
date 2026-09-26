@@ -39,14 +39,12 @@ pub struct CurvePoint {
 }
 
 /// The ADSR envelope's own ease-in/ease-out formula
-/// (`crates/resampling::envelope_curve`, mirrored again in
-/// `plugins/common/adsr.h` for the C TriadicSynth) -- ported here rather
-/// than shared as a real dependency, same reasoning `vst3_host.rs`'s own
+/// (`crates/resampling::envelope_curve`) -- ported here rather than
+/// shared as a real dependency, same reasoning `vst3_host.rs`'s own
 /// `adopt_plugin_param_value` doc comment gives for its two independent
 /// copies: a general two-point curve primitive depending on a synth-
-/// voice resampling crate (or a C plugin depending on this crate at
-/// all) would be a stranger coupling than duplicating one small, stable
-/// formula. `k` never drops below 1, so there's no infinite derivative
+/// voice resampling crate would be a stranger coupling than duplicating
+/// one small, stable formula. `k` never drops below 1, so there's no infinite derivative
 /// at `t == 0` for any tension (the bug the ADSR side of this formula
 /// was itself fixed for earlier) -- unlike the plain quadratic warp
 /// this replaces, which could only ever bow gently. Both branches are

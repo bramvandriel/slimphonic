@@ -1003,8 +1003,8 @@ remaining code.
 
 ## 18. Rebuilding a plugin the host may have loaded
 
-Never write a new `.clap` over the old file in place (`cp new.so X.clap`,
-`gcc -o X.clap`): a running Slimphonic (or any host) has `X.clap`
+Never write a new `.clap` over the old file in place (`cp new.so X.clap`):
+a running Slimphonic (or any host) has `X.clap`
 `dlopen`ed, i.e. memory-mapped, and truncating or rewriting that file
 under it makes the next page fault on the old code a SIGBUS — it
 happened for real, the app died two seconds after a worktree rebuilt

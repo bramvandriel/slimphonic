@@ -30,11 +30,10 @@ Requires a stable Rust toolchain.
 cargo run --release
 ```
 
-The bundled plugins under `plugins/` are separate Cargo projects (plus
-one C file, built with `gcc` against the CLAP headers vendored in
-`third_party/clap`) whose built `.clap` binaries are committed, so the
-main build does not need them. To rebuild them all and symlink them
-into `~/.clap` for other CLAP hosts:
+The bundled plugins under `plugins/` are separate Cargo projects whose
+built `.clap` binaries are committed, so the main build does not need
+them. To rebuild them all and symlink them into `~/.clap` for other
+CLAP hosts:
 
 ```sh
 tools/install_clap_plugins.sh
@@ -48,7 +47,7 @@ tools/install_clap_plugins.sh
 | `crates/` | Shared DSP and ABI crates (biquad, fft, resampling, clap_abi, vst3_abi, ...), each independently testable |
 | `plugins/` | The bundled CLAP plugins, one Cargo project each |
 | `tools/` | The plugin install script and a `clap.gui` probe |
-| `third_party/clap/` | The header-only CLAP SDK (MIT), used only by the C synth |
+| `third_party/clap/` | The header-only CLAP SDK (MIT), the reference `crates/clap_abi` is transcribed from |
 | `CLAUDE.md` | The architecture description |
 | `StyleGuideAndTips.md` | How to build and fix things here without repeating known mistakes |
 

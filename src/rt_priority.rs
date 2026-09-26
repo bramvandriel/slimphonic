@@ -773,7 +773,7 @@ fn verify_outcome(claimed: RtOutcome, policy: i32, nice: Option<i32>) -> RtOutco
 /// times slower than normal ones, and a decaying filter/reverb tail
 /// reaches them naturally once input stops — the classic "CPU spikes
 /// after Stop" glitch. The bundled DSP crates flush their own state, but
-/// third-party plugins and the C TriadicSynth don't necessarily; setting
+/// third-party plugins and the TriadicSynth don't necessarily; setting
 /// the mode on the audio thread (and every thread-pool worker) covers
 /// everything, the same way JUCE's `ScopedNoDenormals` and most hosts do.
 /// A no-op on architectures without the flag.

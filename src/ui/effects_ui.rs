@@ -748,7 +748,7 @@ fn draw_generic_instrument_panel(
     });
 }
 
-/// The bundled TriadicSynth's oscillator waveforms, in the C plugin's
+/// The bundled TriadicSynth's oscillator waveforms, in its own
 /// numbering.
 pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [
     ("Saw", 0),
@@ -780,7 +780,7 @@ fn waveform_shape(waveform: u8, phase: f32) -> f32 {
         }
         4 => {
             // Ramp up, brief flat top, sharp drop, flat bottom -- the
-            // Saw/Block hybrid (`WAVE_SAW_BLOCK` in the C plugin).
+            // Saw/Block hybrid (`WAVE_SAW_BLOCK` in the plugin).
             if phase < 0.4 {
                 -1.0 + 2.0 * (phase / 0.4)
             } else if phase < 0.5 {

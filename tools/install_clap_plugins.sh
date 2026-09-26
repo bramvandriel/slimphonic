@@ -31,10 +31,7 @@ mkdir -p "$CLAP_DIR"
 
 # dir:so_name:clap_name — the crate name doesn't always match the
 # shipped .clap name (see each plugin's own top-of-file "Rebuild after
-# editing" doc comment for the authoritative mapping). so_name "gcc"
-# marks the one C-authored (not Cargo) plugin, slimphonic_triadic_synth,
-# built with the CLAP headers vendored in third_party/clap.
-CLAP_INCLUDE="$REPO_ROOT/third_party/clap/include"
+# editing" doc comment for the authoritative mapping).
 PLUGINS=(
   "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
   "slimphonic_delay:libslimphonic_delay.so:delay.clap"
@@ -48,7 +45,7 @@ PLUGINS=(
   "slimphonic_reverb:libslimphonic_reverb.so:reverb.clap"
   "slimphonic_sampler:libslimphonic_sampler.so:sampler.clap"
   "slimphonic_saturation:libslimphonic_saturation.so:saturation.clap"
-  "slimphonic_triadic_synth:gcc:triadic_synth.clap"
+  "slimphonic_triadic_synth:libslimphonic_triadic_synth.so:triadic_synth.clap"
   "slimphonic_wummsgeber:libslimphonic_wummsgeber.so:wummsgeber.clap"
 )
 
@@ -60,15 +57,6 @@ for entry in "${PLUGINS[@]}"; do
   plugin_dir="$REPO_ROOT/plugins/$dir"
   if [[ ! -d "$plugin_dir" ]]; then
     echo "!! $plugin_dir not found, skipping" >&2
-    continue
-  fi
-  if [[ "$so_name" == "gcc" ]]; then
-    echo "==> Building $dir (C, against $CLAP_INCLUDE)"
-    (cd "$plugin_dir" && gcc -shared -fPIC -O2 -I"$CLAP_INCLUDE" \
-      -o "$clap_name.tmp" "${clap_name%.clap}_clap.c" -lm \
-      && mv "$clap_name.tmp" "$clap_name")
-    ln -sf "$plugin_dir/$clap_name" "$CLAP_DIR/$clap_name"
-    echo "   -> $CLAP_DIR/$clap_name"
     continue
   fi
   echo "==> Building $dir"

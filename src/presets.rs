@@ -7,7 +7,7 @@
 //! (`preset_extension`) — TriadicSynth's is `.triadic` — so two
 //! different synths' presets sitting in the same folder are still told
 //! apart by extension alone, the same way a user's OS/file manager
-//! would. TriadicSynth's own C plugin implements no `clap.state`
+//! would. TriadicSynth itself implements no `clap.state`
 //! extension (verified, not assumed), so this is the only way to
 //! capture its state at all; a future bundled instrument that *does*
 //! implement `clap.state` may want a different strategy — not assumed

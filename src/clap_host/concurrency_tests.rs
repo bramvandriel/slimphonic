@@ -5,9 +5,8 @@
 //! Drum Kit also get their sample loads (raw PCM through `clap.state`, a
 //! file through the drum-pad extension) in the same loop.
 //!
-//! This is what covers the C TriadicSynth, which has no Cargo project of
-//! its own, and it checks the binaries that actually ship rather than a
-//! fresh build of their source.
+//! It checks the binaries that actually ship rather than a fresh build
+//! of their source.
 
 use super::contract_tests::{bundled_plugin_files, installed_vital, mask_vital_samples};
 use super::*;

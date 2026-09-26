@@ -298,9 +298,10 @@ fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
     }
 }
 
-/// AHDSR amplitude envelope with per-stage tension, ported from
-/// `plugins/common/adsr.h` so every bundled instrument's envelope sounds
-/// and plots identically, and so the waveform editor can plot it.
+/// AHDSR amplitude envelope with per-stage tension: the same stages and
+/// [`envelope_curve`] as the Triadic Synth's own envelope, so every
+/// bundled instrument's envelope sounds and plots identically, and so
+/// the waveform editor can plot it.
 #[derive(Clone, Copy, Debug)]
 pub struct AdsrParams {
     pub attack_secs: f32,
@@ -333,12 +334,14 @@ impl Default for AdsrParams {
     }
 }
 
-/// Bends a linear ramp `t` into a power curve via `tension`; `adsr.h`'s
-/// `envelope_curve` verbatim -- an ease-in/ease-out split (`exponent`
-/// never below 1) rather than one `t^exponent` with `exponent` allowed
-/// below 1, which had an infinite derivative at `t == 0` for any
-/// negative tension (audible/visible as a hard corner at the start of
-/// that stage). See `adsr.h`'s own copy for the full writeup.
+/// Bends a linear ramp `t` into a power curve via `tension` (clamped to
+/// -1..=1): 0 is linear, positive starts slow and finishes fast,
+/// negative the reverse. An ease-in/ease-out split, `t^k` or
+/// `1-(1-t)^k` with `k = 2^(3|tension|)` never below 1, rather than one
+/// `t^k` with `k` allowed below 1, whose derivative is infinite at
+/// `t == 0` (heard and seen as a hard corner at the start of a stage).
+/// The Sampler and the Triadic Synth both use this one function, and
+/// the host's envelope widgets draw it.
 #[inline]
 pub fn envelope_curve(t: f32, tension: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -403,8 +406,7 @@ impl AdsrEnvelope {
         self.stage == AdsrStage::Idle
     }
 
-    /// Advances the envelope by one sample and returns its new level —
-    /// `plugins/common/adsr.h`'s own `env_advance`, one `dt` at a time.
+    /// Advances the envelope by one sample and returns its new level.
     #[inline]
     pub fn advance(&mut self) -> f32 {
         match self.stage {
@@ -1078,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_curve_matches_adsr_h_formula_at_extremes() {
+    fn envelope_curve_hits_the_formula_at_extremes() {
         // exponent = 2^(|tension|*3): 8 at tension +-1. Positive tension
         // is the unchanged t^exponent half; negative is its 1-(1-t)^exponent
         // mirror.
@@ -1106,38 +1108,6 @@ mod tests {
                 slope_at_1.is_finite() && slope_at_1.abs() < 1000.0,
                 "tension={tension}: slope at t=1 blew up: {slope_at_1}"
             );
-        }
-    }
-
-    /// `adsr_h_envelope_curve` is `adsr.h`'s `envelope_curve` transcribed
-    /// line for line as an independent reference, so a one-sided edit to
-    /// either copy fails this test.
-    fn adsr_h_envelope_curve(t: f32, tension: f32) -> f32 {
-        let tt = t.clamp(0.0, 1.0);
-        let tens = tension.clamp(-1.0, 1.0);
-        let exponent = 2.0f32.powf(tens.abs() * 3.0);
-        if tens >= 0.0 {
-            tt.powf(exponent)
-        } else {
-            1.0 - (1.0 - tt).powf(exponent)
-        }
-    }
-
-    #[test]
-    fn envelope_curve_matches_adsr_h_formula_across_the_whole_curve() {
-        const T_STEPS: i32 = 21; // 0.0, 0.05, ..., 1.0
-        const TENSION_STEPS: i32 = 21; // -1.0, -0.9, ..., 1.0
-        for ti in 0..=T_STEPS {
-            let t = ti as f32 / T_STEPS as f32;
-            for si in 0..=TENSION_STEPS {
-                let tension = -1.0 + 2.0 * si as f32 / TENSION_STEPS as f32;
-                let got = envelope_curve(t, tension);
-                let expected = adsr_h_envelope_curve(t, tension);
-                assert!(
-                    (got - expected).abs() < 1e-4,
-                    "t={t} tension={tension}: got {got}, expected {expected} (adsr.h formula)"
-                );
-            }
         }
     }
 

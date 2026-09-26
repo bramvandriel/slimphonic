@@ -491,8 +491,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   plugin through its real C ABI, plus the shared concurrency test
   (`process` on one thread while another saves/loads state and reads
   params and latency). The Rust plugins run it in-crate; the app's
-  `clap_host/concurrency_tests.rs` runs it on every committed `.clap`,
-  which is what covers the C TriadicSynth.
+  `clap_host/concurrency_tests.rs` runs it on every committed `.clap`
+  as the host loads it.
 - `compressor` / `dynamics_core` — `compressor` is an older, small
   bus-compressor core; `dynamics_core` is the newer shared core behind
   the three real Dynamics plugins (Gate, Compressor, Limiter) — check
@@ -529,25 +529,22 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `wummsgeber_core` — the Wummsgeber ducker/shaper's own DSP, shared
   the same "core crate + thin CLAP wrapper" shape as `dynamics_core`.
 
-**`plugins/`** — one Cargo project per bundled CLAP plugin (except
-`slimphonic_triadic_synth`, a raw C source file + prebuilt `.clap`, no
-Cargo project at all — `plugins/common/adsr.h` is a small shared C
-header for it, and it compiles against the header-only CLAP SDK
-vendored unmodified in `third_party/clap` — the *only* thing in the
-tree that uses those headers; the Rust host and plugins use
-`crates/clap_abi`), each building a `.clap` binary that's *committed to
-the repo*, not built as part of the main `cargo build` — see any one
+**`plugins/`** — one Cargo project per bundled CLAP plugin, all Rust
+(the host and plugins build against `crates/clap_abi`; the header-only
+CLAP SDK vendored unmodified in `third_party/clap` is the reference
+that crate was transcribed from, and nothing compiles against it),
+each building a `.clap` binary that's *committed to the repo*, not built as part of the main `cargo build` — see any one
 plugin's own `Cargo.toml` doc comment for that convention (rebuild
 into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
 `_luthier`, `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`,
-`_saturation`, `_wummsgeber` (all Rust, all effects except Drum Kit,
-Luthier and Sampler), `_triadic_synth` (C, instrument), and
+`_saturation`, `_triadic_synth`, `_wummsgeber` (all effects except
+Drum Kit, Luthier, Sampler and Triadic Synth), and
 `_portable_gain` (an experimental effect that carries its own native
 `clap.gui` rather than using a Slimphonic-side panel — see "beyond the
 five regions" below for why it has no `_ui.rs` file unlike the
-others). Every Rust one builds on `crates/clap_plugin_support` for its
+others). Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.
 
@@ -619,13 +616,13 @@ entry below).
 The plans are gitignored, so this is the record of what they decided.
 Letters are chronological. **Done** (`plans/done/`):
 
-- **A. Additive/Triadic Synth overhaul** — the bundled C synth became a
+- **A. Additive/Triadic Synth overhaul** — the bundled synth became a
   real 3-oscillator instrument: per-osc unison, FM/AM/RM cross-mod, a
   filter, one LFO. The filter's own envelope was later dropped for a
   per-voice cutoff fade-in/fade-out (a time and a bipolar amount each,
-  swept geometrically in Hz). Still C and prebuilt, rebuilt against the
-  CLAP headers vendored in `third_party/clap` (by
-  `tools/install_clap_plugins.sh`, since 2026-09-19).
+  swept geometrically in Hz). Written in C at first; ported to Rust on
+  `crates/clap_plugin_support` on 2026-09-26, bit-identical output
+  (`clap_host/bench.rs`'s `ab_triadic_synth`).
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
@@ -635,7 +632,8 @@ Letters are chronological. **Done** (`plans/done/`):
   IIR + auto 2x only, ±16 dB): at 512-2048 taps the FIR resolved low
   bands worse than the biquads, for latency and pre-ringing.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
-  interpolation, AHDSR ported from `plugins/common/adsr.h`) and
+  interpolation, AHDSR with the same tension curve as the Triadic
+  Synth's) and
   `crates/sample_asset` (non-destructive edits, loop points, crossfade),
   the Rust Sampler plugin, and the shared waveform editor widgets.
 - **I. Recorder + wave editor** — the Recorder effect (transparent
