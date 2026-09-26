@@ -297,6 +297,83 @@ fn each_exciter_sits_near_the_init_level() {
     }
 }
 
+/// The pitch (Hz) of `x` around `guess`: normalised autocorrelation over
+/// lags 0.8..1.25 of the guessed period, parabola-refined.
+fn autocorrelation_pitch(x: &[f32], guess: f64) -> f64 {
+    let period = FS / guess;
+    let (lo, hi) = ((0.8 * period) as usize, (1.25 * period) as usize + 1);
+    let n = x.len() - hi - 1;
+    let r = |lag: usize| {
+        let (mut num, mut a, mut b) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..n {
+            let (p, q) = (x[i] as f64, x[i + lag] as f64);
+            num += p * q;
+            a += p * p;
+            b += q * q;
+        }
+        num / (a * b).sqrt().max(1e-30)
+    };
+    let values: Vec<f64> = (lo..=hi + 1).map(r).collect();
+    let best = (1..values.len() - 1)
+        .max_by(|&a, &b| values[a].total_cmp(&values[b]))
+        .unwrap();
+    let (a, b, c) = (values[best - 1], values[best], values[best + 1]);
+    let shift = 0.5 * (a - c) / (a - 2.0 * b + c);
+    FS / ((lo + best) as f64 + shift)
+}
+
+/// Test 26 (plan 17F): a 6 Hz, 50-cent vibrato measures within 5 % in
+/// rate and depth while the channel bend holds a full +2 semitones, on
+/// a bowed A3 (sustained, so the pitch is measurable throughout).
+#[test]
+fn test_26_vibrato_during_a_full_bend() {
+    let mut inst = Instrument::new();
+    for (id, value) in [
+        (params::EXCITER, 3.0),
+        (params::MECHANICS, 0.0),
+        (params::VIB_RATE, 6.0),
+        (params::VIB_DEPTH, 50.0),
+        (params::VIB_DELAY, 0.0),
+        (params::VIB_ATTACK, 0.0),
+        (params::VIB_ERROR, 0.0),
+    ] {
+        inst.set_param_now(id, value);
+    }
+    inst.activate(FS, 256);
+    inst.pitch_bend(1.0, 0);
+    inst.note_on(57, 100.0 / 127.0, 0);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let mut out = Vec::new();
+    for _ in 0..(2.5 * FS / 256.0) as usize {
+        inst.process(&mut l, &mut r);
+        out.extend_from_slice(&l);
+    }
+    let centre = 220.0 * 2f64.powf(2.0 / 12.0);
+    let (window, hop) = (512, 96);
+    let from = (0.5 * FS) as usize;
+    let track: Vec<f64> = (from..out.len() - 2 * window)
+        .step_by(hop)
+        .map(|i| 1200.0 * (autocorrelation_pitch(&out[i..i + 2 * window], centre) / centre).log2())
+        .collect();
+    let mean = track.iter().sum::<f64>() / track.len() as f64;
+    let rms = (track.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / track.len() as f64).sqrt();
+    let depth = rms * std::f64::consts::SQRT_2;
+    let crossings = track
+        .windows(2)
+        .filter(|w| (w[0] - mean).signum() != (w[1] - mean).signum())
+        .count();
+    let seconds = track.len() as f64 * hop as f64 / FS;
+    let rate = crossings as f64 / (2.0 * seconds);
+    println!(
+        "vibrato under a +2 st bend: centre {mean:+.1} cents re +2 st, rate {rate:.2} Hz, \
+         depth {depth:.1} cents"
+    );
+    assert_eq!(inst.readouts().engine.runaway_voices, 0, "the guard tripped");
+    assert!(mean.abs() < 10.0, "the bend holds: {mean} cents");
+    assert!((rate / 6.0 - 1.0).abs() <= 0.05, "rate {rate}");
+    assert!((depth / 50.0 - 1.0).abs() <= 0.05, "depth {depth}");
+}
+
 /// Test 10 through the instrument: a 10-note bowed phrase across the
 /// keys and velocities with the Bow force and speed knobs swept over
 /// their whole travel (held notes following), and the bow's solver

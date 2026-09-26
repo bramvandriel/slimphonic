@@ -183,47 +183,55 @@ fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
 
 /// Test 14 (plan 3's smoothing): sweeping every parameter across a held
 /// (or, for Release, a releasing) note, as host automation in 64-sample
-/// steps from its minimum to its maximum over one second, produces no
-/// sample-to-sample step more than 6 dB above the local envelope. Only
-/// Damping, Brightness, Release and Output reach a held note so far; the
-/// rest (Tuning, Stiffness, the pick pair, Dynamics, Mechanics, Budget)
-/// apply from the next note, so their sweeps only prove they don't
-/// disturb one. Position and bend sweeps join when those reach a held
-/// note.
+/// steps from its minimum to its maximum over one second, and the channel
+/// bend over its full range, produces no sample-to-sample step more than
+/// 6 dB above the local envelope. Damping, Brightness, Release, Output,
+/// Tuning, the vibrato and the bend reach a held note; the rest apply
+/// from the next note, so their sweeps only prove they don't disturb one.
+/// (A Position sweep joins when Position reaches a held note.)
 #[test]
 fn test_14_parameter_sweeps_do_not_zipper() {
     for p in PARAMS {
-        let mut inst = Instrument::new();
-        inst.activate(FS, 64);
-        inst.note_on(57, V100, 0);
-        let total = (1.6 * FS) as usize;
-        let (start, stop) = ((0.3 * FS) as usize, (1.3 * FS) as usize);
-        let mut out = vec![0.0f32; total];
-        let mut r = vec![0.0f32; 64];
-        for (b, chunk) in out.chunks_mut(64).enumerate() {
-            let at = b * 64;
-            if p.id == params::RELEASE && at == start {
-                inst.note_off(57, 0);
-            }
-            if (start..stop).contains(&at) {
-                let t = (at - start) as f64 / (stop - start) as f64;
-                let v = if p.log {
-                    p.min * (p.max / p.min).powf(t)
-                } else {
-                    p.min + (p.max - p.min) * t
-                };
-                inst.set_param_at(p.id, v, 0);
-            }
-            inst.process(chunk, &mut r[..chunk.len()]);
-        }
-        assert!(out.iter().all(|v| v.is_finite()), "{}", p.name);
-        let worst = worst_step_db(&out, start..stop + 4_800);
-        println!(
-            "{:>14}: worst step {worst:+.1} dB re local envelope",
-            p.name
-        );
-        assert!(worst <= 6.0, "{} zippers: {worst} dB", p.name);
+        sweep(p.name, p.id == params::RELEASE, |inst, t| {
+            let v = if p.log {
+                p.min * (p.max / p.min).powf(t)
+            } else {
+                p.min + (p.max - p.min) * t
+            };
+            inst.set_param_at(p.id, v, 0);
+        });
     }
+    sweep("Pitch bend", false, |inst, t| {
+        inst.pitch_bend(2.0 * t - 1.0, 0)
+    });
+}
+
+/// Plays A3, runs `automate(t)` every 64 samples for t in 0..1 over one
+/// second (releasing the note at the start if `release`), and checks the
+/// output for zipper steps.
+fn sweep(name: &str, release: bool, mut automate: impl FnMut(&mut Instrument, f64)) {
+    let mut inst = Instrument::new();
+    inst.activate(FS, 64);
+    inst.note_on(57, V100, 0);
+    let total = (1.6 * FS) as usize;
+    let (start, stop) = ((0.3 * FS) as usize, (1.3 * FS) as usize);
+    let mut out = vec![0.0f32; total];
+    let mut r = vec![0.0f32; 64];
+    for (b, chunk) in out.chunks_mut(64).enumerate() {
+        let at = b * 64;
+        if release && at == start {
+            inst.note_off(57, 0);
+        }
+        if (start..stop).contains(&at) {
+            automate(&mut inst, (at - start) as f64 / (stop - start) as f64);
+        }
+        inst.process(chunk, &mut r[..chunk.len()]);
+    }
+    assert!(out.iter().all(|v| v.is_finite()), "{name}");
+    assert_eq!(inst.readouts().engine.runaway_voices, 0, "{name}: the guard tripped");
+    let worst = worst_step_db(&out, start..stop + 4_800);
+    println!("{name:>16}: worst step {worst:+.1} dB re local envelope");
+    assert!(worst <= 6.0, "{name} zippers: {worst} dB");
 }
 
 /// Stealing: with the budget out of the way a 17th held note fades the

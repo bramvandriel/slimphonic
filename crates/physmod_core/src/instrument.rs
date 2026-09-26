@@ -16,9 +16,11 @@
 //! sub-block (plan 3), and the scheme coefficients are recomputed from
 //! those, never interpolated. What a held note takes live: Damping and
 //! Brightness (a loss-filter redesign, retuned so the pitch stays), the
-//! Release damper and Output. Tuning, Stiffness, the pick knobs and
-//! Dynamics apply from the next note: a waveguide's loop length and
-//! dispersion chain are fixed per note.
+//! Release damper, Output, the bow knobs, and pitch: Tuning, the channel
+//! bend and vibrato retune the loop through its nut-side fractional read
+//! (`WaveguideString::set_pitch_ratio`). Stiffness, the other exciter
+//! knobs and Dynamics apply from the next note: the dispersion chain and
+//! the exciter are set at note-on.
 
 use crate::bridge::Template;
 use crate::cost;
@@ -37,6 +39,7 @@ use crate::modal_bank::{self, ModalBank};
 use crate::params::{self, ParamValues};
 use crate::playability::{self, BowModel};
 use crate::units;
+use crate::xorshift::XorShift64Star;
 
 /// Most notes sounding at once (plan 4.1); the engine's other slots hold
 /// stolen voices while they fade.
@@ -47,6 +50,8 @@ pub const SUB_BLOCK: usize = 32;
 pub const EVENT_CAPACITY: usize = 1024;
 /// Physical parameters follow a knob over about this long.
 const SMOOTHING_S: f64 = 0.02;
+/// The channel bend follows its wheel over about this long.
+const BEND_SMOOTHING_S: f64 = 0.005;
 /// The pick's stroke into the second polarisation (plan 19.16: Rest).
 const PICK_SHARE: f64 = 0.2;
 /// A hammer's share (plan 19.16: 90/10), jittered +-5 % per key.
@@ -80,7 +85,7 @@ const HAMMER_SPEED_SPAN: f64 = 30.0;
 /// 0.05..0.6 m/s), log.
 const BOW_SPEED_SPAN: f64 = 12.0;
 /// The bowing point, a fraction of the string from the bridge.
-const BOW_POSITION: f64 = 0.15;
+const BOW_POSITION: f64 = 0.25;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_minus_12_dbfs`).
@@ -137,6 +142,63 @@ pub struct NoteExtras {
     pub bow_speed_factor: f64,
 }
 
+/// One note's vibrato (plan 17F): the Error knob's per-note deviation of
+/// rate, depth and delay (drawn at note-on), its phase and age.
+#[derive(Clone, Copy, Debug)]
+struct Vibrato {
+    phase: f64,
+    age: f64,
+    rate: f64,
+    depth: f64,
+    delay: f64,
+}
+
+impl Default for Vibrato {
+    fn default() -> Self {
+        Self {
+            phase: 0.0,
+            age: 0.0,
+            rate: 1.0,
+            depth: 1.0,
+            delay: 1.0,
+        }
+    }
+}
+
+/// The Error knob at 1 deviates rate, depth and delay by up to this.
+const VIB_ERROR_SPAN: f64 = 0.25;
+
+impl Vibrato {
+    fn new(error: f64, seed: u64) -> Self {
+        let mut rng = XorShift64Star::new(seed);
+        let mut deviate = || 1.0 + VIB_ERROR_SPAN * error * rng.next_bipolar();
+        Self {
+            rate: deviate(),
+            depth: deviate(),
+            delay: deviate(),
+            ..Self::default()
+        }
+    }
+
+    /// Advances `dt` seconds; the pitch offset (cents) for a vibrato of
+    /// `rate` Hz and `depth` cents peak that starts `delay` s after the
+    /// note and reaches full depth `attack` s later.
+    fn step(&mut self, dt: f64, rate: f64, depth: f64, delay: f64, attack: f64) -> f64 {
+        use std::f64::consts::TAU;
+        self.age += dt;
+        let since = self.age - delay * self.delay;
+        let envelope = if since <= 0.0 {
+            0.0
+        } else if attack <= 0.0 {
+            1.0
+        } else {
+            (since / attack).min(1.0)
+        };
+        self.phase = (self.phase + TAU * rate * self.rate * dt) % TAU;
+        depth * self.depth * envelope * self.phase.sin()
+    }
+}
+
 /// Which sounding notes a note-off or choke addresses (CLAP's rule: each
 /// `None` is a wildcard, `-1` on the wire).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -183,6 +245,10 @@ enum Event {
         value: f64,
     },
     Reseed,
+    /// Channel pitch bend, -1..1 of the Bend range.
+    PitchBend(f64),
+    /// Mod wheel, 0..1.
+    ModWheel(f64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -217,6 +283,11 @@ struct Voice {
     cost_ns: f64,
     string: StringParams,
     extras: NoteExtras,
+    /// The Tuning knob when the note started (its pitch already has it).
+    tuning_on: f64,
+    vibrato: Vibrato,
+    /// The pitch ratio last handed to the engine.
+    ratio: f64,
     damper: f64,
 }
 
@@ -229,6 +300,9 @@ impl Default for Voice {
             cost_ns: 0.0,
             string: defaults::init_string(220.0),
             extras: NoteExtras::default(),
+            tuning_on: 0.0,
+            vibrato: Vibrato::default(),
+            ratio: 1.0,
             damper: 1.0,
         }
     }
@@ -246,6 +320,15 @@ pub struct Instrument {
     bowing: bool,
     /// The Bow knobs as last handed to the held bows.
     bow_knobs: [f64; 2],
+    /// Smoothed Tuning knob (st), channel bend (-1..1, and its target)
+    /// and mod wheel (0..1): what held notes retune to.
+    tuning: f64,
+    bend: f64,
+    bend_target: f64,
+    wheel: f64,
+    /// Note-ons since `activate` or the last transport start: seeds each
+    /// note's vibrato error.
+    note_counter: u64,
     voices: [Voice; MAX_VOICES],
     params: ParamValues,
     /// Smoothed physical values: log T60, Brightness, Release, output
@@ -283,6 +366,11 @@ impl Instrument {
             bow_noise: [BowNoise::new(sample_rate); MAX_VOICES],
             bowing: false,
             bow_knobs: [params.get(params::BOW_FORCE), params.get(params::BOW_SPEED)],
+            tuning: 0.0,
+            bend: 0.0,
+            bend_target: 0.0,
+            wheel: 0.0,
+            note_counter: 0,
             voices: [Voice::default(); MAX_VOICES],
             params,
             log_t60: 0.0,
@@ -377,6 +465,8 @@ impl Instrument {
         self.release = self.params.get(params::RELEASE);
         self.gain = db_to_gain(self.params.get(params::OUTPUT));
         self.gain_target = self.gain;
+        self.tuning = self.params.get(params::TUNING);
+        self.bend = self.bend_target;
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -722,6 +812,8 @@ impl Instrument {
             }
             Err(NoteError::Invalid) => return,
         };
+        self.note_counter += 1;
+        let seed = (voice as u64) << 40 | self.note_counter;
         self.voices[voice] = Voice {
             key: Some(key),
             channel,
@@ -730,8 +822,52 @@ impl Instrument {
             string: spec.string,
             extras,
             damper: 1.0,
+            tuning_on: self.params.get(params::TUNING),
+            vibrato: Vibrato::new(self.params.get(params::VIB_ERROR), seed),
+            ratio: 1.0,
         };
         self.bowing |= extras.kind == ExciterKind::Bow;
+        // Starts on the pitch held notes are at now (a bend in progress).
+        self.retune(voice, 0.0);
+    }
+
+    /// The pitch ratio a held voice plays at, `dt` seconds on: the Tuning
+    /// knob's move since its note-on, the channel bend and its vibrato
+    /// (plan 17F: mod-wheel scaled depth).
+    fn retune(&mut self, v: usize, dt: f64) {
+        let p = &self.params;
+        let wheel_share = p.get(params::VIB_MOD);
+        let depth = p.get(params::VIB_DEPTH) * (1.0 - wheel_share + wheel_share * self.wheel);
+        let (rate, delay, attack) = (
+            p.get(params::VIB_RATE),
+            p.get(params::VIB_DELAY),
+            p.get(params::VIB_ATTACK),
+        );
+        let bend = self.bend * p.get(params::BEND_RANGE);
+        let voice = &mut self.voices[v];
+        let vibrato = voice.vibrato.step(dt, rate, depth, delay, attack);
+        let semitones = self.tuning - voice.tuning_on + bend + vibrato / 100.0;
+        let ratio = 2f64.powf(semitones / 12.0);
+        if ratio != voice.ratio {
+            voice.ratio = ratio;
+            self.engine.set_voice_pitch(v, ratio);
+        }
+    }
+
+    /// Channel pitch bend, -1..1 of the Bend range, `frame_offset`
+    /// samples into the next `process`.
+    pub fn pitch_bend(&mut self, value: f64, frame_offset: u32) {
+        if value.is_finite() {
+            self.push(frame_offset, Event::PitchBend(value.clamp(-1.0, 1.0)));
+        }
+    }
+
+    /// Mod wheel (CC1), 0..1: scales the vibrato depth by the *Vib mod
+    /// wheel* share.
+    pub fn mod_wheel(&mut self, value: f64, frame_offset: u32) {
+        if value.is_finite() {
+            self.push(frame_offset, Event::ModWheel(value.clamp(0.0, 1.0)));
+        }
     }
 
     fn release(&mut self, m: NoteMatch) {
@@ -767,7 +903,10 @@ impl Instrument {
             Event::Reseed => {
                 self.engine.reseed();
                 self.mechanics_counter = 0;
+                self.note_counter = 0;
             }
+            Event::PitchBend(value) => self.bend_target = value,
+            Event::ModWheel(value) => self.wheel = value,
         }
     }
 
@@ -786,6 +925,13 @@ impl Instrument {
         let loss_moved = follow(&mut self.log_t60, self.params.get(params::DAMPING).ln())
             | follow(&mut self.brightness, self.params.get(params::BRIGHTNESS));
         follow(&mut self.release, self.params.get(params::RELEASE));
+        follow(&mut self.tuning, self.params.get(params::TUNING));
+        // A bend glides faster than a knob: a wheel is played.
+        let bend_step = (SUB_BLOCK as f64 / (BEND_SMOOTHING_S * self.sample_rate)).min(1.0);
+        self.bend += (self.bend_target - self.bend) * bend_step;
+        if (self.bend - self.bend_target).abs() < 1e-9 {
+            self.bend = self.bend_target;
+        }
         self.gain_target = db_to_gain(self.params.get(params::OUTPUT));
         let t60 = self.log_t60.exp();
         // Gated damper: -60 dB in 3 s (soft) .. 30 ms (hard).
@@ -804,6 +950,7 @@ impl Instrument {
             if !self.engine.voice_active(v) || self.engine.voice_fading(v) {
                 continue;
             }
+            self.retune(v, SUB_BLOCK as f64 / self.sample_rate);
             if self.voices[v].extras.kind == ExciterKind::Bow {
                 self.bowing = true;
                 if bow_moved {

@@ -186,6 +186,16 @@ pub struct WaveguideString {
     /// Gains on the writes into the n1- and n2-long lines: rho^n1 and
     /// rho^n2 for a per-sample fade factor rho (1 except while fading).
     damping: [f32; 2],
+    /// Extra delay (samples, either sign) on the nut-side read: the held
+    /// note's pitch change (bend, vibrato, Tuning), 0 at note-on.
+    nut_delta: f64,
+    /// The held pitch change `nut_delta` stands for (1 at note-on).
+    pitch_ratio: f64,
+    /// Samples of the nut-side line its stored energy counts:
+    /// floor(n2 + nut_delta).
+    nut_window: usize,
+    /// Work the fractional read did since the last `take_interp_work`.
+    interp_work: f64,
 }
 
 impl WaveguideString {
@@ -221,6 +231,10 @@ impl WaveguideString {
             a_disp: 0.0,
             lines: 4.0,
             damping: [1.0; 2],
+            nut_delta: 0.0,
+            pitch_ratio: 1.0,
+            nut_window: 1,
+            interp_work: 0.0,
         }
     }
 
@@ -277,6 +291,10 @@ impl WaveguideString {
         self.position = self.n1 as f64 / half as f64;
 
         self.damping = [1.0; 2];
+        self.nut_delta = 0.0;
+        self.pitch_ratio = 1.0;
+        self.nut_window = self.n2;
+        self.interp_work = 0.0;
         for line in [
             &mut self.to_junction,
             &mut self.to_bridge,
@@ -320,6 +338,45 @@ impl WaveguideString {
         let fraction = (needed - self.lines).max(0.05);
         self.tuning
             .set_coefficient(FirstOrderAllpass::coefficient_for_phase_delay(fraction, w1) as f32);
+        // The nut-side delay for a held pitch change depends on the
+        // filters just redesigned.
+        if self.pitch_ratio != 1.0 {
+            self.set_pitch_ratio(self.pitch_ratio);
+        }
+    }
+
+    /// The loop's delay at `w` (rad/sample) that the lines must supply:
+    /// one period minus the nut filters' phase delays there.
+    fn lines_needed(&self, w: f64) -> f64 {
+        2.0 * PI / w
+            - chain_delay(self.a_disp, w)
+            - LossFilter::phase_delay(self.loss.a as f64, w)
+            - FirstOrderAllpass::phase_delay(self.tuning.coefficient() as f64, w)
+    }
+
+    /// Retunes a held note to `ratio` times its note-on pitch (a bend,
+    /// vibrato, a Tuning move) by lengthening or shortening the nut-side
+    /// read, a fractional (Lagrange-3) delay — the filters stay as they
+    /// are, so there is no zipper and the dispersion follows. The change
+    /// in stored energy this implies is the caller's to book. Returns
+    /// `true` if the ratio had to be clamped (an upward bend past what
+    /// the nut side can shorten: it keeps 2 samples for the read).
+    pub fn set_pitch_ratio(&mut self, ratio: f64) -> bool {
+        let ratio = if ratio.is_finite() { ratio } else { 1.0 };
+        let w = (self.w1 * ratio).clamp(1e-4, 0.9 * PI);
+        let wanted = self.lines_needed(w) - self.lines_needed(self.w1);
+        let lowest = 2.0 - self.n2 as f64;
+        let highest = (units::max_string_samples(1.0 / self.k) - 3 - self.n2) as f64;
+        let delta = wanted.clamp(lowest, highest);
+        self.pitch_ratio = ratio;
+        self.nut_delta = delta;
+        self.nut_window = (self.n2 as f64 + delta).floor() as usize;
+        delta != wanted || w != self.w1 * ratio
+    }
+
+    /// Work (J) the fractional nut-side read did since the last call.
+    pub fn take_interp_work(&mut self) -> f64 {
+        std::mem::take(&mut self.interp_work)
     }
 
     /// Every wave loses a factor `rho` (<= 1) per sample in flight from
@@ -356,7 +413,22 @@ impl WaveguideString {
         self.at_bridge = self.to_bridge.read_int(self.n1);
         self.at_junction_r = self.to_junction.read_int(self.n1);
         self.at_junction_l = self.from_nut.read_int(self.n2);
-        let mut x = self.loss.tick(self.to_nut.read_int(self.n2));
+        let into_nut = if self.nut_delta == 0.0 {
+            self.to_nut.read_int(self.n2)
+        } else {
+            // The line's stored energy counts the `nut_window` newest
+            // samples; the read hands on an interpolated one instead of
+            // the one leaving the window, and the difference is work the
+            // guard is told about (the interpolator itself is passive).
+            let y = self
+                .to_nut
+                .read_lagrange3((self.n2 as f64 + self.nut_delta) as f32);
+            let leaving = self.to_nut.read_int(self.nut_window);
+            self.interp_work +=
+                self.impedance * self.k * ((y as f64).powi(2) - (leaving as f64).powi(2));
+            y
+        };
+        let mut x = self.loss.tick(into_nut);
         for ap in &mut self.dispersion {
             x = ap.tick(x);
         }
@@ -447,7 +519,7 @@ impl WaveguideString {
     pub fn energy(&self) -> f64 {
         let waves = self.to_junction.sum_of_squares(self.n1)
             + self.to_bridge.sum_of_squares(self.n1)
-            + self.to_nut.sum_of_squares(self.n2)
+            + self.to_nut.sum_of_squares(self.nut_window)
             + self.from_nut.sum_of_squares(self.n2);
         let filters = self.loss.energy()
             + self.dispersion.iter().map(|ap| ap.storage()).sum::<f64>()
@@ -537,5 +609,50 @@ mod tests {
         println!("set_loss {a:.3} Hz, fresh {b:.3} Hz");
         let cents = crate::units::cents(a / b).abs();
         assert!(cents < 1.0, "{cents} cents");
+    }
+
+    /// A held note retuned through the nut-side fractional read lands on
+    /// the asked pitch, up and down, and with the read's booked work the
+    /// rigid loop's energy never grows (the interpolator is passive).
+    #[test]
+    fn set_pitch_ratio_retunes_and_balances() {
+        let fs = 48_000.0;
+        let f0 = 220.0;
+        for cents_asked in [-150.0, -20.0, 35.0, 200.0] {
+            let mut s = WaveguideString::new(fs);
+            s.configure(&params(f0, 0.0005), 0.2);
+            let ratio = 2f64.powf(cents_asked / 1200.0);
+            let mut out = vec![0.0f32; 24_000];
+            let mut last = 0.0;
+            for (i, o) in out.iter_mut().enumerate() {
+                if i == 10 {
+                    let before = s.energy();
+                    assert!(!s.set_pitch_ratio(ratio));
+                    last += s.energy() - before;
+                }
+                s.begin();
+                if i < 10 {
+                    s.apply_force(0.1);
+                }
+                *o = s.bridge_incoming() as f32;
+                s.finish(0.0);
+                let e = s.energy();
+                if i > 10 {
+                    let booked = s.take_interp_work();
+                    assert!(
+                        e - last <= booked + 1e-6 * e,
+                        "{cents_asked}: sample {i} grew {} with {booked} booked",
+                        e - last
+                    );
+                } else {
+                    s.take_interp_work();
+                }
+                last = e;
+            }
+            let got = crate::analysis::peak_frequency(&out[2_000..], fs, f0 * ratio, 0.05);
+            let error = crate::units::cents(got / (f0 * ratio));
+            println!("asked {cents_asked:+} cents: got {error:+.2} cents off");
+            assert!(error.abs() < 1.5, "{cents_asked}: {error}");
+        }
     }
 }

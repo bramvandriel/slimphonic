@@ -299,6 +299,49 @@ fn notes_above_the_fdtd_range_fall_back_to_the_waveguide() {
     }
 }
 
+/// The elasto-plastic bow flattens the string (the bristles hold the bow
+/// point compliantly through the stick phase), more with force and
+/// nearer the bridge: at beta 0.12 and 0.12 m/s A3 plays 30 cents flat
+/// at the bottom of the Schelleng window and 60 at its centre. At the
+/// instrument's bowing point (beta 0.25) and default speed (0.06 m/s at A3)
+/// it stays within 10 cents up to the force knob's centre (17 at three
+/// quarters, twice that at twice the speed), and the top of the knob is
+/// where it crunches flat.
+#[test]
+fn bow_flattening_is_small_at_the_instruments_bowing_point() {
+    let flat = |speed: f64, beta: f64, knob: f64| {
+        let string = defaults::init_string(220.0);
+        let force = playability::schelleng_force(
+            BowModel::ElastoPlastic,
+            Template::Rounded,
+            knob,
+            beta,
+            string.wave_impedance(),
+            speed,
+        );
+        let (out, _) = render(
+            config_for(Template::Rounded, &string),
+            &bow_note(StringModel::Waveguide, string, force, speed, beta),
+            1.0,
+        );
+        cents(peak_frequency(&out[24_000..], FS, 220.0, 0.1) / 220.0)
+    };
+    println!(
+        "beta 0.12, 0.12 m/s: knob 0 {:+.1}, knob 0.5 {:+.1} cents",
+        flat(0.12, 0.12, 0.0),
+        flat(0.12, 0.12, 0.5)
+    );
+    for speed in [0.06, 0.12] {
+        for knob in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let c = flat(speed, 0.25, knob);
+            println!("beta 0.25, {speed} m/s, knob {knob}: {c:+.1} cents");
+            if speed < 0.1 && knob <= 0.5 {
+                assert!(c.abs() <= 10.0, "{speed} m/s knob {knob}: {c}");
+            }
+        }
+    }
+}
+
 /// Test 10: bow Newton non-convergence < 0.1 % over a 10-note phrase
 /// spanning the plan's force (0.1..1.5 N) and speed (0.05..0.6 m/s)
 /// ranges, and the playable forces the spike measured on top.

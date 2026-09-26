@@ -315,8 +315,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                 }
                 CLAP_EVENT_MIDI => {
-                    // The MIDI dialect's note messages, for hosts that
-                    // send them; everything else is not played yet.
+                    // Raw MIDI: notes (for hosts that send them this way),
+                    // all-notes-off, pitch bend and the mod wheel (the host's
+                    // way for both).
                     let ev = &*(header as *const ClapEventMidi);
                     let [status, key, velocity] = ev.data;
                     let (key, channel) = (key & 0x7f, (status & 0x0f) as i16);
@@ -330,6 +331,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             inst.note_on_with(key, channel, None, velocity as f64 / 127.0, time)
                         }
                         0x80 | 0x90 => inst.note_off_matching(on_channel, time),
+                        // Channel-wide on this instrument (one set of
+                        // voices): the 14-bit bend and the mod wheel.
+                        0xe0 => {
+                            let (lsb, msb) = (key as u16, velocity as u16 & 0x7f);
+                            let value = (msb << 7 | lsb) as f64;
+                            inst.pitch_bend((value - 8192.0) / 8192.0, time);
+                        }
+                        0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
                         0xb0 if key == 123 => inst.note_off_matching(
                             NoteMatch {
                                 channel: Some(channel),
@@ -675,7 +684,7 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         (params::OUTPUT, _) => format!("{value:+.1} dB"),
         (_, "") if spec.max == 1.0 && spec.min == 0.0 => format!("{:.0} %", value * 100.0),
         (_, "") => format!("{value:.3}"),
-        (_, unit @ ("s" | "g" | "m/s")) => format!("{value:.2} {unit}"),
+        (_, unit @ ("s" | "g" | "m/s" | "Hz")) => format!("{value:.2} {unit}"),
         (_, unit @ "mm") => format!("{value:.1} {unit}"),
         (_, unit) => format!("{value:.0} {unit}"),
     })

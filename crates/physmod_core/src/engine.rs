@@ -591,6 +591,32 @@ impl Engine {
         self.stats.parameter_clamps += clamps;
     }
 
+    /// Retunes a held voice to `ratio` times its note-on pitch (bend,
+    /// vibrato, Tuning; call per 32-sample sub-block, plan 3). Waveguide
+    /// strings, both polarisations, change their nut-side delay; each
+    /// string keeps its unison detune. The change in stored energy is
+    /// booked as parameter work. A ratio a string can't reach (an upward
+    /// bend past its nut side) clamps and counts in `parameter_clamps`.
+    /// FDTD strings (spike-only, plan 23) are left as they are.
+    pub fn set_voice_pitch(&mut self, voice: usize, ratio: f64) {
+        let range = voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS;
+        let mut work = 0.0;
+        let mut clamps = 0;
+        for slot in self.strings[range].iter_mut().filter(|s| s.active) {
+            if slot.model != StringModel::Waveguide {
+                continue;
+            }
+            let before = slot.energy();
+            clamps += u32::from(slot.wave.set_pitch_ratio(ratio));
+            if slot.has_secondary {
+                slot.secondary.set_pitch_ratio(ratio);
+            }
+            work += slot.energy() - before;
+        }
+        self.guards[voice].add_work(work);
+        self.stats.parameter_clamps += clamps;
+    }
+
     /// Starts a stolen voice's passive fade (-60 dB over
     /// [`STEAL_FADE_S`]); its exciters stop at once and the slot frees
     /// itself when the fade ends.
@@ -875,11 +901,13 @@ impl Engine {
                 }
                 StringModel::Waveguide => {
                     slot.wave.begin();
+                    guard.add_work(slot.wave.take_interp_work());
                     slot.wave.contact_port()
                 }
             };
             if slot.has_secondary {
                 slot.secondary.begin();
+                guard.add_work(slot.secondary.take_interp_work());
             }
             let [c, s] = slot.stroke;
             let (f, v1, v2) = if s == 0.0 {

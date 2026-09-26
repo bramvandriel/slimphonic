@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=3 preferred=1 name="Notes In"
 note_ports out 0
-params 22
+params 29
   #0 id=1000 name="Tuning" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24.00 st" / "+0.00 st" / "+24.00 st"
      text_to_value(text(default)) = 0.0
@@ -63,39 +63,64 @@ params 22
   #17 id=1030 name="Bow force" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #18 id=1031 name="Bow speed" module="String 1" min=0.02 max=0.6 default=0.06 flags=0x20 value=0.06
-     text min/default/max: "0.02 m/s" / "0.06 m/s" / "0.60 m/s"
-     text_to_value(text(default)) = 0.06
-  #19 id=0 name="Output" module="Global" min=-24.0 max=12.0 default=0.0 flags=0x20 value=0.0
+  #18 id=1031 name="Bow speed" module="String 1" min=0.02 max=0.6 default=0.08 flags=0x20 value=0.08
+     text min/default/max: "0.02 m/s" / "0.08 m/s" / "0.60 m/s"
+     text_to_value(text(default)) = 0.08
+  #19 id=1012 name="Bend range" module="String 1" min=0.0 max=12.0 default=2.0 flags=0x20 value=2.0
+     text min/default/max: "0 st" / "2 st" / "12 st"
+     text_to_value(text(default)) = 2.0
+  #20 id=100 name="Vib rate" module="Global" min=0.5 max=12.0 default=5.5 flags=0x20 value=5.5
+     text min/default/max: "0.50 Hz" / "5.50 Hz" / "12.00 Hz"
+     text_to_value(text(default)) = 5.5
+  #21 id=101 name="Vib depth" module="Global" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0 ct" / "0 ct" / "100 ct"
+     text_to_value(text(default)) = 0.0
+  #22 id=102 name="Vib delay" module="Global" min=0.0 max=2.0 default=0.3 flags=0x20 value=0.3
+     text min/default/max: "0.00 s" / "0.30 s" / "2.00 s"
+     text_to_value(text(default)) = 0.3
+  #23 id=103 name="Vib attack" module="Global" min=0.0 max=2.0 default=0.4 flags=0x20 value=0.4
+     text min/default/max: "0.00 s" / "0.40 s" / "2.00 s"
+     text_to_value(text(default)) = 0.4
+  #24 id=104 name="Vib mod wheel" module="Global" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0 %" / "0 %" / "100 %"
+     text_to_value(text(default)) = 0.0
+  #25 id=105 name="Vib error" module="Global" min=0.0 max=1.0 default=0.2 flags=0x20 value=0.2
+     text min/default/max: "0 %" / "20 %" / "100 %"
+     text_to_value(text(default)) = 0.2
+  #26 id=0 name="Output" module="Global" min=-24.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24.0 dB" / "+0.0 dB" / "+12.0 dB"
      text_to_value(text(default)) = 0.0
-  #20 id=1 name="Tier" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+  #27 id=1 name="Tier" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Eco" / "High" / "High"
      text_to_value(text(default)) = 1.0
-  #21 id=20 name="Budget" module="Global" min=300.0 max=6000.0 default=2400.0 flags=0x20 value=2400.0
+  #28 id=20 name="Budget" module="Global" min=300.0 max=6000.0 default=2400.0 flags=0x20 value=2400.0
      text min/default/max: "300 ns" / "2400 ns" / "6000 ns"
      text_to_value(text(default)) = 2400.0
-state_default 294 bytes
+state_default 365 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a312c22706172616d73223a7b2230223a302e302c2231223a312e302c22
-    3230223a323430302e302c2231303030223a302e302c2231303031223a342e30
-    2c2231303032223a302e362c2231303033223a302e342c2231303034223a302e
-    302c2231303036223a302e362c2231303038223a302e352c2231303039223a30
-    2e32352c2231303230223a322e302c2231303231223a313030302e302c223130
-    3232223a332e302c2231303233223a3730302e302c2231303234223a38302e30
-    2c2231303235223a362e302c2231303236223a302e352c2231303237223a302e
-    302c2231303238223a39302e302c2231303330223a302e352c2231303331223a
-    302e30367d7d
-state_after_first_min_last_max 296 bytes
+    3230223a323430302e302c22313030223a352e352c22313031223a302e302c22
+    313032223a302e332c22313033223a302e342c22313034223a302e302c223130
+    35223a302e322c2231303030223a302e302c2231303031223a342e302c223130
+    3032223a302e362c2231303033223a302e342c2231303034223a302e302c2231
+    303036223a302e362c2231303038223a302e352c2231303039223a302e32352c
+    2231303132223a322e302c2231303230223a322e302c2231303231223a313030
+    302e302c2231303232223a332e302c2231303233223a3730302e302c22313032
+    34223a38302e302c2231303235223a362e302c2231303236223a302e352c2231
+    303237223a302e302c2231303238223a39302e302c2231303330223a302e352c
+    2231303331223a302e30387d7d
+state_after_first_min_last_max 367 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a312c22706172616d73223a7b2230223a302e302c2231223a312e302c22
-    3230223a363030302e302c2231303030223a2d32342e302c2231303031223a34
-    2e302c2231303032223a302e362c2231303033223a302e342c2231303034223a
-    302e302c2231303036223a302e362c2231303038223a302e352c223130303922
-    3a302e32352c2231303230223a322e302c2231303231223a313030302e302c22
-    31303232223a332e302c2231303233223a3730302e302c2231303234223a3830
-    2e302c2231303235223a362e302c2231303236223a302e352c2231303237223a
-    302e302c2231303238223a39302e302c2231303330223a302e352c2231303331
-    223a302e30367d7d
+    3230223a363030302e302c22313030223a352e352c22313031223a302e302c22
+    313032223a302e332c22313033223a302e342c22313034223a302e302c223130
+    35223a302e322c2231303030223a2d32342e302c2231303031223a342e302c22
+    31303032223a302e362c2231303033223a302e342c2231303034223a302e302c
+    2231303036223a302e362c2231303038223a302e352c2231303039223a302e32
+    352c2231303132223a322e302c2231303230223a322e302c2231303231223a31
+    3030302e302c2231303232223a332e302c2231303233223a3730302e302c2231
+    303234223a38302e302c2231303235223a362e302c2231303236223a302e352c
+    2231303237223a302e302c2231303238223a39302e302c2231303330223a302e
+    352c2231303331223a302e30387d7d
 process(silence) 1
 process(silence) after reset 1

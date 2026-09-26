@@ -102,6 +102,16 @@ pub const GLOBAL_WORKSHOP: u32 = 20;
 /// (plan 21.1), the same share of a core at any host rate.
 pub const BUDGET: u32 = GLOBAL_WORKSHOP;
 
+/// Vibrato (plan 17F), instrument-wide: rate, peak depth, how long after
+/// note-on it starts and how long it takes to reach full depth, how much
+/// of the depth the mod wheel controls, and per-note random deviation.
+pub const VIB_RATE: u32 = 100;
+pub const VIB_DEPTH: u32 = 101;
+pub const VIB_DELAY: u32 = 102;
+pub const VIB_ATTACK: u32 = 103;
+pub const VIB_MOD: u32 = 104;
+pub const VIB_ERROR: u32 = 105;
+
 /// First excited string's block (slot 0).
 pub const STRING_0: u32 = 1000;
 pub const TUNING: u32 = STRING_0;
@@ -114,6 +124,8 @@ pub const DYNAMICS: u32 = STRING_0 + 6;
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
+/// Upward (and downward) range of the channel pitch bend, semitones.
+pub const BEND_RANGE: u32 = STRING_0 + 12;
 /// The exciter type: see [`EXCITER_LABELS`].
 pub const EXCITER: u32 = STRING_0 + 4;
 pub const EXCITER_LABELS: &[&str] = &["Pick", "Finger", "Hammer", "Bow"];
@@ -183,7 +195,14 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::choice(REST, "Rest", REST_LABELS, 0.0),
     ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
     ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
-    ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.06, "m/s", true),
+    ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
+    ParamSpec::knob(BEND_RANGE, "Bend range", (0.0, 12.0), 2.0, "st", false),
+    ParamSpec::knob(VIB_RATE, "Vib rate", (0.5, 12.0), 5.5, "Hz", true),
+    ParamSpec::knob(VIB_DEPTH, "Vib depth", (0.0, 100.0), 0.0, "ct", false),
+    ParamSpec::knob(VIB_DELAY, "Vib delay", (0.0, 2.0), 0.3, "s", false),
+    ParamSpec::knob(VIB_ATTACK, "Vib attack", (0.0, 2.0), 0.4, "s", false),
+    ParamSpec::knob(VIB_MOD, "Vib mod wheel", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::knob(VIB_ERROR, "Vib error", (0.0, 1.0), 0.2, "", false),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
     ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
     ParamSpec::knob(
