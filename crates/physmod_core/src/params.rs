@@ -76,6 +76,12 @@ impl ParamSpec {
         }
     }
 
+    /// A Key/Vel slider: -1..1, shown as a percentage. Its stored value
+    /// counts only once it is detached from its macro (see `key_vel`).
+    const fn slider(id: u32, name: &'static str) -> Self {
+        Self::knob(id, name, (-1.0, 1.0), 0.0, "%", false)
+    }
+
     pub fn is_choice(&self) -> bool {
         !self.labels.is_empty()
     }
@@ -163,6 +169,55 @@ pub const BOUNCE: u32 = STRING_0 + 28;
 /// at v100.
 pub const BOW_FORCE: u32 = STRING_0 + 30;
 pub const BOW_SPEED: u32 = STRING_0 + 31;
+/// *Stroke* (plan 19.16) for the pick and finger: Rest (toward the
+/// soundboard, 20 % into the second polarisation) or Free (55 %).
+pub const STROKE: u32 = STRING_0 + 32;
+pub const STROKE_LABELS: &[&str] = &["Rest", "Free"];
+
+/// The Key/Vel sliders (plan 17E, 19.8): `KEY_VEL + 2 i` is pair i's Key
+/// slider, `+ 2 i + 1` its Vel slider, each -1..1 (shown as +-100 %).
+pub const KEY_VEL: u32 = STRING_0 + 40;
+/// What each pair scales, and its decade span D (plan 17E: a slider s
+/// scales the value by 10^(s D x), x the key's or velocity's normalised
+/// distance from C4 / v100).
+pub const KEY_VEL_PAIRS: &[(&str, f64)] = &[
+    ("Protrusion", 0.5),
+    ("Pick stiffness", 0.5),
+    ("Hammer mass", 0.5),
+    ("Hardness", 1.5),
+    ("Bow force", 0.6),
+    ("Bow speed", 0.6),
+    ("Position", 0.3),
+    ("Damper mass", 0.5),
+    ("Damper position", 0.3),
+    ("Damping", 0.5),
+    ("Brightness", 0.3),
+];
+/// The pairs by role (indices into [`KEY_VEL_PAIRS`]).
+pub mod kv {
+    pub const PROTRUSION: usize = 0;
+    pub const PICK_STIFFNESS: usize = 1;
+    pub const HAMMER_MASS: usize = 2;
+    pub const HARDNESS: usize = 3;
+    pub const BOW_FORCE: usize = 4;
+    pub const BOW_SPEED: usize = 5;
+    pub const POSITION: usize = 6;
+    pub const DAMPER_MASS: usize = 7;
+    pub const DAMPER_POSITION: usize = 8;
+    pub const DAMPING: usize = 9;
+    pub const BRIGHTNESS: usize = 10;
+    pub const COUNT: usize = 11;
+}
+
+/// Where each exciter touches the string, and the damper: a distance from
+/// the bridge in cm on the A4 string (the drawn string), and a *Fix. Pos*
+/// pin (plan 17D): Absolute keeps that distance on every key (clamped to
+/// 0.05..0.45 of the string), Relative keeps its fraction of the string.
+/// Exciter e's pair is `POSITION + 2 e` (cm) and `+ 2 e + 1` (pin), the
+/// damper's `DAMPER_POSITION` and `+ 1`.
+pub const POSITION: u32 = STRING_0 + 62;
+pub const DAMPER_POSITION: u32 = STRING_0 + 70;
+pub const PIN_LABELS: &[&str] = &["Relative", "Absolute"];
 
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
@@ -207,6 +262,61 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
     ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
     ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
+    ParamSpec::choice(STROKE, "Stroke", STROKE_LABELS, 0.0),
+    ParamSpec::knob(KEY_FOLLOW, "Key follow", (0.0, 1.0), 0.4, "", false),
+    ParamSpec::knob(POSITION, "Pick position", (1.0, 17.5), 6.0, "cm", false),
+    ParamSpec::choice(POSITION + 1, "Pick pin", PIN_LABELS, 1.0),
+    ParamSpec::knob(
+        POSITION + 2,
+        "Finger position",
+        (1.0, 17.5),
+        6.0,
+        "cm",
+        false,
+    ),
+    ParamSpec::choice(POSITION + 3, "Finger pin", PIN_LABELS, 1.0),
+    ParamSpec::knob(
+        POSITION + 4,
+        "Hammer position",
+        (1.0, 17.5),
+        4.375,
+        "cm",
+        false,
+    ),
+    ParamSpec::choice(POSITION + 5, "Hammer pin", PIN_LABELS, 0.0),
+    ParamSpec::knob(POSITION + 6, "Bow position", (1.0, 17.5), 8.75, "cm", false),
+    ParamSpec::choice(POSITION + 7, "Bow pin", PIN_LABELS, 0.0),
+    ParamSpec::knob(
+        DAMPER_POSITION,
+        "Damper position",
+        (1.0, 17.5),
+        3.5,
+        "cm",
+        false,
+    ),
+    ParamSpec::choice(DAMPER_POSITION + 1, "Damper pin", PIN_LABELS, 0.0),
+    ParamSpec::slider(KEY_VEL, "Protrusion key"),
+    ParamSpec::slider(KEY_VEL + 1, "Protrusion vel"),
+    ParamSpec::slider(KEY_VEL + 2, "Pick stiffness key"),
+    ParamSpec::slider(KEY_VEL + 3, "Pick stiffness vel"),
+    ParamSpec::slider(KEY_VEL + 4, "Hammer mass key"),
+    ParamSpec::slider(KEY_VEL + 5, "Hammer mass vel"),
+    ParamSpec::slider(KEY_VEL + 6, "Hardness key"),
+    ParamSpec::slider(KEY_VEL + 7, "Hardness vel"),
+    ParamSpec::slider(KEY_VEL + 8, "Bow force key"),
+    ParamSpec::slider(KEY_VEL + 9, "Bow force vel"),
+    ParamSpec::slider(KEY_VEL + 10, "Bow speed key"),
+    ParamSpec::slider(KEY_VEL + 11, "Bow speed vel"),
+    ParamSpec::slider(KEY_VEL + 12, "Position key"),
+    ParamSpec::slider(KEY_VEL + 13, "Position vel"),
+    ParamSpec::slider(KEY_VEL + 14, "Damper mass key"),
+    ParamSpec::slider(KEY_VEL + 15, "Damper mass vel"),
+    ParamSpec::slider(KEY_VEL + 16, "Damper position key"),
+    ParamSpec::slider(KEY_VEL + 17, "Damper position vel"),
+    ParamSpec::slider(KEY_VEL + 18, "Damping key"),
+    ParamSpec::slider(KEY_VEL + 19, "Damping vel"),
+    ParamSpec::slider(KEY_VEL + 20, "Brightness key"),
+    ParamSpec::slider(KEY_VEL + 21, "Brightness vel"),
     ParamSpec::choice(SUSTAIN, "Sustain", SUSTAIN_LABELS, 0.0),
     ParamSpec::choice(DAMPER_MODE, "Damper", DAMPER_MODE_LABELS, 0.0),
     ParamSpec::knob(
@@ -270,6 +380,12 @@ pub fn stiffness_to_knob(b: f64) -> f64 {
     }
     let span = (STIFFNESS_MAX_B / STIFFNESS_DEFAULT_B).ln() / (1.0 - STIFFNESS_DEFAULT_KNOB);
     ((b / STIFFNESS_DEFAULT_B).ln() / span + STIFFNESS_DEFAULT_KNOB).clamp(0.0, 1.0)
+}
+
+/// Which Key/Vel slider `id` is: (pair, is the Vel slider).
+pub fn key_vel(id: u32) -> Option<(usize, bool)> {
+    let offset = id.checked_sub(KEY_VEL)? as usize;
+    (offset < 2 * kv::COUNT).then_some((offset / 2, offset % 2 == 1))
 }
 
 /// Index of `id` in [`PARAMS`].

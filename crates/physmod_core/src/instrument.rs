@@ -38,7 +38,7 @@ use crate::fdtd_string::StringParams;
 use crate::mechanics::{self, BowNoise, Knock, Scrape};
 use crate::mics::{self, CloseMic};
 use crate::modal_bank::{self, ModalBank};
-use crate::params::{self, ParamValues};
+use crate::params::{self, kv, ParamValues};
 use crate::playability::{self, BowModel};
 use crate::units;
 use crate::xorshift::XorShift64Star;
@@ -54,15 +54,13 @@ pub const EVENT_CAPACITY: usize = 1024;
 const SMOOTHING_S: f64 = 0.02;
 /// The channel bend follows its wheel over about this long.
 const BEND_SMOOTHING_S: f64 = 0.005;
-/// The pick's stroke into the second polarisation (plan 19.16: Rest).
-const PICK_SHARE: f64 = 0.2;
+/// The pick's or finger's stroke into the second polarisation (plan 19.16,
+/// the *Stroke* pill): Rest, toward the soundboard, or Free.
+const REST_STROKE_SHARE: f64 = 0.2;
+const FREE_STROKE_SHARE: f64 = 0.55;
 /// A hammer's share (plan 19.16: 90/10), jittered +-5 % per key.
 const HAMMER_SHARE: f64 = 0.1;
 const HAMMER_SHARE_JITTER: f64 = 0.05;
-/// Init pick position, pinned absolute (plan 18: 6 cm from the bridge).
-const PICK_POSITION_M: f64 = 0.06;
-/// A piano's strike point, 1/8 of the string (plan 4.3).
-const HAMMER_POSITION: f64 = 0.125;
 /// "Unit excitation": MIDI velocity 100 (plan 4.2).
 const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
 /// Mechanics sends (plan 4.5: mostly to the mic, a little into the body;
@@ -83,15 +81,48 @@ const BOW_HAIR_RATIO: f64 = 0.02;
 /// A hammer's strike speed across the velocity range, 0.2..6 m/s at full
 /// Dynamics (plan 4.3), log.
 const HAMMER_SPEED_SPAN: f64 = 30.0;
-/// A bow's speed across the velocity range at full Dynamics (plan 4.3:
-/// 0.05..0.6 m/s), log.
-const BOW_SPEED_SPAN: f64 = 12.0;
-/// The bowing point, a fraction of the string from the bridge.
-const BOW_POSITION: f64 = 0.25;
-/// The damper pad (plan 17B): where it presses, a fraction of the string
-/// from the bridge, and the Release knob's range, the soft end scaled by up
-/// to 20x in mass and speed.
-const DAMPER_POSITION: f64 = 0.1;
+/// The macros' fixed bundles (plan 13): each Key/Vel slider's value per
+/// unit of its macro while attached, by pair (`params::kv`). *Dynamics*
+/// drives the Vel sliders: a harder note digs deeper with a stiffer pick,
+/// strikes with harder felt, bows faster, and rings brighter (Bram's
+/// phase-1 note, plan 18: velocity should brighten, not only louden).
+/// A share above 1 pushes that slider near its end at the default
+/// Dynamics (0.6) already; the slider clamps at +-100 %.
+/// *Key follow* drives the Key sliders: higher notes die sooner and a
+/// little darker.
+const DYNAMICS_BUNDLE: [f64; kv::COUNT] = [
+    1.0, // protrusion
+    1.4, // pick stiffness
+    0.0, // hammer mass
+    1.2, // hardness
+    0.0, // bow force
+    1.0, // bow speed
+    0.0, // position
+    0.0, // damper mass
+    0.0, // damper position
+    0.0, // damping
+    1.6, // brightness
+];
+const KEY_FOLLOW_BUNDLE: [f64; kv::COUNT] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, // damping
+    -0.5, // brightness
+];
+
+/// What an attached Key/Vel slider `id` reads with the macros at
+/// `dynamics` and `key_follow` (`None` for any other id). Pure, so the
+/// plugin's main thread can show the value the audio thread uses.
+pub fn macro_share(id: u32, dynamics: f64, key_follow: f64) -> Option<f64> {
+    let (pair, vel) = params::key_vel(id)?;
+    let share = if vel {
+        DYNAMICS_BUNDLE[pair] * dynamics
+    } else {
+        KEY_FOLLOW_BUNDLE[pair] * key_follow
+    };
+    Some(share.clamp(-1.0, 1.0))
+}
+
+/// The damper pad's Release knob range (plan 17B): the soft end scaled by
+/// up to 20x in mass and speed.
 const DAMPER_SOFT_MASS_KG: f64 = 0.002;
 const DAMPER_SOFT_SPEED: f64 = 0.05;
 const DAMPER_RELEASE_SPAN: f64 = 20.0;
@@ -141,14 +172,17 @@ impl ExciterKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NoteExtras {
     pub kind: ExciterKind,
-    /// Brightness offset this note's velocity added.
-    pub brightness_offset: f64,
+    /// This note's Key/Vel factors on the Brightness and Damping knobs,
+    /// so a held note follows the knobs.
+    pub brightness_factor: f64,
+    pub damping_factor: f64,
     /// The force scale (N) its Mechanics layer is sized from: the pick's
     /// release force, the hammer's peak force, the bow's normal force.
     pub mechanics_force: f64,
-    /// A bowed note's speed relative to the *Bow speed* knob (its
-    /// velocity's share), so a held bow follows the knob.
+    /// A bowed note's Key/Vel factors on the *Bow speed* and *Bow force*
+    /// knobs, so a held bow follows the knobs.
     pub bow_speed_factor: f64,
+    pub bow_force_factor: f64,
 }
 
 /// One note's vibrato (plan 17F): the Error knob's per-note deviation of
@@ -294,6 +328,8 @@ struct Voice {
     cost_ns: f64,
     string: StringParams,
     extras: NoteExtras,
+    /// Where the exciter plays, as a fraction of the string (the bow's beta).
+    position: f64,
     /// The Tuning knob when the note started (its pitch already has it).
     tuning_on: f64,
     vibrato: Vibrato,
@@ -312,6 +348,7 @@ impl Default for Voice {
             cost_ns: 0.0,
             string: defaults::init_string(220.0),
             extras: NoteExtras::default(),
+            position: 0.1,
             tuning_on: 0.0,
             vibrato: Vibrato::default(),
             ratio: 1.0,
@@ -343,6 +380,9 @@ pub struct Instrument {
     /// Note-ons since `activate` or the last transport start: seeds each
     /// note's vibrato error.
     note_counter: u64,
+    /// Key/Vel sliders detached from their macro (plan 19.9), by offset
+    /// from `params::KEY_VEL`.
+    detached: [bool; 2 * kv::COUNT],
     voices: [Voice; MAX_VOICES],
     params: ParamValues,
     /// Smoothed physical values: log T60, Brightness, Release, output
@@ -385,6 +425,7 @@ impl Instrument {
             wheel: 0.0,
             pedal: false,
             note_counter: 0,
+            detached: [false; 2 * kv::COUNT],
             voices: [Voice::default(); MAX_VOICES],
             params,
             log_t60: 0.0,
@@ -590,6 +631,59 @@ impl Instrument {
         self.params.set(id, value);
     }
 
+    /// A Key/Vel slider's effective value: its own when detached, its
+    /// macro's bundle share otherwise (plan 19.9).
+    pub fn key_vel_value(&self, id: u32) -> f64 {
+        if params::key_vel(id).is_none() {
+            return 0.0;
+        }
+        if self.detached[(id - params::KEY_VEL) as usize] {
+            return self.params.get(id);
+        }
+        let p = &self.params;
+        macro_share(id, p.get(params::DYNAMICS), p.get(params::KEY_FOLLOW)).unwrap_or(0.0)
+    }
+
+    /// Detaches a Key/Vel slider from its macro (its own value counts from
+    /// now on) or reattaches it. Ignored for any other id.
+    pub fn set_key_vel_detached(&mut self, id: u32, detached: bool) {
+        if params::key_vel(id).is_some() {
+            self.detached[(id - params::KEY_VEL) as usize] = detached;
+        }
+    }
+
+    pub fn key_vel_detached(&self, id: u32) -> bool {
+        params::key_vel(id).is_some() && self.detached[(id - params::KEY_VEL) as usize]
+    }
+
+    /// Pair `pair`'s factor for a key and velocity (plan 17E, log-domain):
+    /// 10^(D (s_key x_key + s_vel x_vel)), x_key the distance from C4 in
+    /// units of four octaves, x_vel from velocity 100 in units of the
+    /// 1..127 span, so +-100 % never drives a value to zero.
+    fn key_vel_factor(&self, pair: usize, key: u8, velocity: f64) -> f64 {
+        let x_key = (key as f64 - 60.0) / 48.0;
+        let x_vel = (velocity * 127.0 - 100.0) / 126.0;
+        let slider = |vel: bool| {
+            let id = params::KEY_VEL + 2 * pair as u32 + u32::from(vel);
+            self.key_vel_value(id)
+        };
+        let decades = params::KEY_VEL_PAIRS[pair].1;
+        10f64.powf(decades * (slider(false) * x_key + slider(true) * x_vel))
+    }
+
+    /// A position knob (cm on the A4 string) as a fraction of `string`,
+    /// by its *Fix. Pos* pin (plan 17D): Absolute keeps the distance and
+    /// clamps it to 0.05..0.45 of the string (a pinned 6 cm would be half
+    /// of a C7 string); Relative keeps its fraction of the A4 string.
+    fn position_on(&self, cm_id: u32, factor: f64, string: &StringParams) -> f64 {
+        let metres = self.params.get(cm_id) * 0.01 * factor;
+        if self.params.get(cm_id + 1) >= 0.5 {
+            (metres / string.length()).clamp(0.05, 0.45)
+        } else {
+            (metres / string.length_a4).clamp(0.02, 0.5)
+        }
+    }
+
     /// What one key at one velocity plays with the current knobs (also
     /// the voicing test's probe).
     pub fn note_spec(&self, key: u8, velocity: f64) -> (NoteSpec, NoteExtras) {
@@ -599,7 +693,8 @@ impl Instrument {
         let dynamics = p.get(params::DYNAMICS);
         let strength = velocity.clamp(0.0, 1.0);
         let lean = strength - REFERENCE_VELOCITY;
-        let brightness_offset = 0.15 * dynamics * lean;
+        let factor = |pair: usize| self.key_vel_factor(pair, key, strength);
+        let (damping_factor, brightness_factor) = (factor(kv::DAMPING), factor(kv::BRIGHTNESS));
         let string = StringParams {
             f0,
             tension: defaults::TENSION_N,
@@ -609,13 +704,17 @@ impl Instrument {
                 params::stiffness_from_knob(p.get(params::STIFFNESS)),
                 defaults::STIFFNESS_SLOPE,
             ),
-            t60: p.get(params::DAMPING),
-            brightness: (p.get(params::BRIGHTNESS) + brightness_offset).clamp(0.0, 1.0),
+            t60: p.get(params::DAMPING) * damping_factor,
+            brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         };
-        let pluck_position = (PICK_POSITION_M / string.length()).clamp(0.02, 0.5);
-        let mut bow_speed_factor = 1.0;
-        let (exciter, position, share, mechanics_force) = match kind {
+        let position = self.position_on(
+            params::POSITION + 2 * kind as u32,
+            factor(kv::POSITION),
+            &string,
+        );
+        let (mut bow_speed_factor, mut bow_force_factor) = (1.0, 1.0);
+        let (exciter, share, mechanics_force) = match kind {
             ExciterKind::Pick | ExciterKind::Finger => {
                 let finger = kind == ExciterKind::Finger;
                 let (depth_id, stiffness_id, slope) = if finger {
@@ -631,19 +730,26 @@ impl Instrument {
                         defaults::PROTRUSION_SLOPE,
                     )
                 };
-                // Voicing law (plan 4.2) times Dynamics: how deep the
-                // pick digs follows velocity over +-(dynamics x 20) dB
-                // around v100.
-                let depth = 10f64.powf(dynamics * lean);
+                // The voicing law (plan 4.2), then the Key/Vel pairs: how
+                // deep the pick digs, and how stiff it is, follow the key
+                // and the velocity.
                 let mut pick = PlectrumParams {
-                    protrusion: p.get(depth_id) * 1e-3 * (440.0 / f0).powf(slope) * depth,
-                    stiffness: p.get(stiffness_id),
+                    protrusion: p.get(depth_id)
+                        * 1e-3
+                        * (440.0 / f0).powf(slope)
+                        * factor(kv::PROTRUSION),
+                    stiffness: p.get(stiffness_id) * factor(kv::PICK_STIFFNESS),
                     hand_velocity: 0.1 * 10f64.powf(strength),
                     finger,
                 };
                 if !finger {
                     pick.protrusion *= defaults::release_compensation(f0, pick.release_time());
                 }
+                let share = if p.get(params::STROKE) >= 0.5 {
+                    FREE_STROKE_SHARE
+                } else {
+                    REST_STROKE_SHARE
+                };
                 let ratio = if finger {
                     FINGER_SCRAPE_RATIO
                 } else {
@@ -651,22 +757,23 @@ impl Instrument {
                 };
                 (
                     ExciterSpec::Plectrum(pick),
-                    pluck_position,
-                    PICK_SHARE,
+                    share,
                     ratio * pick.release_force(),
                 )
             }
             ExciterKind::Hammer => {
-                // Voicing law (plan 4.2): m_h(f0) = m_A4 (440 / f0)^0.3;
-                // Dynamics spreads the strike speed (0.2..6 m/s at full)
-                // around v100's.
+                // The voicing law (plan 4.2) and the Key/Vel pairs on mass
+                // and hardness; Dynamics spreads the strike speed (0.2..6
+                // m/s at full) around v100's.
                 let hammer = HammerParams {
                     mass: p.get(params::HAMMER_MASS)
                         * 1e-3
-                        * (440.0 / f0).powf(defaults::HAMMER_MASS_SLOPE),
+                        * (440.0 / f0).powf(defaults::HAMMER_MASS_SLOPE)
+                        * factor(kv::HAMMER_MASS),
                     velocity: defaults::HAMMER_SPEED_V100 * HAMMER_SPEED_SPAN.powf(dynamics * lean),
                     force_at_1mm: p.get(params::HARDNESS)
-                        * (f0 / 440.0).powf(defaults::HAMMER_HARDNESS_SLOPE),
+                        * (f0 / 440.0).powf(defaults::HAMMER_HARDNESS_SLOPE)
+                        * factor(kv::HARDNESS),
                     felt: p.get(params::FELT),
                     rest: match p.get(params::REST).round() as i64 {
                         1 => HammerRest::Dulcimer {
@@ -680,24 +787,24 @@ impl Instrument {
                 let share = HAMMER_SHARE * (1.0 + HAMMER_SHARE_JITTER * (2.0 * jitter - 1.0));
                 (
                     ExciterSpec::Hammer(hammer),
-                    HAMMER_POSITION,
                     share,
                     KNOCK_FORCE_RATIO * hammer.peak_force(),
                 )
             }
             ExciterKind::Bow => {
-                // Velocity leans the bow speed (Dynamics' share), and the
+                // The Key/Vel pairs lean the bow speed and force; the
                 // Schelleng-relative force follows the speed, so every
                 // velocity plays inside the window.
-                bow_speed_factor = BOW_SPEED_SPAN.powf(dynamics * lean);
-                let (force, speed) = self.bow_force_speed(&string, bow_speed_factor);
+                bow_speed_factor = factor(kv::BOW_SPEED);
+                bow_force_factor = factor(kv::BOW_FORCE);
+                let (force, speed) =
+                    self.bow_force_speed(&string, position, bow_speed_factor, bow_force_factor);
                 (
                     ExciterSpec::Bow {
                         force,
                         speed,
                         friction: FrictionParams::default(),
                     },
-                    BOW_POSITION,
                     0.0,
                     force,
                 )
@@ -710,7 +817,8 @@ impl Instrument {
             ExciterSpec::Plectrum(pick) if !high => ExciterSpec::RaisedCosinePluck(pick),
             ExciterSpec::Hammer(hammer) if !high => ExciterSpec::CommutedHammer(hammer),
             ExciterSpec::Bow { friction, .. } if !high => {
-                let (force, speed) = self.bow_force_speed(&string, bow_speed_factor);
+                let (force, speed) =
+                    self.bow_force_speed(&string, position, bow_speed_factor, bow_force_factor);
                 ExciterSpec::TableBow {
                     force,
                     speed,
@@ -719,6 +827,11 @@ impl Instrument {
             }
             other => other,
         };
+        let damper = self.damper_spec(
+            &string,
+            factor(kv::DAMPER_MASS),
+            factor(kv::DAMPER_POSITION),
+        );
         let spec = NoteSpec {
             model: StringModel::Waveguide,
             string,
@@ -729,23 +842,31 @@ impl Instrument {
             position,
             secondary_share: share,
             secondary: high,
-            damper: Some(self.damper_spec()),
+            damper: Some(damper),
         };
         let extras = NoteExtras {
             kind,
-            brightness_offset,
+            brightness_factor,
+            damping_factor,
             mechanics_force,
             bow_speed_factor,
+            bow_force_factor,
         };
         (spec, extras)
     }
 
-    /// A bow's normal force (N) and speed (m/s) on `string` from the Bow
-    /// knobs: speed = the knob times this note's velocity factor and the
-    /// voicing law, force
-    /// the Schelleng-relative knob's point in the window at that speed
-    /// (the table bow's window on Eco).
-    fn bow_force_speed(&self, string: &StringParams, speed_factor: f64) -> (f64, f64) {
+    /// A bow's normal force (N) and speed (m/s) on `string`, bowed at
+    /// `beta`, from the Bow knobs: speed = the knob times the note's
+    /// Key/Vel factor and the voicing law, force the Schelleng-relative
+    /// knob's point in the window at that speed (the table bow's window on
+    /// Eco) times its own Key/Vel factor.
+    fn bow_force_speed(
+        &self,
+        string: &StringParams,
+        beta: f64,
+        speed_factor: f64,
+        force_factor: f64,
+    ) -> (f64, f64) {
         let model = if self.high_tier() {
             BowModel::ElastoPlastic
         } else {
@@ -760,28 +881,34 @@ impl Instrument {
             model,
             Self::TEMPLATE,
             self.params.get(params::BOW_FORCE),
-            BOW_POSITION,
+            beta,
             string.wave_impedance(),
             speed,
-        );
+        ) * force_factor;
         (force, speed)
     }
 
     /// The damper a new note gets (plan 17B, 13): *Release* scales the
     /// pad's mass and landing speed together, soft (2 g at 5 cm/s) to hard
-    /// (40 g at 1 m/s); the *Damper* pill picks Gated or Mute.
-    fn damper_spec(&self) -> DamperSpec {
+    /// (40 g at 1 m/s), and its Key/Vel pairs the mass and the position;
+    /// the *Damper* pill picks Gated or Mute.
+    fn damper_spec(
+        &self,
+        string: &StringParams,
+        mass_factor: f64,
+        position_factor: f64,
+    ) -> DamperSpec {
         let p = &self.params;
         let hardness = DAMPER_RELEASE_SPAN.powf(p.get(params::RELEASE));
         DamperSpec {
             params: DamperParams {
-                mass: DAMPER_SOFT_MASS_KG * hardness,
+                mass: DAMPER_SOFT_MASS_KG * hardness * mass_factor,
                 speed: DAMPER_SOFT_SPEED * hardness,
                 stiffness: p.get(params::DAMPER_STIFFNESS),
                 damping: p.get(params::DAMPER_DAMPING),
                 resting: p.get(params::DAMPER_MODE) >= 0.5,
             },
-            position: DAMPER_POSITION,
+            position: self.position_on(params::DAMPER_POSITION, position_factor, string),
         }
     }
 
@@ -852,6 +979,7 @@ impl Instrument {
             cost_ns: price,
             string: spec.string,
             extras,
+            position: spec.position,
             damper_pending: false,
             tuning_on: self.params.get(params::TUNING),
             vibrato: Vibrato::new(self.params.get(params::VIB_ERROR), seed),
@@ -1006,8 +1134,12 @@ impl Instrument {
                 self.bowing = true;
                 if bow_moved {
                     let voice = self.voices[v];
-                    let factor = voice.extras.bow_speed_factor;
-                    let (force, speed) = self.bow_force_speed(&voice.string, factor);
+                    let (force, speed) = self.bow_force_speed(
+                        &voice.string,
+                        voice.position,
+                        voice.extras.bow_speed_factor,
+                        voice.extras.bow_force_factor,
+                    );
                     self.voices[v].extras.mechanics_force = force;
                     self.engine.set_bow(v, force, speed);
                 }
@@ -1015,8 +1147,8 @@ impl Instrument {
             if loss_moved {
                 let voice = &self.voices[v];
                 let p = StringParams {
-                    t60,
-                    brightness: (self.brightness + voice.extras.brightness_offset).clamp(0.0, 1.0),
+                    t60: t60 * voice.extras.damping_factor,
+                    brightness: (self.brightness * voice.extras.brightness_factor).clamp(0.0, 1.0),
                     ..voice.string
                 };
                 self.engine.set_voice_string(v, &p);

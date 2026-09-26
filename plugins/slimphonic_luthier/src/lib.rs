@@ -20,7 +20,7 @@
 //! mode (plan 3).
 
 use clap_abi::*;
-use physmod_core::instrument::{Instrument, NoteMatch};
+use physmod_core::instrument::{self, Instrument, NoteMatch};
 use physmod_core::params::{self, PARAMS};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
@@ -37,6 +37,10 @@ static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
     alloc_tracking::CountingAllocator;
 
 const PARAM_COUNT: usize = PARAMS.len();
+const KEY_VEL_COUNT: usize = 2 * params::kv::COUNT;
+/// How far from its macro's share a Key/Vel slider must be set to
+/// detach (a host round-tripping the shown value must not detach it).
+const DETACH_EPSILON: f64 = 1e-6;
 
 /// An `f64` in an `AtomicU64` (the bits): a parameter value both threads
 /// read and write.
@@ -57,7 +61,11 @@ impl AtomicF64 {
 /// What both threads touch: atomics only.
 struct Shared {
     /// Parameter values, indexed like `PARAMS`, clamped to their ranges.
+    /// A Key/Vel slider's is its own value, which counts only once it is
+    /// detached from its macro.
     values: [AtomicF64; PARAM_COUNT],
+    /// Key/Vel sliders detached from their macro, by `id - KEY_VEL`.
+    detached: [AtomicBool; KEY_VEL_COUNT],
     readouts_valid: AtomicBool,
     voices: AtomicU32,
     voice_cap: AtomicU32,
@@ -71,18 +79,42 @@ struct Shared {
 }
 
 impl Shared {
+    /// A parameter's value as the instrument uses it: an attached Key/Vel
+    /// slider reads its macro's share.
     fn value(&self, id: u32) -> Option<f64> {
-        params::index_of(id).map(|i| self.values[i].get())
+        let i = params::index_of(id)?;
+        if params::key_vel(id).is_some() && !self.is_detached(id) {
+            return self.macro_share(id);
+        }
+        Some(self.values[i].get())
+    }
+
+    fn macro_share(&self, id: u32) -> Option<f64> {
+        let get = |id| params::index_of(id).map_or(0.0, |i| self.values[i].get());
+        instrument::macro_share(id, get(params::DYNAMICS), get(params::KEY_FOLLOW))
+    }
+
+    fn is_detached(&self, id: u32) -> bool {
+        params::key_vel(id).is_some()
+            && self.detached[(id - params::KEY_VEL) as usize].load(Ordering::Relaxed)
     }
 
     /// Stores `value` for `id`, clamped to its range (a choice rounded to
-    /// its step); non-finite values and unknown ids are ignored.
+    /// its step); non-finite values and unknown ids are ignored. Setting a
+    /// Key/Vel slider away from its macro's share detaches it; setting it
+    /// back onto the share reattaches it (plan 19.9).
     fn set_value(&self, id: u32, value: f64) {
-        if let Some(i) = params::index_of(id) {
-            if let Some(v) = params::sanitize(&PARAMS[i], value) {
-                self.values[i].set(v);
-            }
+        let Some(i) = params::index_of(id) else {
+            return;
+        };
+        let Some(v) = params::sanitize(&PARAMS[i], value) else {
+            return;
+        };
+        if let Some(share) = self.macro_share(id) {
+            let detached = (v - share).abs() > DETACH_EPSILON;
+            self.detached[(id - params::KEY_VEL) as usize].store(detached, Ordering::Relaxed);
         }
+        self.values[i].set(v);
     }
 
     fn publish(&self, inst: &Instrument) {
@@ -128,6 +160,13 @@ impl AudioState {
                 self.instrument.set_param(spec.id, v);
             }
         }
+        for k in 0..KEY_VEL_COUNT {
+            let id = params::KEY_VEL + k as u32;
+            let detached = shared.is_detached(id);
+            if detached != self.instrument.key_vel_detached(id) {
+                self.instrument.set_key_vel_detached(id, detached);
+            }
+        }
     }
 }
 
@@ -154,6 +193,7 @@ impl PluginInstance {
         Self {
             shared: Shared {
                 values: std::array::from_fn(|i| AtomicF64::new(PARAMS[i].default)),
+                detached: std::array::from_fn(|_| AtomicBool::new(false)),
                 readouts_valid: AtomicBool::new(false),
                 voices: AtomicU32::new(0),
                 voice_cap: AtomicU32::new(0),
@@ -286,10 +326,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 CLAP_EVENT_PARAM_VALUE => {
                     let ev = &*(header as *const ClapEventParamValue);
                     shared.set_value(ev.param_id, ev.value);
-                    if let (Some(i), Some(v)) =
-                        (params::index_of(ev.param_id), shared.value(ev.param_id))
-                    {
+                    if let Some(i) = params::index_of(ev.param_id) {
+                        let v = shared.values[i].get();
                         audio.applied[i] = v;
+                        inst.set_key_vel_detached(ev.param_id, shared.is_detached(ev.param_id));
                         inst.set_param_at(ev.param_id, v, time);
                     }
                 }
@@ -398,7 +438,7 @@ fn note_match(ev: &ClapEventNote) -> Option<NoteMatch> {
 // are ignored.
 
 const STATE_FORMAT: &str = "slim-luthier";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 /// Longest state blob `state_load` reads.
 const MAX_STATE_BYTES: usize = 1 << 16;
 
@@ -406,8 +446,11 @@ const MAX_STATE_BYTES: usize = 1 << 16;
 struct StateData {
     format: String,
     version: u32,
-    /// Parameter values by id (JSON object keys are the ids as text).
+    /// Parameter values by id (JSON object keys are the ids as text). A
+    /// Key/Vel slider's is its own value, used only if it is detached.
     params: std::collections::BTreeMap<u32, f64>,
+    /// The Key/Vel sliders detached from their macro, by id.
+    detached: Vec<u32>,
 }
 
 fn state_json(shared: &Shared) -> String {
@@ -418,6 +461,9 @@ fn state_json(shared: &Shared) -> String {
             .iter()
             .enumerate()
             .map(|(i, spec)| (spec.id, shared.values[i].get()))
+            .collect(),
+        detached: (params::KEY_VEL..params::KEY_VEL + KEY_VEL_COUNT as u32)
+            .filter(|&id| shared.is_detached(id))
             .collect(),
     };
     // A map of numbers cannot fail to serialise.
@@ -481,6 +527,10 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         let v = state.params.get(&spec.id).copied().unwrap_or(spec.default);
         let v = params::sanitize(spec, v).unwrap_or(spec.default);
         shared.values[i].set(v);
+    }
+    for (k, flag) in shared.detached.iter().enumerate() {
+        let id = params::KEY_VEL + k as u32;
+        flag.store(state.detached.contains(&id), Ordering::Relaxed);
     }
     true
 }
@@ -685,8 +735,10 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         (params::OUTPUT, _) => format!("{value:+.1} dB"),
         (_, "") if spec.max == 1.0 && spec.min == 0.0 => format!("{:.0} %", value * 100.0),
         (_, "") => format!("{value:.3}"),
+        // The Key/Vel sliders, -1..1 shown as -100..+100 %.
+        (_, "%") => format!("{:+.0} %", value * 100.0),
         (_, unit @ ("s" | "g" | "m/s" | "Hz")) => format!("{value:.2} {unit}"),
-        (_, unit @ "mm") => format!("{value:.1} {unit}"),
+        (_, unit @ ("mm" | "cm")) => format!("{value:.1} {unit}"),
         (_, unit) => format!("{value:.0} {unit}"),
     })
 }
@@ -927,6 +979,43 @@ mod tests {
             let v = params::sanitize(params::spec(id).unwrap(), v).unwrap();
             assert!((got - v).abs() < 1e-12, "param {id}: {got} vs {v}");
         }
+    }
+
+    /// Plan 19.9: an attached Key/Vel slider reads its macro's share and
+    /// follows the macro; setting it elsewhere detaches it (it then keeps
+    /// its value through macro moves and a state round trip); setting it
+    /// back onto the share reattaches it.
+    #[test]
+    fn key_vel_sliders_detach_and_reattach() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let hardness_vel = params::KEY_VEL + 2 * params::kv::HARDNESS as u32 + 1;
+        let share = |d: f64| instrument::macro_share(hardness_vel, d, 0.4).unwrap();
+        let dynamics = plugin.get_value(params::DYNAMICS).unwrap();
+        assert_eq!(plugin.get_value(hardness_vel), Some(share(dynamics)));
+        plugin.flush_values(&[(params::DYNAMICS, 0.3)]);
+        assert_eq!(plugin.get_value(hardness_vel), Some(share(0.3)));
+        // Re-sending the shown value keeps it attached.
+        plugin.flush_values(&[(hardness_vel, share(0.3))]);
+        plugin.flush_values(&[(params::DYNAMICS, 0.5)]);
+        assert_eq!(plugin.get_value(hardness_vel), Some(share(0.5)));
+
+        plugin.flush_values(&[(hardness_vel, -0.25)]);
+        plugin.flush_values(&[(params::DYNAMICS, 0.9)]);
+        assert_eq!(plugin.get_value(hardness_vel), Some(-0.25));
+        let saved = plugin.save().unwrap();
+        let fresh = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(fresh.load(&saved));
+        assert_eq!(fresh.get_value(hardness_vel), Some(-0.25));
+        fresh.flush_values(&[(params::DYNAMICS, 0.2)]);
+        assert_eq!(fresh.get_value(hardness_vel), Some(-0.25), "stays detached");
+
+        fresh.flush_values(&[(hardness_vel, share(0.2))]);
+        fresh.flush_values(&[(params::DYNAMICS, 0.7)]);
+        assert_eq!(
+            fresh.get_value(hardness_vel),
+            Some(share(0.7)),
+            "reattached"
+        );
     }
 
     #[test]

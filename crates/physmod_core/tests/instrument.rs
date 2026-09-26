@@ -656,3 +656,137 @@ fn reset_restarts_the_render() {
     let b = run(&mut inst);
     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
 }
+
+/// Test 23 (plan 17D): an Absolute position clamps to 0.05..0.45 of the
+/// string, so the Init pick's 6 cm stays below half the string at MIDI
+/// 108 (it would be past the middle otherwise), and a Relative one keeps
+/// its fraction of the string on every key.
+#[test]
+fn test_23_absolute_positions_clamp_at_the_top() {
+    let mut inst = Instrument::new();
+    for exciter in 0..4u32 {
+        inst.set_param_now(params::EXCITER, exciter as f64);
+        let pin = params::POSITION + 2 * exciter + 1;
+        inst.set_param_now(pin, 1.0);
+        let (top, _) = inst.note_spec(108, V100);
+        let (low, _) = inst.note_spec(21, V100);
+        println!(
+            "{}: Absolute at MIDI 108 {:.3} of the string, at 21 {:.3}",
+            params::EXCITER_LABELS[exciter as usize],
+            top.position,
+            low.position
+        );
+        assert!((0.05..=0.45).contains(&top.position));
+        assert!((0.05..=0.45).contains(&low.position));
+        inst.set_param_now(pin, 0.0);
+        let (a, _) = inst.note_spec(108, V100);
+        let (b, _) = inst.note_spec(40, V100);
+        assert!(
+            (a.position - b.position).abs() < 1e-12,
+            "Relative keeps its fraction"
+        );
+    }
+    inst.set_param_now(params::EXCITER, 0.0);
+    inst.set_param_now(params::POSITION, 6.0);
+    inst.set_param_now(params::POSITION + 1, 1.0);
+    let (top, _) = inst.note_spec(108, V100);
+    assert_eq!(top.position, 0.45, "6 cm at C8 sits on the clamp");
+    inst.set_param_now(params::DAMPER_POSITION + 1, 1.0);
+    let damper = inst.note_spec(108, V100).0.damper.unwrap();
+    assert!((0.05..=0.45).contains(&damper.position));
+}
+
+/// Test 24 (plan 17E): Vel +100 % on Hardness spans its 1.5 decades
+/// between velocity 1 and 127, within 5 %; the slider is detached from
+/// *Dynamics* for it, and reattaching it hands it back to the macro.
+#[test]
+fn test_24_vel_on_hardness_spans_one_and_a_half_decades() {
+    use physmod_core::engine::ExciterSpec;
+    let hardness = |inst: &Instrument, velocity: f64| match inst.note_spec(60, velocity).0.exciter {
+        ExciterSpec::Hammer(h) => h.force_at_1mm,
+        other => panic!("{other:?}"),
+    };
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::EXCITER, 2.0);
+    let slider = params::KEY_VEL + 2 * params::kv::HARDNESS as u32 + 1;
+    inst.set_key_vel_detached(slider, true);
+    inst.set_param_now(slider, 1.0);
+    let decades = (hardness(&inst, 1.0) / hardness(&inst, 1.0 / 127.0)).log10();
+    println!("Vel +100 % on Hardness: {decades:.3} decades from v1 to v127");
+    assert!((decades / 1.5 - 1.0).abs() <= 0.05);
+
+    inst.set_param_now(slider, 0.0);
+    assert_eq!(hardness(&inst, 1.0), hardness(&inst, 1.0 / 127.0));
+    inst.set_key_vel_detached(slider, false);
+    let expected = 1.2 * inst.param(params::DYNAMICS);
+    assert!((inst.key_vel_value(slider) - expected).abs() < 1e-12);
+}
+
+/// A3 from the instrument, on its engine with `coupling` at the node and
+/// the bridge `mobility`, left ringing for `seconds` (a long *Damping* so
+/// the two decay stages show).
+fn polarisation_note(
+    set: &[(u32, f64)],
+    coupling: f64,
+    mobility: f64,
+    seconds: f64,
+) -> (Vec<f32>, Engine) {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::DAMPING, 12.0);
+    inst.set_param_now(params::KEY_FOLLOW, 0.0);
+    for &(id, v) in set {
+        inst.set_param_now(id, v);
+    }
+    let (spec, _) = inst.note_spec(57, V100);
+    let mut config = Instrument::engine_config(FS);
+    config.polarisation_coupling = coupling;
+    config.bridge_mobility = mobility;
+    let mut e = Engine::new(config);
+    e.note_on(&spec).unwrap();
+    let mut out = vec![0.0f32; (seconds * FS) as usize];
+    e.process(&mut out);
+    (out, e)
+}
+
+/// Test 35 (plan 19.16) through the instrument's own notes, on the
+/// waveguide:
+/// - a hammered string at the default coupling decays in two stages
+///   (late T60 >= 1.5x early) where the bridge takes a real share of
+///   the decay: at the most mobile node (4x). On the instrument's own
+///   Rounded node at 1x the bridge drains too little for it to show
+///   (late / early 1.01; the Upright node at 1x gives 1.7x);
+/// - the *Stroke* pill splits a pick's work Rest 80/20, Free 45/55
+///   (coupling 0, so only the stroke feeds the secondary);
+/// - a bow (share 0) at coupling 0 leaves the secondary silent;
+/// - Eco plays no secondary at all.
+#[test]
+fn test_35_second_polarisation_in_the_instrument() {
+    use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
+    let hammer = [(params::EXCITER, 2.0)];
+    let (out, _) = polarisation_note(&hammer, 0.1, 4.0, 10.0);
+    let f = peak_frequency(&out[24_000..240_000], FS, 220.0, 0.02);
+    let env = band_envelope_db(&out, FS, f, 0.1, 0.05);
+    let (early, late) = (fit_t60(&env, 0.1, 1.0), fit_t60(&env, 4.0, 9.5));
+    println!("hammer A3, mobility 4x: early T60 {early:.2} s, late {late:.2} s");
+    assert!(late >= 1.5 * early, "early {early} late {late}");
+
+    for (stroke, share) in [(0.0, 0.2), (1.0, 0.55)] {
+        let (_, e) = polarisation_note(&[(params::STROKE, stroke)], 0.0, 1.0, 0.5);
+        let (w1, w2) = e.exciter_work(0);
+        let split = w2 / (w1 + w2);
+        println!(
+            "{} stroke: secondary share of the work {split:.3}",
+            params::STROKE_LABELS[stroke as usize]
+        );
+        assert!((split / share - 1.0).abs() <= 0.1, "{split} vs {share}");
+    }
+
+    let (_, e) = polarisation_note(&[(params::EXCITER, 3.0)], 0.0, 1.0, 1.0);
+    let (primary, secondary) = e.polarisation_energies();
+    assert!(primary > 0.0);
+    assert_eq!(secondary, 0.0);
+
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, 0.0);
+    assert!(!inst.note_spec(57, V100).0.secondary);
+}

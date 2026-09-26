@@ -412,3 +412,57 @@ fn test_10_bow_converges_in_the_instrument() {
     assert!(bow.solves > 100_000);
     assert!(ratio < 0.001, "{ratio}");
 }
+
+/// The instrument's output for A3 at `velocity` (MIDI 1..127) with the
+/// default knobs and exciter `exciter`: (spectral centroid over the first
+/// 0.5 s in Hz, peak in dBFS).
+fn velocity_colour(exciter: f64, velocity: u8) -> (f64, f64) {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::EXCITER, exciter);
+    inst.set_param_now(params::MECHANICS, 0.0);
+    inst.activate(FS, 256);
+    inst.note_on(57, velocity as f64 / 127.0, 0);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let mut out = Vec::new();
+    for _ in 0..(1.0 * FS / 256.0) as usize {
+        inst.process(&mut l, &mut r);
+        out.extend_from_slice(&l);
+    }
+    // A plucked or struck note's colour is its attack; a bowed one's is
+    // its steady tone, after the bow has settled (0.5 s on).
+    let start = if exciter == 3.0 {
+        (0.5 * FS) as usize
+    } else {
+        0
+    };
+    let window = &out[start..start + 16_384];
+    let peak = window.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+    (centroid(window), 20.0 * peak.log10())
+}
+
+/// Bram's phase-1 note (plan 18): a ff note should be clearly brighter
+/// than a pp one, not just louder. The spectral centroid at v127 against
+/// v30, per exciter, with the default Dynamics. Before the Key/Vel
+/// bundles it was x1.18 (pick), x1.12 (finger), x1.16 (hammer); the
+/// plucked and struck exciters must now reach x1.2. The bow is printed
+/// only: in this friction model a faster, harder bow settles into a
+/// cleaner, darker Helmholtz tone (the bristles' low-pass at 3 f0 caps
+/// its top), so velocity loudens it but cannot brighten it.
+#[test]
+fn velocity_brightens_the_note() {
+    for exciter in 0..params::EXCITER_LABELS.len() {
+        let (soft_c, soft_db) = velocity_colour(exciter as f64, 30);
+        let (hard_c, hard_db) = velocity_colour(exciter as f64, 127);
+        let ratio = hard_c / soft_c;
+        println!(
+            "{}: v30 {soft_c:.0} Hz / {soft_db:.1} dBFS, v127 {hard_c:.0} Hz / {hard_db:.1} dBFS: \
+             centroid x{ratio:.2}, {:+.1} dB",
+            params::EXCITER_LABELS[exciter],
+            hard_db - soft_db
+        );
+        assert!(hard_db - soft_db > 4.0, "v127 must be louder");
+        if exciter != 3 {
+            assert!(ratio >= 1.2, "centroid only x{ratio:.2}");
+        }
+    }
+}
