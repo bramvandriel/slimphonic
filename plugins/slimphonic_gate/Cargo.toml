@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 dynamics_core = { path = "../../crates/dynamics_core" }
 clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 
 [dev-dependencies]
 clap_test_host = { path = "../../crates/clap_test_host" }
