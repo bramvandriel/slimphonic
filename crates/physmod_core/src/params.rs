@@ -438,7 +438,15 @@ pub const PARAMS: &[ParamSpec] = &[
         false,
     ),
     ParamSpec::choice(POSITION + 5, "Hammer pin", PIN_LABELS, 0.0),
-    ParamSpec::knob(POSITION + 6, "Bow position", (1.0, 17.5), 8.75, "cm", false),
+    // The bow never nearer the bridge than 5 % of the string (Bram #10).
+    ParamSpec::knob(
+        POSITION + 6,
+        "Bow position",
+        (1.75, 17.5),
+        8.75,
+        "cm",
+        false,
+    ),
     ParamSpec::choice(POSITION + 7, "Bow pin", PIN_LABELS, 0.0),
     ParamSpec::knob(
         DAMPER_POSITION,

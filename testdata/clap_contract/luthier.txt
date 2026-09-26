@@ -96,8 +96,8 @@ params 151
   #28 id=1067 name="Hammer pin" module="String 1" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Relative" / "Relative" / "Absolute"
      text_to_value(text(default)) = 0.0
-  #29 id=1068 name="Bow position" module="String 1" min=1.0 max=17.5 default=8.75 flags=0x20 value=8.75
-     text min/default/max: "1.0 cm" / "8.8 cm" / "17.5 cm"
+  #29 id=1068 name="Bow position" module="String 1" min=1.75 max=17.5 default=8.75 flags=0x20 value=8.75
+     text min/default/max: "1.8 cm" / "8.8 cm" / "17.5 cm"
      text_to_value(text(default)) = 8.8
   #30 id=1069 name="Bow pin" module="String 1" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Relative" / "Relative" / "Absolute"

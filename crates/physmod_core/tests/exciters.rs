@@ -511,3 +511,133 @@ fn bow_grip_keeps_the_bow_in_tune_and_brighter() {
         assert!(gripped < plain);
     }
 }
+
+/// What a note at `cm` from the bridge did over `seconds`: peak output
+/// (linear), guard trips, bow solver work, and the render's wall time
+/// per sample.
+struct Stroke {
+    peak: f32,
+    guard: u64,
+    iterations_per_solve: f64,
+    non_converged: u64,
+    ns: f64,
+}
+
+fn stroke(tier: f64, exciter: f64, key: u8, cm: f64, seconds: f64) -> Stroke {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, tier);
+    inst.set_param_now(params::EXCITER, exciter);
+    for slot in 0..4 {
+        inst.set_param_now(params::POSITION + 2 * slot, cm);
+    }
+    inst.activate(FS, 256);
+    inst.note_on(key, 1.0, 0);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let mut peak = 0.0f32;
+    let blocks = (seconds * FS / 256.0) as usize;
+    let start = std::time::Instant::now();
+    for _ in 0..blocks {
+        inst.process(&mut l, &mut r);
+        peak = l.iter().chain(&r).fold(peak, |m, v| m.max(v.abs()));
+    }
+    let ns = start.elapsed().as_nanos() as f64 / (blocks * 256) as f64;
+    let st = inst.readouts().engine;
+    Stroke {
+        peak,
+        guard: st.runaway_voices as u64,
+        iterations_per_solve: st.bow.iterations as f64 / st.bow.solves.max(1) as f64,
+        non_converged: st.bow.non_converged,
+        ns,
+    }
+}
+
+fn db(ratio: f32) -> f64 {
+    20.0 * (ratio as f64).log10()
+}
+
+/// Bram #10: bowing at 1 cm from the bridge ran the table bow at 700-950
+/// N, peaked a treble note at -0.4 dBFS and cost CPU. The bow now stops at
+/// 5 % of the string, slows near the bridge and never presses harder than
+/// 3x its home window's top. Across the whole knob at v127, both tiers:
+/// no guard trip, never above -3 dBFS (Eco C7 at home is already -9.4
+/// at v127), the solver no busier than 1.5x
+/// home, and the peak within +9 dB of the home stroke. (+9, not +6: the
+/// knob's far end on Eco's C2 reads +8.4 — a longer bow stroke, not a
+/// near-bridge effect — and High's treble homes sit 15 dB under its
+/// middle, so its +7.9 at C6 still peaks 8 dB below A3's home.)
+#[test]
+fn bowing_near_the_bridge_stays_in_bounds() {
+    for tier in [0.0, 1.0] {
+        for key in [36u8, 57, 84, 96] {
+            // Two seconds: a bass stroke takes over one to settle.
+            let home = stroke(tier, 3.0, key, 8.75, 2.0);
+            for cm in [17.5, 5.0, 3.0, 1.75] {
+                let s = stroke(tier, 3.0, key, cm, 2.0);
+                let what = format!("tier {tier} key {key} at {cm} cm");
+                assert_eq!(s.guard, 0, "{what}: guard tripped");
+                assert_eq!(s.non_converged, 0, "{what}: bow solve failed");
+                assert!(db(s.peak) < -3.0, "{what}: {:.1} dBFS", db(s.peak));
+                let rise = db(s.peak / home.peak);
+                assert!(rise < 9.0, "{what}: {rise:+.1} dB re home");
+                assert!(
+                    s.iterations_per_solve <= 1.5 * home.iterations_per_solve.max(1.0),
+                    "{what}: {:.2} iterations per solve vs {:.2} at home",
+                    s.iterations_per_solve,
+                    home.iterations_per_solve
+                );
+            }
+        }
+    }
+}
+
+/// The other exciters at their knob's end (1 cm from the bridge) sound
+/// thin, never unstable or loud.
+#[test]
+fn picks_and_hammers_near_the_bridge_stay_in_bounds() {
+    for tier in [0.0, 1.0] {
+        for exciter in [0.0, 1.0, 2.0] {
+            for key in [36u8, 57, 96] {
+                let home = stroke(tier, exciter, key, 6.0, 0.5);
+                let s = stroke(tier, exciter, key, 1.0, 0.5);
+                let what = format!("tier {tier} exciter {exciter} key {key}");
+                assert_eq!(s.guard, 0, "{what}: guard tripped");
+                assert!(s.peak.is_finite() && s.peak > 0.0, "{what}: silent");
+                let rise = db(s.peak / home.peak);
+                assert!(rise < 6.0, "{what}: {rise:+.1} dB re 6 cm");
+            }
+        }
+    }
+}
+
+/// The measurements behind the two tests above, with the render times
+/// (release, `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn diag_bow_position_sweep() {
+    for tier in [0.0, 1.0] {
+        for key in [36u8, 48, 57, 69, 76, 84, 96] {
+            let home = stroke(tier, 3.0, key, 8.75, 2.0);
+            let mut line = format!("tier {tier} key {key}:");
+            for cm in [17.5, 12.0, 6.0, 5.0, 4.0, 3.5, 3.0, 2.5, 2.0, 1.75] {
+                let s = stroke(tier, 3.0, key, cm, 2.0);
+                line += &format!(
+                    " {cm}:{:+.1}dB/{:.2}x",
+                    db(s.peak / home.peak),
+                    s.ns / home.ns
+                );
+            }
+            println!("{line} (home {:.1} dBFS)", db(home.peak));
+        }
+    }
+    for tier in [0.0, 1.0] {
+        for exciter in [0.0, 1.0, 2.0] {
+            let mut line = format!("tier {tier} exciter {exciter}:");
+            for key in [36u8, 57, 96] {
+                let home = stroke(tier, exciter, key, 6.0, 0.5);
+                let s = stroke(tier, exciter, key, 1.0, 0.5);
+                line += &format!(" key {key} 1 cm {:+.1} dB", db(s.peak / home.peak));
+            }
+            println!("{line}");
+        }
+    }
+}

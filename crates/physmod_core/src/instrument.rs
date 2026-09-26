@@ -93,6 +93,17 @@ const BOW_GRIP_SPAN: f64 = 3.0;
 /// against High's calibrated -12.0 (A3, v100).
 const ECO_OUTPUT_TRIM_DB: f64 = -2.0;
 
+/// The bow's nearest point to the bridge (a fraction of the string), its
+/// home (the Init bowing point) and how far above that point's force
+/// window a stroke may press anywhere (Bram #10).
+const BOW_MIN_BETA: f64 = 0.05;
+const BOW_HOME_BETA: f64 = 0.25;
+const BOW_FORCE_CEILING: f64 = 3.0;
+/// Below this bowing point the bow slows in proportion, on High by the
+/// square root of it (see `bow_force_speed`).
+const BOW_QUIET_BELOW: f64 = 0.2;
+const BOW_QUIET_HIGH: f64 = 0.5;
+
 /// The pedal thump's peak force into the body (N) at the default
 /// Mechanics: -30 dB re the Init note (measured, test
 /// `the_pedal_thumps_quietly`).
@@ -1043,11 +1054,17 @@ impl Instrument {
             brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         };
-        let position = self.position_on(
+        let mut position = self.position_on(
             params::POSITION + 2 * kind as u32,
             factor(kv::POSITION),
             &string,
         );
+        if kind == ExciterKind::Bow {
+            // Near the bridge Schelleng's window runs away (F_min ~ 1 /
+            // beta^2): at 1 cm the table bow asked 700-950 N and a treble
+            // note peaked at -0.4 dBFS (Bram #10).
+            position = position.max(BOW_MIN_BETA);
+        }
         let (mut bow_speed_factor, mut bow_force_factor) = (1.0, 1.0);
         let (exciter, share, mechanics_force) = match kind {
             ExciterKind::Pick | ExciterKind::Finger => {
@@ -1281,7 +1298,21 @@ impl Instrument {
         // as R_s v_b / beta, and R_s = T / (2 L f0) falls as f0^-0.3 on
         // this scale, so the bow speeds up by the same law across the keys.
         let voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
-        let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing).clamp(0.02, 1.0);
+        // Helmholtz motion's amplitude goes as v_b / beta, so a player
+        // bowing near the bridge slows the bow down; this one does it for
+        // them, keeping sul ponticello at about the same level (Bram #10).
+        // The elasto-plastic bow slows by the square root only: below 4-5
+        // cm its bass leaves Helmholtz motion anyway (Schelleng's window
+        // closes), slowing it fully moved that edge further out on C3/A3,
+        // and not slowing it let C6 strokes rise +10 dB (+8 this way).
+        let quieting = if self.high_tier() {
+            BOW_QUIET_HIGH
+        } else {
+            1.0
+        };
+        let ponticello = (beta / BOW_QUIET_BELOW).min(1.0).powf(quieting);
+        let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing * ponticello)
+            .clamp(0.02, 1.0);
         let r_s = string.wave_impedance();
         let knob = self.params.get(params::BOW_FORCE);
         let f0 = string.f0;
@@ -1290,7 +1321,16 @@ impl Instrument {
         // The Key/Vel lean moves the force inside the window, never out of
         // it: every velocity still plays, in tune.
         let (lo, hi) = playability::force_window_at(model, Self::TEMPLATE, beta, r_s, speed, f0);
-        ((force * force_factor).clamp(lo, hi), speed)
+        // And whatever the bowing point, never more than 3x the window's top
+        // at the instrument's own bowing point (Bram #10).
+        let (_, top) =
+            playability::force_window_at(model, Self::TEMPLATE, BOW_HOME_BETA, r_s, speed, f0);
+        (
+            (force * force_factor)
+                .clamp(lo, hi)
+                .min(BOW_FORCE_CEILING * top),
+            speed,
+        )
     }
 
     /// The bow's friction for a stroke at `force` and `speed` (phase-3
