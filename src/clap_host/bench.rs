@@ -179,7 +179,7 @@ fn measure_frames(
 /// control each block. `preset` sets named controls once, up front.
 fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
     let info = plugin_info(path);
-    let (effect, controls) = instantiate(&info, 48_000, FRAMES, None).expect("effect loads");
+    let (effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
     for &(name, value) in preset {
         let c = controls
             .iter()
@@ -216,8 +216,7 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
 /// The TriadicSynth: a four-note chord retriggered every 64 blocks.
 fn synth_subject(path: &Path, moving: bool) -> Subject<'static> {
     let info = plugin_info(path);
-    let (mut synth, controls) =
-        instantiate_instrument(&info, 48_000, FRAMES, None).expect("synth loads");
+    let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
     let transport = transport();
     Box::new(move |block, out| {
         if block % 64 == 0 {
@@ -241,7 +240,7 @@ fn synth_subject(path: &Path, moving: bool) -> Subject<'static> {
 fn sampler_subject(path: &Path) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut sampler, controls) =
-        instantiate_instrument(&info, 48_000, FRAMES, None).expect("sampler loads");
+        instantiate_instrument(&info, 48_000, FRAMES).expect("sampler loads");
     // Envelope on, so a note-off releases its voice (50 ms): about one
     // voice at a time, so the timing shows per-block overhead rather than
     // dozens of overlapping voices.
@@ -308,7 +307,7 @@ impl OnMainThread {
         let (give_back, back_rx) =
             std::sync::mpsc::channel::<Box<dyn crate::instrument::Instrument>>();
         let thread = std::thread::spawn(move || {
-            let made = instantiate_instrument(&info, 48_000, frames, None).expect("loads");
+            let made = instantiate_instrument(&info, 48_000, frames).expect("loads");
             made_tx.send(made).expect("bench alive");
             drop(back_rx.recv());
         });

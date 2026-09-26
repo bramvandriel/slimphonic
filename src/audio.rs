@@ -6221,7 +6221,7 @@ mod bus_routing_tests {
         };
         let track = TrackHandle::new(1);
         let (sampler, _) =
-            crate::clap_host::instantiate_instrument(&info, 48_000, 512, None).expect("loads");
+            crate::clap_host::instantiate_instrument(&info, 48_000, 512).expect("loads");
         track.set_instrument(Some(sampler));
         let at_48k = crossings(&track, 48_000);
         assert!(track.reactivate_instrument(44_100));
@@ -6564,8 +6564,8 @@ mod bus_routing_tests {
         let tracks: Vec<Arc<TrackHandle>> = (1..=8)
             .map(|id| {
                 let track = TrackHandle::new(id);
-                let (instrument, _) = clap_host::instantiate_instrument(&synth, 48_000, 256, None)
-                    .expect("synth loads");
+                let (instrument, _) =
+                    clap_host::instantiate_instrument(&synth, 48_000, 256).expect("synth loads");
                 track.set_instrument(Some(instrument));
                 track.set_midi_notes(notes.clone());
                 track
@@ -6573,7 +6573,7 @@ mod bus_routing_tests {
             .collect();
         let reverb = bundled("slimphonic_reverb", "reverb.clap");
         let (effect, controls) =
-            clap_host::instantiate(&reverb, 48_000, 256, None).expect("reverb loads");
+            clap_host::instantiate(&reverb, 48_000, 256).expect("reverb loads");
         let source = EffectSource::Clap {
             path: reverb.path.clone(),
             plugin_id: reverb.plugin_id.clone(),

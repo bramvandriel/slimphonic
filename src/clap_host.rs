@@ -18,7 +18,6 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::audio;
 use crate::effects::{Effect, EffectControl};
-use eframe::egui;
 
 // Raw FFI layout: `crates/clap_abi`, shared byte-for-byte with the
 // bundled Rust plugins.
@@ -101,10 +100,6 @@ struct ClapHostData {
     /// `ClapPluginCore::gui_host`'s contents. Never null after
     /// `load_and_activate`.
     gui: *mut ClapGuiHostState,
-    /// The app's `egui::Context` (None in tests), so `latency_changed`/
-    /// `request_restart` can wake the next frame promptly.
-    /// `request_repaint` is safe from any thread.
-    ctx: Option<egui::Context>,
     /// The instance's lock-free GUI state; `request_callback` sets its
     /// `callback_requested` flag, which the GUI reads without any lock.
     readouts: Arc<crate::plugin_readouts::PluginReadouts>,
@@ -222,14 +217,13 @@ static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
 // audio thread reads the result from an atomic on the slot or track
 // (`EffectSlot::latency`, `TrackHandle::instrument_latency`), which the GUI
 // refreshes through `ClapMainThread::latency_if_due`. This callback marks
-// it due now and wakes the GUI.
+// it due; the GUI's next frame (at most `PLUGIN_SERVICE_INTERVAL` away
+// while idle) re-queries. Plugins call this from `process()`, so it only
+// stores a flag: no repaint request, which would lock and allocate.
 
 unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
     data.latency_dirty.store(true, Ordering::Release);
-    if let Some(ctx) = data.ctx.as_ref() {
-        ctx.request_repaint();
-    }
 }
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
     changed: host_latency_changed,
@@ -629,13 +623,11 @@ unsafe extern "C" fn clap_host_get_extension(
 unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
 
 /// `request_callback` (`[thread-safe]`): the plugin wants `on_main_thread`
-/// called. Flagged for the GUI's next frame, which is woken now.
+/// called. Only flagged, since plugins call this from `process()`; the
+/// GUI's next frame services it (see `PLUGIN_SERVICE_INTERVAL`).
 unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
     data.readouts.request_main_thread_callback();
-    if let Some(ctx) = data.ctx.as_ref() {
-        ctx.request_repaint();
-    }
 }
 
 /// Calls `on_main_thread` if `readouts` holds a request, clearing it.
@@ -1674,7 +1666,6 @@ unsafe fn load_and_activate(
     name: &str,
     sample_rate: u32,
     max_block: usize,
-    ctx: Option<egui::Context>,
 ) -> Result<ClapPluginCore, String> {
     // See `CLAP_ENTRY_LOCK`; held for the whole load.
     let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
@@ -1714,7 +1705,6 @@ unsafe fn load_and_activate(
     let mut host_data = Box::new(ClapHostData {
         thread_check: ClapThreadCheckState::new(),
         gui: gui_host.get(),
-        ctx,
         readouts: Arc::new(Default::default()),
         latency_dirty: std::sync::atomic::AtomicBool::new(false),
     });
@@ -2084,7 +2074,6 @@ pub fn instantiate(
     info: &ClapPluginInfo,
     sample_rate: u32,
     max_block: usize,
-    ctx: Option<egui::Context>,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     // Eager pool init off the audio thread — see `global_thread_pool`.
     let _ = global_thread_pool();
@@ -2095,7 +2084,6 @@ pub fn instantiate(
             &info.name,
             sample_rate,
             max_block,
-            ctx,
         )?;
         let plugin_ptr = core.plugin_ptr;
         let plugin = &*plugin_ptr;
@@ -3376,7 +3364,6 @@ pub fn instantiate_instrument(
     info: &ClapPluginInfo,
     sample_rate: u32,
     max_block: usize,
-    ctx: Option<egui::Context>,
 ) -> Result<(Box<dyn crate::instrument::Instrument>, Vec<EffectControl>), String> {
     // Eager pool init — see `global_thread_pool`.
     let _ = global_thread_pool();
@@ -3387,7 +3374,6 @@ pub fn instantiate_instrument(
             &info.name,
             sample_rate,
             max_block,
-            ctx,
         )?;
         let plugin_ptr = core.plugin_ptr;
         let plugin = &*plugin_ptr;
@@ -3487,8 +3473,8 @@ mod thread_pool_hosting_tests {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None)
-            .expect("Vital should instantiate cleanly");
+        let (mut instrument, _controls) =
+            instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
         let transport = crate::instrument::TransportInfo {
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -3525,8 +3511,8 @@ mod thread_pool_hosting_tests {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
             return;
         };
-        let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None)
-            .expect("Vital should instantiate cleanly");
+        let (mut instrument, _controls) =
+            instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
         let clap_instrument = instrument
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
@@ -3561,7 +3547,7 @@ mod parametric_eq_hosting_tests {
         };
         assert!(!info.is_instrument, "a 7-band EQ is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
 
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         // 7 bands x (Type, Freq, Gain, Q, Slope) + Output Gain.
         assert_eq!(
@@ -3607,7 +3593,7 @@ mod parametric_eq_hosting_tests {
             eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
             return;
         };
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         // FILTER_KIND_ORDER: LowPass=1, HighPass=2, BandPass=3, Notch=4,
         // Peaking=5, LowShelf=6, HighShelf=7.
@@ -3637,7 +3623,7 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
 
         // Band 1 defaults to a 40Hz High Pass; retarget it to a 1kHz Low
@@ -3699,7 +3685,7 @@ mod parametric_eq_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32; // fs/4 = 12kHz
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
 
         // Band 7 defaults to a 10kHz Low Pass; a 15kHz High Shelf engages
@@ -3774,7 +3760,7 @@ mod gate_hosting_tests {
             return;
         };
         assert!(!info.is_instrument, "a gate is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(
@@ -3813,7 +3799,7 @@ mod gate_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -3873,7 +3859,7 @@ mod gate_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         assert!(
             effect
@@ -3944,7 +3930,7 @@ mod compressor_hosting_tests {
             return;
         };
         assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(
@@ -3984,7 +3970,7 @@ mod compressor_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -4028,7 +4014,7 @@ mod compressor_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -4071,7 +4057,7 @@ mod limiter_hosting_tests {
             return;
         };
         assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(
@@ -4108,7 +4094,7 @@ mod limiter_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -4146,7 +4132,7 @@ mod limiter_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -4209,7 +4195,7 @@ mod drumkit_hosting_tests {
             "a drum kit is an instrument — it must offer to load onto a track's instrument slot"
         );
 
-        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512, None)
+        let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample) + Glue + Warmth.
         assert_eq!(
@@ -4232,7 +4218,7 @@ mod drumkit_hosting_tests {
             return;
         };
         let (mut instrument, _controls) =
-            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let clap_instrument = instrument
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
@@ -4254,7 +4240,7 @@ mod drumkit_hosting_tests {
             return;
         };
         let (mut instrument, _controls) =
-            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let clap_instrument = instrument
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
@@ -4282,7 +4268,7 @@ mod drumkit_hosting_tests {
             return;
         };
         let (mut instrument, controls) =
-            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
 
         // A long, sustained, always-audible tone on pad 1 only — pad 2
         // stays empty. Both pads share choke group 1.
@@ -4341,7 +4327,7 @@ mod drumkit_hosting_tests {
             return;
         };
         let (mut instrument, controls) =
-            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let wav = temp_wav("note_off", 48_000, 48_000);
         {
             let clap_instrument = instrument
@@ -4417,7 +4403,7 @@ mod drumkit_hosting_tests {
         // on one instance would sum.
         let peak_at_velocity = |velocity: u8| -> f32 {
             let (mut instrument, _controls) =
-                instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+                instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
             let clap_instrument = instrument
                 .as_any_mut()
                 .downcast_mut::<ClapInstrument>()
@@ -4461,7 +4447,7 @@ mod drumkit_hosting_tests {
             song_pos_beats: 0.0,
         };
         let (mut instrument, _controls) =
-            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let clap_instrument = instrument
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
@@ -4493,7 +4479,7 @@ mod drumkit_hosting_tests {
             return;
         };
         let (mut instrument, controls) =
-            instantiate_instrument(&info, 48_000, 512, None).expect("hosting should succeed");
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let wav = temp_wav("glue_warmth", 48_000, 4800);
         {
             let clap_instrument = instrument
@@ -4560,7 +4546,7 @@ mod wummsgeber_hosting_tests {
             !info.is_instrument,
             "Wummsgeber is an effect, not an instrument"
         );
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(
@@ -4600,7 +4586,7 @@ mod wummsgeber_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -4685,7 +4671,7 @@ mod wummsgeber_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         assert!(
             effect
@@ -4778,7 +4764,7 @@ mod saturation_hosting_tests {
             !info.is_instrument,
             "Saturation is an effect, not an instrument"
         );
-        let (_effect, controls) = instantiate(&info, 48_000, 512, None)
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(
@@ -4830,7 +4816,7 @@ mod saturation_hosting_tests {
             return;
         };
         let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let set = |name: &str, v: f32| {
             controls
@@ -4871,7 +4857,7 @@ mod saturation_hosting_tests {
         let sample_rate = 48_000u32;
 
         let latency_for = |oversampling_value: f32| -> u32 {
-            let (mut effect, controls) = instantiate(&info, sample_rate, 512, None)
+            let (mut effect, controls) = instantiate(&info, sample_rate, 512)
                 .expect("hosting our own plugin through our own host must succeed");
             controls
                 .iter()
@@ -4912,7 +4898,7 @@ mod plugin_param_drift_tests {
         let info = scan_plugins()
             .into_iter()
             .find(|p| p.name == "Slim Parametric EQ")?;
-        Some(instantiate(&info, 48_000, 512, None).expect("hosting the bundled EQ"))
+        Some(instantiate(&info, 48_000, 512).expect("hosting the bundled EQ"))
     }
 
     fn as_clap(effect: &mut Box<dyn Effect>) -> &mut ClapEffect {
@@ -5068,6 +5054,58 @@ mod request_callback_tests {
         std::ptr::null()
     }
 
+    /// `request_callback`, `latency_changed` and `request_restart` come from
+    /// `process()`, i.e. the audio thread: each only stores a flag, with no
+    /// allocation or free. They take no lock by construction: `ClapHostData`
+    /// holds no `egui::Context` (whose `request_repaint` locks and
+    /// allocates), and the callbacks touch only atomics.
+    #[test]
+    fn audio_thread_host_callbacks_only_set_flags() {
+        let host_data = ClapHostData {
+            thread_check: ClapThreadCheckState::new(),
+            gui: std::ptr::null_mut(),
+            readouts: Arc::new(Default::default()),
+            latency_dirty: std::sync::atomic::AtomicBool::new(false),
+        };
+        let host = ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: &host_data as *const ClapHostData as *mut c_void,
+            name: std::ptr::null(),
+            vendor: std::ptr::null(),
+            url: std::ptr::null(),
+            version: std::ptr::null(),
+            get_extension: clap_host_get_extension,
+            request_restart: host_request_restart,
+            request_process: clap_host_noop,
+            request_callback: host_request_callback,
+        };
+        let latency = unsafe {
+            &*(clap_host_get_extension(&host, c"clap.latency".as_ptr()) as *const ClapHostLatency)
+        };
+        let counts = || {
+            (
+                crate::alloc_tracking::thread_alloc_count(),
+                crate::alloc_tracking::thread_dealloc_count(),
+            )
+        };
+        let before = counts();
+        unsafe {
+            (host.request_callback)(&host);
+            (latency.changed)(&host);
+        }
+        assert_eq!(counts(), before, "no allocation or free");
+        assert!(host_data.readouts.main_thread_callback_pending());
+        assert!(host_data.latency_dirty.swap(false, Ordering::Relaxed));
+
+        let before = counts();
+        unsafe { (host.request_restart)(&host) };
+        assert_eq!(counts(), before, "no allocation or free");
+        assert!(
+            host_data.latency_dirty.load(Ordering::Relaxed),
+            "a restart request marks the latency for re-query"
+        );
+    }
+
     /// A plugin that asks for a callback (from another thread, as a real one
     /// may from `process`) gets `on_main_thread` exactly once per request,
     /// on the thread that services it.
@@ -5091,7 +5129,6 @@ mod request_callback_tests {
         let host_data = ClapHostData {
             thread_check: ClapThreadCheckState::new(),
             gui: std::ptr::null_mut(),
-            ctx: None,
             readouts: Arc::new(Default::default()),
             latency_dirty: std::sync::atomic::AtomicBool::new(false),
         };
@@ -5157,7 +5194,7 @@ mod save_flush_tests {
     /// index of its Threshold param.
     fn gate_slot() -> (Arc<EffectSlot>, usize) {
         let info = gate();
-        let (effect, controls) = instantiate(&info, 48_000, 256, None).expect("Gate loads");
+        let (effect, controls) = instantiate(&info, 48_000, 256).expect("Gate loads");
         let threshold = controls
             .iter()
             .position(|c| c.name == "Threshold")
@@ -5172,7 +5209,7 @@ mod save_flush_tests {
 
     /// Threshold as a fresh Gate reads it back from `state`.
     fn threshold_in(state: &[u8], threshold: usize) -> f32 {
-        let (mut effect, _) = instantiate(&gate(), 48_000, 256, None).expect("Gate loads");
+        let (mut effect, _) = instantiate(&gate(), 48_000, 256).expect("Gate loads");
         let clap = effect
             .as_any_mut()
             .downcast_mut::<ClapEffect>()
@@ -5288,7 +5325,7 @@ mod save_flush_tests {
     /// pass after it.
     #[test]
     fn a_dirty_pass_covers_every_param_once_across_frames() {
-        let (mut effect, controls) = instantiate(&gate(), 48_000, 256, None).expect("Gate loads");
+        let (mut effect, controls) = instantiate(&gate(), 48_000, 256).expect("Gate loads");
         let count = controls.len();
         let clap = effect
             .as_any_mut()
@@ -5350,7 +5387,7 @@ mod latency_refresh_tests {
             .into_iter()
             .next()
             .expect("the bundled Saturation");
-        let (mut effect, controls) = instantiate(&info, 48_000, 256, None).expect("loads");
+        let (mut effect, controls) = instantiate(&info, 48_000, 256).expect("loads");
         let oversampling = controls
             .iter()
             .position(|c| c.name == "Oversampling")
@@ -5418,7 +5455,7 @@ mod first_block_alloc_tests {
             .join("plugins/slimphonic_triadic_synth/triadic_synth.clap");
         let info = plugins_in_file(&path).into_iter().next().expect("synth");
         let (mut synth, controls) =
-            instantiate_instrument(&info, 48_000, 256, None).expect("synth loads");
+            instantiate_instrument(&info, 48_000, 256).expect("synth loads");
         for c in &controls {
             c.value.set(c.min() + (c.max() - c.min()) * 0.37);
         }
@@ -5494,8 +5531,7 @@ mod warm_up_tests {
     #[test]
     fn every_activation_warms_up_once_and_resets_before_publication() {
         const BLOCK: usize = 256;
-        let (mut effect, _controls) =
-            instantiate(&wummsgeber(), 48_000, BLOCK, None).expect("loads");
+        let (mut effect, _controls) = instantiate(&wummsgeber(), 48_000, BLOCK).expect("loads");
         let (phase, cycle_48k, warm_ups) = observe(effect.as_mut());
         assert_eq!(warm_ups, 1, "one warm-up per activation");
         assert!(cycle_48k > 0.0, "a block ran before instantiate returned");

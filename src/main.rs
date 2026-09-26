@@ -840,9 +840,6 @@ impl MasterChartMode {
 }
 
 struct SlimphonicApp {
-    /// The app's `egui::Context`, handed to plugin loading so a plugin's
-    /// `latency_changed`/`request_restart` can wake the next frame.
-    egui_ctx: egui::Context,
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
@@ -1124,7 +1121,6 @@ impl SlimphonicApp {
     ) -> Self {
         let preferred_midi_port = settings::load_last_midi_port();
         let preferred_keyboard_root_scale = settings::load_computer_keyboard_root_scale();
-        let egui_ctx = ctx.clone();
         #[cfg_attr(test, allow(unused_mut))]
         let mut midi = midi::MidiManager::new(ctx);
         // Skipped in tests: dozens of tests construct an app, and
@@ -1133,7 +1129,6 @@ impl SlimphonicApp {
         #[cfg(not(test))]
         midi.auto_connect(preferred_midi_port.as_deref());
         Self {
-            egui_ctx,
             last_touched_parameter: None,
             param_poll_cursor: 0,
             project_name: "Untitled Project".to_string(),
@@ -1462,6 +1457,9 @@ impl eframe::App for SlimphonicApp {
         self.refresh_latency_caches();
         self.service_plugin_callbacks();
         self.poll_plugin_params();
+        if self.hosts_any_plugin() {
+            ctx.request_repaint_after(app_tracks::PLUGIN_SERVICE_INTERVAL);
+        }
         if let Some(audio) = &self.audio {
             // Frees, on this thread, whatever the audio thread replaced
             // since the last frame (see `published.rs`).

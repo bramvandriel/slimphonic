@@ -208,17 +208,8 @@ fn process_silence(core: &ClapPluginCore) -> i32 {
 
 /// Loaded, activated and processing; dropping it tears the plugin down.
 fn load(info: &ClapPluginInfo) -> ClapPluginCore {
-    unsafe {
-        load_and_activate(
-            &info.path,
-            &info.plugin_id,
-            &info.name,
-            SAMPLE_RATE,
-            BLOCK,
-            None,
-        )
-    }
-    .unwrap_or_else(|e| panic!("{}: {e}", info.plugin_id))
+    unsafe { load_and_activate(&info.path, &info.plugin_id, &info.name, SAMPLE_RATE, BLOCK) }
+        .unwrap_or_else(|e| panic!("{}: {e}", info.plugin_id))
 }
 
 /// The whole contract of one plugin as text, calling every callback.

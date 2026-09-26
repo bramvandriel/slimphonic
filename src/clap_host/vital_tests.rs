@@ -434,8 +434,7 @@ fn vital_audio_thread_allocations() {
         // `thread-check` calls the instantiating thread the main thread, and
         // Vital's CLAP helpers build an error string every block when asked
         // to process on it.
-        let (mut instrument, controls) =
-            instantiate_instrument(info, 48_000, 256, None).expect("loads");
+        let (mut instrument, controls) = instantiate_instrument(info, 48_000, 256).expect("loads");
         if reactivate {
             assert!(instrument.reactivate(44_100), "reactivates");
         }

@@ -29,6 +29,16 @@ const PARAM_POLL_BUDGET_PLAYING: usize = 2;
 /// about 700 params. See `ClapMainThread::next_dirty_param`.
 const PARAM_POLL_DIRTY_BUDGET: usize = 256;
 
+/// The longest a plugin's `request_callback` or `latency_changed` waits
+/// for the GUI to service it while idle (playback repaints every frame).
+/// Those callbacks come from `process()` on the audio thread, where
+/// `egui::Context::request_repaint` would take a lock and allocate, so they
+/// only set a flag and the GUI polls at this cadence while any plugin is
+/// loaded; a waker thread would poll the same flags, at the cost of a
+/// thread and a registry of every instance's readouts.
+pub(crate) const PLUGIN_SERVICE_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(100);
+
 /// One hosted CLAP instance as `poll_plugin_params` sees it.
 struct ParamPollTarget {
     owner: ParamPollOwner,
@@ -111,12 +121,7 @@ impl SlimphonicApp {
             vendor: "Slimphonic".to_string(),
             is_instrument: true,
         };
-        match clap_host::instantiate_instrument(
-            &info,
-            sample_rate,
-            effects::MAX_BLOCK_FRAMES,
-            Some(self.egui_ctx.clone()),
-        ) {
+        match clap_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
             Ok((mut instrument, controls)) => {
                 // Not yet visible to the audio thread, so its main-thread
                 // half is still inside it.
@@ -295,12 +300,9 @@ impl SlimphonicApp {
             AnyPluginInfo::Ladspa(info) => {
                 ladspa::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES)
             }
-            AnyPluginInfo::Clap(info) => clap_host::instantiate(
-                info,
-                sample_rate,
-                effects::MAX_BLOCK_FRAMES,
-                Some(self.egui_ctx.clone()),
-            ),
+            AnyPluginInfo::Clap(info) => {
+                clap_host::instantiate(info, sample_rate, effects::MAX_BLOCK_FRAMES)
+            }
             AnyPluginInfo::Vst3(info) => vst3_host::instantiate(
                 info,
                 sample_rate,
@@ -933,6 +935,16 @@ impl SlimphonicApp {
                 slot.refresh_latency();
             }
         }
+    }
+
+    /// Whether any track or the Master chain hosts a plugin (lock-free).
+    pub(crate) fn hosts_any_plugin(&self) -> bool {
+        self.tracks.iter().any(|t| {
+            !matches!(t.slot, InstrumentSlot::Empty) || !t.track.effects.snapshot().is_empty()
+        }) || self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| !audio.master_effects.snapshot().is_empty())
     }
 
     /// Once per frame: calls `on_main_thread` on every CLAP plugin that
