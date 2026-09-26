@@ -111,6 +111,9 @@ const GOVERNOR_S: f64 = 0.2;
 const LOAD_RANGE: (f64, f64) = (0.5, 8.0);
 /// Held voices are shed once the measured load passes the budget by this.
 const OVERLOAD_MARGIN: f64 = 1.25;
+/// A placed sympathetic string glides to targets within this ratio of
+/// the pitch it was placed at; past it, it is re-placed (review R1).
+const SYM_REACH: (f64, f64) = (0.5, 1.8);
 /// A background pitch move retunes the bank over this many sub-blocks.
 const BG_RETUNE_SUB_BLOCKS: usize = 8;
 /// The pedal thump's peak force into the body (N) at the default
@@ -544,6 +547,8 @@ pub struct Instrument {
     clock: u64,
     /// Times the Played base moved (test 16).
     follow_retunes: u32,
+    /// Sympathetic strings re-placed at a new pitch (review R1).
+    sym_replacements: u32,
     /// The background strings (plan 6.2), the Root they glide to (in
     /// semitones, smoothed) and what they were last tuned with.
     background: BackgroundBank,
@@ -629,6 +634,7 @@ impl Instrument {
             last_note_event: 0,
             clock: 0,
             follow_retunes: 0,
+            sym_replacements: 0,
             background: BackgroundBank::new(sample_rate),
             bg_root: params.get(params::ROOT).round(),
             bg_target: params.get(params::ROOT).round(),
@@ -812,7 +818,14 @@ impl Instrument {
             .is_some_and(|s| s.string.t60 == MUTED_SYMPATHETIC_T60_S)
     }
 
-    /// Sympathetic string `i`'s current pitch (Hz), if placed.
+    /// Sympathetic strings re-placed so far (review R1).
+    pub fn sympathetic_replacements(&self) -> u32 {
+        self.sym_replacements
+    }
+
+    /// Sympathetic string `i`'s current pitch (Hz), if placed: where its
+    /// glide is, which the string now always reaches (re-placed past
+    /// `SYM_REACH`, review R1).
     pub fn sympathetic_pitch(&self, i: usize) -> Option<f64> {
         self.sym.get(i).filter(|g| g.active).map(|g| g.log_f.exp())
     }
@@ -922,6 +935,18 @@ impl Instrument {
                 self.engine.set_sympathetic(i, Some(spec));
                 self.sym[i] = Glide::start(target);
                 self.sym_applied[i] = Some(spec);
+                continue;
+            }
+            let reach = target / self.sym[i].base_f0;
+            if !(SYM_REACH.0..=SYM_REACH.1).contains(&reach) {
+                // Beyond what its nut-side read can retune (review R1: it
+                // stuck near x1.8): a new string at the target, the old
+                // one fading out beside it.
+                let spec = self.sympathetic_spec(i, target);
+                self.engine.replace_sympathetic(i, spec);
+                self.sym[i] = Glide::start(target);
+                self.sym_applied[i] = Some(spec);
+                self.sym_replacements += 1;
                 continue;
             }
             self.sym[i].aim(target, glide);

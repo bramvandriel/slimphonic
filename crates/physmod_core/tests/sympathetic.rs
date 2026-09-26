@@ -347,3 +347,61 @@ fn resonance_scales_every_strings_coupling() {
     println!("tail at Resonance x0.25 {soft:.1}, x1 {init:.1}, x4 {hard:.1} dBFS");
     assert!(soft < init && init < hard);
 }
+
+/// Test 16 / review R1: a placed string used to stick near x1.8 of the
+/// pitch it was placed at (its nut-side read can only shorten so far).
+/// Past its reach it is now re-placed at the target, the old one fading
+/// out: after a 2-octave Tuned-to-Played jump, and after an Octave move
+/// x1 -> x4, the string rings at its new pitch (measured on the tail once
+/// the exciting note is damped), and nothing clamped.
+#[test]
+fn test_16_a_sympathetic_string_reaches_far_targets() {
+    let tail_pitch = |inst: &mut Instrument, key: u8| {
+        inst.note_on(key, V100, 0);
+        render(inst, (0.5 * FS) as usize);
+        inst.note_off(key, 0);
+        render(inst, (0.2 * FS) as usize);
+        let tail = render(inst, FS as usize);
+        peak_frequency(&tail, FS, midi_to_hz(key as f64), 0.05)
+    };
+    // Tuned to Played, unison: the string follows the lowest held note.
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, 1.0);
+    inst.set_param_now(params::TUNED_TO, 1.0);
+    inst.set_param_now(params::sym_param(0, sym::RATIO), 0.0);
+    inst.set_param_now(params::sym_param(0, sym::OCTAVE), 1.0);
+    inst.set_param_now(params::SYM_RESONANCE, 4.0);
+    inst.activate(FS, 256);
+    let low = tail_pitch(&mut inst, 45);
+    let high = tail_pitch(&mut inst, 69);
+    println!(
+        "Played A2 -> A4: rings {low:.2} -> {high:.2} Hz ({:+.2} cents off 440), {} re-placed",
+        cents(high, 440.0),
+        inst.sympathetic_replacements()
+    );
+    assert!(cents(low, 110.0).abs() < 3.0, "{low}");
+    assert!(cents(high, 440.0).abs() < 3.0, "{high}");
+    assert!(inst.sympathetic_replacements() >= 1);
+    assert_eq!(inst.readouts().engine.parameter_clamps, 0);
+
+    // Root A2, 1/1: Octave x1 -> x4.
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, 1.0);
+    inst.set_param_now(params::ROOT, 45.0);
+    inst.set_param_now(params::sym_param(0, sym::RATIO), 0.0);
+    inst.set_param_now(params::sym_param(0, sym::OCTAVE), 1.0);
+    inst.set_param_now(params::SYM_RESONANCE, 4.0);
+    inst.activate(FS, 256);
+    render(&mut inst, 4_800);
+    inst.set_param(params::sym_param(0, sym::OCTAVE), 3.0);
+    render(&mut inst, 4_800);
+    let placed = inst.sympathetic_pitch(0).unwrap();
+    let rings = tail_pitch(&mut inst, 69);
+    println!(
+        "Octave x1 -> x4: placed {placed:.2} Hz, rings {rings:.2} Hz ({:+.2} cents off 440)",
+        cents(rings, 440.0)
+    );
+    assert!(cents(placed, 440.0).abs() < 0.5);
+    assert!(cents(rings, 440.0).abs() < 3.0, "{rings}");
+    assert_eq!(inst.readouts().engine.parameter_clamps, 0);
+}

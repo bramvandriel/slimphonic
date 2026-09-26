@@ -57,6 +57,9 @@ const GUARD_BLOCK: usize = 32;
 pub const MAX_SEGMENT_M: f64 = 3.0;
 /// Placed sympathetic strings (plan 6.1).
 pub const MAX_SYMPATHETIC: usize = 4;
+/// Each placed string has a twin slot (index + MAX_SYMPATHETIC) that
+/// holds it while it fades out after a re-placement (review R1).
+const SYMPATHETIC_SLOTS: usize = 2 * MAX_SYMPATHETIC;
 /// Where a sympathetic string's (unused) junction sits: near the bridge,
 /// so almost the whole loop is on the nut side and a Follow or Root
 /// glide can shorten it by a lot (`WaveguideString::set_pitch_ratio`).
@@ -520,7 +523,7 @@ impl Engine {
             distance_m: 0.3,
             coupling: 1.0,
         };
-        let sympathetic = (0..MAX_SYMPATHETIC)
+        let sympathetic = (0..SYMPATHETIC_SLOTS)
             .map(|_| Sympathetic {
                 string: WaveguideString::new(f_int),
                 node: ModalNode::default(),
@@ -648,12 +651,38 @@ impl Engine {
 
     /// Retunes sympathetic string `i` to `ratio` times the pitch it was
     /// placed at (a Follow or Root glide, per sub-block). `true` if the
-    /// ratio had to be clamped.
+    /// ratio had to be clamped (counted in `parameter_clamps`).
     pub fn set_sympathetic_pitch(&mut self, i: usize, ratio: f64) -> bool {
-        match self.sympathetic.get_mut(i) {
+        let clamped = match self.sympathetic.get_mut(i).filter(|_| i < MAX_SYMPATHETIC) {
             Some(sym) if sym.active => sym.string.set_pitch_ratio(ratio),
             _ => false,
+        };
+        self.stats.parameter_clamps += u32::from(clamped);
+        clamped
+    }
+
+    /// Re-places sympathetic string `i` at `spec` (review R1: a retune the
+    /// string's nut-side read can't reach): the string that was there
+    /// moves to its twin slot and fades out over `SYMPATHETIC_FADE_S`,
+    /// keeping its node and segment, while a new one starts at rest on the
+    /// new pitch and fills from the bridge. A twin still fading from the
+    /// last re-placement is cut.
+    pub fn replace_sympathetic(&mut self, i: usize, spec: SympatheticSpec) {
+        if i >= MAX_SYMPATHETIC {
+            return;
         }
+        let twin = i + MAX_SYMPATHETIC;
+        if self.sympathetic[i].active && self.sympathetic[i].fade == 0 {
+            self.sympathetic.swap(i, twin);
+            let samples = (SYMPATHETIC_FADE_S * self.config.sample_rate)
+                .ceil()
+                .max(1.0);
+            let old = &mut self.sympathetic[twin];
+            old.string.set_fade(1e-3f64.powf(1.0 / samples));
+            old.fade = samples as u32;
+        }
+        self.sympathetic[i].active = false;
+        self.set_sympathetic(i, Some(spec));
     }
 
     /// Whether sympathetic string `i` is placed (and not fading out).
@@ -1370,7 +1399,7 @@ impl Engine {
             }
         }
 
-        let mut seg_in = [(0.0, 0.0); MAX_SYMPATHETIC];
+        let mut seg_in = [(0.0, 0.0); SYMPATHETIC_SLOTS];
         for (sym, seg_in) in self.sympathetic.iter_mut().zip(&mut seg_in) {
             if sym.active {
                 *seg_in = sym.segment.begin();
