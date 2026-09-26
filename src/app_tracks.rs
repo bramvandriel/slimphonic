@@ -1264,7 +1264,8 @@ mod app_instrument_flow_tests {
             .luthier_readouts()
             .expect("readouts published after process");
         assert_eq!(readout.voices, 1);
-        assert_eq!(readout.max_voices, 16);
+        assert!((8..=16).contains(&readout.voice_cap), "{readout:?}");
+        assert_eq!(readout.hard_cuts, 0);
         assert!(readout.budget_used_ns > 0.0 && readout.budget_used_ns < readout.budget_ns);
     }
 

@@ -128,11 +128,15 @@ fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
     worst
 }
 
-/// Test 14 (plan 3's smoothing): sweeping every phase-1 parameter across
-/// a held (or, for Release, a releasing) note, as host automation in
-/// 64-sample steps from its minimum to its maximum over one second,
-/// produces no sample-to-sample step more than 6 dB above the local
-/// envelope.
+/// Test 14 (plan 3's smoothing): sweeping every parameter across a held
+/// (or, for Release, a releasing) note, as host automation in 64-sample
+/// steps from its minimum to its maximum over one second, produces no
+/// sample-to-sample step more than 6 dB above the local envelope. Only
+/// Damping, Brightness, Release and Output reach a held note so far; the
+/// rest (Tuning, Stiffness, the pick pair, Dynamics, Mechanics, Budget)
+/// apply from the next note, so their sweeps only prove they don't
+/// disturb one. Position and bend sweeps join when those reach a held
+/// note.
 #[test]
 fn test_14_parameter_sweeps_do_not_zipper() {
     for p in PARAMS {
@@ -191,12 +195,202 @@ fn a_seventeenth_note_steals_the_oldest() {
         );
         if open_budget {
             assert_eq!(r.voices, POLYPHONY);
+            assert_eq!(r.voice_cap, POLYPHONY);
         } else {
             assert!(r.voices >= 8 && r.voices < POLYPHONY);
             assert!(r.budget_used_ns <= r.budget_ns);
+            assert_eq!(r.voices, r.voice_cap, "the cap is what the budget holds");
         }
+        assert_eq!(r.hard_cuts, 0);
         assert!(out.iter().all(|v| v.is_finite()));
     }
+}
+
+/// Plan 22 queue item 1: a 10-note chord in one block on top of 11
+/// sounding voices steals every voice it needs without cutting one short
+/// (there are POLYPHONY spare slots for fades); only a pile-up of more
+/// than that within one fade is cut, and every cut is counted.
+#[test]
+fn a_ten_note_chord_over_sounding_voices_never_hard_cuts() {
+    let mut inst = Instrument::new();
+    inst.activate(FS, 256);
+    for (i, key) in (40u8..51).enumerate() {
+        inst.note_on(key, V100, (i * 40) as u32);
+    }
+    render(&mut inst, 2_048);
+    assert_eq!(inst.readouts().voices, 11);
+    for key in 60u8..70 {
+        inst.note_on(key, V100, 100);
+    }
+    let out = render(&mut inst, 4_096);
+    let r = inst.readouts();
+    println!("after the chord: voices {} of {}", r.voices, r.voice_cap);
+    assert_eq!(r.hard_cuts, 0);
+    assert!(out.iter().all(|v| v.is_finite()));
+
+    // Three 16-note chords in one block: 48 note-ons against 32 slots.
+    let mut inst = Instrument::new();
+    inst.set_budget_ns_at_48k(1e9);
+    inst.activate(FS, 256);
+    for chord in 0..3u8 {
+        for key in 0..16u8 {
+            inst.note_on(30 + chord * 20 + key, V100, 10);
+        }
+    }
+    render(&mut inst, 1_024);
+    let r = inst.readouts();
+    assert_eq!(r.voices, POLYPHONY);
+    assert_eq!(r.hard_cuts, 16, "32 stolen within one fade, 16 spares");
+}
+
+/// The budget is a share of a core: at 4x the rate a voice costs 4x the
+/// share, so fewer fit, and the readout's cap says so. The Budget
+/// parameter moves it.
+#[test]
+fn the_voice_cap_follows_the_budget_and_the_rate() {
+    let cap = |rate: f64, budget: Option<f64>| {
+        let mut inst = Instrument::new();
+        if let Some(b) = budget {
+            inst.set_param_now(params::BUDGET, b);
+        }
+        inst.activate(rate, 256);
+        inst.readouts().voice_cap
+    };
+    let (c48, c96, c192) = (
+        cap(48_000.0, None),
+        cap(96_000.0, None),
+        cap(192_000.0, None),
+    );
+    println!("voice cap at the default budget: 48k {c48}, 96k {c96}, 192k {c192}");
+    assert!(c48 > c96 && c96 > c192 && c192 >= 1);
+    assert!(cap(192_000.0, Some(6_000.0)) > c192);
+    assert_eq!(cap(48_000.0, Some(6_000.0)), POLYPHONY);
+}
+
+/// CLAP note addressing (plan 22 queue item 5): with note ids, a
+/// note-off releases only its own note, so two overlapping notes of the
+/// same key on different channels don't release each other; a choke
+/// stops only what it addresses; `-1` fields are wildcards.
+#[test]
+fn note_offs_and_chokes_address_only_their_notes() {
+    use physmod_core::instrument::NoteMatch;
+    let mut inst = Instrument::new();
+    inst.activate(FS, 256);
+    inst.note_on_with(60, 0, Some(1), V100, 0);
+    inst.note_on_with(64, 0, Some(2), V100, 0);
+    inst.note_on_with(67, 1, Some(3), V100, 0);
+    render(&mut inst, 1_024);
+    assert_eq!(inst.readouts().voices, 3);
+    // A note-off for an id that isn't sounding: nothing.
+    inst.note_off_matching(
+        NoteMatch {
+            note_id: Some(9),
+            ..NoteMatch::all()
+        },
+        0,
+    );
+    // Choke key 64 only.
+    inst.choke(NoteMatch::key(64), 0);
+    render(&mut inst, 1_024);
+    assert_eq!(inst.readouts().voices, 2);
+    // Channel wildcard vs channel 0: only channel 1's note is left alone.
+    inst.choke(
+        NoteMatch {
+            channel: Some(0),
+            ..NoteMatch::all()
+        },
+        0,
+    );
+    render(&mut inst, 1_024);
+    assert_eq!(inst.readouts().voices, 1);
+
+    // Re-plucking a key stops its previous note (one string per key), and
+    // the first note's own note-off then leaves the new one ringing.
+    let mut inst = Instrument::new();
+    inst.activate(FS, 256);
+    inst.note_on_with(60, 0, Some(1), V100, 0);
+    inst.note_on_with(60, 0, Some(2), V100, 100);
+    inst.note_off_matching(
+        NoteMatch {
+            note_id: Some(1),
+            ..NoteMatch::key(60)
+        },
+        200,
+    );
+    let before = render(&mut inst, 4_800);
+    let later = render(&mut inst, 9_600);
+    assert_eq!(inst.readouts().voices, 1);
+    assert!(
+        peak(&later) > 0.5 * peak(&before[2_400..]),
+        "note 2 rings on, undamped"
+    );
+}
+
+/// Plan 3: a transport start restarts the note seeds, so the same phrase
+/// played after each of two starts renders the same (Mechanics on) even
+/// though other notes were played in between. (Each take ends with the
+/// body rung down to exact zero — the block-end flushes — so only the
+/// seeds can differ.) Without the start, the seeds run on and it
+/// differs.
+#[test]
+fn a_transport_start_reseeds_the_notes() {
+    use physmod_core::instrument::NoteMatch;
+    let silence = |inst: &mut Instrument| {
+        inst.choke(NoteMatch::all(), 0);
+        render(inst, 20 * 48_000);
+    };
+    let take = |inst: &mut Instrument, start: bool| {
+        if start {
+            inst.transport_started(0);
+        }
+        inst.note_on(52, 0.7, 3);
+        let out = render(inst, 9_600);
+        silence(inst);
+        out
+    };
+    let mut inst = Instrument::new();
+    inst.activate(FS, 256);
+    let a = take(&mut inst, true);
+    for replay_start in [true, false] {
+        inst.note_on(70, 1.0, 0);
+        inst.note_on(71, 1.0, 0);
+        render(&mut inst, 9_600);
+        silence(&mut inst);
+        let b = take(&mut inst, replay_start);
+        assert!(a.iter().any(|v| *v != 0.0));
+        let same = a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits());
+        assert_eq!(same, replay_start, "reseeded: {replay_start}");
+    }
+}
+
+/// Plan 5 / queue item 4: a finite per-voice guard trip fades the voice
+/// over 5 ms (no click), where it used to be cut; the network is left
+/// alone.
+#[test]
+fn a_guard_trip_fades_the_voice() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::MECHANICS, 0.0);
+    inst.activate(FS, 64);
+    inst.note_on(57, V100, 0);
+    render(&mut inst, 4_800);
+    inst.kick_a_voice(50.0);
+    let out = render(&mut inst, 2_048);
+    let r = inst.readouts();
+    assert_eq!(r.engine.runaway_voices, 1);
+    assert_eq!(r.engine.network_resets, 0);
+    assert_eq!(r.voices, 0, "the voice is gone after its fade");
+    assert!(out.iter().all(|v| v.is_finite()));
+    // Faded, not cut: the output dies away over a few ms, not in one step.
+    let peak_all = peak(&out);
+    let last = out
+        .iter()
+        .rposition(|v| v.abs() > 1e-3 * peak_all as f32)
+        .unwrap();
+    let first = out
+        .iter()
+        .position(|v| v.abs() > 0.5 * peak_all as f32)
+        .unwrap();
+    assert!(last > first + (0.002 * FS) as usize, "{first}..{last}");
 }
 
 /// Re-plucking a sounding key replaces it (one string per key).

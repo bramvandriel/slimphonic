@@ -21,9 +21,11 @@ use crate::fdtd_string::{FdtdString, StringParams};
 use crate::spread::Spread;
 use crate::waveguide_string::WaveguideString;
 
-/// Voice slots: the instrument's 16 voices plus 4 for stolen voices that
-/// are still fading out.
-pub const MAX_VOICES: usize = 20;
+/// Voice slots: the instrument's 16 voices plus as many again for stolen
+/// voices that are still fading out, so even a 16-note chord landing on
+/// 16 sounding voices in one block steals without cutting (32 still fits
+/// the `u32` onsets mask).
+pub const MAX_VOICES: usize = 32;
 pub const MAX_STRINGS: usize = 3;
 /// A released voice whose strings hold less than this is retired (J).
 const SILENCE_J: f64 = 1e-14;
@@ -277,7 +279,8 @@ impl StringSlot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineStats {
     pub bow: BowStats,
-    /// Per-voice guard trips (the voice was reset).
+    /// Per-voice guard trips (the voice faded out over 5 ms, or was cut
+    /// if its energy was no longer finite).
     pub runaway_voices: u32,
     /// Per-instance guard trips: a non-finite value reached the shared
     /// bridge and the whole network was reset.
@@ -318,7 +321,11 @@ pub struct Engine {
     dc_x1: f64,
     dc_y1: f64,
     dc_r: f64,
+    /// Note-on order (voice ages); only `reset` restarts it.
     note_counter: u64,
+    /// Seeds the per-note RNGs; restarts on `reset` and `reseed` (a
+    /// transport start), so a render from there is reproducible.
+    seed_counter: u64,
     guard_phase: usize,
     guards: [RunawayGuard; MAX_VOICES],
     stats: EngineStats,
@@ -375,6 +382,7 @@ impl Engine {
             dc_y1: 0.0,
             dc_r: (-2.0 * std::f64::consts::PI * DC_BLOCK_HZ / config.sample_rate).exp(),
             note_counter: 0,
+            seed_counter: 0,
             guard_phase: 0,
             guards: [RunawayGuard::default(); MAX_VOICES],
             stats: EngineStats::default(),
@@ -402,6 +410,7 @@ impl Engine {
         self.voice_released[voice] = false;
         self.voice_fade[voice] = 0;
         self.note_counter += 1;
+        self.seed_counter += 1;
         self.voice_age[voice] = self.note_counter;
         let k = self.k;
         let (u_v, _) = self.vertical.displacement();
@@ -431,7 +440,7 @@ impl Engine {
             }
             slot.secondary.configure(&p, note.position);
             let strength = note.strength[s];
-            let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.note_counter;
+            let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.seed_counter;
             slot.exciter = match note.exciter {
                 ExciterSpec::Hammer(h) => Exciter::Hammer(Hammer::new(
                     &HammerParams {
@@ -574,7 +583,8 @@ impl Engine {
         }
     }
 
-    /// Frees a voice at once (no fade): a guard trip or a hard steal.
+    /// Frees a voice at once (no fade): a non-finite guard trip or a
+    /// hard steal.
     pub fn kill_voice(&mut self, voice: usize) {
         for s in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
             s.active = false;
@@ -730,12 +740,35 @@ impl Engine {
         }
     }
 
+    /// Test hook: a finite force no exciter accounts for, so the voice's
+    /// energy balance fails at the next guard check.
+    #[doc(hidden)]
+    pub fn kick_voice(&mut self, voice: usize, force: f64) {
+        if let Some(slot) = self.voice_slots_mut(voice).next() {
+            match slot.model {
+                StringModel::Fdtd => {
+                    let spread = slot.spread;
+                    slot.fdtd.apply_force(&spread, force);
+                }
+                StringModel::Waveguide => slot.wave.apply_force(force),
+            }
+        }
+    }
+
     /// Everything back to rest, as after `new` (a host's `reset`). Never
     /// allocates.
     pub fn reset(&mut self) {
         self.reset_state();
         self.note_counter = 0;
+        self.seed_counter = 0;
         self.guard_phase = 0;
+    }
+
+    /// Restarts the note seeds without touching the sound (a transport
+    /// start, plan 3): notes from here draw the same noise as they did
+    /// from the last start.
+    pub fn reseed(&mut self) {
+        self.seed_counter = 0;
     }
 
     /// The per-instance guard's action: every voice, node and the
@@ -951,10 +984,13 @@ impl Engine {
             } else {
                 self.guards[voice].check(stored)
             };
-            // A trip resets the voice; a released voice that has rung out
-            // retires.
+            // A trip fades the voice out over the steal fade (plan 5); a
+            // non-finite one can't be faded and is cut, as is a released
+            // voice that has rung out.
             let rung_out = self.voice_released[voice] && !exciting && stored < SILENCE_J;
-            if tripped || rung_out {
+            if tripped && stored.is_finite() {
+                self.fade_voice(voice);
+            } else if tripped || rung_out {
                 self.kill_voice(voice);
             }
         }

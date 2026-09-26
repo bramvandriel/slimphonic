@@ -2,12 +2,11 @@
 //!
 //! Ids are laid out per object slot, so automation bound by id survives
 //! adding and removing objects, and the blocks are reserved now even
-//! though phase 1 exposes only the first excited string's knobs and
-//! Output:
+//! though only the first excited string's knobs exist so far:
 //!
 //! | ids            | block                                          |
 //! |----------------|------------------------------------------------|
-//! | 0..=99         | global strip (Output, Root, Tempered/Just, ...) |
+//! | 0..=99         | global strip (Output, ...); 20.. its Workshop  |
 //! | 100..=199      | vibrato                                        |
 //! | 200..=299      | cabinet                                        |
 //! | 1000 + 100 s   | excited string slot s (0..3)                   |
@@ -15,9 +14,12 @@
 //! | 3000 + 100 s   | rattle slot s (0..8)                           |
 //! | 4000 + 100 s   | mic slot s (0..2)                              |
 //!
-//! Inside an excited-string block the offsets follow plan 13's pane: 0-3
-//! the String row, 4-5 the exciter knobs, 6 Dynamics, 7 Key follow, 8
-//! Release, 9 Mechanics, 10.. the Workshop tier, 40.. the Key/Vel pairs.
+//! Inside an excited-string block: 0-3 the String row, 4 the exciter
+//! type, 6 Dynamics, 7 Key follow, 8 Release, 9 Mechanics, 10.. the
+//! Workshop tier, 40.. the Key/Vel pairs. Every exciter type has its own
+//! pair of knob ids in the Workshop range (20-31), so automation bound to
+//! Protrusion never turns into Hardness when the exciter changes; the
+//! pane shows whichever pair is active.
 
 /// One parameter, in the unit the knob shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,9 +33,71 @@ pub struct ParamSpec {
     pub unit: &'static str,
     /// Knob travel is logarithmic in the value.
     pub log: bool,
+    /// A choice (a pill row): integer values `min..=max`, one label each.
+    pub labels: &'static [&'static str],
+}
+
+impl ParamSpec {
+    const fn knob(
+        id: u32,
+        name: &'static str,
+        range: (f64, f64),
+        default: f64,
+        unit: &'static str,
+        log: bool,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            min: range.0,
+            max: range.1,
+            default,
+            unit,
+            log,
+            labels: &[],
+        }
+    }
+
+    #[allow(dead_code)] // the first choices arrive with the exciter type
+    const fn choice(
+        id: u32,
+        name: &'static str,
+        labels: &'static [&'static str],
+        default: f64,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            min: 0.0,
+            max: labels.len() as f64 - 1.0,
+            default,
+            unit: "",
+            log: false,
+            labels,
+        }
+    }
+
+    pub fn is_choice(&self) -> bool {
+        !self.labels.is_empty()
+    }
+
+    /// The label of a choice's value (rounded to its step).
+    pub fn label(&self, value: f64) -> Option<&'static str> {
+        if !value.is_finite() {
+            return None;
+        }
+        let i = value.round().clamp(self.min, self.max) as usize;
+        self.labels.get(i).copied()
+    }
 }
 
 pub const OUTPUT: u32 = 0;
+/// First id of the global strip's Workshop tier.
+pub const GLOBAL_WORKSHOP: u32 = 20;
+/// The CPU budget: ns of audio-thread time per host sample at 48 kHz
+/// (plan 21.1), the same share of a core at any host rate.
+pub const BUDGET: u32 = GLOBAL_WORKSHOP;
+
 /// First excited string's block (slot 0).
 pub const STRING_0: u32 = 1000;
 pub const TUNING: u32 = STRING_0;
@@ -41,107 +105,50 @@ pub const DAMPING: u32 = STRING_0 + 1;
 pub const BRIGHTNESS: u32 = STRING_0 + 2;
 /// A knob position 0..1, not B itself: see [`stiffness_from_knob`].
 pub const STIFFNESS: u32 = STRING_0 + 3;
-pub const PROTRUSION: u32 = STRING_0 + 4;
-pub const PICK_STIFFNESS: u32 = STRING_0 + 5;
 pub const DYNAMICS: u32 = STRING_0 + 6;
-/// Reserved: Key follow is fixed at 0 in phase 1.
+/// Reserved: Key follow is fixed at 0 so far.
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
+/// The pick's knob pair (Workshop range, see the module doc).
+pub const PROTRUSION: u32 = STRING_0 + 20;
+pub const PICK_STIFFNESS: u32 = STRING_0 + 21;
 
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
 pub const PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        id: TUNING,
-        name: "Tuning",
-        min: -24.0,
-        max: 24.0,
-        default: 0.0,
-        unit: "st",
-        log: false,
-    },
-    ParamSpec {
-        id: DAMPING,
-        name: "Damping",
-        min: 0.2,
-        max: 30.0,
-        default: 4.0,
-        unit: "s",
-        log: true,
-    },
-    ParamSpec {
-        id: BRIGHTNESS,
-        name: "Brightness",
-        min: 0.0,
-        max: 1.0,
-        default: 0.6,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: STIFFNESS,
-        name: "Stiffness",
-        min: 0.0,
-        max: 1.0,
-        default: STIFFNESS_DEFAULT_KNOB,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: PROTRUSION,
-        name: "Protrusion",
-        min: 0.5,
-        max: 6.0,
-        default: 2.0,
-        unit: "mm",
-        log: false,
-    },
-    ParamSpec {
-        id: PICK_STIFFNESS,
-        name: "Pick stiffness",
-        min: 200.0,
-        max: 5_000.0,
-        default: 1_500.0,
-        unit: "N/m",
-        log: true,
-    },
-    ParamSpec {
-        id: DYNAMICS,
-        name: "Dynamics",
-        min: 0.0,
-        max: 1.0,
-        default: 0.6,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: RELEASE,
-        name: "Release",
-        min: 0.0,
-        max: 1.0,
-        default: 0.5,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: MECHANICS,
-        name: "Mechanics",
-        min: 0.0,
-        max: 1.0,
-        default: 0.25,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: OUTPUT,
-        name: "Output",
-        min: -24.0,
-        max: 12.0,
-        default: 0.0,
-        unit: "dB",
-        log: false,
-    },
+    ParamSpec::knob(TUNING, "Tuning", (-24.0, 24.0), 0.0, "st", false),
+    ParamSpec::knob(DAMPING, "Damping", (0.2, 30.0), 4.0, "s", true),
+    ParamSpec::knob(BRIGHTNESS, "Brightness", (0.0, 1.0), 0.6, "", false),
+    ParamSpec::knob(
+        STIFFNESS,
+        "Stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::knob(DYNAMICS, "Dynamics", (0.0, 1.0), 0.6, "", false),
+    ParamSpec::knob(RELEASE, "Release", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::knob(MECHANICS, "Mechanics", (0.0, 1.0), 0.25, "", false),
+    ParamSpec::knob(PROTRUSION, "Protrusion", (0.5, 6.0), 2.0, "mm", false),
+    ParamSpec::knob(
+        PICK_STIFFNESS,
+        "Pick stiffness",
+        (200.0, 5_000.0),
+        1_500.0,
+        "N/m",
+        true,
+    ),
+    ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
+    ParamSpec::knob(
+        BUDGET,
+        "Budget",
+        (300.0, 6_000.0),
+        crate::cost::DEFAULT_BUDGET_NS_AT_48K,
+        "ns",
+        true,
+    ),
 ];
 
 /// The Stiffness knob's (inharmonicity B at A4) default position and the
@@ -181,6 +188,16 @@ pub fn spec(id: u32) -> Option<&'static ParamSpec> {
     PARAMS.iter().find(|p| p.id == id)
 }
 
+/// Clamps `value` into `spec`'s range, rounding a choice to its step;
+/// `None` for a non-finite value.
+pub fn sanitize(spec: &ParamSpec, value: f64) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let v = value.clamp(spec.min, spec.max);
+    Some(if spec.is_choice() { v.round() } else { v })
+}
+
 /// Values for every parameter, indexed like [`PARAMS`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParamValues(pub [f64; PARAMS.len()]);
@@ -196,11 +213,12 @@ impl ParamValues {
         index_of(id).map_or(0.0, |i| self.0[i])
     }
 
-    /// Sets `id`, clamped to its range; non-finite values are ignored.
+    /// Sets `id`, clamped to its range (a choice rounded to its step);
+    /// non-finite values are ignored.
     pub fn set(&mut self, id: u32, value: f64) {
         if let Some(i) = index_of(id) {
-            if value.is_finite() {
-                self.0[i] = value.clamp(PARAMS[i].min, PARAMS[i].max);
+            if let Some(v) = sanitize(&PARAMS[i], value) {
+                self.0[i] = v;
             }
         }
     }
@@ -215,6 +233,11 @@ mod tests {
         for (i, p) in PARAMS.iter().enumerate() {
             assert!(p.min <= p.default && p.default <= p.max, "{}", p.name);
             assert!(PARAMS[i + 1..].iter().all(|q| q.id != p.id), "{}", p.name);
+            assert!(
+                PARAMS[i + 1..].iter().all(|q| q.name != p.name),
+                "{}",
+                p.name
+            );
         }
         let mut v = ParamValues::default();
         v.set(DAMPING, 1e9);

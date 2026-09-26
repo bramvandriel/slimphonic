@@ -2964,10 +2964,14 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.readouts
                 .set_luthier(ok.then_some(crate::plugin_readouts::LuthierReadout {
                     voices: r.voices,
-                    max_voices: r.max_voices,
+                    voice_cap: r.voice_cap,
                     budget_used_ns: r.budget_used_ns,
                     budget_ns: r.budget_ns,
                     events_dropped: r.events_dropped,
+                    runaway_voices: r.runaway_voices,
+                    network_resets: r.network_resets,
+                    fdtd_fallbacks: r.fdtd_fallbacks,
+                    hard_cuts: r.hard_cuts,
                 }));
         }
 

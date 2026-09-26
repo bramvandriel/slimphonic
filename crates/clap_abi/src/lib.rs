@@ -441,7 +441,9 @@ pub const CLAP_EXT_LUTHIER_READOUTS: &[u8] = b"com.slimphonic.luthier.readouts\0
 pub struct ClapLuthierReadouts {
     pub size: u32,
     pub voices: u32,
-    pub max_voices: u32,
+    /// How many voices of the current patch the CPU budget holds at the
+    /// host's rate (the "of n" the panel shows).
+    pub voice_cap: u32,
     pub budget_used_ns: f32,
     pub budget_ns: f32,
     /// Voices reset by the per-voice energy guard since activation.
@@ -452,6 +454,8 @@ pub struct ClapLuthierReadouts {
     pub fdtd_fallbacks: u32,
     /// Note/param events a block could not queue (more than its capacity).
     pub events_dropped: u32,
+    /// Stolen voices cut short instead of faded (every spare slot busy).
+    pub hard_cuts: u32,
 }
 
 impl ClapLuthierReadouts {

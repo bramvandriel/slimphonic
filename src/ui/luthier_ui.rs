@@ -8,7 +8,8 @@
 //! - "Play": Protrusion, Pick stiffness, Dynamics, Release, and Mechanics
 //!   as a small fifth knob (plan 13);
 //! - "Output": the Output knob and the engine readouts (voices sounding
-//!   and the CPU budget, from `com.slimphonic.luthier.readouts`).
+//!   of the budget's cap, the CPU budget, and the safety counters, from
+//!   `com.slimphonic.luthier.readouts`).
 //!
 //! Controls are found by name, the plugin's `clap.params` names. No
 //! preset bar yet (phase 6 shares TriadicSynth's).
@@ -246,7 +247,7 @@ pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String,
                 0.0
             };
             (
-                format!("voices {}/{}", r.voices, r.max_voices),
+                format!("voices {} of {}", r.voices, r.voice_cap),
                 format!("CPU budget {:.0} %", fraction * 100.0),
                 fraction,
             )
@@ -254,6 +255,32 @@ pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String,
         None => ("voices -".to_string(), "CPU budget -".to_string(), 0.0),
     }
 }
+
+/// The engine's safety counters, one small line (plan 12): voices the
+/// energy guard faded, whole-network resets, notes the FDTD grid sent to
+/// the waveguide, steals cut short. All zero in normal playing.
+pub(crate) fn counters_line(readout: Option<LuthierReadout>) -> String {
+    let r = readout.unwrap_or_default();
+    let n = |v: u32| {
+        if v > 9_999 {
+            "9999+".to_string()
+        } else {
+            v.to_string()
+        }
+    };
+    format!(
+        "guard {}  reset {}  fallback {}  cut {}",
+        n(r.runaway_voices),
+        n(r.network_resets),
+        n(r.fdtd_fallbacks),
+        n(r.hard_cuts)
+    )
+}
+
+/// The widest text each readout line can ever show, so a live value
+/// never resizes the pane the window was sized from.
+const WIDEST_READOUTS: [&str; 2] = ["voices 16 of 16", "CPU budget 200 %"];
+const WIDEST_COUNTERS: &str = "guard 9999+  reset 9999+  fallback 9999+  cut 9999+";
 
 fn output_pane_contents(
     ui: &mut egui::Ui,
@@ -267,24 +294,23 @@ fn output_pane_contents(
             if let Some(control) = find(controls, OUTPUT_KNOB.param) {
                 knob_column(ui, &OUTPUT_KNOB, control, salt);
             }
-            // As wide as the widest readout it can ever show, so a live
-            // value never resizes the pane the window was sized from.
-            let widest = |ui: &egui::Ui| {
-                ["voices 16/16", "CPU budget 200 %"]
-                    .iter()
-                    .map(|t| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                t.to_string(),
-                                egui::TextStyle::Body.resolve(ui.style()),
-                                egui::Color32::WHITE,
-                            )
-                            .size()
-                            .x
-                    })
-                    .fold(0.0f32, f32::max)
+            let text_width = |ui: &egui::Ui, text: &str, style: egui::TextStyle| {
+                ui.painter()
+                    .layout_no_wrap(
+                        text.to_string(),
+                        style.resolve(ui.style()),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x
             };
-            let width = widest(ui);
+            let width = WIDEST_READOUTS
+                .iter()
+                .map(|t| text_width(ui, t, egui::TextStyle::Body))
+                .fold(
+                    text_width(ui, WIDEST_COUNTERS, egui::TextStyle::Small),
+                    f32::max,
+                );
             let desired = egui::vec2(width, ui.available_height());
             ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Min), |ui| {
                 let (voices, budget, fraction) = readout_lines(readout);
@@ -304,6 +330,7 @@ fn output_pane_contents(
                     BRASS
                 };
                 painter.rect_filled(filled, 2.0, fill);
+                ui.label(egui::RichText::new(counters_line(readout)).small());
             });
         });
     });
@@ -448,10 +475,14 @@ mod tests {
     fn readouts_do_not_resize_the_panel() {
         let r = LuthierReadout {
             voices: 16,
-            max_voices: 16,
+            voice_cap: 16,
             budget_used_ns: 1_500.0,
             budget_ns: 1_200.0,
-            events_dropped: 0,
+            runaway_voices: 123_456,
+            network_resets: 20_000,
+            fdtd_fallbacks: 9_999,
+            hard_cuts: 10_000,
+            ..LuthierReadout::default()
         };
         assert_eq!(laid_out_size(900.0, None), laid_out_size(900.0, Some(r)));
     }
@@ -472,14 +503,45 @@ mod tests {
     fn readout_lines_show_voices_and_budget() {
         let r = LuthierReadout {
             voices: 3,
-            max_voices: 16,
+            voice_cap: 11,
             budget_used_ns: 600.0,
             budget_ns: 1_200.0,
-            events_dropped: 0,
+            hard_cuts: 2,
+            ..LuthierReadout::default()
         };
+        assert_eq!(
+            counters_line(Some(r)),
+            "guard 0  reset 0  fallback 0  cut 2"
+        );
         let (voices, budget, fraction) = readout_lines(Some(r));
-        assert_eq!(voices, "voices 3/16");
+        assert_eq!(voices, "voices 3 of 11");
         assert_eq!(budget, "CPU budget 50 %");
         assert_eq!(fraction, 0.5);
+    }
+
+    /// StyleGuide's TriadicSynth lesson: measure the panel on the exact
+    /// path the app takes, with a real loaded Luthier's controls (not the
+    /// fixture above), so a control the fixture lacks can't hide a
+    /// ballooning layout. Every knob the panel looks up must exist.
+    #[test]
+    fn measured_size_with_the_real_plugin_is_finite_and_sane() {
+        let ctx = egui::Context::default();
+        let mut app = crate::SlimphonicApp::new(ctx, None, None);
+        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
+        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        for knob in STRING_KNOBS.iter().chain(&PLAY_KNOBS).chain([&OUTPUT_KNOB]) {
+            assert!(
+                find(&handle.controls, knob.param).is_some(),
+                "the plugin has no '{}'",
+                knob.param
+            );
+        }
+        let size = measure_panel_size(&handle.controls);
+        assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
+        assert!(size.x > 300.0 && size.x < 1200.0, "{size:?}");
+        assert!(size.y > 40.0 && size.y < 400.0, "{size:?}");
     }
 }

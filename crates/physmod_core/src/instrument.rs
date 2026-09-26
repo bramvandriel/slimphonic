@@ -63,12 +63,52 @@ const FORCE_TO_OUTPUT: f64 = 1.75;
 /// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak.
 const OUTPUT_CALIBRATION: f64 = 0.0400;
 
+/// Which sounding notes a note-off or choke addresses (CLAP's rule: each
+/// `None` is a wildcard, `-1` on the wire).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoteMatch {
+    pub key: Option<u8>,
+    pub channel: Option<i16>,
+    pub note_id: Option<i32>,
+}
+
+impl NoteMatch {
+    /// Every note on `key`, whatever its channel and id.
+    pub fn key(key: u8) -> Self {
+        Self {
+            key: Some(key),
+            ..Self::default()
+        }
+    }
+
+    /// Every note.
+    pub fn all() -> Self {
+        Self::default()
+    }
+
+    fn matches(&self, v: &Voice) -> bool {
+        v.key.is_some()
+            && self.key.is_none_or(|k| v.key == Some(k))
+            && self.channel.is_none_or(|c| v.channel == c)
+            && self.note_id.is_none_or(|id| v.note_id == Some(id))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Event {
-    NoteOn { key: u8, velocity: f64 },
-    NoteOff { key: u8 },
-    AllNotesOff,
-    Param { id: u32, value: f64 },
+    NoteOn {
+        key: u8,
+        channel: i16,
+        note_id: Option<i32>,
+        velocity: f64,
+    },
+    NoteOff(NoteMatch),
+    Choke(NoteMatch),
+    Param {
+        id: u32,
+        value: f64,
+    },
+    Reseed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,16 +122,24 @@ struct Timed {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Readouts {
     pub voices: usize,
+    /// How many voices of the current patch fit the budget at this host
+    /// rate (1..=POLYPHONY): what "n of" means in the panel.
+    pub voice_cap: usize,
     pub budget_used_ns: f64,
     pub budget_ns: f64,
     pub engine: EngineStats,
     pub events_dropped: u32,
+    /// Stolen voices cut short because every spare slot was still fading
+    /// (a pile-up of more than POLYPHONY note-ons within 5 ms).
+    pub hard_cuts: u32,
 }
 
 /// Per-voice state the instrument keeps beside the engine's.
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     key: Option<u8>,
+    channel: i16,
+    note_id: Option<i32>,
     cost_ns: f64,
     string: StringParams,
     /// Brightness offset this note's velocity added.
@@ -105,6 +153,8 @@ impl Default for Voice {
     fn default() -> Self {
         Self {
             key: None,
+            channel: 0,
+            note_id: None,
             cost_ns: 0.0,
             string: defaults::init_string(220.0),
             brightness_offset: 0.0,
@@ -134,8 +184,6 @@ pub struct Instrument {
     seq: u32,
     scrape_counter: u64,
     sub_phase: usize,
-    /// CPU budget, ns per host sample at 48 kHz (plan 21.1).
-    budget_at_48k: f64,
     readouts: Readouts,
 }
 
@@ -166,9 +214,8 @@ impl Instrument {
             seq: 0,
             scrape_counter: 0,
             sub_phase: 0,
-            budget_at_48k: cost::DEFAULT_BUDGET_NS_AT_48K,
             readouts: Readouts {
-                budget_ns: cost::budget_ns(cost::DEFAULT_BUDGET_NS_AT_48K, sample_rate),
+                budget_ns: cost::budget_ns(params.get(params::BUDGET), sample_rate),
                 ..Readouts::default()
             },
         }
@@ -184,19 +231,32 @@ impl Instrument {
     /// (so a render from here is reproducible, test 8). `_max_block` is
     /// accepted for the plugin API: nothing here is sized by it.
     pub fn activate(&mut self, sample_rate: f64, _max_block: usize) {
-        let (params, budget) = (self.params, self.budget_at_48k);
-        *self = Self::build(sample_rate.max(8_000.0), params);
-        self.budget_at_48k = budget;
+        *self = Self::build(sample_rate.max(8_000.0), self.params);
         self.snap_smoothing();
+        self.readouts.voice_cap = self.voice_cap();
     }
 
-    /// The CPU budget in ns per host sample at 48 kHz (scaled to the
-    /// host rate). New notes steal the oldest voices to stay inside it;
-    /// one voice always plays.
+    /// Sets the CPU budget (the *Budget* parameter, clamped to its range)
+    /// in ns per host sample at 48 kHz, scaled to the host rate. New notes
+    /// steal the oldest voices to stay inside it; one voice always plays.
     pub fn set_budget_ns_at_48k(&mut self, ns: f64) {
-        if ns.is_finite() && ns > 0.0 {
-            self.budget_at_48k = ns;
-        }
+        self.params.set(params::BUDGET, ns);
+    }
+
+    fn budget_ns(&self) -> f64 {
+        cost::budget_ns(self.params.get(params::BUDGET), self.sample_rate)
+    }
+
+    /// What one note of the current patch costs (ns per host sample).
+    fn patch_price(&self) -> f64 {
+        cost::voice_ns(1, 0, false)
+    }
+
+    /// How many voices of the current patch the budget holds at this rate
+    /// (at least the one that always plays, at most POLYPHONY).
+    fn voice_cap(&self) -> usize {
+        let room = (self.budget_ns() - cost::NETWORK_NS) / self.patch_price();
+        (room.floor().max(1.0) as usize).min(POLYPHONY)
     }
 
     /// Silences everything and restarts the note counter (a host's
@@ -253,25 +313,66 @@ impl Instrument {
     /// Queues a note-on for the next `process`, `frame_offset` samples in.
     /// `velocity` is 0..1 (CLAP's scale); 0 is a note-off.
     pub fn note_on(&mut self, key: u8, velocity: f64, frame_offset: u32) {
+        self.note_on_with(key, 0, None, velocity, frame_offset);
+    }
+
+    /// A note-on carrying CLAP's channel and note id, so a later note-off
+    /// or choke can address this note alone (`note_id` `None` = the host
+    /// gave none).
+    pub fn note_on_with(
+        &mut self,
+        key: u8,
+        channel: i16,
+        note_id: Option<i32>,
+        velocity: f64,
+        frame_offset: u32,
+    ) {
         let velocity = if velocity.is_finite() { velocity } else { 0.0 };
+        let key = key.min(127);
         if velocity <= 0.0 {
-            self.note_off(key, frame_offset);
+            let m = NoteMatch {
+                key: Some(key),
+                channel: Some(channel),
+                note_id,
+            };
+            self.note_off_matching(m, frame_offset);
         } else {
             let event = Event::NoteOn {
-                key: key.min(127),
+                key,
+                channel,
+                note_id,
                 velocity: velocity.min(1.0),
             };
             self.push(frame_offset, event);
         }
     }
 
+    /// Releases every note on `key`.
     pub fn note_off(&mut self, key: u8, frame_offset: u32) {
-        self.push(frame_offset, Event::NoteOff { key: key.min(127) });
+        self.note_off_matching(NoteMatch::key(key.min(127)), frame_offset);
     }
 
-    /// Releases every note (CLAP's note-choke / all-notes-off).
+    /// Releases the notes `m` addresses.
+    pub fn note_off_matching(&mut self, m: NoteMatch, frame_offset: u32) {
+        self.push(frame_offset, Event::NoteOff(m));
+    }
+
+    /// Stops the notes `m` addresses at once (CLAP's note-choke): they
+    /// fade out over the steal fade instead of ringing on.
+    pub fn choke(&mut self, m: NoteMatch, frame_offset: u32) {
+        self.push(frame_offset, Event::Choke(m));
+    }
+
+    /// Releases every note (MIDI all-notes-off).
     pub fn all_notes_off(&mut self, frame_offset: u32) {
-        self.push(frame_offset, Event::AllNotesOff);
+        self.note_off_matching(NoteMatch::all(), frame_offset);
+    }
+
+    /// The host's transport started: the note seeds restart, so a bounce
+    /// from the same position renders the same noise twice (plan 3, test
+    /// 8). Sounding notes are left alone.
+    pub fn transport_started(&mut self, frame_offset: u32) {
+        self.push(frame_offset, Event::Reseed);
     }
 
     /// Sets a parameter from the start of the next `process`.
@@ -354,7 +455,7 @@ impl Instrument {
                 .sum::<f64>()
     }
 
-    fn start_note(&mut self, key: u8, velocity: f64) {
+    fn start_note(&mut self, key: u8, channel: i16, note_id: Option<i32>, velocity: f64) {
         // One string per key: re-plucking a sounding key stops it first.
         for v in 0..MAX_VOICES {
             if self.voices[v].key == Some(key) && self.engine.voice_active(v) {
@@ -363,7 +464,7 @@ impl Instrument {
         }
         let (spec, brightness_offset) = self.note_spec(key, velocity);
         let price = cost::voice_ns(spec.strings, 0, false);
-        let budget = cost::budget_ns(self.budget_at_48k, self.sample_rate);
+        let budget = self.budget_ns();
         while self.live_voices().count() >= POLYPHONY
             || (self.live_voices().count() > 0 && self.budget_used() + price > budget)
         {
@@ -381,6 +482,7 @@ impl Instrument {
                     .min_by_key(|&v| self.engine.voice_age(v));
                 let Some(oldest) = oldest else { return };
                 self.engine.kill_voice(oldest);
+                self.readouts.hard_cuts += 1;
                 match self.engine.note_on(&spec) {
                     Ok(v) => v,
                     Err(_) => return,
@@ -394,6 +496,8 @@ impl Instrument {
         };
         self.voices[voice] = Voice {
             key: Some(key),
+            channel,
+            note_id,
             cost_ns: price,
             string: spec.string,
             brightness_offset,
@@ -402,9 +506,9 @@ impl Instrument {
         };
     }
 
-    fn release_key(&mut self, key: u8) {
+    fn release(&mut self, m: NoteMatch) {
         for v in 0..MAX_VOICES {
-            if self.voices[v].key == Some(key)
+            if m.matches(&self.voices[v])
                 && self.engine.voice_active(v)
                 && !self.engine.voice_released(v)
             {
@@ -413,16 +517,29 @@ impl Instrument {
         }
     }
 
+    fn choke_voices(&mut self, m: NoteMatch) {
+        for v in 0..MAX_VOICES {
+            if m.matches(&self.voices[v]) && self.engine.voice_active(v) {
+                self.engine.fade_voice(v);
+            }
+        }
+    }
+
     fn apply(&mut self, event: Event) {
         match event {
-            Event::NoteOn { key, velocity } => self.start_note(key, velocity),
-            Event::NoteOff { key } => self.release_key(key),
-            Event::AllNotesOff => {
-                for key in 0..=127 {
-                    self.release_key(key);
-                }
-            }
+            Event::NoteOn {
+                key,
+                channel,
+                note_id,
+                velocity,
+            } => self.start_note(key, channel, note_id, velocity),
+            Event::NoteOff(m) => self.release(m),
+            Event::Choke(m) => self.choke_voices(m),
             Event::Param { id, value } => self.params.set(id, value),
+            Event::Reseed => {
+                self.engine.reseed();
+                self.scrape_counter = 0;
+            }
         }
     }
 
@@ -496,8 +613,9 @@ impl Instrument {
         self.engine.end_block();
         self.body.flush_denormals();
         self.readouts.voices = self.live_voices().count();
+        self.readouts.voice_cap = self.voice_cap();
         self.readouts.budget_used_ns = self.budget_used();
-        self.readouts.budget_ns = cost::budget_ns(self.budget_at_48k, self.sample_rate);
+        self.readouts.budget_ns = self.budget_ns();
         self.readouts.engine = self.engine.stats();
     }
 
@@ -535,6 +653,16 @@ impl Instrument {
             self.scrape_counter += 1;
             let seed = (v as u64) << 40 | self.scrape_counter;
             self.scrapes[v].trigger(amount * SCRAPE_FORCE_RATIO * release_force, length, seed);
+        }
+    }
+
+    /// Test hook: a finite, unaccounted force on a sounding voice (trips
+    /// its energy guard).
+    #[doc(hidden)]
+    pub fn kick_a_voice(&mut self, force: f64) {
+        let first = self.live_voices().next();
+        if let Some(v) = first {
+            self.engine.kick_voice(v, force);
         }
     }
 

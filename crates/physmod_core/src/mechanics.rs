@@ -40,6 +40,10 @@ impl BandPass {
         }
     }
 
+    fn clear(&mut self) {
+        (self.x1, self.x2, self.y1, self.y2) = (0.0, 0.0, 0.0, 0.0);
+    }
+
     #[inline]
     fn tick(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
@@ -86,6 +90,13 @@ impl Scrape {
     /// newtons, a force-like send), `length` 3-8 ms, noise from `seed`.
     pub fn trigger(&mut self, peak: f64, length: f64, seed: u64) {
         self.rng = XorShift64Star::new(seed);
+        // The filters stop ticking between bursts: start each one from
+        // rest, or a burst depends on whichever burst this slot played
+        // last (and a reseeded render is not reproducible).
+        self.pink = [0.0; 3];
+        for b in &mut self.band {
+            b.clear();
+        }
         self.level = peak;
         self.length = length.max(2.0 * ATTACK_S);
         self.t = 0.0;
