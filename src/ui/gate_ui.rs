@@ -92,8 +92,8 @@ fn draw_graph_and_meter(
         GRAPH_SIZE,
         &mut computer,
         GRAPH_DB_RANGE,
-        threshold.min..=threshold.max,
-        ratio.min..=ratio.max,
+        threshold.min()..=threshold.max(),
+        ratio.min()..=ratio.max(),
     );
     if changed {
         threshold.value.set(computer.threshold_db);

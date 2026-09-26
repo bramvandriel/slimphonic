@@ -646,13 +646,70 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   inside `process()`; it doesn't parse the `CLAP_EVENT_PARAM_VALUE`
   payload or touch `EffectControl.value`, it only marks the instance's
   `PluginReadouts::params_dirty`. `SlimphonicApp::poll_plugin_params`
-  then calls `clap.params.get_value` (a `[main-thread]` function) under
-  a `try_lock`. When adopting the value, compare it with what the host
-  *last sent* (`last_values`), not with the shared atomic: the atomic
-  may hold a knob drag or automation write the callback hasn't
-  delivered yet, and clobbering it loses a user gesture. Set both the
-  atomic and `last_values` on adoption, or the next block sends the old
-  value straight back to the plugin.
+  then calls `clap.params.get_value` (a `[main-thread]` function)
+  through the plugin's main-thread half. When adopting the value,
+  compare it with what the host *last sent* (`last_sent`, shared by
+  both halves), not with the shared atomic: the atomic may hold a knob
+  drag or automation write the callback hasn't delivered yet, and
+  clobbering it loses a user gesture. Adopt by compare-exchange on the
+  atomic, then set `last_sent`, or the next block sends the old value
+  straight back to the plugin.
+- **A main-thread plugin call never takes an audio mutex.** Every
+  hosted plugin is split into a main-thread half (`clap_host::
+  ClapMainThread`, `vst3_host::Vst3Gui`, behind `native_gui`) and an
+  audio half (behind `TrackHandle::instrument`/`EffectSlot::processor`,
+  `lock::AudioMutex`). Both formats' specs let main-thread calls
+  (`params.get_value`, `state.save/load`, `latency.get`, GUI, timers,
+  presets; VST3 `getState`, `getLatencySamples`, controller calls) run
+  alongside `process()`, so they go through the main-thread half and
+  the audio thread never loses a block to them. `AudioMutex` has only
+  `try_lock_audio` (the audio thread, or a stand-in inside
+  `lock::as_audio_thread`) and `lock_structural` (a pointer swap on
+  add/remove/replace, nothing else); `lock_discipline_tests.rs` holds
+  every render lock and proves the GUI paths still finish.
+- **A bundled plugin hands data to `process()` through `rt_handoff::
+  Mailbox`, never by mutating shared state from a main-thread
+  callback.** A sample load, a pad load or a state load builds the new
+  value on the main thread, offers it, and `process()` takes it at the
+  start of a block and retires the old one for the main thread to free;
+  a main-thread callback writing into state `process()` reads is a data
+  race the host no longer serializes away.
+- **The host warms every plugin up, so a plugin's `reset` must restore
+  its start-up state.** After each activation or reactivation, before
+  the audio thread can process the instance, the host renders one
+  silent block with no events and a stopped transport on an audio-role
+  thread, then calls `reset` (VST3: `setProcessing(false)`/`(true)`);
+  see `ClapPluginCore::warm_up`/`Vst3Core::warm_up`. Lazy first-block
+  allocations then happen off the audio thread. The block runs with the
+  default params, so anything `reset` leaves alone carries into the
+  first real block: Wummsgeber's `reset` didn't reset its gain smoother,
+  and its first real block started ducked. A bundled plugin's `reset`
+  puts back everything `activate` sets up (smoothers, envelopes,
+  followers, phases, delay lines), without allocating.
+
+**Known Vital behaviours** (`~/.clap/Vital.clap`; Phase 6 of
+the real-time hardening plan). None of these is a host bug.
+- *First-block allocation* (≈8.4 MB, in `setOversampleAmount` →
+  `Delay::setMaxSamples`): covered by the host warm-up above.
+  `vital_audio_thread_allocations` asserts that the first real block
+  allocates nothing; its test-host section, which has no warm-up, still
+  shows the 8.4 MB.
+- *Allocations on param events:* each block that carries param value
+  events does ≈1-3 `operator new`/`delete` pairs (17 bytes each) in its
+  JUCE wrapper (`ClapJuceWrapper::handleParameterChangeEvent` →
+  `ValueBridge::setValue`), and so does `params.flush`. The host already
+  sends only changed values, so it can't do better. Evidence: the
+  "params moving" rows of `vital_audio_thread_allocations`.
+- *State drift:* its state embeds the built-in "White Noise" sample,
+  which shifts 4 samples later on every load → save cycle, so it
+  changes with every project save and reopen; everything else
+  round-trips byte for byte. Worth reporting upstream. Tests compare
+  states through `mask_vital_samples` (`vital_state_round_trips_into_a_
+  fresh_instance`).
+- *Silence during `state.load`:* while a state load runs on the main
+  thread (≈8 ms), `process()` returns silence instead of rendering.
+  Expected plugin behaviour. Evidence: the "blocks while the main thread
+  loads state" row of `vital_audio_thread_allocations`.
 
 ## 12. Hand-rolling a COM/vtable ABI (VST3) — from `src/vst3_host.rs`
 

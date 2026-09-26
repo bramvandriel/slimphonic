@@ -650,7 +650,7 @@ fn draw_vst3_instrument_panel(
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
-                let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
                 if resp.changed() {
                     parameters::record_control_touch(control);
                     control.value.set(value);
@@ -748,7 +748,7 @@ fn draw_generic_instrument_panel(
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
-                let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
                 if resp.changed() {
                     parameters::record_control_touch(control);
                     control.value.set(value);
@@ -917,10 +917,10 @@ fn draw_osc_control(
             ui,
             egui::Id::new((salt, "osclvl", osc_num)),
             &mut lvl,
-            level_control.min,
-            level_control.max,
+            level_control.min(),
+            level_control.max(),
             KnobSize::L,
-            level_control.default,
+            level_control.default(),
             percent_of_control(level_control),
             Some(egui::Color32::BLACK),
             Some(ui.visuals().selection.bg_fill),
@@ -1097,6 +1097,7 @@ fn draw_effect_editor_window(
             // the exact same rule; it has no "instrument" to fall back to).
             ui.scope(|ui| {
             *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
+            draw_plugin_error(ui, &slot.readouts);
             if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
                 draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
                 return;
@@ -1157,7 +1158,7 @@ fn draw_effect_editor_window(
                                 let row = ui.horizontal(|ui| {
                                     ui.add(egui::Label::new(&control.name).truncate());
                                     let mut value = control.value.get();
-                                    let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                                    let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
                                     if resp.changed() {
                                         parameters::record_control_touch(control);
                                         control.value.set(value);
@@ -1519,6 +1520,7 @@ fn draw_effect_chain_ui(
                                         );
                                     });
                                     ui.separator();
+                                    draw_plugin_error(ui, &slot.readouts);
                                     // The generic parameter list, scrolling rather than
                                     // growing the box. Plain `ScrollArea`, bar on the
                                     // right: a left-gutter variant wrapped this in a
@@ -2612,6 +2614,7 @@ impl SlimphonicApp {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.scope(|ui| {
                         *ui.visuals_mut() = theme::plugin_visuals(accent);
+                        draw_plugin_error(ui, &track_handle.instrument_readouts());
                         match slot {
                             InstrumentSlot::Clap(handle) => {
                                 let access = NativeGuiAccess(&**track_handle);
@@ -2941,5 +2944,17 @@ mod sidechain_candidate_tests {
         assert_eq!(ids(&picks, 1), vec![2]);
         // The same buses are fine for a track that doesn't feed them.
         assert_eq!(ids(&picks, 2), vec![1]);
+    }
+}
+
+/// "plugin error (processing stopped)" while the plugin's `process`
+/// reports `CLAP_PROCESS_ERROR` (a bundled plugin does so for good after a
+/// panic; its audio is silenced).
+fn draw_plugin_error(ui: &mut egui::Ui, readouts: &crate::plugin_readouts::PluginReadouts) {
+    if readouts.process_failed() {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            "plugin error (processing stopped)",
+        );
     }
 }

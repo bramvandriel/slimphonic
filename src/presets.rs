@@ -142,7 +142,7 @@ pub(crate) fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), String
 pub(crate) fn apply_preset(preset: &PresetFile, controls: &[effects::EffectControl]) {
     for control in controls {
         if let Some(&value) = preset.params.get(&control.name) {
-            control.value.set(value.clamp(control.min, control.max));
+            control.value.set(value.clamp(control.min(), control.max()));
         }
     }
 }

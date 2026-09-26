@@ -224,20 +224,20 @@ fn stepped_knob_control(
     draw: impl FnOnce(&mut egui::Ui, &mut f32, f32, f32) -> egui::Response,
 ) -> egui::Response {
     let raw_id = id.with("stepped_raw");
-    let value = stepped_value(control.value.get(), control.min, control.max);
+    let value = stepped_value(control.value.get(), control.min(), control.max());
     let mut raw: f32 = ui
         .memory(|m| m.data.get_temp(raw_id))
         .unwrap_or_else(|| stepped_raw_for(value));
-    if stepped_value(raw, control.min, control.max) != value {
+    if stepped_value(raw, control.min(), control.max()) != value {
         raw = stepped_raw_for(value);
     }
-    let top = stepped_raw_top(control.max);
-    let resp = draw(ui, &mut raw, control.min, top);
-    raw = raw.clamp(control.min, top);
+    let top = stepped_raw_top(control.max());
+    let resp = draw(ui, &mut raw, control.min(), top);
+    raw = raw.clamp(control.min(), top);
     ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
     control
         .value
-        .set(stepped_value(raw, control.min, control.max));
+        .set(stepped_value(raw, control.min(), control.max()));
     resp
 }
 
@@ -267,7 +267,7 @@ pub(crate) fn knob_control_ui(
                 min,
                 top,
                 size,
-                stepped_raw_for(control.default),
+                stepped_raw_for(control.default()),
                 format,
                 PLUGIN_KNOB_FILL,
                 ring_accent,
@@ -279,10 +279,10 @@ pub(crate) fn knob_control_ui(
             ui,
             id,
             &mut v,
-            control.min,
-            control.max,
+            control.min(),
+            control.max(),
             size,
-            control.default,
+            control.default(),
             format,
             PLUGIN_KNOB_FILL,
             ring_accent,
@@ -293,8 +293,9 @@ pub(crate) fn knob_control_ui(
     if resp.changed() {
         parameters::record_control_touch(control);
     }
-    // A manual drag wins over automation for its duration; only the
-    // start/stop frames matter.
+    // A manual edit wins over automation for the rest of the pass
+    // (`record_control_touch` latches it); both drag edges latch too, so a
+    // drag held across a loop wrap still owns the new pass.
     if resp.drag_started() {
         control.set_user_controlled(true);
     } else if resp.drag_stopped() {
@@ -325,7 +326,7 @@ pub(crate) fn pan_knob_control_ui(
                 min,
                 top,
                 size,
-                stepped_raw_for(control.default),
+                stepped_raw_for(control.default()),
                 format,
                 PLUGIN_KNOB_FILL,
                 ring_accent,
@@ -337,10 +338,10 @@ pub(crate) fn pan_knob_control_ui(
             ui,
             id,
             &mut v,
-            control.min,
-            control.max,
+            control.min(),
+            control.max(),
             size,
-            control.default,
+            control.default(),
             format,
             PLUGIN_KNOB_FILL,
             ring_accent,
@@ -1711,7 +1712,7 @@ pub(crate) fn draw_adsr_knob_cluster(
 /// stored `0.0..=1.0` or `-1.0..=1.0`.
 pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat {
     KnobFormat::Percent {
-        hundred_percent_at: control.max,
+        hundred_percent_at: control.max(),
     }
 }
 
@@ -2642,23 +2643,23 @@ fn nested_knob_control(
         let mut outer_v = outer_control.value.get();
         let mut inner_v = inner_control.value.get();
         if reverse_inner {
-            inner_v = inner_control.min + inner_control.max - inner_v;
+            inner_v = inner_control.min() + inner_control.max() - inner_v;
         }
         let (outer_resp, inner_resp) = nested_knob_ui(
             ui,
             egui::Id::new(outer_salt),
             &mut outer_v,
-            outer_control.min,
-            outer_control.max,
+            outer_control.min(),
+            outer_control.max(),
             KnobSize::L,
-            outer_control.default,
+            outer_control.default(),
             KnobFormat::SecondsFromMs,
             egui::Id::new(inner_salt),
             &mut inner_v,
-            inner_control.min,
-            inner_control.max,
+            inner_control.min(),
+            inner_control.max(),
             inner_size,
-            inner_control.default,
+            inner_control.default(),
             percent_of_control(inner_control),
             ui.visuals().selection.bg_fill,
         );
@@ -2684,7 +2685,7 @@ fn nested_knob_control(
         inner_resp.on_hover_text(inner_label);
         outer_control.value.set(outer_v);
         inner_control.value.set(if reverse_inner {
-            inner_control.min + inner_control.max - inner_v
+            inner_control.min() + inner_control.max() - inner_v
         } else {
             inner_v
         });

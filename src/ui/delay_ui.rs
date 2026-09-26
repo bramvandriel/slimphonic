@@ -222,10 +222,10 @@ fn time_knob(
                 ui,
                 id,
                 &mut v,
-                time_control.min,
-                time_control.max,
+                time_control.min(),
+                time_control.max(),
                 KnobSize::L,
-                time_control.default,
+                time_control.default(),
                 KnobFormat::Raw {
                     decimals: 0,
                     suffix: " ms",

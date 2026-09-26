@@ -349,10 +349,10 @@ fn auto_width_knob(
             ui,
             egui::Id::new(salt),
             &mut value,
-            control.min,
-            control.max,
+            control.min(),
+            control.max(),
             size,
-            control.default,
+            control.default(),
             format,
             Some(egui::Color32::BLACK),
             ui.visuals().selection.bg_fill,
@@ -725,7 +725,7 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new("Root Key").truncate());
                 let mut value = c.value.get();
-                if super::widgets::note_name_slider_ui(ui, &mut value, c.min, c.max).changed() {
+                if super::widgets::note_name_slider_ui(ui, &mut value, c.min(), c.max()).changed() {
                     c.value.set(value);
                 }
             });

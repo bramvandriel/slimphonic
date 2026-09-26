@@ -49,6 +49,10 @@ pub struct PluginReadouts {
     /// service_plugin_callbacks`) then calls the plugin's
     /// `on_main_thread` and clears it.
     callback_requested: AtomicBool,
+    /// The plugin's last `process` returned `CLAP_PROCESS_ERROR` (a
+    /// bundled plugin does so for good once it panicked), for the panel's
+    /// "plugin error" line.
+    process_failed: AtomicBool,
 }
 
 /// An `AtomicF32` whose NaN means "no value".
@@ -142,6 +146,16 @@ impl PluginReadouts {
     /// Reads and clears the callback request.
     pub fn take_main_thread_callback(&self) -> bool {
         self.callback_requested.swap(false, Ordering::AcqRel)
+    }
+
+    /// Audio thread, after each `process`.
+    pub fn set_process_failed(&self, failed: bool) {
+        self.process_failed.store(failed, Ordering::Relaxed);
+    }
+
+    /// Whether the plugin's last `process` reported an error.
+    pub fn process_failed(&self) -> bool {
+        self.process_failed.load(Ordering::Relaxed)
     }
 
     /// Reads and clears the dirty flag.

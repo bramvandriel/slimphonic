@@ -10,7 +10,8 @@
 //! once, lazily, and parked between jobs. `execute` is called from the
 //! audio thread, so its own path takes no lock: the job is published
 //! through atomics, sleeping workers are woken with `Thread::unpark`,
-//! tasks are claimed with `fetch_add`, and the caller spin-waits (with
+//! tasks are claimed by compare-exchange on a (generation, index) word
+//! (see `Shared::next`), and the caller spin-waits (with
 //! `spin_loop` hints, yielding after a while) for the last task instead
 //! of blocking on a condvar. Workers run at the audio thread's own
 //! real-time priority so the wait can't be starved by ordinary threads.
@@ -20,17 +21,63 @@
 //! strictly in sequence, so only one job is ever live.
 
 use clap_abi::ClapPlugin;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+/// `Shared::next`'s index while no job accepts claims.
+const CLOSED: u32 = u32::MAX;
+
+fn pack(generation: u32, index: u32) -> u64 {
+    ((generation as u64) << 32) | index as u64
+}
+
+fn index_of(next: u64) -> u32 {
+    next as u32
+}
+
+fn generation_of(next: u64) -> u32 {
+    (next >> 32) as u32
+}
+
+/// The job descriptor and its claim word.
+///
+/// **The claim protocol.** `next` packs `(generation, index)`; an index
+/// of `CLOSED` means no job accepts claims. `execute`:
+/// 1. stores `(g+1, CLOSED)`, then a Release fence, so the descriptor
+///    writes below can't become visible before CLOSED (the seqlock
+///    pattern);
+/// 2. writes `exec`, `plugin_ptr`, `num_tasks` and `remaining`;
+/// 3. opens the job with a Release store of `(g+1, 0)`;
+/// 4. wakes the workers, helps, and waits for `remaining == 0`;
+/// 5. stores `(g+1, CLOSED)` again.
+///
+/// A claim (a worker, or the helping caller) loads `cur = next` (Acquire)
+/// and stops if it is CLOSED; loads the descriptor, then an Acquire
+/// fence; then compare-exchanges `cur -> cur + 1`, retrying from the
+/// load on failure. It runs task `index` only if `index < num_tasks`.
+///
+/// Why a claimed task always runs with its own job's descriptor: a
+/// successful exchange from `cur` proves `next` still held `cur`, so no
+/// newer `execute` had stored its CLOSED yet. Every `execute` stores
+/// CLOSED before touching the descriptor, and the fence pair guarantees
+/// that a claimer that read any of the newer descriptor values also sees
+/// that CLOSED store, so its exchange from the stale `cur` fails. The
+/// generation in the high bits makes ABA impossible. (The old protocol,
+/// a separate `fetch_add` index reset per job, let a worker preempted
+/// between loading job N's descriptor and its `fetch_add` claim index 0
+/// of job N+1 and run it with plugin N's `exec`.)
 struct Shared {
-    /// Bumped once per job; a worker sleeps until it changes.
+    /// Bumped once per job; a worker parks until it changes.
     generation: AtomicU32,
+    /// See the protocol above.
+    next: AtomicU64,
     exec: AtomicUsize,
     plugin_ptr: AtomicUsize,
     num_tasks: AtomicU32,
-    next_index: AtomicU32,
     remaining: AtomicU32,
+    /// A job is in flight. A second concurrent `execute` (never expected:
+    /// `mix_callback` runs plugins one at a time) runs inline instead.
+    busy: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -68,11 +115,12 @@ impl ThreadPool {
         );
         let shared = Arc::new(Shared {
             generation: AtomicU32::new(0),
+            next: AtomicU64::new(pack(0, CLOSED)),
             exec: AtomicUsize::new(0),
             plugin_ptr: AtomicUsize::new(0),
             num_tasks: AtomicU32::new(0),
-            next_index: AtomicU32::new(0),
             remaining: AtomicU32::new(0),
+            busy: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
         let workers = (0..worker_count)
@@ -112,13 +160,25 @@ impl ThreadPool {
             return;
         }
         let s = &*self.shared;
+        if s.busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            // Touches no shared state: the in-flight job owns it.
+            for i in 0..num_tasks {
+                unsafe { exec(plugin_ptr, i) };
+            }
+            return;
+        }
+        // See `Shared` for the protocol these steps implement.
+        let generation = generation_of(s.next.load(Ordering::Relaxed)).wrapping_add(1);
+        s.next.store(pack(generation, CLOSED), Ordering::Relaxed);
+        fence(Ordering::Release);
         s.exec.store(exec as usize, Ordering::Relaxed);
         s.plugin_ptr.store(plugin_ptr as usize, Ordering::Relaxed);
-        s.next_index.store(0, Ordering::Relaxed);
+        s.num_tasks.store(num_tasks, Ordering::Relaxed);
         s.remaining.store(num_tasks, Ordering::Relaxed);
-        // `num_tasks` last, with Release: a worker that sees it non-zero
-        // sees the whole job. `generation` wakes anyone parked.
-        s.num_tasks.store(num_tasks, Ordering::Release);
+        s.next.store(pack(generation, 0), Ordering::Release);
         s.generation.fetch_add(1, Ordering::Release);
         for w in &self.workers {
             w.thread().unpark();
@@ -135,7 +195,8 @@ impl ThreadPool {
                 std::thread::yield_now();
             }
         }
-        s.num_tasks.store(0, Ordering::Release);
+        s.next.store(pack(generation, CLOSED), Ordering::Release);
+        s.busy.store(false, Ordering::Release);
     }
 }
 
@@ -161,22 +222,33 @@ impl Drop for ThreadPool {
 
 /// Claims and runs unclaimed tasks of the current job until none remain
 /// — shared by the workers and by `execute`'s own "help while waiting".
+/// See `Shared` for the claim protocol.
 fn run_available_tasks(s: &Shared) {
-    let num_tasks = s.num_tasks.load(Ordering::Acquire);
-    if num_tasks == 0 {
-        return;
-    }
-    let exec = s.exec.load(Ordering::Relaxed);
-    let plugin_ptr = s.plugin_ptr.load(Ordering::Relaxed) as *const ClapPlugin;
     loop {
-        let i = s.next_index.fetch_add(1, Ordering::AcqRel);
-        if i >= num_tasks {
-            break;
+        #[cfg(test)]
+        tests::maybe_yield_before_claim();
+        let cur = s.next.load(Ordering::Acquire);
+        let index = index_of(cur);
+        if index == CLOSED {
+            return;
+        }
+        let exec = s.exec.load(Ordering::Relaxed);
+        let plugin_ptr = s.plugin_ptr.load(Ordering::Relaxed) as *const ClapPlugin;
+        let num_tasks = s.num_tasks.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        if s.next
+            .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            continue;
+        }
+        if index >= num_tasks {
+            return;
         }
         // Reconstructed from the integer stored in `execute`.
         let exec: unsafe extern "C" fn(*const ClapPlugin, u32) =
             unsafe { std::mem::transmute(exec) };
-        unsafe { exec(plugin_ptr, i) };
+        unsafe { exec(plugin_ptr, index) };
         s.remaining.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -201,6 +273,121 @@ fn worker_loop(shared: &Arc<Shared>) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Set by the stress test: claimers randomly yield before claiming,
+    /// which widens the window the old protocol's race needed.
+    static YIELD_BEFORE_CLAIM: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn maybe_yield_before_claim() {
+        if !YIELD_BEFORE_CLAIM.load(Ordering::Relaxed) {
+            return;
+        }
+        thread_local! {
+            static SEED: std::cell::Cell<u32> = const { std::cell::Cell::new(0x9E37_79B9) };
+        }
+        let roll = SEED.with(|seed| {
+            let mut x = seed.get();
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            seed.set(x);
+            x
+        });
+        if roll.is_multiple_of(3) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Two fake plugins: each `exec` checks it was handed its own
+    /// plugin and counts `(plugin, index)` runs.
+    const STRESS_MAX_TASKS: usize = 8;
+    static PLUGIN_A: u8 = 0;
+    static PLUGIN_B: u8 = 0;
+    static RUNS: [[AtomicU32; STRESS_MAX_TASKS]; 2] =
+        [const { [const { AtomicU32::new(0) }; STRESS_MAX_TASKS] }; 2];
+    static WRONG_PLUGIN: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn exec_a(plugin: *const ClapPlugin, index: u32) {
+        if !std::ptr::eq(plugin as *const u8, &PLUGIN_A) {
+            WRONG_PLUGIN.fetch_add(1, Ordering::SeqCst);
+        }
+        RUNS[0][index as usize].fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn exec_b(plugin: *const ClapPlugin, index: u32) {
+        if !std::ptr::eq(plugin as *const u8, &PLUGIN_B) {
+            WRONG_PLUGIN.fetch_add(1, Ordering::SeqCst);
+        }
+        RUNS[1][index as usize].fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Step 4.4: 100 000 jobs alternating between two plugins, with
+    /// claimers yielding at random: every job runs each of its indices
+    /// exactly once, always with its own plugin.
+    #[test]
+    fn alternating_jobs_never_run_a_task_with_the_other_plugin_s_exec() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for plugin in &RUNS {
+            for count in plugin {
+                count.store(0, Ordering::SeqCst);
+            }
+        }
+        WRONG_PLUGIN.store(0, Ordering::SeqCst);
+        YIELD_BEFORE_CLAIM.store(true, Ordering::Relaxed);
+        let pool = ThreadPool::new();
+        let mut expected = [[0u32; STRESS_MAX_TASKS]; 2];
+        for job in 0..100_000u32 {
+            let tasks = 1 + job % STRESS_MAX_TASKS as u32;
+            let (p, plugin, exec) = if job % 2 == 0 {
+                (
+                    0,
+                    &PLUGIN_A,
+                    exec_a as unsafe extern "C" fn(*const ClapPlugin, u32),
+                )
+            } else {
+                (
+                    1,
+                    &PLUGIN_B,
+                    exec_b as unsafe extern "C" fn(*const ClapPlugin, u32),
+                )
+            };
+            pool.execute(plugin as *const u8 as *const ClapPlugin, exec, tasks);
+            for count in expected[p].iter_mut().take(tasks as usize) {
+                *count += 1;
+            }
+        }
+        YIELD_BEFORE_CLAIM.store(false, Ordering::Relaxed);
+        drop(pool);
+        assert_eq!(
+            WRONG_PLUGIN.load(Ordering::SeqCst),
+            0,
+            "ran with the other plugin"
+        );
+        for p in 0..2 {
+            for i in 0..STRESS_MAX_TASKS {
+                assert_eq!(
+                    RUNS[p][i].load(Ordering::SeqCst),
+                    expected[p][i],
+                    "plugin {p} index {i}"
+                );
+            }
+        }
+    }
+
+    /// A second `execute` while a job is in flight runs its tasks inline,
+    /// without touching the in-flight job.
+    #[test]
+    fn a_reentrant_execute_runs_inline() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        HITS.store(0, Ordering::SeqCst);
+        *SEEN_MASK.lock().unwrap() = vec![false; 5];
+        let pool = ThreadPool::new();
+        pool.shared.busy.store(true, Ordering::SeqCst);
+        pool.execute(std::ptr::null(), counting_exec, 5);
+        assert_eq!(HITS.load(Ordering::SeqCst), 5);
+        assert!(SEEN_MASK.lock().unwrap().iter().all(|&seen| seen));
+        assert_eq!(index_of(pool.shared.next.load(Ordering::SeqCst)), CLOSED);
+        pool.shared.busy.store(false, Ordering::SeqCst);
+    }
 
     #[test]
     fn worker_count_is_one_less_than_the_cores_capped_at_four() {

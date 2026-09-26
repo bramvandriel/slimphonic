@@ -107,33 +107,48 @@ impl Stage {
     }
 }
 
-/// Oversampled clip state for one channel: up to three doubling stages
-/// plus scratch sized for the largest block and factor.
+/// Oversampled clip state for one channel: a de-interleaving buffer and
+/// the cascade itself, kept as two fields so both can be borrowed at once
+/// (moving the buffer out for the call left it empty after a panic, and
+/// every later block panicked too).
 pub struct ChannelOversampler {
-    stages: [Stage; 3],
-    // Scratch for the oversampled signal at each doubling.
-    scratch: [Vec<f32>; 3],
-    // A de-interleaved copy of this channel's samples.
+    /// A de-interleaved copy of this channel's samples.
     mono: Vec<f32>,
-    // Whether the previous call ran the cascade (vs the bypass clamp).
+    cascade: Cascade,
+}
+
+/// Up to three doubling stages plus scratch sized for the largest block
+/// and factor.
+struct Cascade {
+    stages: [Stage; 3],
+    /// Scratch for the oversampled signal at each doubling.
+    scratch: [Vec<f32>; 3],
+    /// The block length the scratch is sized for.
+    max_block_frames: usize,
+    /// Whether the previous call ran the cascade (vs the bypass clamp).
     was_active: bool,
 }
 
 impl ChannelOversampler {
     pub fn new(max_block_frames: usize) -> Self {
         Self {
-            stages: [Stage::new(), Stage::new(), Stage::new()],
-            scratch: [
-                vec![0.0; max_block_frames * 2],
-                vec![0.0; max_block_frames * 4],
-                vec![0.0; max_block_frames * 8],
-            ],
             mono: vec![0.0; max_block_frames],
-            was_active: false,
+            cascade: Cascade {
+                stages: [Stage::new(), Stage::new(), Stage::new()],
+                scratch: [
+                    vec![0.0; max_block_frames * 2],
+                    vec![0.0; max_block_frames * 4],
+                    vec![0.0; max_block_frames * 8],
+                ],
+                max_block_frames,
+                was_active: false,
+            },
         }
     }
 
-    /// `process_clip` for one channel of an interleaved buffer.
+    /// `process_clip` for one channel of an interleaved buffer. Frames past
+    /// the size it was built for are left as they are (never an index out
+    /// of bounds).
     pub fn process_clip_interleaved(
         &mut self,
         output: &mut [f32],
@@ -141,24 +156,38 @@ impl ChannelOversampler {
         channel_count: usize,
         factor: u32,
     ) {
-        let frame_count = output.len() / channel_count.max(1);
-        // Moved out (no allocation) to avoid two mutable borrows of `self`.
-        let mut buf = std::mem::take(&mut self.mono);
-        for frame in 0..frame_count {
-            buf[frame] = output[frame * channel_count + channel];
+        let frame_count = (output.len() / channel_count.max(1)).min(self.mono.len());
+        let mono = &mut self.mono[..frame_count];
+        for (frame, sample) in mono.iter_mut().enumerate() {
+            *sample = output[frame * channel_count + channel];
         }
-        self.process_clip(&mut buf[..frame_count], factor);
-        for frame in 0..frame_count {
-            output[frame * channel_count + channel] = buf[frame];
+        self.cascade.process_clip(mono, factor);
+        for (frame, &sample) in mono.iter().enumerate() {
+            output[frame * channel_count + channel] = sample;
         }
-        self.mono = buf;
     }
 
     /// Upsample -> clip -> downsample at `factor` (1, 2, 4 or 8; anything
-    /// else is a plain clip), in place.
+    /// else is a plain clip), in place. Tests only; the engine goes through
+    /// `process_clip_interleaved`.
+    #[cfg(test)]
+    pub fn process_clip(&mut self, samples: &mut [f32], factor: u32) {
+        self.cascade.process_clip(samples, factor);
+    }
+}
+
+impl Cascade {
+    /// See `ChannelOversampler::process_clip`. A block longer than the
+    /// scratch is processed in pieces that fit.
     // `j` indexes several arrays at once.
     #[allow(clippy::needless_range_loop)]
-    pub fn process_clip(&mut self, samples: &mut [f32], factor: u32) {
+    fn process_clip(&mut self, samples: &mut [f32], factor: u32) {
+        if samples.len() > self.max_block_frames {
+            for piece in samples.chunks_mut(self.max_block_frames.max(1)) {
+                self.process_clip(piece, factor);
+            }
+            return;
+        }
         let stage_count = match factor {
             2 => 1,
             4 => 2,
@@ -316,6 +345,40 @@ mod tests {
             let out = round_trip(factor, &input);
             assert_eq!(out.len(), input.len(), "factor {factor}");
         }
+    }
+
+    /// A panic mid-block (here: a caller's index error) can't leave the
+    /// oversampler unusable: the next block processes normally. The old
+    /// `mem::take` of the mono buffer left it empty after a panic.
+    #[test]
+    fn a_panic_mid_block_does_not_break_the_next_block() {
+        let mut ch = ChannelOversampler::new(64);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut too_short = vec![5.0_f32; 7];
+            // Channel 3 of a 2-channel buffer: out of bounds.
+            ch.process_clip_interleaved(&mut too_short, 3, 2, 4);
+        }));
+        assert!(panicked.is_err());
+        let mut buf: Vec<f32> = (0..64).flat_map(|_| [5.0_f32, 0.2]).collect();
+        ch.process_clip_interleaved(&mut buf, 0, 2, 4);
+        assert!(buf.chunks(2).skip(16).all(|f| f[0] <= 1.05 && f[0] > 0.9));
+    }
+
+    #[test]
+    fn frames_beyond_the_built_size_are_left_alone_not_out_of_bounds() {
+        let mut ch = ChannelOversampler::new(16);
+        let mut buf = vec![5.0_f32; 40 * 2];
+        ch.process_clip_interleaved(&mut buf, 0, 2, 2);
+        // Processed (clipped, filter startup ringing aside) ...
+        assert!(buf[..16 * 2].chunks(2).all(|f| f[0] < 2.0));
+        // ... and past the built size, untouched.
+        assert!(buf[16 * 2..].chunks(2).all(|f| f[0] == 5.0));
+        let mut long = vec![5.0_f32; 40];
+        ch.process_clip(&mut long, 2);
+        assert!(
+            long.iter().all(|&s| s < 2.0),
+            "processed in pieces, all of it"
+        );
     }
 
     #[test]

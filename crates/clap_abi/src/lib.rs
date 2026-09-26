@@ -515,6 +515,8 @@ pub struct ClapPluginEnvelopePhase {
 // through the standard `clap.note-name` (the loaded sample's stem).
 
 pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphonic.drumkit.pad\0";
+/// Pads the Drum Kit has; `pad_index` runs `0..CLAP_DRUMKIT_PAD_COUNT`.
+pub const CLAP_DRUMKIT_PAD_COUNT: u32 = 16;
 
 #[repr(C)]
 pub struct ClapPluginDrumkitPad {
@@ -526,6 +528,13 @@ pub struct ClapPluginDrumkitPad {
     /// reports), replacing the file-stem default; used for a co-located
     /// `.idf`'s names. `false` for a bad index. Main thread only.
     pub set_pad_name: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
+    /// The sample path the last `clap.state` load named for pad
+    /// `pad_index` but couldn't load (a missing or undecodable file), so
+    /// the host can report it: copies up to `capacity` bytes of it (UTF-8)
+    /// into `out` and returns its full length, or 0 when that pad loaded,
+    /// was empty in the state, or was loaded or cleared since. Main thread
+    /// only.
+    pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
 }
 
 // clap.gui (embedding a third-party plugin's native GUI; see
@@ -848,5 +857,102 @@ impl AtomicF32 {
     }
     pub fn set(&self, v: f32) {
         self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+// Panic containment for the bundled plugins. Plain Rust, not wire format
+// (like `AtomicF32` above): it lives here because this is the one crate
+// every bundled plugin already depends on. An unwind out of an
+// `extern "C"` function aborts the whole host process, so every entry
+// point of every bundled plugin runs inside one of these.
+
+/// Runs `f`, returning `fallback` instead if it panics.
+pub fn ffi_guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// A bundled plugin's `clap_plugin`, with a flag the process guard sets
+/// after a panic. `plugin` comes first, so the pointer the host holds is
+/// a pointer to it.
+#[repr(C)]
+pub struct GuardedPlugin {
+    pub plugin: ClapPlugin,
+    poisoned: std::sync::atomic::AtomicBool,
+}
+
+/// Boxes `plugin` for the host (`factory.create_plugin`'s return value).
+pub fn into_guarded_plugin(plugin: ClapPlugin) -> *const ClapPlugin {
+    let boxed = Box::new(GuardedPlugin {
+        plugin,
+        poisoned: std::sync::atomic::AtomicBool::new(false),
+    });
+    Box::into_raw(boxed) as *const ClapPlugin
+}
+
+/// Frees what `into_guarded_plugin` returned (`destroy`'s last step).
+///
+/// # Safety
+/// `plugin` must come from `into_guarded_plugin` and not be used again.
+pub unsafe fn drop_guarded_plugin(plugin: *const ClapPlugin) {
+    drop(Box::from_raw(plugin as *mut GuardedPlugin));
+}
+
+/// `process` inside the guard. After a panic the instance is poisoned
+/// (its state may be inconsistent): from then on every block outputs
+/// silence and returns `CLAP_PROCESS_ERROR` without running `f`.
+///
+/// # Safety
+/// `plugin` must come from `into_guarded_plugin`; `process` must be the
+/// host's valid `clap_process`.
+pub unsafe fn guarded_process(
+    plugin: *const ClapPlugin,
+    process: *const ClapProcess,
+    f: impl FnOnce() -> i32,
+) -> i32 {
+    let guarded = &*(plugin as *const GuardedPlugin);
+    if !guarded.poisoned.load(std::sync::atomic::Ordering::Acquire) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(status) => return status,
+            Err(_) => guarded
+                .poisoned
+                .store(true, std::sync::atomic::Ordering::Release),
+        }
+    }
+    silence_outputs(process);
+    CLAP_PROCESS_ERROR
+}
+
+/// Zeroes every output channel of `process`.
+unsafe fn silence_outputs(process: *const ClapProcess) {
+    if process.is_null() {
+        return;
+    }
+    let process = &*process;
+    let frames = process.frames_count as usize;
+    if process.audio_outputs.is_null() {
+        return;
+    }
+    for port in 0..process.audio_outputs_count as usize {
+        let buffer = &*process.audio_outputs.add(port);
+        if buffer.data32.is_null() {
+            continue;
+        }
+        for channel in 0..buffer.channel_count as usize {
+            let data = *buffer.data32.add(channel);
+            if !data.is_null() {
+                std::slice::from_raw_parts_mut(data, frames).fill(0.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn ffi_guard_returns_the_fallback_on_a_panic() {
+        assert_eq!(ffi_guard(7, || 3), 3);
+        assert_eq!(ffi_guard(7, || -> i32 { panic!("inside a plugin") }), 7);
     }
 }

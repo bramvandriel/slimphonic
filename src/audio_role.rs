@@ -13,10 +13,12 @@
 /// a panic from it. The caller guarantees that nothing else calls into
 /// the plugin `f` touches meanwhile.
 pub(crate) fn run_as_audio_role<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    std::thread::scope(|scope| match scope.spawn(f).join() {
-        Ok(result) => result,
-        Err(panic) => std::panic::resume_unwind(panic),
-    })
+    std::thread::scope(
+        |scope| match scope.spawn(|| crate::lock::as_audio_thread(f)).join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        },
+    )
 }
 
 #[cfg(test)]

@@ -1073,22 +1073,14 @@ impl SlimphonicApp {
         targets
     }
 
-    /// One `adopt_plugin_param_value` call; outer `None` means the
-    /// instance lock was busy (or, for VST3, its `Vst3Gui` read of the
-    /// live value came back empty -- treated the same as busy: ask
-    /// again next frame), inner `Some` the value adopted.
-    ///
-    /// VST3's own read is two separate locks, not one: `Vst3Gui::live_
-    /// param_value` (the controller, behind `native_gui`, a plain
-    /// blocking lock only this thread ever takes) supplies the live
-    /// value, and `Vst3Effect`/`Vst3Instrument::adopt_plugin_param_value`
-    /// (behind `processor`/`instrument`, `try_lock`'d since the audio
-    /// thread also wants it) applies the same three-way guard CLAP's
-    /// own version uses. Never blocks the audio thread either way.
+    /// One `adopt_plugin_param_value` call, through the plugin's
+    /// main-thread half (`ClapMainThread` or `Vst3Gui`, behind
+    /// `native_gui`); no audio lock is taken. Outer `None` means there was
+    /// no main-thread half to ask, inner `Some` the value adopted.
     fn poll_plugin_param(&self, target: &ParamPollTarget, index: usize) -> Option<Option<f32>> {
         let epsilon = |controls: &[effects::EffectControl]| {
             let ctl = &controls[index];
-            ((ctl.max - ctl.min).abs() * 1e-4).max(1e-6)
+            ((ctl.max() - ctl.min()).abs() * 1e-4).max(1e-6)
         };
         match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
@@ -1102,15 +1094,9 @@ impl SlimphonicApp {
                     }
                     InstrumentSlot::Vst3(handle) => {
                         let eps = epsilon(&handle.controls);
-                        let live = track
-                            .track
-                            .with_native_gui_mut(|gui| {
-                                gui.as_vst3_gui_mut()
-                                    .and_then(|g| g.live_param_value(index))
-                            })
-                            .flatten()?;
-                        track.track.try_with_vst3_instrument_mut(|i| {
-                            i.adopt_plugin_param_value(index, live as f32, eps)
+                        track.track.with_native_gui_mut(|gui| {
+                            gui.as_vst3_gui_mut()
+                                .and_then(|g| g.adopt_plugin_param_value(index, eps))
                         })
                     }
                     InstrumentSlot::Empty => Some(None),
@@ -1119,14 +1105,9 @@ impl SlimphonicApp {
             ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
                 let eps = epsilon(&slot.controls);
                 if matches!(slot.source, effects::EffectSource::Vst3 { .. }) {
-                    let live = slot
-                        .with_native_gui_mut(|gui| {
-                            gui.as_vst3_gui_mut()
-                                .and_then(|g| g.live_param_value(index))
-                        })
-                        .flatten()?;
-                    slot.try_with_vst3_effect_mut(|e| {
-                        e.adopt_plugin_param_value(index, live as f32, eps)
+                    slot.with_native_gui_mut(|gui| {
+                        gui.as_vst3_gui_mut()
+                            .and_then(|g| g.adopt_plugin_param_value(index, eps))
                     })
                 } else {
                     slot.with_clap_main_thread(|main| main.adopt_plugin_param_value(index, eps))
@@ -1151,16 +1132,20 @@ impl SlimphonicApp {
         }
     }
 
-    /// The plugin moved a control itself: surface it like a knob drag.
+    /// The plugin moved a control itself (its own GUI): surface it like a
+    /// knob drag, including the automation override for the rest of the
+    /// pass.
     fn record_plugin_param_touch(&self, target: &ParamPollTarget, index: usize) {
         let (id, name) = match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
                 let track = &self.tracks[*track_index];
-                let control_name = match &track.slot {
-                    InstrumentSlot::Clap(handle) => &handle.controls[index].name,
-                    InstrumentSlot::Vst3(handle) => &handle.controls[index].name,
+                let control = match &track.slot {
+                    InstrumentSlot::Clap(handle) => &handle.controls[index],
+                    InstrumentSlot::Vst3(handle) => &handle.controls[index],
                     InstrumentSlot::Empty => return,
                 };
+                control.latch_automation_override();
+                let control_name = &control.name;
                 (
                     parameters::ParameterId::PluginParam(
                         parameters::ParameterOwner::Instrument(track.id),
@@ -1171,6 +1156,7 @@ impl SlimphonicApp {
             }
             ParamPollOwner::TrackEffect { track_index, slot } => {
                 let track = &self.tracks[*track_index];
+                slot.controls[index].latch_automation_override();
                 (
                     parameters::ParameterId::PluginParam(
                         parameters::ParameterOwner::TrackEffect(track.id, slot.id),
@@ -1182,16 +1168,19 @@ impl SlimphonicApp {
                     ),
                 )
             }
-            ParamPollOwner::MasterEffect { slot } => (
-                parameters::ParameterId::PluginParam(
-                    parameters::ParameterOwner::MasterEffect(slot.id),
-                    index,
-                ),
-                format!(
-                    "Master — {} — {}",
-                    slot.display_name, slot.controls[index].name
-                ),
-            ),
+            ParamPollOwner::MasterEffect { slot } => {
+                slot.controls[index].latch_automation_override();
+                (
+                    parameters::ParameterId::PluginParam(
+                        parameters::ParameterOwner::MasterEffect(slot.id),
+                        index,
+                    ),
+                    format!(
+                        "Master — {} — {}",
+                        slot.display_name, slot.controls[index].name
+                    ),
+                )
+            }
         };
         parameters::record_resolved_touch(id, name);
     }
@@ -1292,7 +1281,7 @@ mod app_instrument_flow_tests {
 
         slot.with_clap_effect_mut(|e| e.simulate_callback_request());
         assert!(slot.readouts.main_thread_callback_pending());
-        let _rendering = slot.processor.lock_ignore_poison();
+        let _rendering = slot.processor.lock_for_test();
         app.service_plugin_callbacks();
         assert!(
             !slot.readouts.main_thread_callback_pending(),
@@ -2150,6 +2139,7 @@ mod track_kind_tests {
             return;
         };
         let before = slot.controls[1].value.get();
+        assert!(!slot.controls[1].is_automation_overridden());
         let target = if before > 1000.0 { 440.0 } else { 2000.0 };
         slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(1, target));
         // Our own EQ doesn't echo the change back as an output event, so
@@ -2165,6 +2155,10 @@ mod track_kind_tests {
             (slot.controls[1].value.get() - target).abs() < 1.0,
             "the DAW-side control should follow the plugin's own value {target}, got {}",
             slot.controls[1].value.get()
+        );
+        assert!(
+            slot.controls[1].is_automation_overridden(),
+            "a change in the plugin's own GUI takes the parameter over from automation"
         );
         let track_id = app.tracks[idx].id;
         match parameters::take_pending_touch() {
@@ -2205,11 +2199,16 @@ mod track_kind_tests {
         let target = if ctl.value.get() > 2.5 { 1.0 } else { 4.0 };
         track.with_clap_instrument_mut(|i| i.inject_param_value_for_test(index, target));
         track.instrument_readouts().mark_params_dirty();
+        assert!(!ctl.is_automation_overridden());
         app.poll_plugin_params();
         assert!(
             (ctl.value.get() - target).abs() < 1e-3,
             "instrument control should follow the plugin's own value {target}, got {}",
             ctl.value.get()
+        );
+        assert!(
+            ctl.is_automation_overridden(),
+            "adoption latches the override"
         );
         let track_id = app.tracks[idx].id;
         match parameters::take_pending_touch() {

@@ -98,9 +98,9 @@ pub(crate) fn track_volume(track: &Track) -> Parameter {
         element: track.name.clone(),
         plugin: MIXER_STRIP_LABEL.to_string(),
         name: "Volume".to_string(),
-        min: ctl.min,
-        max: ctl.max,
-        default: ctl.default,
+        min: ctl.min(),
+        max: ctl.max(),
+        default: ctl.default(),
         format: ui::HOST_PERCENT_FORMAT,
         accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
     }
@@ -115,9 +115,9 @@ pub(crate) fn track_pan(track: &Track) -> Parameter {
         element: track.name.clone(),
         plugin: MIXER_STRIP_LABEL.to_string(),
         name: "Pan".to_string(),
-        min: ctl.min,
-        max: ctl.max,
-        default: ctl.default,
+        min: ctl.min(),
+        max: ctl.max(),
+        default: ctl.default(),
         format: ui::HOST_PERCENT_FORMAT,
         accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
     }
@@ -142,9 +142,9 @@ fn push_plugin_params(
             element: element.to_string(),
             plugin: plugin.to_string(),
             name: ctl.name.clone(),
-            min: ctl.min,
-            max: ctl.max,
-            default: ctl.default,
+            min: ctl.min(),
+            max: ctl.max(),
+            default: ctl.default(),
             format: ui::percent_of_control(ctl),
             accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
         });
@@ -235,9 +235,11 @@ thread_local! {
     static PENDING_TOUCH: std::cell::RefCell<Option<PendingTouch>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Called by a widget the frame its control's value actually changed.
-/// Last write wins.
+/// Called by a widget the frame its control's value actually changed
+/// (a drag, a scroll, a typed value). Last write wins. Also latches the
+/// control's automation override: the user's value outlasts the gesture.
 pub(crate) fn record_control_touch(control: &effects::EffectControl) {
+    control.latch_automation_override();
     PENDING_TOUCH.with(|cell| {
         *cell.borrow_mut() = Some(PendingTouch::Control(
             Arc::downgrade(&control.value),

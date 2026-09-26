@@ -33,13 +33,29 @@ fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color32, bool, f
 }
 
 /// The "under automation" ring outside a Volume/Pan knob targeted by an
-/// Automation track, in the same green Solo uses.
-fn draw_under_automation_ring(ui: &egui::Ui, knob_rect: egui::Rect) {
+/// Automation track, in the same green Solo uses; dimmed while the user
+/// has taken the knob over for the rest of the pass.
+fn draw_under_automation_ring(
+    ui: &egui::Ui,
+    knob: &egui::Response,
+    control: &crate::effects::EffectControl,
+) {
+    let paused = control.is_automation_overridden();
+    let color = theme::palette().active_note;
+    let color = if paused {
+        color.gamma_multiply(0.35)
+    } else {
+        color
+    };
     ui.painter().circle_stroke(
-        knob_rect.center(),
-        knob_rect.width() / 2.0 + 2.0,
-        egui::Stroke::new(1.5_f32, theme::palette().active_note),
+        knob.rect.center(),
+        knob.rect.width() / 2.0 + 2.0,
+        egui::Stroke::new(1.5_f32, color),
     );
+    if paused {
+        knob.clone()
+            .on_hover_text("Automation paused until the song loops");
+    }
 }
 
 /// How a strip's routing endpoint paints at rest (the behavior never
@@ -649,15 +665,20 @@ impl SlimphonicApp {
                                                 pan_param.display_name.clone(),
                                             );
                                             pan_param.set(pan_value);
+                                            track.track.pan_control.latch_automation_override();
                                         }
-                                        // A manual drag wins over automation.
+                                        // A manual edit wins over automation for the pass.
                                         if pan_response.drag_started() {
                                             track.track.set_pan_user_controlled(true);
                                         } else if pan_response.drag_stopped() {
                                             track.track.set_pan_user_controlled(false);
                                         }
                                         if automated_pan_tracks.contains(&track.id) {
-                                            draw_under_automation_ring(ui, pan_response.rect);
+                                            draw_under_automation_ring(
+                                                ui,
+                                                &pan_response,
+                                                &track.track.pan_control,
+                                            );
                                         }
                                         let volume_param = parameters::track_volume(track);
                                         let mut volume_value = volume_param.get();
@@ -680,6 +701,7 @@ impl SlimphonicApp {
                                                 volume_param.display_name.clone(),
                                             );
                                             volume_param.set(volume_value);
+                                            track.track.volume_control.latch_automation_override();
                                         }
                                         if volume_response.drag_started() {
                                             track.track.set_volume_user_controlled(true);
@@ -687,7 +709,11 @@ impl SlimphonicApp {
                                             track.track.set_volume_user_controlled(false);
                                         }
                                         if automated_volume_tracks.contains(&track.id) {
-                                            draw_under_automation_ring(ui, volume_response.rect);
+                                            draw_under_automation_ring(
+                                                ui,
+                                                &volume_response,
+                                                &track.track.volume_control,
+                                            );
                                         }
 
                                         let already_pulling = dragging_source_id == Some(track.id);

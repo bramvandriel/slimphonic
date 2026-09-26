@@ -91,10 +91,12 @@ unsafe extern "C" fn is_api_supported(
     api: *const std::ffi::c_char,
     is_floating: bool,
 ) -> bool {
-    if is_floating || api.is_null() {
-        return false;
-    }
-    std::ffi::CStr::from_ptr(api).to_bytes_with_nul() == CLAP_WINDOW_API_X11
+    clap_abi::ffi_guard(false, || {
+        if is_floating || api.is_null() {
+            return false;
+        }
+        std::ffi::CStr::from_ptr(api).to_bytes_with_nul() == CLAP_WINDOW_API_X11
+    })
 }
 
 unsafe extern "C" fn get_preferred_api(
@@ -102,12 +104,14 @@ unsafe extern "C" fn get_preferred_api(
     api_out: *mut *const std::ffi::c_char,
     is_floating_out: *mut bool,
 ) -> bool {
-    if api_out.is_null() || is_floating_out.is_null() {
-        return false;
-    }
-    *api_out = CLAP_WINDOW_API_X11.as_ptr() as *const std::ffi::c_char;
-    *is_floating_out = false;
-    true
+    clap_abi::ffi_guard(false, || {
+        if api_out.is_null() || is_floating_out.is_null() {
+            return false;
+        }
+        *api_out = CLAP_WINDOW_API_X11.as_ptr() as *const std::ffi::c_char;
+        *is_floating_out = false;
+        true
+    })
 }
 
 unsafe extern "C" fn create(
@@ -115,24 +119,30 @@ unsafe extern "C" fn create(
     api: *const std::ffi::c_char,
     is_floating: bool,
 ) -> bool {
-    if !is_api_supported(plugin, api, is_floating) {
-        return false;
-    }
-    let gui = gui_of(plugin);
-    if gui.is_none() {
-        *gui = Some(GuiState { window: None });
-    }
-    true
+    clap_abi::ffi_guard(false, || {
+        if !is_api_supported(plugin, api, is_floating) {
+            return false;
+        }
+        let gui = gui_of(plugin);
+        if gui.is_none() {
+            *gui = Some(GuiState { window: None });
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
-    // Dropping `GuiState` tears the embedded window down.
-    *gui_of(plugin) = None;
+    clap_abi::ffi_guard((), || {
+        // Dropping `GuiState` tears the embedded window down.
+        *gui_of(plugin) = None;
+    })
 }
 
 unsafe extern "C" fn set_scale(_plugin: *const ClapPlugin, _scale: f64) -> bool {
-    // baseview handles OS scaling itself; `false` is a valid response.
-    false
+    clap_abi::ffi_guard(false, || {
+        // baseview handles OS scaling itself; `false` is a valid response.
+        false
+    })
 }
 
 unsafe extern "C" fn get_size(
@@ -140,23 +150,25 @@ unsafe extern "C" fn get_size(
     width_out: *mut u32,
     height_out: *mut u32,
 ) -> bool {
-    if width_out.is_null() || height_out.is_null() {
-        return false;
-    }
-    *width_out = GUI_WIDTH;
-    *height_out = GUI_HEIGHT;
-    true
+    clap_abi::ffi_guard(false, || {
+        if width_out.is_null() || height_out.is_null() {
+            return false;
+        }
+        *width_out = GUI_WIDTH;
+        *height_out = GUI_HEIGHT;
+        true
+    })
 }
 
 unsafe extern "C" fn can_resize(_plugin: *const ClapPlugin) -> bool {
-    false
+    clap_abi::ffi_guard(false, || false)
 }
 
 unsafe extern "C" fn get_resize_hints(
     _plugin: *const ClapPlugin,
     _hints: *mut ClapGuiResizeHints,
 ) -> bool {
-    false
+    clap_abi::ffi_guard(false, || false)
 }
 
 unsafe extern "C" fn adjust_size(
@@ -164,72 +176,86 @@ unsafe extern "C" fn adjust_size(
     width: *mut u32,
     height: *mut u32,
 ) -> bool {
-    if width.is_null() || height.is_null() {
-        return false;
-    }
-    *width = GUI_WIDTH;
-    *height = GUI_HEIGHT;
-    true
+    clap_abi::ffi_guard(false, || {
+        if width.is_null() || height.is_null() {
+            return false;
+        }
+        *width = GUI_WIDTH;
+        *height = GUI_HEIGHT;
+        true
+    })
 }
 
 unsafe extern "C" fn set_size(_plugin: *const ClapPlugin, _width: u32, _height: u32) -> bool {
-    // Fixed size; stay lenient if a host calls this anyway.
-    true
+    clap_abi::ffi_guard(false, || {
+        // Fixed size; stay lenient if a host calls this anyway.
+        true
+    })
 }
 
 unsafe extern "C" fn set_parent(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool {
-    if window.is_null() {
-        return false;
-    }
-    let window = &*window;
-    if std::ffi::CStr::from_ptr(window.api).to_bytes_with_nul() != CLAP_WINDOW_API_X11 {
-        return false;
-    }
-    let Some(gui) = gui_of(plugin).as_mut() else {
-        return false;
-    };
-    let shared = &crate::shared_of(plugin).shared;
-
-    let parent = ClapParentWindow {
-        window_id: window.handle,
-    };
-    let app = PortableGainApp {
-        drive_db: Arc::clone(&shared.drive_db),
-        output_db: Arc::clone(&shared.output_db),
-    };
-    let settings = window_settings().with_parent(Some(&parent));
-
-    match egui_baseview::EguiWindow::<PortableGainApp>::create_with_host(settings, app, None) {
-        Ok(win) => {
-            let _ = win.show();
-            gui.window = Some(win);
-            true
+    clap_abi::ffi_guard(false, || {
+        if window.is_null() {
+            return false;
         }
-        Err(_) => false,
-    }
+        let window = &*window;
+        if std::ffi::CStr::from_ptr(window.api).to_bytes_with_nul() != CLAP_WINDOW_API_X11 {
+            return false;
+        }
+        let Some(gui) = gui_of(plugin).as_mut() else {
+            return false;
+        };
+        let shared = &crate::shared_of(plugin).shared;
+
+        let parent = ClapParentWindow {
+            window_id: window.handle,
+        };
+        let app = PortableGainApp {
+            drive_db: Arc::clone(&shared.drive_db),
+            output_db: Arc::clone(&shared.output_db),
+        };
+        let settings = window_settings().with_parent(Some(&parent));
+
+        match egui_baseview::EguiWindow::<PortableGainApp>::create_with_host(settings, app, None) {
+            Ok(win) => {
+                let _ = win.show();
+                gui.window = Some(win);
+                true
+            }
+            Err(_) => false,
+        }
+    })
 }
 
 unsafe extern "C" fn set_transient(_plugin: *const ClapPlugin, _window: *const ClapWindow) -> bool {
-    // Only meaningful for a floating GUI.
-    false
+    clap_abi::ffi_guard(false, || {
+        // Only meaningful for a floating GUI.
+        false
+    })
 }
 
 unsafe extern "C" fn suggest_title(_plugin: *const ClapPlugin, _title: *const std::ffi::c_char) {
-    // An embedded GUI has no title bar; the host's wrapper owns it.
+    clap_abi::ffi_guard((), || {
+        // An embedded GUI has no title bar; the host's wrapper owns it.
+    })
 }
 
 unsafe extern "C" fn show(plugin: *const ClapPlugin) -> bool {
-    match gui_of(plugin).as_ref().and_then(|g| g.window.as_ref()) {
-        Some(win) => win.show().is_ok(),
-        None => false,
-    }
+    clap_abi::ffi_guard(false, || {
+        match gui_of(plugin).as_ref().and_then(|g| g.window.as_ref()) {
+            Some(win) => win.show().is_ok(),
+            None => false,
+        }
+    })
 }
 
 unsafe extern "C" fn hide(plugin: *const ClapPlugin) -> bool {
-    match gui_of(plugin).as_ref().and_then(|g| g.window.as_ref()) {
-        Some(win) => win.hide().is_ok(),
-        None => false,
-    }
+    clap_abi::ffi_guard(false, || {
+        match gui_of(plugin).as_ref().and_then(|g| g.window.as_ref()) {
+            Some(win) => win.hide().is_ok(),
+            None => false,
+        }
+    })
 }
 
 pub(crate) static GUI_EXT: ClapPluginGui = ClapPluginGui {

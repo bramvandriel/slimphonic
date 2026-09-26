@@ -399,13 +399,15 @@ unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    true
+    clap_abi::ffi_guard(false, || true)
 }
 
 unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-    drop(inst);
-    drop(Box::from_raw(plugin as *mut ClapPlugin));
+    clap_abi::ffi_guard((), || {
+        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
+        drop(inst);
+        clap_abi::drop_guarded_plugin(plugin);
+    })
 }
 
 unsafe extern "C" fn plugin_activate(
@@ -414,84 +416,98 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
-    true
+    clap_abi::ffi_guard(false, || {
+        audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
+        true
+    })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    audio_of(plugin).deactivate();
+    clap_abi::ffi_guard((), || {
+        audio_of(plugin).deactivate();
+    })
 }
 
 unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    true
+    clap_abi::ffi_guard(false, || true)
 }
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
+unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {})
+}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    audio_of(plugin).deactivate();
+    clap_abi::ffi_guard((), || {
+        audio_of(plugin).deactivate();
+    })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
-    const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let shared = &shared_of(plugin).shared;
-    let inst = audio_of(plugin);
-    let proc = &*process;
-    let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
+    clap_abi::guarded_process(plugin, process, || {
+        const CLAP_PROCESS_CONTINUE: i32 = 1;
+        let shared = &shared_of(plugin).shared;
+        let inst = audio_of(plugin);
+        let proc = &*process;
+        let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-    if !proc.in_events.is_null() {
-        let events = &*proc.in_events;
-        let n = (events.size)(proc.in_events);
-        for i in 0..n {
-            let header = (events.get)(proc.in_events, i);
-            if header.is_null()
-                || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-                || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-            {
-                continue;
+        if !proc.in_events.is_null() {
+            let events = &*proc.in_events;
+            let n = (events.size)(proc.in_events);
+            for i in 0..n {
+                let header = (events.get)(proc.in_events, i);
+                if header.is_null()
+                    || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+                    || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+                {
+                    continue;
+                }
+                let ev = &*(header as *const ClapEventParamValue);
+                shared.apply_param_value(ev.param_id, ev.value);
             }
-            let ev = &*(header as *const ClapEventParamValue);
-            shared.apply_param_value(ev.param_id, ev.value);
         }
-    }
 
-    if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
-        return CLAP_PROCESS_CONTINUE;
-    }
-    let input = &*proc.audio_inputs;
-    let output = &mut *proc.audio_outputs;
-    if input.channel_count < 2
-        || output.channel_count < 2
-        || input.data32.is_null()
-        || output.data32.is_null()
-    {
-        return CLAP_PROCESS_CONTINUE;
-    }
-    let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
-    let in_r = std::slice::from_raw_parts(*input.data32.add(1), frame_count);
-    let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
-    let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
+        if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
+            return CLAP_PROCESS_CONTINUE;
+        }
+        let input = &*proc.audio_inputs;
+        let output = &mut *proc.audio_outputs;
+        if input.channel_count < 2
+            || output.channel_count < 2
+            || input.data32.is_null()
+            || output.data32.is_null()
+        {
+            return CLAP_PROCESS_CONTINUE;
+        }
+        let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
+        let in_r = std::slice::from_raw_parts(*input.data32.add(1), frame_count);
+        let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
+        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-    inst.process_block(shared, in_l, in_r, out_l, out_r);
-    CLAP_PROCESS_CONTINUE
+        inst.process_block(shared, in_l, in_r, out_l, out_r);
+        CLAP_PROCESS_CONTINUE
+    })
 }
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    let id = CStr::from_ptr(id).to_bytes_with_nul();
-    if id == CLAP_EXT_AUDIO_PORTS {
-        &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-    } else if id == CLAP_EXT_PARAMS {
-        &PARAMS_EXT as *const ClapPluginParams as *const c_void
-    } else if id == CLAP_EXT_STATE {
-        &STATE_EXT as *const ClapPluginState as *const c_void
-    } else {
-        std::ptr::null()
-    }
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let id = CStr::from_ptr(id).to_bytes_with_nul();
+        if id == CLAP_EXT_AUDIO_PORTS {
+            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
+        } else if id == CLAP_EXT_PARAMS {
+            &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else if id == CLAP_EXT_STATE {
+            &STATE_EXT as *const ClapPluginState as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    })
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
+unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {})
+}
 
 // clap.audio-ports: one stereo input, one stereo output
 
@@ -505,7 +521,7 @@ fn write_c_string(dst: &mut [c_char], s: &str) {
 }
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
-    1
+    clap_abi::ffi_guard(0, || 1)
 }
 
 unsafe extern "C" fn audio_ports_get(
@@ -514,17 +530,19 @@ unsafe extern "C" fn audio_ports_get(
     is_input: bool,
     info: *mut ClapAudioPortInfo,
 ) -> bool {
-    if index != 0 || info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = 0;
-    write_c_string(&mut info.name, if is_input { "Input" } else { "Output" });
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-    info.channel_count = 2;
-    info.port_type = c"stereo".as_ptr();
-    info.in_place_pair = 0;
-    true
+    clap_abi::ffi_guard(false, || {
+        if index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        write_c_string(&mut info.name, if is_input { "Input" } else { "Output" });
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.channel_count = 2;
+        info.port_type = c"stereo".as_ptr();
+        info.in_place_pair = 0;
+        true
+    })
 }
 
 static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
@@ -535,7 +553,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.params
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    TOTAL_PARAM_COUNT
+    clap_abi::ffi_guard(0, || TOTAL_PARAM_COUNT)
 }
 
 unsafe extern "C" fn params_get_info(
@@ -543,116 +561,118 @@ unsafe extern "C" fn params_get_info(
     index: u32,
     info: *mut ClapParamInfo,
 ) -> bool {
-    let Some(id) = param_id_at_index(index) else {
-        return false;
-    };
-    if info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = id;
-    info.cookie = std::ptr::null_mut();
+    clap_abi::ffi_guard(false, || {
+        let Some(id) = param_id_at_index(index) else {
+            return false;
+        };
+        if info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = id;
+        info.cookie = std::ptr::null_mut();
 
-    match id {
-        PARAM_PREDELAY_MS => {
-            write_c_string(&mut info.name, "Predelay");
-            write_c_string(&mut info.module, "Space");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = PREDELAY_MIN_MS;
-            info.max_value = PREDELAY_MAX_MS;
-            info.default_value = DEFAULT_PREDELAY_MS;
+        match id {
+            PARAM_PREDELAY_MS => {
+                write_c_string(&mut info.name, "Predelay");
+                write_c_string(&mut info.module, "Space");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = PREDELAY_MIN_MS;
+                info.max_value = PREDELAY_MAX_MS;
+                info.default_value = DEFAULT_PREDELAY_MS;
+            }
+            PARAM_SIZE => {
+                write_c_string(&mut info.name, "Size");
+                write_c_string(&mut info.module, "Space");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = SIZE_MIN;
+                info.max_value = SIZE_MAX;
+                info.default_value = DEFAULT_SIZE;
+            }
+            PARAM_DECAY_S => {
+                write_c_string(&mut info.name, "Decay");
+                write_c_string(&mut info.module, "Space");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = DECAY_MIN_S;
+                info.max_value = DECAY_MAX_S;
+                info.default_value = DEFAULT_DECAY_S;
+            }
+            PARAM_DISTANCE => {
+                write_c_string(&mut info.name, "Distance");
+                write_c_string(&mut info.module, "Space");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_DISTANCE_PCT;
+            }
+            PARAM_DIFFUSION => {
+                write_c_string(&mut info.name, "Diffusion");
+                write_c_string(&mut info.module, "Diffusion");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_DIFFUSION_PCT;
+            }
+            PARAM_WIDTH => {
+                write_c_string(&mut info.name, "Width");
+                write_c_string(&mut info.module, "Diffusion");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_WIDTH_PCT;
+            }
+            PARAM_MOD_RATE_HZ => {
+                write_c_string(&mut info.name, "Mod Rate");
+                write_c_string(&mut info.module, "Modulation");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = MOD_RATE_MIN_HZ;
+                info.max_value = MOD_RATE_MAX_HZ;
+                info.default_value = DEFAULT_MOD_RATE_HZ;
+            }
+            PARAM_MOD_DEPTH => {
+                write_c_string(&mut info.name, "Mod Depth");
+                write_c_string(&mut info.module, "Modulation");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_MOD_DEPTH_PCT;
+            }
+            PARAM_HF_DAMPING => {
+                write_c_string(&mut info.name, "HF Damping");
+                write_c_string(&mut info.module, "Damping");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_HF_DAMPING_PCT;
+            }
+            PARAM_LF_DAMPING => {
+                write_c_string(&mut info.name, "LF Damping");
+                write_c_string(&mut info.module, "Damping");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_LF_DAMPING_PCT;
+            }
+            PARAM_SHIMMER => {
+                write_c_string(&mut info.name, "Shimmer");
+                write_c_string(&mut info.module, "Output");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_SHIMMER_PCT;
+            }
+            PARAM_MIX => {
+                write_c_string(&mut info.name, "Mix");
+                write_c_string(&mut info.module, "Output");
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = 0.0;
+                info.max_value = 100.0;
+                info.default_value = DEFAULT_MIX_PCT;
+            }
+            _ => return false,
         }
-        PARAM_SIZE => {
-            write_c_string(&mut info.name, "Size");
-            write_c_string(&mut info.module, "Space");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = SIZE_MIN;
-            info.max_value = SIZE_MAX;
-            info.default_value = DEFAULT_SIZE;
-        }
-        PARAM_DECAY_S => {
-            write_c_string(&mut info.name, "Decay");
-            write_c_string(&mut info.module, "Space");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = DECAY_MIN_S;
-            info.max_value = DECAY_MAX_S;
-            info.default_value = DEFAULT_DECAY_S;
-        }
-        PARAM_DISTANCE => {
-            write_c_string(&mut info.name, "Distance");
-            write_c_string(&mut info.module, "Space");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_DISTANCE_PCT;
-        }
-        PARAM_DIFFUSION => {
-            write_c_string(&mut info.name, "Diffusion");
-            write_c_string(&mut info.module, "Diffusion");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_DIFFUSION_PCT;
-        }
-        PARAM_WIDTH => {
-            write_c_string(&mut info.name, "Width");
-            write_c_string(&mut info.module, "Diffusion");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_WIDTH_PCT;
-        }
-        PARAM_MOD_RATE_HZ => {
-            write_c_string(&mut info.name, "Mod Rate");
-            write_c_string(&mut info.module, "Modulation");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = MOD_RATE_MIN_HZ;
-            info.max_value = MOD_RATE_MAX_HZ;
-            info.default_value = DEFAULT_MOD_RATE_HZ;
-        }
-        PARAM_MOD_DEPTH => {
-            write_c_string(&mut info.name, "Mod Depth");
-            write_c_string(&mut info.module, "Modulation");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_MOD_DEPTH_PCT;
-        }
-        PARAM_HF_DAMPING => {
-            write_c_string(&mut info.name, "HF Damping");
-            write_c_string(&mut info.module, "Damping");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_HF_DAMPING_PCT;
-        }
-        PARAM_LF_DAMPING => {
-            write_c_string(&mut info.name, "LF Damping");
-            write_c_string(&mut info.module, "Damping");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_LF_DAMPING_PCT;
-        }
-        PARAM_SHIMMER => {
-            write_c_string(&mut info.name, "Shimmer");
-            write_c_string(&mut info.module, "Output");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_SHIMMER_PCT;
-        }
-        PARAM_MIX => {
-            write_c_string(&mut info.name, "Mix");
-            write_c_string(&mut info.module, "Output");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = DEFAULT_MIX_PCT;
-        }
-        _ => return false,
-    }
-    true
+        true
+    })
 }
 
 unsafe extern "C" fn params_get_value(
@@ -660,14 +680,16 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    let inst = &shared_of(plugin).shared;
-    match inst.param_value(param_id) {
-        Some(v) => {
-            *out_value = v;
-            true
+    clap_abi::ffi_guard(false, || {
+        let inst = &shared_of(plugin).shared;
+        match inst.param_value(param_id) {
+            Some(v) => {
+                *out_value = v;
+                true
+            }
+            None => false,
         }
-        None => false,
-    }
+    })
 }
 
 unsafe extern "C" fn params_value_to_text(
@@ -677,23 +699,25 @@ unsafe extern "C" fn params_value_to_text(
     out_buf: *mut c_char,
     out_size: u32,
 ) -> bool {
-    let text = match param_id {
-        PARAM_PREDELAY_MS => format!("{value:.0} ms"),
-        PARAM_SIZE => format!("{:.0}%", value * 100.0),
-        PARAM_DECAY_S => format!("{value:.1} s"),
-        PARAM_DISTANCE | PARAM_DIFFUSION | PARAM_WIDTH | PARAM_MOD_DEPTH | PARAM_HF_DAMPING
-        | PARAM_LF_DAMPING | PARAM_SHIMMER | PARAM_MIX => format!("{value:.0}%"),
-        PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
-        _ => return false,
-    };
-    let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-    let bytes = text.as_bytes();
-    let n = bytes.len().min(out.len().saturating_sub(1));
-    out[..n].copy_from_slice(&bytes[..n]);
-    if n < out.len() {
-        out[n] = 0;
-    }
-    true
+    clap_abi::ffi_guard(false, || {
+        let text = match param_id {
+            PARAM_PREDELAY_MS => format!("{value:.0} ms"),
+            PARAM_SIZE => format!("{:.0}%", value * 100.0),
+            PARAM_DECAY_S => format!("{value:.1} s"),
+            PARAM_DISTANCE | PARAM_DIFFUSION | PARAM_WIDTH | PARAM_MOD_DEPTH | PARAM_HF_DAMPING
+            | PARAM_LF_DAMPING | PARAM_SHIMMER | PARAM_MIX => format!("{value:.0}%"),
+            PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
+            _ => return false,
+        };
+        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(out.len().saturating_sub(1));
+        out[..n].copy_from_slice(&bytes[..n]);
+        if n < out.len() {
+            out[n] = 0;
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn params_text_to_value(
@@ -702,20 +726,22 @@ unsafe extern "C" fn params_text_to_value(
     text: *const c_char,
     out_value: *mut f64,
 ) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else {
-        return false;
-    };
-    let numeric: String = text
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-        .collect();
-    match numeric.parse::<f64>() {
-        Ok(v) => {
-            *out_value = v;
-            true
+    clap_abi::ffi_guard(false, || {
+        let Ok(text) = CStr::from_ptr(text).to_str() else {
+            return false;
+        };
+        let numeric: String = text
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+            .collect();
+        match numeric.parse::<f64>() {
+            Ok(v) => {
+                *out_value = v;
+                true
+            }
+            Err(_) => false,
         }
-        Err(_) => false,
-    }
+    })
 }
 
 unsafe extern "C" fn params_flush(
@@ -723,20 +749,22 @@ unsafe extern "C" fn params_flush(
     in_events: *const ClapInputEvents,
     _out_events: *const ClapOutputEvents,
 ) {
-    if in_events.is_null() {
-        return;
-    }
-    let inst = &shared_of(plugin).shared;
-    let events = &*in_events;
-    let n = (events.size)(in_events);
-    for i in 0..n {
-        let header = (events.get)(in_events, i);
-        if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-            continue;
+    clap_abi::ffi_guard((), || {
+        if in_events.is_null() {
+            return;
         }
-        let ev = &*(header as *const ClapEventParamValue);
-        inst.apply_param_value(ev.param_id, ev.value);
-    }
+        let inst = &shared_of(plugin).shared;
+        let events = &*in_events;
+        let n = (events.size)(in_events);
+        for i in 0..n {
+            let header = (events.get)(in_events, i);
+            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+                continue;
+            }
+            let ev = &*(header as *const ClapEventParamValue);
+            inst.apply_param_value(ev.param_id, ev.value);
+        }
+    })
 }
 
 static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
@@ -783,43 +811,47 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = &shared_of(plugin).shared;
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-    {
-        return false;
-    }
-    for index in 0..TOTAL_PARAM_COUNT {
-        let id = param_id_at_index(index).unwrap();
-        let value = inst.param_value(id).unwrap_or(0.0);
-        if !stream_write_all(stream, &value.to_le_bytes()) {
+    clap_abi::ffi_guard(false, || {
+        let inst = &shared_of(plugin).shared;
+        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
+        {
             return false;
         }
-    }
-    true
+        for index in 0..TOTAL_PARAM_COUNT {
+            let id = param_id_at_index(index).unwrap();
+            let value = inst.param_value(id).unwrap_or(0.0);
+            if !stream_write_all(stream, &value.to_le_bytes()) {
+                return false;
+            }
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    let inst = &shared_of(plugin).shared;
-    let mut header = [0u8; 8];
-    if !stream_read_exact(stream, &mut header) {
-        return false;
-    }
-    let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
-    let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    if magic != STATE_MAGIC || version != STATE_VERSION {
-        return false;
-    }
-    for index in 0..TOTAL_PARAM_COUNT {
-        let mut buf = [0u8; 8];
-        if !stream_read_exact(stream, &mut buf) {
+    clap_abi::ffi_guard(false, || {
+        let inst = &shared_of(plugin).shared;
+        let mut header = [0u8; 8];
+        if !stream_read_exact(stream, &mut header) {
             return false;
         }
-        let value = f64::from_le_bytes(buf);
-        let id = param_id_at_index(index).unwrap();
-        inst.apply_param_value(id, value);
-    }
-    true
+        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
+        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        if magic != STATE_MAGIC || version != STATE_VERSION {
+            return false;
+        }
+        for index in 0..TOTAL_PARAM_COUNT {
+            let mut buf = [0u8; 8];
+            if !stream_read_exact(stream, &mut buf) {
+                return false;
+            }
+            let value = f64::from_le_bytes(buf);
+            let id = param_id_at_index(index).unwrap();
+            inst.apply_param_value(id, value);
+        }
+        true
+    })
 }
 
 static STATE_EXT: ClapPluginState = ClapPluginState {
@@ -861,18 +893,20 @@ fn descriptor() -> ClapPluginDescriptor {
 }
 
 unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    1
+    clap_abi::ffi_guard(0, || 1)
 }
 
 unsafe extern "C" fn factory_get_plugin_descriptor(
     _factory: *const ClapPluginFactory,
     index: u32,
 ) -> *const ClapPluginDescriptor {
-    if index != 0 {
-        return std::ptr::null();
-    }
-    static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-    DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        if index != 0 {
+            return std::ptr::null();
+        }
+        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
+        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
+    })
 }
 
 unsafe extern "C" fn factory_create_plugin(
@@ -880,28 +914,30 @@ unsafe extern "C" fn factory_create_plugin(
     _host: *const ClapHost,
     plugin_id: *const c_char,
 ) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-        return std::ptr::null();
-    };
-    if id != PLUGIN_ID.to_str().unwrap() {
-        return std::ptr::null();
-    }
-    let instance = Box::new(PluginInstance::new());
-    let plugin = ClapPlugin {
-        desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-        plugin_data: Box::into_raw(instance) as *mut c_void,
-        init: plugin_init,
-        destroy: plugin_destroy,
-        activate: plugin_activate,
-        deactivate: plugin_deactivate,
-        start_processing: plugin_start_processing,
-        stop_processing: plugin_stop_processing,
-        reset: plugin_reset,
-        process: plugin_process,
-        get_extension: plugin_get_extension,
-        on_main_thread: plugin_on_main_thread,
-    };
-    Box::into_raw(Box::new(plugin))
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+            return std::ptr::null();
+        };
+        if id != PLUGIN_ID.to_str().unwrap() {
+            return std::ptr::null();
+        }
+        let instance = Box::new(PluginInstance::new());
+        let plugin = ClapPlugin {
+            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
+            plugin_data: Box::into_raw(instance) as *mut c_void,
+            init: plugin_init,
+            destroy: plugin_destroy,
+            activate: plugin_activate,
+            deactivate: plugin_deactivate,
+            start_processing: plugin_start_processing,
+            stop_processing: plugin_stop_processing,
+            reset: plugin_reset,
+            process: plugin_process,
+            get_extension: plugin_get_extension,
+            on_main_thread: plugin_on_main_thread,
+        };
+        clap_abi::into_guarded_plugin(plugin)
+    })
 }
 
 static FACTORY: ClapPluginFactory = ClapPluginFactory {
@@ -911,16 +947,20 @@ static FACTORY: ClapPluginFactory = ClapPluginFactory {
 };
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    true
+    clap_abi::ffi_guard(false, || true)
 }
-unsafe extern "C" fn entry_deinit() {}
+unsafe extern "C" fn entry_deinit() {
+    clap_abi::ffi_guard((), || {})
+}
 unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-    if id == CLAP_PLUGIN_FACTORY_ID {
-        &FACTORY as *const ClapPluginFactory as *const c_void
-    } else {
-        std::ptr::null()
-    }
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
+        if id == CLAP_PLUGIN_FACTORY_ID {
+            &FACTORY as *const ClapPluginFactory as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    })
 }
 
 /// The one symbol a CLAP host looks for by name (`b"clap_entry\0"`) in a
