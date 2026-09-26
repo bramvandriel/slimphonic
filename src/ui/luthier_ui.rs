@@ -941,7 +941,7 @@ const WORKSHOP_LABEL: &str = "Workshop";
 
 /// A label `width` wide (left-aligned), so live text never moves what
 /// follows it.
-fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>) {
+fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>) -> egui::Response {
     let desired = egui::vec2(width, PILL_HEIGHT);
     ui.allocate_ui_with_layout(
         desired,
@@ -950,8 +950,14 @@ fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>)
             ui.set_min_size(desired);
             ui.label(text);
         },
-    );
+    )
+    .response
 }
+
+/// What the voices readout's "of n" means, and where it gets tight.
+const VOICE_CAP_TIP: &str = "Voices sounding, of how many of this patch the CPU budget holds at \
+     the host's rate. A bowed voice on High costs several plucked ones: at the default budget \
+     it holds 4 at 48 kHz but only 1 at 96 kHz. Raise Budget (Workshop) or pick Eco for more.";
 
 /// The top strip: tier pills, the Workshop toggle, the voices / budget
 /// readout.
@@ -975,7 +981,7 @@ fn top_strip(
         }
         ui.add_space(2.0 * COLUMN_PADDING);
         let (voices, budget, fraction) = readout_lines(readout);
-        fixed_label(ui, text_width(ui, WIDEST_VOICES), voices);
+        fixed_label(ui, text_width(ui, WIDEST_VOICES), voices).on_hover_text(VOICE_CAP_TIP);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(BUDGET_BAR_WIDTH, BUDGET_BAR_HEIGHT),
             egui::Sense::hover(),

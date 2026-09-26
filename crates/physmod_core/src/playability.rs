@@ -12,6 +12,15 @@
 //! 0.25, and c_max (5.8 at 0.06) does not follow 1/beta — so each
 //! template has a small table over beta, the tightest over 110, 220 and
 //! 440 Hz, set 10 % inside, interpolated in log beta.
+//!
+//! The top is also capped by pitch (the phase-2a review): the bristles
+//! hold the bow point compliantly through the stick phase, which flattens
+//! the note with force, far more near the bridge (at beta 0.12 the old
+//! window's centre played 60 cents flat). `pitch_cap` is the force at
+//! which A3 plays 12 cents flat at 0.06 m/s, the Init patch's speed at A3
+//! (`physics.rs`, `bow_pitch_across_the_force_knob`). Where that falls
+//! below Schelleng's minimum (beta 0.06-0.12) the knob spans a narrow
+//! band from the minimum up: speaking wins over pitch there.
 
 use crate::bridge::Template;
 
@@ -46,6 +55,17 @@ fn measured(template: Template) -> [(f64, f64); 3] {
     }
 }
 
+/// c_max-equivalents (F beta / (R_s v_b)) at which A3 plays 12 cents flat
+/// at 0.06 m/s, per template at [`BETAS`] (Upright at beta 0.25 stays
+/// within 6 cents up to its Schelleng top, so its measured c_max stands).
+fn pitch_cap(template: Template) -> [f64; 3] {
+    match template {
+        Template::Upright => [2.78, 2.8, 7.46],
+        Template::Rounded => [3.07, 3.0, 9.1],
+        Template::Violin => [2.65, 2.77, 8.6],
+    }
+}
+
 const TABLE_C_MIN: f64 = 3.2;
 const TABLE_C_MAX: f64 = 33.0;
 
@@ -65,23 +85,34 @@ impl BowModel {
                 let i = if x <= BETAS[1].ln() { 0 } else { 1 };
                 let t = (x - BETAS[i].ln()) / (BETAS[i + 1].ln() - BETAS[i].ln());
                 let lerp_log = |a: f64, b: f64| (a.ln() + (b.ln() - a.ln()) * t).exp();
+                let cap = pitch_cap(template);
                 BowWindow {
                     c_min: lerp_log(table[i].0, table[i + 1].0) * (1.0 + INSIDE),
-                    c_max: lerp_log(table[i].1, table[i + 1].1) * (1.0 - INSIDE),
+                    c_max: (lerp_log(table[i].1, table[i + 1].1) * (1.0 - INSIDE))
+                        .min(lerp_log(cap[i], cap[i + 1])),
                 }
             }
         }
     }
 }
 
-/// The window never closes below this ratio (close to the bridge the two
-/// limits approach each other; the knob then spans a narrow band around
-/// their geometric mean instead of inverting).
+/// The window never closes below this ratio (close to the bridge the
+/// pitch cap falls below Schelleng's minimum; the knob then spans a narrow
+/// band from the minimum up instead of inverting).
 const MIN_WINDOW_RATIO: f64 = 1.2;
+
+/// The pitch cap's key tracking: above A3 the note flattens and then
+/// breaks up (the out-of-mask power of test 7 at the instrument's bowing
+/// point) at a lower relative force, about as (220 / f0)^0.6 (fitted to
+/// MIDI 67..79 at beta 0.25 and the Init speed); below A3 it is left at
+/// A3's (not measured there).
+const PITCH_CAP_SLOPE: f64 = 0.6;
+const PITCH_CAP_F0: f64 = 220.0;
 
 /// (F_min, F_max) in newtons at bowing position `beta` (fraction of the
 /// string from the bridge) on `template`, string wave impedance `r_s`
-/// (kg/s) and bow speed `v_b` (m/s).
+/// (kg/s) and bow speed `v_b` (m/s), for A3 (where the tables were
+/// measured).
 pub fn force_window(
     model: BowModel,
     template: Template,
@@ -89,20 +120,31 @@ pub fn force_window(
     r_s: f64,
     v_b: f64,
 ) -> (f64, f64) {
-    let beta = beta.clamp(0.01, 0.5);
-    let w = model.window(template, beta);
-    let f_min = w.c_min * r_s * v_b / (beta * beta);
-    let f_max = w.c_max * r_s * v_b / beta;
-    if f_max / f_min >= MIN_WINDOW_RATIO {
-        (f_min, f_max)
-    } else {
-        let mid = (f_min * f_max).sqrt();
-        let half = MIN_WINDOW_RATIO.sqrt();
-        (mid / half, mid * half)
-    }
+    force_window_at(model, template, beta, r_s, v_b, PITCH_CAP_F0)
 }
 
-/// Bow force (N) for knob position 0..1.
+/// [`force_window`] for a string at `f0`: the pitch cap tracks the key.
+pub fn force_window_at(
+    model: BowModel,
+    template: Template,
+    beta: f64,
+    r_s: f64,
+    v_b: f64,
+    f0: f64,
+) -> (f64, f64) {
+    let beta = beta.clamp(0.01, 0.5);
+    let w = model.window(template, beta);
+    let tracking = if model == BowModel::ElastoPlastic {
+        (PITCH_CAP_F0 / f0.max(PITCH_CAP_F0)).powf(PITCH_CAP_SLOPE)
+    } else {
+        1.0
+    };
+    let f_min = w.c_min * r_s * v_b / (beta * beta);
+    let f_max = w.c_max * tracking * r_s * v_b / beta;
+    (f_min, f_max.max(f_min * MIN_WINDOW_RATIO))
+}
+
+/// Bow force (N) for knob position 0..1, for A3.
 pub fn schelleng_force(
     model: BowModel,
     template: Template,
@@ -111,7 +153,20 @@ pub fn schelleng_force(
     r_s: f64,
     v_b: f64,
 ) -> f64 {
-    let (lo, hi) = force_window(model, template, beta, r_s, v_b);
+    schelleng_force_at(model, template, knob, beta, r_s, v_b, PITCH_CAP_F0)
+}
+
+/// [`schelleng_force`] for a string at `f0`.
+pub fn schelleng_force_at(
+    model: BowModel,
+    template: Template,
+    knob: f64,
+    beta: f64,
+    r_s: f64,
+    v_b: f64,
+    f0: f64,
+) -> f64 {
+    let (lo, hi) = force_window_at(model, template, beta, r_s, v_b, f0);
     lo * (hi / lo).powf(knob.clamp(0.0, 1.0))
 }
 
@@ -140,7 +195,8 @@ mod tests {
             for (beta, (c_min, c_max)) in BETAS.into_iter().zip(measured(t)) {
                 let w = BowModel::ElastoPlastic.window(t, beta);
                 assert!((w.c_min / (c_min * 1.1) - 1.0).abs() < 1e-12);
-                assert!((w.c_max / (c_max * 0.9) - 1.0).abs() < 1e-12);
+                let cap = pitch_cap(t)[BETAS.iter().position(|&b| b == beta).unwrap()];
+                assert!((w.c_max / (c_max * 0.9).min(cap) - 1.0).abs() < 1e-12);
             }
             for beta in [0.05, 0.08, 0.12, 0.18, 0.3] {
                 let (lo, hi) = force_window(BowModel::ElastoPlastic, t, beta, 2.4, 0.12);

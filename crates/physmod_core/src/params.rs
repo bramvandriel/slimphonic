@@ -126,7 +126,7 @@ pub const BRIGHTNESS: u32 = STRING_0 + 2;
 /// A knob position 0..1, not B itself: see [`stiffness_from_knob`].
 pub const STIFFNESS: u32 = STRING_0 + 3;
 pub const DYNAMICS: u32 = STRING_0 + 6;
-/// Reserved: Key follow is fixed at 0 so far.
+/// *Key follow* (plan 13): the macro driving the Key sliders' bundle.
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;

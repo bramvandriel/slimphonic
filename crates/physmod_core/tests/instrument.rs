@@ -84,16 +84,17 @@ fn voicing_levels(inst: &Instrument) -> Vec<(u8, f64)> {
 
 /// Test 3 (plan 4.2): bridge-force RMS over the first 100 ms across MIDI
 /// 36..96 within 3 dB for the pick, 4 dB for the hammer (the finger held
-/// to the pick's), at
-/// Key follow 0 (none yet), velocity 100 and default knobs — the voicing
+/// to the pick's), at Key follow 0 (its damping and brightness lean
+/// would blur the law), velocity 100 and default knobs — the voicing
 /// law, not a gain.
 #[test]
 fn test_03_voicing_across_the_compass() {
     // Finger and hammer miss the plan's 3 and 4 dB by a little (3.6 and
-    // 4.4 dB measured, see `defaults::FINGER_DEPTH_SLOPE` and
+    // 4.2 dB measured, see `defaults::FINGER_DEPTH_SLOPE` and
     // `HAMMER_MASS_SLOPE`): pinned there as regression guards.
-    for (kind, limit) in [(0.0, 3.0), (1.0, 3.75), (2.0, 4.75), (3.0, 4.0)] {
+    for (kind, limit) in [(0.0, 3.0), (1.0, 3.75), (2.0, 4.25), (3.0, 4.0)] {
         let mut inst = Instrument::new();
+        inst.set_param_now(params::KEY_FOLLOW, 0.0);
         inst.set_param_now(params::EXCITER, kind);
         let name = format!("{:?}", inst.exciter_kind());
         let levels = voicing_levels(&inst);
@@ -310,26 +311,32 @@ fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
 /// knobs and the bend reach a held note; the rest (Release and the damper
 /// included: they shape the next note's damper) apply from the next note,
 /// so their sweeps only prove they don't disturb one. (A Position sweep
-/// joins when Position reaches a held note.)
+/// joins when Position reaches a held note.) Once on the Init pick and
+/// once on a held bow, whose force and speed follow their knobs live.
 #[test]
 fn test_14_parameter_sweeps_do_not_zipper() {
-    for p in PARAMS {
-        sweep(p.name, |inst, t| {
-            let v = if p.log {
-                p.min * (p.max / p.min).powf(t)
-            } else {
-                p.min + (p.max - p.min) * t
-            };
-            inst.set_param_at(p.id, v, 0);
+    for exciter in [0.0, 3.0] {
+        for p in PARAMS {
+            sweep(p.name, exciter, |inst, t| {
+                let v = if p.log {
+                    p.min * (p.max / p.min).powf(t)
+                } else {
+                    p.min + (p.max - p.min) * t
+                };
+                inst.set_param_at(p.id, v, 0);
+            });
+        }
+        sweep("Pitch bend", exciter, |inst, t| {
+            inst.pitch_bend(2.0 * t - 1.0, 0)
         });
     }
-    sweep("Pitch bend", |inst, t| inst.pitch_bend(2.0 * t - 1.0, 0));
 }
 
-/// Plays A3, runs `automate(t)` every 64 samples for t in 0..1 over one
-/// second, and checks the output for zipper steps.
-fn sweep(name: &str, mut automate: impl FnMut(&mut Instrument, f64)) {
+/// Plays A3 on `exciter`, runs `automate(t)` every 64 samples for t in
+/// 0..1 over one second, and checks the output for zipper steps.
+fn sweep(name: &str, exciter: f64, mut automate: impl FnMut(&mut Instrument, f64)) {
     let mut inst = Instrument::new();
+    inst.set_param_now(params::EXCITER, exciter);
     inst.activate(FS, 64);
     inst.note_on(57, V100, 0);
     let total = (1.6 * FS) as usize;
@@ -350,8 +357,11 @@ fn sweep(name: &str, mut automate: impl FnMut(&mut Instrument, f64)) {
         "{name}: the guard tripped"
     );
     let worst = worst_step_db(&out, start..stop + 4_800);
-    println!("{name:>16}: worst step {worst:+.1} dB re local envelope");
-    assert!(worst <= 6.0, "{name} zippers: {worst} dB");
+    println!("{name:>16} (exciter {exciter}): worst step {worst:+.1} dB re local envelope");
+    assert!(
+        worst <= 6.0,
+        "{name} on exciter {exciter} zippers: {worst} dB"
+    );
 }
 
 /// Stealing: with the budget out of the way a 17th held note fades the
@@ -444,6 +454,20 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
     assert!(c48 > c96 && c96 > c192 && c192 >= 1);
     assert!(cap(192_000.0, Some(6_000.0)) > c192);
     assert_eq!(cap(48_000.0, Some(6_000.0)), POLYPHONY);
+    // A bowed High voice is the dear one: the panel's voices tooltip
+    // quotes these two.
+    let bowed = |rate: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, 3.0);
+        inst.activate(rate, 256);
+        inst.readouts().voice_cap
+    };
+    println!(
+        "bowed voice cap at the default budget: 48k {}, 96k {}",
+        bowed(48_000.0),
+        bowed(96_000.0)
+    );
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (4, 1));
 }
 
 /// CLAP note addressing (plan 22 queue item 5): with note ids, a
@@ -789,4 +813,76 @@ fn test_35_second_polarisation_in_the_instrument() {
     let mut inst = Instrument::new();
     inst.set_param_now(params::TIER, 0.0);
     assert!(!inst.note_spec(57, V100).0.secondary);
+}
+
+/// Two one-pole high-passes at 20 Hz.
+fn high_pass_20hz(x: &[f32]) -> Vec<f32> {
+    let r = (-2.0 * std::f64::consts::PI * 20.0 / FS).exp();
+    let mut y = x.iter().map(|&v| v as f64).collect::<Vec<_>>();
+    for _ in 0..2 {
+        let (mut x1, mut y1) = (0.0, 0.0);
+        for v in y.iter_mut() {
+            let out = *v - x1 + r * y1;
+            x1 = *v;
+            y1 = out;
+            *v = out;
+        }
+    }
+    y.into_iter().map(|v| v as f32).collect()
+}
+
+/// Retiring a damped voice makes no sound (the phase-2a review's release
+/// knock): the voice retires only once its ringing is 80 dB down on
+/// the note's peak, and its pad's static load on the bridge is handed to
+/// the node, which lets it go over seconds. After the retirement nothing
+/// in the audible band stands more than 6 dB above the envelope just
+/// before it, and nothing exceeds -60 dB re the peak.
+#[test]
+fn retiring_a_damped_voice_is_silent() {
+    let cases: [(&str, u8, f64, f64); 4] = [
+        ("pick A3", 57, 0.0, 0.0),
+        ("hammer E2", 40, 2.0, 0.0),
+        ("bow A3", 57, 3.0, 0.0),
+        ("Mute pick A3", 57, 0.0, 1.0),
+    ];
+    let mut failures = Vec::new();
+    for (name, key, exciter, mute) in cases {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, exciter);
+        inst.set_param_now(params::DAMPER_MODE, mute);
+        inst.set_param_now(params::MECHANICS, 0.0);
+        inst.activate(FS, 256);
+        inst.note_on(key, V100, 0);
+        let mut out = render(&mut inst, 24_000);
+        inst.note_off(key, 0);
+        let mut retired = None;
+        for block in 0..(6.0 * FS / 256.0) as usize {
+            out.extend(render(&mut inst, 256));
+            if retired.is_none() && inst.readouts().voices == 0 {
+                retired = Some(24_000 + (block + 1) * 256);
+            }
+        }
+        let retired = retired.unwrap_or_else(|| panic!("{name}: never retired"));
+        let note_peak = peak(&out);
+        // The knock is judged in the audible band: the node lets the
+        // retired voice's static load go over seconds (sub-Hz), which a
+        // 20 Hz second-order high-pass removes and nobody hears.
+        let audible = high_pass_20hz(&out);
+        let window = (0.05 * FS) as usize;
+        // Below -90 dB re the note's peak (-102 dBFS for the Init patch,
+        // under 16-bit noise) a "jump" is only a ratio of two silences.
+        let floor = note_peak * 10f64.powf(-90.0 / 20.0);
+        let before = peak(&audible[retired - window..retired]).max(floor);
+        let jump = 20.0 * (peak(&audible[retired..retired + window]) / before).log10();
+        let level = 20.0 * (peak(&out[retired..]) / note_peak).log10();
+        println!(
+            "{name}: retired {:.0} ms after note-off; after it {jump:+.1} dB re the envelope \
+             before, {level:.1} dB re the note peak",
+            (retired - 24_000) as f64 / FS * 1e3
+        );
+        if jump > 6.0 || level > -60.0 {
+            failures.push(format!("{name}: {jump:+.1} dB jump, {level:.1} dB"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }

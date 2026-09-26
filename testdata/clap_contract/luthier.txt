@@ -105,13 +105,13 @@ params 67
   #31 id=1040 name="Protrusion key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #32 id=1041 name="Protrusion vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.6
+  #32 id=1041 name="Protrusion vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
   #33 id=1042 name="Pick stiffness key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #34 id=1043 name="Pick stiffness vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.84
+  #34 id=1043 name="Pick stiffness vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
   #35 id=1044 name="Hammer mass key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
@@ -123,7 +123,7 @@ params 67
   #37 id=1046 name="Hardness key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #38 id=1047 name="Hardness vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.72
+  #38 id=1047 name="Hardness vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
   #39 id=1048 name="Bow force key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
@@ -135,7 +135,7 @@ params 67
   #41 id=1050 name="Bow speed key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #42 id=1051 name="Bow speed vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.6
+  #42 id=1051 name="Bow speed vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
   #43 id=1052 name="Position key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
@@ -156,16 +156,16 @@ params 67
   #48 id=1057 name="Damper position vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #49 id=1058 name="Damping key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=-0.4
+  #49 id=1058 name="Damping key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
   #50 id=1059 name="Damping vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #51 id=1060 name="Brightness key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=-0.2
+  #51 id=1060 name="Brightness key" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
-  #52 id=1061 name="Brightness vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.96
+  #52 id=1061 name="Brightness vel" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 %" / "+0 %" / "+100 %"
      text_to_value(text(default)) = 0.0
   #53 id=1005 name="Sustain" module="String 1" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0

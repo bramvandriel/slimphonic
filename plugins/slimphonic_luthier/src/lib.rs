@@ -80,14 +80,14 @@ struct Shared {
 }
 
 impl Shared {
-    /// A parameter's value as the instrument uses it: an attached Key/Vel
-    /// slider reads its macro's share.
+    /// A parameter's stored value. For a Key/Vel slider that is its own
+    /// value, which counts only once it is detached; an attached one's
+    /// effective value (its macro's share) reaches the panel through the
+    /// readouts. Reporting the share here made every Dynamics move look
+    /// like a plugin-side change of each attached slider to the host's
+    /// parameter poll.
     fn value(&self, id: u32) -> Option<f64> {
-        let i = params::index_of(id)?;
-        if params::key_vel(id).is_some() && !self.is_detached(id) {
-            return self.macro_share(id);
-        }
-        Some(self.values[i].get())
+        params::index_of(id).map(|i| self.values[i].get())
     }
 
     fn macro_share(&self, id: u32) -> Option<f64> {
@@ -101,9 +101,10 @@ impl Shared {
     }
 
     /// Stores `value` for `id`, clamped to its range (a choice rounded to
-    /// its step); non-finite values and unknown ids are ignored. Setting a
-    /// Key/Vel slider away from its macro's share detaches it; setting it
-    /// back onto the share reattaches it (plan 19.9).
+    /// its step); non-finite values and unknown ids are ignored. A Key/Vel
+    /// slider set onto its macro's share reattaches; set to anything other
+    /// than both that share and its stored value it detaches (plan 19.9),
+    /// so a host writing back the value it read changes nothing.
     fn set_value(&self, id: u32, value: f64) {
         let Some(i) = params::index_of(id) else {
             return;
@@ -112,8 +113,12 @@ impl Shared {
             return;
         };
         if let Some(share) = self.macro_share(id) {
-            let detached = (v - share).abs() > DETACH_EPSILON;
-            self.detached[(id - params::KEY_VEL) as usize].store(detached, Ordering::Relaxed);
+            let flag = &self.detached[(id - params::KEY_VEL) as usize];
+            if (v - share).abs() <= DETACH_EPSILON {
+                flag.store(false, Ordering::Relaxed);
+            } else if (v - self.values[i].get()).abs() > DETACH_EPSILON {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
         self.values[i].set(v);
     }
@@ -990,39 +995,61 @@ mod tests {
         }
     }
 
-    /// Plan 19.9: an attached Key/Vel slider reads its macro's share and
-    /// follows the macro; setting it elsewhere detaches it (it then keeps
-    /// its value through macro moves and a state round trip); setting it
-    /// back onto the share reattaches it.
+    /// The readouts' view of Key/Vel slider `k`: (detached, macro share).
+    fn key_vel_readout(plugin: &TestPlugin, k: usize) -> (bool, f32) {
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        let ext = unsafe {
+            plugin
+                .extension::<ClapPluginLuthierReadouts>(CLAP_EXT_LUTHIER_READOUTS)
+                .expect("readouts extension")
+        };
+        let mut out = ClapLuthierReadouts::for_get();
+        assert!(unsafe { (ext.get)(plugin.ptr(), &mut out) });
+        (out.key_vel_detached >> k & 1 == 1, out.key_vel_share[k])
+    }
+
+    /// Plan 19.9: an attached Key/Vel slider follows its macro (the share
+    /// reaches the panel through the readouts; `get_value` keeps the
+    /// slider's own stored value, so moving Dynamics never looks like a
+    /// change of the slider to the host's poll). Setting it away from both
+    /// its share and its stored value detaches it, and it then keeps its
+    /// value through macro moves and a state round trip; a host writing
+    /// back the value it read changes nothing; setting it onto the share
+    /// reattaches it.
     #[test]
     fn key_vel_sliders_detach_and_reattach() {
         let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
-        let hardness_vel = params::KEY_VEL + 2 * params::kv::HARDNESS as u32 + 1;
-        let share = |d: f64| instrument::macro_share(hardness_vel, d, 0.4).unwrap();
-        let dynamics = plugin.get_value(params::DYNAMICS).unwrap();
-        assert_eq!(plugin.get_value(hardness_vel), Some(share(dynamics)));
+        let k = 2 * params::kv::HARDNESS + 1;
+        let id = params::KEY_VEL + k as u32;
+        let share = |d: f64| instrument::macro_share(id, d, 0.4).unwrap() as f32;
+        assert_eq!(plugin.get_value(id), Some(0.0));
         plugin.flush_values(&[(params::DYNAMICS, 0.3)]);
-        assert_eq!(plugin.get_value(hardness_vel), Some(share(0.3)));
-        // Re-sending the shown value keeps it attached.
-        plugin.flush_values(&[(hardness_vel, share(0.3))]);
-        plugin.flush_values(&[(params::DYNAMICS, 0.5)]);
-        assert_eq!(plugin.get_value(hardness_vel), Some(share(0.5)));
+        assert_eq!(plugin.get_value(id), Some(0.0), "the macro doesn't move it");
+        assert_eq!(key_vel_readout(&plugin, k), (false, share(0.3)));
+        plugin.flush_values(&[(id, 0.0)]);
+        assert!(
+            !key_vel_readout(&plugin, k).0,
+            "a round trip stays attached"
+        );
 
-        plugin.flush_values(&[(hardness_vel, -0.25)]);
+        plugin.flush_values(&[(id, -0.25)]);
         plugin.flush_values(&[(params::DYNAMICS, 0.9)]);
-        assert_eq!(plugin.get_value(hardness_vel), Some(-0.25));
+        assert_eq!(plugin.get_value(id), Some(-0.25));
+        assert!(key_vel_readout(&plugin, k).0, "detached");
+        plugin.flush_values(&[(id, -0.25)]);
+        assert!(key_vel_readout(&plugin, k).0, "a round trip stays detached");
         let saved = plugin.save().unwrap();
         let fresh = TestPlugin::new(&clap_entry, PLUGIN_ID);
         assert!(fresh.load(&saved));
-        assert_eq!(fresh.get_value(hardness_vel), Some(-0.25));
+        assert_eq!(fresh.get_value(id), Some(-0.25));
         fresh.flush_values(&[(params::DYNAMICS, 0.2)]);
-        assert_eq!(fresh.get_value(hardness_vel), Some(-0.25), "stays detached");
+        assert!(key_vel_readout(&fresh, k).0, "stays detached");
 
-        fresh.flush_values(&[(hardness_vel, share(0.2))]);
-        fresh.flush_values(&[(params::DYNAMICS, 0.7)]);
+        fresh.flush_values(&[(id, share(0.2) as f64)]);
         assert_eq!(
-            fresh.get_value(hardness_vel),
-            Some(share(0.7)),
+            key_vel_readout(&fresh, k),
+            (false, share(0.2)),
             "reattached"
         );
     }

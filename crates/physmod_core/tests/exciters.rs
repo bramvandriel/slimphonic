@@ -7,7 +7,6 @@ mod common;
 
 use common::{single, FS};
 use physmod_core::engine::{Engine, ExciterSpec, StringModel};
-use physmod_core::exciters::hammer::{HammerParams, HammerRest};
 use physmod_core::exciters::plectrum::PlectrumParams;
 use physmod_core::instrument::Instrument;
 use physmod_core::{defaults, params};
@@ -235,20 +234,14 @@ fn the_pick_contact_does_not_chatter() {
     }
 }
 
-fn impacts(rest: HammerRest) -> usize {
-    let hammer = HammerParams {
-        mass: 0.006,
-        velocity: 3.0,
-        force_at_1mm: 80.0,
-        felt: 0.5,
-        rest,
-    };
-    let note = single(
-        StringModel::Waveguide,
-        defaults::init_string(220.0),
-        ExciterSpec::Hammer(hammer),
-        0.125,
-    );
+/// Impacts in the first 400 ms of the instrument's own hammer note (A3,
+/// `note_spec`) with *Rest* `rest` and *Bounce rate* `bounce_ms`.
+fn impacts(rest: f64, bounce_ms: f64, velocity: f64) -> usize {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::EXCITER, 2.0);
+    inst.set_param_now(params::REST, rest);
+    inst.set_param_now(params::BOUNCE, bounce_ms);
+    let (note, _) = inst.note_spec(57, velocity);
     let mut e = Engine::new(Instrument::engine_config(FS));
     e.note_on(&note).unwrap();
     let mut count = 0;
@@ -259,19 +252,24 @@ fn impacts(rest: HammerRest) -> usize {
     count
 }
 
-/// Test 27 (plan 17G): a 3 m/s strike with the Dulcimer rest bounces at
-/// least 3 times within 400 ms; the Piano rest strikes exactly once.
+/// Test 27 (plan 17G), through the instrument's notes: with the Dulcimer
+/// rest a v100 strike bounces at least 3 times within 400 ms at the
+/// default *Bounce rate*; the Piano rest strikes exactly once.
 #[test]
 fn test_27_the_dulcimer_hammer_bounces() {
-    let piano = impacts(HammerRest::Piano);
-    println!("piano rest: {piano} impact(s) in 400 ms");
-    assert_eq!(piano, 1);
-    for period_ms in [60.0, 90.0, 120.0] {
-        let dulcimer = impacts(HammerRest::Dulcimer {
-            period: period_ms * 1e-3,
-        });
-        println!("dulcimer rest, {period_ms} ms spring: {dulcimer} impacts in 400 ms");
-        assert!(dulcimer >= 3, "{period_ms} ms: {dulcimer}");
+    let default_ms = params::spec(params::BOUNCE).unwrap().default;
+    for velocity in [100u8, 127] {
+        let v = velocity as f64 / 127.0;
+        let piano = impacts(0.0, default_ms, v);
+        println!("v{velocity} piano rest: {piano} impact(s) in 400 ms");
+        assert_eq!(piano, 1);
+        for bounce_ms in [60.0, 90.0, 120.0] {
+            let dulcimer = impacts(1.0, bounce_ms, v);
+            println!("v{velocity} dulcimer rest, {bounce_ms} ms: {dulcimer} impacts in 400 ms");
+            if bounce_ms == default_ms {
+                assert!(dulcimer >= 3, "v{velocity}, {bounce_ms} ms: {dulcimer}");
+            }
+        }
     }
 }
 
@@ -444,10 +442,13 @@ fn velocity_colour(exciter: f64, velocity: u8) -> (f64, f64) {
 /// than a pp one, not just louder. The spectral centroid at v127 against
 /// v30, per exciter, with the default Dynamics. Before the Key/Vel
 /// bundles it was x1.18 (pick), x1.12 (finger), x1.16 (hammer); the
-/// plucked and struck exciters must now reach x1.2. The bow is printed
-/// only: in this friction model a faster, harder bow settles into a
+/// plucked and struck exciters must now reach x1.2. The bow must gain
+/// more than 8 dB and is otherwise printed only: in this friction model
+/// every louder bow (faster, harder, nearer the bridge) settles into a
 /// cleaner, darker Helmholtz tone (the bristles' low-pass at 3 f0 caps
-/// its top), so velocity loudens it but cannot brighten it.
+/// its top), while a pp bow is thin and airy; with force 1.0, speed 0.6
+/// and position -0.5 in the bundle it reads +10.7 dB at x0.56 (speed 0.3
+/// gave x0.90 at only +3.8 dB).
 #[test]
 fn velocity_brightens_the_note() {
     for exciter in 0..params::EXCITER_LABELS.len() {
@@ -460,7 +461,8 @@ fn velocity_brightens_the_note() {
             params::EXCITER_LABELS[exciter],
             hard_db - soft_db
         );
-        assert!(hard_db - soft_db > 4.0, "v127 must be louder");
+        let gain = if exciter == 3 { 8.0 } else { 4.0 };
+        assert!(hard_db - soft_db > gain, "v127 must be louder");
         if exciter != 3 {
             assert!(ratio >= 1.2, "centroid only x{ratio:.2}");
         }

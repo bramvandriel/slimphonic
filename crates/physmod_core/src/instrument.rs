@@ -84,24 +84,27 @@ const HAMMER_SPEED_SPAN: f64 = 30.0;
 /// The macros' fixed bundles (plan 13): each Key/Vel slider's value per
 /// unit of its macro while attached, by pair (`params::kv`). *Dynamics*
 /// drives the Vel sliders: a harder note digs deeper with a stiffer pick,
-/// strikes with harder felt, bows faster, and rings brighter (Bram's
-/// phase-1 note, plan 18: velocity should brighten, not only louden).
+/// strikes with harder felt, bows harder, a little faster and nearer the
+/// bridge (and every exciter touches a little nearer it), and rings
+/// brighter (Bram's phase-1 note, plan 18: velocity should brighten, not
+/// only louden). The bow's lean on force stays inside the pitch-capped
+/// window (`bow_force_speed`).
 /// A share above 1 pushes that slider near its end at the default
 /// Dynamics (0.6) already; the slider clamps at +-100 %.
 /// *Key follow* drives the Key sliders: higher notes die sooner and a
 /// little darker.
 const DYNAMICS_BUNDLE: [f64; kv::COUNT] = [
-    1.0, // protrusion
-    1.4, // pick stiffness
-    0.0, // hammer mass
-    1.2, // hardness
-    0.0, // bow force
-    1.0, // bow speed
-    0.0, // position
-    0.0, // damper mass
-    0.0, // damper position
-    0.0, // damping
-    1.6, // brightness
+    1.0,  // protrusion
+    1.4,  // pick stiffness
+    0.0,  // hammer mass
+    1.2,  // hardness
+    1.0,  // bow force
+    0.6,  // bow speed
+    -0.5, // position (toward the bridge)
+    0.0,  // damper mass
+    0.0,  // damper position
+    0.0,  // damping
+    1.6,  // brightness
 ];
 const KEY_FOLLOW_BUNDLE: [f64; kv::COUNT] = [
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, // damping
@@ -443,7 +446,6 @@ impl Instrument {
         }
     }
 
-    /// The network the instrument plays on (phase 1: the Rounded node).
     /// The cabinet template the instrument plays on (fixed until the
     /// cabinet arrives).
     pub const TEMPLATE: Template = Template::Rounded;
@@ -509,6 +511,7 @@ impl Instrument {
         self.voices = [Voice::default(); MAX_VOICES];
         self.events.clear();
         self.mechanics_counter = 0;
+        self.note_counter = 0;
         self.sub_phase = 0;
         self.snap_smoothing();
     }
@@ -816,15 +819,16 @@ impl Instrument {
         let exciter = match exciter {
             ExciterSpec::Plectrum(pick) if !high => ExciterSpec::RaisedCosinePluck(pick),
             ExciterSpec::Hammer(hammer) if !high => ExciterSpec::CommutedHammer(hammer),
-            ExciterSpec::Bow { friction, .. } if !high => {
-                let (force, speed) =
-                    self.bow_force_speed(&string, position, bow_speed_factor, bow_force_factor);
-                ExciterSpec::TableBow {
-                    force,
-                    speed,
-                    friction,
-                }
-            }
+            // `bow_force_speed` already used the table bow's window.
+            ExciterSpec::Bow {
+                force,
+                speed,
+                friction,
+            } if !high => ExciterSpec::TableBow {
+                force,
+                speed,
+                friction,
+            },
             other => other,
         };
         let damper = self.damper_spec(
@@ -877,15 +881,15 @@ impl Instrument {
         // this scale, so the bow speeds up by the same law across the keys.
         let voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
         let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing).clamp(0.02, 1.0);
-        let force = playability::schelleng_force(
-            model,
-            Self::TEMPLATE,
-            self.params.get(params::BOW_FORCE),
-            beta,
-            string.wave_impedance(),
-            speed,
-        ) * force_factor;
-        (force, speed)
+        let r_s = string.wave_impedance();
+        let knob = self.params.get(params::BOW_FORCE);
+        let f0 = string.f0;
+        let force =
+            playability::schelleng_force_at(model, Self::TEMPLATE, knob, beta, r_s, speed, f0);
+        // The Key/Vel lean moves the force inside the window, never out of
+        // it: every velocity still plays, in tune.
+        let (lo, hi) = playability::force_window_at(model, Self::TEMPLATE, beta, r_s, speed, f0);
+        ((force * force_factor).clamp(lo, hi), speed)
     }
 
     /// The damper a new note gets (plan 17B, 13): *Release* scales the

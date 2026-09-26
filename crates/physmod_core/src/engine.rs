@@ -30,12 +30,21 @@ pub const MAX_VOICES: usize = 32;
 pub const MAX_STRINGS: usize = 3;
 /// A released voice whose strings hold less than this is retired (J).
 const SILENCE_J: f64 = 1e-14;
-/// A damped voice counts as rung out after `SETTLED_BLOCKS` guard blocks
-/// (~20 ms) in which its stored energy moved by less than this fraction:
-/// above the slow creep of the static deflection as the node settles under
-/// the pad (~6e-5 per block), far below a ringing string's change.
-const SETTLED_CHANGE: f64 = 2e-4;
+/// A damped voice has rung out once the ringing power its strings send
+/// into the bridge (their incoming waves, DC-blocked: a pad's static
+/// deflection holds a constant wave there) has stayed below this fraction
+/// of the note's loudest guard block for `SETTLED_BLOCKS` blocks in a row
+/// (~20 ms, a period of the lowest string). -80 dB, because a pluck's
+/// loudest block is its attack, far above its ring: at -60 dB a pick A3
+/// still sounded at -48 dB re its peak when freed.
+const RUNG_OUT_POWER: f64 = 1e-8;
 const SETTLED_BLOCKS: u16 = 30;
+/// A retired damped voice's static load on the bridge (its pad holds the
+/// string deflected) is handed to the node as a bias force that lets go
+/// over this time constant with zero initial slope: dropping it with the
+/// voice knocked the bridge (the phase-2a review's release knock), and
+/// lifting the pad inside a few hundred ms still radiated at -56 dB.
+const BIAS_RELEASE_S: f64 = 1.0;
 /// Runaway-guard check interval, samples.
 const GUARD_BLOCK: usize = 32;
 /// Longest sympathetic coupling segment allocated for (m).
@@ -272,7 +281,27 @@ struct StringSlot {
     has_secondary: bool,
     /// The exciter's force at the last step (N).
     exciter_force: f64,
+    /// DC blockers on the (primary, secondary) waves reaching the bridge:
+    /// a pad's static deflection holds a constant wave there, which is
+    /// not ringing.
+    ring_dc: [DcBlock; 2],
     active: bool,
+}
+
+/// A one-pole DC blocker's state.
+#[derive(Clone, Copy, Default)]
+struct DcBlock {
+    x1: f64,
+    y1: f64,
+}
+
+impl DcBlock {
+    fn step(&mut self, x: f64, r: f64) -> f64 {
+        let y = x - self.x1 + r * self.y1;
+        self.x1 = x;
+        self.y1 = y;
+        y
+    }
 }
 
 impl StringSlot {
@@ -297,6 +326,7 @@ impl StringSlot {
             was_pushing: false,
             has_secondary: true,
             exciter_force: 0.0,
+            ring_dc: [DcBlock::default(); 2],
             active: false,
         }
     }
@@ -370,8 +400,19 @@ pub struct Engine {
     voice_age: [u64; MAX_VOICES],
     /// Samples of fade left (0 = not fading).
     voice_fade: [u32; MAX_VOICES],
-    /// Consecutive guard blocks a damped voice's energy stood still.
+    /// Consecutive guard blocks a damped voice's ringing stayed below
+    /// `RUNG_OUT_POWER`.
     quiet_blocks: [u16; MAX_VOICES],
+    /// The power (sum of R v^2 over a guard block) each voice's strings
+    /// sent into the bridge in the current block, and in its loudest one.
+    ring_power: [f64; MAX_VOICES],
+    ring_peak: [f64; MAX_VOICES],
+    /// Retired voices' static bridge load, per node direction: `bias_p`
+    /// decays exponentially, `bias_q` follows it (the force applied), so
+    /// the release starts with zero slope.
+    bias_p: [f64; 2],
+    bias_q: [f64; 2],
+    bias_a: f64,
     /// Bit per voice: an exciter started pushing this sample.
     onsets: u32,
     sympathetic: Option<(WaveguideString, ModalNode, Segment)>,
@@ -434,6 +475,11 @@ impl Engine {
             voice_age: [0; MAX_VOICES],
             voice_fade: [0; MAX_VOICES],
             quiet_blocks: [0; MAX_VOICES],
+            ring_power: [0.0; MAX_VOICES],
+            ring_peak: [0.0; MAX_VOICES],
+            bias_p: [0.0; 2],
+            bias_q: [0.0; 2],
+            bias_a: (-1.0 / (BIAS_RELEASE_S * config.sample_rate)).exp(),
             onsets: 0,
             sympathetic,
             dc_x1: 0.0,
@@ -468,6 +514,8 @@ impl Engine {
         self.voice_released[voice] = false;
         self.voice_fade[voice] = 0;
         self.quiet_blocks[voice] = 0;
+        self.ring_power[voice] = 0.0;
+        self.ring_peak[voice] = 0.0;
         self.note_counter += 1;
         self.seed_counter += 1;
         self.voice_age[voice] = self.note_counter;
@@ -568,6 +616,7 @@ impl Engine {
             slot.exciter_work = [0.0; 2];
             slot.was_pushing = false;
             slot.exciter_force = 0.0;
+            slot.ring_dc = [DcBlock::default(); 2];
             slot.active = true;
         }
         // The strings start at rest: zero stored energy.
@@ -603,8 +652,9 @@ impl Engine {
     /// sub-block with interpolated values, plan 3). `p` is the voice's
     /// nominal string; each string keeps its own unison detune. FDTD
     /// strings take pitch, stiffness and loss (clamped to their grid);
-    /// waveguide strings take loss only — their loop length is fixed at
-    /// note-on. The change in stored energy the new coefficients imply
+    /// waveguide strings take loss here (their pitch moves through
+    /// [`Engine::set_voice_pitch`], a fractional read of their fixed
+    /// loop). The change in stored energy the new coefficients imply
     /// is booked as parameter work, so the guard stays exact.
     pub fn set_voice_string(&mut self, voice: usize, p: &StringParams) {
         let mut clamps = 0;
@@ -687,6 +737,31 @@ impl Engine {
                 d.press();
             }
         }
+    }
+
+    /// Frees a rung-out damped voice without a sound: its strings' force on
+    /// the bridge (2 R v of their incoming waves; with the ringing 80 dB
+    /// down that is the pad's static load) moves to the node's bias, which
+    /// lets go slowly. The incoming wave itself, not a low-passed estimate:
+    /// the estimate's lag left a step at -88 dB re the note's peak.
+    fn retire_damped(&mut self, voice: usize) {
+        let (dp, dq) = (self.d_primary, self.d_secondary);
+        for slot in &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            if !slot.active || slot.model != StringModel::Waveguide {
+                continue;
+            }
+            let mut add = |d: [f64; 2], f: f64| {
+                for (i, di) in d.into_iter().enumerate() {
+                    self.bias_p[i] += di * f;
+                    self.bias_q[i] += di * f;
+                }
+            };
+            add(dp, 2.0 * slot.wave.impedance() * slot.ring_dc[0].x1);
+            if slot.has_secondary {
+                add(dq, 2.0 * slot.secondary.impedance() * slot.ring_dc[1].x1);
+            }
+        }
+        self.kill_voice(voice);
     }
 
     /// Whether the voice's damper is down on its string.
@@ -911,6 +986,8 @@ impl Engine {
         }
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
+        self.bias_p = [0.0; 2];
+        self.bias_q = [0.0; 2];
         self.onsets = 0;
     }
 
@@ -1033,6 +1110,11 @@ impl Engine {
             ports.add_wave(seg_in.0, segment.impedance(), VERTICAL, u_prev, k);
         }
 
+        ports.add_force(self.bias_q);
+        for i in 0..2 {
+            self.bias_p[i] *= self.bias_a;
+            self.bias_q[i] = self.bias_a * self.bias_q[i] + (1.0 - self.bias_a) * self.bias_p[i];
+        }
         let (u, force) = ports.solve([a_v, a_h], [b_v, b_h]);
         if !(u[0].is_finite() && u[1].is_finite() && force[0].is_finite() && force[1].is_finite()) {
             // Per-instance guard (plan 5): a non-finite value would reach
@@ -1063,6 +1145,8 @@ impl Engine {
                     let v_in = slot.wave.bridge_incoming();
                     let r = slot.wave.impedance();
                     guard.add_work(-k * r * (2.0 * v_in - v_primary) * v_primary);
+                    let ac = slot.ring_dc[0].step(v_in, self.dc_r);
+                    self.ring_power[i / MAX_STRINGS] += r * ac * ac;
                     slot.wave.finish(v_primary);
                 }
             }
@@ -1070,6 +1154,8 @@ impl Engine {
                 let v_in = slot.secondary.bridge_incoming();
                 let r = slot.secondary.impedance();
                 guard.add_work(-k * r * (2.0 * v_in - v_secondary) * v_secondary);
+                let ac = slot.ring_dc[1].step(v_in, self.dc_r);
+                self.ring_power[i / MAX_STRINGS] += r * ac * ac;
                 slot.secondary.finish(v_secondary);
             }
         }
@@ -1123,7 +1209,6 @@ impl Engine {
             let damped = slots
                 .iter()
                 .any(|s| s.active && s.damper[0].is_some_and(|d| d.is_pressed()));
-            let previous = self.guards[voice].stored();
             // A fading voice is being scaled down on purpose (and ends in
             // a few ms): only non-finite energy counts there.
             let tripped = if self.voice_fade[voice] > 0 {
@@ -1131,26 +1216,30 @@ impl Engine {
             } else {
                 self.guards[voice].check(stored)
             };
-            // A pressed damper holds the string statically deflected, which
-            // keeps a little stored energy for good: a released, damped
-            // voice has rung out once that energy stops changing.
-            let settled = damped && (stored - previous).abs() <= SETTLED_CHANGE * stored;
-            self.quiet_blocks[voice] = if settled {
+            let ring = std::mem::take(&mut self.ring_power[voice]);
+            self.ring_peak[voice] = self.ring_peak[voice].max(ring);
+            let quiet = damped && ring <= RUNG_OUT_POWER * self.ring_peak[voice];
+            self.quiet_blocks[voice] = if quiet {
                 self.quiet_blocks[voice].saturating_add(1)
             } else {
                 0
             };
             // A trip fades the voice out over the steal fade (plan 5); a
             // non-finite one can't be faded and is cut, as is a released
-            // voice that has rung out; a damped one fades (its static
-            // deflection would otherwise let go in a step).
+            // voice that has rung out. A damped one has rung out once its
+            // ringing is 80 dB down; its static load on the bridge then
+            // moves to the node's bias (`retire_damped`).
             let released = self.voice_released[voice] && !exciting;
             let rung_out = released && stored < SILENCE_J;
-            let damped_out = released && self.quiet_blocks[voice] >= SETTLED_BLOCKS;
-            if (tripped && stored.is_finite()) || damped_out {
+            let damped_out = released
+                && self.voice_fade[voice] == 0
+                && self.quiet_blocks[voice] >= SETTLED_BLOCKS;
+            if tripped && stored.is_finite() {
                 self.fade_voice(voice);
             } else if tripped || rung_out {
                 self.kill_voice(voice);
+            } else if damped_out {
+                self.retire_damped(voice);
             }
         }
     }

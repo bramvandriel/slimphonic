@@ -25,17 +25,20 @@ pub enum HammerRest {
     /// A piano action: the head flies free and falls away, one strike.
     Piano,
     /// A dulcimer hammer: the head hangs on the handle's spring, resting
-    /// [`DULCIMER_REST_GAP`] from the string with gravity toward it, so a
-    /// hard strike rebounds and returns — bounces that die away.
+    /// [`DULCIMER_REST_GAP`] below the string, so a strike rebounds and
+    /// swings back — bounces that die away.
     /// `period` is the spring's period (s), the *Bounce rate*.
     Dulcimer { period: f64 },
 }
 
-/// A dulcimer head's rest position, this far from the string (plan 17G).
-pub const DULCIMER_REST_GAP: f64 = 0.01;
+/// Where a dulcimer head hangs, this far below the string (plan 17G),
+/// its sag under gravity included: close, as a player's loose wrist holds
+/// it, so an ordinary strike (0.35 m/s at v100) swings back to the string.
+/// At the old 10 mm (less the sag) only a 3 m/s strike ever returned, and
+/// at instrument speeds the Rest pill did nothing.
+pub const DULCIMER_REST_GAP: f64 = 0.0015;
 /// The handle spring's damping ratio: a few bounces, not a buzz.
 const HANDLE_DAMPING_RATIO: f64 = 0.04;
-const GRAVITY: f64 = 9.81;
 
 impl HammerParams {
     pub fn alpha(&self) -> f64 {
@@ -86,7 +89,7 @@ pub struct Hammer {
     y_prev: f64,
     contact: Collision,
     /// Dulcimer handle spring: angular frequency (0 = a piano's free
-    /// head) and the head's equilibrium (rest plus gravity's sag).
+    /// head) and the head's equilibrium (its rest, sag included).
     omega: f64,
     equilibrium: f64,
     struck: bool,
@@ -115,11 +118,7 @@ impl Hammer {
             HammerRest::Piano => 0.0,
             HammerRest::Dulcimer { period } => 2.0 * std::f64::consts::PI / period.max(0.01),
         };
-        let equilibrium = if omega > 0.0 {
-            -DULCIMER_REST_GAP + GRAVITY / (omega * omega)
-        } else {
-            0.0
-        };
+        let equilibrium = if omega > 0.0 { -DULCIMER_REST_GAP } else { 0.0 };
         Self {
             mass: p.mass,
             y,
