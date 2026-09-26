@@ -1817,11 +1817,15 @@ fn build_stream(
                 previous_callback = Some((playback, frames));
                 // A plain counter, never a timestamp: nothing here can stall.
                 heartbeat.fetch_add(1, Ordering::Relaxed);
-                // A panic would kill the cpal thread for good while the GUI's
-                // transport kept "working". One silent block instead.
-                let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // cpal's ALSA backend can hand over more frames than any
+                // buffer is sized for (a long default period at a high rate,
+                // or the catch-up after an xrun), so render in blocks of at
+                // most `MAX_BLOCK_FRAMES`. Each `mix_callback` call is a
+                // self-contained block (playhead, count-in and loop wrap all
+                // advance per call), so splitting a callback is exact.
+                let panicked = render_in_blocks(output, out_channels, |block| {
                     mix_callback(
-                        output,
+                        block,
                         out_channels,
                         sample_rate,
                         &playing,
@@ -1860,13 +1864,10 @@ fn build_stream(
                         &count_in_finished,
                         &mut metronome,
                     );
-                }));
-                if mixed.is_err() {
-                    // Counted, not printed: this is the audio thread (the
-                    // GUI reports `DropoutCounters`).
-                    output.fill(0.0);
-                    dropouts.panicked_blocks.fetch_add(1, Ordering::Relaxed);
-                }
+                });
+                // Counted, not printed: this is the audio thread (the GUI
+                // reports `DropoutCounters`).
+                DropoutCounters::add(&dropouts.panicked_blocks, panicked);
             },
             move |err| {
                 stream_error_dropouts
@@ -1879,6 +1880,28 @@ fn build_stream(
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, sample_rate))
+}
+
+/// Runs `mix_block` on consecutive chunks of `output` of at most
+/// `effects::MAX_BLOCK_FRAMES` frames each, every chunk inside its own
+/// `catch_unwind`: a panic would kill the cpal thread for good while the
+/// GUI's transport kept "working", so a panicking chunk is silenced
+/// instead. Returns how many chunks panicked.
+fn render_in_blocks(
+    output: &mut [f32],
+    out_channels: usize,
+    mut mix_block: impl FnMut(&mut [f32]),
+) -> u32 {
+    let mut panicked = 0;
+    let chunk_len = crate::effects::MAX_BLOCK_FRAMES * out_channels.max(1);
+    for block in output.chunks_mut(chunk_len) {
+        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mix_block(block)));
+        if mixed.is_err() {
+            block.fill(0.0);
+            panicked += 1;
+        }
+    }
+    panicked
 }
 
 /// Plugin-delay-compensation arithmetic, pure so it has a direct unit
@@ -3885,12 +3908,20 @@ mod bus_routing_tests {
         /// they have grown, this allocates nothing.
         fn render_into(&self, scratch: &mut BlockScratch) {
             scratch.output.fill(0.0);
-            crate::lock::as_audio_thread(|| self.mix_into(scratch));
+            let mut output = std::mem::take(&mut scratch.output);
+            self.mix_block(&mut output, scratch);
+            scratch.output = output;
         }
 
-        fn mix_into(&self, scratch: &mut BlockScratch) {
+        /// One `mix_callback` call into `output`, with `scratch`'s buffers
+        /// (its own `output` unused).
+        fn mix_block(&self, output: &mut [f32], scratch: &mut BlockScratch) {
+            crate::lock::as_audio_thread(|| self.mix_into(output, scratch));
+        }
+
+        fn mix_into(&self, output: &mut [f32], scratch: &mut BlockScratch) {
             mix_callback(
-                &mut scratch.output,
+                output,
                 2,
                 48000,
                 &self.playing,
@@ -5471,6 +5502,62 @@ mod bus_routing_tests {
             harness.count_in_finished.load(Ordering::Relaxed),
             "the finished flag must be set once the bar completes"
         );
+    }
+
+    /// Step 4.1: a callback longer than `MAX_BLOCK_FRAMES` is rendered
+    /// in blocks that each fit, every frame gets signal, and the playhead
+    /// advances by the whole callback.
+    #[test]
+    fn a_callback_longer_than_max_block_frames_renders_in_blocks() {
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        track.set_input_gain(100.0);
+        track.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .loop_length_beats_bits
+            .store(1000.0f32.to_bits(), Ordering::Relaxed);
+        let max = crate::effects::MAX_BLOCK_FRAMES;
+        let frames = max * 2 + 1000;
+        let mut output = vec![0.0f32; frames * 2];
+        // Sized like the real callback's state, for at most one block.
+        let mut scratch = BlockScratch::new(max);
+        let mut block_frames = Vec::new();
+        let panicked = render_in_blocks(&mut output, 2, |block| {
+            block_frames.push(block.len() / 2);
+            harness.mix_block(block, &mut scratch);
+        });
+        assert_eq!(panicked, 0);
+        assert_eq!(block_frames, vec![max, max, 1000]);
+        assert!(
+            output.chunks(2).all(|f| f[0] != 0.0 && f[1] != 0.0),
+            "every frame carries the instrument"
+        );
+        assert_eq!(
+            harness.playhead_samples.load(Ordering::Relaxed),
+            frames as u64
+        );
+    }
+
+    /// A panicking block is silenced on its own; the blocks around it
+    /// still render.
+    #[test]
+    fn a_panicking_block_is_silenced_without_the_rest_of_the_callback() {
+        let max = crate::effects::MAX_BLOCK_FRAMES;
+        let mut output = vec![0.0f32; (max * 2 + 10) * 2];
+        let mut calls = 0;
+        let panicked = render_in_blocks(&mut output, 2, |block| {
+            calls += 1;
+            block.fill(1.0);
+            if calls == 2 {
+                panic!("a block panics");
+            }
+        });
+        assert_eq!(panicked, 1);
+        assert!(output[..max * 2].iter().all(|&s| s == 1.0));
+        assert!(output[max * 2..max * 4].iter().all(|&s| s == 0.0));
+        assert!(output[max * 4..].iter().all(|&s| s == 1.0));
     }
 
     /// Step 2.19's proof. For 2 s another thread publishes notes, routes,
