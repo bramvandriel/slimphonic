@@ -57,9 +57,9 @@ fn bench_instrument_costs() {
         (params::VIB_DELAY, 0.0),
     ];
     let vib8 = ns_per_sample(&vib, &chord[..8]);
-    let sym6 = ns_per_sample(&[(params::SYMPATHETIC_COUNT, 6.0)], &[]);
-    let near = ns_per_sample(&[(params::RESONANCE_RANGE, 1.0)], &[]);
-    let wide = ns_per_sample(&[(params::RESONANCE_RANGE, 2.0)], &[]);
+    let sym4 = ns_per_sample(&[(params::SYMPATHETIC_COUNT, 4.0)], &[]);
+    let near = ns_per_sample(&[(params::BG_RANGE, 1.0)], &[]);
+    let wide = ns_per_sample(&[(params::BG_RANGE, 2.0)], &[]);
     let fretted = ns_per_sample(
         &[(params::DAMPING, 30.0), (params::TERMINATION, 2.0)],
         &chord[..8],
@@ -91,8 +91,8 @@ fn bench_instrument_costs() {
         100.0 * (vib8 / strings1 - 1.0)
     );
     println!(
-        "6 sympathetic {sym6:.0} -> {:.0} ns each",
-        (sym6 - idle) / 6.0
+        "4 sympathetic {sym4:.0} -> {:.0} ns each",
+        (sym4 - idle) / 4.0
     );
     println!(
         "background Near {near:.0} ({:.2} ns per of 150 modes), Wide {wide:.0} ({:.2} ns per of 582)",

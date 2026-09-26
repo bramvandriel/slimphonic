@@ -27,8 +27,8 @@ fn peak_db(x: &[f32]) -> f64 {
 /// tail's T60 at A3 is the background's.
 fn resonance_tail(pedal: bool) -> (f64, f64) {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::RESONANCE_RANGE, 2.0);
-    inst.set_param_now(params::RESONANCE, 1.0);
+    inst.set_param_now(params::BG_RANGE, 2.0);
+    inst.set_param_now(params::BG_AMOUNT, 1.0);
     inst.set_param_now(params::ROOT, 57.0);
     inst.set_param_now(params::DAMPER_MODE, 1.0);
     inst.set_param_now(params::MECHANICS, 0.0);
@@ -70,7 +70,7 @@ fn test_31_the_pedal_halo() {
 fn resonance_blooms_near_and_wide() {
     let tail = |range: f64| {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::RESONANCE_RANGE, range);
+        inst.set_param_now(params::BG_RANGE, range);
         inst.set_param_now(params::ROOT, 48.0);
         inst.activate(FS, 256);
         inst.sustain_pedal(true, 0);

@@ -52,7 +52,7 @@ const GUARD_BLOCK: usize = 32;
 /// Longest sympathetic coupling segment allocated for (m).
 pub const MAX_SEGMENT_M: f64 = 3.0;
 /// Placed sympathetic strings (plan 6.1).
-pub const MAX_SYMPATHETIC: usize = 6;
+pub const MAX_SYMPATHETIC: usize = 4;
 /// Where a sympathetic string's (unused) junction sits: near the bridge,
 /// so almost the whole loop is on the nut side and a Follow or Root
 /// glide can shorten it by a lot (`WaveguideString::set_pitch_ratio`).

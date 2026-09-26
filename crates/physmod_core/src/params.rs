@@ -10,7 +10,7 @@
 //! | 100..=199      | vibrato                                        |
 //! | 200..=299      | cabinet                                        |
 //! | 1000 + 100 s   | excited string slot s (0..3)                   |
-//! | 2000 + 100 s   | sympathetic string slot s (0..6)               |
+//! | 2000 + 100 s   | sympathetic string slot s (0..4)               |
 //! | 3000 + 100 s   | rattle slot s (0..8)                           |
 //! | 4000 + 100 s   | mic slot s (0..2)                              |
 //!
@@ -140,14 +140,24 @@ pub const STRINGS_LABELS: &[&str] = &["1", "2", "3"];
 /// Most excited strings per note.
 pub const MAX_EXCITED: usize = 3;
 
-/// Placed sympathetic strings (plan 6.1): how many (0..6), the Root they
-/// tune from and the *Tempered <-> Just* blend (0 tempered, 1 just).
+/// Placed sympathetic strings (plan 6.1, Bram #11): how many (0..4) —
+/// each slot's default ratio adds the next interval over the Root, an
+/// octave, a fifth, a fourth, a major third ([`sym_ratio_is_default`]) —
+/// the Root they tune from and *Pure <-> Tempered* (0 the just ratio, 1
+/// the nearest tempered pitch).
 pub const SYMPATHETIC_COUNT: u32 = 3;
-pub const SYMPATHETIC_COUNT_LABELS: &[&str] = &["0", "1", "2", "3", "4", "5", "6"];
+pub const SYMPATHETIC_COUNT_LABELS: &[&str] = &["0", "1", "2", "3", "4"];
 pub const ROOT: u32 = 4;
-pub const BLEND: u32 = 5;
+pub const TEMPERED: u32 = 5;
 /// Most placed sympathetic strings.
-pub const MAX_SYMPATHETIC: usize = 6;
+pub const MAX_SYMPATHETIC: usize = 4;
+/// *Resonance*: every placed string's coupling to the soundboard at once
+/// (times its own Workshop *Coupling*).
+pub const SYM_RESONANCE: u32 = 9;
+/// *Tuned to*: the placed strings tune from the Root, or from the lowest
+/// note played (plan 6.1's Follow, now one choice for every string).
+pub const TUNED_TO: u32 = 10;
+pub const TUNED_TO_LABELS: &[&str] = &["Root", "Played"];
 /// Sympathetic slot s's block starts at `SYM_0 + 100 s`; its parameters
 /// by offset ([`sym_param`]).
 pub const SYM_0: u32 = 2000;
@@ -156,8 +166,7 @@ pub mod sym {
     pub const RATIO: u32 = 0;
     /// Octave of the ratio: x1/2, x1, x2, x4.
     pub const OCTAVE: u32 = 1;
-    /// Root (fixed) or the lowest held note.
-    pub const FOLLOW: u32 = 2;
+    // 2 was the per-string Follow, now the global [`super::TUNED_TO`].
     pub const DAMPING: u32 = 3;
     pub const BRIGHTNESS: u32 = 4;
     /// The string's node mobility, 0.25..4x.
@@ -192,13 +201,27 @@ pub const JUST_RATIO_LABELS: &[&str] = &[
     "1/1", "16/15", "9/8", "6/5", "5/4", "4/3", "45/32", "3/2", "8/5", "5/3", "9/5", "15/8",
 ];
 pub const OCTAVE_LABELS: &[&str] = &["x1/2", "x1", "x2", "x4"];
-pub const FOLLOW_LABELS: &[&str] = &["Root", "Lowest"];
 
-/// The background strings (plan 6.2): *Resonance* Off / Near / Wide
-/// (0 / 12 / 48 semitones around the Root) and its amount.
-pub const RESONANCE_RANGE: u32 = 6;
-pub const RESONANCE_RANGE_LABELS: &[&str] = &["Off", "Near", "Wide"];
-pub const RESONANCE: u32 = 7;
+/// Whether slot `slot`'s ratio params are still its defaults (the
+/// cumulative interval series), i.e. not overridden in the Workshop.
+pub fn sym_ratio_is_default(values: &ParamValues, slot: usize) -> bool {
+    [sym::RATIO, sym::OCTAVE, sym::P, sym::Q].iter().all(|&o| {
+        let id = sym_param(slot, o);
+        spec(id).is_none_or(|s| values.get(id) == s.default)
+    })
+}
+
+/// How far toward just the sympathetic and background strings sit (1
+/// pure, 0 tempered).
+pub fn just_blend(values: &ParamValues) -> f64 {
+    1.0 - values.get(TEMPERED)
+}
+
+/// The background strings (plan 6.2, Workshop since Bram #11): Off / Near
+/// / Wide (0 / 12 / 48 semitones around the Root) and their amount.
+pub const BG_RANGE: u32 = 6;
+pub const BG_RANGE_LABELS: &[&str] = &["Off", "Near", "Wide"];
+pub const BG_AMOUNT: u32 = 7;
 /// The cabinet's block (plan 12); its Workshop row: *Auto-stretch*
 /// (plan 19.5) and the Background sub-row (Damping, Brightness, B).
 pub const CABINET: u32 = 200;
@@ -528,13 +551,8 @@ pub const PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(BUZZ, "Buzz gap", (0.1, 2.0), 0.3, "mm", false),
-    ParamSpec::choice(
-        RESONANCE_RANGE,
-        "Resonance range",
-        RESONANCE_RANGE_LABELS,
-        0.0,
-    ),
-    ParamSpec::knob(RESONANCE, "Resonance", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::choice(BG_RANGE, "Background range", BG_RANGE_LABELS, 0.0),
+    ParamSpec::knob(BG_AMOUNT, "Background amount", (0.0, 1.0), 0.5, "", false),
     ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
     ParamSpec::knob(
         BG_DAMPING,
@@ -567,7 +585,9 @@ pub const PARAMS: &[ParamSpec] = &[
         0.0,
     ),
     ParamSpec::knob(ROOT, "Root", (24.0, 96.0), 48.0, "note", false),
-    ParamSpec::knob(BLEND, "Tempered-Just", (0.0, 1.0), 1.0, "", false),
+    ParamSpec::knob(TEMPERED, "Pure-Tempered", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::knob(SYM_RESONANCE, "Resonance", (0.25, 4.0), 1.0, "x", true),
+    ParamSpec::choice(TUNED_TO, "Tuned to", TUNED_TO_LABELS, 0.0),
     ParamSpec::choice(
         sym_param(0, sym::RATIO),
         "Sym 1 ratio",
@@ -578,13 +598,7 @@ pub const PARAMS: &[ParamSpec] = &[
         sym_param(0, sym::OCTAVE),
         "Sym 1 octave",
         OCTAVE_LABELS,
-        1.0,
-    ),
-    ParamSpec::choice(
-        sym_param(0, sym::FOLLOW),
-        "Sym 1 follow",
-        FOLLOW_LABELS,
-        0.0,
+        2.0,
     ),
     ParamSpec::knob(
         sym_param(0, sym::DAMPING),
@@ -632,12 +646,6 @@ pub const PARAMS: &[ParamSpec] = &[
         OCTAVE_LABELS,
         1.0,
     ),
-    ParamSpec::choice(
-        sym_param(1, sym::FOLLOW),
-        "Sym 2 follow",
-        FOLLOW_LABELS,
-        0.0,
-    ),
     ParamSpec::knob(
         sym_param(1, sym::DAMPING),
         "Sym 2 damping",
@@ -676,19 +684,13 @@ pub const PARAMS: &[ParamSpec] = &[
         sym_param(2, sym::RATIO),
         "Sym 3 ratio",
         JUST_RATIO_LABELS,
-        0.0,
+        5.0,
     ),
     ParamSpec::choice(
         sym_param(2, sym::OCTAVE),
         "Sym 3 octave",
         OCTAVE_LABELS,
-        2.0,
-    ),
-    ParamSpec::choice(
-        sym_param(2, sym::FOLLOW),
-        "Sym 3 follow",
-        FOLLOW_LABELS,
-        0.0,
+        1.0,
     ),
     ParamSpec::knob(
         sym_param(2, sym::DAMPING),
@@ -728,19 +730,13 @@ pub const PARAMS: &[ParamSpec] = &[
         sym_param(3, sym::RATIO),
         "Sym 4 ratio",
         JUST_RATIO_LABELS,
-        7.0,
+        4.0,
     ),
     ParamSpec::choice(
         sym_param(3, sym::OCTAVE),
         "Sym 4 octave",
         OCTAVE_LABELS,
-        2.0,
-    ),
-    ParamSpec::choice(
-        sym_param(3, sym::FOLLOW),
-        "Sym 4 follow",
-        FOLLOW_LABELS,
-        0.0,
+        1.0,
     ),
     ParamSpec::knob(
         sym_param(3, sym::DAMPING),
@@ -776,110 +772,6 @@ pub const PARAMS: &[ParamSpec] = &[
     ),
     ParamSpec::knob(sym_param(3, sym::P), "Sym 4 p", (0.0, 64.0), 0.0, "", false),
     ParamSpec::knob(sym_param(3, sym::Q), "Sym 4 q", (1.0, 64.0), 1.0, "", false),
-    ParamSpec::choice(
-        sym_param(4, sym::RATIO),
-        "Sym 5 ratio",
-        JUST_RATIO_LABELS,
-        4.0,
-    ),
-    ParamSpec::choice(
-        sym_param(4, sym::OCTAVE),
-        "Sym 5 octave",
-        OCTAVE_LABELS,
-        1.0,
-    ),
-    ParamSpec::choice(
-        sym_param(4, sym::FOLLOW),
-        "Sym 5 follow",
-        FOLLOW_LABELS,
-        0.0,
-    ),
-    ParamSpec::knob(
-        sym_param(4, sym::DAMPING),
-        "Sym 5 damping",
-        (0.2, 30.0),
-        6.0,
-        "s",
-        true,
-    ),
-    ParamSpec::knob(
-        sym_param(4, sym::BRIGHTNESS),
-        "Sym 5 brightness",
-        (0.0, 1.0),
-        0.5,
-        "",
-        false,
-    ),
-    ParamSpec::knob(
-        sym_param(4, sym::COUPLING),
-        "Sym 5 coupling",
-        (0.25, 4.0),
-        1.0,
-        "x",
-        true,
-    ),
-    ParamSpec::knob(
-        sym_param(4, sym::DISTANCE),
-        "Sym 5 distance",
-        (0.08, 3.0),
-        0.32,
-        "m",
-        true,
-    ),
-    ParamSpec::knob(sym_param(4, sym::P), "Sym 5 p", (0.0, 64.0), 0.0, "", false),
-    ParamSpec::knob(sym_param(4, sym::Q), "Sym 5 q", (1.0, 64.0), 1.0, "", false),
-    ParamSpec::choice(
-        sym_param(5, sym::RATIO),
-        "Sym 6 ratio",
-        JUST_RATIO_LABELS,
-        5.0,
-    ),
-    ParamSpec::choice(
-        sym_param(5, sym::OCTAVE),
-        "Sym 6 octave",
-        OCTAVE_LABELS,
-        1.0,
-    ),
-    ParamSpec::choice(
-        sym_param(5, sym::FOLLOW),
-        "Sym 6 follow",
-        FOLLOW_LABELS,
-        0.0,
-    ),
-    ParamSpec::knob(
-        sym_param(5, sym::DAMPING),
-        "Sym 6 damping",
-        (0.2, 30.0),
-        6.0,
-        "s",
-        true,
-    ),
-    ParamSpec::knob(
-        sym_param(5, sym::BRIGHTNESS),
-        "Sym 6 brightness",
-        (0.0, 1.0),
-        0.5,
-        "",
-        false,
-    ),
-    ParamSpec::knob(
-        sym_param(5, sym::COUPLING),
-        "Sym 6 coupling",
-        (0.25, 4.0),
-        1.0,
-        "x",
-        true,
-    ),
-    ParamSpec::knob(
-        sym_param(5, sym::DISTANCE),
-        "Sym 6 distance",
-        (0.08, 3.0),
-        0.35,
-        "m",
-        true,
-    ),
-    ParamSpec::knob(sym_param(5, sym::P), "Sym 6 p", (0.0, 64.0), 0.0, "", false),
-    ParamSpec::knob(sym_param(5, sym::Q), "Sym 6 q", (1.0, 64.0), 1.0, "", false),
     ParamSpec::steps(
         slot_param(STEP, 1),
         "String 2 step",

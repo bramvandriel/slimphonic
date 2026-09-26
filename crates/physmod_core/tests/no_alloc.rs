@@ -168,13 +168,13 @@ fn test_13_instrument_path_does_not_allocate() {
     inst.process(&mut l, &mut r);
     let before = allocations();
     for block in 0..200u32 {
-        // Strings and sympathetic strings come and go; Follow glides.
+        // Strings and sympathetic strings come and go; Played glides.
         if block == 1 {
             inst.set_param_at(params::STRINGS, 2.0, 0);
-            inst.set_param_at(params::SYMPATHETIC_COUNT, 6.0, 0);
-            inst.set_param_at(params::sym_param(1, params::sym::FOLLOW), 1.0, 0);
+            inst.set_param_at(params::SYMPATHETIC_COUNT, 4.0, 0);
+            inst.set_param_at(params::TUNED_TO, 1.0, 0);
             inst.una_corda(true, 3);
-            inst.set_param_at(params::RESONANCE_RANGE, 2.0, 5);
+            inst.set_param_at(params::BG_RANGE, 2.0, 5);
             inst.set_param_at(params::AUTO_STRETCH, 1.0, 6);
             inst.set_param_at(params::TERMINATION, 2.0, 8);
             inst.set_param_at(params::AGE, 0.8, 9);
@@ -182,7 +182,7 @@ fn test_13_instrument_path_does_not_allocate() {
         }
         if block == 50 {
             inst.set_param_at(params::ROOT, 40.0, 0);
-            inst.set_param_at(params::RESONANCE_RANGE, 1.0, 100);
+            inst.set_param_at(params::BG_RANGE, 1.0, 100);
         }
         if block == 100 {
             inst.set_param_at(params::SYMPATHETIC_COUNT, 2.0, 0);
