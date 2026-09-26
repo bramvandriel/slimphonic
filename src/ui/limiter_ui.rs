@@ -104,7 +104,7 @@ fn draw_graph_and_meter(
         FIXED_RATIO..=FIXED_RATIO,
     );
     if changed {
-        ceiling.value.set(computer.threshold_db);
+        crate::parameters::apply_user_edit(ceiling, computer.threshold_db);
     }
 
     let dt = ui.input(|i| i.stable_dt);
@@ -249,7 +249,7 @@ fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
                     )
                     .clicked()
                 {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
             ui.horizontal(|ui| {
@@ -288,13 +288,13 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                 if let Some(ctrl) = find(c, "True Peak") {
                     let on = ctrl.value.get() >= 0.5;
                     if pill_button(ui, "TP", on).on_hover_text("True Peak (inter-sample) detection — costs a little CPU, catches overs a sample-peak reading would miss").clicked() {
-                        ctrl.value.set(if on { 0.0 } else { 1.0 });
+                        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                     }
                 }
                 if let Some(ctrl) = find(c, "Delta Monitor") {
                     let on = ctrl.value.get() >= 0.5;
                     if pill_button(ui, "Δ", on).on_hover_text("Delta Monitor — listen to only what's being removed").clicked() {
-                        ctrl.value.set(if on { 0.0 } else { 1.0 });
+                        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                     }
                 }
             });
@@ -312,13 +312,13 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usiz
             if let Some(ctrl) = find(c, "Dither") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "On", on).on_hover_text("TPDF dither, added just before output — relevant right before a final bit-depth-reducing export").clicked() {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
             if let Some(ctrl) = find(c, "Dither Bit Depth") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, if on { "24-bit" } else { "16-bit" }, on).on_hover_text("Target bit depth the dither noise is shaped for").clicked() {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
         });

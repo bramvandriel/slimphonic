@@ -462,7 +462,7 @@ pub(crate) fn draw_panel(
                     )
                     .clicked()
                 {
-                    arm.value.set(if armed { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(arm, if armed { 0.0 } else { 1.0 });
                 }
             }
             let state = status.map(|s| s.state).unwrap_or(0);
@@ -508,7 +508,7 @@ pub(crate) fn draw_panel(
                     .show_ui(ui, |ui| {
                         for (i, label) in INPUT_MODE_LABELS.iter().enumerate() {
                             if ui.selectable_value(&mut current, i, *label).changed() {
-                                mode_control.value.set(i as f32);
+                                crate::parameters::apply_user_edit(mode_control, i as f32);
                             }
                         }
                     });
@@ -526,14 +526,14 @@ pub(crate) fn draw_panel(
             ui.horizontal(|ui| {
                 let mut on = pin_en.value.get() >= 0.5;
                 if checkbox_ui(ui, &mut on, "Punch In").changed() {
-                    pin_en.value.set(if on { 1.0 } else { 0.0 });
+                    crate::parameters::apply_user_edit(pin_en, if on { 1.0 } else { 0.0 });
                 }
                 let mut beat = pin_beat.value.get();
                 if ui.add_enabled(on, egui::DragValue::new(&mut beat).speed(0.25).range(0.0..=100_000.0).suffix(" beat")).changed() {
-                    pin_beat.value.set(beat);
+                    crate::parameters::apply_user_edit(pin_beat, beat);
                 }
                 if ui.add_enabled(on, egui::Button::new("Now")).on_hover_text("Set to the current playhead position").clicked() {
-                    pin_beat.value.set(playhead_beats);
+                    crate::parameters::apply_user_edit(pin_beat, playhead_beats);
                 }
             })
             .response
@@ -541,14 +541,14 @@ pub(crate) fn draw_panel(
             ui.horizontal(|ui| {
                 let mut on = pout_en.value.get() >= 0.5;
                 if checkbox_ui(ui, &mut on, "Punch Out").changed() {
-                    pout_en.value.set(if on { 1.0 } else { 0.0 });
+                    crate::parameters::apply_user_edit(pout_en, if on { 1.0 } else { 0.0 });
                 }
                 let mut beat = pout_beat.value.get();
                 if ui.add_enabled(on, egui::DragValue::new(&mut beat).speed(0.25).range(0.0..=100_000.0).suffix(" beat")).changed() {
-                    pout_beat.value.set(beat);
+                    crate::parameters::apply_user_edit(pout_beat, beat);
                 }
                 if ui.add_enabled(on, egui::Button::new("Now")).on_hover_text("Set to the current playhead position").clicked() {
-                    pout_beat.value.set(playhead_beats);
+                    crate::parameters::apply_user_edit(pout_beat, playhead_beats);
                 }
             })
             .response

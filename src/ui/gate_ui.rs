@@ -96,8 +96,8 @@ fn draw_graph_and_meter(
         ratio.min()..=ratio.max(),
     );
     if changed {
-        threshold.value.set(computer.threshold_db);
-        ratio.value.set(computer.ratio);
+        crate::parameters::apply_user_edit(threshold, computer.threshold_db);
+        crate::parameters::apply_user_edit(ratio, computer.ratio);
     }
 
     let dt = ui.input(|i| i.stable_dt);
@@ -270,7 +270,7 @@ fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                     )
                     .clicked()
                 {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
             ui.horizontal(|ui| {

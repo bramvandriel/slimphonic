@@ -1015,20 +1015,23 @@ fn draw_graph(
                 x_to_freq(sx, rect)
             })
             .clamp(FREQ_MIN_HZ, FREQ_MAX_HZ);
-            band_control(controls, band, SLOT_FREQ).value.set(new_freq);
+            crate::parameters::apply_user_edit(band_control(controls, band, SLOT_FREQ), new_freq);
             if b.kind.uses_gain() {
                 let new_gain = drag_axis_value(y, delta.y, rect.top()..=rect.bottom(), |sy| {
                     y_to_db(sy, rect)
                 })
                 .clamp(GAIN_MIN_DB, GAIN_MAX_DB);
-                band_control(controls, band, SLOT_GAIN).value.set(new_gain);
+                crate::parameters::apply_user_edit(
+                    band_control(controls, band, SLOT_GAIN),
+                    new_gain,
+                );
             }
         }
         if response.hovered() {
             let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 let new_q = (b.q * (1.0 + scroll * 0.01)).clamp(Q_MIN, Q_MAX);
-                band_control(controls, band, SLOT_Q).value.set(new_q);
+                crate::parameters::apply_user_edit(band_control(controls, band, SLOT_Q), new_q);
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
@@ -1132,17 +1135,19 @@ fn draw_type_menu(
             .selectable_label(current == BandType::Off, "Off")
             .clicked()
         {
-            band_control(controls, band, SLOT_TYPE)
-                .value
-                .set(BandType::Off.to_param_value());
+            crate::parameters::apply_user_edit(
+                band_control(controls, band, SLOT_TYPE),
+                BandType::Off.to_param_value(),
+            );
         }
         ui.separator();
         for &kind in &FILTER_KIND_ORDER {
             let t = BandType::Filter(kind);
             if ui.selectable_label(current == t, t.label()).clicked() {
-                band_control(controls, band, SLOT_TYPE)
-                    .value
-                    .set(t.to_param_value());
+                crate::parameters::apply_user_edit(
+                    band_control(controls, band, SLOT_TYPE),
+                    t.to_param_value(),
+                );
             }
         }
         if current.uses_slope() {
@@ -1159,9 +1164,10 @@ fn draw_type_menu(
                     .selectable_label(current_stages == stages, format!("{} dB/oct", stages * 12))
                     .clicked()
                 {
-                    band_control(controls, band, SLOT_SLOPE)
-                        .value
-                        .set(stages as f32);
+                    crate::parameters::apply_user_edit(
+                        band_control(controls, band, SLOT_SLOPE),
+                        stages as f32,
+                    );
                 }
             }
         }

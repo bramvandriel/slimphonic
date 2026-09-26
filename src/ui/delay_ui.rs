@@ -13,8 +13,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    knob_control_ui, knob_ui, labeled_knob_control_sized, pane_title, pill_button_sized, pill_row,
-    styled_pane, KnobFormat, KnobSize,
+    commit_control_edit, knob_control_ui, knob_ui, labeled_knob_control_sized, pane_title,
+    pill_button_sized, pill_row, styled_pane, KnobFormat, KnobSize,
 };
 use crate::effects;
 
@@ -217,8 +217,9 @@ fn time_knob(
             let idx = (division_control.value.get() as usize).min(DIVISION_LABELS.len() - 1);
             DIVISION_LABELS[idx].to_string()
         } else {
-            let mut v = time_control.value.get();
-            knob_ui(
+            let before = time_control.value.get();
+            let mut v = before;
+            let resp = knob_ui(
                 ui,
                 id,
                 &mut v,
@@ -233,7 +234,7 @@ fn time_knob(
                 Some(egui::Color32::BLACK),
                 Some(ui.visuals().selection.bg_fill),
             );
-            time_control.value.set(v);
+            commit_control_edit(time_control, &resp, before, v);
             format!("{v:.0} ms")
         };
         ui.label(egui::RichText::new(value_text).small());
@@ -258,7 +259,7 @@ fn draw_feedback_pane(
             if let Some(ctrl) = find(c, "Ping-Pong") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button_sized(ui, "Ping-Pong", on, PING_PONG_PILL_WIDTH).clicked() {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
             ui.horizontal(|ui| {

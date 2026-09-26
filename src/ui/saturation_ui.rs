@@ -199,14 +199,14 @@ fn saturation_curve_graph(
                 if let Some(pointer_pos) = response.interact_pointer_pos() {
                     let new_value = y_to_v(pointer_pos.y).clamp(-1.0, 1.0);
                     if let Some(ctrl) = find(c, &format!("Curve Point {} Value", point_index + 1)) {
-                        ctrl.value.set(new_value);
+                        crate::parameters::apply_user_edit(ctrl, new_value);
                     }
                 }
             } else if response.clicked() {
                 // A plain click on a grabbed point flips Smooth/Corner.
                 if let Some(ctrl) = find(c, &format!("Curve Point {} Kind", point_index + 1)) {
                     let was_corner = ctrl.value.get() >= 0.5;
-                    ctrl.value.set(if was_corner { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if was_corner { 0.0 } else { 1.0 });
                 }
             }
         }
@@ -295,7 +295,7 @@ fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                     )
                     .clicked()
                 {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
         });
@@ -317,7 +317,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
             if let Some(ctrl) = find(c, "Auto-Gain") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Auto-Gain", on).on_hover_text("Compensate output level as Drive changes, so a louder setting doesn't just sound \"better\" from being louder").clicked() {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
             }
         });
@@ -335,7 +335,7 @@ fn draw_advanced_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
             if let Some(ctrl) = find(c, "Custom Curve") {
                 let on = ctrl.value.get() >= 0.5;
                 if pill_button(ui, "Custom Curve", on).on_hover_text("Overrides the Character selector with a directly-editable curve — drag a point's height, click a point to toggle Smooth/Corner").clicked() {
-                    ctrl.value.set(if on { 0.0 } else { 1.0 });
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
                 if on {
                     if let Some(tension_ctrl) = find(c, "Curve Tension") {

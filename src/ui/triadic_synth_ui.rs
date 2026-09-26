@@ -994,7 +994,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                                 .on_hover_text(*name)
                                 .clicked()
                             {
-                                wf.value.set(*val as f32);
+                                crate::parameters::apply_user_edit(wf, *val as f32);
                             }
                         }
                         ui.end_row();

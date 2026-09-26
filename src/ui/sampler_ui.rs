@@ -231,7 +231,7 @@ pub(crate) fn draw_sampler_panel(
             let button = egui::Button::new("Envelope").fill(if active { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
             if ui.add(button).on_hover_text("Shows and enables AHDSR envelope shaping; off plays the entire sample at full level regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never chokes it early)").clicked() {
                 active = !active;
-                envelope_active.value.set(if active { 1.0 } else { 0.0 });
+                crate::parameters::apply_user_edit(envelope_active, if active { 1.0 } else { 0.0 });
             }
 
         // Gain flush right; the cluster centered in the space left. Plain
@@ -310,7 +310,7 @@ fn control_combo(
     combo.show_ui(ui, |ui| {
         for (i, label) in labels.iter().enumerate() {
             if ui.selectable_value(&mut current, i, *label).changed() {
-                control.value.set(i as f32);
+                crate::parameters::apply_user_edit(control, i as f32);
             }
         }
     });
@@ -319,7 +319,7 @@ fn control_combo(
 fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectControl) {
     let mut on = control.value.get() >= 0.5;
     if checkbox_ui(ui, &mut on, label).changed() {
-        control.value.set(if on { 1.0 } else { 0.0 });
+        crate::parameters::apply_user_edit(control, if on { 1.0 } else { 0.0 });
     }
 }
 
@@ -359,7 +359,7 @@ fn auto_width_knob(
         )
         .changed()
         {
-            control.value.set(value);
+            crate::parameters::apply_user_edit(control, value);
         }
     });
 }
@@ -539,7 +539,7 @@ fn draw_waveform_and_loop_section(
             if cache.snap_to_grid {
                 start = snap_frac_to_grid(start, total_secs, tempo_bpm);
             }
-            loop_start.value.set(start.min(end));
+            crate::parameters::apply_user_edit(loop_start, start.min(end));
         }
     }
     if marker_is_visible(end_visible) {
@@ -556,7 +556,7 @@ fn draw_waveform_and_loop_section(
             if cache.snap_to_grid {
                 end = snap_frac_to_grid(end, total_secs, tempo_bpm);
             }
-            loop_end.value.set(end.max(start));
+            crate::parameters::apply_user_edit(loop_end, end.max(start));
         }
     }
 
@@ -581,7 +581,7 @@ fn draw_waveform_and_loop_section(
         ui.label("Crossfade:");
         let mut v = crossfade.value.get();
         if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true)).changed() {
-            crossfade.value.set(v);
+            crate::parameters::apply_user_edit(crossfade, v);
         }
         ui.add_space(12.0);
         // The Sampler's own snap toggle, independent of the transport's.
@@ -601,7 +601,8 @@ fn draw_waveform_and_loop_section(
                         from,
                         ZERO_CROSSING_SEARCH_RADIUS,
                     );
-                    loop_start.value.set(
+                    crate::parameters::apply_user_edit(
+                        loop_start,
                         (snapped as f32 / frame_count as f32)
                             .clamp(0.0, 1.0)
                             .min(end),
@@ -615,7 +616,8 @@ fn draw_waveform_and_loop_section(
                         from,
                         ZERO_CROSSING_SEARCH_RADIUS,
                     );
-                    loop_end.value.set(
+                    crate::parameters::apply_user_edit(
+                        loop_end,
                         (snapped as f32 / frame_count as f32)
                             .clamp(0.0, 1.0)
                             .max(start),
@@ -640,7 +642,7 @@ fn draw_waveform_and_loop_section(
             // stored RMS reads as on until toggled.
             let mut on = c.value.get() >= 0.5;
             if checkbox_ui(ui, &mut on, "Normalize").changed() {
-                c.value.set(if on { 1.0 } else { 0.0 });
+                crate::parameters::apply_user_edit(c, if on { 1.0 } else { 0.0 });
             }
         }
     });
@@ -726,7 +728,7 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
                 ui.add(egui::Label::new("Root Key").truncate());
                 let mut value = c.value.get();
                 if super::widgets::note_name_slider_ui(ui, &mut value, c.min(), c.max()).changed() {
-                    c.value.set(value);
+                    crate::parameters::apply_user_edit(c, value);
                 }
             });
         }
@@ -751,6 +753,53 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             });
         }
     });
+}
+
+#[cfg(test)]
+mod panel_edit_tests {
+    use super::*;
+
+    /// A non-knob panel edit (a checkbox click, through real pointer
+    /// events) is a user edit like any knob: it latches the automation
+    /// override, so automation leaves the value alone for the pass.
+    #[test]
+    fn a_checkbox_click_latches_the_automation_override() {
+        let control = effects::EffectControl::new(
+            "Reverse".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+            0.0,
+            1.0,
+            0.0,
+        );
+        let ctx = egui::Context::default();
+        let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let scope = ui.scope(|ui| control_checkbox(ui, "Reverse", &control));
+                    rect.set(scope.response.rect);
+                });
+            });
+        };
+        frame(Vec::new());
+        assert!(!control.is_automation_overridden());
+        let at = rect.get().center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        assert_eq!(control.value.get(), 1.0, "the click toggled it");
+        assert!(control.is_automation_overridden());
+    }
 }
 
 #[cfg(test)]
