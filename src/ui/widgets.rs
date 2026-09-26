@@ -65,6 +65,13 @@ pub(crate) enum KnobFormat {
     Steps {
         suffix: &'static str,
     },
+    /// `Raw`'s display, with `Frequency`'s equal-ratio-per-turn travel:
+    /// for a positive quantity spanning decades that isn't a frequency
+    /// (a decay time 0.2..30 s, a stiffness 200..5000 N/m).
+    LogRaw {
+        decimals: usize,
+        suffix: &'static str,
+    },
 }
 
 /// Every host-native volume/pan-style knob, stored in percent-like units.
@@ -80,7 +87,9 @@ impl KnobFormat {
                 format!("{:.0}%", percent_of(value, hundred_percent_at))
             }
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
-            KnobFormat::Raw { decimals, suffix } => format!("{value:.decimals$}{suffix}"),
+            KnobFormat::Raw { decimals, suffix } | KnobFormat::LogRaw { decimals, suffix } => {
+                format!("{value:.decimals$}{suffix}")
+            }
             KnobFormat::StepLabels(labels) => step_label(labels, value).to_string(),
             KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
             KnobFormat::Frequency => format_frequency(value),
@@ -100,7 +109,9 @@ impl KnobFormat {
                 format!("{:.0}", percent_of(value, hundred_percent_at))
             }
             KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
-            KnobFormat::Raw { decimals, .. } => format!("{value:.decimals$}"),
+            KnobFormat::Raw { decimals, .. } | KnobFormat::LogRaw { decimals, .. } => {
+                format!("{value:.decimals$}")
+            }
             // Typing a name back in isn't supported — manual entry falls
             // back to the plain step number.
             KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => format!("{:.0}", value.floor()),
@@ -119,6 +130,7 @@ impl KnobFormat {
             KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
             KnobFormat::SecondsFromMs => typed * 1000.0,
             KnobFormat::Raw { .. }
+            | KnobFormat::LogRaw { .. }
             | KnobFormat::StepLabels(_)
             | KnobFormat::Steps { .. }
             | KnobFormat::Frequency => typed,
@@ -676,7 +688,7 @@ fn linear_to_t(value: f32, min: f32, max: f32) -> f32 {
 fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
     match format {
         KnobFormat::SecondsFromMs => adsr_time_to_t(value, min, max),
-        KnobFormat::Frequency => frequency_to_t(value, min, max),
+        KnobFormat::Frequency | KnobFormat::LogRaw { .. } => frequency_to_t(value, min, max),
         _ => linear_to_t(value, min, max),
     }
 }
@@ -684,7 +696,7 @@ fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
 fn knob_value_from_t(t: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
     match format {
         KnobFormat::SecondsFromMs => adsr_time_from_t(t, min, max),
-        KnobFormat::Frequency => frequency_from_t(t, min, max),
+        KnobFormat::Frequency | KnobFormat::LogRaw { .. } => frequency_from_t(t, min, max),
         _ => min + (max - min) * t.clamp(0.0, 1.0),
     }
 }
@@ -693,7 +705,7 @@ fn knob_value_from_t(t: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
 /// `format`'s mapping; shared by drag and scroll handling.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
     match format {
-        KnobFormat::SecondsFromMs | KnobFormat::Frequency => {
+        KnobFormat::SecondsFromMs | KnobFormat::Frequency | KnobFormat::LogRaw { .. } => {
             let t = (knob_t(value, min, max, format) + frac_delta).clamp(0.0, 1.0);
             knob_value_from_t(t, min, max, format)
         }

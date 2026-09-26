@@ -432,6 +432,10 @@ fn default_search_paths() -> Vec<PathBuf> {
         )),
         PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphonic_luthier"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
             "/plugins/slimphonic_parametric_eq"
         )),
         PathBuf::from(concat!(
@@ -1263,6 +1267,7 @@ pub(crate) struct ClapPluginCore {
     recorder_control_ext: Option<*const ClapPluginRecorderControl>,
     dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,
+    luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
     /// Between a successful `start_processing` and its `stop_processing`.
     processing_started: AtomicBool,
     /// A save's request that every host-side param change reach the
@@ -1667,6 +1672,7 @@ unsafe fn load_and_activate(
         recorder_control_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RECORDER_CONTROL),
         dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),
         envelope_phase_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE),
+        luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),
@@ -2951,6 +2957,17 @@ impl crate::instrument::Instrument for ClapInstrument {
         if self.core.sampler_playhead_ext.is_some() {
             let playhead = self.sampler_playhead();
             self.readouts.set_sampler_playhead(playhead);
+        }
+        if let Some(ext) = self.core.luthier_readouts_ext {
+            let mut r = ClapLuthierReadouts::default();
+            let ok = unsafe { ((*ext).get)(self.core.plugin_ptr, &mut r) };
+            self.readouts
+                .set_luthier(ok.then_some(crate::plugin_readouts::LuthierReadout {
+                    voices: r.voices,
+                    max_voices: r.max_voices,
+                    budget_used_ns: r.budget_used_ns,
+                    budget_ns: r.budget_ns,
+                }));
         }
 
         let n_out = self.out_bufs.len();

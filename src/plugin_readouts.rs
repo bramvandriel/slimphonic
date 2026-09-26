@@ -33,6 +33,11 @@ pub struct PluginReadouts {
     recorder_peak_level: AtomicF32,
     recorder_overrun_count: AtomicU32,
     recorder_pre_roll_seconds: AtomicF32,
+    luthier_present: AtomicBool,
+    luthier_voices: AtomicU32,
+    luthier_max_voices: AtomicU32,
+    luthier_budget_used_ns: AtomicF32,
+    luthier_budget_ns: AtomicF32,
     /// Set by the audio thread when the plugin pushed a parameter event
     /// of its own (a knob dragged in its native GUI); the GUI's parameter
     /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
@@ -62,6 +67,16 @@ impl AtomicF32Opt {
     fn set(&self, v: Option<f32>) {
         self.0.set(v.unwrap_or(f32::NAN));
     }
+}
+
+/// Slim Luthier's engine readouts as its panel shows them — the subset
+/// of `clap_abi::ClapLuthierReadouts` the panel draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LuthierReadout {
+    pub voices: u32,
+    pub max_voices: u32,
+    pub budget_used_ns: f32,
+    pub budget_ns: f32,
 }
 
 /// The Recorder's status as the GUI reads it — mirrors
@@ -140,6 +155,32 @@ impl PluginReadouts {
             overrun_count: self.recorder_overrun_count.load(Ordering::Relaxed),
             pre_roll_seconds: self.recorder_pre_roll_seconds.get(),
         })
+    }
+
+    pub fn luthier(&self) -> Option<LuthierReadout> {
+        if !self.luthier_present.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(LuthierReadout {
+            voices: self.luthier_voices.load(Ordering::Relaxed),
+            max_voices: self.luthier_max_voices.load(Ordering::Relaxed),
+            budget_used_ns: self.luthier_budget_used_ns.get(),
+            budget_ns: self.luthier_budget_ns.get(),
+        })
+    }
+
+    pub fn set_luthier(&self, r: Option<LuthierReadout>) {
+        match r {
+            Some(r) => {
+                self.luthier_voices.store(r.voices, Ordering::Relaxed);
+                self.luthier_max_voices
+                    .store(r.max_voices, Ordering::Relaxed);
+                self.luthier_budget_used_ns.set(r.budget_used_ns);
+                self.luthier_budget_ns.set(r.budget_ns);
+                self.luthier_present.store(true, Ordering::Release);
+            }
+            None => self.luthier_present.store(false, Ordering::Release),
+        }
     }
 
     pub fn set_recorder(&self, r: Option<RecorderReadout>) {

@@ -19,6 +19,7 @@ mod effects_ui;
 mod file_browser;
 mod gate_ui;
 mod limiter_ui;
+mod luthier_ui;
 mod mixer;
 mod parametric_eq_ui;
 mod recorder_ui;

@@ -1,0 +1,429 @@
+//! Slim Luthier's dedicated panel, phase 1: static, no canvas yet (plan
+//! `20260925.Luthier.md` section 13; the canvas is phase 6). Three panes
+//! in a row, TriadicSynth's vocabulary (`styled_pane`, `pane_title`,
+//! label-over-knob columns) in a warm variant — walnut pane fill, brass
+//! accent (knob rings, pane strip, title rule), cream text — applied as a
+//! `visuals_mut` override around just this panel:
+//! - "String": Tuning, Damping, Brightness, Stiffness;
+//! - "Play": Protrusion, Pick stiffness, Dynamics, Release, and Mechanics
+//!   as a small fifth knob (plan 13);
+//! - "Output": the Output knob and the engine readouts (voices sounding
+//!   and the CPU budget, from `com.slimphonic.luthier.readouts`).
+//!
+//! Controls are found by name, the plugin's `clap.params` names. No
+//! preset bar yet (phase 6 shares TriadicSynth's).
+
+use eframe::egui;
+
+use super::widgets::{
+    knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control, styled_pane, KnobFormat,
+    KnobSize,
+};
+use crate::effects;
+use crate::plugin_readouts::LuthierReadout;
+
+/// The warm variant (plan 13): a walnut pane fill with brass rings.
+const WALNUT: egui::Color32 = egui::Color32::from_rgb(78, 54, 38);
+const BRASS: egui::Color32 = egui::Color32::from_rgb(198, 162, 84);
+const CREAM: egui::Color32 = egui::Color32::from_rgb(238, 226, 204);
+const ROW_GAP: f32 = 4.0;
+/// Room beside a knob column's own label, so neighbouring labels never
+/// touch.
+const COLUMN_PADDING: f32 = 8.0;
+/// Height of the budget bar under the readouts.
+const BUDGET_BAR_HEIGHT: f32 = 6.0;
+/// Salt offset for the invisible pane-height probe (its widget ids must
+/// not collide with the real draw's).
+const PROBE_SALT: usize = 0x5A17_1E57;
+
+/// One knob in a pane: the plugin's param name, the label under it, and
+/// how it reads.
+struct Knob {
+    param: &'static str,
+    label: &'static str,
+    size: KnobSize,
+    format: fn(&effects::EffectControl) -> KnobFormat,
+    centered: bool,
+}
+
+fn raw(decimals: usize, suffix: &'static str) -> KnobFormat {
+    KnobFormat::Raw { decimals, suffix }
+}
+
+const STRING_KNOBS: [Knob; 4] = [
+    Knob {
+        param: "Tuning",
+        label: "Tuning",
+        size: KnobSize::L,
+        format: |_| raw(2, " st"),
+        centered: true,
+    },
+    Knob {
+        param: "Damping",
+        label: "Damping",
+        size: KnobSize::L,
+        format: |_| KnobFormat::LogRaw {
+            decimals: 2,
+            suffix: " s",
+        },
+        centered: false,
+    },
+    Knob {
+        param: "Brightness",
+        label: "Brightness",
+        size: KnobSize::L,
+        format: percent_of_control,
+        centered: false,
+    },
+    Knob {
+        param: "Stiffness",
+        label: "Stiffness",
+        size: KnobSize::L,
+        format: |_| raw(4, ""),
+        centered: false,
+    },
+];
+
+const PLAY_KNOBS: [Knob; 5] = [
+    Knob {
+        param: "Protrusion",
+        label: "Protrusion",
+        size: KnobSize::L,
+        format: |_| raw(1, " mm"),
+        centered: false,
+    },
+    Knob {
+        param: "Pick stiffness",
+        label: "Pick stiffness",
+        size: KnobSize::L,
+        format: |_| KnobFormat::LogRaw {
+            decimals: 0,
+            suffix: " N/m",
+        },
+        centered: false,
+    },
+    Knob {
+        param: "Dynamics",
+        label: "Dynamics",
+        size: KnobSize::L,
+        format: percent_of_control,
+        centered: false,
+    },
+    Knob {
+        param: "Release",
+        label: "Release",
+        size: KnobSize::L,
+        format: percent_of_control,
+        centered: false,
+    },
+    Knob {
+        param: "Mechanics",
+        label: "Mechanics",
+        size: KnobSize::M,
+        format: percent_of_control,
+        centered: false,
+    },
+];
+
+const OUTPUT_KNOB: Knob = Knob {
+    param: "Output",
+    label: "Output",
+    size: KnobSize::L,
+    format: |_| raw(1, " dB"),
+    centered: false,
+};
+
+fn find<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
+    controls.iter().find(|c| c.name == name)
+}
+
+/// The warm variant's colours, over whatever plugin visuals are in scope.
+fn apply_warm_visuals(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = BRASS;
+    v.widgets.noninteractive.bg_fill = WALNUT;
+    v.override_text_color = Some(CREAM);
+}
+
+/// A label-over-knob column exactly as wide as its own label (measured,
+/// not guessed) or the knob, whichever is wider — self-bounded, so a
+/// content-sized pane measures the sum of its columns (StyleGuide 1).
+fn knob_column(ui: &mut egui::Ui, knob: &Knob, control: &effects::EffectControl, salt: usize) {
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(
+            knob.label.to_string(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    let width = label_width.max(knob.size.px()) + COLUMN_PADDING;
+    let desired = egui::vec2(width, ui.available_height());
+    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.label(knob.label);
+        let id = egui::Id::new((salt, knob.param));
+        let format = (knob.format)(control);
+        if knob.centered {
+            pan_knob_control_ui(ui, id, control, knob.size, format);
+        } else {
+            knob_control_ui(ui, id, control, knob.size, format);
+        }
+    });
+}
+
+fn knob_pane_contents(
+    ui: &mut egui::Ui,
+    title: &str,
+    knobs: &[Knob],
+    controls: &[effects::EffectControl],
+    salt: usize,
+) {
+    ui.vertical(|ui| {
+        pane_title(ui, title);
+        ui.horizontal(|ui| {
+            for knob in knobs {
+                if let Some(control) = find(controls, knob.param) {
+                    knob_column(ui, knob, control, salt);
+                }
+            }
+        });
+    });
+}
+
+/// What the Output pane's readout lines say.
+pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String, f32) {
+    match readout {
+        Some(r) => {
+            let fraction = if r.budget_ns > 0.0 {
+                (r.budget_used_ns / r.budget_ns).clamp(0.0, 2.0)
+            } else {
+                0.0
+            };
+            (
+                format!("voices {}/{}", r.voices, r.max_voices),
+                format!("CPU budget {:.0} %", fraction * 100.0),
+                fraction,
+            )
+        }
+        None => ("voices -".to_string(), "CPU budget -".to_string(), 0.0),
+    }
+}
+
+fn output_pane_contents(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    readout: Option<LuthierReadout>,
+    salt: usize,
+) {
+    ui.vertical(|ui| {
+        pane_title(ui, "Output");
+        ui.horizontal(|ui| {
+            if let Some(control) = find(controls, OUTPUT_KNOB.param) {
+                knob_column(ui, &OUTPUT_KNOB, control, salt);
+            }
+            // As wide as the widest readout it can ever show, so a live
+            // value never resizes the pane the window was sized from.
+            let widest = |ui: &egui::Ui| {
+                ["voices 16/16", "CPU budget 200 %"]
+                    .iter()
+                    .map(|t| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                t.to_string(),
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                egui::Color32::WHITE,
+                            )
+                            .size()
+                            .x
+                    })
+                    .fold(0.0f32, f32::max)
+            };
+            let width = widest(ui);
+            let desired = egui::vec2(width, ui.available_height());
+            ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Min), |ui| {
+                let (voices, budget, fraction) = readout_lines(readout);
+                ui.label(voices);
+                ui.label(budget);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(width, BUDGET_BAR_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                let painter = ui.painter();
+                painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, BRASS));
+                let mut filled = rect;
+                filled.set_width(rect.width() * fraction.min(1.0));
+                let fill = if fraction > 1.0 {
+                    egui::Color32::from_rgb(200, 80, 60)
+                } else {
+                    BRASS
+                };
+                painter.rect_filled(filled, 2.0, fill);
+            });
+        });
+    });
+}
+
+/// Draws the panel and returns its real measured size (the union of what
+/// was drawn), which `measure_panel_size` uses to size the wrapper window.
+pub(crate) fn draw_luthier_panel(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    readout: Option<LuthierReadout>,
+    salt: usize,
+) -> egui::Vec2 {
+    ui.scope(|ui| {
+        apply_warm_visuals(ui);
+        ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+        // Every pane gets the tallest one's height, measured up front in
+        // an invisible pass (StyleGuide 5A), with its own salt (3).
+        let pane_height = {
+            let mut probe = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(ui.available_rect_before_wrap())
+                    .invisible(),
+            );
+            let probe_salt = salt.wrapping_add(PROBE_SALT);
+            let heights = [
+                styled_pane(&mut probe, 0.0, None, |ui| {
+                    knob_pane_contents(ui, "String", &STRING_KNOBS, controls, probe_salt)
+                })
+                .0
+                .height(),
+                styled_pane(&mut probe, 0.0, None, |ui| {
+                    knob_pane_contents(ui, "Play", &PLAY_KNOBS, controls, probe_salt)
+                })
+                .0
+                .height(),
+                styled_pane(&mut probe, 0.0, None, |ui| {
+                    output_pane_contents(ui, controls, readout, probe_salt)
+                })
+                .0
+                .height(),
+            ];
+            heights.into_iter().fold(0.0f32, f32::max)
+        };
+        ui.horizontal(|ui| {
+            styled_pane(ui, pane_height, None, |ui| {
+                knob_pane_contents(ui, "String", &STRING_KNOBS, controls, salt)
+            });
+            styled_pane(ui, pane_height, None, |ui| {
+                knob_pane_contents(ui, "Play", &PLAY_KNOBS, controls, salt)
+            });
+            styled_pane(ui, pane_height, None, |ui| {
+                output_pane_contents(ui, controls, readout, salt)
+            });
+        })
+        .response
+        .rect
+        .size()
+    })
+    .inner
+}
+
+/// A small pad on the measured size: egui's float slack could otherwise
+/// leave the window a fraction short and trigger scrollbars.
+const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
+
+/// This panel's real content size, laid out once headlessly and cached;
+/// the layout depends only on which named controls exist.
+pub(crate) fn measure_panel_size(controls: &[effects::EffectControl]) -> egui::Vec2 {
+    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    *MEASURED.get_or_init(|| {
+        let ctx = egui::Context::default();
+        let mut size = egui::Vec2::ZERO;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                size = draw_luthier_panel(ui, controls, None, 0);
+            });
+        });
+        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// The plugin's phase-1 params, by the names its `clap.params` gives.
+    fn controls() -> Vec<effects::EffectControl> {
+        [
+            ("Tuning", -24.0, 24.0, 0.0),
+            ("Damping", 0.2, 30.0, 4.0),
+            ("Brightness", 0.0, 1.0, 0.6),
+            ("Stiffness", 0.0, 0.02, 0.0005),
+            ("Protrusion", 0.5, 6.0, 2.0),
+            ("Pick stiffness", 200.0, 5000.0, 1500.0),
+            ("Dynamics", 0.0, 1.0, 0.6),
+            ("Release", 0.0, 1.0, 0.5),
+            ("Mechanics", 0.0, 1.0, 0.25),
+            ("Output", -24.0, 12.0, 0.0),
+        ]
+        .into_iter()
+        .map(|(name, min, max, default)| {
+            effects::EffectControl::new(
+                name.to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                min,
+                max,
+                default,
+            )
+        })
+        .collect()
+    }
+
+    fn laid_out_size(width: f32, readout: Option<LuthierReadout>) -> egui::Vec2 {
+        let controls = controls();
+        let ctx = egui::Context::default();
+        let mut size = egui::Vec2::ZERO;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(width);
+                size = draw_luthier_panel(ui, &controls, readout, 7);
+            });
+        });
+        size
+    }
+
+    /// StyleGuide 1's regression class: the panel sizes to its content,
+    /// not to however wide a window it sits in.
+    #[test]
+    fn panel_is_content_sized_and_sane() {
+        let narrow = laid_out_size(900.0, None);
+        let wide = laid_out_size(4000.0, None);
+        assert_eq!(narrow, wide, "the panel grew with its window");
+        assert!(narrow.x > 300.0 && narrow.x < 1200.0, "{narrow:?}");
+        assert!(narrow.y > 40.0 && narrow.y < 200.0, "{narrow:?}");
+    }
+
+    /// A live readout never changes the panel's size (the window is sized
+    /// once, from a pass without readouts).
+    #[test]
+    fn readouts_do_not_resize_the_panel() {
+        let r = LuthierReadout {
+            voices: 16,
+            max_voices: 16,
+            budget_used_ns: 1_500.0,
+            budget_ns: 1_200.0,
+        };
+        assert_eq!(laid_out_size(900.0, None), laid_out_size(900.0, Some(r)));
+    }
+
+    #[test]
+    fn readout_lines_show_voices_and_budget() {
+        let r = LuthierReadout {
+            voices: 3,
+            max_voices: 16,
+            budget_used_ns: 600.0,
+            budget_ns: 1_200.0,
+        };
+        let (voices, budget, fraction) = readout_lines(Some(r));
+        assert_eq!(voices, "voices 3/16");
+        assert_eq!(budget, "CPU budget 50 %");
+        assert_eq!(fraction, 0.5);
+    }
+}

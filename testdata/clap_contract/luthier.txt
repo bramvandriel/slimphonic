@@ -1,0 +1,57 @@
+id com.slimphonic.luthier
+name Slim Luthier
+features instrument, synthesizer, stereo
+extensions clap.audio-ports, clap.note-ports, clap.params, clap.state, com.slimphonic.luthier.readouts
+audio_ports in 0
+audio_ports out 1
+  id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
+note_ports in 1
+  id=0 dialects=3 preferred=1 name="Notes In"
+note_ports out 0
+params 10
+  #0 id=1000 name="Tuning" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-24.00 st" / "+0.00 st" / "+24.00 st"
+     text_to_value(text(default)) = 0.0
+  #1 id=1001 name="Damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
+     text min/default/max: "0.20 s" / "4.00 s" / "30.00 s"
+     text_to_value(text(default)) = 4.0
+  #2 id=1002 name="Brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
+     text min/default/max: "0 %" / "60 %" / "100 %"
+     text_to_value(text(default)) = 0.6
+  #3 id=1003 name="Stiffness" module="String 1" min=0.0 max=0.02 default=0.0005 flags=0x20 value=0.0005
+     text min/default/max: "0.0000" / "0.0005" / "0.0200"
+     text_to_value(text(default)) = 0.0005
+  #4 id=1004 name="Protrusion" module="String 1" min=0.5 max=6.0 default=2.0 flags=0x20 value=2.0
+     text min/default/max: "0.5 mm" / "2.0 mm" / "6.0 mm"
+     text_to_value(text(default)) = 2.0
+  #5 id=1005 name="Pick stiffness" module="String 1" min=200.0 max=5000.0 default=1500.0 flags=0x20 value=1500.0
+     text min/default/max: "200 N/m" / "1500 N/m" / "5000 N/m"
+     text_to_value(text(default)) = 1500.0
+  #6 id=1006 name="Dynamics" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
+     text min/default/max: "0 %" / "60 %" / "100 %"
+     text_to_value(text(default)) = 0.6
+  #7 id=1008 name="Release" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+     text min/default/max: "0 %" / "50 %" / "100 %"
+     text_to_value(text(default)) = 0.5
+  #8 id=1009 name="Mechanics" module="String 1" min=0.0 max=1.0 default=0.25 flags=0x20 value=0.25
+     text min/default/max: "0 %" / "25 %" / "100 %"
+     text_to_value(text(default)) = 0.25
+  #9 id=0 name="Output" module="Global" min=-24.0 max=12.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-24.0 dB" / "+0.0 dB" / "+12.0 dB"
+     text_to_value(text(default)) = 0.0
+state_default 162 bytes
+    7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
+    6e223a312c22706172616d73223a7b2231303030223a302e302c223130303122
+    3a342e302c2231303032223a302e362c2231303033223a302e303030352c2231
+    303034223a322e302c2231303035223a313530302e302c2231303036223a302e
+    362c2231303038223a302e352c2231303039223a302e32352c2230223a302e30
+    7d7d
+state_after_first_min_last_max 165 bytes
+    7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
+    6e223a312c22706172616d73223a7b2231303030223a2d32342e302c22313030
+    31223a342e302c2231303032223a302e362c2231303033223a302e303030352c
+    2231303034223a322e302c2231303035223a313530302e302c2231303036223a
+    302e362c2231303038223a302e352c2231303039223a302e32352c2230223a31
+    322e307d7d
+process(silence) 1
+process(silence) after reset 1

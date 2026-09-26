@@ -1231,6 +1231,43 @@ impl SlimphonicApp {
 mod app_instrument_flow_tests {
     use super::*;
 
+    /// Slim Luthier through the app's own path: found by the plugin scan
+    /// under its bundled id and name, loaded onto a track, a note played
+    /// through the live-event ring, and its readouts published for the
+    /// panel.
+    #[test]
+    fn luthier_is_listed_loads_and_plays_a_note() {
+        let listed = clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.plugin_id == crate::BUNDLED_LUTHIER_ID)
+            .expect("the scan lists the bundled Luthier");
+        assert!(listed.is_instrument);
+        assert_eq!(listed.name, "Slim Luthier");
+
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, &listed.name);
+        assert_eq!(app.tracks[idx].name, "Luthier");
+        app.tracks[idx].track.note_on(57, 100);
+        let mut peak = 0.0f32;
+        for _ in 0..40 {
+            let mut block = vec![0.0f32; 512 * 2];
+            app.tracks[idx]
+                .track
+                .render_for_test(&mut block, 2, 48_000, 1.0, 1.0);
+            peak = block.iter().fold(peak, |m, v| m.max(v.abs()));
+        }
+        assert!(peak > 0.05, "the Init patch plays: peak {peak}");
+        let readout = app.tracks[idx]
+            .track
+            .luthier_readouts()
+            .expect("readouts published after process");
+        assert_eq!(readout.voices, 1);
+        assert_eq!(readout.max_voices, 16);
+        assert!(readout.budget_used_ns > 0.0 && readout.budget_used_ns < readout.budget_ns);
+    }
+
     /// A callback is serviced through the main-thread half, even while
     /// the audio thread holds the effect's processor, and only once.
     #[test]

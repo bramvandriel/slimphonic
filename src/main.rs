@@ -414,6 +414,16 @@ const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
 // Unchanged from the old "TriWave" name: a display rename doesn't move a
 // stable id.
 const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triwave_synth";
+/// Slim Luthier, the physical-modelling string instrument. Found by the
+/// generic plugin scan like TriadicSynth (its directory is in
+/// `clap_host::default_search_paths`); the path is for loading it
+/// directly (the tests).
+#[cfg(test)]
+const BUNDLED_LUTHIER_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/slimphonic_luthier/luthier.clap"
+);
+const BUNDLED_LUTHIER_ID: &str = "com.slimphonic.luthier";
 /// Bundled effect/instrument ids, used for the dedicated-panel dispatch in
 /// `ui/effects_ui.rs`. Each must match `PLUGIN_ID` in that plugin's
 /// `src/lib.rs`.

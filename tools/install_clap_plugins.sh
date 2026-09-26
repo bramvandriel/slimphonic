@@ -41,6 +41,7 @@ PLUGINS=(
   "slimphonic_drumkit:libslimphonic_drumkit.so:drumkit.clap"
   "slimphonic_gate:libslimphonic_gate.so:gate.clap"
   "slimphonic_limiter:libslimphonic_limiter.so:limiter.clap"
+  "slimphonic_luthier:libslimphonic_luthier.so:luthier.clap"
   "slimphonic_parametric_eq:libslimphonic_parametric_eq.so:parametric_eq.clap"
   "slimphonic_portable_gain:libslimphonic_portable_gain.so:portable_gain.clap"
   "slimphonic_recorder:libslimphonic_recorder.so:recorder.clap"

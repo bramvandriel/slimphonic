@@ -530,6 +530,7 @@ pub(crate) enum BundledInstrumentKind {
     TriadicSynth,
     Sampler,
     DrumKit,
+    Luthier,
 }
 
 impl BundledInstrumentKind {
@@ -540,6 +541,8 @@ impl BundledInstrumentKind {
             Some(Self::Sampler)
         } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
             Some(Self::DrumKit)
+        } else if plugin_id == crate::BUNDLED_LUTHIER_ID {
+            Some(Self::Luthier)
         } else {
             None
         }
@@ -589,6 +592,15 @@ fn draw_instrument_panel(
         }
         Some(BundledInstrumentKind::DrumKit) => {
             *drumkit_drag_resolved = super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag);
+        }
+        Some(BundledInstrumentKind::Luthier) => {
+            let salt = Arc::as_ptr(handle) as usize;
+            super::luthier_ui::draw_luthier_panel(
+                ui,
+                &handle.controls,
+                track.luthier_readouts(),
+                salt,
+            );
         }
         None => {
             draw_generic_instrument_panel(ui, handle, track, test_note_held);
@@ -2256,6 +2268,15 @@ impl SlimphonicApp {
                     Some(BundledInstrumentKind::DrumKit) => {
                         // The Drum Kit's panel, from its layout constants.
                         let content = super::drumkit_ui::measure_panel_size();
+                        [
+                            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                        ]
+                    }
+                    Some(BundledInstrumentKind::Luthier) => {
+                        // Measured like TriadicSynth's, CentralPanel margin
+                        // added back.
+                        let content = super::luthier_ui::measure_panel_size(&handle.controls);
                         [
                             content.x + 2.0 * CENTRAL_PANEL_MARGIN,
                             content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,

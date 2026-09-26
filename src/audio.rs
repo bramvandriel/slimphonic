@@ -708,6 +708,13 @@ impl TrackHandle {
         self.readouts.lock_ignore_poison().sampler_playhead()
     }
 
+    /// Slim Luthier's voices and CPU budget as of the last rendered
+    /// block; `None` for any other instrument — lock-free (see
+    /// `plugin_readouts`).
+    pub fn luthier_readouts(&self) -> Option<crate::plugin_readouts::LuthierReadout> {
+        self.readouts.lock_ignore_poison().luthier()
+    }
+
     /// See `instrument_preset_load_supported`.
     pub fn instrument_preset_load_supported(&self) -> bool {
         self.instrument_preset_load_supported
