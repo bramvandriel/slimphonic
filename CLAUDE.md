@@ -997,9 +997,14 @@ Letters are chronological. **Done** (`plans/done/`):
   the dropout counters, and closes through the normal exit path, which
   prints `[smoke] shutdown done`. All four clean before considering a
   change done. A change to DSP or the audio path also gets the offline
-  benchmarks, old build vs new: `cargo test --release bench_ --
-  --ignored --nocapture --test-threads=1` (`clap_host/bench.rs`, each
-  bundled plugin through the host; `audio.rs`'s `bench_mix_callback`). CI (`.github/workflows/ci.yml`) reruns the
+  benchmarks: `cargo test --release bench_ -- --ignored --nocapture
+  --test-threads=1` (`clap_host/bench.rs`, each bundled plugin through
+  the host; `audio.rs`'s `bench_mix_callback`). Old vs new must run in
+  one process, interleaved: set `SLIMPHONIC_BENCH_BASELINE=<dir of the
+  old .clap files>` (plus `SLIMPHONIC_BENCH_COMPARE=1` to bit-compare
+  outputs). This laptop's clocks swing 3× between separate runs with the
+  power profile, so separate runs don't compare; note the profile
+  (`powerprofilesctl get`) with the numbers. CI (`.github/workflows/ci.yml`) reruns the
   first three with `RUSTFLAGS=-D warnings` plus `cargo fmt --check`, for
   the app and for each `crates/*` and `plugins/*` project separately —
   so a crate's own tests must keep compiling even when only the app
