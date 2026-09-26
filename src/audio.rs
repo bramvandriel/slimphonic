@@ -501,8 +501,11 @@ impl TrackHandle {
             route_targets: Published::new(Vec::new()),
             routes_to_master: AtomicBool::new(true),
             master_gain_bits: AtomicU32::new(100f32.to_bits()),
-            received_input: Mutex::new(Vec::new()),
-            sidechain_tap: Mutex::new(Vec::new()),
+            // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
+            // thread; a device with more than two output channels grows
+            // them once.
+            received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
@@ -1762,24 +1765,7 @@ fn build_stream(
         config.buffer_size
     );
 
-    let mut track_scratch: Vec<f32> = Vec::new();
-    let mut sidechain_scratch: Vec<f32> = Vec::new();
-    let mut input_scratch: Vec<f32> = Vec::new();
-    let mut routing_scratch = RoutingScratch::new();
-    // One weighting filter per channel: an IIR has memory, so one filter
-    // over interleaved L/R would mix the channels' histories.
-    let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels)
-        .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
-        .collect();
-    let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels)
-        .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
-        .collect();
-    // One oversampled clipper per channel; `MAX_BLOCK_FRAMES` bounds every
-    // buffer size offered.
-    let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels)
-        .map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES))
-        .collect();
-    let mut metronome = Metronome::new();
+    let mut scratch = CallbackScratch::new(out_channels, sample_rate);
     let mut priority_tid_sent = false;
     // Priority escalation happens on the helper thread; here it's one
     // syscall and a channel send.
@@ -1844,13 +1830,13 @@ fn build_stream(
                         &master_level_dba_bits,
                         &tracks,
                         &master_effects,
-                        &mut track_scratch,
-                        &mut sidechain_scratch,
-                        &mut input_scratch,
-                        &mut routing_scratch,
-                        &mut master_a_weighting,
-                        &mut master_k_weighting,
-                        &mut oversamplers,
+                        &mut scratch.track,
+                        &mut scratch.sidechain,
+                        &mut scratch.input,
+                        &mut scratch.routing,
+                        &mut scratch.a_weighting,
+                        &mut scratch.k_weighting,
+                        &mut scratch.oversamplers,
                         &cpu_load,
                         &dropouts,
                         &reset_generation,
@@ -1862,7 +1848,7 @@ fn build_stream(
                         &count_in_target_samples,
                         &count_in_elapsed_samples,
                         &count_in_finished,
-                        &mut metronome,
+                        &mut scratch.metronome,
                     );
                 });
                 // Counted, not printed: this is the audio thread (the GUI
@@ -1995,10 +1981,63 @@ mod latency_compensation_tests {
     }
 }
 
+/// Everything the stream callback keeps across blocks, sized once up
+/// front (for `MAX_BLOCK_FRAMES` and `ROUTING_TRACKS_RESERVED` tracks), so
+/// not even the first busy block grows a buffer on the audio thread.
+/// `build_stream` and the test harness both build it here.
+struct CallbackScratch {
+    track: Vec<f32>,
+    sidechain: Vec<f32>,
+    /// Stereo-interleaved live input.
+    input: Vec<f32>,
+    routing: RoutingScratch,
+    /// One weighting filter per channel: an IIR has memory, so one filter
+    /// over interleaved L/R would mix the channels' histories.
+    a_weighting: Vec<crate::metering::AWeighting>,
+    k_weighting: Vec<crate::metering::KWeighting>,
+    /// One oversampled clipper per channel.
+    oversamplers: Vec<crate::oversampling::ChannelOversampler>,
+    metronome: Metronome,
+}
+
+impl CallbackScratch {
+    fn new(out_channels: usize, sample_rate: u32) -> Self {
+        Self {
+            track: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * out_channels),
+            sidechain: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * out_channels),
+            input: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2),
+            routing: RoutingScratch::new(),
+            a_weighting: (0..out_channels)
+                .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
+                .collect(),
+            k_weighting: (0..out_channels)
+                .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
+                .collect(),
+            oversamplers: (0..out_channels)
+                .map(|_| {
+                    crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)
+                })
+                .collect(),
+            metronome: Metronome::new(),
+        }
+    }
+}
+
+/// Tracks the routing scratch is sized for up front. More grows it once,
+/// on the audio thread: rare enough to accept.
+const ROUTING_TRACKS_RESERVED: usize = 64;
+/// Routes (and sidechain edges) per track the scratch is sized for.
+const ROUTING_EDGES_RESERVED: usize = 16;
+/// Note events per track per block the note scratch is sized for.
+const NOTES_RESERVED: usize = 256;
+
 /// Per-block scratch for `mix_callback`, owned by the callback closure
 /// and reused: every `Vec` is sized by track count and cleared in place,
 /// never reallocated per block — an allocator lock can stall the audio
-/// thread however small the request.
+/// thread however small the request. It never shrinks either: the
+/// per-track `Vec<Vec<_>>`s keep their high-water length (dropping an
+/// inner `Vec` would free on the audio thread), and `mix_callback` only
+/// reads their first `n` entries.
 struct RoutingScratch {
     /// Per-parameter automation sums for this block.
     automation_writes: Vec<(crate::parameters::ParameterId, f32)>,
@@ -2040,25 +2079,31 @@ struct RoutingScratch {
 
 impl RoutingScratch {
     fn new() -> Self {
+        let tracks = ROUTING_TRACKS_RESERVED;
+        let per_track = |edges: usize| -> Vec<Vec<usize>> {
+            (0..tracks).map(|_| Vec::with_capacity(edges)).collect()
+        };
         Self {
-            automation_writes: Vec::new(),
-            out_edges: Vec::new(),
-            out_gains: Vec::new(),
-            direct_to_master: Vec::new(),
-            direct_to_master_gain: Vec::new(),
-            sidechain_order_edges: Vec::new(),
-            combined_edges: Vec::new(),
-            in_degree: Vec::new(),
-            queue: std::collections::VecDeque::new(),
-            processed: Vec::new(),
-            order: Vec::new(),
-            own_latency: Vec::new(),
-            incoming_max_latency: Vec::new(),
-            effective_latency: Vec::new(),
-            compensation: Vec::new(),
-            note_offs: Vec::new(),
-            note_ons: Vec::new(),
-            master_gain_curve: Vec::new(),
+            automation_writes: Vec::with_capacity(tracks),
+            out_edges: per_track(ROUTING_EDGES_RESERVED),
+            out_gains: (0..tracks)
+                .map(|_| Vec::with_capacity(ROUTING_EDGES_RESERVED))
+                .collect(),
+            direct_to_master: Vec::with_capacity(tracks),
+            direct_to_master_gain: Vec::with_capacity(tracks),
+            sidechain_order_edges: per_track(ROUTING_EDGES_RESERVED),
+            combined_edges: per_track(ROUTING_EDGES_RESERVED * 2),
+            in_degree: Vec::with_capacity(tracks),
+            queue: std::collections::VecDeque::with_capacity(tracks),
+            processed: Vec::with_capacity(tracks),
+            order: Vec::with_capacity(tracks),
+            own_latency: Vec::with_capacity(tracks),
+            incoming_max_latency: Vec::with_capacity(tracks),
+            effective_latency: Vec::with_capacity(tracks),
+            compensation: Vec::with_capacity(tracks),
+            note_offs: Vec::with_capacity(NOTES_RESERVED),
+            note_ons: Vec::with_capacity(NOTES_RESERVED),
+            master_gain_curve: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES),
             last_master_gain: f32::NAN,
             last_master_pan_l: f32::NAN,
             last_master_pan_r: f32::NAN,
@@ -2407,11 +2452,11 @@ fn loop_wrap_offset(base: u64, frames: usize, total: u64) -> Option<u32> {
 
 /// Resizes a `Vec<Vec<T>>` to `n`, clearing surviving inner `Vec`s so
 /// their capacity is kept.
+/// Makes at least `n` entries available, cleared. Never shrinks: dropping
+/// an inner `Vec` would free on the audio thread (see `RoutingScratch`).
 fn resize_vov<T>(v: &mut Vec<Vec<T>>, n: usize) {
     if v.len() < n {
-        v.resize_with(n, Vec::new);
-    } else {
-        v.truncate(n);
+        v.resize_with(n, || Vec::with_capacity(ROUTING_EDGES_RESERVED));
     }
     for inner in v.iter_mut() {
         inner.clear();
@@ -2800,7 +2845,7 @@ fn mix_callback(
 
         // Kahn's algorithm; anything left in a routing cycle is processed
         // last rather than hanging.
-        for edges in combined_edges.iter() {
+        for edges in combined_edges[..n].iter() {
             for &j in edges {
                 in_degree[j] += 1;
             }
@@ -3895,11 +3940,11 @@ mod bus_routing_tests {
             let mut scratch = BlockScratch::new(frames);
             let mut routing = self.routing_scratch.lock_ignore_poison();
             let mut metronome = self.metronome.lock_ignore_poison();
-            std::mem::swap(&mut scratch.routing, &mut routing);
-            std::mem::swap(&mut scratch.metronome, &mut metronome);
+            std::mem::swap(&mut scratch.callback.routing, &mut routing);
+            std::mem::swap(&mut scratch.callback.metronome, &mut metronome);
             self.render_into(&mut scratch);
-            std::mem::swap(&mut scratch.routing, &mut routing);
-            std::mem::swap(&mut scratch.metronome, &mut metronome);
+            std::mem::swap(&mut scratch.callback.routing, &mut routing);
+            std::mem::swap(&mut scratch.callback.metronome, &mut metronome);
             scratch.output
         }
 
@@ -3940,13 +3985,13 @@ mod bus_routing_tests {
                 &self.master_level_dba_bits,
                 &self.tracks,
                 &self.master_effects,
-                &mut scratch.track,
-                &mut scratch.sidechain,
-                &mut scratch.input,
-                &mut scratch.routing,
-                &mut scratch.a_weighting,
-                &mut scratch.k_weighting,
-                &mut scratch.oversamplers,
+                &mut scratch.callback.track,
+                &mut scratch.callback.sidechain,
+                &mut scratch.callback.input,
+                &mut scratch.callback.routing,
+                &mut scratch.callback.a_weighting,
+                &mut scratch.callback.k_weighting,
+                &mut scratch.callback.oversamplers,
                 &self.cpu_load,
                 &self.dropouts,
                 &self.reset_generation,
@@ -3958,7 +4003,7 @@ mod bus_routing_tests {
                 &self.count_in_target_samples,
                 &self.count_in_elapsed_samples,
                 &self.count_in_finished,
-                &mut scratch.metronome,
+                &mut scratch.callback.metronome,
             );
         }
 
@@ -3973,38 +4018,19 @@ mod bus_routing_tests {
         }
     }
 
-    /// The buffers the real callback keeps across blocks
-    /// (`build_stream`'s closure state), for `MixHarness::render_into`.
+    /// The real callback's persistent state (`CallbackScratch`, built
+    /// the same way `build_stream` builds it) plus an output buffer, for
+    /// `MixHarness::render_into`.
     struct BlockScratch {
         output: Vec<f32>,
-        track: Vec<f32>,
-        sidechain: Vec<f32>,
-        input: Vec<f32>,
-        routing: RoutingScratch,
-        a_weighting: Vec<crate::metering::AWeighting>,
-        k_weighting: Vec<crate::metering::KWeighting>,
-        oversamplers: Vec<crate::oversampling::ChannelOversampler>,
-        metronome: Metronome,
+        callback: CallbackScratch,
     }
 
     impl BlockScratch {
         fn new(frames: usize) -> Self {
             Self {
                 output: vec![0.0f32; frames * 2],
-                track: Vec::new(),
-                sidechain: Vec::new(),
-                input: Vec::new(),
-                routing: RoutingScratch::new(),
-                a_weighting: (0..2)
-                    .map(|_| crate::metering::AWeighting::new(48000.0))
-                    .collect(),
-                k_weighting: (0..2)
-                    .map(|_| crate::metering::KWeighting::new(48000.0))
-                    .collect(),
-                oversamplers: (0..2)
-                    .map(|_| crate::oversampling::ChannelOversampler::new(frames))
-                    .collect(),
-                metronome: Metronome::new(),
+                callback: CallbackScratch::new(2, 48_000),
             }
         }
     }
@@ -5504,6 +5530,90 @@ mod bus_routing_tests {
         );
     }
 
+    /// Step 4.2: with every buffer pre-sized, not even the *first* block
+    /// (a full `MAX_BLOCK_FRAMES` one, with notes, a route into a bus,
+    /// track automation and a live input) allocates or frees, and neither
+    /// does the block after a track is removed.
+    #[test]
+    fn mix_callback_does_not_allocate_or_free_on_first_block() {
+        let source = TrackHandle::new(1);
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_input_gain(100.0);
+        source.set_routes_to_master(true);
+        source.set_input(Some(Arc::new(ToneCapture { level: 0.1 })));
+        source.set_midi_notes(
+            (0..8)
+                .map(|k| PlacedMidiNote {
+                    note: 60 + k,
+                    start_beat: k as f32 * 0.02,
+                    length_beats: 0.05,
+                    velocity: 100,
+                })
+                .collect(),
+        );
+        let bus = TrackHandle::new(2);
+        bus.set_routes_to_master(true);
+        source.set_route_targets(vec![(bus.clone(), 80.0)]);
+        let spare = TrackHandle::new(3);
+        spare.set_instrument(Some(Box::new(ConstantInstrument)));
+        spare.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![source.clone(), bus.clone(), spare.clone()]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .automation_tracks
+            .publish(vec![crate::automation::PlacedAutomationTrack {
+                target: Some(crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackStrip(2),
+                    0,
+                )),
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: 16.0,
+                    points: vec![
+                        crate::automation::AutomationPoint {
+                            id: 1,
+                            time_beats: 0.0,
+                            value: 20.0,
+                            tension: 0.0,
+                        },
+                        crate::automation::AutomationPoint {
+                            id: 2,
+                            time_beats: 16.0,
+                            value: 90.0,
+                            tension: 0.3,
+                        },
+                    ],
+                }],
+            }]);
+        let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
+        let counts = || {
+            (
+                crate::alloc_tracking::thread_alloc_count(),
+                crate::alloc_tracking::thread_dealloc_count(),
+            )
+        };
+
+        let before = counts();
+        harness.render_into(&mut scratch);
+        assert_eq!(counts(), before, "(allocations, frees) in the first block");
+        assert!(
+            scratch.output.iter().any(|&s| s != 0.0),
+            "the block had audio"
+        );
+
+        harness
+            .tracks
+            .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, &spare)));
+        let before = counts();
+        harness.render_into(&mut scratch);
+        assert_eq!(
+            counts(),
+            before,
+            "(allocations, frees) after removing a track"
+        );
+        harness.collect_retired();
+    }
+
     /// Step 4.1: a callback longer than `MAX_BLOCK_FRAMES` is rendered
     /// in blocks that each fit, every frame gets signal, and the playhead
     /// advances by the whole callback.
@@ -5694,8 +5804,8 @@ mod bus_routing_tests {
     /// Eight tracks, each a real TriadicSynth playing the smoke song's
     /// two-bar clip (`app_smoke::smoke_clip`) on a loop, one of them into
     /// a Reverb. Prints µs per 256-frame block, the median of several
-    /// batches, for comparing builds. `render_frames` allocates its own
-    /// output and scratch per call; that cost is the same in every build.
+    /// batches, for comparing builds. It reuses one `BlockScratch` across
+    /// blocks, as the real callback does, so no per-block setup is timed.
     #[test]
     #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
     fn bench_mix_callback() {
@@ -5746,15 +5856,16 @@ mod bus_routing_tests {
             .loop_length_beats_bits
             .store(8.0f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
+        let mut scratch = BlockScratch::new(256);
         for _ in 0..200 {
-            harness.render_block();
+            harness.render_into(&mut scratch);
         }
         const BATCH: usize = 1000;
         let mut per_block: Vec<f64> = (0..7)
             .map(|_| {
                 let start = std::time::Instant::now();
                 for _ in 0..BATCH {
-                    harness.render_block();
+                    harness.render_into(&mut scratch);
                 }
                 start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
             })

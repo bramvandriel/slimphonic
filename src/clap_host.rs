@@ -680,7 +680,39 @@ struct EventList {
     offsets: Vec<usize>,
 }
 
+/// The largest event this host ever queues, for pre-sizing `EventList`.
+const MAX_QUEUED_EVENT_SIZE: usize = {
+    let sizes = [
+        std::mem::size_of::<ClapEventTransport>(),
+        std::mem::size_of::<ClapEventParamValue>(),
+        std::mem::size_of::<ClapEventNote>(),
+        std::mem::size_of::<ClapEventMidi>(),
+    ];
+    let mut max = 0;
+    let mut i = 0;
+    while i < sizes.len() {
+        if sizes[i] > max {
+            max = sizes[i];
+        }
+        i += 1;
+    }
+    max
+};
+
+/// Events per block a plugin's lists are sized for beyond one per param:
+/// notes, MIDI and the transport. More only grows the list once.
+const EVENT_HEADROOM: usize = 512;
+
 impl EventList {
+    /// Room for `events` events, so a block's pushes don't grow it on the
+    /// audio thread.
+    fn with_capacity(events: usize) -> Self {
+        Self {
+            arena: Vec::with_capacity(events * MAX_QUEUED_EVENT_SIZE),
+            offsets: Vec::with_capacity(events),
+        }
+    }
+
     fn push<T>(&mut self, event: T) {
         let offset = self.arena.len();
         let bytes = unsafe {
@@ -1935,7 +1967,7 @@ pub fn instantiate(
             sidechain_in_ptrs: vec![std::ptr::null_mut(); sidechain_channels],
             in_ptrs: vec![std::ptr::null_mut(); in_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
-            pending_events: EventList::default(),
+            pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
             param_atomics,
             last_sent,
             steady_time: 0,
@@ -3183,12 +3215,12 @@ pub fn instantiate_instrument(
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
-            pending_events: EventList::default(),
+            pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
+            pending: Vec::with_capacity(EVENT_HEADROOM),
             param_atomics,
             param_cells,
             param_names,
             last_sent,
-            pending: Vec::new(),
             pending_choke: false,
             steady_time: 0,
             max_block,
@@ -5106,3 +5138,43 @@ mod latency_refresh_tests {
 
 #[cfg(test)]
 mod bench;
+
+/// Step 4.2 for the CLAP host: an instrument's event lists are sized at
+/// instantiation, so its first block (every param moved plus a chord and
+/// the transport) doesn't grow them on the audio thread.
+#[cfg(test)]
+mod first_block_alloc_tests {
+    use super::*;
+
+    #[test]
+    fn a_clap_instrument_s_first_busy_block_does_not_allocate_or_free() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_triadic_synth/triadic_synth.clap");
+        let info = plugins_in_file(&path).into_iter().next().expect("synth");
+        let (mut synth, controls) =
+            instantiate_instrument(&info, 48_000, 256, None).expect("synth loads");
+        for c in &controls {
+            c.value.set(c.min + (c.max - c.min) * 0.37);
+        }
+        for note in [48, 55, 60, 64, 67, 72] {
+            synth.note_on_at(note, 100, 3);
+        }
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            song_pos_beats: 0.0,
+        };
+        let mut buffer = vec![0.0f32; 256 * 2];
+        let counts = || {
+            (
+                crate::alloc_tracking::thread_alloc_count(),
+                crate::alloc_tracking::thread_dealloc_count(),
+            )
+        };
+        let before = counts();
+        synth.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+        assert_eq!(counts(), before, "(allocations, frees) in the first block");
+    }
+}

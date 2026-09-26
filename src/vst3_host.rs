@@ -2942,6 +2942,7 @@ pub fn instantiate(
             }
         }
 
+        let param_count = param_ids.len();
         let core = Arc::new(Vst3Core {
             component_obj,
             processor_obj,
@@ -2972,9 +2973,10 @@ pub fn instantiate(
             param_ids,
             param_atomics,
             last_sent,
+            // Sized so a block's diff never grows it on the audio thread.
             param_changes: Box::new(ParamChangesObj {
                 vtbl: &PARAM_CHANGES_VTBL,
-                queues: Vec::new(),
+                queues: Vec::with_capacity(param_count),
             }),
         };
         Ok((Box::new(effect) as Box<dyn Effect>, controls))
@@ -3433,6 +3435,7 @@ pub fn instantiate_instrument(
             }
         }
 
+        let param_count = param_ids.len();
         let core = Arc::new(Vst3Core {
             component_obj,
             processor_obj,
@@ -3462,22 +3465,28 @@ pub fn instantiate_instrument(
             param_atomics,
             param_cells,
             last_sent,
+            // All sized so a block never grows them on the audio thread:
+            // every param changed plus pitch bend; up to `NOTE_HEADROOM`
+            // notes queued, delivered and held per block.
             param_changes: Box::new(ParamChangesObj {
                 vtbl: &PARAM_CHANGES_VTBL,
-                queues: Vec::new(),
+                queues: Vec::with_capacity(param_count + 1),
             }),
             event_list: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
-                notes: Vec::new(),
+                notes: Vec::with_capacity(NOTE_HEADROOM),
             }),
-            pending_notes: Vec::new(),
-            held_notes: Vec::new(),
+            pending_notes: Vec::with_capacity(NOTE_HEADROOM),
+            held_notes: Vec::with_capacity(NOTE_HEADROOM),
             pitch_bend_param_id,
             pending_pitch_bend: None,
         };
         Ok((Box::new(instrument) as Box<dyn Instrument>, controls))
     }
 }
+
+/// Notes a `Vst3Instrument`'s queues hold per block before growing (once).
+const NOTE_HEADROOM: usize = 512;
 
 // Vst3Instrument: the audio-thread side of one instrument; fields, `Drop`
 // and `Send` mirror `Vst3Effect`.
