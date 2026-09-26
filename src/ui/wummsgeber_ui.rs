@@ -51,6 +51,10 @@ const RATE_PILLS: [(usize, &str); 6] = [
 /// A Rate pill's width: "1/32" and "1/16", the widest labels, measure
 /// ~29 px at the pill font, wider than the shared 26 px `PILL_WIDTH`.
 const RATE_PILL_WIDTH: f32 = 36.0;
+/// How far the backdrop waveform (the sidechain, or the input) is lifted
+/// from the panel color: kept dark so the output waveform in front of it
+/// stands out.
+const BACKDROP_LIGHTEN: f32 = 0.08;
 const TRIGGER_LABELS: [&str; 2] = ["Sync", "Audio"];
 const SENSITIVITY_HINT: &str =
     "Sensitivity: how loud a hit must be to trigger (the level it must cross)";
@@ -352,7 +356,7 @@ fn draw_cycle_view(
             ui,
             filled_rect,
             backdrop,
-            name_color::lighten_toward_white(visuals.panel_fill, 0.2),
+            name_color::lighten_toward_white(visuals.panel_fill, BACKDROP_LIGHTEN),
         );
         waveform_peaks_ui(
             ui,
@@ -1177,7 +1181,7 @@ mod shape_editor_tests {
     #[test]
     fn double_click_on_the_line_adds_a_point() {
         let mut h = Harness::new();
-        // The flat top between 0.40 and 0.93.
+        // The flat top between 0.40 and 0.96.
         h.click(pos_of(0.6, 100.0), egui::PointerButton::Primary, 2);
         let points = h.points();
         assert_eq!(points.len(), 7, "{points:?}");
@@ -1185,9 +1189,9 @@ mod shape_editor_tests {
         assert_near(points[4].0, 0.6, "the new point's time");
         assert_near(points[4].1, 100.0, "the new point's level");
         // The later points shifted up a slot.
-        assert_eq!(h.value("Shape Point 6 Time"), 0.93);
+        assert_eq!(h.value("Shape Point 6 Time"), 0.96);
         assert_eq!(h.value("Shape Point 7 Time"), 1.0);
-        assert_eq!(h.value("Shape Point 7 Level"), 40.0);
+        assert_eq!(h.value("Shape Point 7 Level"), 20.0);
     }
 
     #[test]
@@ -1208,19 +1212,19 @@ mod shape_editor_tests {
     #[test]
     fn right_click_on_an_interior_point_removes_it() {
         let mut h = Harness::new();
-        h.click(pos_of(0.22, 62.0), egui::PointerButton::Secondary, 1);
+        h.click(pos_of(0.21, 72.0), egui::PointerButton::Secondary, 1);
         let points = h.points();
         assert_eq!(points.len(), 5, "{points:?}");
         assert_eq!(h.value("Shape Points"), 5.0);
-        assert!(points.iter().all(|p| p.0 != 0.22), "{points:?}");
+        assert!(points.iter().all(|p| p.0 != 0.21), "{points:?}");
         assert_eq!(points[2], (0.40, 100.0, 0.0), "slots shifted down");
-        assert_eq!(*points.last().unwrap(), (1.0, 40.0, 0.0));
+        assert_eq!(*points.last().unwrap(), (1.0, 20.0, 0.0));
     }
 
     #[test]
     fn dragging_a_point_writes_its_time_and_level() {
         let mut h = Harness::new();
-        h.drag(pos_of(0.22, 62.0), pos_of(0.30, 50.0));
+        h.drag(pos_of(0.21, 72.0), pos_of(0.30, 50.0));
         assert_near(h.value("Shape Point 3 Time"), 0.30, "time");
         assert_near(h.value("Shape Point 3 Level"), 50.0, "level");
         assert_eq!(h.value("Shape Points"), 6.0);
@@ -1248,7 +1252,7 @@ mod shape_editor_tests {
     #[test]
     fn end_points_keep_their_times_and_move_only_in_level() {
         let mut h = Harness::new();
-        h.drag(pos_of(1.0, 40.0), pos_of(0.8, 70.0));
+        h.drag(pos_of(1.0, 20.0), pos_of(0.8, 70.0));
         let points = h.points();
         assert_eq!(points[5].0, 1.0);
         assert_near(points[5].1, 70.0, "last level");
@@ -1265,7 +1269,7 @@ mod shape_editor_tests {
     #[test]
     fn dragging_an_end_point_moves_the_other_end_too() {
         let mut h = Harness::new();
-        h.drag(pos_of(0.0, 40.0), pos_of(0.0, 10.0));
+        h.drag(pos_of(0.0, 20.0), pos_of(0.0, 10.0));
         assert_near(h.value("Shape Point 1 Level"), 10.0, "first level");
         assert_eq!(
             h.value("Shape Point 6 Level"),
@@ -1279,7 +1283,7 @@ mod shape_editor_tests {
             h.value("Shape Point 6 Level")
         );
         // An interior point leaves the ends alone.
-        h.drag(pos_of(0.22, 62.0), pos_of(0.22, 50.0));
+        h.drag(pos_of(0.21, 72.0), pos_of(0.22, 50.0));
         assert_near(h.value("Shape Point 1 Level"), 80.0, "ends unchanged");
         assert_eq!(
             h.value("Shape Point 1 Level"),

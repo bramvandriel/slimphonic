@@ -39,15 +39,15 @@ pub struct ShapePreset {
 pub const PRESETS: [ShapePreset; 10] = [
     ShapePreset {
         name: "Classic",
-        description: "All-rounder: a medium duck with a small dip after the beat and an \
+        description: "All-rounder: ducks almost fully right after the beat, then an \
                       S-shaped rise back to unity by 40 %",
         points: &[
-            (0.00, 40.0, -0.3),
-            (0.06, 30.0, 0.5),
-            (0.22, 62.0, -0.5),
+            (0.00, 20.0, -0.3),
+            (0.06, 2.0, 0.5),
+            (0.21, 72.0, -0.5),
             (0.40, 100.0, 0.0),
-            (0.93, 100.0, 0.4),
-            (1.00, 40.0, 0.0),
+            (0.96, 100.0, 0.4),
+            (1.00, 20.0, 0.0),
         ],
     },
     ShapePreset {
@@ -509,24 +509,21 @@ mod tests {
         }
     }
 
-    /// The default shape as drawn: ~40 at the beat, a small dip to ~30
-    /// right after it, a steady rise to unity by 40 % of the cycle, flat
-    /// unity to 93 %, then down to 40 again at the wrap.
+    /// The default shape as drawn: ~20 at the beat, a dip to almost
+    /// nothing right after it, a steady rise to unity by 40 % of the
+    /// cycle, flat unity to 96 %, then down to 20 again at the wrap.
     #[test]
     fn the_default_shape_matches_its_description() {
         let engine = WummsgeberEngine::new();
         let level = |p: f32| engine.level_at_phase(p);
-        assert!((level(0.0) - 40.0).abs() < 1e-4);
-        assert!((level(1.0) - 40.0).abs() < 1e-4, "seamless wrap");
+        assert!((level(0.0) - 20.0).abs() < 1e-4);
+        assert!((level(1.0) - 20.0).abs() < 1e-4, "seamless wrap");
         let (min_phase, min_level) = (0..=400)
             .map(|i| i as f32 / 1000.0)
             .map(|p| (p, level(p)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap();
-        assert!(
-            (min_level - 30.0).abs() < 1.0,
-            "dip to ~30, got {min_level}"
-        );
+        assert!((min_level - 2.0).abs() < 1.0, "dip to ~2, got {min_level}");
         assert!(
             (0.03..=0.09).contains(&min_phase),
             "dip near 0.06, at {min_phase}"
@@ -541,13 +538,13 @@ mod tests {
             previous = l;
         }
         assert!((level(0.40) - 100.0).abs() < 1e-4);
-        for i in 400..=930 {
+        for i in 400..=960 {
             assert!(
                 (level(i as f32 / 1000.0) - 100.0).abs() < 1e-3,
                 "flat top at {i}"
             );
         }
-        assert!(level(0.97) < 90.0, "a sharp drop at the very end");
+        assert!(level(0.99) < 90.0, "a sharp drop at the very end");
     }
 
     #[test]
