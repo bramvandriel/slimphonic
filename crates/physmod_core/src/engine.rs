@@ -93,6 +93,9 @@ pub struct NoteSpec {
     /// along it, so this is the split of the exciter's work between the
     /// two planes (exactly, for two identical strings).
     pub secondary_share: f64,
+    /// Whether each string has its second polarisation (plan 23: the High
+    /// tier does, Eco doesn't). Without it the share is ignored.
+    pub secondary: bool,
 }
 
 impl NoteSpec {
@@ -211,6 +214,7 @@ fn stroke_port(c: f64, s: f64, p1: &ContactPort, p2: &ContactPort) -> ContactPor
         zeta_u: c * c * p1.zeta_u + s * s * p2.zeta_u,
         v_free: c * p1.v_free + s * p2.v_free,
         zeta_v: c * c * p1.zeta_v + s * s * p2.zeta_v,
+        centred: p1.centred,
     }
 }
 
@@ -237,6 +241,10 @@ struct StringSlot {
     exciter_work: [f64; 2],
     /// The exciter pushed at the previous sample (for contact onsets).
     was_pushing: bool,
+    /// Whether the second polarisation runs for this note.
+    has_secondary: bool,
+    /// The exciter's force at the last step (N).
+    exciter_force: f64,
     active: bool,
 }
 
@@ -259,6 +267,8 @@ impl StringSlot {
             port_e: 1.0,
             exciter_work: [0.0; 2],
             was_pushing: false,
+            has_secondary: true,
+            exciter_force: 0.0,
             active: false,
         }
     }
@@ -270,8 +280,16 @@ impl StringSlot {
         }
     }
 
+    fn secondary_energy(&self) -> f64 {
+        if self.has_secondary {
+            self.secondary.energy()
+        } else {
+            0.0
+        }
+    }
+
     fn energy(&self) -> f64 {
-        self.primary_energy() + self.secondary.energy()
+        self.primary_energy() + self.secondary_energy()
     }
 }
 
@@ -416,7 +434,11 @@ impl Engine {
         let (u_v, _) = self.vertical.displacement();
         let (u_h, _) = self.horizontal.displacement();
         let d = self.d_primary;
-        let share = note.secondary_share.clamp(0.0, 1.0);
+        let share = if note.secondary {
+            note.secondary_share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         for s in 0..note.strings.clamp(1, MAX_STRINGS) {
             let slot = &mut self.strings[voice * MAX_STRINGS + s];
             let mut p = note.string;
@@ -438,7 +460,14 @@ impl Engine {
             if slot.model == StringModel::Waveguide {
                 slot.wave.configure(&p, note.position);
             }
-            slot.secondary.configure(&p, note.position);
+            slot.has_secondary = note.secondary;
+            if note.secondary {
+                slot.secondary.configure(&p, note.position);
+                // The second polarisation shares its exciter's stroke, so
+                // its junction steps the way the primary's point does.
+                slot.secondary
+                    .set_centred_contact(slot.model == StringModel::Fdtd);
+            }
             let strength = note.strength[s];
             let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.seed_counter;
             slot.exciter = match note.exciter {
@@ -487,6 +516,7 @@ impl Engine {
             slot.stroke = [(1.0 - share).sqrt(), share.sqrt()];
             slot.exciter_work = [0.0; 2];
             slot.was_pushing = false;
+            slot.exciter_force = 0.0;
             slot.active = true;
         }
         // The strings start at rest: zero stored energy.
@@ -542,7 +572,9 @@ impl Engine {
                 }
                 StringModel::Waveguide => slot.wave.set_loss(&loss),
             }
-            slot.secondary.set_loss(&loss);
+            if slot.has_secondary {
+                slot.secondary.set_loss(&loss);
+            }
             work += slot.energy() - before;
         }
         self.guards[voice].add_work(work);
@@ -632,6 +664,12 @@ impl Engine {
         self.onsets
     }
 
+    /// The force the voice's first exciter put on its string at the last
+    /// step (N, along its stroke).
+    pub fn exciter_force(&self, voice: usize) -> f64 {
+        self.strings[voice * MAX_STRINGS].exciter_force
+    }
+
     /// Exciter work since note-on into the voice's (primary, secondary)
     /// polarisations (J).
     pub fn exciter_work(&self, voice: usize) -> (f64, f64) {
@@ -702,7 +740,7 @@ impl Engine {
             .iter()
             .filter(|s| s.active)
             .fold((0.0, 0.0), |(a, b), s| {
-                (a + s.primary_energy(), b + s.secondary.energy())
+                (a + s.primary_energy(), b + s.secondary_energy())
             })
     }
 
@@ -827,7 +865,9 @@ impl Engine {
                     slot.wave.contact_port()
                 }
             };
-            slot.secondary.begin();
+            if slot.has_secondary {
+                slot.secondary.begin();
+            }
             let [c, s] = slot.stroke;
             let (f, v1, v2) = if s == 0.0 {
                 let f = slot.exciter.step(&p1, k);
@@ -846,6 +886,7 @@ impl Engine {
                 self.onsets |= 1 << voice;
             }
             slot.was_pushing = pushing;
+            slot.exciter_force = f;
             if pushing {
                 let w = [k * c * f * v1, k * s * f * v2];
                 slot.exciter_work[0] += w[0];
@@ -876,13 +917,15 @@ impl Engine {
                     );
                 }
             }
-            ports.add_wave(
-                slot.secondary.bridge_incoming(),
-                slot.secondary.impedance(),
-                dq,
-                u_prev,
-                k,
-            );
+            if slot.has_secondary {
+                ports.add_wave(
+                    slot.secondary.bridge_incoming(),
+                    slot.secondary.impedance(),
+                    dq,
+                    u_prev,
+                    k,
+                );
+            }
         }
 
         let mut seg_in = (0.0, 0.0);
@@ -925,10 +968,12 @@ impl Engine {
                     slot.wave.finish(v_primary);
                 }
             }
-            let v_in = slot.secondary.bridge_incoming();
-            let r = slot.secondary.impedance();
-            guard.add_work(-k * r * (2.0 * v_in - v_secondary) * v_secondary);
-            slot.secondary.finish(v_secondary);
+            if slot.has_secondary {
+                let v_in = slot.secondary.bridge_incoming();
+                let r = slot.secondary.impedance();
+                guard.add_work(-k * r * (2.0 * v_in - v_secondary) * v_secondary);
+                slot.secondary.finish(v_secondary);
+            }
         }
 
         let mut sym_velocity = 0.0;

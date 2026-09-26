@@ -58,7 +58,6 @@ impl ParamSpec {
         }
     }
 
-    #[allow(dead_code)] // the first choices arrive with the exciter type
     const fn choice(
         id: u32,
         name: &'static str,
@@ -92,6 +91,11 @@ impl ParamSpec {
 }
 
 pub const OUTPUT: u32 = 0;
+/// The engine tier (plan 23): Eco plays the cheap exciters (raised-cosine
+/// pluck, commuted hammer, table bow) on strings without their second
+/// polarisation; High the physical exciters on both polarisations.
+pub const TIER: u32 = 1;
+pub const TIER_LABELS: &[&str] = &["Eco", "High"];
 /// First id of the global strip's Workshop tier.
 pub const GLOBAL_WORKSHOP: u32 = 20;
 /// The CPU budget: ns of audio-thread time per host sample at 48 kHz
@@ -110,9 +114,27 @@ pub const DYNAMICS: u32 = STRING_0 + 6;
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
+/// The exciter type: see [`EXCITER_LABELS`].
+pub const EXCITER: u32 = STRING_0 + 4;
+pub const EXCITER_LABELS: &[&str] = &["Pick", "Finger", "Hammer"];
 /// The pick's knob pair (Workshop range, see the module doc).
 pub const PROTRUSION: u32 = STRING_0 + 20;
 pub const PICK_STIFFNESS: u32 = STRING_0 + 21;
+/// The finger's pair: how far the fingertip pushes the string before it
+/// rolls off, and the flesh's spring.
+pub const FINGER_DEPTH: u32 = STRING_0 + 22;
+pub const FINGER_STIFFNESS: u32 = STRING_0 + 23;
+/// The hammer's pair, *Hardness* (force at 1 mm of felt) and the head's
+/// mass at A4 (the voicing law scales it across the keys), then its
+/// Workshop knobs.
+pub const HARDNESS: u32 = STRING_0 + 24;
+pub const HAMMER_MASS: u32 = STRING_0 + 25;
+pub const FELT: u32 = STRING_0 + 26;
+/// *Rest* (plan 17G): see [`REST_LABELS`].
+pub const REST: u32 = STRING_0 + 27;
+pub const REST_LABELS: &[&str] = &["Piano", "Dulcimer"];
+/// The dulcimer handle spring's period (plan 17G's *Bounce rate*).
+pub const BOUNCE: u32 = STRING_0 + 28;
 
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
@@ -128,6 +150,7 @@ pub const PARAMS: &[ParamSpec] = &[
         "",
         false,
     ),
+    ParamSpec::choice(EXCITER, "Exciter", EXCITER_LABELS, 0.0),
     ParamSpec::knob(DYNAMICS, "Dynamics", (0.0, 1.0), 0.6, "", false),
     ParamSpec::knob(RELEASE, "Release", (0.0, 1.0), 0.5, "", false),
     ParamSpec::knob(MECHANICS, "Mechanics", (0.0, 1.0), 0.25, "", false),
@@ -136,11 +159,26 @@ pub const PARAMS: &[ParamSpec] = &[
         PICK_STIFFNESS,
         "Pick stiffness",
         (200.0, 5_000.0),
-        1_500.0,
+        crate::defaults::PICK_STIFFNESS_N_PER_M,
         "N/m",
         true,
     ),
+    ParamSpec::knob(FINGER_DEPTH, "Finger depth", (0.5, 6.0), 3.0, "mm", false),
+    ParamSpec::knob(
+        FINGER_STIFFNESS,
+        "Finger stiffness",
+        (50.0, 1_000.0),
+        700.0,
+        "N/m",
+        true,
+    ),
+    ParamSpec::knob(HARDNESS, "Hardness", (20.0, 400.0), 80.0, "N", true),
+    ParamSpec::knob(HAMMER_MASS, "Hammer mass", (2.0, 20.0), 6.0, "g", true),
+    ParamSpec::knob(FELT, "Felt", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::choice(REST, "Rest", REST_LABELS, 0.0),
+    ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
+    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
     ParamSpec::knob(
         BUDGET,
         "Budget",

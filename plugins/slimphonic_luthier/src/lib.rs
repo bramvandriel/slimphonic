@@ -1,7 +1,7 @@
 //! Slim Luthier, the bundled physical-modelling string instrument: a thin
 //! CLAP wrapper around `physmod_core::instrument::Instrument` (plan
-//! `20260925.Luthier.md`, phase 1: waveguide strings plucked by a
-//! physical plectrum, a fixed Rounded body, one close mic). Implements
+//! `20260925.Luthier.md`: waveguide strings played by a pick, a finger or
+//! a hammer, a fixed Rounded body, one close mic). Implements
 //! `clap.params` (fixed ids in plan 19.9's slot layout, so automation
 //! bound by id survives later phases adding objects), `clap.state`
 //! (JSON: params by id), `clap.note-ports`, `clap.audio-ports` (stereo
@@ -666,17 +666,18 @@ fn format_value(id: u32, value: f64) -> Option<String> {
     if spec.is_choice() {
         return spec.label(value).map(str::to_string);
     }
-    Some(match id {
-        params::TUNING => format!("{value:+.2} st"),
-        params::DAMPING => format!("{value:.2} s"),
+    Some(match (id, spec.unit) {
+        (params::TUNING, _) => format!("{value:+.2} st"),
         // B itself, in thousandths, not the knob position.
-        params::STIFFNESS => format!("{:.3} x1e-3", params::stiffness_from_knob(value) * 1e3),
-        params::PROTRUSION => format!("{value:.1} mm"),
-        params::PICK_STIFFNESS => format!("{value:.0} N/m"),
-        params::OUTPUT => format!("{value:+.1} dB"),
-        params::BUDGET => format!("{value:.0} ns"),
-        _ if spec.max == 1.0 && spec.min == 0.0 => format!("{:.0} %", value * 100.0),
-        _ => format!("{value:.3}"),
+        (params::STIFFNESS, _) => {
+            format!("{:.3} x1e-3", params::stiffness_from_knob(value) * 1e3)
+        }
+        (params::OUTPUT, _) => format!("{value:+.1} dB"),
+        (_, "") if spec.max == 1.0 && spec.min == 0.0 => format!("{:.0} %", value * 100.0),
+        (_, "") => format!("{value:.3}"),
+        (_, unit @ ("s" | "g")) => format!("{value:.2} {unit}"),
+        (_, unit @ "mm") => format!("{value:.1} {unit}"),
+        (_, unit) => format!("{value:.0} {unit}"),
     })
 }
 
@@ -781,7 +782,7 @@ const PLUGIN_NAME: &CStr = c"Slim Luthier";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr =
-    c"A physically modelled string instrument: plucked strings on a resonant body";
+    c"A physically modelled string instrument: plucked and struck strings on a resonant body";
 const FEATURE_INSTRUMENT: &CStr = c"instrument";
 const FEATURE_SYNTHESIZER: &CStr = c"synthesizer";
 const FEATURE_STEREO: &CStr = c"stereo";
@@ -912,6 +913,8 @@ mod tests {
         assert!(plugin.load(&changed));
         for (id, v) in moved {
             let got = plugin.get_value(id).unwrap();
+            // A choice rounds to its step.
+            let v = params::sanitize(params::spec(id).unwrap(), v).unwrap();
             assert!((got - v).abs() < 1e-12, "param {id}: {got} vs {v}");
         }
     }

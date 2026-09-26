@@ -1,14 +1,16 @@
-//! The playable instrument (plan 14, phase 1): voices on the waveguide
-//! engine plucked by the physical plectrum (the spike's engine C pluck),
-//! all on the Rounded template's two-way main node, a fixed one-way
-//! modal body driven by the node's force, the pick's Mechanics layer and
-//! one fixed close mic. What a plugin needs: `activate`, timed note and
+//! The playable instrument: voices on the waveguide engine (plan 23: the
+//! spike's engine C; FDTD stays spike-only) played by a pick, a finger or
+//! a hammer — the physical exciters with both string polarisations on the
+//! High tier, the cheap ones without the second polarisation on Eco — all
+//! on the Rounded template's two-way main node, a fixed one-way modal body
+//! driven by the node's force, each exciter's Mechanics layer and one
+//! fixed close mic. What a plugin needs: `activate`, timed note and
 //! parameter events, block `process` into two channels.
 //!
 //! Real-time rules: `activate` allocates everything; nothing after it
 //! does (test 13). Deterministic from `activate` (test 8): voice RNGs are
 //! seeded from (voice slot, note counter), and the counter restarts on
-//! `activate`.
+//! `activate` and on a transport start.
 //!
 //! Parameters are targets; physical values follow them per 32-sample
 //! sub-block (plan 3), and the scheme coefficients are recomputed from
@@ -25,9 +27,10 @@ use crate::engine::{
     Engine, EngineConfig, EngineStats, ExciterSpec, NoteError, NoteSpec, StringModel, MAX_STRINGS,
     MAX_VOICES,
 };
+use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
-use crate::mechanics::{self, Scrape};
+use crate::mechanics::{self, Knock, Scrape};
 use crate::mics::{self, CloseMic};
 use crate::modal_bank::{self, ModalBank};
 use crate::params::{self, ParamValues};
@@ -44,15 +47,30 @@ pub const EVENT_CAPACITY: usize = 1024;
 const SMOOTHING_S: f64 = 0.02;
 /// The pick's stroke into the second polarisation (plan 19.16: Rest).
 const PICK_SHARE: f64 = 0.2;
+/// A hammer's share (plan 19.16: 90/10), jittered +-5 % per key.
+const HAMMER_SHARE: f64 = 0.1;
+const HAMMER_SHARE_JITTER: f64 = 0.05;
 /// Init pick position, pinned absolute (plan 18: 6 cm from the bridge).
 const PICK_POSITION_M: f64 = 0.06;
+/// A piano's strike point, 1/8 of the string (plan 4.3).
+const HAMMER_POSITION: f64 = 0.125;
 /// "Unit excitation": MIDI velocity 100 (plan 4.2).
 const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
-/// Scrape sends (plan 4.5: mostly to the mic, a little into the body).
-const SCRAPE_TO_MIC: f64 = 2.0;
+/// Mechanics sends (plan 4.5: mostly to the mic, a little into the body;
+/// the hammer's knock at -12 dB into the body, the scrape lower).
+const MECHANICS_TO_MIC: f64 = 2.0;
 const SCRAPE_TO_BODY: f64 = 0.25;
+const KNOCK_TO_BODY: f64 = 0.5;
 /// Scrape peak at Mechanics 1, relative to the pick's release force.
 const SCRAPE_FORCE_RATIO: f64 = 0.5;
+/// A fingertip's rub is softer and longer than a nail's scrape.
+const FINGER_SCRAPE_RATIO: f64 = 0.15;
+const FINGER_SCRAPE_S: f64 = 0.008;
+/// Knock peak at Mechanics 1, relative to the hammer's peak force.
+const KNOCK_FORCE_RATIO: f64 = 0.05;
+/// A hammer's strike speed across the velocity range, 0.2..6 m/s at full
+/// Dynamics (plan 4.3), log.
+const HAMMER_SPEED_SPAN: f64 = 30.0;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_minus_12_dbfs`).
@@ -61,7 +79,47 @@ const BODY_TO_OUTPUT: f64 = 150.0;
 /// -12 dB direct gain; calibrated the same way.
 const FORCE_TO_OUTPUT: f64 = 1.75;
 /// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak.
-const OUTPUT_CALIBRATION: f64 = 0.0400;
+const OUTPUT_CALIBRATION: f64 = 0.0608;
+
+/// The *Exciter* pill: what plays the string.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExciterKind {
+    #[default]
+    Pick,
+    Finger,
+    Hammer,
+}
+
+impl ExciterKind {
+    /// From the *Exciter* parameter's value (`params::EXCITER_LABELS`).
+    pub fn from_param(value: f64) -> Self {
+        match value.round() as i64 {
+            1 => Self::Finger,
+            2 => Self::Hammer,
+            _ => Self::Pick,
+        }
+    }
+
+    /// The two knob ids the pane's Play row shows for this exciter.
+    pub fn knobs(self) -> [u32; 2] {
+        match self {
+            Self::Pick => [params::PROTRUSION, params::PICK_STIFFNESS],
+            Self::Finger => [params::FINGER_DEPTH, params::FINGER_STIFFNESS],
+            Self::Hammer => [params::HARDNESS, params::HAMMER_MASS],
+        }
+    }
+}
+
+/// What a note needs beside its `NoteSpec`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NoteExtras {
+    pub kind: ExciterKind,
+    /// Brightness offset this note's velocity added.
+    pub brightness_offset: f64,
+    /// The force scale (N) its Mechanics layer is sized from: the pick's
+    /// release force, the hammer's peak force.
+    pub mechanics_force: f64,
+}
 
 /// Which sounding notes a note-off or choke addresses (CLAP's rule: each
 /// `None` is a wildcard, `-1` on the wire).
@@ -142,11 +200,8 @@ struct Voice {
     note_id: Option<i32>,
     cost_ns: f64,
     string: StringParams,
-    /// Brightness offset this note's velocity added.
-    brightness_offset: f64,
+    extras: NoteExtras,
     damper: f64,
-    /// Force at which this note's pick slips off (N), for its scrape.
-    release_force: f64,
 }
 
 impl Default for Voice {
@@ -157,9 +212,8 @@ impl Default for Voice {
             note_id: None,
             cost_ns: 0.0,
             string: defaults::init_string(220.0),
-            brightness_offset: 0.0,
+            extras: NoteExtras::default(),
             damper: 1.0,
-            release_force: 0.0,
         }
     }
 }
@@ -170,6 +224,7 @@ pub struct Instrument {
     body: ModalBank,
     mic: CloseMic,
     scrapes: [Scrape; MAX_VOICES],
+    knocks: [Knock; MAX_VOICES],
     voices: [Voice; MAX_VOICES],
     params: ParamValues,
     /// Smoothed physical values: log T60, Brightness, Release, output
@@ -182,7 +237,7 @@ pub struct Instrument {
     gain_target: f64,
     events: Vec<Timed>,
     seq: u32,
-    scrape_counter: u64,
+    mechanics_counter: u64,
     sub_phase: usize,
     readouts: Readouts,
 }
@@ -203,6 +258,7 @@ impl Instrument {
             body: ModalBank::new(&modal_bank::rounded_body(), sample_rate),
             mic: CloseMic::new(sample_rate),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
+            knocks: [Knock::new(sample_rate); MAX_VOICES],
             voices: [Voice::default(); MAX_VOICES],
             params,
             log_t60: 0.0,
@@ -212,7 +268,7 @@ impl Instrument {
             gain_target: 0.0,
             events: Vec::with_capacity(EVENT_CAPACITY),
             seq: 0,
-            scrape_counter: 0,
+            mechanics_counter: 0,
             sub_phase: 0,
             readouts: Readouts {
                 budget_ns: cost::budget_ns(params.get(params::BUDGET), sample_rate),
@@ -249,7 +305,13 @@ impl Instrument {
 
     /// What one note of the current patch costs (ns per host sample).
     fn patch_price(&self) -> f64 {
-        cost::voice_ns(1, 0, false)
+        cost::voice_ns(1, 0, false, self.high_tier())
+    }
+
+    /// The *Tier* pill: High (physical exciters, both polarisations) or
+    /// Eco.
+    pub fn high_tier(&self) -> bool {
+        self.params.get(params::TIER) >= 0.5
     }
 
     /// How many voices of the current patch the budget holds at this rate
@@ -266,9 +328,10 @@ impl Instrument {
         self.body.reset();
         self.mic.reset();
         self.scrapes = [Scrape::new(self.sample_rate); MAX_VOICES];
+        self.knocks = [Knock::new(self.sample_rate); MAX_VOICES];
         self.voices = [Voice::default(); MAX_VOICES];
         self.events.clear();
-        self.scrape_counter = 0;
+        self.mechanics_counter = 0;
         self.sub_phase = 0;
         self.snap_smoothing();
     }
@@ -392,8 +455,9 @@ impl Instrument {
 
     /// What one key at one velocity plays with the current knobs (also
     /// the voicing test's probe).
-    pub fn note_spec(&self, key: u8, velocity: f64) -> (NoteSpec, f64) {
+    pub fn note_spec(&self, key: u8, velocity: f64) -> (NoteSpec, NoteExtras) {
         let p = &self.params;
+        let kind = self.exciter_kind();
         let f0 = units::midi_to_hz(key as f64 + p.get(params::TUNING)).max(units::MIN_F0_HZ);
         let dynamics = p.get(params::DYNAMICS);
         let strength = velocity.clamp(0.0, 1.0);
@@ -412,29 +476,108 @@ impl Instrument {
             brightness: (p.get(params::BRIGHTNESS) + brightness_offset).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         };
-        // Voicing law (plan 4.2) times Dynamics: how deep the pick digs
-        // follows velocity over +-(dynamics x 20) dB around v100.
-        let depth = 10f64.powf(dynamics * lean);
-        let pick = PlectrumParams {
-            protrusion: p.get(params::PROTRUSION)
-                * 1e-3
-                * (440.0 / f0).powf(defaults::PROTRUSION_SLOPE)
-                * depth,
-            stiffness: p.get(params::PICK_STIFFNESS),
-            hand_velocity: 0.1 * 10f64.powf(strength),
+        let pluck_position = (PICK_POSITION_M / string.length()).clamp(0.02, 0.5);
+        let (exciter, position, share, mechanics_force) = match kind {
+            ExciterKind::Pick | ExciterKind::Finger => {
+                let finger = kind == ExciterKind::Finger;
+                let (depth_id, stiffness_id, slope) = if finger {
+                    (
+                        params::FINGER_DEPTH,
+                        params::FINGER_STIFFNESS,
+                        defaults::FINGER_DEPTH_SLOPE,
+                    )
+                } else {
+                    (
+                        params::PROTRUSION,
+                        params::PICK_STIFFNESS,
+                        defaults::PROTRUSION_SLOPE,
+                    )
+                };
+                // Voicing law (plan 4.2) times Dynamics: how deep the
+                // pick digs follows velocity over +-(dynamics x 20) dB
+                // around v100.
+                let depth = 10f64.powf(dynamics * lean);
+                let mut pick = PlectrumParams {
+                    protrusion: p.get(depth_id) * 1e-3 * (440.0 / f0).powf(slope) * depth,
+                    stiffness: p.get(stiffness_id),
+                    hand_velocity: 0.1 * 10f64.powf(strength),
+                    finger,
+                };
+                if !finger {
+                    pick.protrusion *= defaults::release_compensation(f0, pick.release_time());
+                }
+                let ratio = if finger {
+                    FINGER_SCRAPE_RATIO
+                } else {
+                    SCRAPE_FORCE_RATIO
+                };
+                (
+                    ExciterSpec::Plectrum(pick),
+                    pluck_position,
+                    PICK_SHARE,
+                    ratio * pick.release_force(),
+                )
+            }
+            ExciterKind::Hammer => {
+                // Voicing law (plan 4.2): m_h(f0) = m_A4 (440 / f0)^0.3;
+                // Dynamics spreads the strike speed (0.2..6 m/s at full)
+                // around v100's.
+                let hammer = HammerParams {
+                    mass: p.get(params::HAMMER_MASS)
+                        * 1e-3
+                        * (440.0 / f0).powf(defaults::HAMMER_MASS_SLOPE),
+                    velocity: defaults::HAMMER_SPEED_V100 * HAMMER_SPEED_SPAN.powf(dynamics * lean),
+                    force_at_1mm: p.get(params::HARDNESS)
+                        * (f0 / 440.0).powf(defaults::HAMMER_HARDNESS_SLOPE),
+                    felt: p.get(params::FELT),
+                    rest: match p.get(params::REST).round() as i64 {
+                        1 => HammerRest::Dulcimer {
+                            period: p.get(params::BOUNCE) * 1e-3,
+                        },
+                        _ => HammerRest::Piano,
+                    },
+                };
+                // Per-key jitter of the 90/10 split, fixed for a key.
+                let jitter = ((key as u32).wrapping_mul(2_654_435_761) >> 16) as f64 / 65_536.0;
+                let share = HAMMER_SHARE * (1.0 + HAMMER_SHARE_JITTER * (2.0 * jitter - 1.0));
+                (
+                    ExciterSpec::Hammer(hammer),
+                    HAMMER_POSITION,
+                    share,
+                    KNOCK_FORCE_RATIO * hammer.peak_force(),
+                )
+            }
         };
-        let position = (PICK_POSITION_M / string.length()).clamp(0.02, 0.5);
+        // Eco (plan 23): the same knobs drive the cheap exciters, on
+        // strings without their second polarisation.
+        let high = self.high_tier();
+        let exciter = match exciter {
+            ExciterSpec::Plectrum(pick) if !high => ExciterSpec::RaisedCosinePluck(pick),
+            ExciterSpec::Hammer(hammer) if !high => ExciterSpec::CommutedHammer(hammer),
+            other => other,
+        };
         let spec = NoteSpec {
             model: StringModel::Waveguide,
             string,
             strings: 1,
             detune_cents: [0.0; MAX_STRINGS],
             strength: [1.0; MAX_STRINGS],
-            exciter: ExciterSpec::Plectrum(pick),
+            exciter,
             position,
-            secondary_share: PICK_SHARE,
+            secondary_share: share,
+            secondary: high,
         };
-        (spec, brightness_offset)
+        let extras = NoteExtras {
+            kind,
+            brightness_offset,
+            mechanics_force,
+        };
+        (spec, extras)
+    }
+
+    /// The *Exciter* pill's current choice.
+    pub fn exciter_kind(&self) -> ExciterKind {
+        ExciterKind::from_param(self.params.get(params::EXCITER))
     }
 
     fn live_voices(&self) -> impl Iterator<Item = usize> + '_ {
@@ -462,8 +605,8 @@ impl Instrument {
                 self.engine.fade_voice(v);
             }
         }
-        let (spec, brightness_offset) = self.note_spec(key, velocity);
-        let price = cost::voice_ns(spec.strings, 0, false);
+        let (spec, extras) = self.note_spec(key, velocity);
+        let price = self.patch_price();
         let budget = self.budget_ns();
         while self.live_voices().count() >= POLYPHONY
             || (self.live_voices().count() > 0 && self.budget_used() + price > budget)
@@ -490,19 +633,14 @@ impl Instrument {
             }
             Err(NoteError::Invalid) => return,
         };
-        let release_force = match spec.exciter {
-            ExciterSpec::Plectrum(p) => p.release_force(),
-            _ => 0.0,
-        };
         self.voices[voice] = Voice {
             key: Some(key),
             channel,
             note_id,
             cost_ns: price,
             string: spec.string,
-            brightness_offset,
+            extras,
             damper: 1.0,
-            release_force,
         };
     }
 
@@ -538,7 +676,7 @@ impl Instrument {
             Event::Param { id, value } => self.params.set(id, value),
             Event::Reseed => {
                 self.engine.reseed();
-                self.scrape_counter = 0;
+                self.mechanics_counter = 0;
             }
         }
     }
@@ -571,7 +709,7 @@ impl Instrument {
                 let voice = &self.voices[v];
                 let p = StringParams {
                     t60,
-                    brightness: (self.brightness + voice.brightness_offset).clamp(0.0, 1.0),
+                    brightness: (self.brightness + voice.extras.brightness_offset).clamp(0.0, 1.0),
                     ..voice.string
                 };
                 self.engine.set_voice_string(v, &p);
@@ -623,36 +761,51 @@ impl Instrument {
         let step = self.engine.step();
         let onsets = self.engine.onsets();
         if onsets != 0 {
-            self.trigger_scrapes(onsets);
+            self.trigger_mechanics(onsets);
         }
         let mut scrape = 0.0;
         for s in self.scrapes.iter_mut().filter(|s| s.is_active()) {
             scrape += s.tick();
         }
-        let body = BODY_TO_OUTPUT * self.body.tick(step.force + SCRAPE_TO_BODY * scrape);
+        let mut knock = 0.0;
+        for k in self.knocks.iter_mut().filter(|k| k.is_active()) {
+            knock += k.tick();
+        }
+        let into_body = SCRAPE_TO_BODY * scrape + KNOCK_TO_BODY * knock;
+        let body = BODY_TO_OUTPUT * self.body.tick(step.force + into_body);
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)
             * FORCE_TO_OUTPUT
-            * (step.force + SCRAPE_TO_MIC * scrape);
+            * (step.force + MECHANICS_TO_MIC * (scrape + knock));
         // Output follows its knob per sample (a gain, not a coefficient),
         // toward the target the sub-block set.
         self.gain += (self.gain_target - self.gain) / (SMOOTHING_S * self.sample_rate);
         OUTPUT_CALIBRATION * self.gain * self.mic.tick(body, direct)
     }
 
-    fn trigger_scrapes(&mut self, onsets: u32) {
+    /// Fires each voice's Mechanics layer at the moment its exciter
+    /// touched the string: a scrape for a pick or finger, a knock for
+    /// each hammer contact (a dulcimer's bounces knock too).
+    fn trigger_mechanics(&mut self, onsets: u32) {
         let amount = self.params.get(params::MECHANICS);
         if amount <= 0.0 {
             return;
         }
-        let length = mechanics::scrape_length(self.params.get(params::PICK_STIFFNESS));
         for v in 0..MAX_VOICES {
             if onsets & (1 << v) == 0 {
                 continue;
             }
-            let release_force = self.voices[v].release_force;
-            self.scrape_counter += 1;
-            let seed = (v as u64) << 40 | self.scrape_counter;
-            self.scrapes[v].trigger(amount * SCRAPE_FORCE_RATIO * release_force, length, seed);
+            let extras = self.voices[v].extras;
+            let peak = amount * extras.mechanics_force;
+            self.mechanics_counter += 1;
+            let seed = (v as u64) << 40 | self.mechanics_counter;
+            match extras.kind {
+                ExciterKind::Pick => {
+                    let length = mechanics::scrape_length(self.params.get(params::PICK_STIFFNESS));
+                    self.scrapes[v].trigger(peak, length, seed);
+                }
+                ExciterKind::Finger => self.scrapes[v].trigger(peak, FINGER_SCRAPE_S, seed),
+                ExciterKind::Hammer => self.knocks[v].trigger(peak, seed),
+            }
         }
     }
 

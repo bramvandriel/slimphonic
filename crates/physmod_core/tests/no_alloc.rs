@@ -55,6 +55,7 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
         exciter,
         position: 0.15,
         secondary_share: 0.1,
+        secondary: true,
     }
 }
 

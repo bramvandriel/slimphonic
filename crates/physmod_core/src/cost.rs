@@ -39,9 +39,10 @@ pub fn budget_ns(budget_at_48k: f64, sample_rate: f64) -> f64 {
 }
 
 /// What one voice costs per host sample: `strings` excited strings on
-/// FDTD (`fdtd_points` grid points in total) or the waveguide, each with
-/// its second polarisation, plus a bow if bowed.
-pub fn voice_ns(strings: usize, fdtd_points: usize, bowed: bool) -> f64 {
+/// FDTD (`fdtd_points` grid points in total) or the waveguide, with
+/// their second polarisations if `secondary` (the High tier), plus a bow
+/// if bowed.
+pub fn voice_ns(strings: usize, fdtd_points: usize, bowed: bool, secondary: bool) -> f64 {
     let strings = strings as f64;
     let string_cost = if fdtd_points > 0 {
         fdtd_points as f64 * FDTD_POINT_NS
@@ -49,5 +50,10 @@ pub fn voice_ns(strings: usize, fdtd_points: usize, bowed: bool) -> f64 {
         strings * WAVEGUIDE_STRING_NS
     };
     let bow = if bowed { BOW_NS * strings } else { 0.0 };
-    string_cost + strings * SECONDARY_NS + bow
+    let second = if secondary {
+        strings * SECONDARY_NS
+    } else {
+        0.0
+    };
+    string_cost + second + bow
 }

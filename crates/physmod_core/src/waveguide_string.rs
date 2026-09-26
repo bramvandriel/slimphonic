@@ -173,6 +173,7 @@ pub struct WaveguideString {
     junction_force: f64,
     junction_u: f64,
     junction_u_prev: f64,
+    centred_contact: bool,
     tension: f64,
     length: f64,
     position: f64,
@@ -210,6 +211,7 @@ impl WaveguideString {
             junction_force: 0.0,
             junction_u: 0.0,
             junction_u_prev: 0.0,
+            centred_contact: false,
             tension: 1.0,
             length: 1.0,
             position: 0.5,
@@ -362,22 +364,47 @@ impl WaveguideString {
         self.nut_out = -self.tuning.tick(x);
     }
 
-    /// The junction as a contact partner. Its displacement is integrated
-    /// centred, u(n+1) = u(n-1) + 2k v(n), so a collision solved against
-    /// it (whose energy step uses u(n+1) - u(n-1)) takes exactly the power
-    /// f v(n) the junction receives. With a forward integral the two
-    /// differed by f (v(n) - v(n-1)) / 2 per sample, which a long, slow
-    /// pick push accumulated into a pluck many times too loud.
+    /// How the junction's displacement steps for a contact: one step at
+    /// half samples (the default; see [`ContactPort::centred`]), or
+    /// centred, to pair with an FDTD primary whose port is centred (a
+    /// second polarisation shares its exciter's stroke).
+    pub fn set_centred_contact(&mut self, centred: bool) {
+        self.centred_contact = centred;
+    }
+
+    /// The junction as a contact partner. The junction is massless, a
+    /// pure dashpot 2R, so its displacement is stepped once per sample at
+    /// half samples, u(n+1/2) = u(n-1/2) + k v(n): a collision solved
+    /// against it in the matching one-step form takes exactly the power
+    /// f v(n) the junction receives, and there is no computational mode.
+    /// (A centred integral, u(n+1) = u(n-1) + 2k v(n), matches the power
+    /// too, but on a dashpot its odd/even mode grows, and a stiff pick
+    /// contact chattered on and off every other sample; a forward one
+    /// against a centred collision mismatched it, which a long, slow pick
+    /// push accumulated into a pluck many times too loud.)
     pub fn contact_port(&self) -> ContactPort {
         let w = self.at_junction_r as f64 + self.at_junction_l as f64;
-        let zeta_u = self.k / self.impedance;
-        ContactPort {
-            u_free: self.junction_u_prev + 2.0 * self.k * w,
-            u_now: self.junction_u,
-            u_prev: self.junction_u_prev,
-            zeta_u,
-            v_free: w,
-            zeta_v: 1.0 / (2.0 * self.impedance),
+        let zeta_v = 1.0 / (2.0 * self.impedance);
+        if self.centred_contact {
+            ContactPort {
+                u_free: self.junction_u_prev + 2.0 * self.k * w,
+                u_now: self.junction_u,
+                u_prev: self.junction_u_prev,
+                zeta_u: 2.0 * self.k * zeta_v,
+                v_free: w,
+                zeta_v,
+                centred: true,
+            }
+        } else {
+            ContactPort {
+                u_free: self.junction_u + self.k * w,
+                u_now: self.junction_u,
+                u_prev: self.junction_u_prev,
+                zeta_u: self.k * zeta_v,
+                v_free: w,
+                zeta_v,
+                centred: false,
+            }
         }
     }
 
@@ -404,8 +431,12 @@ impl WaveguideString {
         self.to_bridge.write(g1 * left as f32);
         self.to_nut.write(g2 * right as f32);
         self.from_nut.write(g2 * self.nut_out);
-        let next = self.junction_u_prev
-            + 2.0 * self.k * (self.at_junction_r as f64 + self.at_junction_l as f64 + phi);
+        let v = self.at_junction_r as f64 + self.at_junction_l as f64 + phi;
+        let next = if self.centred_contact {
+            self.junction_u_prev + 2.0 * self.k * v
+        } else {
+            self.junction_u + self.k * v
+        };
         self.junction_u_prev = self.junction_u;
         self.junction_u = next;
         self.junction_force = 0.0;

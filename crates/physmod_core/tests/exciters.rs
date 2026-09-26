@@ -1,0 +1,298 @@
+//! The instrument's exciters on its own string engine (the waveguide
+//! with the physical exciters, the spike's engine C): tests 19 (pick
+//! release) and 27 (bouncing hammer), and the exciters' levels through
+//! the instrument.
+
+mod common;
+
+use common::{single, FS};
+use physmod_core::engine::{Engine, ExciterSpec, StringModel};
+use physmod_core::exciters::hammer::{HammerParams, HammerRest};
+use physmod_core::exciters::plectrum::PlectrumParams;
+use physmod_core::instrument::Instrument;
+use physmod_core::{defaults, params};
+
+fn pick(protrusion_mm: f64, stiffness: f64, finger: bool) -> PlectrumParams {
+    PlectrumParams {
+        protrusion: protrusion_mm * 1e-3,
+        stiffness,
+        hand_velocity: 0.3,
+        finger,
+    }
+}
+
+/// Samples where the pick let go of the string for one sample and
+/// pushed again: a contact chattering at the sample rate, a numerical
+/// artefact (the stiff contact against the junction), not a bounce.
+fn chatter(f0: f64, p: PlectrumParams) -> usize {
+    let note = single(
+        StringModel::Waveguide,
+        defaults::init_string(f0),
+        ExciterSpec::Plectrum(p),
+        0.18,
+    );
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    let v = e.note_on(&note).unwrap();
+    let force: Vec<f64> = (0..(0.1 * FS) as usize)
+        .map(|_| {
+            e.step();
+            e.exciter_force(v)
+        })
+        .collect();
+    force
+        .windows(3)
+        .filter(|w| w[0] != 0.0 && w[1] == 0.0 && w[2] != 0.0)
+        .count()
+}
+
+/// What a pluck of A3 on the instrument's engine did.
+struct Pluck {
+    /// Peak bridge force in the 50 ms after the pick let go (N).
+    loud: f64,
+    /// Spectral centroid of the bridge force over the 85 ms after the
+    /// pick let go (Hz): how sharp the release sounds.
+    centroid: f64,
+}
+
+fn pluck(p: PlectrumParams) -> Pluck {
+    let string = defaults::init_string(220.0);
+    let note = single(
+        StringModel::Waveguide,
+        string,
+        ExciterSpec::Plectrum(p),
+        0.18,
+    );
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    let v = e.note_on(&note).unwrap();
+    let mut force = Vec::new();
+    let mut bridge = Vec::new();
+    for _ in 0..(0.4 * FS) as usize {
+        bridge.push(e.step().force);
+        force.push(e.exciter_force(v).abs());
+    }
+    // The first contact's end: the pick letting go (later touches are the
+    // string swinging back into the moving hand).
+    let first_touch = force.iter().position(|f| *f > 0.0).unwrap();
+    let end = first_touch + force[first_touch..].iter().position(|f| *f == 0.0).unwrap();
+    let after = &bridge[end..end + (0.05 * FS) as usize];
+    let loud = after.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let after: Vec<f32> = bridge[end..end + 8_192].iter().map(|v| *v as f32).collect();
+    Pluck {
+        loud,
+        centroid: centroid(&after),
+    }
+}
+
+/// The pick's release on a quiet target: a spring with the Init string's
+/// point stiffness at the pluck (T / (L x (1 - x)), ~12 kN/m at A3) behind
+/// a heavy dashpot, so nothing rings while the pick pushes. Returns the
+/// contact force's final fall, 90 % to 10 % of the force it let go at (s).
+fn release_fall(p: PlectrumParams) -> f64 {
+    use physmod_core::exciters::plectrum::Plectrum;
+    use physmod_core::exciters::ContactPort;
+    let k = 1.0 / FS;
+    let (spring, dashpot) = (12_000.0, 40.0);
+    let mut pick = Plectrum::new(&p, k);
+    let mut u = 0.0f64;
+    let mut slide = None;
+    let mut force = Vec::new();
+    for _ in 0..(0.1 * FS) as usize {
+        let port = ContactPort {
+            u_free: u * (1.0 - k * spring / dashpot),
+            u_now: u,
+            u_prev: u,
+            zeta_u: k / dashpot,
+            v_free: -spring * u / dashpot,
+            zeta_v: 1.0 / dashpot,
+            centred: false,
+        };
+        let f = pick.step(&port, k);
+        u = port.u_free + port.zeta_u * f;
+        if pick.is_sliding() && slide.is_none() {
+            slide = Some(force.len());
+        }
+        force.push(f);
+        if !pick.is_active() {
+            break;
+        }
+    }
+    let end = force.iter().rposition(|f| *f > 0.0).unwrap() + 1;
+    (end - slide.expect("the pick slid off")) as f64 / FS
+}
+
+/// Test 19 (plan 17A): the pick's release gets shorter as the pick gets
+/// stiffer (it slides off its edge under a larger force), and a pick
+/// protruding further plucks louder; a finger lets go slower and sounds
+/// duller than a pick of the same stiffness.
+#[test]
+fn test_19_pick_release_follows_stiffness_and_protrusion() {
+    let mut last = f64::INFINITY;
+    for stiffness in [200.0, 500.0, 1_500.0, 3_000.0, 5_000.0] {
+        let fall = release_fall(pick(2.0, stiffness, false));
+        println!(
+            "pick stiffness {stiffness:>5} N/m: release {:.3} ms (model {:.3} ms)",
+            fall * 1e3,
+            pick(2.0, stiffness, false).release_time() * 1e3
+        );
+        assert!(fall < last, "{stiffness}: {fall} >= {last}");
+        last = fall;
+    }
+    let mut last = 0.0;
+    for protrusion in [0.5, 1.0, 2.0, 4.0, 6.0] {
+        let p = pluck(pick(protrusion, 1_500.0, false));
+        println!(
+            "protrusion {protrusion} mm: peak bridge force {:.3} N",
+            p.loud
+        );
+        assert!(p.loud > last, "{protrusion}: {} <= {last}", p.loud);
+        last = p.loud;
+    }
+    let (pick_fall, finger_fall) = (
+        release_fall(pick(2.0, 700.0, false)),
+        release_fall(pick(2.0, 700.0, true)),
+    );
+    let (plectrum, finger) = (
+        pluck(pick(2.0, 700.0, false)),
+        pluck(pick(2.0, 700.0, true)),
+    );
+    println!(
+        "at 700 N/m: pick {:.3} ms / {:.0} Hz, finger {:.3} ms / {:.0} Hz",
+        pick_fall * 1e3,
+        plectrum.centroid,
+        finger_fall * 1e3,
+        finger.centroid
+    );
+    assert!(finger_fall > 1.5 * pick_fall && finger.centroid < plectrum.centroid);
+}
+
+/// Spectral centroid (Hz) of `x` (Hann-windowed, one FFT).
+fn centroid(x: &[f32]) -> f64 {
+    let n = x.len().next_power_of_two() / 2;
+    let mut re: Vec<f32> = x[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos()))
+        .collect();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for k in 1..n / 2 {
+        let mag = (re[k] as f64).hypot(im[k] as f64);
+        num += k as f64 * FS / n as f64 * mag;
+        den += mag;
+    }
+    num / den
+}
+
+/// Bram's A/B note (plan 23.1): the Eco raised-cosine pluck sounded
+/// warmer than the physical plectrum on the raw bridge pickup. The Init
+/// pick's spectral centroid on that pickup (the bridge's radiating
+/// velocity, first 0.5 s of A3 at v100) must sit within 10 % of the Eco
+/// pluck's with the same knobs.
+#[test]
+fn the_init_pick_is_as_warm_as_the_eco_pluck() {
+    let inst = Instrument::new();
+    let (spec, _) = inst.note_spec(57, 100.0 / 127.0);
+    let ExciterSpec::Plectrum(p) = spec.exciter else {
+        panic!("Init plays a pick");
+    };
+    let render = |exciter| {
+        let note = physmod_core::engine::NoteSpec { exciter, ..spec };
+        let mut e = Engine::new(Instrument::engine_config(FS));
+        e.note_on(&note).unwrap();
+        let mut out = vec![0.0f32; (0.5 * FS) as usize];
+        e.process(&mut out);
+        centroid(&out)
+    };
+    let physical = render(ExciterSpec::Plectrum(p));
+    let eco = render(ExciterSpec::RaisedCosinePluck(p));
+    println!(
+        "bridge-pickup centroid, A3 v100: plectrum {physical:.0} Hz, Eco pluck {eco:.0} Hz ({:+.1} %)",
+        100.0 * (physical / eco - 1.0)
+    );
+    assert!((physical / eco - 1.0).abs() <= 0.10);
+}
+
+/// The pick's contact holds steady while it pushes, at every pitch and
+/// stiffness (phase 1's stiffer contact switched on and off every other
+/// sample against the waveguide junction).
+#[test]
+fn the_pick_contact_does_not_chatter() {
+    for key in [36.0, 57.0, 69.0, 84.0, 96.0] {
+        let f0 = physmod_core::units::midi_to_hz(key);
+        for (stiffness, finger) in [
+            (200.0, false),
+            (1_500.0, false),
+            (5_000.0, false),
+            (700.0, true),
+        ] {
+            let n = chatter(f0, pick(2.0, stiffness, finger));
+            assert_eq!(
+                n, 0,
+                "MIDI {key}, {stiffness} N/m, finger {finger}: {n} flips"
+            );
+        }
+    }
+}
+
+fn impacts(rest: HammerRest) -> usize {
+    let hammer = HammerParams {
+        mass: 0.006,
+        velocity: 3.0,
+        force_at_1mm: 80.0,
+        felt: 0.5,
+        rest,
+    };
+    let note = single(
+        StringModel::Waveguide,
+        defaults::init_string(220.0),
+        ExciterSpec::Hammer(hammer),
+        0.125,
+    );
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    e.note_on(&note).unwrap();
+    let mut count = 0;
+    for _ in 0..(0.4 * FS) as usize {
+        e.step();
+        count += e.onsets().count_ones() as usize;
+    }
+    count
+}
+
+/// Test 27 (plan 17G): a 3 m/s strike with the Dulcimer rest bounces at
+/// least 3 times within 400 ms; the Piano rest strikes exactly once.
+#[test]
+fn test_27_the_dulcimer_hammer_bounces() {
+    let piano = impacts(HammerRest::Piano);
+    println!("piano rest: {piano} impact(s) in 400 ms");
+    assert_eq!(piano, 1);
+    for period_ms in [60.0, 90.0, 120.0] {
+        let dulcimer = impacts(HammerRest::Dulcimer {
+            period: period_ms * 1e-3,
+        });
+        println!("dulcimer rest, {period_ms} ms spring: {dulcimer} impacts in 400 ms");
+        assert!(dulcimer >= 3, "{period_ms} ms: {dulcimer}");
+    }
+}
+
+/// Every exciter's default plays at a usable level through the whole
+/// instrument (A3, v100): within 6 dB of the Init pick's -12 dBFS, so
+/// switching the pill never jumps the level by much or clips.
+#[test]
+fn each_exciter_sits_near_the_init_level() {
+    for kind in 0..params::EXCITER_LABELS.len() {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, kind as f64);
+        inst.activate(FS, 256);
+        inst.note_on(57, 100.0 / 127.0, 0);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut peak = 0.0f32;
+        for _ in 0..(FS as usize / 256) {
+            inst.process(&mut l, &mut r);
+            peak = l.iter().fold(peak, |m, v| m.max(v.abs()));
+        }
+        let db = 20.0 * (peak as f64).log10();
+        println!("{}: peak {db:.1} dBFS", params::EXCITER_LABELS[kind]);
+        assert!((db + 12.0).abs() <= 6.0, "{db}");
+    }
+}

@@ -24,6 +24,14 @@ pub struct ContactPort {
     /// velocity for a waveguide.
     pub v_free: f64,
     pub zeta_v: f64,
+    /// How the point's displacement steps (see [`Collision::step`]):
+    /// centred over two samples (`u_free` is u(n+1), `u_prev` u(n-1)) for
+    /// an FDTD point, which has mass; one step at half samples (`u_free`
+    /// is u(n+1/2), `u_now` u(n-1/2)) for a waveguide junction, which is
+    /// massless — a centred integral of a pure dashpot has a growing
+    /// computational mode that a stiff contact turns into on/off chatter
+    /// every other sample.
+    pub centred: bool,
 }
 
 /// One-sided power-law contact `F = K [eta]_+^alpha (1 + lambda eta_dot)`
@@ -67,28 +75,47 @@ impl Collision {
     /// (both bodies' responses summed). `scale` in [0, 1] fades the
     /// contact stiffness (a pick sliding off). Returns the force pushing
     /// the bodies apart (N).
-    pub fn step(&mut self, eta_free: f64, compliance: f64, scale: f64, k: f64) -> f64 {
+    ///
+    /// `centred` picks the time form, matching the struck point's (see
+    /// [`ContactPort::centred`]): centred, `psi` moves by
+    /// `g (eta(n+1) - eta(n-1)) / 2` and `F = g psi + g^2/4 (...)`; one
+    /// step, `psi` moves by `g (eta_next - eta_now)` and
+    /// `F = g (psi_new + psi_old) / 2`. Either way the force times the
+    /// compression change is exactly the change in `psi^2 / 2`.
+    pub fn step(
+        &mut self,
+        eta_free: f64,
+        compliance: f64,
+        scale: f64,
+        k: f64,
+        centred: bool,
+    ) -> f64 {
         let eta = self.eta_now;
+        let (reference, weight, span) = if centred {
+            (self.eta_prev, 0.25, 2.0 * k)
+        } else {
+            (self.eta_now, 0.5, k)
+        };
         let stiffness = self.stiffness * scale;
         let (g, hc) = if eta > 0.0 && stiffness > 0.0 {
             let g =
                 (stiffness * (self.alpha + 1.0) / 2.0).sqrt() * eta.powf((self.alpha - 1.0) / 2.0);
-            let hc = self.hunt_crossley * stiffness * eta.powf(self.alpha) / (2.0 * k);
+            let hc = self.hunt_crossley * stiffness * eta.powf(self.alpha) / span;
             (g, hc)
         } else {
             (0.0, 0.0)
         };
         let solve = |coeff: f64| {
-            (g * self.psi + coeff * (eta_free - self.eta_prev)) / (1.0 + coeff * compliance)
+            (g * self.psi + coeff * (eta_free - reference)) / (1.0 + coeff * compliance)
         };
-        let mut f = solve(g * g / 4.0 + hc);
+        let mut f = solve(weight * g * g + hc);
         if f < 0.0 && hc > 0.0 {
             // Hunt-Crossley would pull the bodies together on separation;
             // dropping the dashpot for this sample only removes damping.
-            f = solve(g * g / 4.0);
+            f = solve(weight * g * g);
         }
         let eta_next = eta_free - compliance * f;
-        self.psi += g * (eta_next - self.eta_prev) / 2.0;
+        self.psi += 2.0 * weight * g * (eta_next - reference);
         if g == 0.0 && eta_next <= 0.0 {
             // Apart: drop any residual psi (only ever lowers the energy).
             self.psi = 0.0;

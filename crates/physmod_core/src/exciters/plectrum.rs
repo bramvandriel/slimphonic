@@ -13,20 +13,55 @@ pub struct PlectrumParams {
     pub stiffness: f64,
     /// Hand speed across the string, m/s (from Strength).
     pub hand_velocity: f64,
+    /// A fingertip instead of a pick (plan 17A's *Finger*): a heavier,
+    /// soft flesh pad about 4 mm wide.
+    pub finger: bool,
 }
 
-/// Mass of the flexing part of the pick (kg).
-const TIP_MASS: f64 = 5e-4;
-/// Rounded tip edge the string slides over while slipping off (m).
-const TIP_RADIUS: f64 = 5e-4;
-/// Pick-on-string contact: 20 N at 0.1 mm, exponent 1.5 (hard plastic
-/// on a round string).
-const CONTACT_ALPHA: f64 = 1.5;
-const CONTACT_STIFFNESS: f64 = 20.0 / 1e-6; // 20 N / (0.1 mm)^1.5
+/// What touches the string: the flexing part's mass (kg), the rounded
+/// edge the string slides over while slipping off (m), and the contact's
+/// power law (stiffness, exponent).
+#[derive(Clone, Copy, Debug)]
+struct Tip {
+    mass: f64,
+    radius: f64,
+    contact_stiffness: f64,
+    contact_alpha: f64,
+}
+
+/// A plastic pick's edge: 2 N at 0.1 mm, exponent 1.5, a 0.5 mm radius.
+/// Softer than the plastic's bulk (a thin, rounded edge flexes locally);
+/// the phase-0 value, ten times stiffer, made the Init pluck 28 %
+/// brighter than the Eco pluck on the bridge pickup, heard as "steel
+/// strings" in the blind A/B (plan 23.1).
+const PICK_TIP: Tip = Tip {
+    mass: 5e-4,
+    radius: 5e-4,
+    contact_stiffness: 2.0 / 1e-6, // 2 N / (0.1 mm)^1.5
+    contact_alpha: 1.5,
+};
+/// A fingertip: the string rolls off a pad about 4 mm wide (a 2 mm
+/// radius), flesh is ten times softer than a pick's edge and stiffens
+/// faster as it compresses (exponent 2), and more of the finger moves.
+/// The wide, soft release is what takes the top off the spectrum.
+const FINGER_TIP: Tip = Tip {
+    mass: 2e-3,
+    radius: 2e-3,
+    contact_stiffness: 0.2 / 1e-8, // 0.2 N at 0.1 mm
+    contact_alpha: 2.0,
+};
 /// Where the hand starts, below the string (m).
 const START_GAP: f64 = 5e-4;
 
 impl PlectrumParams {
+    fn tip(&self) -> Tip {
+        if self.finger {
+            FINGER_TIP
+        } else {
+            PICK_TIP
+        }
+    }
+
     /// Force at which the pick slips off: its flex spring at full
     /// protrusion.
     pub fn release_force(&self) -> f64 {
@@ -34,10 +69,11 @@ impl PlectrumParams {
     }
 
     /// How long the tip takes to slide over its own rounded edge once the
-    /// flex force launches it sideways: s = a t^2 / 2 over TIP_RADIUS
-    /// with a = release force / tip mass. Stiffer pick -> shorter.
+    /// flex force launches it sideways: s = a t^2 / 2 over the edge's
+    /// radius with a = release force / tip mass. Stiffer pick -> shorter.
     pub fn release_time(&self) -> f64 {
-        (2.0 * TIP_RADIUS * TIP_MASS / self.release_force().max(1e-9)).sqrt()
+        let tip = self.tip();
+        (2.0 * tip.radius * tip.mass / self.release_force().max(1e-9)).sqrt()
     }
 }
 
@@ -50,6 +86,7 @@ impl PlectrumParams {
 #[derive(Clone, Copy, Debug)]
 pub struct Plectrum {
     p: PlectrumParams,
+    tip: Tip,
     hand: f64,
     y: f64,
     y_prev: f64,
@@ -62,10 +99,12 @@ impl Plectrum {
     pub fn new(p: &PlectrumParams, k: f64) -> Self {
         let y = -START_GAP;
         let y_prev = y - p.hand_velocity * k;
-        let mut contact = Collision::new(CONTACT_STIFFNESS, CONTACT_ALPHA, 0.0);
+        let tip = p.tip();
+        let mut contact = Collision::new(tip.contact_stiffness, tip.contact_alpha, 0.0);
         contact.start(y, y_prev);
         Self {
             p: *p,
+            tip,
             hand: y,
             y,
             y_prev,
@@ -79,6 +118,11 @@ impl Plectrum {
         self.active
     }
 
+    /// The pick has flexed as far as it protrudes and is sliding off.
+    pub fn is_sliding(&self) -> bool {
+        self.slide_time.is_some()
+    }
+
     /// One sample; returns the force on the string (N, upward).
     pub fn step(&mut self, port: &ContactPort, k: f64) -> f64 {
         if !self.active {
@@ -87,25 +131,31 @@ impl Plectrum {
         let engagement = match self.slide_time {
             None => 1.0,
             Some(t) => {
-                let accel = self.p.release_force() / TIP_MASS;
+                let accel = self.p.release_force() / self.tip.mass;
                 let slide = 0.5 * accel * t * t;
-                (1.0 - slide / TIP_RADIUS).max(0.0).powi(2)
+                // The contact carries a force ~ sqrt(stiffness): a cube
+                // fades it as (1 - s)^1.5, ending with zero slope as the
+                // edge rolls off the string, not with a corner (the square
+                // phase 1 had made the Init pluck 5 % brighter again).
+                (1.0 - slide / self.tip.radius).max(0.0).powi(3)
             }
         };
         // Tip: flex spring to the hand plus critical-ish damping, so the
         // tip doesn't ring at its own resonance while pushing.
-        let omega = (self.p.stiffness / TIP_MASS).sqrt();
-        let damping = 0.5 * 2.0 * TIP_MASS * omega;
+        let mass = self.tip.mass;
+        let omega = (self.p.stiffness / mass).sqrt();
+        let damping = 0.5 * 2.0 * mass * omega;
         let v_tip = (self.y - self.y_prev) / k;
         let spring =
             self.p.stiffness * (self.hand - self.y) + damping * (self.p.hand_velocity - v_tip);
-        let y_free = 2.0 * self.y - self.y_prev + k * k * spring / TIP_MASS;
-        let compliance = k * k / TIP_MASS;
+        let y_free = 2.0 * self.y - self.y_prev + k * k * spring / mass;
+        let compliance = k * k / mass;
         let f = self.contact.step(
             y_free - port.u_free,
             compliance + port.zeta_u,
             engagement,
             k,
+            port.centred,
         );
         self.y_prev = self.y;
         self.y = y_free - compliance * f;

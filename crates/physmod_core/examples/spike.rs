@@ -145,6 +145,7 @@ fn note(
             Excite::Hammer { .. } => 0.1,
             Excite::Pick { .. } => 0.2,
         },
+        secondary: true,
     }
 }
 
@@ -1045,7 +1046,7 @@ fn cost(out: &Path) {
         || {
             let mut acc = 0.0;
             for i in 0..reps {
-                acc += c.step(1e-4 + 1e-9 * (i & 7) as f64, 1e-8, 1.0, 1.0 / FS);
+                acc += c.step(1e-4 + 1e-9 * (i & 7) as f64, 1e-8, 1.0, 1.0 / FS, true);
             }
             std::hint::black_box(acc);
         },
@@ -1154,7 +1155,7 @@ fn cost(out: &Path) {
         "  -> network {idle:.0} ns, {:.0} ns per voice; cost.rs has network {} ns, voice {} ns",
         (full - idle) / n as f64,
         cost::NETWORK_NS,
-        cost::voice_ns(1, 0, false),
+        cost::voice_ns(1, 0, false, true),
     );
     let _ = writeln!(
         txt,
@@ -1165,11 +1166,104 @@ fn cost(out: &Path) {
     let _ = units::cents(1.0);
 }
 
+// ---------------------------------------------------------------------
+// Phrase 8 re-check (plan 23.2): the hammer's onset "tick".
+
+fn read_wav(path: &Path) -> Option<Vec<f32>> {
+    let bytes = fs::read(path).ok()?;
+    let data = bytes.get(44..)?;
+    Some(
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect(),
+    )
+}
+
+/// The tick: energy above 4 kHz in the first 5 ms of each strike (the
+/// phrase's two takes start at 0 and 6 s), relative to all of the first
+/// 200 ms, in dB, averaged over the strikes.
+fn tick_db(x: &[f32]) -> f64 {
+    let mut sum = 0.0;
+    for take in [0usize, (6.0 * FS) as usize] {
+        let seg = &x[take..take + (0.2 * FS) as usize];
+        let onset = seg.iter().position(|v| v.abs() > 1e-4).unwrap_or(0);
+        let n = 256; // 5.3 ms
+        let hann = |i: usize| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+        let mut re: Vec<f32> = (0..n)
+            .map(|i| (seg[onset + i] as f64 * hann(i)) as f32)
+            .collect();
+        let mut im = vec![0.0f32; n];
+        fft::fft_in_place(&mut re, &mut im);
+        let high: f64 = (1..n / 2)
+            .filter(|&k| k as f64 * FS / n as f64 >= 4_000.0)
+            .map(|k| (re[k] as f64).powi(2) + (im[k] as f64).powi(2))
+            .sum();
+        let total: f64 = seg.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() * n as f64 / 2.0;
+        sum += 10.0 * (high / total.max(1e-30)).log10();
+    }
+    sum / 2.0
+}
+
+/// The largest sample-to-sample step in the first 300 ms of each strike
+/// relative to the largest step in the +-5 ms around it (dB), and when
+/// (ms after the strike's onset): a click stands out of its own
+/// neighbourhood.
+fn worst_step(x: &[f32]) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    for take in [0usize, (6.0 * FS) as usize] {
+        let seg = &x[take..take + (0.3 * FS) as usize];
+        let onset = seg.iter().position(|v| v.abs() > 1e-4).unwrap_or(0);
+        let d: Vec<f64> = seg.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
+        let win = (0.005 * FS) as usize;
+        let mut worst = (f64::MIN, 0.0);
+        for n in onset + 2..d.len() - 2 {
+            let (lo, hi) = (n.saturating_sub(win), (n + win).min(d.len()));
+            let around = d[lo..n - 1]
+                .iter()
+                .chain(&d[n + 2..hi])
+                .fold(0.0f64, |m, v| m.max(*v));
+            if around > 1e-9 {
+                let db = 20.0 * (d[n] / around).log10();
+                if db > worst.0 {
+                    worst = (db, (n - onset) as f64 / FS * 1e3);
+                }
+            }
+        }
+        found.push(worst);
+    }
+    found
+}
+
+fn p8_check(out: &Path) {
+    let key = [
+        (EngineKind::A, "y"),
+        (EngineKind::B, "x"),
+        (EngineKind::C, "z"),
+    ];
+    for (kind, old) in key {
+        let new = normalise(phrase_8(kind));
+        write_wav(&out.join(format!("p8_check_{kind:?}.wav")), &new);
+        let before = read_wav(&out.join(format!("p8_{old}.wav")))
+            .map_or("no old file".to_string(), |x| {
+                format!("{:.1} dB", tick_db(&x))
+            });
+        println!(
+            "p8 engine {kind:?}: tick (>4 kHz in the first 5 ms, re the first 200 ms) \
+             before {before}, now {:.1} dB; worst step now {:?}, before {:?}",
+            tick_db(&new),
+            worst_step(&new),
+            read_wav(&out.join(format!("p8_{old}.wav"))).map(|x| worst_step(&x)),
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(
         args.get(1)
-            .expect("usage: spike <out-dir> [all|phrases|playability|cost]"),
+            .expect("usage: spike <out-dir> [all|phrases|playability|cost|p8check]"),
     );
     let what = args.get(2).map(|s| s.as_str()).unwrap_or("all");
     fs::create_dir_all(&out).expect("create output dir");
@@ -1181,5 +1275,8 @@ fn main() {
     }
     if what == "all" || what == "cost" {
         cost(&out);
+    }
+    if what == "p8check" {
+        p8_check(&out);
     }
 }
