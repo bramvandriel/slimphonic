@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 physmod_core = { path = "../../crates/physmod_core" }
 clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 # clap.state's schema (the project's convention for a hand-written,
 # versioned schema; the app already depends on both).
 serde = { version = "1", features = ["derive"] }

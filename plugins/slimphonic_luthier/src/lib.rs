@@ -20,9 +20,12 @@
 //! mode (plan 3).
 
 use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, stream_write_all, write_c_string, Instance, ParamSpec, PluginInfo,
+    PluginParams,
+};
 use physmod_core::instrument::{self, Instrument, NoteMatch};
 use physmod_core::params::{self, PARAMS};
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -79,7 +82,29 @@ struct Shared {
     hard_cuts: AtomicU32,
 }
 
-impl Shared {
+impl PluginParams for Shared {
+    const COUNT: u32 = PARAM_COUNT as u32;
+
+    /// Ids are the fixed slot ids of `physmod_core::params`, not indices.
+    fn id_at(index: u32) -> Option<u32> {
+        PARAMS.get(index as usize).map(|spec| spec.id)
+    }
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        let spec = params::spec(id)?;
+        let module = if spec.id < params::STRING_0 {
+            "Global"
+        } else {
+            "String 1"
+        };
+        let info = ParamSpec::new(spec.name, spec.min, spec.max, spec.default).with_module(module);
+        Some(if spec.is_stepped() {
+            info.stepped()
+        } else {
+            info
+        })
+    }
+
     /// A parameter's stored value. For a Key/Vel slider that is its own
     /// value, which counts only once it is detached; an attached one's
     /// effective value (its macro's share) reaches the panel through the
@@ -88,16 +113,6 @@ impl Shared {
     /// parameter poll.
     fn value(&self, id: u32) -> Option<f64> {
         params::index_of(id).map(|i| self.values[i].get())
-    }
-
-    fn macro_share(&self, id: u32) -> Option<f64> {
-        let get = |id| params::index_of(id).map_or(0.0, |i| self.values[i].get());
-        instrument::macro_share(id, get(params::DYNAMICS), get(params::KEY_FOLLOW))
-    }
-
-    fn is_detached(&self, id: u32) -> bool {
-        params::key_vel(id).is_some()
-            && self.detached[(id - params::KEY_VEL) as usize].load(Ordering::Relaxed)
     }
 
     /// Stores `value` for `id`, clamped to its range (a choice rounded to
@@ -123,6 +138,26 @@ impl Shared {
         self.values[i].set(v);
     }
 
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        format_value(id, value)
+    }
+
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        parse_value(id, text)
+    }
+}
+
+impl Shared {
+    fn macro_share(&self, id: u32) -> Option<f64> {
+        let get = |id| params::index_of(id).map_or(0.0, |i| self.values[i].get());
+        instrument::macro_share(id, get(params::DYNAMICS), get(params::KEY_FOLLOW))
+    }
+
+    fn is_detached(&self, id: u32) -> bool {
+        params::key_vel(id).is_some()
+            && self.detached[(id - params::KEY_VEL) as usize].load(Ordering::Relaxed)
+    }
+
     fn publish(&self, inst: &Instrument) {
         let r = inst.readouts();
         self.voices.store(r.voices as u32, Ordering::Relaxed);
@@ -144,7 +179,7 @@ impl Shared {
     }
 }
 
-/// What only the audio-thread callbacks touch (see `audio_of`).
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     instrument: Instrument,
     /// The values last handed to the instrument, to notice changes the
@@ -176,60 +211,34 @@ impl AudioState {
     }
 }
 
-/// The instance behind `plugin_data`, split by who may touch what. No
-/// `&mut PluginInstance` is ever formed.
-struct PluginInstance {
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
-}
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`).
+type Plugin = Instance<Shared, AudioState>;
 
-// SAFETY: `shared` is atomics only. `audio` is only ever dereferenced
-// through `audio_of`, and only from `process` and `reset` (audio thread)
-// or `activate`/`deactivate`/`destroy` (main thread, while no processing
-// can happen); CLAP never runs two of those at once, so at most one
-// `&mut AudioState` exists. The main-thread callbacks that may run
-// alongside `process` (`params.*`, `state.*`, the readouts) read and
-// write only `shared`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
-
-impl PluginInstance {
-    fn new() -> Self {
-        let instrument = Instrument::new();
-        Self {
-            shared: Shared {
-                values: std::array::from_fn(|i| AtomicF64::new(PARAMS[i].default)),
-                detached: std::array::from_fn(|_| AtomicBool::new(false)),
-                readouts_valid: AtomicBool::new(false),
-                voices: AtomicU32::new(0),
-                voice_cap: AtomicU32::new(0),
-                budget_used_ns: AtomicU32::new(0),
-                budget_ns: AtomicU32::new(0),
-                runaway_voices: AtomicU32::new(0),
-                network_resets: AtomicU32::new(0),
-                fdtd_fallbacks: AtomicU32::new(0),
-                events_dropped: AtomicU32::new(0),
-                hard_cuts: AtomicU32::new(0),
-            },
-            audio: UnsafeCell::new(AudioState {
-                applied: std::array::from_fn(|i| instrument.params().0[i]),
-                instrument,
-                was_playing: false,
-            }),
-        }
-    }
-}
-
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
-/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
+fn new_instance(host: *const ClapHost) -> Plugin {
+    let instrument = Instrument::new();
+    Instance::new(
+        host,
+        Shared {
+            values: std::array::from_fn(|i| AtomicF64::new(PARAMS[i].default)),
+            detached: std::array::from_fn(|_| AtomicBool::new(false)),
+            readouts_valid: AtomicBool::new(false),
+            voices: AtomicU32::new(0),
+            voice_cap: AtomicU32::new(0),
+            budget_used_ns: AtomicU32::new(0),
+            budget_ns: AtomicU32::new(0),
+            runaway_voices: AtomicU32::new(0),
+            network_resets: AtomicU32::new(0),
+            fdtd_fallbacks: AtomicU32::new(0),
+            events_dropped: AtomicU32::new(0),
+            hard_cuts: AtomicU32::new(0),
+        },
+        AudioState {
+            applied: std::array::from_fn(|i| instrument.params().0[i]),
+            instrument,
+            was_playing: false,
+        },
+    )
 }
 
 /// FTZ/DAZ on for the scope, the caller's MXCSR restored after (plan 3;
@@ -267,159 +276,150 @@ impl Drop for DenormalGuard {
 
 // clap_plugin
 
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    true
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    drop(Box::from_raw((*plugin).plugin_data as *mut PluginInstance));
-    drop(Box::from_raw(plugin as *mut ClapPlugin));
-}
-
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
     sample_rate: f64,
     _min_frames: u32,
     max_frames: u32,
 ) -> bool {
-    let shared = &shared_of(plugin).shared;
-    let audio = audio_of(plugin);
-    // Everything the audio thread will need is allocated here.
-    audio.instrument.activate(sample_rate, max_frames as usize);
-    audio.applied.fill(f64::NAN);
-    audio.sync_params(shared);
-    true
+    clap_abi::ffi_guard(false, || {
+        let shared = Plugin::shared_of(plugin);
+        let audio = Plugin::audio_of(plugin);
+        // Everything the audio thread will need is allocated here.
+        audio.instrument.activate(sample_rate, max_frames as usize);
+        audio.applied.fill(f64::NAN);
+        audio.sync_params(shared);
+        true
+    })
 }
-
-unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {}
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    true
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    audio_of(plugin).instrument.reset();
+    clap_abi::ffi_guard((), || {
+        Plugin::audio_of(plugin).instrument.reset();
+    })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
-    const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let _denormals = DenormalGuard::new();
-    let shared = &shared_of(plugin).shared;
-    let audio = audio_of(plugin);
-    let proc = &*process;
-    let frame_count = proc.frames_count as usize;
+    clap_abi::guarded_process(plugin, process, || {
+        const CLAP_PROCESS_CONTINUE: i32 = 1;
+        let _denormals = DenormalGuard::new();
+        let shared = Plugin::shared_of(plugin);
+        let audio = Plugin::audio_of(plugin);
+        let proc = &*process;
+        let frame_count = proc.frames_count as usize;
 
-    audio.sync_params(shared);
-    if !proc.transport.is_null() {
-        let transport = &*(proc.transport as *const ClapEventTransport);
-        let playing = transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
-        if playing && !audio.was_playing {
-            audio.instrument.transport_started(0);
-        }
-        audio.was_playing = playing;
-    }
-    if !proc.in_events.is_null() {
-        let list = &*proc.in_events;
-        let n = (list.size)(proc.in_events);
-        for i in 0..n {
-            let header = (list.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
-                continue;
+        audio.sync_params(shared);
+        if !proc.transport.is_null() {
+            let transport = &*(proc.transport as *const ClapEventTransport);
+            let playing = transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
+            if playing && !audio.was_playing {
+                audio.instrument.transport_started(0);
             }
-            let time = (*header).time;
-            let inst = &mut audio.instrument;
-            match (*header).event_type {
-                CLAP_EVENT_PARAM_VALUE => {
-                    let ev = &*(header as *const ClapEventParamValue);
-                    shared.set_value(ev.param_id, ev.value);
-                    if let Some(i) = params::index_of(ev.param_id) {
-                        let v = shared.values[i].get();
-                        audio.applied[i] = v;
-                        inst.set_key_vel_detached(ev.param_id, shared.is_detached(ev.param_id));
-                        inst.set_param_at(ev.param_id, v, time);
-                    }
+            audio.was_playing = playing;
+        }
+        if !proc.in_events.is_null() {
+            let list = &*proc.in_events;
+            let n = (list.size)(proc.in_events);
+            for i in 0..n {
+                let header = (list.get)(proc.in_events, i);
+                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
+                    continue;
                 }
-                CLAP_EVENT_NOTE_ON => {
-                    let ev = &*(header as *const ClapEventNote);
-                    // A note-on names one key; a wildcard there is a
-                    // host bug with nothing to play.
-                    if (0..128).contains(&ev.key) {
-                        let id = (ev.note_id >= 0).then_some(ev.note_id);
-                        inst.note_on_with(ev.key as u8, ev.channel, id, ev.velocity, time);
-                    }
-                }
-                CLAP_EVENT_NOTE_OFF => {
-                    let ev = &*(header as *const ClapEventNote);
-                    if let Some(m) = note_match(ev) {
-                        inst.note_off_matching(m, time);
-                    }
-                }
-                CLAP_EVENT_NOTE_CHOKE => {
-                    let ev = &*(header as *const ClapEventNote);
-                    if let Some(m) = note_match(ev) {
-                        inst.choke(m, time);
-                    }
-                }
-                CLAP_EVENT_MIDI => {
-                    // Raw MIDI: notes (for hosts that send them this way),
-                    // all-notes-off, pitch bend, the mod wheel and the sustain
-                    // pedal (the host's way for the last three).
-                    let ev = &*(header as *const ClapEventMidi);
-                    let [status, key, velocity] = ev.data;
-                    let (key, channel) = (key & 0x7f, (status & 0x0f) as i16);
-                    let on_channel = NoteMatch {
-                        key: Some(key),
-                        channel: Some(channel),
-                        note_id: None,
-                    };
-                    match status & 0xf0 {
-                        0x90 if velocity > 0 => {
-                            inst.note_on_with(key, channel, None, velocity as f64 / 127.0, time)
+                let time = (*header).time;
+                let inst = &mut audio.instrument;
+                match (*header).event_type {
+                    CLAP_EVENT_PARAM_VALUE => {
+                        let ev = &*(header as *const ClapEventParamValue);
+                        shared.set_value(ev.param_id, ev.value);
+                        if let Some(i) = params::index_of(ev.param_id) {
+                            let v = shared.values[i].get();
+                            audio.applied[i] = v;
+                            inst.set_key_vel_detached(ev.param_id, shared.is_detached(ev.param_id));
+                            inst.set_param_at(ev.param_id, v, time);
                         }
-                        0x80 | 0x90 => inst.note_off_matching(on_channel, time),
-                        // Channel-wide on this instrument (one set of
-                        // voices): the 14-bit bend and the mod wheel.
-                        0xe0 => {
-                            let (lsb, msb) = (key as u16, velocity as u16 & 0x7f);
-                            let value = (msb << 7 | lsb) as f64;
-                            inst.pitch_bend((value - 8192.0) / 8192.0, time);
-                        }
-                        0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
-                        0xb0 if key == 64 => inst.sustain_pedal(velocity >= 64, time),
-                        0xb0 if key == 67 => inst.una_corda(velocity >= 64, time),
-                        0xb0 if key == 123 => inst.note_off_matching(
-                            NoteMatch {
-                                channel: Some(channel),
-                                ..NoteMatch::all()
-                            },
-                            time,
-                        ),
-                        _ => {}
                     }
+                    CLAP_EVENT_NOTE_ON => {
+                        let ev = &*(header as *const ClapEventNote);
+                        // A note-on names one key; a wildcard there is a
+                        // host bug with nothing to play.
+                        if (0..128).contains(&ev.key) {
+                            let id = (ev.note_id >= 0).then_some(ev.note_id);
+                            inst.note_on_with(ev.key as u8, ev.channel, id, ev.velocity, time);
+                        }
+                    }
+                    CLAP_EVENT_NOTE_OFF => {
+                        let ev = &*(header as *const ClapEventNote);
+                        if let Some(m) = note_match(ev) {
+                            inst.note_off_matching(m, time);
+                        }
+                    }
+                    CLAP_EVENT_NOTE_CHOKE => {
+                        let ev = &*(header as *const ClapEventNote);
+                        if let Some(m) = note_match(ev) {
+                            inst.choke(m, time);
+                        }
+                    }
+                    CLAP_EVENT_MIDI => {
+                        // Raw MIDI: notes (for hosts that send them this way),
+                        // all-notes-off, pitch bend, the mod wheel and the sustain
+                        // pedal (the host's way for the last three).
+                        let ev = &*(header as *const ClapEventMidi);
+                        let [status, key, velocity] = ev.data;
+                        let (key, channel) = (key & 0x7f, (status & 0x0f) as i16);
+                        let on_channel = NoteMatch {
+                            key: Some(key),
+                            channel: Some(channel),
+                            note_id: None,
+                        };
+                        match status & 0xf0 {
+                            0x90 if velocity > 0 => {
+                                inst.note_on_with(key, channel, None, velocity as f64 / 127.0, time)
+                            }
+                            0x80 | 0x90 => inst.note_off_matching(on_channel, time),
+                            // Channel-wide on this instrument (one set of
+                            // voices): the 14-bit bend and the mod wheel.
+                            0xe0 => {
+                                let (lsb, msb) = (key as u16, velocity as u16 & 0x7f);
+                                let value = (msb << 7 | lsb) as f64;
+                                inst.pitch_bend((value - 8192.0) / 8192.0, time);
+                            }
+                            0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
+                            0xb0 if key == 64 => inst.sustain_pedal(velocity >= 64, time),
+                            0xb0 if key == 67 => inst.una_corda(velocity >= 64, time),
+                            0xb0 if key == 123 => inst.note_off_matching(
+                                NoteMatch {
+                                    channel: Some(channel),
+                                    ..NoteMatch::all()
+                                },
+                                time,
+                            ),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-    }
 
-    let no_output = proc.audio_outputs_count == 0
-        || frame_count == 0
-        || (*proc.audio_outputs).channel_count < 2
-        || (*proc.audio_outputs).data32.is_null();
-    if no_output {
-        // Nothing to render into: apply this block's events now (a
-        // zero-length process does), so they are not replayed at stale
-        // offsets inside the next block.
-        audio.instrument.process(&mut [], &mut []);
+        let no_output = proc.audio_outputs_count == 0
+            || frame_count == 0
+            || (*proc.audio_outputs).channel_count < 2
+            || (*proc.audio_outputs).data32.is_null();
+        if no_output {
+            // Nothing to render into: apply this block's events now (a
+            // zero-length process does), so they are not replayed at stale
+            // offsets inside the next block.
+            audio.instrument.process(&mut [], &mut []);
+            shared.publish(&audio.instrument);
+            return CLAP_PROCESS_CONTINUE;
+        }
+        let output = &mut *proc.audio_outputs;
+        let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
+        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
+        audio.instrument.process(out_l, out_r);
         shared.publish(&audio.instrument);
-        return CLAP_PROCESS_CONTINUE;
-    }
-    let output = &mut *proc.audio_outputs;
-    let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
-    let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
-    audio.instrument.process(out_l, out_r);
-    shared.publish(&audio.instrument);
-    CLAP_PROCESS_CONTINUE
+        CLAP_PROCESS_CONTINUE
+    })
 }
 
 /// A CLAP note-off/choke's addressing: `-1` in key, channel or note id is
@@ -485,18 +485,6 @@ fn parse_state(bytes: &[u8]) -> Option<StateData> {
     (state.format == STATE_FORMAT && state.version == STATE_VERSION).then_some(state)
 }
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
 unsafe fn stream_read_to_end(stream: *const ClapIStream) -> Option<Vec<u8>> {
     let istream = &*stream;
     let mut bytes = Vec::new();
@@ -517,29 +505,33 @@ unsafe fn stream_read_to_end(stream: *const ClapIStream) -> Option<Vec<u8>> {
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    stream_write_all(stream, state_json(&shared_of(plugin).shared).as_bytes())
+    clap_abi::ffi_guard(false, || {
+        stream_write_all(stream, state_json(Plugin::shared_of(plugin)).as_bytes())
+    })
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    // Main thread, possibly during `process`: only the atomics; `process`
-    // hands changes to the instrument at its next block.
-    let shared = &shared_of(plugin).shared;
-    let Some(bytes) = stream_read_to_end(stream) else {
-        return false;
-    };
-    let Some(state) = parse_state(&bytes) else {
-        return false;
-    };
-    for (i, spec) in PARAMS.iter().enumerate() {
-        let v = state.params.get(&spec.id).copied().unwrap_or(spec.default);
-        let v = params::sanitize(spec, v).unwrap_or(spec.default);
-        shared.values[i].set(v);
-    }
-    for (k, flag) in shared.detached.iter().enumerate() {
-        let id = params::KEY_VEL + k as u32;
-        flag.store(state.detached.contains(&id), Ordering::Relaxed);
-    }
-    true
+    clap_abi::ffi_guard(false, || {
+        // Main thread, possibly during `process`: only the atomics; `process`
+        // hands changes to the instrument at its next block.
+        let shared = Plugin::shared_of(plugin);
+        let Some(bytes) = stream_read_to_end(stream) else {
+            return false;
+        };
+        let Some(state) = parse_state(&bytes) else {
+            return false;
+        };
+        for (i, spec) in PARAMS.iter().enumerate() {
+            let v = state.params.get(&spec.id).copied().unwrap_or(spec.default);
+            let v = params::sanitize(spec, v).unwrap_or(spec.default);
+            shared.values[i].set(v);
+        }
+        for (k, flag) in shared.detached.iter().enumerate() {
+            let id = params::KEY_VEL + k as u32;
+            flag.store(state.detached.contains(&id), Ordering::Relaxed);
+        }
+        true
+    })
 }
 
 static STATE_EXT: ClapPluginState = ClapPluginState {
@@ -553,35 +545,37 @@ unsafe extern "C" fn readouts_get(
     plugin: *const ClapPlugin,
     out: *mut ClapLuthierReadouts,
 ) -> bool {
-    let shared = &shared_of(plugin).shared;
-    if out.is_null()
-        || ((*out).size as usize) < std::mem::size_of::<ClapLuthierReadouts>()
-        || !shared.readouts_valid.load(Ordering::Acquire)
-    {
-        return false;
-    }
-    let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
-    *out = ClapLuthierReadouts {
-        size: std::mem::size_of::<ClapLuthierReadouts>() as u32,
-        voices: shared.voices.load(Ordering::Relaxed),
-        voice_cap: shared.voice_cap.load(Ordering::Relaxed),
-        budget_used_ns: f(&shared.budget_used_ns),
-        budget_ns: f(&shared.budget_ns),
-        runaway_voices: shared.runaway_voices.load(Ordering::Relaxed),
-        network_resets: shared.network_resets.load(Ordering::Relaxed),
-        fdtd_fallbacks: shared.fdtd_fallbacks.load(Ordering::Relaxed),
-        events_dropped: shared.events_dropped.load(Ordering::Relaxed),
-        hard_cuts: shared.hard_cuts.load(Ordering::Relaxed),
-        key_vel_detached: (0..KEY_VEL_COUNT)
-            .filter(|&k| shared.detached[k].load(Ordering::Relaxed))
-            .fold(0, |mask, k| mask | 1 << k),
-        key_vel_share: std::array::from_fn(|k| {
-            shared
-                .macro_share(params::KEY_VEL + k as u32)
-                .unwrap_or(0.0) as f32
-        }),
-    };
-    true
+    clap_abi::ffi_guard(false, || {
+        let shared = Plugin::shared_of(plugin);
+        if out.is_null()
+            || ((*out).size as usize) < std::mem::size_of::<ClapLuthierReadouts>()
+            || !shared.readouts_valid.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+        *out = ClapLuthierReadouts {
+            size: std::mem::size_of::<ClapLuthierReadouts>() as u32,
+            voices: shared.voices.load(Ordering::Relaxed),
+            voice_cap: shared.voice_cap.load(Ordering::Relaxed),
+            budget_used_ns: f(&shared.budget_used_ns),
+            budget_ns: f(&shared.budget_ns),
+            runaway_voices: shared.runaway_voices.load(Ordering::Relaxed),
+            network_resets: shared.network_resets.load(Ordering::Relaxed),
+            fdtd_fallbacks: shared.fdtd_fallbacks.load(Ordering::Relaxed),
+            events_dropped: shared.events_dropped.load(Ordering::Relaxed),
+            hard_cuts: shared.hard_cuts.load(Ordering::Relaxed),
+            key_vel_detached: (0..KEY_VEL_COUNT)
+                .filter(|&k| shared.detached[k].load(Ordering::Relaxed))
+                .fold(0, |mask, k| mask | 1 << k),
+            key_vel_share: std::array::from_fn(|k| {
+                shared
+                    .macro_share(params::KEY_VEL + k as u32)
+                    .unwrap_or(0.0) as f32
+            }),
+        };
+        true
+    })
 }
 
 static READOUTS_EXT: ClapPluginLuthierReadouts = ClapPluginLuthierReadouts { get: readouts_get };
@@ -590,41 +584,28 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    let id = CStr::from_ptr(id).to_bytes_with_nul();
-    if id == CLAP_EXT_AUDIO_PORTS {
-        &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-    } else if id == CLAP_EXT_NOTE_PORTS {
-        &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-    } else if id == CLAP_EXT_PARAMS {
-        &PARAMS_EXT as *const ClapPluginParams as *const c_void
-    } else if id == CLAP_EXT_STATE {
-        &STATE_EXT as *const ClapPluginState as *const c_void
-    } else if id == CLAP_EXT_LUTHIER_READOUTS {
-        &READOUTS_EXT as *const ClapPluginLuthierReadouts as *const c_void
-    } else {
-        std::ptr::null()
-    }
-}
-
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {}
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let id = CStr::from_ptr(id).to_bytes_with_nul();
+        if id == CLAP_EXT_AUDIO_PORTS {
+            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
+        } else if id == CLAP_EXT_NOTE_PORTS {
+            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
+        } else if id == CLAP_EXT_PARAMS {
+            &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else if id == CLAP_EXT_STATE {
+            &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_LUTHIER_READOUTS {
+            &READOUTS_EXT as *const ClapPluginLuthierReadouts as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    })
 }
 
 // clap.audio-ports: one stereo output
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    if is_input {
-        0
-    } else {
-        1
-    }
+    clap_abi::ffi_guard(0, || if is_input { 0 } else { 1 })
 }
 
 unsafe extern "C" fn audio_ports_get(
@@ -633,17 +614,19 @@ unsafe extern "C" fn audio_ports_get(
     is_input: bool,
     info: *mut ClapAudioPortInfo,
 ) -> bool {
-    if is_input || index != 0 || info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = 0;
-    write_c_string(&mut info.name, "Output");
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-    info.channel_count = 2;
-    info.port_type = c"stereo".as_ptr();
-    info.in_place_pair = u32::MAX;
-    true
+    clap_abi::ffi_guard(false, || {
+        if is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        write_c_string(&mut info.name, "Output");
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.channel_count = 2;
+        info.port_type = c"stereo".as_ptr();
+        info.in_place_pair = u32::MAX;
+        true
+    })
 }
 
 static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
@@ -654,11 +637,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.note-ports: one input port, CLAP dialect preferred, MIDI fallback
 
 unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    if is_input {
-        1
-    } else {
-        0
-    }
+    clap_abi::ffi_guard(0, || if is_input { 1 } else { 0 })
 }
 
 unsafe extern "C" fn note_ports_get(
@@ -667,15 +646,17 @@ unsafe extern "C" fn note_ports_get(
     is_input: bool,
     info: *mut ClapNotePortInfo,
 ) -> bool {
-    if !is_input || index != 0 || info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = 0;
-    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
-    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-    write_c_string(&mut info.name, "Notes In");
-    true
+    clap_abi::ffi_guard(false, || {
+        if !is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        write_c_string(&mut info.name, "Notes In");
+        true
+    })
 }
 
 static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
@@ -683,57 +664,8 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
     get: note_ports_get,
 };
 
-// clap.params: ids are the fixed slot ids of `physmod_core::params`, not
-// indices.
-
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    PARAM_COUNT as u32
-}
-
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    let Some(spec) = PARAMS.get(index as usize) else {
-        return false;
-    };
-    if info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = spec.id;
-    info.cookie = std::ptr::null_mut();
-    write_c_string(&mut info.name, spec.name);
-    let module = if spec.id < params::STRING_0 {
-        "Global"
-    } else {
-        "String 1"
-    };
-    write_c_string(&mut info.module, module);
-    info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-    if spec.is_stepped() {
-        info.flags |= CLAP_PARAM_IS_STEPPED;
-    }
-    info.min_value = spec.min;
-    info.max_value = spec.max;
-    info.default_value = spec.default;
-    true
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    match shared_of(plugin).shared.value(param_id) {
-        Some(v) if !out_value.is_null() => {
-            *out_value = v;
-            true
-        }
-        _ => false,
-    }
-}
+// clap.params (through `PluginParams for Shared`): ids are the fixed slot
+// ids of `physmod_core::params`, not indices.
 
 /// A value as its knob shows it.
 /// Every excited-string slot's copy of `base` (slot 0's id) maps to it,
@@ -798,49 +730,17 @@ fn format_value(id: u32, value: f64) -> Option<String> {
     })
 }
 
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    let Some(text) = format_value(param_id, value) else {
-        return false;
-    };
-    if out_buf.is_null() || out_size == 0 {
-        return false;
-    }
-    let dst = std::slice::from_raw_parts_mut(out_buf, out_size as usize);
-    write_c_string(dst, &text);
-    true
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    let Some(spec) = params::spec(param_id) else {
-        return false;
-    };
-    if text.is_null() || out_value.is_null() {
-        return false;
-    }
-    let Ok(text) = CStr::from_ptr(text).to_str() else {
-        return false;
-    };
+/// Typed text back to a value: a choice's label, a note name, or a
+/// number (a trailing `%` divides by 100; Stiffness is typed in B's
+/// thousandths, as shown), clamped to the range.
+fn parse_value(param_id: u32, text: &str) -> Option<f64> {
+    let spec = params::spec(param_id)?;
     if spec.is_choice() {
-        let Some(i) = spec
+        let i = spec
             .labels
             .iter()
-            .position(|l| l.eq_ignore_ascii_case(text.trim()))
-        else {
-            return false;
-        };
-        *out_value = i as f64;
-        return true;
+            .position(|l| l.eq_ignore_ascii_case(text.trim()))?;
+        return Some(i as f64);
     }
     let numeric: String = text
         .trim()
@@ -848,9 +748,7 @@ unsafe extern "C" fn params_text_to_value(
         .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
         .collect();
     let note = (spec.unit == "note").then(|| parse_note(text)).flatten();
-    let Some(mut v) = note.or_else(|| numeric.parse::<f64>().ok()) else {
-        return false;
-    };
+    let mut v = note.or_else(|| numeric.parse::<f64>().ok())?;
     if text.trim_end().ends_with('%') {
         v /= 100.0;
     }
@@ -858,145 +756,42 @@ unsafe extern "C" fn params_text_to_value(
         // Typed in B's thousandths, as shown.
         v = params::stiffness_to_knob(v * 1e-3);
     }
-    *out_value = v.clamp(spec.min, spec.max);
-    true
+    Some(v.clamp(spec.min, spec.max))
 }
 
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    if in_events.is_null() {
-        return;
-    }
-    // Either thread; only the atomics (`process` hands them on).
-    let shared = &shared_of(plugin).shared;
-    let events = &*in_events;
-    let n = (events.size)(in_events);
-    for i in 0..n {
-        let header = (events.get)(in_events, i);
-        if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-            continue;
-        }
-        let ev = &*(header as *const ClapEventParamValue);
-        shared.set_value(ev.param_id, ev.value);
-    }
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.luthier";
-const PLUGIN_NAME: &CStr = c"Slim Luthier";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr =
-    c"A physically modelled string instrument: plucked, struck and bowed strings on a resonant body";
-const FEATURE_INSTRUMENT: &CStr = c"instrument";
-const FEATURE_SYNTHESIZER: &CStr = c"synthesizer";
-const FEATURE_STEREO: &CStr = c"stereo";
 
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_INSTRUMENT.as_ptr(),
-            FEATURE_SYNTHESIZER.as_ptr(),
-            FEATURE_STEREO.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
-    }
-}
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Luthier",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"A physically modelled string instrument: plucked, struck and bowed strings on a resonant body",
+    features: &[c"instrument", c"synthesizer", c"stereo"],
+};
 
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    1
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    if index != 0 {
-        return std::ptr::null();
-    }
-    static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-    DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    _host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    if CStr::from_ptr(plugin_id) != PLUGIN_ID {
-        return std::ptr::null();
-    }
-    let instance = Box::new(PluginInstance::new());
-    let plugin = ClapPlugin {
-        desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-        plugin_data: Box::into_raw(instance) as *mut c_void,
-        init: plugin_init,
-        destroy: plugin_destroy,
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
         activate: plugin_activate,
-        deactivate: plugin_deactivate,
-        start_processing: plugin_start_processing,
-        stop_processing: plugin_stop_processing,
+        deactivate: does_nothing,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: plugin_on_main_thread,
-    };
-    Box::into_raw(Box::new(plugin))
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    true
-}
-unsafe extern "C" fn entry_deinit() {}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-    if id == CLAP_PLUGIN_FACTORY_ID {
-        &FACTORY as *const ClapPluginFactory as *const c_void
-    } else {
-        std::ptr::null()
+        on_main_thread: does_nothing,
     }
 }
 
-#[no_mangle]
-#[allow(non_upper_case_globals)]
-pub static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
-};
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
 mod tests {
@@ -1383,9 +1178,11 @@ mod tests {
     fn null_text_pointers_are_refused() {
         let mut v = 0.0;
         let text = c"1.0";
-        assert!(!unsafe { params_text_to_value(std::ptr::null(), 0, std::ptr::null(), &mut v) });
         assert!(!unsafe {
-            params_text_to_value(std::ptr::null(), 0, text.as_ptr(), std::ptr::null_mut())
+            (PARAMS_EXT.text_to_value)(std::ptr::null(), 0, std::ptr::null(), &mut v)
+        });
+        assert!(!unsafe {
+            (PARAMS_EXT.text_to_value)(std::ptr::null(), 0, text.as_ptr(), std::ptr::null_mut())
         });
     }
 
@@ -1395,7 +1192,9 @@ mod tests {
             let text = format_value(spec.id, spec.default).unwrap();
             let c = std::ffi::CString::new(text.clone()).unwrap();
             let mut v = f64::NAN;
-            assert!(unsafe { params_text_to_value(std::ptr::null(), spec.id, c.as_ptr(), &mut v) });
+            assert!(unsafe {
+                (PARAMS_EXT.text_to_value)(std::ptr::null(), spec.id, c.as_ptr(), &mut v)
+            });
             let tolerance = (spec.max - spec.min) * 0.01;
             assert!(
                 (v - spec.default).abs() <= tolerance,

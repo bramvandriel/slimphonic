@@ -185,11 +185,11 @@ impl<S: PluginParams, A> Instance<S, A> {
         out_value: *mut f64,
     ) -> bool {
         ffi_guard(false, || match Self::shared_of(plugin).value(param_id) {
-            Some(v) => {
+            Some(v) if !out_value.is_null() => {
                 *out_value = v;
                 true
             }
-            None => false,
+            _ => false,
         })
     }
 
@@ -221,6 +221,9 @@ impl<S: PluginParams, A> Instance<S, A> {
         out_value: *mut f64,
     ) -> bool {
         ffi_guard(false, || {
+            if text.is_null() || out_value.is_null() {
+                return false;
+            }
             let Ok(text) = CStr::from_ptr(text).to_str() else {
                 return false;
             };
