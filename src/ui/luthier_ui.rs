@@ -426,6 +426,7 @@ const FRET_STIFFNESS: Knob = small(
     None,
 );
 const BUZZ_GAP: Knob = small("Buzz gap", "Buzz gap", |_| raw(2, " mm"), None);
+const SEEK: Knob = small("Seek", "Seek", |_| raw(0, " ct"), None);
 const DAMPER_POSITION: Knob = position(
     "Damper position",
     "Damper at",
@@ -700,7 +701,8 @@ const PLAY_PANE: Pane = Pane {
                 [None, None, None, Some(&BOW_GRIP)],
             ],
         },
-        // The termination's own values (plan 17C) and the fret's gap.
+        // The termination's own values (plan 17C), the fret's gap and a
+        // fretless finger's landing (Bram #4).
         KnobRow {
             tuning: false,
             workshop: true,
@@ -709,6 +711,7 @@ const PLAY_PANE: Pane = Pane {
                 every(&STOP_STIFFNESS),
                 every(&FRET_STIFFNESS),
                 every(&BUZZ_GAP),
+                every(&SEEK),
             ],
         },
         KnobRow {

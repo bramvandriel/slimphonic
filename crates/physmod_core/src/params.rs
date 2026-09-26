@@ -256,6 +256,9 @@ pub const FRET_STIFFNESS: u32 = STRING_0 + 38;
 /// The fret-buzz barrier's gap below the string (Fretted only, plan
 /// 19.13).
 pub const BUZZ: u32 = STRING_0 + 39;
+/// *Seek* (Fingered only, Bram #4): how far off (cents, either way) a
+/// fretless fingertip lands before it slides onto the pitch.
+pub const SEEK: u32 = STRING_0 + 34;
 
 /// Excited-string slot `slot`'s tuning in semitones: its Step plus its
 /// Fine.
@@ -551,6 +554,7 @@ pub const PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(BUZZ, "Buzz gap", (0.1, 2.0), 0.3, "mm", false),
+    ParamSpec::knob(SEEK, "Seek", (0.0, 40.0), 15.0, "ct", false),
     ParamSpec::choice(BG_RANGE, "Background range", BG_RANGE_LABELS, 0.0),
     ParamSpec::knob(BG_AMOUNT, "Background amount", (0.0, 1.0), 0.5, "", false),
     ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),

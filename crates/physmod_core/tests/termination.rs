@@ -165,3 +165,58 @@ fn test_16b_age_drifts_unisons_deterministically() {
     assert!(first.string.brightness < young.string.brightness);
     assert!(first.string.t60 < young.string.t60);
 }
+
+/// Bram #4: a fretless (Fingered) note lands up to Seek cents off, either
+/// way, and slides onto the pitch with one overshoot, within 1 cent by
+/// 200 ms; Open and Fretted notes start exactly on it; two renders of the
+/// same notes seek identically.
+#[test]
+fn a_fingered_note_seeks_its_pitch() {
+    use physmod_core::instrument::Seek;
+    // The trajectory itself, at the knob's end and both settle extremes.
+    for (cents, settle) in [(40.0, 0.06), (-40.0, 0.15), (25.0, 0.1)] {
+        let s = Seek { cents, settle };
+        assert_eq!(s.offset(0.0), cents);
+        let path: Vec<f64> = (0..=400).map(|ms| s.offset(ms as f64 * 1e-3)).collect();
+        assert!(path.iter().all(|c| c.abs() <= cents.abs() + 1e-9));
+        assert!(
+            path[200..].iter().all(|c| c.abs() < 1.0),
+            "{cents} {settle}"
+        );
+        // One overshoot of ~20 %, on the other side of the pitch.
+        let over = path.iter().map(|c| -c * cents.signum()).fold(0.0, f64::max);
+        assert!((0.15..0.25).contains(&(over / cents.abs())), "{over}");
+    }
+
+    let trajectory = |termination: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::TERMINATION, termination);
+        inst.set_param_now(params::SEEK, 40.0);
+        inst.activate(FS, 256);
+        let (mut l, mut r) = (vec![0.0f32; 32], vec![0.0f32; 32]);
+        let mut starts = Vec::new();
+        let mut late = Vec::new();
+        for n in 0..6 {
+            let key = 57 + n;
+            inst.note_on(key, V100, 0);
+            inst.process(&mut l, &mut r);
+            starts.push(1200.0 * inst.held_pitch_ratio(key).unwrap().log2());
+            for _ in 0..(0.2 * FS / 32.0) as usize {
+                inst.process(&mut l, &mut r);
+            }
+            late.push(1200.0 * inst.held_pitch_ratio(key).unwrap().log2());
+            inst.note_off(key, 0);
+        }
+        (starts, late)
+    };
+    let (starts, late) = trajectory(1.0);
+    println!("Fingered starts {starts:.1?} cents, at 200 ms {late:.3?}");
+    assert!(starts.iter().all(|c| c.abs() <= 40.0));
+    assert!(starts.iter().any(|c| *c > 5.0) && starts.iter().any(|c| *c < -5.0));
+    assert!(late.iter().all(|c| c.abs() < 1.0));
+    assert_eq!(trajectory(1.0), (starts, late), "renders differ");
+    for fixed in [0.0, 2.0] {
+        let (starts, late) = trajectory(fixed);
+        assert!(starts.iter().chain(&late).all(|c| *c == 0.0), "{fixed}");
+    }
+}

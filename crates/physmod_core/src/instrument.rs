@@ -319,6 +319,47 @@ impl Vibrato {
     }
 }
 
+/// A fretless fingertip's landing (Bram #4, *Seek*): the note starts
+/// `cents` off and slides onto the pitch like a second-order step
+/// response with one ~20 % overshoot, settled (2 %) after `settle` s.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seek {
+    pub cents: f64,
+    pub settle: f64,
+}
+
+/// The Seek slide's damping ratio: exp(-pi z / sqrt(1 - z^2)) = 0.2.
+const SEEK_DAMPING: f64 = 0.456;
+/// A seek settles within this range, drawn per note.
+const SEEK_SETTLE_S: (f64, f64) = (0.06, 0.15);
+/// Past this the offset is below 1e-6 of where it started: exactly 0.
+const SEEK_END_S: f64 = 0.5;
+
+impl Seek {
+    /// A note's landing for a Seek knob of `range` cents, from its seed.
+    pub fn draw(range: f64, seed: u64) -> Self {
+        let mut rng = XorShift64Star::new(seed ^ 0x5eec_5eec);
+        let cents = range * rng.next_bipolar();
+        let u = 0.5 * (rng.next_bipolar() + 1.0);
+        Self {
+            cents,
+            settle: SEEK_SETTLE_S.0 + u * (SEEK_SETTLE_S.1 - SEEK_SETTLE_S.0),
+        }
+    }
+
+    /// The offset (cents) `t` s after note-on.
+    pub fn offset(&self, t: f64) -> f64 {
+        if self.cents == 0.0 || t >= SEEK_END_S {
+            return 0.0;
+        }
+        let a = 4.0 / self.settle;
+        let wn = a / SEEK_DAMPING;
+        let wd = wn * (1.0 - SEEK_DAMPING * SEEK_DAMPING).sqrt();
+        let (s, c) = (wd * t).sin_cos();
+        self.cents * (-a * t).exp() * (c + a / wd * s)
+    }
+}
+
 /// Which sounding notes a note-off or choke addresses (CLAP's rule: each
 /// `None` is a wildcard, `-1` on the wire).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -413,6 +454,9 @@ struct Voice {
     /// The Tuning knob when the note started (its pitch already has it).
     tuning_on: f64,
     vibrato: Vibrato,
+    /// The fretless fingertip's landing and the time since note-on.
+    seek: Seek,
+    age: f64,
     /// The pitch ratio last handed to the engine.
     ratio: f64,
     /// Released while sustained: its damper drops when the sustain ends.
@@ -431,6 +475,8 @@ impl Default for Voice {
             position: 0.1,
             tuning_on: 0.0,
             vibrato: Vibrato::default(),
+            seek: Seek::default(),
+            age: 0.0,
             ratio: 1.0,
             damper_pending: false,
         }
@@ -1691,6 +1737,12 @@ impl Instrument {
             damper_pending: false,
             tuning_on: params::tuning(&self.params, 0),
             vibrato: Vibrato::new(self.params.get(params::VIB_ERROR), seed),
+            seek: if self.params.get(params::TERMINATION).round() as i64 == 1 {
+                Seek::draw(self.params.get(params::SEEK), seed)
+            } else {
+                Seek::default()
+            },
+            age: 0.0,
             ratio: 1.0,
         };
         self.bowing |= extras.kind == ExciterKind::Bow;
@@ -1699,8 +1751,9 @@ impl Instrument {
     }
 
     /// The pitch ratio a held voice plays at, `dt` seconds on: the Tuning
-    /// knob's move since its note-on, the channel bend and its vibrato
-    /// (plan 17F: mod-wheel scaled depth).
+    /// knob's move since its note-on, the channel bend, a fretless
+    /// finger's slide onto the pitch and its vibrato (plan 17F: mod-wheel
+    /// scaled depth).
     fn retune(&mut self, v: usize, dt: f64) {
         let p = &self.params;
         let wheel_share = p.get(params::VIB_MOD);
@@ -1715,7 +1768,9 @@ impl Instrument {
         let bend = self.bend * range;
         let voice = &mut self.voices[v];
         let vibrato = voice.vibrato.step(dt, rate, depth, delay, attack);
-        let semitones = self.tuning - voice.tuning_on + bend + vibrato / 100.0;
+        voice.age += dt;
+        let cents = vibrato + voice.seek.offset(voice.age);
+        let semitones = self.tuning - voice.tuning_on + bend + cents / 100.0;
         let ratio = 2f64.powf(semitones / 12.0);
         if ratio != voice.ratio {
             voice.ratio = ratio;
@@ -2012,6 +2067,14 @@ impl Instrument {
             hair += self.bow_noise[v].tick(level);
         }
         hair
+    }
+
+    /// The pitch ratio the sounding note on `key` plays at (tests).
+    #[doc(hidden)]
+    pub fn held_pitch_ratio(&self, key: u8) -> Option<f64> {
+        (0..MAX_VOICES)
+            .find(|&v| self.voices[v].key == Some(key) && self.engine.voice_active(v))
+            .map(|v| self.voices[v].ratio)
     }
 
     /// Fires each voice's Mechanics layer at the moment its exciter
