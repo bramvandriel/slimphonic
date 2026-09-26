@@ -28,6 +28,9 @@ pub fn single(
         secondary_share: 0.0,
         secondary: true,
         damper: None,
+        termination: None,
+        buzz: None,
+        secondary_stiffness: 1.0,
     }
 }
 

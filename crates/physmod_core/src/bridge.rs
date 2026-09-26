@@ -162,6 +162,17 @@ impl ModalNode {
         node
     }
 
+    /// One mass on a spring with a dashpot (the nut's termination node,
+    /// plan 17C): no broadband element.
+    pub fn lumped(mass: f64, spring: f64, resistance: f64, f_int: f64) -> Self {
+        let mut node = ModalNode {
+            k: 1.0 / f_int,
+            ..Default::default()
+        };
+        node.push_mode(mass, spring, resistance);
+        node
+    }
+
     fn push_mode(&mut self, mass: f64, spring: f64, resistance: f64) {
         let k = self.k;
         let i = self.count;

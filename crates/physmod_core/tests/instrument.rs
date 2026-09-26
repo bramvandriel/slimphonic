@@ -681,6 +681,42 @@ fn reset_restarts_the_render() {
     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
 }
 
+/// The host's warm-up contract (StyleGuide): one silent block with the
+/// default params, `reset`, then the project's values as events at the
+/// start of the first real block with a note: renders bit-identically to
+/// the same note on a fresh instance that had those values all along.
+#[test]
+fn a_warm_up_block_and_reset_leave_nothing_behind() {
+    let project: [(u32, f64); 8] = [
+        (params::DAMPING, 9.0),
+        (params::BRIGHTNESS, 0.3),
+        (params::OUTPUT, -6.0),
+        (params::TUNING, 0.5),
+        (params::SYMPATHETIC_COUNT, 2.0),
+        (params::RESONANCE_RANGE, 1.0),
+        (params::ROOT, 50.0),
+        (params::EXCITER, 2.0),
+    ];
+    let mut fresh = Instrument::new();
+    for (id, v) in project {
+        fresh.set_param_now(id, v);
+    }
+    fresh.activate(FS, 256);
+    fresh.note_on(52, 0.8, 0);
+    let a = render(&mut fresh, 8_192);
+
+    let mut warm = Instrument::new();
+    warm.activate(FS, 256);
+    render(&mut warm, 256);
+    warm.reset();
+    for (id, v) in project {
+        warm.set_param(id, v);
+    }
+    warm.note_on(52, 0.8, 0);
+    let b = render(&mut warm, 8_192);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+}
+
 /// Test 23 (plan 17D): an Absolute position clamps to 0.05..0.45 of the
 /// string, so the Init pick's 6 cm stays below half the string at MIDI
 /// 108 (it would be past the middle otherwise), and a Relative one keeps

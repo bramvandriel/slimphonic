@@ -19,6 +19,7 @@ use std::f64::consts::PI;
 
 use delay_line::{DelayLine, FirstOrderAllpass};
 
+use crate::bridge::{ModalNode, ScalarPorts};
 use crate::exciters::ContactPort;
 use crate::fdtd_string::StringParams;
 use crate::units::{self, LossRates};
@@ -172,24 +173,51 @@ impl Junction {
     }
 }
 
+/// Most contact points on one string: the exciter, the damper and the
+/// fret-buzz barrier (plan 17B, 19.13).
+pub const MAX_JUNCTIONS: usize = 3;
+const SEGMENTS: usize = MAX_JUNCTIONS + 1;
+
+/// Which contact a junction serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contact {
+    Exciter = 0,
+    /// The damper's pad.
+    Second = 1,
+    /// The fret-buzz barrier near the nut.
+    Third = 2,
+}
+
+/// The termination node at the nut (plan 17C): a finger or a fret holding
+/// the string's end — a mass on a spring with the flesh's loss. Massless
+/// (an open string) means a rigid nut and no node at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Termination {
+    /// kg (> 0).
+    pub mass: f64,
+    /// N/m: the finger's flesh and, fretted, the fret under it.
+    pub stiffness: f64,
+    /// kg/s: the flesh's loss.
+    pub resistance: f64,
+}
+
 pub struct WaveguideString {
-    /// bridge -> J1 and J1 -> bridge (`s[0]` long), J1 -> J2 and J2 -> J1
-    /// (`s[1]`, 0 with one junction), J2 -> nut and nut -> J2 (`s[2]`).
-    to_junction: DelayLine,
-    to_bridge: DelayLine,
-    mid_fwd: DelayLine,
-    mid_back: DelayLine,
-    to_nut: DelayLine,
-    from_nut: DelayLine,
-    s: [usize; 3],
-    junctions: [Junction; 2],
-    /// Which junction the exciter touches, and the second contact's (a
-    /// damper), if the string has one.
-    exciter_j: usize,
-    second_j: Option<usize>,
+    /// Segment i runs from junction i-1 (the bridge for i = 0) to
+    /// junction i (the nut for the last one in use): `fwd[i]` carries the
+    /// waves toward the nut, `back[i]` toward the bridge, `s[i]` samples.
+    fwd: [DelayLine; SEGMENTS],
+    back: [DelayLine; SEGMENTS],
+    s: [usize; SEGMENTS],
+    /// Junctions in use, bridge side first.
+    count: usize,
+    junctions: [Junction; MAX_JUNCTIONS],
+    /// The junction each contact touches, if the string has it.
+    roles: [Option<usize>; MAX_JUNCTIONS],
     loss: LossFilter,
     dispersion: [FirstOrderAllpass; DISPERSION_SECTIONS],
     tuning: FirstOrderAllpass,
+    /// The nut's node, `None` for a rigid nut.
+    termination: Option<ModalNode>,
     impedance: f64,
     k: f64,
     at_bridge: f32,
@@ -197,8 +225,8 @@ pub struct WaveguideString {
     centred_contact: bool,
     tension: f64,
     length: f64,
-    position: f64,
-    second_position: f64,
+    /// Each contact's actual scaled position after rounding.
+    positions: [f64; MAX_JUNCTIONS],
     /// Loop design kept for runtime retuning (`set_loss`).
     w1: f64,
     wm: f64,
@@ -207,14 +235,14 @@ pub struct WaveguideString {
     lines: f64,
     /// Gains on the writes into each segment's lines: rho^s for a
     /// per-sample fade factor rho (1 except while fading).
-    damping: [f32; 3],
+    damping: [f32; SEGMENTS],
     /// Extra delay (samples, either sign) on the nut-side read: the held
     /// note's pitch change (bend, vibrato, Tuning), 0 at note-on.
     nut_delta: f64,
     /// The held pitch change `nut_delta` stands for (1 at note-on).
     pitch_ratio: f64,
     /// Samples of the nut-side line its stored energy counts:
-    /// floor(s[2] + nut_delta).
+    /// floor(s[last] + nut_delta).
     nut_window: usize,
     /// Work the fractional read did since the last `take_interp_work`.
     interp_work: f64,
@@ -225,19 +253,16 @@ impl WaveguideString {
     pub fn new(f_int: f64) -> Self {
         let cap = units::max_string_samples(f_int);
         Self {
-            to_junction: DelayLine::new(cap),
-            to_bridge: DelayLine::new(cap),
-            mid_fwd: DelayLine::new(cap),
-            mid_back: DelayLine::new(cap),
-            to_nut: DelayLine::new(cap),
-            from_nut: DelayLine::new(cap),
-            s: [1, 0, 1],
-            junctions: [Junction::default(); 2],
-            exciter_j: 0,
-            second_j: None,
+            fwd: std::array::from_fn(|_| DelayLine::new(cap)),
+            back: std::array::from_fn(|_| DelayLine::new(cap)),
+            s: [1, 1, 0, 0],
+            count: 1,
+            junctions: [Junction::default(); MAX_JUNCTIONS],
+            roles: [Some(0), None, None],
             loss: LossFilter::default(),
             dispersion: [FirstOrderAllpass::new(0.0); DISPERSION_SECTIONS],
             tuning: FirstOrderAllpass::new(0.0),
+            termination: None,
             impedance: 1.0,
             k: 1.0 / f_int,
             at_bridge: 0.0,
@@ -245,14 +270,13 @@ impl WaveguideString {
             centred_contact: false,
             tension: 1.0,
             length: 1.0,
-            position: 0.5,
-            second_position: 0.5,
+            positions: [0.5; MAX_JUNCTIONS],
             w1: 0.1,
             wm: 0.8,
             match_partial: MATCH_PARTIAL,
             a_disp: 0.0,
             lines: 4.0,
-            damping: [1.0; 3],
+            damping: [1.0; SEGMENTS],
             nut_delta: 0.0,
             pitch_ratio: 1.0,
             nut_window: 1,
@@ -263,17 +287,30 @@ impl WaveguideString {
     /// Note-on: designs the loop for `p` with the exciter's junction at
     /// scaled position `position` (0 = bridge), and clears the state.
     pub fn configure(&mut self, p: &StringParams, position: f64) {
-        self.configure_with_second(p, position, None);
+        self.configure_contacts(p, position, None, None, None);
     }
 
     /// [`WaveguideString::configure`] with a second junction for another
-    /// contact (a damper) at scaled position `second`. The two never share
-    /// a sample: a second contact that would land on the exciter's is
-    /// moved one sample toward the nut (toward the bridge at the nut end),
-    /// so each junction's solve stays independent — the waves between two
-    /// junctions take at least a sample. A string too short to split (one
-    /// of the top notes) gets no second junction.
+    /// contact (a damper) at scaled position `second`.
     pub fn configure_with_second(&mut self, p: &StringParams, position: f64, second: Option<f64>) {
+        self.configure_contacts(p, position, second, None, None);
+    }
+
+    /// The full note-on: the exciter at `position`, optional second
+    /// (damper) and third (fret-buzz barrier) contacts, and the nut's
+    /// termination node (`None`: rigid). No two contacts share a sample: a
+    /// contact that would land on another's is moved one sample along, so
+    /// each junction's solve stays independent — the waves between two
+    /// junctions take at least a sample. A string too short to split (one
+    /// of the top notes) drops the contacts that don't fit.
+    pub fn configure_contacts(
+        &mut self,
+        p: &StringParams,
+        position: f64,
+        second: Option<f64>,
+        third: Option<f64>,
+        termination: Option<Termination>,
+    ) {
         let fs = 1.0 / self.k;
         let f0 = p.f0.max(units::MIN_F0_HZ);
         let b = p.stiffness.max(0.0);
@@ -315,56 +352,80 @@ impl WaveguideString {
             needed - lines,
             w1,
         ) as f32);
+
+        // Place the contacts: each on its own sample of the half loop.
         let half = (lines / 2.0) as usize;
         let at = |x: f64| ((x * half as f64).round() as usize).clamp(1, half - 1);
-        let a = at(position);
-        let second = second.filter(|_| half >= 3).map(|x| {
-            let b = at(x);
-            match b {
-                _ if b != a => b,
-                _ if a + 1 < half => a + 1,
-                _ => a - 1,
+        let mut taken: [Option<usize>; MAX_JUNCTIONS] = [Some(at(position)), None, None];
+        for (role, x) in [(1, second), (2, third)] {
+            let Some(x) = x else { continue };
+            let used = |i: usize, t: &[Option<usize>]| t.contains(&Some(i));
+            let mut i = at(x);
+            // Nearest free sample, nut side first.
+            let mut found = None;
+            for d in 0..half {
+                for c in [i + d, i.wrapping_sub(d)] {
+                    if (1..half).contains(&c) && !used(c, &taken) {
+                        found = Some(c);
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
             }
-        });
-        match second {
-            None => {
-                self.s = [a, 0, half - a];
-                (self.exciter_j, self.second_j) = (0, None);
-            }
-            Some(b) => {
-                let (lo, hi) = (a.min(b), a.max(b));
-                self.s = [lo, hi - lo, half - hi];
-                let first = usize::from(a > b);
-                (self.exciter_j, self.second_j) = (first, Some(1 - first));
-                self.second_position = b as f64 / half as f64;
+            if let Some(c) = found {
+                i = c;
+                taken[role] = Some(i);
             }
         }
+        // Junctions in string order, and which contact each one serves.
+        let mut order: [(usize, usize); MAX_JUNCTIONS] = [(usize::MAX, 0); MAX_JUNCTIONS];
+        let mut count = 0;
+        for (role, t) in taken.iter().enumerate() {
+            if let Some(i) = *t {
+                order[count] = (i, role);
+                count += 1;
+            }
+        }
+        order[..count].sort_unstable();
+        self.count = count;
+        self.roles = [None; MAX_JUNCTIONS];
+        self.s = [0; SEGMENTS];
+        let mut prev = 0;
+        for (j, &(i, role)) in order[..count].iter().enumerate() {
+            self.s[j] = i - prev;
+            prev = i;
+            self.roles[role] = Some(j);
+            self.positions[role] = i as f64 / half as f64;
+        }
+        self.s[count] = half - prev;
+        for role in 0..MAX_JUNCTIONS {
+            if self.roles[role].is_none() {
+                self.positions[role] = self.positions[0];
+            }
+        }
+
+        self.termination = termination
+            .filter(|t| t.mass > 0.0)
+            .map(|t| ModalNode::lumped(t.mass, t.stiffness.max(0.0), t.resistance.max(0.0), fs));
         self.impedance = p.wave_impedance();
         self.tension = p.tension;
         self.length = p.length();
-        self.position = a as f64 / half as f64;
-        if second.is_none() {
-            self.second_position = self.position;
-        }
 
-        self.damping = [1.0; 3];
+        self.damping = [1.0; SEGMENTS];
         self.nut_delta = 0.0;
         self.pitch_ratio = 1.0;
-        self.nut_window = self.s[2];
+        self.nut_window = self.s[count];
         self.interp_work = 0.0;
-        for line in [
-            &mut self.to_junction,
-            &mut self.to_bridge,
-            &mut self.mid_fwd,
-            &mut self.mid_back,
-            &mut self.to_nut,
-            &mut self.from_nut,
-        ] {
+        for line in self.fwd.iter_mut().chain(self.back.iter_mut()) {
             line.reset();
         }
         for j in &mut self.junctions {
             j.clear();
         }
+        self.at_bridge = 0.0;
+        self.nut_out = 0.0;
     }
 
     /// Bank's loss filter for `loss` at this loop's matched partials.
@@ -424,7 +485,7 @@ impl WaveguideString {
         let ratio = if ratio.is_finite() { ratio } else { 1.0 };
         let w = (self.w1 * ratio).clamp(1e-4, 0.9 * PI);
         let wanted = self.lines_needed(w) - self.lines_needed(self.w1);
-        let nut_side = self.s[2];
+        let nut_side = self.s[self.count];
         let lowest = 2.0 - nut_side as f64;
         let highest = (units::max_string_samples(1.0 / self.k) - 3 - nut_side) as f64;
         let delta = wanted.clamp(lowest, highest);
@@ -455,50 +516,50 @@ impl WaveguideString {
 
     /// The exciter junction's actual scaled position after rounding.
     pub fn junction_position(&self) -> f64 {
-        self.position
+        self.positions[Contact::Exciter as usize]
     }
 
     /// The second contact's actual scaled position after rounding (the
     /// exciter's when there is none).
     pub fn second_position(&self) -> f64 {
-        self.second_position
+        self.positions[Contact::Second as usize]
     }
 
     /// Whether the string has a second junction.
     pub fn has_second(&self) -> bool {
-        self.second_j.is_some()
+        self.roles[Contact::Second as usize].is_some()
+    }
+
+    /// Whether the nut is a termination node (not rigid).
+    pub fn has_termination(&self) -> bool {
+        self.termination.is_some()
     }
 
     /// Static stiffness of the string at the exciter, T / (L x (1-x)).
     pub fn point_stiffness(&self) -> f64 {
-        let x = self.position.clamp(0.01, 0.99);
+        let x = self.junction_position().clamp(0.01, 0.99);
         self.tension / (self.length * x * (1.0 - x))
     }
 
     /// Reads the waves arriving at the bridge, the junctions and the nut,
     /// and runs the nut reflection.
     pub fn begin(&mut self) {
-        let [s1, s2, s3] = self.s;
-        self.at_bridge = self.to_bridge.read_int(s1);
-        self.junctions[0].from_left = self.to_junction.read_int(s1);
-        if s2 > 0 {
-            self.junctions[0].from_right = self.mid_back.read_int(s2);
-            self.junctions[1].from_left = self.mid_fwd.read_int(s2);
-            self.junctions[1].from_right = self.from_nut.read_int(s3);
-        } else {
-            self.junctions[0].from_right = self.from_nut.read_int(s3);
+        let n = self.count;
+        let s = self.s;
+        self.at_bridge = self.back[0].read_int(s[0]);
+        for j in 0..n {
+            self.junctions[j].from_left = self.fwd[j].read_int(s[j]);
+            self.junctions[j].from_right = self.back[j + 1].read_int(s[j + 1]);
         }
         let into_nut = if self.nut_delta == 0.0 {
-            self.to_nut.read_int(s3)
+            self.fwd[n].read_int(s[n])
         } else {
             // The line's stored energy counts the `nut_window` newest
             // samples; the read hands on an interpolated one instead of
             // the one leaving the window, and the difference is work the
             // guard is told about (the interpolator itself is passive).
-            let y = self
-                .to_nut
-                .read_lagrange3((s3 as f64 + self.nut_delta) as f32);
-            let leaving = self.to_nut.read_int(self.nut_window);
+            let y = self.fwd[n].read_lagrange3((s[n] as f64 + self.nut_delta) as f32);
+            let leaving = self.fwd[n].read_int(self.nut_window);
             self.interp_work +=
                 self.impedance * self.k * ((y as f64).powi(2) - (leaving as f64).powi(2));
             y
@@ -507,8 +568,24 @@ impl WaveguideString {
         for ap in &mut self.dispersion {
             x = ap.tick(x);
         }
-        // Rigid nut: velocity reflects inverted.
-        self.nut_out = -self.tuning.tick(x);
+        let arriving = self.tuning.tick(x);
+        self.nut_out = match &mut self.termination {
+            // Rigid nut: velocity reflects inverted.
+            None => -arriving,
+            // A node at the nut, solved like a sympathetic string's node:
+            // the string pushes it with R (2 v_in - v_n), and the wave it
+            // sends back is v_n - v_in.
+            Some(node) => {
+                let (a, b) = node.predict();
+                let (_, prev) = node.displacement();
+                let mut ports = ScalarPorts::default();
+                ports.add_wave(arriving as f64, self.impedance, prev, self.k);
+                let (u, f) = ports.solve(a, b);
+                node.commit(f);
+                let v = (u - prev) / (2.0 * self.k);
+                (v - arriving as f64) as f32
+            }
+        };
     }
 
     /// How the junctions' displacement steps for a contact: one step at
@@ -556,26 +633,38 @@ impl WaveguideString {
         }
     }
 
+    /// Contact `c`'s junction as a contact partner, if the string has it.
+    pub fn port(&self, c: Contact) -> Option<ContactPort> {
+        self.roles[c as usize].map(|j| self.port_at(j))
+    }
+
+    /// Force (N, upward) at contact `c`'s junction this sample;
+    /// accumulates; ignored without one.
+    pub fn apply(&mut self, c: Contact, f: f64) {
+        if let Some(j) = self.roles[c as usize] {
+            self.junctions[j].force += f;
+        }
+    }
+
     /// The exciter's junction as a contact partner (see `port_at`).
     pub fn contact_port(&self) -> ContactPort {
-        self.port_at(self.exciter_j)
+        self.port(Contact::Exciter)
+            .expect("the exciter always has a junction")
     }
 
     /// The second contact's junction, if the string has one.
     pub fn second_port(&self) -> Option<ContactPort> {
-        self.second_j.map(|j| self.port_at(j))
+        self.port(Contact::Second)
     }
 
     /// Force (N, upward) at the exciter's junction this sample; accumulates.
     pub fn apply_force(&mut self, f: f64) {
-        self.junctions[self.exciter_j].force += f;
+        self.apply(Contact::Exciter, f);
     }
 
     /// Force (N, upward) at the second junction; ignored without one.
     pub fn apply_second_force(&mut self, f: f64) {
-        if let Some(j) = self.second_j {
-            self.junctions[j].force += f;
-        }
+        self.apply(Contact::Second, f);
     }
 
     /// Velocity wave arriving at the bridge (m/s), for the node solve:
@@ -586,29 +675,22 @@ impl WaveguideString {
 
     /// Writes every line, given the bridge velocity the node solve found.
     pub fn finish(&mut self, v_bridge: f64) {
-        let two = self.s[1] > 0;
-        let [g1, g2, g3] = self.damping;
-        let scatter = |j: &Junction, impedance: f64| {
-            let phi = j.force / (2.0 * impedance);
+        let n = self.count;
+        let g = self.damping;
+        let impedance = self.impedance;
+        self.fwd[0].write(g[0] * (v_bridge - self.at_bridge as f64) as f32);
+        for j in 0..n {
+            let junction = &self.junctions[j];
+            let phi = junction.force / (2.0 * impedance);
             // (continuing toward the nut, continuing toward the bridge)
-            (j.from_left as f64 + phi, j.from_right as f64 + phi)
-        };
-        let (right0, left0) = scatter(&self.junctions[0], self.impedance);
-        self.to_junction
-            .write(g1 * (v_bridge - self.at_bridge as f64) as f32);
-        self.to_bridge.write(g1 * left0 as f32);
-        let toward_nut = if two {
-            let (right1, left1) = scatter(&self.junctions[1], self.impedance);
-            self.mid_fwd.write(g2 * right0 as f32);
-            self.mid_back.write(g2 * left1 as f32);
-            right1
-        } else {
-            right0
-        };
-        self.to_nut.write(g3 * toward_nut as f32);
-        self.from_nut.write(g3 * self.nut_out);
-        let (k, impedance, centred) = (self.k, self.impedance, self.centred_contact);
-        for j in &mut self.junctions[..1 + usize::from(two)] {
+            let right = junction.from_left as f64 + phi;
+            let left = junction.from_right as f64 + phi;
+            self.back[j].write(g[j] * left as f32);
+            self.fwd[j + 1].write(g[j + 1] * right as f32);
+        }
+        self.back[n].write(g[n] * self.nut_out);
+        let (k, centred) = (self.k, self.centred_contact);
+        for j in &mut self.junctions[..n] {
             let v = j.from_left as f64 + j.from_right as f64 + j.force / (2.0 * impedance);
             let next = if centred {
                 j.u_prev + 2.0 * k * v
@@ -622,19 +704,20 @@ impl WaveguideString {
     }
 
     /// Stored energy (J): R k times the squared waves in flight plus the
-    /// nut filters' storage functions.
+    /// nut filters' storage functions, and the termination node's.
     pub fn energy(&self) -> f64 {
-        let [s1, s2, s3] = self.s;
-        let waves = self.to_junction.sum_of_squares(s1)
-            + self.to_bridge.sum_of_squares(s1)
-            + self.mid_fwd.sum_of_squares(s2)
-            + self.mid_back.sum_of_squares(s2)
-            + self.to_nut.sum_of_squares(self.nut_window)
-            + self.from_nut.sum_of_squares(s3);
+        let n = self.count;
+        let mut waves = 0.0;
+        for i in 0..n {
+            waves += self.fwd[i].sum_of_squares(self.s[i]) + self.back[i].sum_of_squares(self.s[i]);
+        }
+        waves +=
+            self.fwd[n].sum_of_squares(self.nut_window) + self.back[n].sum_of_squares(self.s[n]);
         let filters = self.loss.energy()
             + self.dispersion.iter().map(|ap| ap.storage()).sum::<f64>()
             + self.tuning.storage();
-        self.impedance * self.k * (waves + filters)
+        let node = self.termination.as_ref().map_or(0.0, |t| t.energy());
+        self.impedance * self.k * (waves + filters) + node
     }
 }
 
@@ -680,6 +763,45 @@ mod tests {
             if i >= 10 && i % 480 == 10 {
                 assert!(e < window_peak, "sample {i}: {e} >= {window_peak}");
                 window_peak = e;
+            }
+            last = e;
+        }
+    }
+
+    /// Three contacts get three distinct junctions in string order (a
+    /// collision moves one a sample along), and a rigid-bridge loop with a
+    /// termination node at the nut and forces at all three stays passive.
+    #[test]
+    fn three_contacts_and_a_termination_stay_passive() {
+        let mut s = WaveguideString::new(48_000.0);
+        let term = Termination {
+            mass: 0.004,
+            stiffness: 3e5,
+            resistance: 3.0,
+        };
+        s.configure_contacts(
+            &params(110.0, 0.0005),
+            0.2,
+            Some(0.2),
+            Some(0.9),
+            Some(term),
+        );
+        assert!(s.has_termination());
+        let ports = [Contact::Exciter, Contact::Second, Contact::Third].map(|c| s.port(c));
+        assert!(ports.iter().all(|p| p.is_some()));
+        assert!(s.second_position() != s.junction_position());
+        let mut last = f64::INFINITY;
+        for i in 0..48_000 {
+            s.begin();
+            if i < 10 {
+                s.apply(Contact::Exciter, 0.1);
+                s.apply(Contact::Second, -0.05);
+                s.apply(Contact::Third, 0.02);
+            }
+            s.finish(0.0);
+            let e = s.energy();
+            if i >= 10 {
+                assert!(e <= last * (1.0 + 1e-7), "sample {i}: {e} > {last}");
             }
             last = e;
         }

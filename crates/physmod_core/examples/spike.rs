@@ -148,6 +148,9 @@ fn note(
         },
         secondary: true,
         damper: None,
+        termination: None,
+        buzz: None,
+        secondary_stiffness: 1.0,
     }
 }
 

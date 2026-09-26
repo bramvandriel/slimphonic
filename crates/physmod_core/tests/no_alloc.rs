@@ -58,6 +58,9 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
         secondary_share: 0.1,
         secondary: true,
         damper: None,
+        termination: None,
+        buzz: None,
+        secondary_stiffness: 1.0,
     }
 }
 
@@ -174,6 +177,8 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.set_param_at(params::RESONANCE_RANGE, 2.0, 5);
             inst.set_param_at(params::AUTO_STRETCH, 1.0, 6);
             inst.set_param_at(params::WOUND_BELOW, 50.0, 7);
+            inst.set_param_at(params::TERMINATION, 2.0, 8);
+            inst.set_param_at(params::AGE, 0.8, 9);
         }
         if block == 50 {
             inst.set_param_at(params::ROOT, 40.0, 0);

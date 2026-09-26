@@ -43,7 +43,40 @@ use crate::params::{self, kv, sym, ParamValues};
 use crate::playability::{self, BowModel};
 use crate::sympathetic::{self, Glide};
 use crate::units;
+use crate::waveguide_string::Termination;
 use crate::xorshift::XorShift64Star;
+
+/// The *Termination* presets (plan 17C): a fingertip (4 g of flesh, a
+/// soft spring, lossy) and, fretted, a fret's stiff spring under it.
+const STOP_MASS_KG: f64 = 0.004;
+const STOP_STIFFNESS_N_PER_M: f64 = 3e5;
+const FRET_STIFFNESS_N_PER_M: f64 = 3e6;
+const FLESH_RESISTANCE: f64 = 3.0;
+/// Where the fret that buzzes sits: one fret (5.6 % of the string) short
+/// of the stopping fret at the nut end.
+const BUZZ_POSITION: f64 = 0.85;
+/// *Age* (plan 4.6): the largest unison drift of an excited string and of
+/// a sympathetic or background one (cents), how much it dulls and
+/// shortens the strings, and the false beats' stiffness jitter (above Age
+/// 0.5).
+const AGE_DRIFT_CENTS: f64 = 15.0;
+const AGE_OTHER_DRIFT_CENTS: f64 = 8.0;
+const AGE_DULLING: f64 = 0.4;
+const AGE_SHORTENING: f64 = 0.25;
+const AGE_JITTER: f64 = 0.2;
+
+/// A fixed number in -1..1 for (key, slot, what): Age's per-key drift is
+/// the same on every render (plan 4.6: seeded from the note and string,
+/// not the note-on counter).
+pub fn age_draw(key: i64, slot: usize, what: u64) -> f64 {
+    let mut x = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (slot as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ what.wrapping_mul(0x1656_67B1_9E37_79F9);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 29;
+    (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+}
 
 /// The pedal thump's peak force into the body (N) at the default
 /// Mechanics: -30 dB re the Init note (measured, test
@@ -413,6 +446,8 @@ pub struct Instrument {
     bg_tuned: Option<(usize, f64, [f64; 6])>,
     /// The pedal's thump (plan 19.12).
     thump: Thump,
+    /// Set by `reset`: the next sub-block snaps the smoothers first.
+    snap_pending: bool,
     /// Note-ons since `activate` or the last transport start: seeds each
     /// note's vibrato error.
     note_counter: u64,
@@ -474,6 +509,7 @@ impl Instrument {
             bg_rate: 0.0,
             bg_tuned: None,
             thump: Thump::new(sample_rate),
+            snap_pending: false,
             note_counter: 0,
             detached: [false; 2 * kv::COUNT],
             voices: [Voice::default(); MAX_VOICES],
@@ -568,8 +604,9 @@ impl Instrument {
             get(sym::P),
             get(sym::Q),
         );
-        sympathetic::blended(base, ratio, p.get(params::BLEND), tuning)
-            .clamp(units::MIN_F0_HZ, 0.2 * self.sample_rate)
+        (sympathetic::blended(base, ratio, p.get(params::BLEND), tuning)
+            * self.age_other_drift(i as i64, 3))
+        .clamp(units::MIN_F0_HZ, 0.2 * self.sample_rate)
     }
 
     /// Sympathetic string `i`'s spec at pitch `f0`: its own Damping,
@@ -588,8 +625,8 @@ impl Instrument {
                     params::stiffness_from_knob(p.get(params::STIFFNESS)),
                     p.get(params::STIFFNESS_SLOPE),
                 ),
-                t60: get(sym::DAMPING),
-                brightness: get(sym::BRIGHTNESS),
+                t60: get(sym::DAMPING) * self.age_t60(),
+                brightness: get(sym::BRIGHTNESS) * self.age_brightness(),
                 bend_range: defaults::BEND_RANGE_ST,
             },
             distance_m: get(sym::DISTANCE),
@@ -697,7 +734,18 @@ impl Instrument {
         self.mechanics_counter = 0;
         self.note_counter = 0;
         self.sub_phase = 0;
+        self.bowing = false;
+        self.clock = 0;
+        self.last_note_event = 0;
+        self.follow_pending = false;
+        self.follow_base = None;
         self.snap_smoothing();
+        // The host's warm-up contract: a reset right after a block played
+        // with default params may be followed by the project's values as
+        // events in the next block; those land before its first sub-block,
+        // and the smoothers snap to them instead of gliding from the
+        // defaults.
+        self.snap_pending = true;
     }
 
     fn snap_smoothing(&mut self) {
@@ -707,6 +755,14 @@ impl Instrument {
         }
         self.gain = db_to_gain(self.params.get(params::OUTPUT));
         self.gain_target = self.gain;
+        self.bow_knobs = [
+            self.params.get(params::BOW_FORCE),
+            self.params.get(params::BOW_SPEED),
+        ];
+        self.bg_root = self.params.get(params::ROOT).round();
+        self.bg_target = self.bg_root;
+        self.bg_rate = 0.0;
+        self.bg_tuned = None;
         self.tuning = self.params.get(params::TUNING);
         self.bend = self.bend_target;
     }
@@ -880,12 +936,16 @@ impl Instrument {
         let kind = self.exciter_kind();
         let f0 = units::midi_to_hz(key as f64 + p.get(params::TUNING) + self.stretch(key as f64))
             .max(units::MIN_F0_HZ);
-        let (wound_b, wound_t60) = self.winding(key);
+        let (wound_b, _) = self.winding(key);
         let dynamics = p.get(params::DYNAMICS);
         let strength = velocity.clamp(0.0, 1.0);
         let lean = strength - REFERENCE_VELOCITY;
         let factor = |pair: usize| self.key_vel_factor(pair, key, strength);
-        let (damping_factor, brightness_factor) = (factor(kv::DAMPING), factor(kv::BRIGHTNESS));
+        // The note's own leans on Damping and Brightness: Key/Vel, a wound
+        // string, Age's dead strings. Held notes keep them (`NoteExtras`).
+        let (_, wound_t60) = self.winding(key);
+        let damping_factor = factor(kv::DAMPING) * wound_t60 * self.age_t60();
+        let brightness_factor = factor(kv::BRIGHTNESS) * self.age_brightness();
         let string = StringParams {
             f0,
             tension: defaults::TENSION_N,
@@ -895,7 +955,7 @@ impl Instrument {
                 params::stiffness_from_knob(p.get(params::STIFFNESS)),
                 p.get(params::STIFFNESS_SLOPE),
             ) * wound_b,
-            t60: p.get(params::DAMPING) * damping_factor * wound_t60,
+            t60: p.get(params::DAMPING) * damping_factor,
             brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         };
@@ -1028,7 +1088,16 @@ impl Instrument {
         // unison micro-spread (0.7 cents, +-3 % strength) on top, and the
         // una corda pedal leaves a hammer's third string unstruck.
         let n = self.string_count();
-        let (detune_cents, mut strength) = defaults::unison(n);
+        let (mut detune_cents, mut strength) = defaults::unison(n);
+        // Age's unison drift (plan 4.6), fixed per key and string.
+        let age = p.get(params::AGE);
+        if age > 0.0 {
+            for (s, d) in detune_cents.iter_mut().enumerate().take(n) {
+                *d += AGE_DRIFT_CENTS * age * age_draw(key as i64, s, 1);
+            }
+        }
+        let secondary_stiffness =
+            1.0 + AGE_JITTER * ((age - 0.5) / 0.5).clamp(0.0, 1.0) * age_draw(key as i64, 0, 2);
         if self.una_corda && kind == ExciterKind::Hammer && n == MAX_STRINGS {
             strength[MAX_STRINGS - 1] = 0.0;
         }
@@ -1048,6 +1117,9 @@ impl Instrument {
             secondary_share: share,
             secondary: high,
             damper: Some(damper),
+            termination: self.termination(),
+            buzz: self.buzz(),
+            secondary_stiffness,
         };
         let extras = NoteExtras {
             kind,
@@ -1073,7 +1145,7 @@ impl Instrument {
         let get = |base: u32| p.get(params::slot_param(base, s));
         let pitch = key as f64 + get(params::TUNING);
         let f0 = units::midi_to_hz(pitch + self.stretch(pitch)).max(units::MIN_F0_HZ);
-        let (wound_b, wound_t60) = self.winding(key);
+        let (wound_b, _) = self.winding(key);
         StringParams {
             f0,
             tension: defaults::TENSION_N,
@@ -1083,7 +1155,7 @@ impl Instrument {
                 params::stiffness_from_knob(get(params::STIFFNESS)),
                 p.get(params::STIFFNESS_SLOPE),
             ) * wound_b,
-            t60: get(params::DAMPING) * damping_factor * wound_t60,
+            t60: get(params::DAMPING) * damping_factor,
             brightness: (get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         }
@@ -1187,6 +1259,46 @@ impl Instrument {
         )
     }
 
+    /// Age's dead strings (plan 4.6): T60 and Brightness factors.
+    fn age_t60(&self) -> f64 {
+        1.0 - AGE_SHORTENING * self.params.get(params::AGE)
+    }
+
+    fn age_brightness(&self) -> f64 {
+        1.0 - AGE_DULLING * self.params.get(params::AGE)
+    }
+
+    /// Age's drift of sympathetic or background string `which` (a ratio).
+    fn age_other_drift(&self, which: i64, salt: u64) -> f64 {
+        let age = self.params.get(params::AGE);
+        if age <= 0.0 {
+            return 1.0;
+        }
+        let cents = AGE_OTHER_DRIFT_CENTS * age * age_draw(which, 0, salt);
+        2f64.powf(cents / 1200.0)
+    }
+
+    /// The nut's termination node for the *Termination* pill (plan 17C).
+    fn termination(&self) -> Option<Termination> {
+        let p = &self.params;
+        let fret = match p.get(params::TERMINATION).round() as i64 {
+            1 => 0.0,
+            2 => FRET_STIFFNESS_N_PER_M * p.get(params::FRET_STIFFNESS),
+            _ => return None,
+        };
+        Some(Termination {
+            mass: STOP_MASS_KG * p.get(params::STOP_MASS),
+            stiffness: STOP_STIFFNESS_N_PER_M * p.get(params::STOP_STIFFNESS) + fret,
+            resistance: FLESH_RESISTANCE,
+        })
+    }
+
+    /// The fret-buzz barrier (Fretted only): position and gap (m).
+    fn buzz(&self) -> Option<(f64, f64)> {
+        (self.params.get(params::TERMINATION).round() as i64 == 2)
+            .then(|| (BUZZ_POSITION, self.params.get(params::BUZZ) * 1e-3))
+    }
+
     /// The Auto-stretch offset (semitones) at `key`, 0 when it is off.
     fn stretch(&self, key: f64) -> f64 {
         if self.params.get(params::AUTO_STRETCH) < 0.5 {
@@ -1247,7 +1359,9 @@ impl Instrument {
                 let steps = i.round() as i64;
                 let (n, d) = params::JUST_RATIOS[steps.rem_euclid(12) as usize];
                 let just = root_hz * n as f64 / d as f64 * 2f64.powi(steps.div_euclid(12) as i32);
-                *f = tempered * (just / tempered).powf(blend);
+                *f = tempered
+                    * (just / tempered).powf(blend)
+                    * self.age_other_drift(key.round() as i64, 4);
             }
             let bank = BankParams {
                 t60: p.get(params::BG_DAMPING),
@@ -1568,6 +1682,10 @@ impl Instrument {
                 next += 1;
             }
             if self.sub_phase == 0 {
+                if self.snap_pending {
+                    self.snap_pending = false;
+                    self.snap_smoothing();
+                }
                 self.sub_block();
             }
             self.sub_phase = (self.sub_phase + 1) % SUB_BLOCK;

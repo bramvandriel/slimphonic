@@ -14,6 +14,7 @@
 
 use crate::bridge::{self, ModalNode, PortSums, ScalarPorts, Segment, StringScale, Template};
 use crate::energy::RunawayGuard;
+use crate::exciters::barrier::Barrier;
 use crate::exciters::bow::{BowStats, ElastoPlasticBow, FrictionParams, TableBow};
 use crate::exciters::damper::{Damper, DamperParams};
 use crate::exciters::hammer::{CommutedHammer, Hammer, HammerParams};
@@ -21,7 +22,7 @@ use crate::exciters::plectrum::{Plectrum, PlectrumParams, RaisedCosinePluck};
 use crate::exciters::ContactPort;
 use crate::fdtd_string::{FdtdString, StringParams};
 use crate::spread::Spread;
-use crate::waveguide_string::WaveguideString;
+use crate::waveguide_string::{Contact, Termination, WaveguideString};
 
 /// Voice slots: the instrument's 16 voices plus as many again for stolen
 /// voices that are still fading out, so even a 16-note chord landing on
@@ -132,6 +133,15 @@ pub struct NoteSpec {
     pub secondary: bool,
     /// The damper object (plan 17B), waveguide strings only.
     pub damper: Option<DamperSpec>,
+    /// The nut's termination node (plan 17C; `None`: a rigid nut),
+    /// waveguide strings only, on both polarisations.
+    pub termination: Option<Termination>,
+    /// The fret-buzz barrier (plan 19.13): scaled position from the bridge
+    /// and gap (m), under the primary polarisation.
+    pub buzz: Option<(f64, f64)>,
+    /// The second polarisation's stiffness relative to the primary's (Age's
+    /// false beats, plan 4.6 / 19.16).
+    pub secondary_stiffness: f64,
 }
 
 /// A note's damper: its knobs and where it sits (scaled from the bridge).
@@ -154,6 +164,7 @@ impl NoteSpec {
             p.bend_range,
             self.position,
             self.secondary_share,
+            self.secondary_stiffness,
         ]
         .iter()
         .chain(self.detune_cents.iter())
@@ -288,6 +299,8 @@ struct StringSlot {
     model: StringModel,
     spread: Spread,
     exciter: Exciter,
+    /// The fret under the primary polarisation, when fretted and buzzing.
+    barrier: Option<Barrier>,
     /// The damper's pads on the (primary, secondary) polarisation: a
     /// pressing felt grips the string in both planes, and one contact along
     /// a single direction would leave the other combination ringing.
@@ -348,6 +361,7 @@ impl StringSlot {
             },
             exciter: Exciter::None,
             damper: [None; 2],
+            barrier: None,
             stroke: [1.0, 0.0],
             detune: 1.0,
             port_c: 0.0,
@@ -698,13 +712,30 @@ impl Engine {
                     }
                 }
             }
+            let buzz = note.buzz.filter(|_| slot.model == StringModel::Waveguide);
             if slot.model == StringModel::Waveguide {
-                slot.wave.configure_with_second(&p, note.position, second);
+                slot.wave.configure_contacts(
+                    &p,
+                    note.position,
+                    second,
+                    buzz.map(|b| b.0),
+                    note.termination,
+                );
             }
+            slot.barrier = buzz
+                .filter(|_| slot.wave.port(Contact::Third).is_some())
+                .map(|b| Barrier::new(b.1));
             slot.has_secondary = note.secondary;
             if note.secondary {
+                let q = StringParams {
+                    stiffness: p.stiffness * note.secondary_stiffness.max(0.0),
+                    ..p
+                };
+                let termination = note
+                    .termination
+                    .filter(|_| slot.model == StringModel::Waveguide);
                 slot.secondary
-                    .configure_with_second(&p, note.position, second);
+                    .configure_contacts(&q, note.position, second, None, termination);
                 // The second polarisation shares its exciter's stroke, so
                 // its junction steps the way the primary's point does.
                 slot.secondary
@@ -923,6 +954,16 @@ impl Engine {
         self.kill_voice(voice);
     }
 
+    /// Slaps against the fret so far, over the voice's strings (fret buzz,
+    /// plan 19.13).
+    pub fn buzz_contacts(&self, voice: usize) -> u32 {
+        self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS]
+            .iter()
+            .filter(|s| s.active)
+            .filter_map(|s| s.barrier.map(|b| b.contacts()))
+            .sum()
+    }
+
     /// Whether the voice's damper is down on its string.
     pub fn damper_pressed(&self, voice: usize) -> bool {
         self.strings[voice * MAX_STRINGS].damper[0].is_some_and(|d| d.is_pressed())
@@ -1113,6 +1154,15 @@ impl Engine {
     /// allocates.
     pub fn reset(&mut self) {
         self.reset_state();
+        // Nothing of what played before carries into the next render: the
+        // guards' balances and the retirement bookkeeping start over (the
+        // trip counters are readouts and stay).
+        for guard in &mut self.guards {
+            guard.reset(0.0);
+        }
+        self.quiet_blocks = [0; MAX_VOICES];
+        self.ring_power = [0.0; MAX_VOICES];
+        self.ring_peak = [0.0; MAX_VOICES];
         self.note_counter = 0;
         self.seed_counter = 0;
         self.guard_phase = 0;
@@ -1229,6 +1279,14 @@ impl Engine {
                 if f != 0.0 {
                     guard.add_work(-k * f * (q.v_free - q.zeta_v * f));
                     slot.wave.apply_second_force(-f);
+                }
+            }
+            if let (Some(barrier), Some(q)) = (&mut slot.barrier, slot.wave.port(Contact::Third)) {
+                // The fret pushes the string back up.
+                let f = barrier.step(&q, k);
+                if f != 0.0 {
+                    guard.add_work(k * f * (q.v_free + q.zeta_v * f));
+                    slot.wave.apply(Contact::Third, f);
                 }
             }
             if let (Some(damper), Some(q)) = (&mut slot.damper[1], slot.secondary.second_port()) {

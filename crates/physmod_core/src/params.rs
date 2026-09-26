@@ -191,6 +191,21 @@ pub const STIFFNESS_SLOPE: u32 = STRING_0 + 33;
 /// 0 = none.
 pub const WOUND_BELOW: u32 = STRING_0 + 34;
 
+/// *Age* (plan 4.6): old strings — unison drift, dull and short-lived
+/// strings, false beats. The string half; the body half is phase 4.
+pub const AGE: u32 = 8;
+/// *Termination* (plan 17C): the nut end is Open (rigid), Fingered (a
+/// fingertip's flesh) or Fretted (a finger pressing onto a fret); the
+/// Workshop scales each preset's mass and stiffnesses.
+pub const TERMINATION: u32 = STRING_0 + 35;
+pub const TERMINATION_LABELS: &[&str] = &["Open", "Fingered", "Fretted"];
+pub const STOP_MASS: u32 = STRING_0 + 36;
+pub const STOP_STIFFNESS: u32 = STRING_0 + 37;
+pub const FRET_STIFFNESS: u32 = STRING_0 + 38;
+/// The fret-buzz barrier's gap below the string (Fretted only, plan
+/// 19.13).
+pub const BUZZ: u32 = STRING_0 + 39;
+
 /// Excited-string slot `slot`'s copy of a String-row parameter (`base` is
 /// slot 0's id: [`TUNING`], [`DAMPING`], [`BRIGHTNESS`], [`STIFFNESS`]).
 pub const fn slot_param(base: u32, slot: usize) -> u32 {
@@ -433,6 +448,26 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(VIB_ERROR, "Vib error", (0.0, 1.0), 0.2, "", false),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
     ParamSpec::choice(STRINGS, "Strings", STRINGS_LABELS, 0.0),
+    ParamSpec::knob(AGE, "Age", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::choice(TERMINATION, "Termination", TERMINATION_LABELS, 0.0),
+    ParamSpec::knob(STOP_MASS, "Stop mass", (0.25, 4.0), 1.0, "x", true),
+    ParamSpec::knob(
+        STOP_STIFFNESS,
+        "Stop stiffness",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        FRET_STIFFNESS,
+        "Fret stiffness",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(BUZZ, "Buzz gap", (0.1, 2.0), 0.3, "mm", false),
     ParamSpec::choice(
         RESONANCE_RANGE,
         "Resonance range",
