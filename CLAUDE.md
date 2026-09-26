@@ -187,7 +187,7 @@ Three layers, cleanly separated:
      write physically landed last.
    - Owns the master mix, per-track routing graph (any track can route
      to any other, 1-to-N fan-out — resolved as a topological sort each
-     block, see `mix_callback`'s own comment on why), transport, and the
+     block, see `plan_routing`'s own comment on why), transport, and the
      oversampled hard-clip on the master bus (`oversampling.rs` — clips
      at a higher rate than the output, then filters back down, so the
      clip's own harmonics don't fold back as aliasing). The output stream
@@ -323,8 +323,8 @@ mechanism (see `plans/D.Automation.md` for the full design):
   atomics, which is how this used to work), a track's own instrument
   slot, one of its own insert-effect-chain slots, or one of Master's own
   — discoverable via `parameters::list_parameters` and resolved on the
-  audio thread by `audio::mix_callback`'s own automation-evaluation
-  pass. Several automation tracks targeting the same parameter *sum*,
+  audio thread by `audio::apply_track_automation`, one phase of
+  `mix_callback`. Several automation tracks targeting the same parameter *sum*,
   then hard-clip — never last-write-wins.
 - **The user's input wins over automation for the rest of the pass**
   (`automation_override.rs`): once the user moves a parameter,

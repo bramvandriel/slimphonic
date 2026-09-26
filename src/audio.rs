@@ -131,7 +131,7 @@ pub(crate) struct EngineShared {
     /// The Browser's sample-audition voice.
     preview: PreviewPlayer,
     /// Whether the top bar's metronome toggle is on -- clicked on every
-    /// beat while playing (`mix_callback`'s own scan), independent of
+    /// beat while playing (`render_metronome`'s scan), independent of
     /// the count-in below.
     metronome_enabled: AtomicBool,
     /// A pre-roll count-in in progress: nonzero while one bar's worth of
@@ -1403,11 +1403,6 @@ fn apply_track_automation(
         song_pos_beats,
         ..
     } = *clock;
-    // Track-bound automation, evaluated once per block while playing (a
-    // stopped transport shouldn't fight a manual knob edit). Several
-    // tracks targeting one parameter *sum*, then clamp to 0..100%, in
-    // track-list order for determinism; the percent is scaled into the
-    // target's range.
     if let Some(automation_tracks) = automation_tracks.current() {
         if is_playing {
             let writes = &mut routing_scratch.automation_writes;

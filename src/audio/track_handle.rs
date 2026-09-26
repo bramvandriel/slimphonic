@@ -62,7 +62,7 @@ pub struct TrackHandle {
     /// channel: the mixer paints these behind the Pan (left) and Gain
     /// (right) knobs respectively, so a genuinely stereo signal reads as
     /// two independent meters instead of one combined one. Mono output
-    /// devices (`out_channels < 2` in `mix_callback`) publish the same
+    /// devices (`out_channels < 2` in `render_tracks`) publish the same
     /// combined reading to both.
     pub(super) level_l_dbfs_bits: AtomicU32,
     pub(super) level_r_dbfs_bits: AtomicU32,
