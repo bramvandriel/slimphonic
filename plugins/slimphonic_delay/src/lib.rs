@@ -15,7 +15,7 @@
 //! declared in Time, Feedback, Filter, Character, Output order.
 //!
 //! Main-thread callbacks (`state_load`, `params.*`) touch only the param
-//! atomics; the DSP state is the audio thread's alone (see `PluginInstance`).
+//! atomics; the DSP state is the audio thread's alone (see `Instance`).
 
 mod dsp;
 
@@ -23,8 +23,10 @@ use biquad::{
     Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, MAX_LOWPASS_HIGHPASS_Q,
 };
 use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+};
 use dsp::{soft_clip, DelayLine, Diffuser, Lfo};
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 
 // Musical divisions, parameter identity, defaults
@@ -46,24 +48,15 @@ const DIVISIONS: &[(&str, f32)] = &[
     ("1/16", 0.25),
     ("1/16T", 1.0 / 6.0),
 ];
-const DEFAULT_DIVISION_INDEX: f64 = 8.0; // "1/8"
 
 const TIME_MIN_MS: f64 = 1.0;
 const TIME_MAX_MS: f64 = 2000.0;
-const DEFAULT_TIME_MS: f64 = 350.0;
-const FEEDBACK_MIN_PCT: f64 = 0.0;
-const FEEDBACK_MAX_PCT: f64 = 100.0;
-const DEFAULT_FEEDBACK_PCT: f64 = 35.0;
 const LOW_CUT_MIN_HZ: f64 = 20.0;
 const LOW_CUT_MAX_HZ: f64 = 2000.0;
-const DEFAULT_LOW_CUT_HZ: f64 = 20.0; // effectively off
 const HIGH_CUT_MIN_HZ: f64 = 500.0;
 const HIGH_CUT_MAX_HZ: f64 = 20_000.0;
-const DEFAULT_HIGH_CUT_HZ: f64 = 20_000.0; // effectively off
 const MOD_RATE_MIN_HZ: f64 = 0.02;
 const MOD_RATE_MAX_HZ: f64 = 8.0;
-const DEFAULT_MOD_RATE_HZ: f64 = 0.4;
-const DEFAULT_MIX_PCT: f64 = 30.0;
 
 /// Every parameter, in `clap.params` order, grouped Time, Feedback,
 /// Filter, Character, Output. Never reorder once shipped (`clap.state`
@@ -85,15 +78,40 @@ const PARAM_DIFFUSION: u32 = 13;
 const PARAM_MIX: u32 = 14;
 const TOTAL_PARAM_COUNT: u32 = 15;
 
-/// Ids are already a dense `0..TOTAL_PARAM_COUNT` range, so this is the
-/// identity guarded by range, kept named so every call site agrees.
-fn param_id_at_index(index: u32) -> Option<u32> {
-    if index < TOTAL_PARAM_COUNT {
-        Some(index)
-    } else {
-        None
-    }
-}
+/// Every parameter in id order: name, module, range and default, the one
+/// table `clap.params` and the initial values read.
+static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
+    // Synced by default.
+    ParamSpec::in_module("Time", "Sync", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::in_module("Time", "Time L", TIME_MIN_MS, TIME_MAX_MS, 350.0),
+    ParamSpec::in_module("Time", "Time R", TIME_MIN_MS, TIME_MAX_MS, 350.0),
+    // Default index 8 is "1/8".
+    ParamSpec::in_module("Time", "Div L", 0.0, (DIVISIONS.len() - 1) as f64, 8.0).stepped(),
+    ParamSpec::in_module("Time", "Div R", 0.0, (DIVISIONS.len() - 1) as f64, 8.0).stepped(),
+    ParamSpec::in_module("Feedback", "Feedback L", 0.0, 100.0, 35.0),
+    ParamSpec::in_module("Feedback", "Feedback R", 0.0, 100.0, 35.0),
+    ParamSpec::in_module("Feedback", "Ping-Pong", 0.0, 1.0, 0.0).stepped(),
+    // Both cuts default to effectively off.
+    ParamSpec::in_module("Filter", "Low Cut", LOW_CUT_MIN_HZ, LOW_CUT_MAX_HZ, 20.0),
+    ParamSpec::in_module(
+        "Filter",
+        "High Cut",
+        HIGH_CUT_MIN_HZ,
+        HIGH_CUT_MAX_HZ,
+        20_000.0,
+    ),
+    ParamSpec::in_module("Character", "Drive", 0.0, 100.0, 0.0),
+    ParamSpec::in_module(
+        "Character",
+        "Mod Rate",
+        MOD_RATE_MIN_HZ,
+        MOD_RATE_MAX_HZ,
+        0.4,
+    ),
+    ParamSpec::in_module("Character", "Mod Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("Character", "Diffusion", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("Output", "Mix", 0.0, 100.0, 30.0),
+];
 
 // Plugin state
 
@@ -172,10 +190,16 @@ struct Shared {
     mix_pct: AtomicF32,
 }
 
-impl Shared {
+impl PluginParams for Shared {
+    const COUNT: u32 = TOTAL_PARAM_COUNT;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        PARAM_SPECS.get(id as usize).cloned()
+    }
+
     /// Applies one `clap.params` value change, shared by the in-block
     /// event stream and `params.flush`.
-    fn apply_param_value(&self, param_id: u32, value: f64) {
+    fn set_value(&self, param_id: u32, value: f64) {
         match param_id {
             PARAM_SYNC => self.sync.set(value as f32),
             PARAM_TIME_L_MS => self.time_l_ms.set(value as f32),
@@ -196,7 +220,7 @@ impl Shared {
         }
     }
 
-    fn param_value(&self, param_id: u32) -> Option<f64> {
+    fn value(&self, param_id: u32) -> Option<f64> {
         Some(match param_id {
             PARAM_SYNC => self.sync.get() as f64,
             PARAM_TIME_L_MS => self.time_l_ms.get() as f64,
@@ -216,9 +240,38 @@ impl Shared {
             _ => return None,
         })
     }
+
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Some(match id {
+            PARAM_SYNC => {
+                if value >= 0.5 {
+                    "Synced".to_string()
+                } else {
+                    "Free".to_string()
+                }
+            }
+            PARAM_TIME_L_MS | PARAM_TIME_R_MS => format!("{value:.0} ms"),
+            PARAM_DIVISION_L | PARAM_DIVISION_R => {
+                let index = (value.round() as usize).min(DIVISIONS.len() - 1);
+                DIVISIONS[index].0.to_string()
+            }
+            PARAM_FEEDBACK_L | PARAM_FEEDBACK_R | PARAM_DRIVE | PARAM_MOD_DEPTH
+            | PARAM_DIFFUSION | PARAM_MIX => format!("{value:.0}%"),
+            PARAM_PING_PONG => {
+                if value >= 0.5 {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            PARAM_LOW_CUT_HZ | PARAM_HIGH_CUT_HZ => format!("{value:.0} Hz"),
+            PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
+            _ => return None,
+        })
+    }
 }
 
-/// What only the audio-thread callbacks touch (see `audio_of`).
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f64,
     /// The last tempo seen from the transport, kept across blocks so Sync
@@ -411,107 +464,80 @@ impl AudioState {
     }
 }
 
-/// The instance behind `plugin_data`, split by who may touch what. No
-/// `&mut PluginInstance` is ever formed.
-struct PluginInstance {
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
-}
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`).
+type Plugin = Instance<Shared, AudioState>;
 
-// SAFETY: `shared` is atomics only. `audio` is only ever dereferenced through
-// `audio_of`, and only from `process` and `reset` (audio thread) or
-// `activate`/`deactivate`/`destroy` (main thread, while no processing can
-// happen); CLAP never runs two of those at once, so at most one
-// `&mut AudioState` exists. The main-thread callbacks that may run alongside
-// `process` (`params.*`, `state.*`) read and write only `shared`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
-impl PluginInstance {
-    fn new() -> Self {
-        // A placeholder rate; real sizing happens in `activate()`.
-        let sample_rate = 48_000.0f32;
-        Self {
-            shared: Shared {
-                // Matches `PARAM_SYNC`'s own `default_value` in `params_
-                // get_info` — synced by default.
-                sync: AtomicF32::new(1.0),
-                time_l_ms: AtomicF32::new(DEFAULT_TIME_MS as f32),
-                time_r_ms: AtomicF32::new(DEFAULT_TIME_MS as f32),
-                division_l: AtomicF32::new(DEFAULT_DIVISION_INDEX as f32),
-                division_r: AtomicF32::new(DEFAULT_DIVISION_INDEX as f32),
-                feedback_l_pct: AtomicF32::new(DEFAULT_FEEDBACK_PCT as f32),
-                feedback_r_pct: AtomicF32::new(DEFAULT_FEEDBACK_PCT as f32),
-                ping_pong: AtomicF32::new(0.0),
-                low_cut_hz: AtomicF32::new(DEFAULT_LOW_CUT_HZ as f32),
-                high_cut_hz: AtomicF32::new(DEFAULT_HIGH_CUT_HZ as f32),
-                drive_pct: AtomicF32::new(0.0),
-                mod_rate_hz: AtomicF32::new(DEFAULT_MOD_RATE_HZ as f32),
-                mod_depth_pct: AtomicF32::new(0.0),
-                diffusion_pct: AtomicF32::new(0.0),
-                mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
-            },
-            audio: UnsafeCell::new(AudioState {
-                sample_rate: sample_rate as f64,
-                tempo_bpm: 120.0,
-                // Started 90° apart for a little stereo width in the wobble.
-                left: Channel::new(sample_rate, 0.0),
-                right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
-                mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
-            }),
-        }
-    }
+fn new_instance(host: *const ClapHost) -> Plugin {
+    // A placeholder rate; real sizing happens in `activate()`.
+    let sample_rate = 48_000.0f32;
+    let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
+    Instance::new(
+        host,
+        Shared {
+            sync: default(PARAM_SYNC),
+            time_l_ms: default(PARAM_TIME_L_MS),
+            time_r_ms: default(PARAM_TIME_R_MS),
+            division_l: default(PARAM_DIVISION_L),
+            division_r: default(PARAM_DIVISION_R),
+            feedback_l_pct: default(PARAM_FEEDBACK_L),
+            feedback_r_pct: default(PARAM_FEEDBACK_R),
+            ping_pong: default(PARAM_PING_PONG),
+            low_cut_hz: default(PARAM_LOW_CUT_HZ),
+            high_cut_hz: default(PARAM_HIGH_CUT_HZ),
+            drive_pct: default(PARAM_DRIVE),
+            mod_rate_hz: default(PARAM_MOD_RATE_HZ),
+            mod_depth_pct: default(PARAM_MOD_DEPTH),
+            diffusion_pct: default(PARAM_DIFFUSION),
+            mix_pct: default(PARAM_MIX),
+        },
+        AudioState {
+            sample_rate: sample_rate as f64,
+            tempo_bpm: 120.0,
+            // Started 90° apart for a little stereo width in the wobble.
+            left: Channel::new(sample_rate, 0.0),
+            right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
+            mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+        },
+    )
 }
 
 /// Test conveniences over the split state: the tests drive the DSP
 /// directly, without the C ABI.
 #[cfg(test)]
+struct PluginInstance(Plugin);
+
+#[cfg(test)]
 impl PluginInstance {
-    fn apply_param_value(&self, param_id: u32, value: f64) {
-        self.shared.apply_param_value(param_id, value)
+    fn new() -> Self {
+        Self(new_instance(std::ptr::null()))
+    }
+
+    fn audio_mut(&mut self) -> &mut AudioState {
+        self.0.audio_mut()
+    }
+
+    fn set_value(&self, param_id: u32, value: f64) {
+        self.0.shared().set_value(param_id, value)
     }
 
     fn activate(&mut self, sample_rate: f64) {
-        self.audio.get_mut().activate(&self.shared, sample_rate)
+        let (shared, audio) = self.0.parts_mut();
+        audio.activate(shared, sample_rate)
     }
 
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
-        self.audio
-            .get_mut()
-            .process_block(&self.shared, in_l, in_r, out_l, out_r)
+        let (shared, audio) = self.0.parts_mut();
+        audio.process_block(shared, in_l, in_r, out_l, out_r)
     }
 
     fn time_target_samples(&mut self, is_left: bool) -> f32 {
-        self.audio
-            .get_mut()
-            .time_target_samples(&self.shared, is_left)
+        let (shared, audio) = self.0.parts_mut();
+        audio.time_target_samples(shared, is_left)
     }
 }
 
 // clap_plugin vtable
-
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
-/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
-}
-
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-        drop(inst);
-        clap_abi::drop_guarded_plugin(plugin);
-    })
-}
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
@@ -520,35 +546,28 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
+        Plugin::audio_of(plugin).activate(Plugin::shared_of(plugin), sample_rate);
         true
     })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        audio_of(plugin).deactivate();
+        Plugin::audio_of(plugin).deactivate();
     })
-}
-
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
 }
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        audio_of(plugin).deactivate();
+        Plugin::audio_of(plugin).deactivate();
     })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
-        let shared = &shared_of(plugin).shared;
-        let inst = audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         // Defensive: bounds worst-case work against a misbehaving host.
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
@@ -565,7 +584,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     continue;
                 }
                 let ev = &*(header as *const ClapEventParamValue);
-                shared.apply_param_value(ev.param_id, ev.value);
+                shared.set_value(ev.param_id, ev.value);
             }
         }
 
@@ -616,20 +635,7 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 // clap.audio-ports: one stereo input, one stereo output
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
-}
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
     clap_abi::ffi_guard(0, || 1)
@@ -663,471 +669,46 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.params
 
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || TOTAL_PARAM_COUNT)
-}
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(id) = param_id_at_index(index) else {
-            return false;
-        };
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = id;
-        info.cookie = std::ptr::null_mut();
-
-        match id {
-            PARAM_SYNC => {
-                write_c_string(&mut info.name, "Sync");
-                write_c_string(&mut info.module, "Time");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = 1.0;
-                // Synced by default.
-                info.default_value = 1.0;
-            }
-            PARAM_TIME_L_MS => {
-                write_c_string(&mut info.name, "Time L");
-                write_c_string(&mut info.module, "Time");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = TIME_MIN_MS;
-                info.max_value = TIME_MAX_MS;
-                info.default_value = DEFAULT_TIME_MS;
-            }
-            PARAM_TIME_R_MS => {
-                write_c_string(&mut info.name, "Time R");
-                write_c_string(&mut info.module, "Time");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = TIME_MIN_MS;
-                info.max_value = TIME_MAX_MS;
-                info.default_value = DEFAULT_TIME_MS;
-            }
-            PARAM_DIVISION_L => {
-                write_c_string(&mut info.name, "Div L");
-                write_c_string(&mut info.module, "Time");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = (DIVISIONS.len() - 1) as f64;
-                info.default_value = DEFAULT_DIVISION_INDEX;
-            }
-            PARAM_DIVISION_R => {
-                write_c_string(&mut info.name, "Div R");
-                write_c_string(&mut info.module, "Time");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = (DIVISIONS.len() - 1) as f64;
-                info.default_value = DEFAULT_DIVISION_INDEX;
-            }
-            PARAM_FEEDBACK_L => {
-                write_c_string(&mut info.name, "Feedback L");
-                write_c_string(&mut info.module, "Feedback");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = FEEDBACK_MIN_PCT;
-                info.max_value = FEEDBACK_MAX_PCT;
-                info.default_value = DEFAULT_FEEDBACK_PCT;
-            }
-            PARAM_FEEDBACK_R => {
-                write_c_string(&mut info.name, "Feedback R");
-                write_c_string(&mut info.module, "Feedback");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = FEEDBACK_MIN_PCT;
-                info.max_value = FEEDBACK_MAX_PCT;
-                info.default_value = DEFAULT_FEEDBACK_PCT;
-            }
-            PARAM_PING_PONG => {
-                write_c_string(&mut info.name, "Ping-Pong");
-                write_c_string(&mut info.module, "Feedback");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = 1.0;
-                info.default_value = 0.0;
-            }
-            PARAM_LOW_CUT_HZ => {
-                write_c_string(&mut info.name, "Low Cut");
-                write_c_string(&mut info.module, "Filter");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = LOW_CUT_MIN_HZ;
-                info.max_value = LOW_CUT_MAX_HZ;
-                info.default_value = DEFAULT_LOW_CUT_HZ;
-            }
-            PARAM_HIGH_CUT_HZ => {
-                write_c_string(&mut info.name, "High Cut");
-                write_c_string(&mut info.module, "Filter");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = HIGH_CUT_MIN_HZ;
-                info.max_value = HIGH_CUT_MAX_HZ;
-                info.default_value = DEFAULT_HIGH_CUT_HZ;
-            }
-            PARAM_DRIVE => {
-                write_c_string(&mut info.name, "Drive");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = 0.0;
-                info.max_value = 100.0;
-                info.default_value = 0.0;
-            }
-            PARAM_MOD_RATE_HZ => {
-                write_c_string(&mut info.name, "Mod Rate");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = MOD_RATE_MIN_HZ;
-                info.max_value = MOD_RATE_MAX_HZ;
-                info.default_value = DEFAULT_MOD_RATE_HZ;
-            }
-            PARAM_MOD_DEPTH => {
-                write_c_string(&mut info.name, "Mod Depth");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = 0.0;
-                info.max_value = 100.0;
-                info.default_value = 0.0;
-            }
-            PARAM_DIFFUSION => {
-                write_c_string(&mut info.name, "Diffusion");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = 0.0;
-                info.max_value = 100.0;
-                info.default_value = 0.0;
-            }
-            PARAM_MIX => {
-                write_c_string(&mut info.name, "Mix");
-                write_c_string(&mut info.module, "Output");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = 0.0;
-                info.max_value = 100.0;
-                info.default_value = DEFAULT_MIX_PCT;
-            }
-            _ => return false,
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        match inst.param_value(param_id) {
-            Some(v) => {
-                *out_value = v;
-                true
-            }
-            None => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let text = match param_id {
-            PARAM_SYNC => {
-                if value >= 0.5 {
-                    "Synced".to_string()
-                } else {
-                    "Free".to_string()
-                }
-            }
-            PARAM_TIME_L_MS | PARAM_TIME_R_MS => format!("{value:.0} ms"),
-            PARAM_DIVISION_L | PARAM_DIVISION_R => {
-                let index = (value.round() as usize).min(DIVISIONS.len() - 1);
-                DIVISIONS[index].0.to_string()
-            }
-            PARAM_FEEDBACK_L | PARAM_FEEDBACK_R | PARAM_DRIVE | PARAM_MOD_DEPTH
-            | PARAM_DIFFUSION | PARAM_MIX => format!("{value:.0}%"),
-            PARAM_PING_PONG => {
-                if value >= 0.5 {
-                    "On".to_string()
-                } else {
-                    "Off".to_string()
-                }
-            }
-            PARAM_LOW_CUT_HZ | PARAM_HIGH_CUT_HZ => format!("{value:.0} Hz"),
-            PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
-            _ => return false,
-        };
-        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-        let bytes = text.as_bytes();
-        let n = bytes.len().min(out.len().saturating_sub(1));
-        out[..n].copy_from_slice(&bytes[..n]);
-        if n < out.len() {
-            out[n] = 0;
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    _param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            return false;
-        };
-        // Accepts a plain leading number ("50", "1200 Hz", "35%").
-        let numeric: String = text
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-            .collect();
-        match numeric.parse::<f64>() {
-            Ok(v) => {
-                *out_value = v;
-                true
-            }
-            Err(_) => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        let inst = &shared_of(plugin).shared;
-        let events = &*in_events;
-        let n = (events.size)(in_events);
-        for i in 0..n {
-            let header = (events.get)(in_events, i);
-            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                continue;
-            }
-            let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
-        }
-    })
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
-
-// clap.state: magic+version, then every param's f64 in
-// `param_id_at_index` order.
+// clap.state: magic+version, then every param's f64 in id order.
 
 const STATE_MAGIC: u32 = 0x5350_444c; // "SPDL"
 const STATE_VERSION: u32 = 1;
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
-unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
-    let istream = &*stream;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = (istream.read)(
-            stream,
-            buf[filled..].as_mut_ptr() as *mut c_void,
-            (buf.len() - filled) as u64,
-        );
-        if n <= 0 {
-            return false;
-        }
-        filled += n as usize;
-    }
-    true
-}
-
-unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-        {
-            return false;
-        }
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = param_id_at_index(index).unwrap();
-            let value = inst.param_value(id).unwrap_or(0.0);
-            if !stream_write_all(stream, &value.to_le_bytes()) {
-                return false;
-            }
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        let mut header = [0u8; 8];
-        if !stream_read_exact(stream, &mut header) {
-            return false;
-        }
-        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        if magic != STATE_MAGIC || version != STATE_VERSION {
-            return false;
-        }
-        for index in 0..TOTAL_PARAM_COUNT {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            let value = f64::from_le_bytes(buf);
-            let id = param_id_at_index(index).unwrap();
-            inst.apply_param_value(id, value);
-        }
-        true
-    })
-}
-
-static STATE_EXT: ClapPluginState = ClapPluginState {
-    save: state_save,
-    load: state_load,
-};
+static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.delay";
-const PLUGIN_NAME: &CStr = c"Slim Delay";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"A tempo-syncable stereo delay with feedback saturation, tone filtering, diffusion, and time modulation";
-const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
-const FEATURE_DELAY: &CStr = c"delay";
 
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_AUDIO_EFFECT.as_ptr(),
-            FEATURE_DELAY.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Delay",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"A tempo-syncable stereo delay with feedback saturation, tone filtering, diffusion, and time modulation",
+    features: &[c"audio-effect", c"delay"],
+};
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: plugin_deactivate,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: does_nothing,
     }
 }
 
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if index != 0 {
-            return std::ptr::null();
-        }
-        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-    })
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    _host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-            return std::ptr::null();
-        };
-        if id != PLUGIN_ID.to_str().unwrap() {
-            return std::ptr::null();
-        }
-        let instance = Box::new(PluginInstance::new());
-        let plugin = ClapPlugin {
-            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-            plugin_data: Box::into_raw(instance) as *mut c_void,
-            init: plugin_init,
-            destroy: plugin_destroy,
-            activate: plugin_activate,
-            deactivate: plugin_deactivate,
-            start_processing: plugin_start_processing,
-            stop_processing: plugin_stop_processing,
-            reset: plugin_reset,
-            process: plugin_process,
-            get_extension: plugin_get_extension,
-            on_main_thread: plugin_on_main_thread,
-        };
-        clap_abi::into_guarded_plugin(plugin)
-    })
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn entry_deinit() {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-        if id == CLAP_PLUGIN_FACTORY_ID {
-            &FACTORY as *const ClapPluginFactory as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
-}
-
-/// The one symbol a CLAP host looks for by name (`b"clap_entry\0"`) in a
-/// `.clap` file — a `static`, not a function, per the CLAP spec.
-#[no_mangle]
-#[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
-};
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 // Plugin-level behavior tests, pure Rust, no CLAP FFI.
 
@@ -1148,7 +729,7 @@ mod tests {
     fn instance_with_params(sample_rate: f64, params: &[(u32, f64)]) -> PluginInstance {
         let mut inst = PluginInstance::new();
         for &(id, value) in params {
-            inst.apply_param_value(id, value);
+            inst.set_value(id, value);
         }
         inst.activate(sample_rate);
         inst
@@ -1229,7 +810,7 @@ mod tests {
     #[test]
     fn zero_feedback_and_full_dry_mix_leaves_the_signal_unchanged() {
         let mut inst = instance_at(48_000.0);
-        inst.apply_param_value(PARAM_MIX, 0.0);
+        inst.set_value(PARAM_MIX, 0.0);
         // Run past the mix smoother's own settling time so the dry
         // signal isn't still gliding down from its 30% default.
         let warm_up = vec![0.0f32; 4096];
@@ -1300,13 +881,13 @@ mod tests {
     #[test]
     fn feedback_loop_never_runs_away_even_at_max_feedback_and_drive() {
         let mut inst = instance_at(48_000.0);
-        inst.apply_param_value(PARAM_SYNC, 0.0); // free-ms mode, so the Time L/R values below actually apply
-        inst.apply_param_value(PARAM_MIX, 100.0);
-        inst.apply_param_value(PARAM_FEEDBACK_L, 100.0); // clamped internally to MAX_FEEDBACK
-        inst.apply_param_value(PARAM_FEEDBACK_R, 100.0);
-        inst.apply_param_value(PARAM_DRIVE, 100.0);
-        inst.apply_param_value(PARAM_TIME_L_MS, 2.0);
-        inst.apply_param_value(PARAM_TIME_R_MS, 2.0);
+        inst.set_value(PARAM_SYNC, 0.0); // free-ms mode, so the Time L/R values below actually apply
+        inst.set_value(PARAM_MIX, 100.0);
+        inst.set_value(PARAM_FEEDBACK_L, 100.0); // clamped internally to MAX_FEEDBACK
+        inst.set_value(PARAM_FEEDBACK_R, 100.0);
+        inst.set_value(PARAM_DRIVE, 100.0);
+        inst.set_value(PARAM_TIME_L_MS, 2.0);
+        inst.set_value(PARAM_TIME_R_MS, 2.0);
 
         let mut in_block = vec![0.0f32; 8192];
         in_block[0] = 1.0;
@@ -1324,10 +905,10 @@ mod tests {
     #[test]
     fn sync_mode_computes_delay_time_from_tempo_and_division() {
         let mut inst = instance_at(48_000.0);
-        inst.audio.get_mut().tempo_bpm = 120.0; // a quarter note is exactly 0.5s at 120bpm
-        inst.apply_param_value(PARAM_SYNC, 1.0);
+        inst.audio_mut().tempo_bpm = 120.0; // a quarter note is exactly 0.5s at 120bpm
+        inst.set_value(PARAM_SYNC, 1.0);
         // Index 5 is "1/4" in `DIVISIONS` — one full quarter note.
-        inst.apply_param_value(PARAM_DIVISION_L, 5.0);
+        inst.set_value(PARAM_DIVISION_L, 5.0);
         let samples = inst.time_target_samples(true);
         assert!(
             (samples - 24_000.0).abs() < 1.0,

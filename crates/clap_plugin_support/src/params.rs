@@ -36,6 +36,25 @@ impl ParamSpec {
         }
     }
 
+    /// Like [`Self::new`], grouped under `module` (a const table can't
+    /// use [`Self::with_module`]).
+    pub const fn in_module(
+        module: &'static str,
+        name: &'static str,
+        min: f64,
+        max: f64,
+        default: f64,
+    ) -> Self {
+        Self {
+            name: Cow::Borrowed(name),
+            module: Cow::Borrowed(module),
+            min,
+            max,
+            default,
+            flags: CLAP_PARAM_IS_AUTOMATABLE,
+        }
+    }
+
     /// Adds `CLAP_PARAM_IS_STEPPED`.
     pub const fn stepped(mut self) -> Self {
         self.flags |= CLAP_PARAM_IS_STEPPED;
@@ -251,5 +270,9 @@ mod tests {
         assert_eq!(s.flags, 0);
         assert_eq!(s.name, "Pad 3 Level");
         assert_eq!(s.module, "Pad 3");
+
+        const T: ParamSpec = ParamSpec::in_module("Time", "Sync", 0.0, 1.0, 1.0).stepped();
+        assert_eq!((T.module.as_ref(), T.name.as_ref()), ("Time", "Sync"));
+        assert!(T.is_stepped());
     }
 }
