@@ -2301,6 +2301,31 @@ impl Vst3Core {
     }
 }
 
+impl Vst3Core {
+    /// Re-activates at a new rate: `setProcessing(false)` (audio role),
+    /// `setActive(false)`, `setupProcessing`, `setActive(true)`,
+    /// `setProcessing(true)` (audio role). Main thread, while nothing
+    /// processes the plugin.
+    fn reactivate(&self, sample_rate: u32, max_block: usize) -> bool {
+        unsafe {
+            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            (component_vtbl.set_active)(self.component_obj, 0);
+            let mut setup = ProcessSetup {
+                process_mode: 0,
+                symbolic_sample_size: SAMPLE_SIZE_32,
+                max_samples_per_block: max_block as i32,
+                sample_rate: sample_rate as f64,
+            };
+            let set_up = ((*self.processor_vtbl).setup_processing)(self.processor_obj, &mut setup)
+                == K_RESULT_OK;
+            let active = (component_vtbl.set_active)(self.component_obj, 1) == K_RESULT_OK;
+            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 1);
+            set_up && active
+        }
+    }
+}
+
 impl Drop for Vst3Core {
     fn drop(&mut self) {
         unsafe {
@@ -3107,6 +3132,11 @@ impl Effect for Vst3Effect {
         self
     }
 
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.sample_rate = sample_rate as f64;
+        self.core.reactivate(sample_rate, self.max_block)
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
         if channels == 0 {
             return;
@@ -3549,6 +3579,11 @@ impl Vst3Instrument {
 }
 
 impl Instrument for Vst3Instrument {
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.sample_rate = sample_rate as f64;
+        self.core.reactivate(sample_rate, self.max_block)
+    }
+
     fn note_on(&mut self, note: u8, velocity: u8) {
         self.queue_note(0, note, velocity, true);
     }
@@ -4030,6 +4065,36 @@ mod surge_xt_hosting_tests {
         gui.destroy();
         drop(gui);
         drop(instrument);
+    }
+
+    /// Step 5.1: a sample-rate change's re-activation (setProcessing off,
+    /// setActive off, setupProcessing at the new rate, back on) succeeds on
+    /// a real plugin, and it keeps processing at the new rate.
+    #[test]
+    fn surge_xt_reactivates_at_a_new_sample_rate() {
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no Surge XT instrument VST3 class found");
+            return;
+        };
+        let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512, None)
+            .expect("Surge XT instrument should instantiate cleanly");
+        assert!(instrument.reactivate(44_100), "re-activates at 44.1 kHz");
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            song_pos_beats: 0.0,
+        };
+        instrument.note_on(60, 100);
+        let mut peak = 0.0f32;
+        for _ in 0..20 {
+            let mut buffer = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buffer, 2, 44_100, 1.0, 1.0, &transport);
+            assert!(buffer.iter().all(|s| s.is_finite()));
+            peak = buffer.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+        assert!(peak > 0.0, "still sounding after the re-activation");
     }
 
     /// The `Vst3Core` split: the main-thread half serializes state and

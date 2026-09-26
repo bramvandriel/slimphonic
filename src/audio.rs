@@ -747,6 +747,23 @@ impl TrackHandle {
     }
 
     /// Main thread, once per frame: see `NativeGui::latency_if_due`.
+    /// See `AudioEngine::reactivate_plugins`: re-activates the instrument
+    /// at `rate`, standing in for the audio thread (no stream runs), then
+    /// re-queries its latency. `false` if the plugin refused.
+    pub fn reactivate_instrument(&self, rate: u32) -> bool {
+        let ok = crate::lock::as_audio_thread(|| {
+            let Ok(mut slot) = self.instrument.try_lock_audio() else {
+                return false;
+            };
+            slot.as_mut()
+                .is_none_or(|instrument| instrument.reactivate(rate))
+        });
+        if let Some(latency) = self.with_native_gui_mut(|gui| gui.query_latency()) {
+            self.instrument_latency.store(latency, Ordering::Relaxed);
+        }
+        ok
+    }
+
     pub fn refresh_instrument_latency(&self) {
         if let Some(latency) = self
             .with_native_gui_mut(|gui| gui.latency_if_due())
@@ -1145,7 +1162,8 @@ fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate
 }
 
 pub struct AudioEngine {
-    _stream: cpal::Stream,
+    /// `None` only while `set_sample_rate` re-activates the plugins.
+    stream: Option<cpal::Stream>,
     pub sample_rate: u32,
     /// The device's advertised rate range, refreshed on every stream
     /// rebuild — the Settings dialog only offers rates inside it.
@@ -1320,7 +1338,7 @@ impl AudioEngine {
         )?;
 
         Ok(Self {
-            _stream: stream,
+            stream: Some(stream),
             sample_rate,
             sample_rate_min: min_rate,
             sample_rate_max: max_rate,
@@ -1430,11 +1448,36 @@ impl AudioEngine {
 
     /// Rebuilds the stream at a new sample rate, keeping the buffer size,
     /// and re-picks the master-clip oversampling for the new rate.
+    ///
+    /// Every plugin fixed its rate when it was activated, so each one is
+    /// re-activated at the new rate (`reactivate_plugins`) while no stream
+    /// runs: the old stream is dropped first. If the new stream can't be
+    /// built, the plugins go back to the old rate with a stream at it.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), String> {
         let frames = self.buffer_size_frames;
-        self.rebuild_stream(rate, frames)?;
+        let old_rate = self.sample_rate;
+        self.stream = None;
+        self.reactivate_plugins(rate);
+        if let Err(e) = self.rebuild_stream(rate, frames) {
+            self.reactivate_plugins(old_rate);
+            let _ = self.rebuild_stream(old_rate, frames);
+            return Err(e);
+        }
         self.set_oversampling_factor(default_oversampling_factor(rate));
         Ok(())
+    }
+
+    /// Re-activates every instrument and effect (every track's, and
+    /// Master's) at `rate`, and re-queries their latency. Main thread, with
+    /// no stream running. Returns how many plugins refused.
+    fn reactivate_plugins(&self, rate: u32) -> usize {
+        let tracks = self.tracks.with_published(|tracks| tracks.clone());
+        let mut refused = 0;
+        for track in &tracks {
+            refused += usize::from(!track.reactivate_instrument(rate));
+            refused += track.effects.reactivate_all(rate);
+        }
+        refused + self.master_effects.reactivate_all(rate)
     }
 
     /// Re-queries the default device and recreates only the `cpal::Stream`.
@@ -1487,7 +1530,7 @@ impl AudioEngine {
             self.needs_rebuild.clone(),
         )?;
 
-        self._stream = stream;
+        self.stream = Some(stream);
         self.sample_rate = sample_rate;
         Ok(())
     }
@@ -5558,6 +5601,49 @@ mod bus_routing_tests {
         assert!(
             harness.count_in_finished.load(Ordering::Relaxed),
             "the finished flag must be set once the bar completes"
+        );
+    }
+
+    /// Step 5.1: after `reactivate_instrument(44_100)` a plugin activated
+    /// at 48 kHz really runs at 44.1 kHz. The Sampler's default tone is a
+    /// 440 Hz sine recorded at 48 kHz; rendered at the session rate it
+    /// stays 440 Hz, so the same number of output frames holds 48/44.1
+    /// times as many cycles once the plugin knows the new rate.
+    #[test]
+    fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_sampler/sampler.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .into_iter()
+            .next()
+            .expect("the bundled Sampler");
+        let crossings = |track: &TrackHandle, rate: u32| {
+            track.note_on(72, 127);
+            let mut out = vec![0.0f32; 9_600 * 2];
+            for block in out.chunks_mut(512 * 2) {
+                track.render_for_test(block, 2, rate, 1.0, 1.0);
+            }
+            track.note_off(72);
+            let mut silence = vec![0.0f32; 48_000 * 2];
+            track.render_for_test(&mut silence, 2, rate, 1.0, 1.0);
+            out.chunks(2)
+                .skip(100)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .filter(|w| (w[0][0] < 0.0) != (w[1][0] < 0.0))
+                .count() as f64
+        };
+        let track = TrackHandle::new(1);
+        let (sampler, _) =
+            crate::clap_host::instantiate_instrument(&info, 48_000, 512, None).expect("loads");
+        track.set_instrument(Some(sampler));
+        let at_48k = crossings(&track, 48_000);
+        assert!(track.reactivate_instrument(44_100));
+        let at_44k = crossings(&track, 44_100);
+        let ratio = at_44k / at_48k;
+        assert!(
+            (ratio - 48_000.0 / 44_100.0).abs() < 0.02,
+            "{at_48k} crossings at 48 kHz, {at_44k} after switching to 44.1 kHz"
         );
     }
 

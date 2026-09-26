@@ -839,6 +839,10 @@ impl Effect for ClapEffect {
         }
     }
 
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.core.reactivate(sample_rate, self.max_block)
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
         self.process_with_sidechain(buffer, None, channels, sample_rate);
     }
@@ -850,7 +854,7 @@ impl Effect for ClapEffect {
         channels: usize,
         _sample_rate: u32,
     ) {
-        if channels == 0 {
+        if channels == 0 || !self.core.is_processing() {
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
@@ -1325,6 +1329,32 @@ unsafe impl Send for ClapPluginCore {}
 unsafe impl Sync for ClapPluginCore {}
 
 impl ClapPluginCore {
+    /// Whether the plugin is activated and processing, so the audio half
+    /// may call `process` (after a refused `reactivate` it isn't).
+    fn is_processing(&self) -> bool {
+        self.processing_started.load(Ordering::Acquire)
+    }
+
+    /// The spec's full cycle for a new sample rate: `stop_processing` and
+    /// `start_processing` on an audio-role thread, `deactivate` and
+    /// `activate` here. Main thread, while nothing processes the plugin.
+    /// `false` if it refused to activate or start; it then stays stopped.
+    fn reactivate(&self, sample_rate: u32, max_block: usize) -> bool {
+        self.stop_processing();
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            (plugin.deactivate)(self.plugin_ptr);
+            if !(plugin.activate)(self.plugin_ptr, sample_rate as f64, 1, max_block as u32) {
+                return false;
+            }
+        }
+        let started = crate::audio_role::run_as_audio_role(|| unsafe {
+            ((*self.plugin_ptr).start_processing)(self.plugin_ptr)
+        });
+        self.processing_started.store(started, Ordering::Release);
+        started
+    }
+
     /// `stop_processing`, if processing, on an audio-role thread. The
     /// caller guarantees nothing processes the plugin any more.
     fn stop_processing(&self) {
@@ -2800,6 +2830,10 @@ impl crate::instrument::Instrument for ClapInstrument {
         }
     }
 
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.core.reactivate(sample_rate, self.max_block)
+    }
+
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
         &self.param_cells
     }
@@ -2813,7 +2847,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         gain_r: f32,
         transport: &crate::instrument::TransportInfo,
     ) {
-        if out_channels == 0 {
+        if out_channels == 0 || !self.core.is_processing() {
             return;
         }
         let frame_count = (output.len() / out_channels).min(self.max_block);
@@ -5002,6 +5036,38 @@ mod save_flush_tests {
         drop(chain);
         let state = state.expect("Gate has clap.state");
         (threshold_in(&state, threshold), wanted)
+    }
+
+    /// Step 5.1: a chain's slots re-activate at a new rate (the full
+    /// stop/deactivate/activate/start cycle) and keep processing.
+    #[test]
+    fn a_chain_reactivates_its_clap_effects_at_a_new_rate() {
+        let (slot, _) = gate_slot();
+        let chain = EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        assert_eq!(chain.reactivate_all(44_100), 0, "no slot refused");
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
+        let mut buffer = vec![0.25f32; 256 * 2];
+        let mut scratch = Vec::new();
+        let missed = crate::lock::as_audio_thread(|| {
+            chain.process(
+                &mut buffer,
+                2,
+                44_100,
+                &transport,
+                0,
+                &mut scratch,
+                &mut |_, _| false,
+            )
+        });
+        assert_eq!(missed, 0);
+        assert!(buffer.iter().all(|s| s.is_finite()));
     }
 
     /// With nothing pending, a save doesn't wait at all, even with a

@@ -149,6 +149,13 @@ pub trait Effect: Send {
     /// slot, a muted track): hands the plugin any param changes a save is
     /// waiting on (see `clap_host::ClapMainThread::await_param_delivery`).
     fn deliver_requested_params(&mut self) {}
+    /// Main thread, while no stream renders anything (a sample-rate
+    /// change): re-activates the plugin at `sample_rate`. `false` if it
+    /// refused; it then processes as a pass-through until the next
+    /// successful one.
+    fn reactivate(&mut self, _sample_rate: u32) -> bool {
+        true
+    }
 }
 
 /// One editable parameter, shared lock-free between the GUI and the
@@ -696,6 +703,24 @@ impl EffectChain {
     /// thread; never locks `slots`.
     pub fn snapshot(&self) -> Vec<Arc<EffectSlot>> {
         self.gui_slots.lock_ignore_poison().clone()
+    }
+
+    /// See `audio::AudioEngine::reactivate_plugins`: re-activates every
+    /// slot at `rate`, standing in for the audio thread (no stream runs),
+    /// and re-queries its latency. Returns how many refused.
+    pub fn reactivate_all(&self, rate: u32) -> usize {
+        let mut refused = 0;
+        for slot in self.snapshot() {
+            let ok = crate::lock::as_audio_thread(|| match slot.processor.try_lock_audio() {
+                Ok(mut processor) => processor.reactivate(rate),
+                Err(_) => false,
+            });
+            refused += usize::from(!ok);
+            if let Some(latency) = slot.with_native_gui_mut(|gui| gui.query_latency()) {
+                slot.latency.store(latency, Ordering::Relaxed);
+            }
+        }
+        refused
     }
 
     /// Changes the chain: `f` edits the GUI mirror, then a clone of the

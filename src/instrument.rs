@@ -54,6 +54,11 @@ pub trait Instrument: Send {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// See `effects::Effect::deliver_requested_params`.
     fn deliver_requested_params(&mut self) {}
+    /// See `effects::Effect::reactivate`; a refused instrument renders
+    /// silence.
+    fn reactivate(&mut self, _sample_rate: u32) -> bool {
+        true
+    }
     /// This instrument's parameters as `ParamCell`s, so the automation
     /// pass can write through `&dyn Instrument`.
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
