@@ -226,7 +226,7 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.set_param_at(params::REST, 1.0, 0);
             inst.note_on(48, 0.9, 0);
         }
-        // Dampers: sustained releases, the pedal lifting, a Mute note.
+        // Dampers: sustained releases, the pedal lifting.
         if block == 130 {
             inst.sustain_pedal(true, 0);
             inst.note_off(48, 3);
@@ -234,7 +234,6 @@ fn test_13_instrument_path_does_not_allocate() {
         }
         if block == 135 {
             inst.sustain_pedal(false, 9);
-            inst.set_param_at(params::DAMPER_MODE, 1.0, 20);
             inst.note_on(66, 0.6, 21);
         }
         if block == 140 {

@@ -22,7 +22,7 @@ fn peak_db(x: &[f32]) -> f64 {
     20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
 }
 
-/// A muted A3 pick (its own string dies at once under the pad) with the
+/// An A3 pick on the shortest Damping (its own string dies at once) with the
 /// background strings Wide at full amount, the pedal `down` or not: the
 /// tail's T60 at A3 is the background's.
 fn resonance_tail(pedal: bool) -> (f64, f64) {
@@ -30,7 +30,7 @@ fn resonance_tail(pedal: bool) -> (f64, f64) {
     inst.set_param_now(params::BG_RANGE, 2.0);
     inst.set_param_now(params::BG_AMOUNT, 1.0);
     inst.set_param_now(params::ROOT, 57.0);
-    inst.set_param_now(params::DAMPER_MODE, 1.0);
+    inst.set_param_now(params::DAMPING, 0.2);
     inst.set_param_now(params::MECHANICS, 0.0);
     inst.activate(FS, 256);
     inst.sustain_pedal(pedal, 0);

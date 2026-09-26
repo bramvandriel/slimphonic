@@ -4,9 +4,8 @@
 //! the string; until then it hangs a few millimetres clear. Its contact is
 //! the hammer's one-sided power law with Hunt-Crossley loss (`Collision`),
 //! so the damping, the release thump and the key-off noise all come from
-//! the same physics as a strike. A Gated damper starts each note lifted and
-//! is pressed on note-off; a Mute one rests on the string all along (palm
-//! mute, sordino).
+//! the same physics as a strike. It starts each note lifted and is
+//! pressed on note-off.
 
 use super::{Collision, ContactPort};
 
@@ -23,8 +22,6 @@ pub struct DamperParams {
     /// Hunt-Crossley loss of the contact (s/m): how much of the string's
     /// motion the felt soaks up.
     pub damping: f64,
-    /// Mute: rests on the string from note-on; Gated: only after note-off.
-    pub resting: bool,
 }
 
 /// Lifted, the pad hangs this far above the string (m).
@@ -60,23 +57,18 @@ pub struct Damper {
 }
 
 impl Damper {
-    /// A new note's damper: resting on the string (Mute) or lifted.
+    /// A new note's damper, lifted clear of the string.
     pub fn new(p: &DamperParams) -> Self {
-        let (y, anchor) = if p.resting {
-            (0.0, -PRESS_DEPTH)
-        } else {
-            (LIFT_GAP, LIFT_GAP)
-        };
         let mut contact = Collision::new(p.contact_stiffness(), FELT_ALPHA, p.damping);
-        contact.start(-y, -y);
+        contact.start(-LIFT_GAP, -LIFT_GAP);
         Self {
             p: *p,
-            y,
-            y_prev: y,
-            anchor,
-            goal: anchor,
+            y: LIFT_GAP,
+            y_prev: LIFT_GAP,
+            anchor: LIFT_GAP,
+            goal: LIFT_GAP,
             contact,
-            pressed: p.resting,
+            pressed: false,
         }
     }
 

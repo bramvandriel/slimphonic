@@ -618,24 +618,21 @@ const TERMINATION_PILLS: &[Pills] = &[Pills::Choice(
     Name::Fixed("Termination"),
     &["Open", "Fingered", "Fretted"],
 )];
-const DAMPER: Pills = Pills::Choice(Name::Fixed("Damper"), &["Gated", "Mute"]);
 const SUSTAIN: Pills = Pills::Toggle(Name::Fixed("Sustain"), "Sustain");
-// The exciter's context pills share the damper's row (phase-3 queue item
-// 5: the Termination row made four): plan 19.16's Stroke for a pick or
+// The exciter's context pills share Sustain's row (phase-3 queue item 5:
+// the Termination row made four): plan 19.16's Stroke for a pick or
 // finger, plan 17G's Rest for a hammer.
 const STROKE_ROW: &[Pills] = &[
-    DAMPER,
     SUSTAIN,
     Pills::Choice(Name::Fixed("Stroke"), &["Rest", "Free"]),
 ];
 const REST_ROW: &[Pills] = &[
-    DAMPER,
     SUSTAIN,
     Pills::Choice(Name::Fixed("Rest"), &["Piano", "Dulcimer"]),
 ];
 // Eco (the default, Bram #2) bows with the cheap table bow: say so, but
 // never switch the tier on the player.
-const BOW_ROW: &[Pills] = &[DAMPER, SUSTAIN, Pills::EcoHint(BOW_ECO_HINT)];
+const BOW_ROW: &[Pills] = &[SUSTAIN, Pills::EcoHint(BOW_ECO_HINT)];
 const BOW_ECO_HINT: &str = "High bows better";
 
 const PLAY_PANE: Pane = Pane {

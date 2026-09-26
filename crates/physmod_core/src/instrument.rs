@@ -1426,8 +1426,7 @@ impl Instrument {
 
     /// The damper a new note gets (plan 17B, 13): *Release* scales the
     /// pad's mass and landing speed together, soft (2 g at 5 cm/s) to hard
-    /// (40 g at 1 m/s), and its Key/Vel pairs the mass and the position;
-    /// the *Damper* pill picks Gated or Mute.
+    /// (40 g at 1 m/s), and its Key/Vel pairs the mass and the position.
     fn damper_spec(
         &self,
         string: &StringParams,
@@ -1442,7 +1441,6 @@ impl Instrument {
                 speed: DAMPER_SOFT_SPEED * hardness,
                 stiffness: p.get(params::DAMPER_STIFFNESS),
                 damping: p.get(params::DAMPER_DAMPING),
-                resting: p.get(params::DAMPER_MODE) >= 0.5,
             },
             position: self.position_on(params::DAMPER_POSITION, position_factor, string),
         }

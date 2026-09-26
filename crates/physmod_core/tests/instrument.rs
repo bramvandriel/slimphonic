@@ -206,8 +206,6 @@ fn t60_between(x: &[f32], t0: f64, t1: f64) -> f64 {
 ///   note-off at least 20x against the same note left ringing.
 /// - A hard, fast damper makes a release transient: what the damper adds
 ///   in the 20 ms after note-off stands above -40 dB re the note's peak.
-/// - A Mute damper (always resting) leaves a pp note audible (above -60 dB
-///   re its peak) for less than 0.3 s.
 #[test]
 fn test_20_the_damper() {
     let open = string_force(&[], V100, false, 2.0);
@@ -246,33 +244,6 @@ fn test_20_the_damper() {
     let (hard, soft) = (transient(1.0), transient(0.0));
     println!("release transient: hard damper {hard:.1} dB, soft {soft:.1} dB re the pluck's");
     assert!(hard > -40.0 && hard > soft + 6.0);
-
-    // The resting pad loads the bridge statically: judge the note by its
-    // fundamental's envelope, not the raw force.
-    let muted = string_force(&[(params::DAMPER_MODE, 1.0)], 30.0 / 127.0, false, 1.0);
-    let open = string_force(&[], 30.0 / 127.0, false, 1.0);
-    let envelope = |x: &[f32]| {
-        // A 5 Hz DC blocker first: the window would leak the static load.
-        let (mut x1, mut y1) = (0.0f32, 0.0f32);
-        let r = (-2.0 * std::f32::consts::PI * 5.0 / FS as f32).exp();
-        let ac: Vec<f32> = x
-            .iter()
-            .map(|&v| {
-                y1 = v - x1 + r * y1;
-                x1 = v;
-                y1
-            })
-            .collect();
-        physmod_core::analysis::band_envelope_db(&ac, FS, 220.0, 0.02, 0.005)
-    };
-    let top = envelope(&open).iter().map(|e| e.1).fold(f64::MIN, f64::max);
-    let audible = envelope(&muted)
-        .iter()
-        .filter(|e| e.1 > top - 60.0)
-        .map(|e| e.0)
-        .fold(0.0, f64::max);
-    println!("muted pp note: audible for {audible:.3} s (-60 dB re the open note's peak)");
-    assert!(audible < 0.3);
 }
 
 /// Test 8: two renders of one event list from `activate` are
@@ -902,17 +873,15 @@ fn high_pass_20hz(x: &[f32]) -> Vec<f32> {
 /// before it, and nothing exceeds -60 dB re the peak.
 #[test]
 fn retiring_a_damped_voice_is_silent() {
-    let cases: [(&str, u8, f64, f64); 4] = [
-        ("pick A3", 57, 0.0, 0.0),
-        ("hammer E2", 40, 2.0, 0.0),
-        ("bow A3", 57, 3.0, 0.0),
-        ("Mute pick A3", 57, 0.0, 1.0),
+    let cases: [(&str, u8, f64); 3] = [
+        ("pick A3", 57, 0.0),
+        ("hammer E2", 40, 2.0),
+        ("bow A3", 57, 3.0),
     ];
     let mut failures = Vec::new();
-    for (name, key, exciter, mute) in cases {
+    for (name, key, exciter) in cases {
         let mut inst = Instrument::new();
         inst.set_param_now(params::EXCITER, exciter);
-        inst.set_param_now(params::DAMPER_MODE, mute);
         inst.set_param_now(params::MECHANICS, 0.0);
         inst.activate(FS, 256);
         inst.note_on(key, V100, 0);

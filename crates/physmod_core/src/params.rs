@@ -308,11 +308,9 @@ pub const BEND_RANGE_SEMITONES: [f64; 3] = [2.0, 7.0, 12.0];
 /// their dampers up.
 pub const SUSTAIN: u32 = STRING_0 + 5;
 pub const SUSTAIN_LABELS: &[&str] = &["Off", "On"];
-/// The damper (plan 17B): Gated (pressed on note-off) or Mute (always
-/// resting on the string); *Release* sets its mass and landing speed
-/// together; its felt's stiffness and loss are Workshop knobs.
-pub const DAMPER_MODE: u32 = STRING_0 + 15;
-pub const DAMPER_MODE_LABELS: &[&str] = &["Gated", "Mute"];
+/// The damper (plan 17B), always pressed on note-off: *Release* sets its
+/// mass and landing speed together; its felt's stiffness and loss are
+/// Workshop knobs.
 pub const DAMPER_STIFFNESS: u32 = STRING_0 + 16;
 pub const DAMPER_DAMPING: u32 = STRING_0 + 17;
 /// The exciter type: see [`EXCITER_LABELS`].
@@ -506,7 +504,6 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::slider(KEY_VEL + 20, "Brightness key"),
     ParamSpec::slider(KEY_VEL + 21, "Brightness vel"),
     ParamSpec::choice(SUSTAIN, "Sustain", SUSTAIN_LABELS, 0.0),
-    ParamSpec::choice(DAMPER_MODE, "Damper", DAMPER_MODE_LABELS, 0.0),
     ParamSpec::knob(
         DAMPER_STIFFNESS,
         "Damper stiffness",
