@@ -461,22 +461,31 @@ enters an exact value.
 
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
-in two directories neither section names: `crates/` (shared DSP,
-19 of them) and `plugins/` (the bundled CLAP plugins themselves, 13 of
-them). Both follow the same convention — small, focused, one concern
+in two directories neither section names: `crates/` (shared DSP and
+plugin plumbing, 21 of them) and `plugins/` (the bundled CLAP plugins
+themselves, 14 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
 compressor's own CLAP plumbing" are two different, smaller places to
 look, not one large file.
 
-**`crates/`** — pure DSP/data, no CLAP ABI, no `egui`, each
-independently `cargo test`-able:
+**`crates/`** — pure DSP/data (plus the CLAP ABI and the plugin-side
+plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
   every other plugin's Tone/DC-block stage).
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
   source of truth for the wire format, not copied per plugin.
+- `clap_plugin_support` — what every bundled Rust plugin builds on,
+  one layer above `clap_abi`: `Instance<Shared, AudioState>` (the
+  object behind `plugin_data`, with the one `Sync` argument for the
+  shared/audio split), `MainThreadCell` for main-thread-only state,
+  `ParamSpec` + `PluginParams` (a whole `clap.params` from one
+  description per parameter), the magic/version/f64-per-param state
+  format, the stream and C-string helpers, and
+  `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
+  inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.
 - `clap_test_host` — test-only (a dev-dependency of the bundled
   plugins and the app): a minimal in-process CLAP host that drives a
   plugin through its real C ABI, plus the shared concurrency test
@@ -498,6 +507,8 @@ independently `cargo test`-able:
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
   formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
 - `mix_law` — the one shared dry/wet mixing curve.
+- `physmod_core` — the Luthier's physical-modelling string DSP and its
+  parameter table (`physmod_core::params`).
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
   own voice architecture.
 - `rt_handoff` — wait-free handoff to the audio thread with no
@@ -530,12 +541,15 @@ plugin's own `Cargo.toml` doc comment for that convention (rebuild
 into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
-`_parametric_eq`, `_recorder`, `_reverb`, `_sampler`, `_saturation`,
-`_wummsgeber` (all Rust, all effects except Sampler), `_triadic_synth`
-(C, instrument), and `_portable_gain` (an experimental effect that
-carries its own native `clap.gui` rather than using a Slimphonic-side
-panel — see "beyond the five regions" below for why it has no
-`_ui.rs` file unlike the others).
+`_luthier`, `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`,
+`_saturation`, `_wummsgeber` (all Rust, all effects except Drum Kit,
+Luthier and Sampler), `_triadic_synth` (C, instrument), and
+`_portable_gain` (an experimental effect that carries its own native
+`clap.gui` rather than using a Slimphonic-side panel — see "beyond the
+five regions" below for why it has no `_ui.rs` file unlike the
+others). Every Rust one builds on `crates/clap_plugin_support` for its
+CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
+table and whatever extensions are its own.
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,

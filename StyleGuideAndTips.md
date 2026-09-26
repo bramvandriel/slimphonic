@@ -667,6 +667,21 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   `lock::as_audio_thread`) and `lock_structural` (a pointer swap on
   add/remove/replace, nothing else); `lock_discipline_tests.rs` holds
   every render lock and proves the GUI paths still finish.
+- **A new bundled Rust plugin starts from `crates/clap_plugin_support`,
+  not from a copy of another plugin's `lib.rs`.** `Instance<Shared,
+  AudioState>` is the object behind `plugin_data` (atomics in `Shared`,
+  DSP state in `AudioState`, reached only through `Instance::audio_of`
+  from the audio-thread callbacks; main-thread-only state such as a GUI
+  goes in a `MainThreadCell` inside `Shared`). `impl PluginParams for
+  Shared` plus a `ParamSpec` table gives the whole `clap.params`
+  (`Instance::params_ext()`) and, for a params-only state,
+  `Instance::f64_state_ext::<MAGIC, VERSION>()`.
+  `single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)` writes
+  the descriptor, factory and `clap_entry`. Every callback it provides
+  already runs in `ffi_guard`; the plugin's own callbacks do the same
+  (`process` in `guarded_process`). Before this crate every plugin
+  carried its own copy of all of it, and one (Luthier) had no panic
+  guards at all.
 - **A bundled plugin hands data to `process()` through `rt_handoff::
   Mailbox`, never by mutating shared state from a main-thread
   callback.** A sample load, a pad load or a state load builds the new
