@@ -2808,16 +2808,27 @@ impl crate::instrument::Instrument for ClapInstrument {
     }
 
     fn control_change(&mut self, cc: u8, value: u8) {
-        // 0xB0 = Control Change, channel 0.
-        self.queue(0, QueuedKind::Midi([0xB0, cc & 0x7F, value & 0x7F]));
+        self.control_change_at(cc, value, 0);
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
+        self.pitch_bend_at(value_14bit, 0);
+    }
+
+    fn control_change_at(&mut self, cc: u8, value: u8, offset_frames: u32) {
+        // 0xB0 = Control Change, channel 0.
+        self.queue(
+            offset_frames,
+            QueuedKind::Midi([0xB0, cc & 0x7F, value & 0x7F]),
+        );
+    }
+
+    fn pitch_bend_at(&mut self, value_14bit: u16, offset_frames: u32) {
         // 0xE0 = Pitch Bend, channel 0 — 14-bit value split LSB-first
         // per the MIDI spec.
         let v = value_14bit.min(0x3FFF);
         self.queue(
-            0,
+            offset_frames,
             QueuedKind::Midi([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]),
         );
     }

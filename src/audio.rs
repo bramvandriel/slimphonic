@@ -799,18 +799,26 @@ impl TrackHandle {
         self.effects.deliver_requested_params();
     }
 
-    /// Hands every queued live event to `instrument` — the audio
-    /// thread's own per-block step, also used by `render_for_test`.
-    fn drain_live_events(&self, instrument: &mut dyn Instrument) {
-        while let Some(event) = self.live_events.pop() {
+    /// Hands every queued live event to `instrument`, each at the offset
+    /// `timing` gives its arrival time (a fixed one-block delay, see
+    /// `LiveTiming`) — the audio thread's own per-block step, also used by
+    /// `render_for_test`.
+    fn drain_live_events(
+        &self,
+        instrument: &mut dyn Instrument,
+        timing: &crate::live_events::LiveTiming,
+    ) {
+        use crate::live_events::LiveEvent;
+        while let Some((event, t_ns)) = self.live_events.pop_timed() {
+            let offset = timing.offset(t_ns);
             match event {
-                crate::live_events::LiveEvent::NoteOn { note, velocity } => {
-                    instrument.note_on(note, velocity)
+                LiveEvent::NoteOn { note, velocity } => {
+                    instrument.note_on_at(note, velocity, offset)
                 }
-                crate::live_events::LiveEvent::NoteOff { note } => instrument.note_off(note),
-                crate::live_events::LiveEvent::PitchBend(value) => instrument.pitch_bend(value),
-                crate::live_events::LiveEvent::ControlChange { cc, value } => {
-                    instrument.control_change(cc, value)
+                LiveEvent::NoteOff { note } => instrument.note_off_at(note, offset),
+                LiveEvent::PitchBend(value) => instrument.pitch_bend_at(value, offset),
+                LiveEvent::ControlChange { cc, value } => {
+                    instrument.control_change_at(cc, value, offset)
                 }
             }
         }
@@ -996,7 +1004,10 @@ impl TrackHandle {
         gain_r: f32,
     ) {
         if let Some(instrument) = self.instrument.lock_for_test().as_mut() {
-            self.drain_live_events(instrument.as_mut());
+            self.drain_live_events(
+                instrument.as_mut(),
+                &crate::live_events::LiveTiming::IMMEDIATE,
+            );
             let transport = crate::instrument::TransportInfo {
                 tempo_bpm: 120.0,
                 time_sig_num: 4,
@@ -2149,6 +2160,9 @@ struct RoutingScratch {
     last_master_gain: f32,
     last_master_pan_l: f32,
     last_master_pan_r: f32,
+    /// When the previous block started (`live_events::now_ns`), for
+    /// placing live events; 0 before the first block.
+    prev_block_start_ns: u64,
 }
 
 impl RoutingScratch {
@@ -2181,6 +2195,7 @@ impl RoutingScratch {
             last_master_gain: f32::NAN,
             last_master_pan_l: f32::NAN,
             last_master_pan_r: f32::NAN,
+            prev_block_start_ns: 0,
         }
     }
 
@@ -2609,6 +2624,14 @@ fn mix_callback(
     preview.process_into(output, out_channels);
 
     let frame_count = output.len() / out_channels;
+    // Live events land one block after they arrived (see `LiveTiming`).
+    let block_start_ns = crate::live_events::now_ns();
+    let live_timing = crate::live_events::LiveTiming {
+        prev_block_start_ns: routing_scratch.prev_block_start_ns,
+        sample_rate,
+        frames: frame_count,
+    };
+    routing_scratch.prev_block_start_ns = block_start_ns;
     // `playhead_samples` has exactly one writer, this callback: a GUI
     // Stop/seek posts here instead. Two writers used to race, and Stop
     // visibly snapped the cursor back.
@@ -3022,7 +3045,7 @@ fn mix_callback(
                 if let Some(instrument) = instrument.as_mut() {
                     // Live input first (a held key, the test-note
                     // button, a clip preview), regardless of transport.
-                    track.drain_live_events(instrument.as_mut());
+                    track.drain_live_events(instrument.as_mut(), &live_timing);
                     // Piano-roll/sample-clip playback, sample-accurate:
                     // every onset and note-off inside this block reaches
                     // the instrument with its own frame offset
@@ -4485,8 +4508,9 @@ mod bus_routing_tests {
             .note_on(70, 100);
         harness.render_frames(512);
         let events = events.lock_ignore_poison();
+        // At whatever offset its arrival gives (step 5.3's one-block delay).
         assert!(
-            events.contains(&(70, true, 0)),
+            events.iter().any(|e| e.0 == 70 && e.1),
             "the live key was delivered"
         );
         assert!(
@@ -5601,6 +5625,42 @@ mod bus_routing_tests {
         assert!(
             harness.count_in_finished.load(Ordering::Relaxed),
             "the finished flag must be set once the bar completes"
+        );
+    }
+
+    /// Step 5.3: live events reach the instrument at the offsets their
+    /// arrival times give, notes and controllers alike.
+    #[test]
+    fn live_events_reach_the_instrument_at_their_arrival_offsets() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+            events: events.clone(),
+        })));
+        let prev = 5_000_000_000;
+        let ms = 1_000_000;
+        track.live_events.push_at(
+            crate::live_events::LiveEvent::NoteOn {
+                note: 60,
+                velocity: 100,
+            },
+            prev + 2 * ms,
+        );
+        track.live_events.push_at(
+            crate::live_events::LiveEvent::NoteOff { note: 60 },
+            prev + 7 * ms,
+        );
+        let timing = crate::live_events::LiveTiming {
+            prev_block_start_ns: prev,
+            sample_rate: 48_000,
+            frames: 512,
+        };
+        let mut slot = track.instrument.lock_for_test();
+        track.drain_live_events(slot.as_mut().unwrap().as_mut(), &timing);
+        drop(slot);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(60, true, 96), (60, false, 336)]
         );
     }
 

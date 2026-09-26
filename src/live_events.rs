@@ -30,12 +30,61 @@ pub enum LiveEvent {
     ControlChange { cc: u8, value: u8 },
 }
 
+/// Nanoseconds on the monotonic clock (`CLOCK_MONOTONIC`, the clock
+/// `Instant` uses): every live event is stamped with it on arrival, and
+/// the callback with it at each block's start, so an event lands at the
+/// same point inside the next block (see `LiveTiming`).
+pub fn now_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid out-pointer; CLOCK_MONOTONIC always exists on Linux.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// Where a live event lands in the block that delivers it: one block
+/// after it arrived, at the same distance from the block's start as it
+/// arrived after the previous block's start. Every live note is so
+/// delayed by exactly one block period, with no timing wobble.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveTiming {
+    /// When the previous block started (`now_ns`); 0 for "no previous
+    /// block", which puts everything at offset 0.
+    pub prev_block_start_ns: u64,
+    pub sample_rate: u32,
+    pub frames: usize,
+}
+
+impl LiveTiming {
+    /// Every event at offset 0 (no block timing known).
+    #[cfg(test)]
+    pub const IMMEDIATE: LiveTiming = LiveTiming {
+        prev_block_start_ns: 0,
+        sample_rate: 0,
+        frames: 1,
+    };
+
+    /// The frame offset for an event stamped `t_ns`, clamped into the
+    /// block.
+    pub fn offset(&self, t_ns: u64) -> u32 {
+        if self.prev_block_start_ns == 0 || self.frames == 0 {
+            return 0;
+        }
+        let elapsed = t_ns.saturating_sub(self.prev_block_start_ns) as f64;
+        let frames = (elapsed * self.sample_rate as f64 / 1e9) as u64;
+        frames.min(self.frames as u64 - 1) as u32
+    }
+}
+
 /// Ring capacity; a burst larger than this between two audio blocks
 /// drops the excess (counted in `dropped`) rather than blocking anyone.
 const CAPACITY: usize = 1024;
 
 pub struct LiveEventQueue {
-    slots: Box<[UnsafeCell<LiveEvent>]>,
+    /// Each event with its arrival time (`now_ns`).
+    slots: Box<[UnsafeCell<(LiveEvent, u64)>]>,
     /// Next slot to read; written by the consumer only.
     head: AtomicUsize,
     /// Next slot to write; written by producers only, under `producer`.
@@ -58,8 +107,8 @@ impl Default for LiveEventQueue {
 
 impl LiveEventQueue {
     pub fn new() -> Self {
-        let slots: Vec<UnsafeCell<LiveEvent>> = (0..CAPACITY)
-            .map(|_| UnsafeCell::new(LiveEvent::NoteOff { note: 0 }))
+        let slots: Vec<UnsafeCell<(LiveEvent, u64)>> = (0..CAPACITY)
+            .map(|_| UnsafeCell::new((LiveEvent::NoteOff { note: 0 }, 0)))
             .collect();
         Self {
             slots: slots.into_boxed_slice(),
@@ -70,9 +119,15 @@ impl LiveEventQueue {
         }
     }
 
-    /// Producer side (MIDI thread, GUI). Never blocks the audio thread;
-    /// producers only wait on each other.
+    /// Producer side (MIDI thread, GUI), stamped with the arrival time
+    /// now. Never blocks the audio thread; producers only wait on each
+    /// other.
     pub fn push(&self, event: LiveEvent) {
+        self.push_at(event, now_ns());
+    }
+
+    /// `push` with an explicit arrival time (`now_ns`).
+    pub fn push_at(&self, event: LiveEvent, t_ns: u64) {
         let _guard = self.producer.lock_ignore_poison();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
@@ -80,12 +135,17 @@ impl LiveEventQueue {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        unsafe { *self.slots[tail % CAPACITY].get() = event };
+        unsafe { *self.slots[tail % CAPACITY].get() = (event, t_ns) };
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
     }
 
     /// Consumer side — see the module doc for who may call this.
     pub fn pop(&self) -> Option<LiveEvent> {
+        self.pop_timed().map(|(event, _)| event)
+    }
+
+    /// `pop` with the event's arrival time.
+    pub fn pop_timed(&self) -> Option<(LiveEvent, u64)> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head == tail {
@@ -112,6 +172,59 @@ impl LiveEventQueue {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// Step 5.3: an event lands as far into the next block as it arrived
+    /// after the previous block's start, clamped into the block.
+    #[test]
+    fn a_live_event_lands_one_block_later_at_its_arrival_offset() {
+        let prev = 1_000_000_000;
+        let timing = LiveTiming {
+            prev_block_start_ns: prev,
+            sample_rate: 48_000,
+            frames: 512,
+        };
+        assert_eq!(timing.offset(prev), 0);
+        assert_eq!(timing.offset(prev + 1_000_000), 48, "1 ms = 48 frames");
+        assert_eq!(timing.offset(prev + 5_000_000), 240);
+        assert_eq!(
+            timing.offset(prev - 3_000_000),
+            0,
+            "before the block: clamped"
+        );
+        assert_eq!(
+            timing.offset(prev + 50_000_000),
+            511,
+            "past the block: clamped"
+        );
+        assert_eq!(LiveTiming::IMMEDIATE.offset(prev + 5_000_000), 0);
+    }
+
+    #[test]
+    fn events_keep_the_time_they_were_pushed_at() {
+        let q = LiveEventQueue::new();
+        q.push_at(
+            LiveEvent::NoteOn {
+                note: 1,
+                velocity: 1,
+            },
+            42,
+        );
+        let before = now_ns();
+        q.push(LiveEvent::NoteOff { note: 1 });
+        let after = now_ns();
+        assert_eq!(
+            q.pop_timed(),
+            Some((
+                LiveEvent::NoteOn {
+                    note: 1,
+                    velocity: 1
+                },
+                42
+            ))
+        );
+        let (_, t) = q.pop_timed().unwrap();
+        assert!((before..=after).contains(&t), "stamped on push");
+    }
 
     #[test]
     fn events_come_out_in_the_order_they_went_in() {

@@ -36,6 +36,16 @@ pub trait Instrument: Send {
     fn control_change(&mut self, _cc: u8, _value: u8) {}
     /// A 14-bit pitch bend (8192 = center). Default no-op.
     fn pitch_bend(&mut self, _value_14bit: u16) {}
+    /// `control_change` at a frame offset into the next block. The
+    /// default ignores the offset.
+    fn control_change_at(&mut self, cc: u8, value: u8, _offset_frames: u32) {
+        self.control_change(cc, value);
+    }
+    /// `pitch_bend` at a frame offset into the next block. The default
+    /// ignores the offset.
+    fn pitch_bend_at(&mut self, value_14bit: u16, _offset_frames: u32) {
+        self.pitch_bend(value_14bit);
+    }
     /// Renders `output.len() / out_channels` frames, *adding* into
     /// `output`. `gain_l`/`gain_r` are the track's input trim.
     fn render(
