@@ -1222,6 +1222,10 @@ pub struct AudioEngine {
     /// and clears it (`take_count_in_finished`), then starts playback for
     /// real.
     count_in_finished: Arc<AtomicBool>,
+    /// Set by the callback after `REBUILD_AFTER_CONSECUTIVE_PANICS`
+    /// panicking blocks in a row; the GUI watchdog rebuilds the stream
+    /// (`take_needs_rebuild`), which recreates all of the callback's state.
+    needs_rebuild: Arc<AtomicBool>,
 }
 
 impl AudioEngine {
@@ -1273,6 +1277,7 @@ impl AudioEngine {
         let metronome_enabled = Arc::new(AtomicBool::new(false));
         let count_in_target_samples = Arc::new(AtomicU32::new(0));
         let count_in_elapsed_samples = Arc::new(AtomicU32::new(0));
+        let needs_rebuild = Arc::new(AtomicBool::new(false));
         let count_in_finished = Arc::new(AtomicBool::new(false));
 
         // 512 frames by default: responsive, and clear of the sizes that
@@ -1311,6 +1316,7 @@ impl AudioEngine {
             count_in_target_samples.clone(),
             count_in_elapsed_samples.clone(),
             count_in_finished.clone(),
+            needs_rebuild.clone(),
         )?;
 
         Ok(Self {
@@ -1348,6 +1354,7 @@ impl AudioEngine {
             count_in_target_samples,
             count_in_elapsed_samples,
             count_in_finished,
+            needs_rebuild,
         })
     }
 
@@ -1370,6 +1377,12 @@ impl AudioEngine {
     /// See `heartbeat`.
     pub fn heartbeat(&self) -> u64 {
         self.heartbeat.load(Ordering::Relaxed)
+    }
+
+    /// Whether the callback asked for a stream rebuild (see
+    /// `needs_rebuild`), cleared on read.
+    pub fn take_needs_rebuild(&self) -> bool {
+        self.needs_rebuild.swap(false, Ordering::Acquire)
     }
 
     /// See `DropoutCounters`.
@@ -1471,6 +1484,7 @@ impl AudioEngine {
             self.count_in_target_samples.clone(),
             self.count_in_elapsed_samples.clone(),
             self.count_in_finished.clone(),
+            self.needs_rebuild.clone(),
         )?;
 
         self._stream = stream;
@@ -1746,6 +1760,7 @@ fn build_stream(
     count_in_target_samples: Arc<AtomicU32>,
     count_in_elapsed_samples: Arc<AtomicU32>,
     count_in_finished: Arc<AtomicBool>,
+    needs_rebuild: Arc<AtomicBool>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -1766,6 +1781,7 @@ fn build_stream(
     );
 
     let mut scratch = CallbackScratch::new(out_channels, sample_rate);
+    let mut consecutive_panics = 0u32;
     let mut priority_tid_sent = false;
     // Priority escalation happens on the helper thread; here it's one
     // syscall and a channel send.
@@ -1809,51 +1825,55 @@ fn build_stream(
                 // most `MAX_BLOCK_FRAMES`. Each `mix_callback` call is a
                 // self-contained block (playhead, count-in and loop wrap all
                 // advance per call), so splitting a callback is exact.
-                let panicked = render_in_blocks(output, out_channels, |block| {
-                    mix_callback(
-                        block,
-                        out_channels,
-                        sample_rate,
-                        &playing,
-                        &playhead_samples,
-                        &tempo_bpm_bits,
-                        &time_sig_num,
-                        &time_sig_den,
-                        &loop_length_beats_bits,
-                        &oversampling_factor_bits,
-                        &master_volume_bits,
-                        &master_pan_bits,
-                        &master_level_dbfs_bits,
-                        &master_level_l_dbfs_bits,
-                        &master_level_r_dbfs_bits,
-                        &master_level_lufs_bits,
-                        &master_level_dba_bits,
-                        &tracks,
-                        &master_effects,
-                        &mut scratch.track,
-                        &mut scratch.sidechain,
-                        &mut scratch.input,
-                        &mut scratch.routing,
-                        &mut scratch.a_weighting,
-                        &mut scratch.k_weighting,
-                        &mut scratch.oversamplers,
-                        &cpu_load,
-                        &dropouts,
-                        &reset_generation,
-                        &automation_tracks,
-                        &midi_automation,
-                        &pending_seek,
-                        &preview,
-                        &metronome_enabled,
-                        &count_in_target_samples,
-                        &count_in_elapsed_samples,
-                        &count_in_finished,
-                        &mut scratch.metronome,
-                    );
-                });
+                let panicked =
+                    render_in_blocks(output, out_channels, &mut consecutive_panics, |block| {
+                        mix_callback(
+                            block,
+                            out_channels,
+                            sample_rate,
+                            &playing,
+                            &playhead_samples,
+                            &tempo_bpm_bits,
+                            &time_sig_num,
+                            &time_sig_den,
+                            &loop_length_beats_bits,
+                            &oversampling_factor_bits,
+                            &master_volume_bits,
+                            &master_pan_bits,
+                            &master_level_dbfs_bits,
+                            &master_level_l_dbfs_bits,
+                            &master_level_r_dbfs_bits,
+                            &master_level_lufs_bits,
+                            &master_level_dba_bits,
+                            &tracks,
+                            &master_effects,
+                            &mut scratch.track,
+                            &mut scratch.sidechain,
+                            &mut scratch.input,
+                            &mut scratch.routing,
+                            &mut scratch.a_weighting,
+                            &mut scratch.k_weighting,
+                            &mut scratch.oversamplers,
+                            &cpu_load,
+                            &dropouts,
+                            &reset_generation,
+                            &automation_tracks,
+                            &midi_automation,
+                            &pending_seek,
+                            &preview,
+                            &metronome_enabled,
+                            &count_in_target_samples,
+                            &count_in_elapsed_samples,
+                            &count_in_finished,
+                            &mut scratch.metronome,
+                        );
+                    });
                 // Counted, not printed: this is the audio thread (the GUI
                 // reports `DropoutCounters`).
                 DropoutCounters::add(&dropouts.panicked_blocks, panicked);
+                if consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
+                    needs_rebuild.store(true, Ordering::Release);
+                }
             },
             move |err| {
                 stream_error_dropouts
@@ -1868,14 +1888,22 @@ fn build_stream(
     Ok((stream, sample_rate))
 }
 
+/// Panicking blocks in a row after which the callback asks for a stream
+/// rebuild: one bad block is survivable, a block that panics every time
+/// (state the panic left broken) needs all of it recreated.
+const REBUILD_AFTER_CONSECUTIVE_PANICS: u32 = 8;
+
 /// Runs `mix_block` on consecutive chunks of `output` of at most
 /// `effects::MAX_BLOCK_FRAMES` frames each, every chunk inside its own
 /// `catch_unwind`: a panic would kill the cpal thread for good while the
 /// GUI's transport kept "working", so a panicking chunk is silenced
-/// instead. Returns how many chunks panicked.
+/// instead. `consecutive_panics` counts panicking chunks in a row, across
+/// callbacks (any chunk that renders resets it). Returns how many chunks
+/// panicked in this call.
 fn render_in_blocks(
     output: &mut [f32],
     out_channels: usize,
+    consecutive_panics: &mut u32,
     mut mix_block: impl FnMut(&mut [f32]),
 ) -> u32 {
     let mut panicked = 0;
@@ -1885,6 +1913,9 @@ fn render_in_blocks(
         if mixed.is_err() {
             block.fill(0.0);
             panicked += 1;
+            *consecutive_panics = consecutive_panics.saturating_add(1);
+        } else {
+            *consecutive_panics = 0;
         }
     }
     panicked
@@ -5634,7 +5665,7 @@ mod bus_routing_tests {
         // Sized like the real callback's state, for at most one block.
         let mut scratch = BlockScratch::new(max);
         let mut block_frames = Vec::new();
-        let panicked = render_in_blocks(&mut output, 2, |block| {
+        let panicked = render_in_blocks(&mut output, 2, &mut 0, |block| {
             block_frames.push(block.len() / 2);
             harness.mix_block(block, &mut scratch);
         });
@@ -5657,7 +5688,8 @@ mod bus_routing_tests {
         let max = crate::effects::MAX_BLOCK_FRAMES;
         let mut output = vec![0.0f32; (max * 2 + 10) * 2];
         let mut calls = 0;
-        let panicked = render_in_blocks(&mut output, 2, |block| {
+        let mut consecutive = 0;
+        let panicked = render_in_blocks(&mut output, 2, &mut consecutive, |block| {
             calls += 1;
             block.fill(1.0);
             if calls == 2 {
@@ -5668,6 +5700,28 @@ mod bus_routing_tests {
         assert!(output[..max * 2].iter().all(|&s| s == 1.0));
         assert!(output[max * 2..max * 4].iter().all(|&s| s == 0.0));
         assert!(output[max * 4..].iter().all(|&s| s == 1.0));
+        assert_eq!(consecutive, 0, "the chunk after the panic rendered");
+    }
+
+    /// Step 4.3: panicking chunks are counted in a row across callbacks,
+    /// so a callback of several chunks that all panic still reaches the
+    /// rebuild threshold, and any chunk that renders resets the count.
+    #[test]
+    fn consecutive_panics_count_chunks_across_callbacks() {
+        let max = crate::effects::MAX_BLOCK_FRAMES;
+        let mut consecutive = 0;
+        // Three callbacks of three chunks each, all panicking.
+        for _ in 0..3 {
+            let mut output = vec![0.0f32; max * 3 * 2];
+            let panicked = render_in_blocks(&mut output, 2, &mut consecutive, |_| panic!("always"));
+            assert_eq!(panicked, 3);
+        }
+        assert_eq!(consecutive, 9);
+        assert!(consecutive >= REBUILD_AFTER_CONSECUTIVE_PANICS);
+        // One good chunk resets it.
+        let mut output = vec![0.0f32; 16];
+        render_in_blocks(&mut output, 2, &mut consecutive, |_| {});
+        assert_eq!(consecutive, 0);
     }
 
     /// Step 2.19's proof. For 2 s another thread publishes notes, routes,
