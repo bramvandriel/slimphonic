@@ -22,6 +22,7 @@ pub fn single(
         strings: 1,
         detune_cents: [0.0; 3],
         strength: [1.0; 3],
+        overrides: [None; 3],
         exciter,
         position,
         secondary_share: 0.0,

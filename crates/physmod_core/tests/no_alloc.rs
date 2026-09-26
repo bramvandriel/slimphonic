@@ -52,6 +52,7 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
         strings: 2,
         detune_cents,
         strength,
+        overrides: [None; 3],
         exciter,
         position: 0.15,
         secondary_share: 0.1,

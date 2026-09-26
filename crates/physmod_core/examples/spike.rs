@@ -138,6 +138,7 @@ fn note(
         strings,
         detune_cents,
         strength,
+        overrides: [None; 3],
         exciter: exciter_for(kind, e, string.f0),
         position,
         secondary_share: match e {

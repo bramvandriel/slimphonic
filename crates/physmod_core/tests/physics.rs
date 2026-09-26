@@ -541,7 +541,7 @@ fn runtime_parameter_sweeps_stay_inside_the_grid() {
             stiffness: base.stiffness * (1.0 + 3.0 * t),
             ..base
         };
-        e.set_voice_string(v, &p);
+        e.set_voice_string(v, &[p; 3]);
         e.process(&mut block);
         assert!(block.iter().all(|x| x.is_finite()));
     }

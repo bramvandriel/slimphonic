@@ -108,6 +108,21 @@ pub const GLOBAL_WORKSHOP: u32 = 20;
 /// (plan 21.1), the same share of a core at any host rate.
 pub const BUDGET: u32 = GLOBAL_WORKSHOP;
 
+/// How many excited strings a note plays (plan 19.11: a piano's unison,
+/// or courses at other tunings): slot 0 plus slots 1 and 2, each with its
+/// own String row ([`slot_param`]); the exciter, damper and macros are
+/// slot 0's and drive every string.
+pub const STRINGS: u32 = 2;
+pub const STRINGS_LABELS: &[&str] = &["1", "2", "3"];
+/// Most excited strings per note.
+pub const MAX_EXCITED: usize = 3;
+
+/// Excited-string slot `slot`'s copy of a String-row parameter (`base` is
+/// slot 0's id: [`TUNING`], [`DAMPING`], [`BRIGHTNESS`], [`STIFFNESS`]).
+pub const fn slot_param(base: u32, slot: usize) -> u32 {
+    base + 100 * slot as u32
+}
+
 /// Vibrato (plan 17F), instrument-wide: rate, peak depth, how long after
 /// note-on it starts and how long it takes to reach full depth, how much
 /// of the depth the mod wheel controls, and per-note random deviation.
@@ -343,6 +358,71 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(VIB_MOD, "Vib mod wheel", (0.0, 1.0), 0.0, "", false),
     ParamSpec::knob(VIB_ERROR, "Vib error", (0.0, 1.0), 0.2, "", false),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
+    ParamSpec::choice(STRINGS, "Strings", STRINGS_LABELS, 0.0),
+    ParamSpec::knob(
+        slot_param(TUNING, 1),
+        "String 2 tuning",
+        (-24.0, 24.0),
+        0.0,
+        "st",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(DAMPING, 1),
+        "String 2 damping",
+        (0.2, 30.0),
+        4.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        slot_param(BRIGHTNESS, 1),
+        "String 2 brightness",
+        (0.0, 1.0),
+        0.6,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(STIFFNESS, 1),
+        "String 2 stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(TUNING, 2),
+        "String 3 tuning",
+        (-24.0, 24.0),
+        0.0,
+        "st",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(DAMPING, 2),
+        "String 3 damping",
+        (0.2, 30.0),
+        4.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        slot_param(BRIGHTNESS, 2),
+        "String 3 brightness",
+        (0.0, 1.0),
+        0.6,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(STIFFNESS, 2),
+        "String 3 stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
     ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
     ParamSpec::knob(
         BUDGET,

@@ -886,3 +886,90 @@ fn retiring_a_damped_voice_is_silent() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// Test 29 (plan 19.11): a 3-string hammered unison at Age 0 decays in two
+/// slopes — the default micro-spread (0.7 cents) and strength unevenness
+/// (+-3 %) excite the unison's antisymmetric modes, which the bridge barely
+/// damps (Weinreich 1977). Measured on the instrument's Rounded node and
+/// on Upright, whose softer bridge drains the symmetric mode faster; one
+/// string and the Eco tier (no second polarisation) for comparison.
+#[test]
+fn test_29_unison_double_decay() {
+    use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
+    use physmod_core::bridge::Template;
+    use physmod_core::engine::EngineConfig;
+    let decay = |template: Template, strings: f64, high: bool| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, 2.0);
+        inst.set_param_now(params::STRINGS, strings);
+        inst.set_param_now(params::TIER, if high { 1.0 } else { 0.0 });
+        inst.set_param_now(params::KEY_FOLLOW, 0.0);
+        for s in 0..3 {
+            inst.set_param_now(params::slot_param(params::DAMPING, s), 12.0);
+        }
+        let (spec, _) = inst.note_spec(57, V100);
+        let mut e = Engine::new(EngineConfig::new(FS, template));
+        e.note_on(&spec).unwrap();
+        let mut out = vec![0.0f32; (10.0 * FS) as usize];
+        e.process(&mut out);
+        let f = peak_frequency(&out[24_000..240_000], FS, 220.0, 0.02);
+        let env = band_envelope_db(&out, FS, f, 0.1, 0.05);
+        (fit_t60(&env, 0.1, 1.0), fit_t60(&env, 4.0, 9.5))
+    };
+    for template in [Template::Rounded, Template::Upright] {
+        for (strings, high) in [(0.0, true), (2.0, true), (2.0, false)] {
+            let (early, late) = decay(template, strings, high);
+            println!(
+                "{template:?}, {} string(s), {}: early T60 {early:.2} s, late {late:.2} s ({:.2}x)",
+                strings + 1.0,
+                if high { "High" } else { "Eco" },
+                late / early
+            );
+        }
+    }
+    let (early, late) = decay(Template::Upright, 2.0, true);
+    assert!(late >= 2.0 * early, "Upright: {early} -> {late}");
+}
+
+/// The una corda pedal (plan 19.12, CC67): a three-string hammer note
+/// strikes strings 1 and 2 only; the third is left unstruck (it rings
+/// only through the bridge). A pick ignores it.
+#[test]
+fn una_corda_strikes_two_of_three_strings() {
+    let strengths = |exciter: f64, down: bool| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, exciter);
+        inst.set_param_now(params::STRINGS, 2.0);
+        inst.activate(FS, 256);
+        inst.una_corda(down, 0);
+        render(&mut inst, 256);
+        inst.note_spec(57, V100).0.strength
+    };
+    assert!(strengths(2.0, false).iter().all(|&s| s > 0.0));
+    let down = strengths(2.0, true);
+    assert!(down[0] > 0.0 && down[1] > 0.0 && down[2] == 0.0, "{down:?}");
+    assert!(strengths(0.0, true).iter().all(|&s| s > 0.0));
+}
+
+/// Excited strings are priced per string (plan 21.1): three strings
+/// hold fewer voices than one at the same budget, and each extra string
+/// plays its own Tuning (an octave course here).
+#[test]
+fn extra_strings_cost_and_play_their_own_tuning() {
+    let cap = |strings: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::STRINGS, strings);
+        inst.activate(FS, 256);
+        inst.readouts().voice_cap
+    };
+    let (one, three) = (cap(0.0), cap(2.0));
+    println!("voice cap at the default budget: 1 string {one}, 3 strings {three}");
+    assert!(three < one);
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::STRINGS, 1.0);
+    inst.set_param_now(params::slot_param(params::TUNING, 1), 12.0);
+    let (spec, _) = inst.note_spec(57, V100);
+    assert_eq!(spec.strings, 2);
+    let octave = spec.overrides[1].unwrap().f0 / spec.string.f0;
+    assert!((octave - 2.0).abs() < 1e-9, "{octave}");
+}

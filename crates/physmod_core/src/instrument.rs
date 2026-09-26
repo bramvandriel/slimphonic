@@ -297,6 +297,8 @@ enum Event {
     ModWheel(f64),
     /// The sustain pedal, down or up.
     SustainPedal(bool),
+    /// The una corda pedal (CC67), down or up.
+    UnaCorda(bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -329,7 +331,8 @@ struct Voice {
     channel: i16,
     note_id: Option<i32>,
     cost_ns: f64,
-    string: StringParams,
+    /// Each excited string's nominal parameters at note-on (slot 0 first).
+    string: [StringParams; MAX_STRINGS],
     extras: NoteExtras,
     /// Where the exciter plays, as a fraction of the string (the bow's beta).
     position: f64,
@@ -349,7 +352,7 @@ impl Default for Voice {
             channel: 0,
             note_id: None,
             cost_ns: 0.0,
-            string: defaults::init_string(220.0),
+            string: [defaults::init_string(220.0); MAX_STRINGS],
             extras: NoteExtras::default(),
             position: 0.1,
             tuning_on: 0.0,
@@ -380,6 +383,8 @@ pub struct Instrument {
     wheel: f64,
     /// The sustain pedal is down.
     pedal: bool,
+    /// The una corda pedal is down: a hammer strikes two of three strings.
+    una_corda: bool,
     /// Note-ons since `activate` or the last transport start: seeds each
     /// note's vibrato error.
     note_counter: u64,
@@ -388,10 +393,10 @@ pub struct Instrument {
     detached: [bool; 2 * kv::COUNT],
     voices: [Voice; MAX_VOICES],
     params: ParamValues,
-    /// Smoothed physical values: log T60, Brightness, Release, output
-    /// gain (linear).
-    log_t60: f64,
-    brightness: f64,
+    /// Smoothed physical values per excited-string slot: log T60 and
+    /// Brightness; and the output gain (linear).
+    log_t60: [f64; MAX_STRINGS],
+    brightness: [f64; MAX_STRINGS],
     gain: f64,
     /// Output's linear gain, set once per sub-block; `gain` ramps to it.
     gain_target: f64,
@@ -427,12 +432,13 @@ impl Instrument {
             bend_target: 0.0,
             wheel: 0.0,
             pedal: false,
+            una_corda: false,
             note_counter: 0,
             detached: [false; 2 * kv::COUNT],
             voices: [Voice::default(); MAX_VOICES],
             params,
-            log_t60: 0.0,
-            brightness: 0.0,
+            log_t60: [0.0; MAX_STRINGS],
+            brightness: [0.0; MAX_STRINGS],
             gain: 0.0,
             gain_target: 0.0,
             events: Vec::with_capacity(EVENT_CAPACITY),
@@ -483,7 +489,12 @@ impl Instrument {
             (ExciterKind::Bow, false) => cost::Bowing::Table,
             _ => cost::Bowing::None,
         };
-        cost::voice_ns(1, 0, bowing, high)
+        cost::voice_ns(self.string_count(), 0, bowing, high)
+    }
+
+    /// How many excited strings a note plays (the *Strings* choice).
+    pub fn string_count(&self) -> usize {
+        (self.params.get(params::STRINGS).round() as usize + 1).clamp(1, MAX_STRINGS)
     }
 
     /// The *Tier* pill: High (physical exciters, both polarisations) or
@@ -517,8 +528,10 @@ impl Instrument {
     }
 
     fn snap_smoothing(&mut self) {
-        self.log_t60 = self.params.get(params::DAMPING).ln();
-        self.brightness = self.params.get(params::BRIGHTNESS);
+        for s in 0..MAX_STRINGS {
+            self.log_t60[s] = self.params.get(params::slot_param(params::DAMPING, s)).ln();
+            self.brightness[s] = self.params.get(params::slot_param(params::BRIGHTNESS, s));
+        }
         self.gain = db_to_gain(self.params.get(params::OUTPUT));
         self.gain_target = self.gain;
         self.tuning = self.params.get(params::TUNING);
@@ -836,12 +849,25 @@ impl Instrument {
             factor(kv::DAMPER_MASS),
             factor(kv::DAMPER_POSITION),
         );
+        // Strings 2 and 3 (plan 19.11): their own String row, the default
+        // unison micro-spread (0.7 cents, +-3 % strength) on top, and the
+        // una corda pedal leaves a hammer's third string unstruck.
+        let n = self.string_count();
+        let (detune_cents, mut strength) = defaults::unison(n);
+        if self.una_corda && kind == ExciterKind::Hammer && n == MAX_STRINGS {
+            strength[MAX_STRINGS - 1] = 0.0;
+        }
+        let mut overrides = [None; MAX_STRINGS];
+        for (s, o) in overrides.iter_mut().enumerate().take(n).skip(1) {
+            *o = Some(self.slot_string(s, key, damping_factor, brightness_factor));
+        }
         let spec = NoteSpec {
             model: StringModel::Waveguide,
             string,
-            strings: 1,
-            detune_cents: [0.0; MAX_STRINGS],
-            strength: [1.0; MAX_STRINGS],
+            strings: n,
+            detune_cents,
+            strength,
+            overrides,
             exciter,
             position,
             secondary_share: share,
@@ -857,6 +883,33 @@ impl Instrument {
             bow_force_factor,
         };
         (spec, extras)
+    }
+
+    /// Excited-string slot `s`'s string for `key`: its own Tuning,
+    /// Stiffness, Damping and Brightness, with the note's Key/Vel factors.
+    fn slot_string(
+        &self,
+        s: usize,
+        key: u8,
+        damping_factor: f64,
+        brightness_factor: f64,
+    ) -> StringParams {
+        let p = &self.params;
+        let get = |base: u32| p.get(params::slot_param(base, s));
+        let f0 = units::midi_to_hz(key as f64 + get(params::TUNING)).max(units::MIN_F0_HZ);
+        StringParams {
+            f0,
+            tension: defaults::TENSION_N,
+            length_a4: defaults::LENGTH_A4_M,
+            stiffness: units::stiffness_at(
+                f0,
+                params::stiffness_from_knob(get(params::STIFFNESS)),
+                defaults::STIFFNESS_SLOPE,
+            ),
+            t60: get(params::DAMPING) * damping_factor,
+            brightness: (get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
+            bend_range: defaults::BEND_RANGE_ST,
+        }
     }
 
     /// A bow's normal force (N) and speed (m/s) on `string`, bowed at
@@ -981,7 +1034,7 @@ impl Instrument {
             channel,
             note_id,
             cost_ns: price,
-            string: spec.string,
+            string: std::array::from_fn(|s| spec.overrides[s].unwrap_or(spec.string)),
             extras,
             position: spec.position,
             damper_pending: false,
@@ -1062,6 +1115,13 @@ impl Instrument {
         self.push(frame_offset, Event::SustainPedal(down));
     }
 
+    /// The una corda pedal (CC67): while down, a three-string hammer note
+    /// strikes strings 1 and 2 only (plan 19.12); the third rings through
+    /// the bridge.
+    pub fn una_corda(&mut self, down: bool, frame_offset: u32) {
+        self.push(frame_offset, Event::UnaCorda(down));
+    }
+
     fn choke_voices(&mut self, m: NoteMatch) {
         for v in 0..MAX_VOICES {
             if m.matches(&self.voices[v]) && self.engine.voice_active(v) {
@@ -1089,6 +1149,7 @@ impl Instrument {
             Event::PitchBend(value) => self.bend_target = value,
             Event::ModWheel(value) => self.wheel = value,
             Event::SustainPedal(down) => self.pedal = down,
+            Event::UnaCorda(down) => self.una_corda = down,
         }
     }
 
@@ -1104,8 +1165,13 @@ impl Instrument {
             }
             *current != before
         };
-        let loss_moved = follow(&mut self.log_t60, self.params.get(params::DAMPING).ln())
-            | follow(&mut self.brightness, self.params.get(params::BRIGHTNESS));
+        let mut loss_moved = false;
+        for s in 0..MAX_STRINGS {
+            let damping = self.params.get(params::slot_param(params::DAMPING, s));
+            let brightness = self.params.get(params::slot_param(params::BRIGHTNESS, s));
+            loss_moved |= follow(&mut self.log_t60[s], damping.ln());
+            loss_moved |= follow(&mut self.brightness[s], brightness);
+        }
         follow(&mut self.tuning, self.params.get(params::TUNING));
         // A bend glides faster than a knob: a wheel is played.
         let bend_step = (SUB_BLOCK as f64 / (BEND_SMOOTHING_S * self.sample_rate)).min(1.0);
@@ -1114,7 +1180,7 @@ impl Instrument {
             self.bend = self.bend_target;
         }
         self.gain_target = db_to_gain(self.params.get(params::OUTPUT));
-        let t60 = self.log_t60.exp();
+        let t60 = self.log_t60.map(f64::exp);
         // Held bows follow their knobs (the bow ramps each change over
         // 10 ms itself).
         let bow_knobs = [
@@ -1139,7 +1205,7 @@ impl Instrument {
                 if bow_moved {
                     let voice = self.voices[v];
                     let (force, speed) = self.bow_force_speed(
-                        &voice.string,
+                        &voice.string[0],
                         voice.position,
                         voice.extras.bow_speed_factor,
                         voice.extras.bow_force_factor,
@@ -1150,11 +1216,12 @@ impl Instrument {
             }
             if loss_moved {
                 let voice = &self.voices[v];
-                let p = StringParams {
-                    t60: t60 * voice.extras.damping_factor,
-                    brightness: (self.brightness * voice.extras.brightness_factor).clamp(0.0, 1.0),
-                    ..voice.string
-                };
+                let extras = voice.extras;
+                let p: [StringParams; MAX_STRINGS] = std::array::from_fn(|s| StringParams {
+                    t60: t60[s] * extras.damping_factor,
+                    brightness: (self.brightness[s] * extras.brightness_factor).clamp(0.0, 1.0),
+                    ..voice.string[s]
+                });
                 self.engine.set_voice_string(v, &p);
             }
         }

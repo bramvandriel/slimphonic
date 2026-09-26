@@ -97,8 +97,14 @@ pub struct NoteSpec {
     pub strings: usize,
     /// Per-string detune (cents), the unison micro-spread.
     pub detune_cents: [f64; MAX_STRINGS],
-    /// Per-string strength factor (hammer/pick velocity unevenness).
+    /// Per-string strength factor (hammer/pick velocity unevenness); 0
+    /// leaves that string unexcited (una corda), ringing only through the
+    /// node.
     pub strength: [f64; MAX_STRINGS],
+    /// A string's own parameters (an excited-string slot with its own
+    /// Tuning, Stiffness, Damping and Brightness), else `string`'s. The
+    /// unison detune applies on top either way.
+    pub overrides: [Option<StringParams>; MAX_STRINGS],
     pub exciter: ExciterSpec,
     /// Exciter position, scaled from the bridge.
     pub position: f64,
@@ -141,6 +147,19 @@ impl NoteSpec {
         .chain(self.detune_cents.iter())
         .chain(self.strength.iter())
         .all(|v| v.is_finite())
+            && self.overrides.iter().flatten().all(|p| {
+                [
+                    p.f0,
+                    p.tension,
+                    p.length_a4,
+                    p.stiffness,
+                    p.t60,
+                    p.brightness,
+                    p.bend_range,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+            })
             && self.damper.is_none_or(|d| {
                 let p = d.params;
                 [p.mass, p.speed, p.stiffness, p.damping, d.position]
@@ -532,7 +551,7 @@ impl Engine {
         };
         for s in 0..note.strings.clamp(1, MAX_STRINGS) {
             let slot = &mut self.strings[voice * MAX_STRINGS + s];
-            let mut p = note.string;
+            let mut p = note.overrides[s].unwrap_or(note.string);
             slot.detune = 2f64.powf(note.detune_cents[s] / 1200.0);
             p.f0 *= slot.detune;
             slot.model = note.model;
@@ -563,7 +582,12 @@ impl Engine {
             let strength = note.strength[s];
             let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.seed_counter;
             slot.retire_exciter(&mut self.stats.bow);
-            slot.exciter = match note.exciter {
+            let exciter = if strength > 0.0 {
+                note.exciter
+            } else {
+                ExciterSpec::None
+            };
+            slot.exciter = match exciter {
                 ExciterSpec::Hammer(h) => Exciter::Hammer(Hammer::new(
                     &HammerParams {
                         velocity: h.velocity * strength,
@@ -649,19 +673,23 @@ impl Engine {
     }
 
     /// Runtime string parameters for a held voice (call once per 32-sample
-    /// sub-block with interpolated values, plan 3). `p` is the voice's
+    /// sub-block with interpolated values, plan 3). `p[s]` is string s's
     /// nominal string; each string keeps its own unison detune. FDTD
     /// strings take pitch, stiffness and loss (clamped to their grid);
     /// waveguide strings take loss here (their pitch moves through
     /// [`Engine::set_voice_pitch`], a fractional read of their fixed
     /// loop). The change in stored energy the new coefficients imply
     /// is booked as parameter work, so the guard stays exact.
-    pub fn set_voice_string(&mut self, voice: usize, p: &StringParams) {
+    pub fn set_voice_string(&mut self, voice: usize, p: &[StringParams; MAX_STRINGS]) {
         let mut clamps = 0;
         let range = voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS;
         let mut work = 0.0;
-        let loss = p.loss();
-        for slot in self.strings[range].iter_mut().filter(|s| s.active) {
+        for (slot, p) in self.strings[range]
+            .iter_mut()
+            .zip(p)
+            .filter(|(s, _)| s.active)
+        {
+            let loss = p.loss();
             let before = slot.energy();
             match slot.model {
                 StringModel::Fdtd => {

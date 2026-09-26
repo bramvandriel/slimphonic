@@ -386,6 +386,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         }
                         0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
                         0xb0 if key == 64 => inst.sustain_pedal(velocity >= 64, time),
+                        0xb0 if key == 67 => inst.una_corda(velocity >= 64, time),
                         0xb0 if key == 123 => inst.note_off_matching(
                             NoteMatch {
                                 channel: Some(channel),
