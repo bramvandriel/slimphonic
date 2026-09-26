@@ -13,7 +13,7 @@
 //! - "Play": the exciter; the Termination (Open / Fingered / Fretted);
 //!   the damper, Sustain and the exciter's context pills (a hammer's Rest,
 //!   a pick's or finger's Stroke); then the exciter's own pair, Dynamics,
-//!   Release and a small Mechanics knob. A bow shows Vib rate / Vib depth
+//!   Release and Mechanics. A bow shows Vib rate / Vib depth
 //!   in place of Dynamics / Release (plan 13).
 //! - "Sympathetic": the placed-string selector (1-6, with - / +), the
 //!   selected string's Ratio pills, octave and Follow, and its Damping,
@@ -295,12 +295,10 @@ const NOTE_FORMAT: fn(&effects::EffectControl) -> KnobFormat = |_| KnobFormat::M
 // names and let the intuitiveness test count them).
 const STEP: Knob = Knob {
     centered: true,
-    size: KnobSize::M,
     ..named(Name::Excited("Step", "step"), "step", |_| STEP_FORMAT, None)
 };
 const FINE: Knob = Knob {
     centered: true,
-    size: KnobSize::M,
     ..named(Name::Excited("Fine", "fine"), "fine", |_| FINE_FORMAT, None)
 };
 const DAMPING: Knob = named(
@@ -382,10 +380,7 @@ const RELEASE: Knob = knob(
 );
 const VIB_RATE: Knob = knob("Vib rate", "Vib rate", |_| log_raw(2, " Hz"), None);
 const VIB_DEPTH: Knob = knob("Vib depth", "Vib depth", |_| raw(0, " ct"), None);
-const MECHANICS: Knob = Knob {
-    size: KnobSize::M,
-    ..knob("Mechanics", "Mechanics", percent_of_control, None)
-};
+const MECHANICS: Knob = knob("Mechanics", "Mechanics", percent_of_control, None);
 const OUTPUT: Knob = knob("Output", "Output", |_| raw(1, " dB"), None);
 const ROOT: Knob = knob("Root", "Root", NOTE_FORMAT, None);
 const BLEND: Knob = knob("Tempered-Just", "Just", percent_of_control, None);
@@ -1022,13 +1017,19 @@ fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
         };
         // Bounded height: the shared widget stacks bottom-up in whatever
         // height it is given (StyleGuide 1's unbounded-frame class).
-        let height = KnobSize::M.px() + ui.text_style_height(&egui::TextStyle::Body) + ROW_GAP;
-        let desired = egui::vec2(step_fine_width(), height);
+        let height = KnobSize::L.px() + ui.text_style_height(&egui::TextStyle::Body) + ROW_GAP;
+        let desired = egui::vec2(step_fine_width(KnobSize::L), height);
         ui.allocate_ui_with_layout(
             desired,
             egui::Layout::left_to_right(egui::Align::Max),
             |ui| {
-                step_fine_knobs(ui, (cx.salt, cx.sel.string), find_slot(0), find_slot(1));
+                step_fine_knobs(
+                    ui,
+                    (cx.salt, cx.sel.string),
+                    find_slot(0),
+                    find_slot(1),
+                    KnobSize::L,
+                );
             },
         );
         return;

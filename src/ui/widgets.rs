@@ -3589,40 +3589,59 @@ pub(crate) fn labeled_knob(
     format: KnobFormat,
     centered: bool,
 ) {
-    // The knob's diameter alone wrapped "step"/"fine" onto two lines;
-    // widened from 1.5x to fit "level" spelled out rather than "lvl"
-    // (requested live), with the same headroom for every other label.
-    let desired = egui::vec2(KnobSize::M.px() * 1.8, ui.available_height());
+    labeled_knob_sized(ui, label, salt, control, format, centered, KnobSize::M);
+}
+
+/// [`labeled_knob`] at `size`.
+pub(crate) fn labeled_knob_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    format: KnobFormat,
+    centered: bool,
+    size: KnobSize,
+) {
+    let desired = egui::vec2(labeled_knob_width(size), ui.available_height());
     ui.allocate_ui_with_layout(
         desired,
         egui::Layout::bottom_up(egui::Align::Center),
         |ui| {
             if centered {
-                pan_knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
+                pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
             } else {
-                knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
+                knob_control_ui(ui, egui::Id::new(salt), control, size, format);
             }
             ui.label(label);
         },
     );
 }
 
+/// A [`labeled_knob_sized`] column's width. The mid knob's diameter alone
+/// wrapped "step"/"fine" onto two lines; widened from 1.5x to fit "level"
+/// spelled out rather than "lvl" (requested live), with the same headroom
+/// for every other label; a larger knob keeps at least that room.
+pub(crate) fn labeled_knob_width(size: KnobSize) -> f32 {
+    (KnobSize::M.px() * 1.8).max(size.px() + 8.0)
+}
+
 /// A tuning pair exactly as TriadicSynth's oscillators show it: *Step*
 /// (whole semitones, a stepped bipolar knob) and *Fine* (cents, bipolar),
-/// mid-sized, labelled above, side by side. Shared by every panel with a
+/// labelled above, side by side (TriadicSynth draws them mid-sized). Shared by every panel with a
 /// Step/Fine pair (TriadicSynth's oscillators, Slim Luthier's strings).
 pub(crate) fn step_fine_knobs(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + Copy,
     step: Option<&effects::EffectControl>,
     fine: Option<&effects::EffectControl>,
+    size: KnobSize,
 ) {
     if let Some(ctrl) = step {
         // Centered: a 0 = "no tuning" default, same reasoning as Pan.
-        labeled_knob(ui, "step", (salt, "step"), ctrl, STEP_FORMAT, true);
+        labeled_knob_sized(ui, "step", (salt, "step"), ctrl, STEP_FORMAT, true, size);
     }
     if let Some(ctrl) = fine {
-        labeled_knob(ui, "fine", (salt, "fine"), ctrl, FINE_FORMAT, true);
+        labeled_knob_sized(ui, "fine", (salt, "fine"), ctrl, FINE_FORMAT, true, size);
     }
 }
 
@@ -3634,7 +3653,7 @@ pub(crate) const FINE_FORMAT: KnobFormat = KnobFormat::Raw {
     suffix: "\u{a2}",
 };
 
-/// How wide [`step_fine_knobs`] draws: two [`labeled_knob`] columns.
-pub(crate) fn step_fine_width() -> f32 {
-    2.0 * KnobSize::M.px() * 1.8
+/// How wide [`step_fine_knobs`] draws at `size`: two labelled columns.
+pub(crate) fn step_fine_width(size: KnobSize) -> f32 {
+    2.0 * labeled_knob_width(size)
 }

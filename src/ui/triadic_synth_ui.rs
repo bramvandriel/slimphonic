@@ -1015,6 +1015,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                     (salt, "tune", osc_num),
                     find(c, &format!("Osc {osc_num} Coarse")),
                     find(c, &format!("Osc {osc_num} Fine")),
+                    KnobSize::M,
                 );
             });
             ui.horizontal(|ui| {
