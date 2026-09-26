@@ -18,7 +18,7 @@
 //!
 //! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
 //! only atomics; a preset load flags `derived_dirty` and `process`
-//! re-applies every band (see `PluginInstance`).
+//! re-applies every band (see `Shared`).
 
 #[cfg(test)]
 mod alloc_tracking;
@@ -34,11 +34,13 @@ static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
 
 use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+};
 
 // Band layout, defaults, and parameter identity
 
@@ -197,6 +199,41 @@ fn param_id_at_index(index: u32) -> Option<u32> {
     }
 }
 
+/// Every parameter's description, by id: the global Output Gain, then
+/// each band's five, named per band and grouped under its zone.
+fn param_spec(id: u32) -> Option<ParamSpec> {
+    if id == PARAM_OUTPUT_GAIN {
+        return Some(ParamSpec::new("Output Gain", GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
+    }
+    let band = (id / 10) as usize;
+    let zone = *BAND_ZONE_NAMES.get(band)?;
+    let (slot_name, spec) = match id % 10 {
+        SLOT_TYPE => {
+            let default = BandType::Filter(DEFAULT_BAND_KINDS[band]).to_param_value();
+            let max = FILTER_KIND_ORDER.len() as f64;
+            ("Type", ParamSpec::new("", 0.0, max, default).stepped())
+        }
+        SLOT_FREQ => {
+            let default = DEFAULT_BAND_FREQS_HZ[band] as f64;
+            (
+                "Freq",
+                ParamSpec::new("", FREQ_MIN_HZ, FREQ_MAX_HZ, default),
+            )
+        }
+        SLOT_GAIN => ("Gain", ParamSpec::new("", GAIN_MIN_DB, GAIN_MAX_DB, 0.0)),
+        SLOT_Q => ("Q", ParamSpec::new("", Q_MIN, Q_MAX, DEFAULT_Q as f64)),
+        SLOT_SLOPE => {
+            let spec = ParamSpec::new("", MIN_SLOPE_STAGES, MAX_SLOPE_STAGES, 1.0).stepped();
+            ("Slope", spec)
+        }
+        _ => return None,
+    };
+    Some(
+        spec.with_name(format!("Band {} {slot_name}", band + 1))
+            .with_module(zone),
+    )
+}
+
 // Plugin state
 
 /// One band's live parameter values, read at coefficient-recompute time,
@@ -261,10 +298,22 @@ impl Shared {
             SMOOTHING_TIME_CONSTANT_MS,
         )
     }
+}
+
+impl PluginParams for Shared {
+    const COUNT: u32 = TOTAL_PARAM_COUNT;
+
+    fn id_at(index: u32) -> Option<u32> {
+        param_id_at_index(index)
+    }
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        param_spec(id)
+    }
 
     /// Applies one `clap.params` value change, shared by the in-block
     /// event stream and `params.flush`.
-    fn apply_param_value(&self, param_id: u32, value: f64) {
+    fn set_value(&self, param_id: u32, value: f64) {
         if param_id == PARAM_OUTPUT_GAIN {
             self.output_gain_db.set(value as f32);
             return;
@@ -283,7 +332,7 @@ impl Shared {
         }
     }
 
-    fn param_value(&self, param_id: u32) -> Option<f64> {
+    fn value(&self, param_id: u32) -> Option<f64> {
         if param_id == PARAM_OUTPUT_GAIN {
             return Some(self.output_gain_db.get() as f64);
         }
@@ -298,9 +347,33 @@ impl Shared {
             _ => return None,
         })
     }
+
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Some(if id == PARAM_OUTPUT_GAIN {
+            format!("{value:+.1} dB")
+        } else if id % 10 == SLOT_TYPE {
+            BandType::from_param_value(value).label().to_string()
+        } else if id % 10 == SLOT_FREQ {
+            format!("{value:.1} Hz")
+        } else if id % 10 == SLOT_GAIN {
+            format!("{value:+.1} dB")
+        } else if id % 10 == SLOT_Q {
+            format!("{value:.2}")
+        } else if id % 10 == SLOT_SLOPE {
+            format!("{} dB/oct", (value.round() as i32) * 12)
+        } else {
+            return None;
+        })
+    }
+
+    /// No events carry a flush or a preset load: `process` then
+    /// re-applies every band from the atomics (see `derived_dirty`).
+    fn after_flush_or_load(&self) {
+        self.derived_dirty.store(true, Ordering::Release);
+    }
 }
 
-/// What only the audio-thread callbacks touch (see `audio_of`).
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f64,
     /// Both paths' bands, built at `activate()` (`None` before): index 0
@@ -499,58 +572,40 @@ impl AudioState {
     }
 }
 
-/// The instance behind `plugin_data` (a leaked `Box` freed by
-/// `plugin_destroy`), split by who may touch what. No `&mut PluginInstance`
-/// is ever formed.
-struct PluginInstance {
-    /// For `request_restart` when reported latency changes.
-    host: *const ClapHost,
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
-}
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`).
+type Plugin = Instance<Shared, AudioState>;
 
-// SAFETY: `host` is immutable and `request_restart` is `[thread-safe]`.
-// `shared` is atomics only. `audio` is only ever dereferenced through
-// `audio_of`, and only from `process` and `reset` (audio thread) or
-// `activate`/`deactivate`/`destroy` (main thread, while no processing can
-// happen); CLAP never runs two of those at once, so at most one
-// `&mut AudioState` exists. The main-thread callbacks that may run alongside
-// `process` (`params.*`, `state.*`, `latency.get`) read and write only
-// `shared`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        Self {
-            host,
-            shared: Shared {
-                latency: AtomicU32::new(0),
-                derived_dirty: AtomicBool::new(false),
-                band_params: std::array::from_fn(|i| {
-                    BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
-                }),
-                output_gain_db: AtomicF32::new(0.0),
-            },
-            audio: UnsafeCell::new(AudioState {
-                sample_rate: 48_000.0,
-                paths: None,
-                last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
-                last_slope_stages: [1; BAND_COUNT],
-                oversample_l: Oversample2x::new(),
-                oversample_r: Oversample2x::new(),
-                oversampling_active: false,
-                crossfade_remaining: 0,
-                crossfade_len: 1,
-                crossfade_l: vec![0.0; MAX_BLOCK_FRAMES],
-                crossfade_r: vec![0.0; MAX_BLOCK_FRAMES],
-                os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
-                os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
-                // Room for a re-apply (3 events) plus automation, so a block
-                // doesn't grow them.
-                band_events: std::array::from_fn(|_| Vec::with_capacity(32)),
+fn new_instance(host: *const ClapHost) -> Plugin {
+    Instance::new(
+        host,
+        Shared {
+            latency: AtomicU32::new(0),
+            derived_dirty: AtomicBool::new(false),
+            band_params: std::array::from_fn(|i| {
+                BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
             }),
-        }
-    }
+            output_gain_db: AtomicF32::new(0.0),
+        },
+        AudioState {
+            sample_rate: 48_000.0,
+            paths: None,
+            last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
+            last_slope_stages: [1; BAND_COUNT],
+            oversample_l: Oversample2x::new(),
+            oversample_r: Oversample2x::new(),
+            oversampling_active: false,
+            crossfade_remaining: 0,
+            crossfade_len: 1,
+            crossfade_l: vec![0.0; MAX_BLOCK_FRAMES],
+            crossfade_r: vec![0.0; MAX_BLOCK_FRAMES],
+            os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
+            os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
+            // Room for a re-apply (3 events) plus automation, so a block
+            // doesn't grow them.
+            band_events: std::array::from_fn(|_| Vec::with_capacity(32)),
+        },
+    )
 }
 
 // DSP: applying events + coefficient refresh
@@ -574,30 +629,6 @@ fn decode_band_event(param_id: u32, sample_offset: usize, value: f64) -> Option<
 
 // clap_plugin vtable
 
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
-/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
-}
-
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-        drop(inst);
-        clap_abi::drop_guarded_plugin(plugin);
-    })
-}
-
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
     sample_rate: f64,
@@ -605,8 +636,8 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let shared = &shared_of(plugin).shared;
-        let inst = audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         inst.sample_rate = sample_rate.max(1.0);
         inst.build_paths(shared);
         shared
@@ -618,21 +649,14 @@ unsafe extern "C" fn plugin_activate(
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        let inst = audio_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         inst.paths = None;
     })
 }
 
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        let inst = audio_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         if let Some(paths) = inst.paths.as_mut() {
             for path in paths.iter_mut() {
                 path.reset();
@@ -647,9 +671,9 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
-        let host = shared_of(plugin).host;
-        let shared = &shared_of(plugin).shared;
-        let inst = audio_of(plugin);
+        let host = Plugin::host_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         // Defensive: the scratch buffers are sized for this.
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
@@ -672,7 +696,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     continue;
                 }
                 let ev = &*(header as *const ClapEventParamValue);
-                shared.apply_param_value(ev.param_id, ev.value);
+                shared.set_value(ev.param_id, ev.value);
                 let band = (ev.param_id / 10) as usize;
                 if band < BAND_COUNT {
                     match ev.param_id % 10 {
@@ -827,7 +851,7 @@ fn db_to_linear(db: f32) -> f32 {
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     clap_abi::ffi_guard(0, || {
-        shared_of(plugin).shared.latency.load(Ordering::Relaxed)
+        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
     })
 }
 
@@ -853,20 +877,7 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 // clap.audio-ports: one stereo input, one stereo output
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
-}
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
     clap_abi::ffi_guard(0, || 1)
@@ -900,192 +911,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.params
 
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || TOTAL_PARAM_COUNT)
-}
-
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(id) = param_id_at_index(index) else {
-            return false;
-        };
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = id;
-        info.cookie = std::ptr::null_mut();
-
-        if id == PARAM_OUTPUT_GAIN {
-            write_c_string(&mut info.name, "Output Gain");
-            write_c_string(&mut info.module, "");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = GAIN_MIN_DB;
-            info.max_value = GAIN_MAX_DB;
-            info.default_value = 0.0;
-            return true;
-        }
-
-        let band = (id / 10) as usize;
-        let Some(zone) = BAND_ZONE_NAMES.get(band) else {
-            return false;
-        };
-        write_c_string(&mut info.module, zone);
-        match id % 10 {
-            SLOT_TYPE => {
-                write_c_string(&mut info.name, &format!("Band {} Type", band + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = FILTER_KIND_ORDER.len() as f64;
-                info.default_value = BandType::Filter(DEFAULT_BAND_KINDS[band]).to_param_value();
-            }
-            SLOT_FREQ => {
-                write_c_string(&mut info.name, &format!("Band {} Freq", band + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = FREQ_MIN_HZ;
-                info.max_value = FREQ_MAX_HZ;
-                info.default_value = DEFAULT_BAND_FREQS_HZ[band] as f64;
-            }
-            SLOT_GAIN => {
-                write_c_string(&mut info.name, &format!("Band {} Gain", band + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = GAIN_MIN_DB;
-                info.max_value = GAIN_MAX_DB;
-                info.default_value = 0.0;
-            }
-            SLOT_Q => {
-                write_c_string(&mut info.name, &format!("Band {} Q", band + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = Q_MIN;
-                info.max_value = Q_MAX;
-                info.default_value = DEFAULT_Q as f64;
-            }
-            SLOT_SLOPE => {
-                write_c_string(&mut info.name, &format!("Band {} Slope", band + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = MIN_SLOPE_STAGES;
-                info.max_value = MAX_SLOPE_STAGES;
-                info.default_value = 1.0;
-            }
-            _ => return false,
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        match inst.param_value(param_id) {
-            Some(v) => {
-                *out_value = v;
-                true
-            }
-            None => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let text = if param_id == PARAM_OUTPUT_GAIN {
-            format!("{value:+.1} dB")
-        } else if param_id % 10 == SLOT_TYPE {
-            BandType::from_param_value(value).label().to_string()
-        } else if param_id % 10 == SLOT_FREQ {
-            format!("{value:.1} Hz")
-        } else if param_id % 10 == SLOT_GAIN {
-            format!("{value:+.1} dB")
-        } else if param_id % 10 == SLOT_Q {
-            format!("{value:.2}")
-        } else if param_id % 10 == SLOT_SLOPE {
-            format!("{} dB/oct", (value.round() as i32) * 12)
-        } else {
-            return false;
-        };
-        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-        let bytes = text.as_bytes();
-        let n = bytes.len().min(out.len().saturating_sub(1));
-        out[..n].copy_from_slice(&bytes[..n]);
-        if n < out.len() {
-            out[n] = 0;
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    _param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            return false;
-        };
-        // Accepts a plain leading number ("6", "-3.5dB", "1200 Hz").
-        let numeric: String = text
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-            .collect();
-        match numeric.parse::<f64>() {
-            Ok(v) => {
-                *out_value = v;
-                true
-            }
-            Err(_) => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        let inst = &shared_of(plugin).shared;
-        let events = &*in_events;
-        let n = (events.size)(in_events);
-        for i in 0..n {
-            let header = (events.get)(in_events, i);
-            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                continue;
-            }
-            let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
-        }
-        // No per-sample events reach the bands this way; see `derived_dirty`.
-        inst.derived_dirty.store(true, Ordering::Release);
-    })
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // clap.state: magic+version, then every param's f64 in
 // `param_id_at_index` order.
@@ -1094,204 +920,39 @@ const STATE_MAGIC: u32 = 0x5350_4551; // "SPEQ"
 /// 2: Input Gain, Mode and Precision left the param list (and its order).
 const STATE_VERSION: u32 = 2;
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
-unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
-    let istream = &*stream;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = (istream.read)(
-            stream,
-            buf[filled..].as_mut_ptr() as *mut c_void,
-            (buf.len() - filled) as u64,
-        );
-        if n <= 0 {
-            return false;
-        }
-        filled += n as usize;
-    }
-    true
-}
-
-unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-        {
-            return false;
-        }
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = param_id_at_index(index).unwrap();
-            let value = inst.param_value(id).unwrap_or(0.0);
-            if !stream_write_all(stream, &value.to_le_bytes()) {
-                return false;
-            }
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        let mut header = [0u8; 8];
-        if !stream_read_exact(stream, &mut header) {
-            return false;
-        }
-        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        if magic != STATE_MAGIC || version != STATE_VERSION {
-            return false;
-        }
-        for index in 0..TOTAL_PARAM_COUNT {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            let value = f64::from_le_bytes(buf);
-            let id = param_id_at_index(index).unwrap();
-            inst.apply_param_value(id, value);
-        }
-        // No events carry a preset load: `process` re-applies every band from
-        // the atomics (this is the main thread, possibly during `process`).
-        inst.derived_dirty.store(true, Ordering::Release);
-        true
-    })
-}
-
-static STATE_EXT: ClapPluginState = ClapPluginState {
-    save: state_save,
-    load: state_load,
-};
+static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.parametric-eq";
-const PLUGIN_NAME: &CStr = c"Slim Parametric EQ";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"A 7-band parametric EQ (RBJ biquads)";
-const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
-const FEATURE_EQ: &CStr = c"equalizer";
 
-/// Built once and leaked: every pointer in the descriptor must stay valid
-/// for the process lifetime, and the features array is heap-allocated.
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_AUDIO_EFFECT.as_ptr(),
-            FEATURE_EQ.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Parametric EQ",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"A 7-band parametric EQ (RBJ biquads)",
+    features: &[c"audio-effect", c"equalizer"],
+};
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: plugin_deactivate,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: does_nothing,
     }
 }
 
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if index != 0 {
-            return std::ptr::null();
-        }
-        // Leaked once on first request; one plugin, nothing to key by.
-        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-    })
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-            return std::ptr::null();
-        };
-        if id != PLUGIN_ID.to_str().unwrap() {
-            return std::ptr::null();
-        }
-        let instance = Box::new(PluginInstance::new(host));
-        let plugin = ClapPlugin {
-            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-            plugin_data: Box::into_raw(instance) as *mut c_void,
-            init: plugin_init,
-            destroy: plugin_destroy,
-            activate: plugin_activate,
-            deactivate: plugin_deactivate,
-            start_processing: plugin_start_processing,
-            stop_processing: plugin_stop_processing,
-            reset: plugin_reset,
-            process: plugin_process,
-            get_extension: plugin_get_extension,
-            on_main_thread: plugin_on_main_thread,
-        };
-        clap_abi::into_guarded_plugin(plugin)
-    })
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn entry_deinit() {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-        if id == CLAP_PLUGIN_FACTORY_ID {
-            &FACTORY as *const ClapPluginFactory as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
-}
-
-/// The one symbol a CLAP host looks for (`clap_entry`), a `static` per
-/// the spec.
-#[no_mangle]
-#[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
-};
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
 mod band_events_alloc_tests {
@@ -1304,7 +965,7 @@ mod band_events_alloc_tests {
     /// param event existed (found by an adversarial performance
     /// review). Now it's a persisted instance field, `clear()`-ed
     /// rather than reallocated. This test exercises the same clear/
-    /// push cycle `plugin_process` does directly on `PluginInstance`,
+    /// push cycle `plugin_process` does directly on `AudioState`,
     /// rather than through the full C-ABI `plugin_process` entry point
     /// (which would need a hand-built `ClapProcess`/event-list harness
     /// this crate doesn't otherwise have) -- the property under test is
@@ -1312,8 +973,8 @@ mod band_events_alloc_tests {
     /// `plugin_process`'s full FFI surface.
     #[test]
     fn band_events_does_not_reallocate_once_warmed_up() {
-        let mut instance = PluginInstance::new(std::ptr::null());
-        let inst = instance.audio.get_mut();
+        let mut instance = new_instance(std::ptr::null());
+        let inst = instance.audio_mut();
         let sample_event = ParamEvent {
             sample_offset: 0,
             kind: ParamEventKind::Freq,

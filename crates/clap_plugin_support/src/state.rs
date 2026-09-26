@@ -21,8 +21,10 @@ pub unsafe fn save_f64_params<P: PluginParams>(
     {
         return false;
     }
-    for id in 0..P::COUNT {
-        let value = params.value(id).unwrap_or(0.0);
+    for index in 0..P::COUNT {
+        let value = P::id_at(index)
+            .and_then(|id| params.value(id))
+            .unwrap_or(0.0);
         if !stream_write_all(stream, &value.to_le_bytes()) {
             return false;
         }
@@ -30,9 +32,10 @@ pub unsafe fn save_f64_params<P: PluginParams>(
     true
 }
 
-/// Reads the format above into `params`. A wrong magic or version is
-/// rejected before anything is applied; a blob cut short keeps the values
-/// read so far and returns `false`.
+/// Reads the format above into `params`, then calls
+/// `after_flush_or_load`. A wrong magic or version is rejected before
+/// anything is applied; a blob cut short keeps the values read so far and
+/// returns `false` without the hook.
 ///
 /// # Safety
 /// `stream` must be a valid host input stream for the call.
@@ -49,13 +52,16 @@ pub unsafe fn load_f64_params<P: PluginParams>(
     if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != version {
         return false;
     }
-    for id in 0..P::COUNT {
+    for index in 0..P::COUNT {
         let mut buf = [0u8; 8];
         if !stream_read_exact(stream, &mut buf) {
             return false;
         }
-        params.set_value(id, f64::from_le_bytes(buf));
+        if let Some(id) = P::id_at(index) {
+            params.set_value(id, f64::from_le_bytes(buf));
+        }
     }
+    params.after_flush_or_load();
     true
 }
 
@@ -188,6 +194,60 @@ mod tests {
         assert!(!load(&params([0.0; 3]), bytes));
         assert!(!load(&params([0.0; 3]), vec![0x54, 0x53]));
         assert!(!load(&params([0.0; 3]), Vec::new()));
+    }
+
+    /// Ids 10, 20, 30 at indices 0..3, counting hook calls.
+    struct Sparse(Params, std::sync::atomic::AtomicU32);
+
+    impl PluginParams for Sparse {
+        const COUNT: u32 = 3;
+        fn id_at(index: u32) -> Option<u32> {
+            (index < 3).then_some((index + 1) * 10)
+        }
+        fn spec(id: u32) -> Option<ParamSpec> {
+            Params::spec(id / 10 - 1)
+        }
+        fn value(&self, id: u32) -> Option<f64> {
+            self.0.value(id / 10 - 1)
+        }
+        fn set_value(&self, id: u32, value: f64) {
+            self.0.set_value(id / 10 - 1, value)
+        }
+        fn after_flush_or_load(&self) {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn sparse_ids_keep_index_order_and_a_full_load_runs_the_hook() {
+        let hooks = || std::sync::atomic::AtomicU32::new(0);
+        let source = Sparse(params([1.0, 2.0, 3.0]), hooks());
+        let mut sink = Sink {
+            bytes: Vec::new(),
+            chunk: 64,
+            fail_after: None,
+        };
+        let os = ostream(&mut sink);
+        assert!(unsafe { save_f64_params(&source, MAGIC, VERSION, &os) });
+        assert_eq!(sink.bytes, save(&params([1.0, 2.0, 3.0])));
+
+        let target = Sparse(params([0.0; 3]), hooks());
+        let load_into = |bytes: Vec<u8>| {
+            let mut src = Source {
+                bytes,
+                pos: 0,
+                chunk: 64,
+            };
+            let is = istream(&mut src);
+            unsafe { load_f64_params(&target, MAGIC, VERSION, &is) }
+        };
+        let mut short = sink.bytes.clone();
+        short.pop();
+        assert!(!load_into(short));
+        assert_eq!(target.1.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(load_into(sink.bytes));
+        assert_eq!(values(&target.0), [1.0, 2.0, 3.0]);
+        assert_eq!(target.1.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

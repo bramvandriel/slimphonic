@@ -83,13 +83,21 @@ impl ParamSpec {
 }
 
 /// What a plugin's shared state implements for [`Instance::params_ext`]
-/// (and the f64 state format). Ids are `0..COUNT`, dense; `spec` and
-/// the text conversions run on the main thread and may allocate,
-/// `value`/`set_value` may run on any thread alongside `process`.
+/// (and the f64 state format). `spec` and the text conversions run on
+/// the main thread and may allocate; `value`/`set_value` may run on any
+/// thread alongside `process`.
 pub trait PluginParams {
+    /// How many parameters there are (indices `0..COUNT`).
     const COUNT: u32;
 
-    /// `None` outside `0..COUNT`.
+    /// The id of the parameter at `index` (`params.get_info` order, and
+    /// the f64 state's order). By default ids are the dense indices.
+    fn id_at(index: u32) -> Option<u32> {
+        (index < Self::COUNT).then_some(index)
+    }
+
+    /// The description of the parameter with this id; `None` for an
+    /// unknown id.
     fn spec(id: u32) -> Option<ParamSpec>;
 
     /// The current value; `None` for an unknown id.
@@ -108,6 +116,11 @@ pub trait PluginParams {
     fn text_to_value(_id: u32, text: &str) -> Option<f64> {
         parse_leading_number(text)
     }
+
+    /// Runs after `params.flush` or a complete f64 state load has written
+    /// values through `set_value`, for a plugin whose `process` only
+    /// re-derives on a flag (either thread, possibly during `process`).
+    fn after_flush_or_load(&self) {}
 }
 
 /// The number at the start of `text` (digits, `.`, `-`, `+`), so
@@ -143,7 +156,10 @@ impl<S: PluginParams, A> Instance<S, A> {
         info: *mut ClapParamInfo,
     ) -> bool {
         ffi_guard(false, || {
-            let Some(spec) = S::spec(index) else {
+            let Some(id) = S::id_at(index) else {
+                return false;
+            };
+            let Some(spec) = S::spec(id) else {
                 return false;
             };
             if info.is_null() {
@@ -151,7 +167,7 @@ impl<S: PluginParams, A> Instance<S, A> {
             }
             // SAFETY: non-null, and the host owns it for this call.
             let info = &mut *info;
-            info.id = index;
+            info.id = id;
             info.cookie = std::ptr::null_mut();
             write_c_string(&mut info.name, &spec.name);
             write_c_string(&mut info.module, &spec.module);
@@ -240,6 +256,7 @@ impl<S: PluginParams, A> Instance<S, A> {
                 let ev = &*(header as *const ClapEventParamValue);
                 shared.set_value(ev.param_id, ev.value);
             }
+            shared.after_flush_or_load();
         })
     }
 }
