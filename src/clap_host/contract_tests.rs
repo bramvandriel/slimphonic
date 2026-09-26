@@ -19,6 +19,37 @@ use std::fmt::Write as _;
 const SAMPLE_RATE: u32 = 48_000;
 const BLOCK: usize = 512;
 
+/// Vital at `~/.clap/Vital.clap`, the heaviest third-party plugin hosted
+/// here, if installed: tests that use it skip themselves otherwise.
+pub(super) fn installed_vital() -> Option<ClapPluginInfo> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".clap/Vital.clap");
+    if !path.exists() {
+        return None;
+    }
+    plugins_in_file(&path).into_iter().next()
+}
+
+/// `state` with the contents of every `"samples":"..."` field removed.
+/// Vital regenerates its built-in "White Noise" sample per instance, and
+/// every load/save cycle shifts that data 4 samples later; the rest of its
+/// state round-trips byte for byte.
+pub(super) fn mask_vital_samples(state: &[u8]) -> Vec<u8> {
+    const KEY: &[u8] = b"\"samples\":\"";
+    let mut out = Vec::with_capacity(state.len());
+    let mut rest = state;
+    while let Some(i) = rest.windows(KEY.len()).position(|w| w == KEY) {
+        let start = i + KEY.len();
+        out.extend_from_slice(&rest[..start]);
+        let end = rest[start..]
+            .iter()
+            .position(|&b| b == b'"')
+            .map_or(rest.len(), |e| start + e);
+        rest = &rest[end..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
 /// Every committed `plugins/*/*.clap`, in a stable order.
 pub(super) fn bundled_plugin_files() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins");

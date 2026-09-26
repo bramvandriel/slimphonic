@@ -76,3 +76,151 @@ mod tests {
         drop(held);
     }
 }
+
+/// A mutex the audio thread locks to render: `TrackHandle::instrument`,
+/// `EffectChain::slots` and `EffectSlot::processor`. Everything else the
+/// GUI hands the audio thread goes through `published::Published`, so
+/// these are the only locks two threads share, and the type makes the two
+/// allowed uses explicit:
+/// - `try_lock_audio`: the audio thread (or a thread standing in for it
+///   while nothing renders, inside `as_audio_thread`). Never waits.
+/// - `lock_structural`: the GUI, to add, remove or replace what's inside.
+///
+/// Under `cfg(test)` both are counted per thread (see `test_counters`), so
+/// a test can prove a GUI path takes neither.
+pub struct AudioMutex<T>(Mutex<T>);
+
+impl<T> AudioMutex<T> {
+    pub fn new(value: T) -> Self {
+        Self(Mutex::new(value))
+    }
+
+    /// The audio thread's only access. `Err(WouldBlock)` means the GUI is
+    /// mid-swap: skip this block's use, never wait.
+    pub fn try_lock_audio(&self) -> Result<MutexGuard<'_, T>, WouldBlock> {
+        #[cfg(test)]
+        test_counters::note_audio_access();
+        self.0.try_lock_ignore_poison()
+    }
+
+    /// The GUI's only access, for add/remove/replace. Hold it only for a
+    /// pointer swap: never call plugin code or do I/O while holding this,
+    /// since the audio thread loses the block for as long as it's held.
+    /// Drop whatever was swapped out after the guard.
+    pub fn lock_structural(&self) -> StructuralGuard<'_, T> {
+        #[cfg(test)]
+        test_counters::note_structural_lock();
+        StructuralGuard(self.0.lock_ignore_poison())
+    }
+
+    /// Tests only: holds the lock the way a busy audio thread would,
+    /// uncounted.
+    #[cfg(test)]
+    pub fn lock_for_test(&self) -> MutexGuard<'_, T> {
+        self.0.lock_ignore_poison()
+    }
+}
+
+/// `AudioMutex::lock_structural`'s guard. Under `cfg(test)` it marks the
+/// thread as holding a structural lock, which the CLAP host callbacks
+/// check (plugin code must never run under one).
+pub struct StructuralGuard<'a, T>(MutexGuard<'a, T>);
+
+impl<T> std::ops::Deref for StructuralGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for StructuralGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+#[cfg(test)]
+impl<T> Drop for StructuralGuard<'_, T> {
+    fn drop(&mut self) {
+        test_counters::STRUCTURAL_HELD.with(|held| held.set(held.get() - 1));
+    }
+}
+
+/// Runs `f` as the audio thread: the real callback, or a thread standing
+/// in for it while nothing renders (`run_as_audio_role`, an offline param
+/// delivery, a test harness render). Only affects the `cfg(test)` counters.
+pub fn as_audio_thread<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(test)]
+    let _scope = test_counters::AudioScope::enter();
+    f()
+}
+
+/// Per-thread counts of `AudioMutex` use, for the lock-discipline tests.
+#[cfg(test)]
+pub mod test_counters {
+    use std::cell::Cell;
+
+    thread_local! {
+        static IN_AUDIO_SCOPE: Cell<u32> = const { Cell::new(0) };
+        /// `try_lock_audio` calls outside `as_audio_thread`.
+        static AUDIO_ACCESS_OUTSIDE_SCOPE: Cell<usize> = const { Cell::new(0) };
+        /// `lock_structural` calls.
+        static STRUCTURAL_LOCKS: Cell<usize> = const { Cell::new(0) };
+        /// Structural guards alive on this thread.
+        pub(super) static STRUCTURAL_HELD: Cell<u32> = const { Cell::new(0) };
+        /// Plugin code (a host callback, or a plugin being destroyed) that
+        /// ran while this thread held a structural lock.
+        static PLUGIN_CODE_UNDER_STRUCTURAL: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Called from the CLAP host's callbacks and `ClapPluginCore::drop`.
+    pub fn note_plugin_code() {
+        if structural_held() {
+            PLUGIN_CODE_UNDER_STRUCTURAL.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    /// How many times plugin code ran under a structural lock on this
+    /// thread so far.
+    pub fn plugin_code_under_structural() -> usize {
+        PLUGIN_CODE_UNDER_STRUCTURAL.with(|c| c.get())
+    }
+
+    pub(super) struct AudioScope;
+    impl AudioScope {
+        pub(super) fn enter() -> Self {
+            IN_AUDIO_SCOPE.with(|s| s.set(s.get() + 1));
+            AudioScope
+        }
+    }
+    impl Drop for AudioScope {
+        fn drop(&mut self) {
+            IN_AUDIO_SCOPE.with(|s| s.set(s.get() - 1));
+        }
+    }
+
+    pub(super) fn note_audio_access() {
+        if IN_AUDIO_SCOPE.with(|s| s.get()) == 0 {
+            AUDIO_ACCESS_OUTSIDE_SCOPE.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    pub(super) fn note_structural_lock() {
+        STRUCTURAL_LOCKS.with(|c| c.set(c.get() + 1));
+        STRUCTURAL_HELD.with(|held| held.set(held.get() + 1));
+    }
+
+    /// `(try_lock_audio outside the audio scope, lock_structural)` on this
+    /// thread so far.
+    pub fn snapshot() -> (usize, usize) {
+        (
+            AUDIO_ACCESS_OUTSIDE_SCOPE.with(|c| c.get()),
+            STRUCTURAL_LOCKS.with(|c| c.get()),
+        )
+    }
+
+    /// Whether this thread holds a structural lock right now.
+    pub fn structural_held() -> bool {
+        STRUCTURAL_HELD.with(|held| held.get()) > 0
+    }
+}

@@ -841,16 +841,20 @@ mod automation_persistence_tests {
             // just that a `state_path` field made it into `project.json`.
             let pre_save_vst3_instrument_state = vst3_instrument_idx
                 .and_then(|idx| {
-                    app.tracks[idx]
-                        .track
-                        .with_vst3_instrument_mut(|i| i.get_component_state())
+                    app.tracks[idx].track.with_native_gui_mut(|gui| {
+                        gui.as_vst3_gui_mut().and_then(|g| g.get_component_state())
+                    })
                 })
                 .flatten();
             let pre_save_vst3_effect_state = if vst3_info.is_some() {
                 let slots = sample_handle.effects.snapshot();
                 slots
                     .first()
-                    .and_then(|slot| slot.with_vst3_effect_mut(|e| e.get_component_state()))
+                    .and_then(|slot| {
+                        slot.with_native_gui_mut(|gui| {
+                            gui.as_vst3_gui_mut().and_then(|g| g.get_component_state())
+                        })
+                    })
                     .flatten()
             } else {
                 None
@@ -1017,7 +1021,9 @@ mod automation_persistence_tests {
                 if let Some(pre) = &pre_save_vst3_effect_state {
                     let slot = r_sample_slots.first().expect("checked len == 1 above");
                     let post = slot
-                        .with_vst3_effect_mut(|e| e.get_component_state())
+                        .with_native_gui_mut(|gui| {
+                            gui.as_vst3_gui_mut().and_then(|g| g.get_component_state())
+                        })
                         .flatten();
                     assert_eq!(
                         post.as_ref(),
@@ -1040,7 +1046,9 @@ mod automation_persistence_tests {
                 if let Some(pre) = &pre_save_vst3_instrument_state {
                     let post = r_vst3_instrument
                         .track
-                        .with_vst3_instrument_mut(|i| i.get_component_state())
+                        .with_native_gui_mut(|gui| {
+                            gui.as_vst3_gui_mut().and_then(|g| g.get_component_state())
+                        })
                         .flatten();
                     assert_eq!(
                         post.as_ref(),

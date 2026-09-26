@@ -1,10 +1,11 @@
 use crate::atomic_value::AtomicF32;
-use crate::lock::LockIgnorePoison;
+use crate::lock::{AudioMutex, LockIgnorePoison};
+use crate::published::Published;
 use crate::rt_priority::{
     current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
 };
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -100,16 +101,23 @@ impl PreviewStream {
 /// `PreviewStream` being filled as it plays. Exactly one at a time --
 /// starting either kind replaces the other, which is the whole
 /// "never collide" rule between the cached and the streamed preview.
+#[derive(Clone)]
 enum PreviewSource {
     Buffer(Arc<AudioBuffer>),
     Stream(Arc<PreviewStream>),
 }
 
 /// The Browser's one-shot sample-audition voice, independent of the
-/// song's tracks and transport. The GUI replaces `source` and flips
-/// `playing`; the audio thread only `try_lock`s.
+/// song's tracks and transport. The GUI publishes `source` and flips
+/// `playing`.
 pub struct PreviewPlayer {
-    source: Mutex<Option<PreviewSource>>,
+    /// The source, tagged with the `generation` it was published under.
+    source: Published<(u64, Option<PreviewSource>)>,
+    /// The latest published generation. Until the audio thread has
+    /// installed that one, it plays nothing and never clears `playing`
+    /// (which belongs to the newer source).
+    generation: AtomicU64,
+    /// Reset by the audio thread whenever it installs a new source.
     position_frames: AtomicU64,
     playing: AtomicBool,
 }
@@ -117,10 +125,16 @@ pub struct PreviewPlayer {
 impl PreviewPlayer {
     fn new() -> Self {
         Self {
-            source: Mutex::new(None),
+            source: Published::new((0, None)),
+            generation: AtomicU64::new(0),
             position_frames: AtomicU64::new(0),
             playing: AtomicBool::new(false),
         }
+    }
+
+    /// GUI, once per frame: see `Published::collect_retired`.
+    fn collect_retired(&self) {
+        self.source.collect_retired();
     }
 
     /// Starts `buffer` from the top, replacing any current preview
@@ -135,16 +149,15 @@ impl PreviewPlayer {
     }
 
     fn replace_source(&self, next: Option<PreviewSource>) {
-        // `playing` goes false first so the callback never plays the new
-        // source from a stale position.
-        self.playing.store(false, Ordering::Relaxed);
-        let mut guard = self.source.lock_ignore_poison();
-        if let Some(PreviewSource::Stream(old)) = guard.as_ref() {
-            old.cancel();
-        }
         let playing = next.is_some();
-        *guard = next;
-        self.position_frames.store(0, Ordering::Relaxed);
+        self.source.edit(|(generation, source)| {
+            if let Some(PreviewSource::Stream(old)) = source.as_ref() {
+                old.cancel();
+            }
+            *generation += 1;
+            self.generation.store(*generation, Ordering::Release);
+            *source = next;
+        });
         self.playing.store(playing, Ordering::Relaxed);
     }
 
@@ -152,15 +165,22 @@ impl PreviewPlayer {
     /// and stops once the source is exhausted. Extra channels beyond
     /// stereo get the L/R average.
     fn process_into(&self, output: &mut [f32], channels: usize) {
+        if self.source.refresh() {
+            self.position_frames.store(0, Ordering::Relaxed);
+        }
         if channels == 0 || !self.playing.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(guard) = self.source.try_lock_ignore_poison() else {
+        let Some(guard) = self.source.current() else {
             return;
         };
+        let (generation, source) = &**guard;
+        if *generation != self.generation.load(Ordering::Acquire) {
+            return;
+        }
         let frame_count = output.len() / channels;
         let mut finished = false;
-        match guard.as_ref() {
+        match source.as_ref() {
             None => finished = true,
             Some(PreviewSource::Buffer(buffer)) => {
                 let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
@@ -320,6 +340,85 @@ pub struct PlacedSampleNote {
     pub natural_length_beats: f32,
 }
 
+/// A placed note or clip's span in song beats, for `SortedNotes`.
+pub trait NoteSpan {
+    fn start_beat(&self) -> f32;
+    fn length_beats(&self) -> f32;
+    /// In `f64`, as `schedule_segment` computes the note-off sample.
+    fn end_beat(&self) -> f64 {
+        self.start_beat() as f64 + self.length_beats() as f64
+    }
+}
+
+impl NoteSpan for PlacedMidiNote {
+    fn start_beat(&self) -> f32 {
+        self.start_beat
+    }
+    fn length_beats(&self) -> f32 {
+        self.length_beats
+    }
+}
+
+impl NoteSpan for PlacedSampleNote {
+    fn start_beat(&self) -> f32 {
+        self.start_beat
+    }
+    fn length_beats(&self) -> f32 {
+        self.length_beats
+    }
+}
+
+/// A track's placed notes as published to the audio thread: sorted by
+/// start (stable, so notes starting together keep the GUI's order), plus
+/// each prefix's latest end, so a block binary-searches the few notes that
+/// can start or still sound in it (`in_segment`) instead of scanning the
+/// whole song. Built on the GUI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SortedNotes<N> {
+    notes: Vec<N>,
+    /// `max_end_beats[i]`: the latest `end_beat` among `notes[..=i]`.
+    max_end_beats: Vec<f64>,
+}
+
+impl<N: NoteSpan> SortedNotes<N> {
+    pub fn new(mut notes: Vec<N>) -> Self {
+        notes.sort_by(|a, b| a.start_beat().total_cmp(&b.start_beat()));
+        let mut latest = f64::NEG_INFINITY;
+        let max_end_beats = notes
+            .iter()
+            .map(|n| {
+                latest = latest.max(n.end_beat());
+                latest
+            })
+            .collect();
+        Self {
+            notes,
+            max_end_beats,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn notes(&self) -> &[N] {
+        &self.notes
+    }
+
+    /// A slice holding every note that can start in `[seg_start, seg_end)`
+    /// or still sound at `seg_start` (samples, at `tempo`/`sr`), plus some
+    /// that do neither, which the caller's own checks skip. Since
+    /// `beats_to_sample` is monotonic, a note before the slice ends before
+    /// `seg_start` (so it neither starts in the segment nor spans it), and
+    /// one after it starts at or past `seg_end`.
+    fn in_segment(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[N] {
+        let lo = self
+            .max_end_beats
+            .partition_point(|&end| beats_to_sample(end, tempo, sr) < seg_start);
+        let hi = self
+            .notes
+            .partition_point(|n| beats_to_sample(n.start_beat() as f64, tempo, sr) < seg_end);
+        self.notes.get(lo..hi).unwrap_or(&[])
+    }
+}
+
 /// The fixed note every sample clip triggers at: the Sampler's root
 /// note (C5/72), so its pitch shift is a no-op.
 const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 72;
@@ -339,14 +438,14 @@ pub struct TrackHandle {
     pub pan_control: crate::effects::EffectControl,
     muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
-    pub midi_notes: Mutex<Vec<PlacedMidiNote>>,
+    pub midi_notes: Published<SortedNotes<PlacedMidiNote>>,
     /// Placed sample clips (Sample and Recording tracks only; empty
     /// elsewhere).
-    pub sample_notes: Mutex<Vec<PlacedSampleNote>>,
+    pub sample_notes: Published<SortedNotes<PlacedSampleNote>>,
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
     /// `live_events`.
-    instrument: Mutex<Option<Box<dyn Instrument>>>,
+    instrument: AudioMutex<Option<Box<dyn Instrument>>>,
     /// Which of the 128 notes is sounding — lit up in the piano roll.
     active_notes: [AtomicBool; 128],
     /// Per pitch: the absolute sample at which the currently-sounding
@@ -364,19 +463,20 @@ pub struct TrackHandle {
     pub effects: EffectChain,
     /// Other tracks this one feeds, each with a 0..100 gain — the routing
     /// graph `mix_callback` topologically sorts every block.
-    route_targets: Mutex<Vec<(Arc<TrackHandle>, f32)>>,
+    route_targets: Published<Vec<(Arc<TrackHandle>, f32)>>,
     /// Whether the signal also goes straight to master (a track can do
     /// both).
     routes_to_master: AtomicBool,
     /// Gain (0..100) on the direct-to-master connection.
     master_gain_bits: AtomicU32,
     /// Sum of everything routed into this track this block, cleared at
-    /// the start of each callback. Audio-thread only; a `Mutex` just to
+    /// the start of each callback. Audio thread only; a `Mutex` just to
     /// keep `TrackHandle: Send + Sync`.
     received_input: Mutex<Vec<f32>>,
     /// This track's latest block, post-effects and *pre-fader*, for other
     /// tracks' sidechain-aware effects to read. Pre-fader on purpose: a
     /// sidechain feed track is conventionally pulled to zero on its fader.
+    /// Audio thread only.
     sidechain_tap: Mutex<Vec<f32>>,
     /// Post-fader peak level in dBFS from the latest block, split by
     /// channel: the mixer paints these behind the Pan (left) and Gain
@@ -388,7 +488,7 @@ pub struct TrackHandle {
     level_r_dbfs_bits: AtomicU32,
     /// Plugin-delay-compensation delay lines, sized once to
     /// `MAX_COMPENSATION_SAMPLES` (resizing on the audio thread would
-    /// allocate). See `mix_callback`'s pre-pass.
+    /// allocate). See `mix_callback`'s pre-pass. Audio thread only.
     compensation_delay_l: Mutex<delay_line::DelayLine>,
     compensation_delay_r: Mutex<delay_line::DelayLine>,
     /// The instrument's highest per-block CPU load since the GUI last took
@@ -417,13 +517,6 @@ pub struct TrackHandle {
     /// instrument is published (`set_instrument`) and refreshed through the
     /// main-thread half (`refresh_instrument_latency`).
     instrument_latency: AtomicU32,
-    /// GUI-side copies of what was last published into `midi_notes`/
-    /// `sample_notes`/`route_targets`, so the per-frame `set_*` calls
-    /// only take the audio-shared mutex when something actually changed
-    /// (see `publish_if_changed`). The audio thread never touches these.
-    midi_notes_shadow: Mutex<Vec<PlacedMidiNote>>,
-    sample_notes_shadow: Mutex<Vec<PlacedSampleNote>>,
-    route_targets_shadow: Mutex<Vec<(Arc<TrackHandle>, f32)>>,
     /// The fader/pan gain pair the previous block *ended* on, `NaN`
     /// until the first block — written only by the audio thread, so a
     /// fader move ramps linearly across the next block instead of
@@ -435,10 +528,40 @@ pub struct TrackHandle {
     /// `instrument` every frame to ask.
     instrument_preset_load_supported: AtomicBool,
     /// This track's bound external input (Recording tracks only, `plans/
-    /// 20260919.AudioInput.md`), if connected. GUI-swapped on
-    /// connect/disconnect; the audio thread only `try_lock`s it, same as
-    /// `instrument`.
-    input: Mutex<Option<Arc<dyn crate::audio_input::InputCapture>>>,
+    /// 20260919.AudioInput.md`), if connected. Published on
+    /// connect/disconnect; `input_capture` reads the GUI's copy.
+    input: Published<Option<Arc<dyn crate::audio_input::InputCapture>>>,
+    /// The last clip-bound automation value sent to the instrument per MIDI
+    /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
+    /// evaluation must send. Audio thread only, besides `set_instrument`
+    /// forgetting them under the instrument lock.
+    sent_controllers: [AtomicU16; CONTROLLER_SLOTS],
+}
+
+/// CC 0..127, then pitch bend.
+const CONTROLLER_SLOTS: usize = 129;
+/// Outside every CC (0..127) and pitch-bend (0..16383) value.
+const CONTROLLER_UNSENT: u16 = u16::MAX;
+
+/// `sent_controllers`'s index and the wire value for one clip-bound
+/// automation target at `value_percent` (0..100). 0..100% maps to CC
+/// 0..127; pitch bend centers 50% on 8192 so a fresh flat clip (0%) doesn't
+/// yank pitch to the floor.
+fn controller_slot(
+    target: crate::piano_roll::MidiAutomationTarget,
+    value_percent: f32,
+) -> (usize, u16) {
+    let cc_value = || (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u16;
+    match target {
+        crate::piano_roll::MidiAutomationTarget::Cc(cc) => ((cc & 0x7f) as usize, cc_value()),
+        crate::piano_roll::MidiAutomationTarget::ModWheel => (1, cc_value()),
+        crate::piano_roll::MidiAutomationTarget::PitchBend => (
+            CONTROLLER_SLOTS - 1,
+            (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
+                .round()
+                .clamp(0.0, 16383.0) as u16,
+        ),
+    }
 }
 
 /// Drops the main-thread half before `instrument`, as `set_instrument`
@@ -454,6 +577,9 @@ impl Drop for TrackHandle {
 /// Headroom for plugin latency (a linear-phase EQ runs to a few
 /// thousand samples); beyond it compensation reads clamp, not crash.
 const MAX_COMPENSATION_SAMPLES: usize = 65_536;
+
+/// `pending_seek`'s "no seek pending"; a real target is always below it.
+const NO_SEEK: u64 = u64::MAX;
 
 impl TrackHandle {
     pub fn new(id: u64) -> Arc<Self> {
@@ -475,18 +601,21 @@ impl TrackHandle {
                 crate::DEFAULT_PAN,
             ),
             muted: AtomicBool::new(false),
-            midi_notes: Mutex::new(Vec::new()),
-            sample_notes: Mutex::new(Vec::new()),
-            instrument: Mutex::new(None),
+            midi_notes: Published::new(SortedNotes::new(Vec::new())),
+            sample_notes: Published::new(SortedNotes::new(Vec::new())),
+            instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
             reset_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
-            route_targets: Mutex::new(Vec::new()),
+            route_targets: Published::new(Vec::new()),
             routes_to_master: AtomicBool::new(true),
             master_gain_bits: AtomicU32::new(100f32.to_bits()),
-            received_input: Mutex::new(Vec::new()),
-            sidechain_tap: Mutex::new(Vec::new()),
+            // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
+            // thread; a device with more than two output channels grows
+            // them once.
+            received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
@@ -504,27 +633,50 @@ impl TrackHandle {
             instrument_preset_load_supported: AtomicBool::new(false),
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
-            midi_notes_shadow: Mutex::new(Vec::new()),
-            sample_notes_shadow: Mutex::new(Vec::new()),
-            route_targets_shadow: Mutex::new(Vec::new()),
-            input: Mutex::new(None),
+            input: Published::new(None),
+            sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
         })
     }
 
+    /// Makes the next clip-bound automation evaluation re-send every
+    /// controller: after a seek, a loop wrap, a reset or a new instrument,
+    /// the instrument's controller state can no longer be assumed.
+    fn forget_sent_controllers(&self) {
+        for cell in &self.sent_controllers {
+            cell.store(CONTROLLER_UNSENT, Ordering::Relaxed);
+        }
+    }
+
     /// GUI-side: binds (or clears, with `None`) this track's external
-    /// input. The audio thread only ever reads through `try_lock`.
+    /// input. Dropping the last handle to a capture joins its thread (up
+    /// to one blocking read); that last handle always goes on the GUI
+    /// thread (the published copy here, or `collect_retired`), never on
+    /// the audio thread.
     pub fn set_input(&self, capture: Option<Arc<dyn crate::audio_input::InputCapture>>) {
-        // Dropping the last handle to a capture joins its thread (up to
-        // one blocking read), so that happens after the lock is released:
-        // the audio thread's `try_lock` must not miss for that long.
-        let previous = std::mem::replace(&mut *self.input.lock_ignore_poison(), capture);
-        drop(previous);
+        self.input.publish(capture);
     }
 
     /// A clone of the current binding, for the GUI's own meter/status
-    /// reads (never for the audio thread, which locks `input` directly).
+    /// reads (the GUI's published copy; the audio thread has its own).
     pub fn input_capture(&self) -> Option<Arc<dyn crate::audio_input::InputCapture>> {
-        self.input.lock_ignore_poison().clone()
+        self.input.with_published(|input| input.clone())
+    }
+
+    /// Audio thread, at block start: installs whatever the GUI published
+    /// since the last block (notes, routes, input).
+    fn refresh_published(&self) {
+        self.midi_notes.refresh();
+        self.sample_notes.refresh();
+        self.route_targets.refresh();
+        self.input.refresh();
+    }
+
+    /// GUI, once per frame: drops the values the audio thread replaced.
+    pub fn collect_retired(&self) {
+        self.midi_notes.collect_retired();
+        self.sample_notes.collect_retired();
+        self.route_targets.collect_retired();
+        self.input.collect_retired();
     }
 
     pub fn mark_note_on(&self, note: u8) {
@@ -620,12 +772,7 @@ impl TrackHandle {
                     .zip(b.iter())
                     .all(|(x, y)| Arc::ptr_eq(&x.0, &y.0) && x.1 == y.1)
         };
-        publish_if_changed(
-            &self.route_targets_shadow,
-            &self.route_targets,
-            targets,
-            same,
-        );
+        self.route_targets.publish_if_changed(targets, same);
     }
 
     pub fn set_routes_to_master(&self, v: bool) {
@@ -637,21 +784,15 @@ impl TrackHandle {
         store_f32(&self.master_gain_bits, v);
     }
 
-    /// Called every GUI frame; only touches the audio-shared mutex when
-    /// the list actually changed (see `publish_if_changed`).
+    /// Called every GUI frame; publishes only when the list changed.
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
-        publish_if_changed(&self.midi_notes_shadow, &self.midi_notes, notes, |a, b| {
-            a == b
-        });
+        self.midi_notes
+            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
     }
 
     pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
-        publish_if_changed(
-            &self.sample_notes_shadow,
-            &self.sample_notes,
-            notes,
-            |a, b| a == b,
-        );
+        self.sample_notes
+            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
     }
 
     /// The only place `instrument`/`native_gui` are replaced. The new
@@ -689,10 +830,13 @@ impl TrackHandle {
         self.instrument_latency.store(latency, Ordering::Relaxed);
         let old_gui = std::mem::replace(&mut *self.native_gui.lock_ignore_poison(), native_gui);
         let old_instrument = {
-            let mut guard = self.instrument.lock_ignore_poison();
+            let mut guard = self.instrument.lock_structural();
             // Holding `instrument`, this thread is the queue's consumer —
             // stale live events must not reach the new instrument.
             self.live_events.discard_all();
+            // Under the lock, so no block sends to the new instrument
+            // believing it already has the old one's controller values.
+            self.forget_sent_controllers();
             std::mem::replace(&mut *guard, instrument)
         };
         *self.readouts.lock_ignore_poison() = readouts;
@@ -735,6 +879,23 @@ impl TrackHandle {
     }
 
     /// Main thread, once per frame: see `NativeGui::latency_if_due`.
+    /// See `AudioEngine::reactivate_plugins`: re-activates the instrument
+    /// at `rate`, standing in for the audio thread (no stream runs), then
+    /// re-queries its latency. `false` if the plugin refused.
+    pub fn reactivate_instrument(&self, rate: u32) -> bool {
+        let ok = crate::lock::as_audio_thread(|| {
+            let Ok(mut slot) = self.instrument.try_lock_audio() else {
+                return false;
+            };
+            slot.as_mut()
+                .is_none_or(|instrument| instrument.reactivate(rate))
+        });
+        if let Some(latency) = self.with_native_gui_mut(|gui| gui.query_latency()) {
+            self.instrument_latency.store(latency, Ordering::Relaxed);
+        }
+        ok
+    }
+
     pub fn refresh_instrument_latency(&self) {
         if let Some(latency) = self
             .with_native_gui_mut(|gui| gui.latency_if_due())
@@ -762,7 +923,7 @@ impl TrackHandle {
     /// `Instrument::deliver_requested_params`. A busy lock retries next
     /// block.
     fn deliver_requested_params(&self) {
-        if let Ok(mut slot) = self.instrument.try_lock_ignore_poison() {
+        if let Ok(mut slot) = self.instrument.try_lock_audio() {
             if let Some(instrument) = slot.as_mut() {
                 instrument.deliver_requested_params();
             }
@@ -770,18 +931,35 @@ impl TrackHandle {
         self.effects.deliver_requested_params();
     }
 
-    /// Hands every queued live event to `instrument` — the audio
-    /// thread's own per-block step, also used by `render_for_test`.
-    fn drain_live_events(&self, instrument: &mut dyn Instrument) {
-        while let Some(event) = self.live_events.pop() {
+    /// Hands every queued live event to `instrument`, each at the offset
+    /// `timing` gives its arrival time (a fixed one-block delay, see
+    /// `LiveTiming`) — the audio thread's own per-block step, also used by
+    /// `render_for_test`.
+    fn drain_live_events(
+        &self,
+        instrument: &mut dyn Instrument,
+        timing: &crate::live_events::LiveTiming,
+    ) {
+        use crate::live_events::LiveEvent;
+        while let Some((event, t_ns)) = self.live_events.pop_timed() {
+            let offset = timing.offset(t_ns);
             match event {
-                crate::live_events::LiveEvent::NoteOn { note, velocity } => {
-                    instrument.note_on(note, velocity)
+                LiveEvent::NoteOn { note, velocity } => {
+                    instrument.note_on_at(note, velocity, offset)
                 }
-                crate::live_events::LiveEvent::NoteOff { note } => instrument.note_off(note),
-                crate::live_events::LiveEvent::PitchBend(value) => instrument.pitch_bend(value),
-                crate::live_events::LiveEvent::ControlChange { cc, value } => {
-                    instrument.control_change(cc, value)
+                LiveEvent::NoteOff { note } => instrument.note_off_at(note, offset),
+                // A live controller overrides a clip-bound lane's value only
+                // until the next block: forgetting the lane's last send makes
+                // it re-assert, so automation keeps winning.
+                LiveEvent::PitchBend(value) => {
+                    instrument.pitch_bend_at(value, offset);
+                    self.sent_controllers[CONTROLLER_SLOTS - 1]
+                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
+                }
+                LiveEvent::ControlChange { cc, value } => {
+                    instrument.control_change_at(cc, value, offset);
+                    self.sent_controllers[(cc & 0x7f) as usize]
+                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
                 }
             }
         }
@@ -808,6 +986,7 @@ impl TrackHandle {
     fn apply_reset(&self, instrument: &mut dyn Instrument) {
         self.live_events.discard_all();
         instrument.reset();
+        self.forget_sent_controllers();
         for (note, cell) in self.active_notes.iter().enumerate() {
             if cell.load(Ordering::Relaxed) {
                 instrument.note_off(note as u8);
@@ -823,18 +1002,29 @@ impl TrackHandle {
 
     /// `apply_reset` without the audio thread, for a track that didn't
     /// acknowledge a reset in time (see `AudioEngine::reset_all_and_wait`),
-    /// or when there is no stream at all. Blocking-locks `instrument`
-    /// (safe: the audio thread only `try_lock`s it), then on a scoped
-    /// helper thread runs the reset plus one 64-frame render, so the
-    /// note-offs reach the plugin now. The helper is not the main thread,
-    /// which is what CLAP's thread-check treats as the audio thread.
+    /// or when there is no stream at all. On an audio-role helper thread
+    /// (not the main thread, which is what CLAP's thread-check treats as
+    /// the audio thread) it runs the reset plus one 64-frame render, so
+    /// the note-offs reach the plugin now. A callback still mid-block gets
+    /// a few milliseconds to finish; one that never lets go (a stalled
+    /// stream) is left alone rather than hanging shutdown on it.
     pub fn reset_offline(&self, sample_rate: u32) {
-        let mut slot = self.instrument.lock_ignore_poison();
-        let Some(instrument) = slot.as_mut() else {
-            return;
-        };
-        let instrument: &mut dyn Instrument = instrument.as_mut();
         crate::audio_role::run_as_audio_role(|| {
+            let mut slot = None;
+            for _ in 0..20 {
+                if let Ok(guard) = self.instrument.try_lock_audio() {
+                    slot = Some(guard);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let Some(mut slot) = slot else {
+                return;
+            };
+            let Some(instrument) = slot.as_mut() else {
+                return;
+            };
+            let instrument: &mut dyn Instrument = instrument.as_mut();
             self.apply_reset(instrument);
             let mut scratch = [0.0f32; 64 * 2];
             let transport = crate::instrument::TransportInfo {
@@ -866,7 +1056,9 @@ impl TrackHandle {
                 self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
             }
             None => {
-                self.with_clap_instrument_mut(|i| i.deliver_pending_params_offline())?;
+                // Busy only if something renders it after all; the save
+                // goes ahead either way.
+                let _ = self.with_clap_instrument_offline(|i| i.flush_pending_params_offline());
             }
         }
         self.with_clap_main_thread(|main| main.save_state())
@@ -883,50 +1075,43 @@ impl TrackHandle {
             .flatten()
     }
 
-    /// Runs `f` on the CLAP instrument, if there is one. Main thread only.
+    /// Runs `f` on the CLAP instrument from an audio-role helper thread,
+    /// standing in for the audio thread while no stream renders it (a save
+    /// with no audio device). `None` if it isn't CLAP, or if something is
+    /// rendering it right now (which then delivers the change itself).
+    fn with_clap_instrument_offline<R: Send>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R + Send,
+    ) -> Option<R> {
+        crate::audio_role::run_as_audio_role(|| {
+            let mut guard = self.instrument.try_lock_audio().ok()?;
+            let clap_instrument = guard
+                .as_mut()?
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()?;
+            Some(f(clap_instrument))
+        })
+    }
+
+    /// Tests only: the instrument's lock, for holding it the way a busy
+    /// audio thread would.
+    #[cfg(test)]
+    pub fn instrument_mutex_for_test(&self) -> &AudioMutex<Option<Box<dyn Instrument>>> {
+        &self.instrument
+    }
+
+    /// Tests only: runs `f` on the CLAP instrument, holding its lock.
+    #[cfg(test)]
     pub fn with_clap_instrument_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
     ) -> Option<R> {
-        let mut guard = self.instrument.lock_ignore_poison();
+        let mut guard = self.instrument.lock_for_test();
         let instrument = guard.as_mut()?;
         let clap_instrument = instrument
             .as_any_mut()
             .downcast_mut::<crate::clap_host::ClapInstrument>()?;
         Some(f(clap_instrument))
-    }
-
-    /// A VST3 instrument, `try_lock`ed -- `poll_plugin_
-    /// params`' catch-all uses this to adopt a value it already read
-    /// from `Vst3Gui::live_param_value` into this instrument's own
-    /// atomics/`last_values` (owned here, not on `Vst3Gui`, since it's
-    /// the same bookkeeping `process()`'s own block-granular diff needs
-    /// to stay in sync with).
-    pub fn try_with_vst3_instrument_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Instrument) -> R,
-    ) -> Option<R> {
-        let mut guard = self.instrument.try_lock_ignore_poison().ok()?;
-        let instrument = guard.as_mut()?;
-        let vst3_instrument = instrument
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Instrument>()?;
-        Some(f(vst3_instrument))
-    }
-
-    /// `with_clap_instrument_mut`'s VST3 sibling -- the blocking
-    /// counterpart to `try_with_vst3_instrument_mut`, for `save_project`'s
-    /// `getState` pull. Main thread only, never from the audio thread.
-    pub fn with_vst3_instrument_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Instrument) -> R,
-    ) -> Option<R> {
-        let mut guard = self.instrument.lock_ignore_poison();
-        let instrument = guard.as_mut()?;
-        let vst3_instrument = instrument
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Instrument>()?;
-        Some(f(vst3_instrument))
     }
 
     /// The current instrument's readouts handle (see `plugin_readouts`).
@@ -960,8 +1145,11 @@ impl TrackHandle {
         gain_l: f32,
         gain_r: f32,
     ) {
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
-            self.drain_live_events(instrument.as_mut());
+        if let Some(instrument) = self.instrument.lock_for_test().as_mut() {
+            self.drain_live_events(
+                instrument.as_mut(),
+                &crate::live_events::LiveTiming::IMMEDIATE,
+            );
             let transport = crate::instrument::TransportInfo {
                 tempo_bpm: 120.0,
                 time_sig_num: 4,
@@ -1047,8 +1235,6 @@ pub struct DropoutCounters {
     pub stream_errors: AtomicU64,
     /// The callback panicked; that block was silent.
     pub panicked_blocks: AtomicU64,
-    /// `tracks` was busy: the whole mix lost a block.
-    pub lost_tracks_lock: AtomicU64,
     /// A track's instrument was busy: that track lost a block.
     pub lost_instrument_lock: AtomicU64,
     /// An effect chain or slot was busy: that effect was bypassed (dry)
@@ -1058,16 +1244,15 @@ pub struct DropoutCounters {
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 7];
+pub type DropoutSnapshot = [(&'static str, u64); 6];
 
 impl DropoutCounters {
-    fn named(&self) -> [(&'static str, &AtomicU64); 7] {
+    fn named(&self) -> [(&'static str, &AtomicU64); 6] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
             ("stream_errors", &self.stream_errors),
             ("panicked_blocks", &self.panicked_blocks),
-            ("lost_tracks_lock", &self.lost_tracks_lock),
             ("lost_instrument_lock", &self.lost_instrument_lock),
             ("lost_effect_lock", &self.lost_effect_lock),
         ]
@@ -1130,7 +1315,8 @@ fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate
 }
 
 pub struct AudioEngine {
-    _stream: cpal::Stream,
+    /// `None` only while `set_sample_rate` re-activates the plugins.
+    stream: Option<cpal::Stream>,
     pub sample_rate: u32,
     /// The device's advertised rate range, refreshed on every stream
     /// rebuild — the Settings dialog only offers rates inside it.
@@ -1170,22 +1356,18 @@ pub struct AudioEngine {
     /// Master momentary LUFS and dB(A), from the same block.
     master_level_lufs_bits: Arc<AtomicU32>,
     master_level_dba_bits: Arc<AtomicU32>,
-    tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
+    tracks: Arc<Published<Vec<Arc<TrackHandle>>>>,
     /// Master insert chain, run once on the summed mix.
     pub master_effects: Arc<EffectChain>,
     /// Track-bound automation, evaluated once per block against the
     /// playhead.
-    automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
+    automation_tracks: Arc<Published<Vec<crate::automation::PlacedAutomationTrack>>>,
     /// Clip-bound automation lanes, emitted as MIDI CC/pitch bend to the
     /// named track's instrument (see `PlacedMidiAutomation`).
-    midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
-    /// GUI-only copies of the last published automation lists — see
-    /// `publish_if_changed`.
-    automation_tracks_shadow: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
-    midi_automation_shadow: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
-    /// A pending Stop/seek position, applied by the callback itself so
-    /// `playhead_samples` has exactly one writer.
-    pending_seek: Arc<Mutex<Option<u64>>>,
+    midi_automation: Arc<Published<Vec<crate::automation::PlacedMidiAutomation>>>,
+    /// A pending Stop/seek position (`NO_SEEK` for none), applied by the
+    /// callback itself so `playhead_samples` has exactly one writer.
+    pending_seek: Arc<AtomicU64>,
     /// Incremented per callback; the GUI watchdog rebuilds the stream if
     /// it stops moving (an unrecovered ALSA underrun, observed live).
     heartbeat: Arc<AtomicU64>,
@@ -1211,6 +1393,10 @@ pub struct AudioEngine {
     /// and clears it (`take_count_in_finished`), then starts playback for
     /// real.
     count_in_finished: Arc<AtomicBool>,
+    /// Set by the callback after `REBUILD_AFTER_CONSECUTIVE_PANICS`
+    /// panicking blocks in a row; the GUI watchdog rebuilds the stream
+    /// (`take_needs_rebuild`), which recreates all of the callback's state.
+    needs_rebuild: Arc<AtomicBool>,
 }
 
 impl AudioEngine {
@@ -1247,14 +1433,14 @@ impl AudioEngine {
         let master_level_r_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
         let master_level_lufs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
         let master_level_dba_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-        let tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>> = Arc::new(Mutex::new(Vec::new()));
+        let tracks: Arc<Published<Vec<Arc<TrackHandle>>>> = Arc::new(Published::new(Vec::new()));
         let master_effects = Arc::new(EffectChain::new());
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
-        let automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let pending_seek: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let automation_tracks: Arc<Published<Vec<crate::automation::PlacedAutomationTrack>>> =
+            Arc::new(Published::new(Vec::new()));
+        let midi_automation: Arc<Published<Vec<crate::automation::PlacedMidiAutomation>>> =
+            Arc::new(Published::new(Vec::new()));
+        let pending_seek = Arc::new(AtomicU64::new(NO_SEEK));
         let heartbeat = Arc::new(AtomicU64::new(0));
         let dropouts = Arc::new(DropoutCounters::default());
         let reset_generation = Arc::new(AtomicU64::new(0));
@@ -1262,6 +1448,7 @@ impl AudioEngine {
         let metronome_enabled = Arc::new(AtomicBool::new(false));
         let count_in_target_samples = Arc::new(AtomicU32::new(0));
         let count_in_elapsed_samples = Arc::new(AtomicU32::new(0));
+        let needs_rebuild = Arc::new(AtomicBool::new(false));
         let count_in_finished = Arc::new(AtomicBool::new(false));
 
         // 512 frames by default: responsive, and clear of the sizes that
@@ -1300,10 +1487,11 @@ impl AudioEngine {
             count_in_target_samples.clone(),
             count_in_elapsed_samples.clone(),
             count_in_finished.clone(),
+            needs_rebuild.clone(),
         )?;
 
         Ok(Self {
-            _stream: stream,
+            stream: Some(stream),
             sample_rate,
             sample_rate_min: min_rate,
             sample_rate_max: max_rate,
@@ -1328,8 +1516,6 @@ impl AudioEngine {
             master_effects,
             automation_tracks,
             midi_automation,
-            automation_tracks_shadow: Mutex::new(Vec::new()),
-            midi_automation_shadow: Mutex::new(Vec::new()),
             pending_seek,
             heartbeat,
             dropouts,
@@ -1339,6 +1525,7 @@ impl AudioEngine {
             count_in_target_samples,
             count_in_elapsed_samples,
             count_in_finished,
+            needs_rebuild,
         })
     }
 
@@ -1363,29 +1550,39 @@ impl AudioEngine {
         self.heartbeat.load(Ordering::Relaxed)
     }
 
+    /// Whether the callback asked for a stream rebuild (see
+    /// `needs_rebuild`), cleared on read.
+    pub fn take_needs_rebuild(&self) -> bool {
+        self.needs_rebuild.swap(false, Ordering::Acquire)
+    }
+
     /// See `DropoutCounters`.
     pub fn dropouts(&self) -> &DropoutCounters {
         &self.dropouts
     }
 
-    /// Called every GUI frame; see `publish_if_changed`.
+    /// Called every GUI frame; publishes only when the list changed.
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
-        publish_if_changed(
-            &self.automation_tracks_shadow,
-            &self.automation_tracks,
-            tracks,
-            |a, b| a == b,
-        );
+        self.automation_tracks
+            .publish_if_changed(tracks, |a, b| a == b);
     }
 
-    /// Called every GUI frame; see `publish_if_changed`.
+    /// Called every GUI frame; publishes only when the list changed.
     pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
-        publish_if_changed(
-            &self.midi_automation_shadow,
-            &self.midi_automation,
-            lanes,
-            |a, b| a == b,
-        );
+        self.midi_automation
+            .publish_if_changed(lanes, |a, b| a == b);
+    }
+
+    /// GUI, once per frame: drops every value the audio thread replaced
+    /// since the last frame (track lists, notes, routes, automation,
+    /// inputs, the preview source), on this thread.
+    pub fn collect_retired(&self) {
+        self.tracks.collect_retired();
+        self.tracks
+            .with_published(|tracks| tracks.iter().for_each(|t| t.collect_retired()));
+        self.automation_tracks.collect_retired();
+        self.midi_automation.collect_retired();
+        self.preview.collect_retired();
     }
 
     /// See `sample_rate_min`.
@@ -1404,11 +1601,36 @@ impl AudioEngine {
 
     /// Rebuilds the stream at a new sample rate, keeping the buffer size,
     /// and re-picks the master-clip oversampling for the new rate.
+    ///
+    /// Every plugin fixed its rate when it was activated, so each one is
+    /// re-activated at the new rate (`reactivate_plugins`) while no stream
+    /// runs: the old stream is dropped first. If the new stream can't be
+    /// built, the plugins go back to the old rate with a stream at it.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), String> {
         let frames = self.buffer_size_frames;
-        self.rebuild_stream(rate, frames)?;
+        let old_rate = self.sample_rate;
+        self.stream = None;
+        self.reactivate_plugins(rate);
+        if let Err(e) = self.rebuild_stream(rate, frames) {
+            self.reactivate_plugins(old_rate);
+            let _ = self.rebuild_stream(old_rate, frames);
+            return Err(e);
+        }
         self.set_oversampling_factor(default_oversampling_factor(rate));
         Ok(())
+    }
+
+    /// Re-activates every instrument and effect (every track's, and
+    /// Master's) at `rate`, and re-queries their latency. Main thread, with
+    /// no stream running. Returns how many plugins refused.
+    fn reactivate_plugins(&self, rate: u32) -> usize {
+        let tracks = self.tracks.with_published(|tracks| tracks.clone());
+        let mut refused = 0;
+        for track in &tracks {
+            refused += usize::from(!track.reactivate_instrument(rate));
+            refused += track.effects.reactivate_all(rate);
+        }
+        refused + self.master_effects.reactivate_all(rate)
     }
 
     /// Re-queries the default device and recreates only the `cpal::Stream`.
@@ -1458,9 +1680,10 @@ impl AudioEngine {
             self.count_in_target_samples.clone(),
             self.count_in_elapsed_samples.clone(),
             self.count_in_finished.clone(),
+            self.needs_rebuild.clone(),
         )?;
 
-        self._stream = stream;
+        self.stream = Some(stream);
         self.sample_rate = sample_rate;
         Ok(())
     }
@@ -1480,14 +1703,16 @@ impl AudioEngine {
             self.reset_generation.load(Ordering::Acquire),
             Ordering::Relaxed,
         );
-        self.tracks.lock_ignore_poison().push(handle.clone());
+        self.tracks.edit(|tracks| tracks.push(handle.clone()));
         handle
     }
 
+    /// The track's last `Arc` held by the audio thread comes back through
+    /// `collect_retired`, so the handle (and its plugins) is never dropped
+    /// on the audio thread.
     pub fn remove_track(&self, track: &Arc<TrackHandle>) {
         self.tracks
-            .lock_ignore_poison()
-            .retain(|t| !Arc::ptr_eq(t, track));
+            .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, track)));
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -1506,7 +1731,7 @@ impl AudioEngine {
         self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
         self.count_in_finished.store(false, Ordering::Relaxed);
         // Posted for the callback to apply — see `pending_seek`.
-        *self.pending_seek.lock_ignore_poison() = Some(0);
+        self.pending_seek.store(0, Ordering::Relaxed);
         // Last, with Release: a callback that sees the new generation also
         // sees `playing == false`, so it never schedules new notes in the
         // block it resets in.
@@ -1521,7 +1746,7 @@ impl AudioEngine {
     /// didn't acknowledge get `TrackHandle::reset_offline`.
     pub fn reset_all_and_wait(&self, timeout: std::time::Duration) {
         let target = self.reset_generation.fetch_add(1, Ordering::Release) + 1;
-        let tracks = self.tracks.lock_ignore_poison().clone();
+        let tracks = self.tracks.with_published(|tracks| tracks.clone());
         let unacknowledged = wait_for_reset_acks(&tracks, target, &self.heartbeat, timeout);
         for track in unacknowledged {
             track.reset_offline(self.sample_rate);
@@ -1572,7 +1797,8 @@ impl AudioEngine {
     pub fn seek(&self, beats: f32) {
         let tempo = load_f32(&self.tempo_bpm_bits);
         let samples = (beats.max(0.0) / tempo * 60.0 * self.sample_rate as f32) as u64;
-        *self.pending_seek.lock_ignore_poison() = Some(samples);
+        self.pending_seek
+            .store(samples.min(NO_SEEK - 1), Ordering::Relaxed);
     }
 
     pub fn set_tempo(&self, bpm: f32) {
@@ -1716,20 +1942,21 @@ fn build_stream(
     master_level_r_dbfs_bits: Arc<AtomicU32>,
     master_level_lufs_bits: Arc<AtomicU32>,
     master_level_dba_bits: Arc<AtomicU32>,
-    tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
+    tracks: Arc<Published<Vec<Arc<TrackHandle>>>>,
     master_effects: Arc<EffectChain>,
     observed_buffer_frames: Arc<AtomicU32>,
-    automation_tracks: Arc<Mutex<Vec<crate::automation::PlacedAutomationTrack>>>,
-    midi_automation: Arc<Mutex<Vec<crate::automation::PlacedMidiAutomation>>>,
+    automation_tracks: Arc<Published<Vec<crate::automation::PlacedAutomationTrack>>>,
+    midi_automation: Arc<Published<Vec<crate::automation::PlacedMidiAutomation>>>,
     heartbeat: Arc<AtomicU64>,
     dropouts: Arc<DropoutCounters>,
     reset_generation: Arc<AtomicU64>,
-    pending_seek: Arc<Mutex<Option<u64>>>,
+    pending_seek: Arc<AtomicU64>,
     preview: Arc<PreviewPlayer>,
     metronome_enabled: Arc<AtomicBool>,
     count_in_target_samples: Arc<AtomicU32>,
     count_in_elapsed_samples: Arc<AtomicU32>,
     count_in_finished: Arc<AtomicBool>,
+    needs_rebuild: Arc<AtomicBool>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -1749,24 +1976,8 @@ fn build_stream(
         config.buffer_size
     );
 
-    let mut track_scratch: Vec<f32> = Vec::new();
-    let mut sidechain_scratch: Vec<f32> = Vec::new();
-    let mut input_scratch: Vec<f32> = Vec::new();
-    let mut routing_scratch = RoutingScratch::new();
-    // One weighting filter per channel: an IIR has memory, so one filter
-    // over interleaved L/R would mix the channels' histories.
-    let mut master_a_weighting: Vec<crate::metering::AWeighting> = (0..out_channels)
-        .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
-        .collect();
-    let mut master_k_weighting: Vec<crate::metering::KWeighting> = (0..out_channels)
-        .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
-        .collect();
-    // One oversampled clipper per channel; `MAX_BLOCK_FRAMES` bounds every
-    // buffer size offered.
-    let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..out_channels)
-        .map(|_| crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES))
-        .collect();
-    let mut metronome = Metronome::new();
+    let mut scratch = CallbackScratch::new(out_channels, sample_rate);
+    let mut consecutive_panics = 0u32;
     let mut priority_tid_sent = false;
     // Priority escalation happens on the helper thread; here it's one
     // syscall and a channel send.
@@ -1804,55 +2015,60 @@ fn build_stream(
                 previous_callback = Some((playback, frames));
                 // A plain counter, never a timestamp: nothing here can stall.
                 heartbeat.fetch_add(1, Ordering::Relaxed);
-                // A panic would kill the cpal thread for good while the GUI's
-                // transport kept "working". One silent block instead.
-                let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    mix_callback(
-                        output,
-                        out_channels,
-                        sample_rate,
-                        &playing,
-                        &playhead_samples,
-                        &tempo_bpm_bits,
-                        &time_sig_num,
-                        &time_sig_den,
-                        &loop_length_beats_bits,
-                        &oversampling_factor_bits,
-                        &master_volume_bits,
-                        &master_pan_bits,
-                        &master_level_dbfs_bits,
-                        &master_level_l_dbfs_bits,
-                        &master_level_r_dbfs_bits,
-                        &master_level_lufs_bits,
-                        &master_level_dba_bits,
-                        &tracks,
-                        &master_effects,
-                        &mut track_scratch,
-                        &mut sidechain_scratch,
-                        &mut input_scratch,
-                        &mut routing_scratch,
-                        &mut master_a_weighting,
-                        &mut master_k_weighting,
-                        &mut oversamplers,
-                        &cpu_load,
-                        &dropouts,
-                        &reset_generation,
-                        &automation_tracks,
-                        &midi_automation,
-                        &pending_seek,
-                        &preview,
-                        &metronome_enabled,
-                        &count_in_target_samples,
-                        &count_in_elapsed_samples,
-                        &count_in_finished,
-                        &mut metronome,
-                    );
-                }));
-                if mixed.is_err() {
-                    // Counted, not printed: this is the audio thread (the
-                    // GUI reports `DropoutCounters`).
-                    output.fill(0.0);
-                    dropouts.panicked_blocks.fetch_add(1, Ordering::Relaxed);
+                // cpal's ALSA backend can hand over more frames than any
+                // buffer is sized for (a long default period at a high rate,
+                // or the catch-up after an xrun), so render in blocks of at
+                // most `MAX_BLOCK_FRAMES`. Each `mix_callback` call is a
+                // self-contained block (playhead, count-in and loop wrap all
+                // advance per call), so splitting a callback is exact.
+                let panicked =
+                    render_in_blocks(output, out_channels, &mut consecutive_panics, |block| {
+                        mix_callback(
+                            block,
+                            out_channels,
+                            sample_rate,
+                            &playing,
+                            &playhead_samples,
+                            &tempo_bpm_bits,
+                            &time_sig_num,
+                            &time_sig_den,
+                            &loop_length_beats_bits,
+                            &oversampling_factor_bits,
+                            &master_volume_bits,
+                            &master_pan_bits,
+                            &master_level_dbfs_bits,
+                            &master_level_l_dbfs_bits,
+                            &master_level_r_dbfs_bits,
+                            &master_level_lufs_bits,
+                            &master_level_dba_bits,
+                            &tracks,
+                            &master_effects,
+                            &mut scratch.track,
+                            &mut scratch.sidechain,
+                            &mut scratch.input,
+                            &mut scratch.routing,
+                            &mut scratch.a_weighting,
+                            &mut scratch.k_weighting,
+                            &mut scratch.oversamplers,
+                            &cpu_load,
+                            &dropouts,
+                            &reset_generation,
+                            &automation_tracks,
+                            &midi_automation,
+                            &pending_seek,
+                            &preview,
+                            &metronome_enabled,
+                            &count_in_target_samples,
+                            &count_in_elapsed_samples,
+                            &count_in_finished,
+                            &mut scratch.metronome,
+                        );
+                    });
+                // Counted, not printed: this is the audio thread (the GUI
+                // reports `DropoutCounters`).
+                DropoutCounters::add(&dropouts.panicked_blocks, panicked);
+                if consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
+                    needs_rebuild.store(true, Ordering::Release);
                 }
             },
             move |err| {
@@ -1866,6 +2082,39 @@ fn build_stream(
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, sample_rate))
+}
+
+/// Panicking blocks in a row after which the callback asks for a stream
+/// rebuild: one bad block is survivable, a block that panics every time
+/// (state the panic left broken) needs all of it recreated.
+const REBUILD_AFTER_CONSECUTIVE_PANICS: u32 = 8;
+
+/// Runs `mix_block` on consecutive chunks of `output` of at most
+/// `effects::MAX_BLOCK_FRAMES` frames each, every chunk inside its own
+/// `catch_unwind`: a panic would kill the cpal thread for good while the
+/// GUI's transport kept "working", so a panicking chunk is silenced
+/// instead. `consecutive_panics` counts panicking chunks in a row, across
+/// callbacks (any chunk that renders resets it). Returns how many chunks
+/// panicked in this call.
+fn render_in_blocks(
+    output: &mut [f32],
+    out_channels: usize,
+    consecutive_panics: &mut u32,
+    mut mix_block: impl FnMut(&mut [f32]),
+) -> u32 {
+    let mut panicked = 0;
+    let chunk_len = crate::effects::MAX_BLOCK_FRAMES * out_channels.max(1);
+    for block in output.chunks_mut(chunk_len) {
+        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mix_block(block)));
+        if mixed.is_err() {
+            block.fill(0.0);
+            panicked += 1;
+            *consecutive_panics = consecutive_panics.saturating_add(1);
+        } else {
+            *consecutive_panics = 0;
+        }
+    }
+    panicked
 }
 
 /// Plugin-delay-compensation arithmetic, pure so it has a direct unit
@@ -1959,10 +2208,63 @@ mod latency_compensation_tests {
     }
 }
 
+/// Everything the stream callback keeps across blocks, sized once up
+/// front (for `MAX_BLOCK_FRAMES` and `ROUTING_TRACKS_RESERVED` tracks), so
+/// not even the first busy block grows a buffer on the audio thread.
+/// `build_stream` and the test harness both build it here.
+struct CallbackScratch {
+    track: Vec<f32>,
+    sidechain: Vec<f32>,
+    /// Stereo-interleaved live input.
+    input: Vec<f32>,
+    routing: RoutingScratch,
+    /// One weighting filter per channel: an IIR has memory, so one filter
+    /// over interleaved L/R would mix the channels' histories.
+    a_weighting: Vec<crate::metering::AWeighting>,
+    k_weighting: Vec<crate::metering::KWeighting>,
+    /// One oversampled clipper per channel.
+    oversamplers: Vec<crate::oversampling::ChannelOversampler>,
+    metronome: Metronome,
+}
+
+impl CallbackScratch {
+    fn new(out_channels: usize, sample_rate: u32) -> Self {
+        Self {
+            track: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * out_channels),
+            sidechain: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * out_channels),
+            input: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2),
+            routing: RoutingScratch::new(),
+            a_weighting: (0..out_channels)
+                .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
+                .collect(),
+            k_weighting: (0..out_channels)
+                .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
+                .collect(),
+            oversamplers: (0..out_channels)
+                .map(|_| {
+                    crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)
+                })
+                .collect(),
+            metronome: Metronome::new(),
+        }
+    }
+}
+
+/// Tracks the routing scratch is sized for up front. More grows it once,
+/// on the audio thread: rare enough to accept.
+const ROUTING_TRACKS_RESERVED: usize = 64;
+/// Routes (and sidechain edges) per track the scratch is sized for.
+const ROUTING_EDGES_RESERVED: usize = 16;
+/// Note events per track per block the note scratch is sized for.
+const NOTES_RESERVED: usize = 256;
+
 /// Per-block scratch for `mix_callback`, owned by the callback closure
 /// and reused: every `Vec` is sized by track count and cleared in place,
 /// never reallocated per block — an allocator lock can stall the audio
-/// thread however small the request.
+/// thread however small the request. It never shrinks either: the
+/// per-track `Vec<Vec<_>>`s keep their high-water length (dropping an
+/// inner `Vec` would free on the audio thread), and `mix_callback` only
+/// reads their first `n` entries.
 struct RoutingScratch {
     /// Per-parameter automation sums for this block.
     automation_writes: Vec<(crate::parameters::ParameterId, f32)>,
@@ -2000,32 +2302,46 @@ struct RoutingScratch {
     last_master_gain: f32,
     last_master_pan_l: f32,
     last_master_pan_r: f32,
+    /// When the previous block started (`live_events::now_ns`), for
+    /// placing live events; 0 before the first block.
+    prev_block_start_ns: u64,
+    /// The previous block wrapped the loop partway through, so this one is
+    /// the first to evaluate clip-bound automation after the wrap.
+    wrapped_mid_block: bool,
 }
 
 impl RoutingScratch {
     fn new() -> Self {
+        let tracks = ROUTING_TRACKS_RESERVED;
+        let per_track = |edges: usize| -> Vec<Vec<usize>> {
+            (0..tracks).map(|_| Vec::with_capacity(edges)).collect()
+        };
         Self {
-            automation_writes: Vec::new(),
-            out_edges: Vec::new(),
-            out_gains: Vec::new(),
-            direct_to_master: Vec::new(),
-            direct_to_master_gain: Vec::new(),
-            sidechain_order_edges: Vec::new(),
-            combined_edges: Vec::new(),
-            in_degree: Vec::new(),
-            queue: std::collections::VecDeque::new(),
-            processed: Vec::new(),
-            order: Vec::new(),
-            own_latency: Vec::new(),
-            incoming_max_latency: Vec::new(),
-            effective_latency: Vec::new(),
-            compensation: Vec::new(),
-            note_offs: Vec::new(),
-            note_ons: Vec::new(),
-            master_gain_curve: Vec::new(),
+            automation_writes: Vec::with_capacity(tracks),
+            out_edges: per_track(ROUTING_EDGES_RESERVED),
+            out_gains: (0..tracks)
+                .map(|_| Vec::with_capacity(ROUTING_EDGES_RESERVED))
+                .collect(),
+            direct_to_master: Vec::with_capacity(tracks),
+            direct_to_master_gain: Vec::with_capacity(tracks),
+            sidechain_order_edges: per_track(ROUTING_EDGES_RESERVED),
+            combined_edges: per_track(ROUTING_EDGES_RESERVED * 2),
+            in_degree: Vec::with_capacity(tracks),
+            queue: std::collections::VecDeque::with_capacity(tracks),
+            processed: Vec::with_capacity(tracks),
+            order: Vec::with_capacity(tracks),
+            own_latency: Vec::with_capacity(tracks),
+            incoming_max_latency: Vec::with_capacity(tracks),
+            effective_latency: Vec::with_capacity(tracks),
+            compensation: Vec::with_capacity(tracks),
+            note_offs: Vec::with_capacity(NOTES_RESERVED),
+            note_ons: Vec::with_capacity(NOTES_RESERVED),
+            master_gain_curve: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES),
             last_master_gain: f32::NAN,
             last_master_pan_l: f32::NAN,
             last_master_pan_r: f32::NAN,
+            prev_block_start_ns: 0,
+            wrapped_mid_block: false,
         }
     }
 
@@ -2054,31 +2370,6 @@ impl RoutingScratch {
         self.queue.clear();
         self.automation_writes.clear();
     }
-}
-
-/// GUI-side publish of a freshly built list into an audio-shared mutex,
-/// skipped entirely when it equals the last published copy (`shadow`,
-/// a GUI-only mutex). The GUI rebuilds these lists every frame; without
-/// this it took the audio-shared lock 60 times a second per list, and
-/// every collision made the callback skip that data for a block. On a
-/// real change the swap is a pointer exchange and the old list is
-/// dropped only after the lock is released.
-fn publish_if_changed<T: Clone>(
-    shadow: &Mutex<Vec<T>>,
-    shared: &Mutex<Vec<T>>,
-    mut fresh: Vec<T>,
-    same: impl Fn(&Vec<T>, &Vec<T>) -> bool,
-) {
-    let mut shadow = shadow.lock_ignore_poison();
-    if same(&shadow, &fresh) {
-        return;
-    }
-    *shadow = fresh.clone();
-    {
-        let mut guard = shared.lock_ignore_poison();
-        std::mem::swap(&mut *guard, &mut fresh);
-    }
-    drop(fresh);
 }
 
 /// Applies a gain to one interleaved channel of `buf`, ramping linearly
@@ -2237,8 +2528,8 @@ fn schedule_segment(
     note_offs.clear();
     note_ons.clear();
 
-    if let Ok(notes) = track.midi_notes.try_lock_ignore_poison() {
-        for note in notes.iter() {
+    if let Some(notes) = track.midi_notes.current() {
+        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
             let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
             let end_sample = beats_to_sample(
                 note.start_beat as f64 + note.length_beats as f64,
@@ -2274,8 +2565,8 @@ fn schedule_segment(
     // Sample-clip playback: the same onset scan, triggering a fixed
     // note/velocity (see `PlacedSampleNote`) on the bundled Sampler — an
     // always-empty list on any other track kind.
-    if let Ok(notes) = track.sample_notes.try_lock_ignore_poison() {
-        for note in notes.iter() {
+    if let Some(notes) = track.sample_notes.current() {
+        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
             let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
             let end_sample = beats_to_sample(
                 note.start_beat as f64 + note.length_beats as f64,
@@ -2396,11 +2687,11 @@ fn loop_wrap_offset(base: u64, frames: usize, total: u64) -> Option<u32> {
 
 /// Resizes a `Vec<Vec<T>>` to `n`, clearing surviving inner `Vec`s so
 /// their capacity is kept.
+/// Makes at least `n` entries available, cleared. Never shrinks: dropping
+/// an inner `Vec` would free on the audio thread (see `RoutingScratch`).
 fn resize_vov<T>(v: &mut Vec<Vec<T>>, n: usize) {
     if v.len() < n {
-        v.resize_with(n, Vec::new);
-    } else {
-        v.truncate(n);
+        v.resize_with(n, || Vec::with_capacity(ROUTING_EDGES_RESERVED));
     }
     for inner in v.iter_mut() {
         inner.clear();
@@ -2426,7 +2717,7 @@ fn mix_callback(
     master_level_r_dbfs_bits: &AtomicU32,
     master_level_lufs_bits: &AtomicU32,
     master_level_dba_bits: &AtomicU32,
-    tracks: &Mutex<Vec<Arc<TrackHandle>>>,
+    tracks: &Published<Vec<Arc<TrackHandle>>>,
     master_effects: &EffectChain,
     track_scratch: &mut Vec<f32>,
     // Reused sidechain-lookup scratch (see the closure below).
@@ -2442,9 +2733,9 @@ fn mix_callback(
     cpu_load: &AtomicF32,
     dropouts: &DropoutCounters,
     reset_generation: &AtomicU64,
-    automation_tracks: &Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
-    midi_automation: &Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
-    pending_seek: &Mutex<Option<u64>>,
+    automation_tracks: &Published<Vec<crate::automation::PlacedAutomationTrack>>,
+    midi_automation: &Published<Vec<crate::automation::PlacedMidiAutomation>>,
+    pending_seek: &AtomicU64,
     preview: &PreviewPlayer,
     metronome_enabled: &AtomicBool,
     count_in_target_samples: &AtomicU32,
@@ -2479,13 +2770,20 @@ fn mix_callback(
     preview.process_into(output, out_channels);
 
     let frame_count = output.len() / out_channels;
+    // Live events land one block after they arrived (see `LiveTiming`).
+    let block_start_ns = crate::live_events::now_ns();
+    let live_timing = crate::live_events::LiveTiming {
+        prev_block_start_ns: routing_scratch.prev_block_start_ns,
+        sample_rate,
+        frames: frame_count,
+    };
+    routing_scratch.prev_block_start_ns = block_start_ns;
     // `playhead_samples` has exactly one writer, this callback: a GUI
     // Stop/seek posts here instead. Two writers used to race, and Stop
     // visibly snapped the cursor back.
-    if let Ok(mut pending) = pending_seek.try_lock_ignore_poison() {
-        if let Some(target) = pending.take() {
-            playhead_samples.store(target, Ordering::Relaxed);
-        }
+    let target = pending_seek.swap(NO_SEEK, Ordering::Relaxed);
+    if target != NO_SEEK {
+        playhead_samples.store(target, Ordering::Relaxed);
     }
     // Loaded before `playing`, with Acquire pairing with the Release
     // `fetch_add` at the end of `AudioEngine::stop`: stop stores `playing =
@@ -2587,13 +2885,22 @@ fn mix_callback(
         track_scratch.resize(output.len(), 0.0);
     }
 
-    if let Ok(tracks) = tracks.try_lock_ignore_poison() {
+    // Everything the GUI published since the last block, installed before
+    // anything reads it, so the whole block sees one consistent state.
+    tracks.refresh();
+    automation_tracks.refresh();
+    midi_automation.refresh();
+    // `current` can't miss: only this thread locks it.
+    if let Some(tracks) = tracks.current() {
+        for track in tracks.iter() {
+            track.refresh_published();
+        }
         // Track-bound automation, evaluated once per block while playing (a
         // stopped transport shouldn't fight a manual knob edit). Several
         // tracks targeting one parameter *sum*, then clamp to 0..100%, in
         // track-list order for determinism; the percent is scaled into the
         // target's range.
-        if let Ok(automation_tracks) = automation_tracks.try_lock_ignore_poison() {
+        if let Some(automation_tracks) = automation_tracks.current() {
             if is_playing {
                 let writes = &mut routing_scratch.automation_writes;
                 writes.clear();
@@ -2634,7 +2941,7 @@ fn mix_callback(
                         // hence `param_cells()`.
                         crate::parameters::ParameterOwner::Instrument(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                if let Ok(guard) = handle.instrument.try_lock_ignore_poison() {
+                                if let Ok(guard) = handle.instrument.try_lock_audio() {
                                     if let Some(cell) = guard
                                         .as_ref()
                                         .and_then(|inst| inst.param_cells().get(index))
@@ -2676,10 +2983,18 @@ fn mix_callback(
         }
 
         // Clip-bound automation: resolved to MIDI CC/pitch bend on the named
-        // track's instrument, never through `ParameterId`. 0..100% maps to
-        // CC 0..127; pitch bend centers 50% on 8192 so a fresh flat clip
-        // (0%) doesn't yank pitch to the floor.
-        if let Ok(midi_automation) = midi_automation.try_lock_ignore_poison() {
+        // track's instrument, never through `ParameterId`, and sent only when
+        // the wire value changed (`sent_controllers`), plus once on the first
+        // block after a seek or a loop wrap.
+        let seeked = target != NO_SEEK;
+        let after_wrap = wrap_at == Some(0) || routing_scratch.wrapped_mid_block;
+        routing_scratch.wrapped_mid_block = matches!(wrap_at, Some(w) if w > 0);
+        if seeked || after_wrap {
+            for track in tracks.iter() {
+                track.forget_sent_controllers();
+            }
+        }
+        if let Some(midi_automation) = midi_automation.current() {
             if is_playing {
                 for entry in midi_automation.iter() {
                     let Some(value_percent) =
@@ -2687,35 +3002,22 @@ fn mix_callback(
                     else {
                         continue;
                     };
-                    let value_percent = value_percent.clamp(0.0, 100.0);
+                    let (slot, value) =
+                        controller_slot(entry.target, value_percent.clamp(0.0, 100.0));
                     let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else {
                         continue;
                     };
-                    if let Ok(mut instrument) = handle.instrument.try_lock_ignore_poison() {
+                    if handle.sent_controllers[slot].load(Ordering::Relaxed) == value {
+                        continue;
+                    }
+                    if let Ok(mut instrument) = handle.instrument.try_lock_audio() {
                         if let Some(instrument) = instrument.as_mut() {
-                            match entry.target {
-                                crate::piano_roll::MidiAutomationTarget::Cc(cc) => {
-                                    instrument.control_change(
-                                        cc,
-                                        (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0)
-                                            as u8,
-                                    );
-                                }
-                                crate::piano_roll::MidiAutomationTarget::ModWheel => {
-                                    instrument.control_change(
-                                        1,
-                                        (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0)
-                                            as u8,
-                                    );
-                                }
-                                crate::piano_roll::MidiAutomationTarget::PitchBend => {
-                                    let bend = (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
-                                        .round()
-                                        .clamp(0.0, 16383.0)
-                                        as u16;
-                                    instrument.pitch_bend(bend);
-                                }
+                            if slot == CONTROLLER_SLOTS - 1 {
+                                instrument.pitch_bend(value);
+                            } else {
+                                instrument.control_change(slot as u8, value as u8);
                             }
+                            handle.sent_controllers[slot].store(value, Ordering::Relaxed);
                         }
                     }
                 }
@@ -2752,7 +3054,7 @@ fn mix_callback(
         // Snapshot the routing graph as indices into `tracks`: any track can
         // feed any other, so rendering order is a topological sort.
         for (i, track) in tracks.iter().enumerate() {
-            if let Ok(targets) = track.route_targets.try_lock_ignore_poison() {
+            if let Some(targets) = track.route_targets.current() {
                 for (target, gain) in targets.iter() {
                     if let Some(j) = tracks.iter().position(|c| Arc::ptr_eq(c, target)) {
                         out_edges[i].push(j);
@@ -2781,7 +3083,7 @@ fn mix_callback(
 
         // Kahn's algorithm; anything left in a routing cycle is processed
         // last rather than hanging.
-        for edges in combined_edges.iter() {
+        for edges in combined_edges[..n].iter() {
             for &j in edges {
                 in_degree[j] += 1;
             }
@@ -2860,7 +3162,7 @@ fn mix_callback(
             // track or one without an instrument, so `reset_all_and_wait`
             // never waits on them. A busy instrument retries next block.
             if track.reset_applied.load(Ordering::Relaxed) != reset_generation {
-                if let Ok(mut slot) = track.instrument.try_lock_ignore_poison() {
+                if let Ok(mut slot) = track.instrument.try_lock_audio() {
                     if let Some(instrument) = slot.as_mut() {
                         track.apply_reset(instrument.as_mut());
                     }
@@ -2880,11 +3182,11 @@ fn mix_callback(
 
             // Instruments render regardless of transport so live input can be
             // monitored while stopped. Pan and fader apply further down, once.
-            if let Ok(mut instrument) = track.instrument.try_lock_ignore_poison() {
+            if let Ok(mut instrument) = track.instrument.try_lock_audio() {
                 if let Some(instrument) = instrument.as_mut() {
                     // Live input first (a held key, the test-note
                     // button, a clip preview), regardless of transport.
-                    track.drain_live_events(instrument.as_mut());
+                    track.drain_live_events(instrument.as_mut(), &live_timing);
                     // Piano-roll/sample-clip playback, sample-accurate:
                     // every onset and note-off inside this block reaches
                     // the instrument with its own frame offset
@@ -2929,7 +3231,7 @@ fn mix_callback(
             // `try_lock` only, like every other per-block read here: a
             // miss is silence for this block, never a stall.
             if out_channels >= 2 {
-                if let Ok(input) = track.input.try_lock_ignore_poison() {
+                if let Some(input) = track.input.current() {
                     if let Some(capture) = input.as_ref() {
                         let frames = track_scratch.len() / out_channels;
                         if input_scratch.len() < frames * 2 {
@@ -3071,8 +3373,6 @@ fn mix_callback(
                 }
             }
         }
-    } else {
-        DropoutCounters::add(&dropouts.lost_tracks_lock, 1);
     }
 
     // Master inserts, on the summed mix. No sidechain here: the per-track
@@ -3796,7 +4096,7 @@ mod bus_routing_tests {
     /// One callback's worth of shared mixer state, fabricated directly
     /// rather than via a real `AudioEngine`/cpal stream.
     struct MixHarness {
-        tracks: Mutex<Vec<Arc<TrackHandle>>>,
+        tracks: Published<Vec<Arc<TrackHandle>>>,
         playing: AtomicBool,
         playhead_samples: AtomicU64,
         tempo_bpm_bits: AtomicU32,
@@ -3815,9 +4115,9 @@ mod bus_routing_tests {
         master_level_lufs_bits: AtomicU32,
         master_level_dba_bits: AtomicU32,
         master_effects: EffectChain,
-        automation_tracks: Mutex<Vec<crate::automation::PlacedAutomationTrack>>,
-        midi_automation: Mutex<Vec<crate::automation::PlacedMidiAutomation>>,
-        pending_seek: Mutex<Option<u64>>,
+        automation_tracks: Published<Vec<crate::automation::PlacedAutomationTrack>>,
+        midi_automation: Published<Vec<crate::automation::PlacedMidiAutomation>>,
+        pending_seek: AtomicU64,
         preview: PreviewPlayer,
         metronome_enabled: AtomicBool,
         count_in_target_samples: AtomicU32,
@@ -3833,7 +4133,7 @@ mod bus_routing_tests {
     impl MixHarness {
         fn new(tracks: Vec<Arc<TrackHandle>>) -> Self {
             Self {
-                tracks: Mutex::new(tracks),
+                tracks: Published::new(tracks),
                 playing: AtomicBool::new(false),
                 playhead_samples: AtomicU64::new(0),
                 tempo_bpm_bits: AtomicU32::new(120f32.to_bits()),
@@ -3853,9 +4153,9 @@ mod bus_routing_tests {
                 master_level_lufs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_level_dba_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
                 master_effects: EffectChain::new(),
-                automation_tracks: Mutex::new(Vec::new()),
-                midi_automation: Mutex::new(Vec::new()),
-                pending_seek: Mutex::new(None),
+                automation_tracks: Published::new(Vec::new()),
+                midi_automation: Published::new(Vec::new()),
+                pending_seek: AtomicU64::new(NO_SEEK),
                 preview: PreviewPlayer::new(),
                 metronome_enabled: AtomicBool::new(false),
                 count_in_target_samples: AtomicU32::new(0),
@@ -3873,22 +4173,38 @@ mod bus_routing_tests {
 
         /// Renders one `frames`-frame stereo block and returns it.
         fn render_frames(&self, frames: usize) -> Vec<f32> {
-            let mut output = vec![0.0f32; frames * 2];
-            let mut track_scratch = Vec::new();
-            let mut sidechain_scratch = Vec::new();
-            let mut input_scratch = Vec::new();
-            let mut routing_scratch = self.routing_scratch.lock_ignore_poison();
-            let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2)
-                .map(|_| crate::metering::AWeighting::new(48000.0))
-                .collect();
-            let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2)
-                .map(|_| crate::metering::KWeighting::new(48000.0))
-                .collect();
-            let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2)
-                .map(|_| crate::oversampling::ChannelOversampler::new(frames))
-                .collect();
+            // The routing scratch and metronome persist across calls, as in
+            // the real callback (see the fields).
+            let mut scratch = BlockScratch::new(frames);
+            let mut routing = self.routing_scratch.lock_ignore_poison();
+            let mut metronome = self.metronome.lock_ignore_poison();
+            std::mem::swap(&mut scratch.callback.routing, &mut routing);
+            std::mem::swap(&mut scratch.callback.metronome, &mut metronome);
+            self.render_into(&mut scratch);
+            std::mem::swap(&mut scratch.callback.routing, &mut routing);
+            std::mem::swap(&mut scratch.callback.metronome, &mut metronome);
+            scratch.output
+        }
+
+        /// Renders one block into `scratch.output`, reusing every buffer
+        /// in `scratch`, as the real callback does across blocks: once
+        /// they have grown, this allocates nothing.
+        fn render_into(&self, scratch: &mut BlockScratch) {
+            scratch.output.fill(0.0);
+            let mut output = std::mem::take(&mut scratch.output);
+            self.mix_block(&mut output, scratch);
+            scratch.output = output;
+        }
+
+        /// One `mix_callback` call into `output`, with `scratch`'s buffers
+        /// (its own `output` unused).
+        fn mix_block(&self, output: &mut [f32], scratch: &mut BlockScratch) {
+            crate::lock::as_audio_thread(|| self.mix_into(output, scratch));
+        }
+
+        fn mix_into(&self, output: &mut [f32], scratch: &mut BlockScratch) {
             mix_callback(
-                &mut output,
+                output,
                 2,
                 48000,
                 &self.playing,
@@ -3907,13 +4223,13 @@ mod bus_routing_tests {
                 &self.master_level_dba_bits,
                 &self.tracks,
                 &self.master_effects,
-                &mut track_scratch,
-                &mut sidechain_scratch,
-                &mut input_scratch,
-                &mut routing_scratch,
-                &mut a_weighting,
-                &mut k_weighting,
-                &mut oversamplers,
+                &mut scratch.callback.track,
+                &mut scratch.callback.sidechain,
+                &mut scratch.callback.input,
+                &mut scratch.callback.routing,
+                &mut scratch.callback.a_weighting,
+                &mut scratch.callback.k_weighting,
+                &mut scratch.callback.oversamplers,
                 &self.cpu_load,
                 &self.dropouts,
                 &self.reset_generation,
@@ -3925,9 +4241,35 @@ mod bus_routing_tests {
                 &self.count_in_target_samples,
                 &self.count_in_elapsed_samples,
                 &self.count_in_finished,
-                &mut self.metronome.lock_ignore_poison(),
+                &mut scratch.callback.metronome,
             );
-            output
+        }
+
+        /// What `AudioEngine::collect_retired` does, for the harness.
+        fn collect_retired(&self) {
+            self.tracks.collect_retired();
+            self.tracks
+                .with_published(|tracks| tracks.iter().for_each(|t| t.collect_retired()));
+            self.automation_tracks.collect_retired();
+            self.midi_automation.collect_retired();
+            self.preview.collect_retired();
+        }
+    }
+
+    /// The real callback's persistent state (`CallbackScratch`, built
+    /// the same way `build_stream` builds it) plus an output buffer, for
+    /// `MixHarness::render_into`.
+    struct BlockScratch {
+        output: Vec<f32>,
+        callback: CallbackScratch,
+    }
+
+    impl BlockScratch {
+        fn new(frames: usize) -> Self {
+            Self {
+                output: vec![0.0f32; frames * 2],
+                callback: CallbackScratch::new(2, 48_000),
+            }
         }
     }
 
@@ -3976,6 +4318,8 @@ mod bus_routing_tests {
         Off(u8),
         Reset,
         Render(std::thread::ThreadId),
+        Cc(u8, u8),
+        Bend(u16),
     }
 
     /// Records every call; `note_on`/`note_off` also cover the `_at`
@@ -4005,6 +4349,14 @@ mod bus_routing_tests {
         }
         fn reset(&mut self) {
             self.calls.lock_ignore_poison().push(Spied::Reset);
+        }
+        fn control_change(&mut self, cc: u8, value: u8) {
+            self.calls.lock_ignore_poison().push(Spied::Cc(cc, value));
+        }
+        fn pitch_bend(&mut self, value_14bit: u16) {
+            self.calls
+                .lock_ignore_poison()
+                .push(Spied::Bend(value_14bit));
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -4092,6 +4444,198 @@ mod bus_routing_tests {
         }
     }
 
+    /// A clip-bound lane on track 1 from `(beat, percent)` points.
+    fn midi_lane(
+        target: crate::piano_roll::MidiAutomationTarget,
+        points: &[(f32, f32)],
+    ) -> crate::automation::PlacedMidiAutomation {
+        let last = points.last().expect("points").0;
+        crate::automation::PlacedMidiAutomation {
+            track_id: 1,
+            target,
+            track: crate::automation::PlacedAutomationTrack {
+                target: None,
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: last,
+                    points: points
+                        .iter()
+                        .enumerate()
+                        .map(
+                            |(i, &(time_beats, value))| crate::automation::AutomationPoint {
+                                id: i as u64 + 1,
+                                time_beats,
+                                value,
+                                tension: 0.0,
+                            },
+                        )
+                        .collect(),
+                }],
+            },
+        }
+    }
+
+    /// Just the controller traffic `SpyInstrument` saw.
+    fn controllers(calls: &Mutex<Vec<Spied>>) -> Vec<Spied> {
+        calls
+            .lock_ignore_poison()
+            .iter()
+            .filter(|c| matches!(c, Spied::Cc(..) | Spied::Bend(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// A flat clip-bound lane sends its value once, not every block; a
+    /// seek, a loop wrap, a Stop and a new instrument each re-send it once.
+    #[test]
+    fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument() {
+        use crate::piano_roll::MidiAutomationTarget;
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness
+            .loop_length_beats_bits
+            .store(4.0f32.to_bits(), Ordering::Relaxed);
+        harness.midi_automation.publish(vec![
+            midi_lane(MidiAutomationTarget::Cc(74), &[(0.0, 100.0), (4.0, 100.0)]),
+            midi_lane(MidiAutomationTarget::PitchBend, &[(0.0, 50.0), (4.0, 50.0)]),
+        ]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..20 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)]
+        );
+
+        calls.lock_ignore_poison().clear();
+        harness.pending_seek.store(1_000, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "one re-send after a seek"
+        );
+
+        // 4 beats at 120 bpm = 96 000 samples: a block wrapping at 100
+        // frames in, then the first block after it re-sends.
+        calls.lock_ignore_poison().clear();
+        harness
+            .playhead_samples
+            .store(96_000 - 100, Ordering::Relaxed);
+        harness.render_block();
+        assert_eq!(controllers(&calls), vec![], "the wrapping block itself");
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "one re-send after a loop wrap"
+        );
+
+        // Stop resets the instrument; playing again re-sends.
+        calls.lock_ignore_poison().clear();
+        harness.playing.store(false, Ordering::Relaxed);
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        harness.render_block();
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "one re-send after a Stop"
+        );
+
+        let fresh = Arc::new(Mutex::new(Vec::new()));
+        track.set_instrument(Some(Box::new(SpyInstrument {
+            calls: fresh.clone(),
+        })));
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&fresh),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "a new instrument gets the current values"
+        );
+    }
+
+    /// A live CC on a lane's controller is overridden again on the next
+    /// block, as when every block re-sent: one lane re-send, then quiet.
+    #[test]
+    fn a_live_cc_on_a_steady_lane_is_followed_by_one_lane_resend() {
+        use crate::piano_roll::MidiAutomationTarget;
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.midi_automation.publish(vec![midi_lane(
+            MidiAutomationTarget::Cc(74),
+            &[(0.0, 100.0), (4.0, 100.0)],
+        )]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(controllers(&calls), vec![Spied::Cc(74, 127)]);
+
+        calls.lock_ignore_poison().clear();
+        track.control_change(74, 10);
+        // A live CC on another controller leaves the lane alone.
+        track.control_change(7, 90);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 10), Spied::Cc(7, 90), Spied::Cc(74, 127)],
+            "the live values, then one lane re-send on CC74 only"
+        );
+    }
+
+    /// A moving lane still sends every change, and only changes: a ramp
+    /// from 0 to 100% over 4 beats (96 000 samples) crosses each of the 128
+    /// CC values once, so 375 blocks of 256 send at most 128 messages, each
+    /// different from the previous.
+    #[test]
+    fn clip_bound_automation_sends_every_change_of_a_ramp() {
+        use crate::piano_roll::MidiAutomationTarget;
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track]);
+        harness
+            .loop_length_beats_bits
+            .store(8.0f32.to_bits(), Ordering::Relaxed);
+        harness.midi_automation.publish(vec![midi_lane(
+            MidiAutomationTarget::ModWheel,
+            &[(0.0, 0.0), (4.0, 100.0)],
+        )]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..(96_000 / 256) {
+            harness.render_block();
+        }
+        let values: Vec<u8> = controllers(&calls)
+            .into_iter()
+            .map(|c| match c {
+                Spied::Cc(1, v) => v,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert!(
+            values.len() > 100 && values.len() <= 128,
+            "{} sends",
+            values.len()
+        );
+        assert!(
+            values.windows(2).all(|w| w[1] > w[0]),
+            "strictly rising: {values:?}"
+        );
+        assert_eq!(values[0], 0);
+        assert!(*values.last().unwrap() >= 126);
+    }
+
     #[test]
     fn muted_and_instrument_less_tracks_acknowledge_a_reset_in_one_block() {
         let (muted, calls) = spy_track(1);
@@ -4111,7 +4655,7 @@ mod bus_routing_tests {
         let harness = MixHarness::new(vec![track.clone()]);
         harness.reset_generation.store(1, Ordering::Release);
         {
-            let _busy = track.instrument.lock_ignore_poison();
+            let _busy = track.instrument.lock_for_test();
             harness.render_block();
         }
         assert_eq!(track.reset_applied.load(Ordering::Relaxed), 0);
@@ -4301,18 +4845,25 @@ mod bus_routing_tests {
     #[test]
     fn a_held_live_key_keeps_sounding_across_the_wrap() {
         let (harness, events) = loop_wrap_setup(48_000 - 200 - 512);
-        harness.tracks.lock_ignore_poison()[0].note_on(70, 100);
+        harness
+            .tracks
+            .with_published(|t| t[0].clone())
+            .note_on(70, 100);
         harness.render_frames(512);
         let events = events.lock_ignore_poison();
+        // At whatever offset its arrival gives (step 5.3's one-block delay).
         assert!(
-            events.contains(&(70, true, 0)),
+            events.iter().any(|e| e.0 == 70 && e.1),
             "the live key was delivered"
         );
         assert!(
             !events.iter().any(|e| e.0 == 70 && !e.1),
             "the wrap must not cut a held live key: {events:?}"
         );
-        assert!(harness.tracks.lock_ignore_poison()[0].is_note_active(70));
+        assert!(harness
+            .tracks
+            .with_published(|t| t[0].clone())
+            .is_note_active(70));
     }
 
     #[test]
@@ -4675,8 +5226,8 @@ mod bus_routing_tests {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.render_block()));
         assert!(first.is_err(), "the first block should have panicked");
         assert!(
-            harness.tracks.is_poisoned(),
-            "the panic should have poisoned the track-list mutex"
+            harness.tracks.current_is_poisoned(),
+            "the panic should have poisoned the track list's mutex"
         );
         let second = harness.render_block();
         assert!(
@@ -4980,8 +5531,9 @@ mod bus_routing_tests {
             .store(120f32.to_bits(), Ordering::Relaxed);
         harness.playing.store(true, Ordering::Relaxed);
         harness.playhead_samples.store(0, Ordering::Relaxed);
-        *harness.automation_tracks.lock_ignore_poison() =
-            vec![crate::automation::PlacedAutomationTrack {
+        harness
+            .automation_tracks
+            .publish(vec![crate::automation::PlacedAutomationTrack {
                 target: Some(crate::parameters::ParameterId::PluginParam(
                     crate::parameters::ParameterOwner::TrackStrip(1),
                     0,
@@ -5004,7 +5556,7 @@ mod bus_routing_tests {
                         },
                     ],
                 }],
-            }];
+            }]);
 
         harness.render_block();
         let automated_gain = track.output_gain();
@@ -5049,21 +5601,9 @@ mod bus_routing_tests {
         harness.render_block();
         assert_eq!(dropout_total(&harness.dropouts.snapshot()), 0);
 
-        let _busy = track.instrument.lock_ignore_poison();
+        let _busy = track.instrument.lock_for_test();
         harness.render_block();
         assert_eq!(counter(&harness, "lost_instrument_lock"), 1);
-        assert_eq!(counter(&harness, "lost_tracks_lock"), 0);
-    }
-
-    #[test]
-    fn a_busy_track_list_counts_one_lost_mix_block() {
-        let track = TrackHandle::new(0);
-        track.set_instrument(Some(Box::new(ConstantInstrument)));
-        let harness = MixHarness::new(vec![track]);
-        let _busy = harness.tracks.lock_ignore_poison();
-        harness.render_block();
-        assert_eq!(counter(&harness, "lost_tracks_lock"), 1);
-        assert_eq!(counter(&harness, "lost_instrument_lock"), 0);
     }
 
     #[test]
@@ -5139,67 +5679,11 @@ mod bus_routing_tests {
             .playhead_samples
             .store(before_loop_end, Ordering::Relaxed);
 
-        let mut output = vec![0.0f32; 256 * 2];
-        let mut track_scratch = Vec::new();
-        let mut sidechain_scratch = Vec::new();
-        let mut input_scratch = Vec::new();
-        let mut routing_scratch = RoutingScratch::new();
-        let mut a_weighting: Vec<crate::metering::AWeighting> = (0..2)
-            .map(|_| crate::metering::AWeighting::new(48000.0))
-            .collect();
-        let mut k_weighting: Vec<crate::metering::KWeighting> = (0..2)
-            .map(|_| crate::metering::KWeighting::new(48000.0))
-            .collect();
-        let mut oversamplers: Vec<crate::oversampling::ChannelOversampler> = (0..2)
-            .map(|_| crate::oversampling::ChannelOversampler::new(256))
-            .collect();
-        let mut metronome = Metronome::new();
-
-        let mut run_one_block = || {
-            mix_callback(
-                &mut output,
-                2,
-                48000,
-                &harness.playing,
-                &harness.playhead_samples,
-                &harness.tempo_bpm_bits,
-                &harness.time_sig_num,
-                &harness.time_sig_den,
-                &harness.loop_length_beats_bits,
-                &harness.oversampling_factor_bits,
-                &harness.master_volume_bits,
-                &harness.master_pan_bits,
-                &harness.master_level_dbfs_bits,
-                &harness.master_level_l_dbfs_bits,
-                &harness.master_level_r_dbfs_bits,
-                &harness.master_level_lufs_bits,
-                &harness.master_level_dba_bits,
-                &harness.tracks,
-                &harness.master_effects,
-                &mut track_scratch,
-                &mut sidechain_scratch,
-                &mut input_scratch,
-                &mut routing_scratch,
-                &mut a_weighting,
-                &mut k_weighting,
-                &mut oversamplers,
-                &harness.cpu_load,
-                &harness.dropouts,
-                &harness.reset_generation,
-                &harness.automation_tracks,
-                &harness.midi_automation,
-                &harness.pending_seek,
-                &harness.preview,
-                &harness.metronome_enabled,
-                &harness.count_in_target_samples,
-                &harness.count_in_elapsed_samples,
-                &harness.count_in_finished,
-                &mut metronome,
-            );
-        };
+        let mut scratch = BlockScratch::new(256);
+        let mut run_one_block = || harness.render_into(&mut scratch);
 
         run_one_block(); // warm-up: lets every scratch buffer grow once
-        let source = harness.tracks.lock_ignore_poison()[0].clone();
+        let source = harness.tracks.with_published(|t| t[0].clone());
         harness
             .playhead_samples
             .store(before_loop_end, Ordering::Relaxed);
@@ -5209,14 +5693,9 @@ mod bus_routing_tests {
         let wrapped_to = harness.playhead_samples.load(Ordering::Relaxed);
         harness.reset_generation.fetch_add(1, Ordering::Release);
         run_one_block(); // a Stop's reset
-                         // The dropout-counting paths too: a busy instrument, then a busy
-                         // track list.
+                         // The dropout-counting path too: a busy instrument.
         {
-            let _busy = source.instrument.lock_ignore_poison();
-            run_one_block();
-        }
-        {
-            let _busy = harness.tracks.lock_ignore_poison();
+            let _busy = source.instrument.lock_for_test();
             run_one_block();
         }
         let after = crate::alloc_tracking::thread_alloc_count();
@@ -5234,7 +5713,6 @@ mod bus_routing_tests {
                 .load(Ordering::Relaxed),
             1
         );
-        assert_eq!(harness.dropouts.lost_tracks_lock.load(Ordering::Relaxed), 1);
     }
 
     /// A tempo change mid-note used to leave the note stuck on: its end
@@ -5340,8 +5818,9 @@ mod bus_routing_tests {
         harness.playing.store(true, Ordering::Relaxed);
         // A flat 50% clip covering beat 0 (the harness never advances the
         // playhead).
-        harness.automation_tracks.lock_ignore_poison().push(
-            crate::automation::PlacedAutomationTrack {
+        harness
+            .automation_tracks
+            .publish(vec![crate::automation::PlacedAutomationTrack {
                 target: Some(crate::parameters::ParameterId::PluginParam(
                     crate::parameters::ParameterOwner::TrackEffect(1, slot_id),
                     0,
@@ -5364,8 +5843,7 @@ mod bus_routing_tests {
                         },
                     ],
                 }],
-            },
-        );
+            }]);
 
         harness.render_block();
         // 50% of 0..200 is 100: scaled into the control's native range.
@@ -5491,6 +5969,649 @@ mod bus_routing_tests {
             harness.count_in_finished.load(Ordering::Relaxed),
             "the finished flag must be set once the bar completes"
         );
+    }
+
+    /// Step 5.3: live events reach the instrument at the offsets their
+    /// arrival times give, notes and controllers alike.
+    #[test]
+    fn live_events_reach_the_instrument_at_their_arrival_offsets() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+            events: events.clone(),
+        })));
+        let prev = 5_000_000_000;
+        let ms = 1_000_000;
+        track.live_events.push_at(
+            crate::live_events::LiveEvent::NoteOn {
+                note: 60,
+                velocity: 100,
+            },
+            prev + 2 * ms,
+        );
+        track.live_events.push_at(
+            crate::live_events::LiveEvent::NoteOff { note: 60 },
+            prev + 7 * ms,
+        );
+        let timing = crate::live_events::LiveTiming {
+            prev_block_start_ns: prev,
+            sample_rate: 48_000,
+            frames: 512,
+        };
+        let mut slot = track.instrument.lock_for_test();
+        track.drain_live_events(slot.as_mut().unwrap().as_mut(), &timing);
+        drop(slot);
+        assert_eq!(
+            *events.lock_ignore_poison(),
+            vec![(60, true, 96), (60, false, 336)]
+        );
+    }
+
+    /// Step 5.1: after `reactivate_instrument(44_100)` a plugin activated
+    /// at 48 kHz really runs at 44.1 kHz. The Sampler's default tone is a
+    /// 440 Hz sine recorded at 48 kHz; rendered at the session rate it
+    /// stays 440 Hz, so the same number of output frames holds 48/44.1
+    /// times as many cycles once the plugin knows the new rate.
+    #[test]
+    fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_sampler/sampler.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .into_iter()
+            .next()
+            .expect("the bundled Sampler");
+        let crossings = |track: &TrackHandle, rate: u32| {
+            track.note_on(72, 127);
+            let mut out = vec![0.0f32; 9_600 * 2];
+            for block in out.chunks_mut(512 * 2) {
+                track.render_for_test(block, 2, rate, 1.0, 1.0);
+            }
+            track.note_off(72);
+            let mut silence = vec![0.0f32; 48_000 * 2];
+            track.render_for_test(&mut silence, 2, rate, 1.0, 1.0);
+            out.chunks(2)
+                .skip(100)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .filter(|w| (w[0][0] < 0.0) != (w[1][0] < 0.0))
+                .count() as f64
+        };
+        let track = TrackHandle::new(1);
+        let (sampler, _) =
+            crate::clap_host::instantiate_instrument(&info, 48_000, 512, None).expect("loads");
+        track.set_instrument(Some(sampler));
+        let at_48k = crossings(&track, 48_000);
+        assert!(track.reactivate_instrument(44_100));
+        let at_44k = crossings(&track, 44_100);
+        let ratio = at_44k / at_48k;
+        assert!(
+            (ratio - 48_000.0 / 44_100.0).abs() < 0.02,
+            "{at_48k} crossings at 48 kHz, {at_44k} after switching to 44.1 kHz"
+        );
+    }
+
+    /// Step 4.2: with every buffer pre-sized, not even the *first* block
+    /// (a full `MAX_BLOCK_FRAMES` one, with notes, a route into a bus,
+    /// track automation and a live input) allocates or frees, and neither
+    /// does the block after a track is removed.
+    #[test]
+    fn mix_callback_does_not_allocate_or_free_on_first_block() {
+        let source = TrackHandle::new(1);
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_input_gain(100.0);
+        source.set_routes_to_master(true);
+        source.set_input(Some(Arc::new(ToneCapture { level: 0.1 })));
+        source.set_midi_notes(
+            (0..8)
+                .map(|k| PlacedMidiNote {
+                    note: 60 + k,
+                    start_beat: k as f32 * 0.02,
+                    length_beats: 0.05,
+                    velocity: 100,
+                })
+                .collect(),
+        );
+        let bus = TrackHandle::new(2);
+        bus.set_routes_to_master(true);
+        source.set_route_targets(vec![(bus.clone(), 80.0)]);
+        let spare = TrackHandle::new(3);
+        spare.set_instrument(Some(Box::new(ConstantInstrument)));
+        spare.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![source.clone(), bus.clone(), spare.clone()]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .automation_tracks
+            .publish(vec![crate::automation::PlacedAutomationTrack {
+                target: Some(crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackStrip(2),
+                    0,
+                )),
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: 16.0,
+                    points: vec![
+                        crate::automation::AutomationPoint {
+                            id: 1,
+                            time_beats: 0.0,
+                            value: 20.0,
+                            tension: 0.0,
+                        },
+                        crate::automation::AutomationPoint {
+                            id: 2,
+                            time_beats: 16.0,
+                            value: 90.0,
+                            tension: 0.3,
+                        },
+                    ],
+                }],
+            }]);
+        let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
+        let counts = || {
+            (
+                crate::alloc_tracking::thread_alloc_count(),
+                crate::alloc_tracking::thread_dealloc_count(),
+            )
+        };
+
+        let before = counts();
+        harness.render_into(&mut scratch);
+        assert_eq!(counts(), before, "(allocations, frees) in the first block");
+        assert!(
+            scratch.output.iter().any(|&s| s != 0.0),
+            "the block had audio"
+        );
+
+        harness
+            .tracks
+            .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, &spare)));
+        let before = counts();
+        harness.render_into(&mut scratch);
+        assert_eq!(
+            counts(),
+            before,
+            "(allocations, frees) after removing a track"
+        );
+        harness.collect_retired();
+    }
+
+    /// Step 4.1: a callback longer than `MAX_BLOCK_FRAMES` is rendered
+    /// in blocks that each fit, every frame gets signal, and the playhead
+    /// advances by the whole callback.
+    #[test]
+    fn a_callback_longer_than_max_block_frames_renders_in_blocks() {
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(ConstantInstrument)));
+        track.set_input_gain(100.0);
+        track.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .loop_length_beats_bits
+            .store(1000.0f32.to_bits(), Ordering::Relaxed);
+        let max = crate::effects::MAX_BLOCK_FRAMES;
+        let frames = max * 2 + 1000;
+        let mut output = vec![0.0f32; frames * 2];
+        // Sized like the real callback's state, for at most one block.
+        let mut scratch = BlockScratch::new(max);
+        let mut block_frames = Vec::new();
+        let panicked = render_in_blocks(&mut output, 2, &mut 0, |block| {
+            block_frames.push(block.len() / 2);
+            harness.mix_block(block, &mut scratch);
+        });
+        assert_eq!(panicked, 0);
+        assert_eq!(block_frames, vec![max, max, 1000]);
+        assert!(
+            output.chunks(2).all(|f| f[0] != 0.0 && f[1] != 0.0),
+            "every frame carries the instrument"
+        );
+        assert_eq!(
+            harness.playhead_samples.load(Ordering::Relaxed),
+            frames as u64
+        );
+    }
+
+    /// A panicking block is silenced on its own; the blocks around it
+    /// still render.
+    #[test]
+    fn a_panicking_block_is_silenced_without_the_rest_of_the_callback() {
+        let max = crate::effects::MAX_BLOCK_FRAMES;
+        let mut output = vec![0.0f32; (max * 2 + 10) * 2];
+        let mut calls = 0;
+        let mut consecutive = 0;
+        let panicked = render_in_blocks(&mut output, 2, &mut consecutive, |block| {
+            calls += 1;
+            block.fill(1.0);
+            if calls == 2 {
+                panic!("a block panics");
+            }
+        });
+        assert_eq!(panicked, 1);
+        assert!(output[..max * 2].iter().all(|&s| s == 1.0));
+        assert!(output[max * 2..max * 4].iter().all(|&s| s == 0.0));
+        assert!(output[max * 4..].iter().all(|&s| s == 1.0));
+        assert_eq!(consecutive, 0, "the chunk after the panic rendered");
+    }
+
+    /// Step 4.3: panicking chunks are counted in a row across callbacks,
+    /// so a callback of several chunks that all panic still reaches the
+    /// rebuild threshold, and any chunk that renders resets the count.
+    #[test]
+    fn consecutive_panics_count_chunks_across_callbacks() {
+        let max = crate::effects::MAX_BLOCK_FRAMES;
+        let mut consecutive = 0;
+        // Three callbacks of three chunks each, all panicking.
+        for _ in 0..3 {
+            let mut output = vec![0.0f32; max * 3 * 2];
+            let panicked = render_in_blocks(&mut output, 2, &mut consecutive, |_| panic!("always"));
+            assert_eq!(panicked, 3);
+        }
+        assert_eq!(consecutive, 9);
+        assert!(consecutive >= REBUILD_AFTER_CONSECUTIVE_PANICS);
+        // One good chunk resets it.
+        let mut output = vec![0.0f32; 16];
+        render_in_blocks(&mut output, 2, &mut consecutive, |_| {});
+        assert_eq!(consecutive, 0);
+    }
+
+    /// Step 2.19's proof. For 2 s another thread publishes notes, routes,
+    /// automation and an input binding and collects retirees as fast as it
+    /// can, while this thread renders: rendering neither allocates nor
+    /// frees, and once the publisher stops, its last values are the ones
+    /// the audio side uses.
+    #[test]
+    fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_change_lands() {
+        let source = TrackHandle::new(1);
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_input_gain(100.0);
+        source.set_routes_to_master(true);
+        let bus = TrackHandle::new(2);
+        bus.set_routes_to_master(true);
+        let notes_for = |i: u64| -> Vec<PlacedMidiNote> {
+            (0..4)
+                .map(|k| PlacedMidiNote {
+                    note: 48 + ((i + k) % 24) as u8,
+                    start_beat: k as f32 * 0.5,
+                    length_beats: 0.25,
+                    velocity: 100,
+                })
+                .collect()
+        };
+        let automation_for = |i: u64| {
+            let value = (i % 100) as f32;
+            vec![crate::automation::PlacedAutomationTrack {
+                target: Some(crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackStrip(2),
+                    0,
+                )),
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: 8.0,
+                    points: vec![
+                        crate::automation::AutomationPoint {
+                            id: 1,
+                            time_beats: 0.0,
+                            value,
+                            tension: 0.0,
+                        },
+                        crate::automation::AutomationPoint {
+                            id: 2,
+                            time_beats: 8.0,
+                            value,
+                            tension: 0.0,
+                        },
+                    ],
+                }],
+            }]
+        };
+        let capture: Arc<dyn crate::audio_input::InputCapture> =
+            Arc::new(ToneCapture { level: 0.1 });
+        let harness = MixHarness::new(vec![source.clone(), bus.clone()]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .loop_length_beats_bits
+            .store(8.0f32.to_bits(), Ordering::Relaxed);
+
+        // Warm-up, with every published shape present, so every scratch
+        // buffer the real callback keeps has grown.
+        let mut scratch = BlockScratch::new(256);
+        for i in 0..200 {
+            source.set_midi_notes(notes_for(i));
+            source.set_route_targets(vec![(bus.clone(), 50.0)]);
+            harness.automation_tracks.publish(automation_for(i));
+            source.set_input(i.is_multiple_of(2).then(|| capture.clone()));
+            harness.render_into(&mut scratch);
+            harness.collect_retired();
+        }
+
+        let stop = AtomicBool::new(false);
+        let (last, allocs, deallocs, blocks) = std::thread::scope(|scope| {
+            let publisher = scope.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    i += 1;
+                    source.set_midi_notes(notes_for(i));
+                    source.set_route_targets(vec![(bus.clone(), (i % 100) as f32)]);
+                    harness.automation_tracks.publish(automation_for(i));
+                    source.set_input(i.is_multiple_of(2).then(|| capture.clone()));
+                    harness.collect_retired();
+                }
+                i
+            });
+            let allocs_before = crate::alloc_tracking::thread_alloc_count();
+            let deallocs_before = crate::alloc_tracking::thread_dealloc_count();
+            let start = std::time::Instant::now();
+            let mut blocks = 0u32;
+            while start.elapsed() < std::time::Duration::from_secs(2) {
+                harness.render_into(&mut scratch);
+                blocks += 1;
+            }
+            let allocs = crate::alloc_tracking::thread_alloc_count() - allocs_before;
+            let deallocs = crate::alloc_tracking::thread_dealloc_count() - deallocs_before;
+            stop.store(true, Ordering::Relaxed);
+            (
+                publisher.join().expect("publisher"),
+                allocs,
+                deallocs,
+                blocks,
+            )
+        });
+        assert_eq!(allocs, 0, "rendering allocated while values were published");
+        assert_eq!(deallocs, 0, "rendering freed while values were published");
+        assert!(blocks > 100 && last > 100, "both sides really ran");
+
+        // The publisher's last frame, then a block to install it.
+        harness.collect_retired();
+        harness.render_into(&mut scratch);
+        assert_eq!(
+            source.midi_notes.current().unwrap().notes(),
+            notes_for(last)
+        );
+        let routes = source.route_targets.current().unwrap();
+        assert_eq!(routes.len(), 1);
+        assert!(Arc::ptr_eq(&routes[0].0, &bus));
+        assert_eq!(routes[0].1, (last % 100) as f32);
+        drop(routes);
+        assert_eq!(
+            **harness.automation_tracks.current().unwrap(),
+            automation_for(last)
+        );
+        assert_eq!(
+            source.input.current().unwrap().is_some(),
+            last.is_multiple_of(2)
+        );
+        // No lost blocks. (`overrun_blocks` is wall-clock timing, which a
+        // loaded test machine can trip; it isn't what this proves.)
+        assert_eq!(counter(&harness, "lost_instrument_lock"), 0);
+        assert_eq!(counter(&harness, "lost_effect_lock"), 0);
+    }
+
+    /// Offline CPU benchmark of `mix_callback`, run by hand:
+    /// `cargo test --release bench_mix_callback -- --ignored --nocapture --test-threads=1`.
+    /// Eight tracks, each a real TriadicSynth playing the smoke song's
+    /// two-bar clip (`app_smoke::smoke_clip`) on a loop, one of them into
+    /// a Reverb. Prints µs per 256-frame block, the median of several
+    /// batches, for comparing builds. It reuses one `BlockScratch` across
+    /// blocks, as the real callback does, so no per-block setup is timed.
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+    fn bench_mix_callback() {
+        use crate::clap_host;
+        use crate::effects::{EffectSlot, EffectSource};
+        let bundled = |dir: &str, file: &str| {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins")
+                .join(dir)
+                .join(file);
+            clap_host::plugins_in_file(&path)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{file} loads"))
+        };
+        let synth = bundled("slimphonic_triadic_synth", "triadic_synth.clap");
+        let notes: Vec<PlacedMidiNote> = crate::app_smoke::smoke_clip(1)
+            .notes
+            .iter()
+            .map(|n| PlacedMidiNote {
+                note: n.note,
+                start_beat: n.start_beat,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+            })
+            .collect();
+        let tracks: Vec<Arc<TrackHandle>> = (1..=8)
+            .map(|id| {
+                let track = TrackHandle::new(id);
+                let (instrument, _) = clap_host::instantiate_instrument(&synth, 48_000, 256, None)
+                    .expect("synth loads");
+                track.set_instrument(Some(instrument));
+                track.set_midi_notes(notes.clone());
+                track
+            })
+            .collect();
+        let reverb = bundled("slimphonic_reverb", "reverb.clap");
+        let (effect, controls) =
+            clap_host::instantiate(&reverb, 48_000, 256, None).expect("reverb loads");
+        let source = EffectSource::Clap {
+            path: reverb.path.clone(),
+            plugin_id: reverb.plugin_id.clone(),
+        };
+        let slot = EffectSlot::new("Reverb".into(), source, controls, effect, None);
+        tracks[0].effects.edit(|slots| slots.push(slot));
+        let harness = MixHarness::new(tracks);
+        harness
+            .loop_length_beats_bits
+            .store(8.0f32.to_bits(), Ordering::Relaxed);
+        harness.playing.store(true, Ordering::Relaxed);
+        let mut scratch = BlockScratch::new(256);
+        for _ in 0..200 {
+            harness.render_into(&mut scratch);
+        }
+        const BATCH: usize = 1000;
+        let mut per_block: Vec<f64> = (0..7)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                for _ in 0..BATCH {
+                    harness.render_into(&mut scratch);
+                }
+                start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
+            })
+            .collect();
+        per_block.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "[bench] mix_callback, 8 TriadicSynth tracks + 1 Reverb: {:.2} µs per 256-frame block \
+             (median of 7 x {BATCH}); lost blocks: {:?}",
+            per_block[3],
+            harness.dropouts.snapshot()
+        );
+    }
+
+    /// `SortedNotes::in_segment` never drops a note the full scan would
+    /// act on: over random, unsorted, overlapping notes (long, zero-length,
+    /// negative-start) and random segments and tempos, every note that
+    /// starts in the segment or spans its start is in the slice.
+    #[test]
+    fn in_segment_keeps_every_note_the_full_scan_would_consider() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rand = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f32 / (1u64 << 31) as f32
+        };
+        for round in 0..200 {
+            let notes: Vec<PlacedMidiNote> = (0..(1 + round % 60))
+                .map(|_| PlacedMidiNote {
+                    note: 60,
+                    start_beat: rand() * 64.0 - 2.0,
+                    length_beats: match (rand() * 4.0) as u32 {
+                        0 => 0.0,
+                        1 => rand() * 40.0,
+                        _ => rand() * 0.5,
+                    },
+                    velocity: 100,
+                })
+                .collect();
+            let sorted = SortedNotes::new(notes.clone());
+            for _ in 0..50 {
+                let tempo = 40.0 + rand() as f64 * 200.0;
+                let sr = 48_000.0;
+                let seg_start = (rand() as f64 * 70.0 * 60.0 / tempo * sr) as i64 - 4_000;
+                let seg_end = seg_start + 1 + (rand() * 1024.0) as i64;
+                let slice = sorted.in_segment(seg_start, seg_end, tempo, sr);
+                for n in &notes {
+                    let start = beats_to_sample(n.start_beat as f64, tempo, sr);
+                    let end = beats_to_sample(n.end_beat(), tempo, sr);
+                    let onset = start >= seg_start && start < seg_end;
+                    let spans = start < seg_start && end > seg_start;
+                    if onset || spans {
+                        assert!(
+                            slice.contains(n),
+                            "{n:?} missing for [{seg_start}, {seg_end}) at {tempo} bpm"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Notes published out of order still play in time order.
+    #[test]
+    fn unsorted_notes_play_in_order() {
+        let (track, calls) = spy_track(1);
+        track.set_midi_notes(vec![
+            PlacedMidiNote {
+                note: 67,
+                start_beat: 1.0,
+                length_beats: 0.1,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 0.1,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 64,
+                start_beat: 0.5,
+                length_beats: 0.1,
+                velocity: 100,
+            },
+        ]);
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..200 {
+            harness.render_block();
+        }
+        let ons: Vec<Spied> = notes_and_resets(&calls)
+            .into_iter()
+            .filter(|c| matches!(c, Spied::On(_)))
+            .collect();
+        assert_eq!(ons, vec![Spied::On(60), Spied::On(64), Spied::On(67)]);
+    }
+
+    /// Offline benchmark of the per-block note scan (`schedule_block`),
+    /// run by hand: `cargo test --release bench_note_scan -- --ignored
+    /// --nocapture --test-threads=1`. 20 tracks x 5 000 placed notes (four
+    /// per beat, so the song is 1 250 beats), a 128-frame block walking
+    /// forward through the song, and a do-nothing instrument, so only the
+    /// scan itself is timed. Prints µs per block for all 20 tracks.
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+    fn bench_note_scan() {
+        const TRACKS: u64 = 20;
+        const NOTES: usize = 5_000;
+        const FRAMES: usize = 128;
+        let notes: Vec<PlacedMidiNote> = (0..NOTES)
+            .map(|i| PlacedMidiNote {
+                note: 36 + (i % 48) as u8,
+                start_beat: i as f32 * 0.25,
+                length_beats: 0.2,
+                velocity: 100,
+            })
+            .collect();
+        let tracks: Vec<Arc<TrackHandle>> = (1..=TRACKS)
+            .map(|id| {
+                let track = TrackHandle::new(id);
+                track.set_midi_notes(notes.clone());
+                track
+            })
+            .collect();
+        crate::lock::as_audio_thread(|| {
+            for track in &tracks {
+                track.refresh_published();
+            }
+            let mut instrument = ConstantInstrument;
+            let mut note_offs = Vec::with_capacity(NOTES_RESERVED);
+            let mut note_ons = Vec::with_capacity(NOTES_RESERVED);
+            let mut base: i64 = 0;
+            let mut block = |base: &mut i64| {
+                for track in &tracks {
+                    schedule_block(
+                        track,
+                        &mut instrument,
+                        &mut note_offs,
+                        &mut note_ons,
+                        *base,
+                        FRAMES,
+                        None,
+                        120.0,
+                        48_000.0,
+                    );
+                }
+                *base += FRAMES as i64;
+            };
+            // The previous full scan's per-note work (both conversions, the
+            // onset/span tests, `is_note_active`), over every note, as the
+            // interleaved reference: the old code can't be built into the
+            // same process otherwise.
+            let mut full_base: i64 = 0;
+            let full_scan = |base: &mut i64| {
+                let mut hits = 0usize;
+                let seg_end = *base + FRAMES as i64;
+                for track in &tracks {
+                    let notes = track.midi_notes.current().expect("published");
+                    for n in notes.notes() {
+                        let start = beats_to_sample(n.start_beat as f64, 120.0, 48_000.0);
+                        let end = beats_to_sample(n.end_beat(), 120.0, 48_000.0);
+                        let onset = start >= *base && start < seg_end;
+                        let spans = start < *base && end > *base && !track.is_note_active(n.note);
+                        hits += (onset || spans) as usize;
+                    }
+                }
+                *base += FRAMES as i64;
+                std::hint::black_box(hits);
+            };
+            for _ in 0..200 {
+                block(&mut base);
+                full_scan(&mut full_base);
+            }
+            const BATCH: usize = 2_000;
+            let mut new_us = Vec::new();
+            let mut full_us = Vec::new();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                for _ in 0..BATCH {
+                    block(&mut base);
+                }
+                new_us.push(start.elapsed().as_secs_f64() * 1e6 / BATCH as f64);
+                let start = std::time::Instant::now();
+                for _ in 0..BATCH {
+                    full_scan(&mut full_base);
+                }
+                full_us.push(start.elapsed().as_secs_f64() * 1e6 / BATCH as f64);
+            }
+            new_us.sort_by(|a, b| a.total_cmp(b));
+            full_us.sort_by(|a, b| a.total_cmp(b));
+            let budget_us = FRAMES as f64 / 48_000.0 * 1e6;
+            println!(
+                "[bench] note scan, {TRACKS} tracks x {NOTES} notes, µs per {FRAMES}-frame block \
+                 (median of 7 x {BATCH}; {budget_us:.0} µs budget): schedule_block {:.2} \
+                 ({:.2} %) | full-scan reference {:.2} ({:.2} %)",
+                new_us[3],
+                new_us[3] / budget_us * 100.0,
+                full_us[3],
+                full_us[3] / budget_us * 100.0,
+            );
+        });
     }
 }
 

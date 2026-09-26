@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clap_abi = { path = "../../crates/clap_abi" }
+rt_handoff = { path = "../../crates/rt_handoff" }
 
 [dev-dependencies]
 clap_test_host = { path = "../../crates/clap_test_host" }

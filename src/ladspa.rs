@@ -217,6 +217,11 @@ fn default_from_hint(hint_descriptor: i32, lower: Option<f32>, upper: Option<f32
 /// owned buffer refreshed from the atomics before every block.
 pub struct LadspaEffect {
     _library: Arc<libloading::Library>,
+    /// Kept for `reactivate`, which instantiates anew at another rate.
+    descriptor: *const RawDescriptor,
+    /// Every port's connection, by port index, for reconnecting a new
+    /// handle to the same buffers.
+    port_buffers: Vec<*mut f32>,
     handle: LadspaHandle,
     run_fn: unsafe extern "C" fn(LadspaHandle, c_ulong),
     deactivate_fn: Option<unsafe extern "C" fn(LadspaHandle)>,
@@ -247,6 +252,36 @@ impl Drop for LadspaEffect {
 impl Effect for LadspaEffect {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    /// LADSPA fixes the rate at `instantiate`, so this makes a new
+    /// instance at `sample_rate`, connects it to the same port buffers
+    /// (the control values carry over: they live in `control_storage` and
+    /// the shared atomics, not in the instance) and replaces the old one.
+    /// Port ranges scaled by the rate (`HINT_SAMPLE_RATE`) keep the bounds
+    /// computed at load.
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        unsafe {
+            let desc = &*self.descriptor;
+            let handle = (desc.instantiate)(self.descriptor, sample_rate as c_ulong);
+            if handle.is_null() {
+                return false;
+            }
+            for (port, &buffer) in self.port_buffers.iter().enumerate() {
+                if !buffer.is_null() {
+                    (desc.connect_port)(handle, port as c_ulong, buffer);
+                }
+            }
+            if let Some(activate) = desc.activate {
+                activate(handle);
+            }
+            if let Some(deactivate) = self.deactivate_fn {
+                deactivate(self.handle);
+            }
+            (self.cleanup_fn)(self.handle);
+            self.handle = handle;
+        }
+        true
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
@@ -344,6 +379,7 @@ pub fn instantiate(
         let mut control_input_storage_indices: Vec<usize> = Vec::new();
         let mut control_atomics: Vec<Arc<AtomicF32>> = Vec::new();
         let mut controls_out: Vec<EffectControl> = Vec::new();
+        let mut port_buffers: Vec<*mut f32> = vec![std::ptr::null_mut(); desc.port_count as usize];
 
         for i in 0..desc.port_count as isize {
             let pd = *desc.port_descriptors.offset(i);
@@ -359,10 +395,12 @@ pub fn instantiate(
                 in_bufs.push(vec![0.0f32; max_block]);
                 let ptr = in_bufs.last_mut().unwrap().as_mut_ptr();
                 (desc.connect_port)(handle, i as c_ulong, ptr);
+                port_buffers[i as usize] = ptr;
             } else if is_audio {
                 out_bufs.push(vec![0.0f32; max_block]);
                 let ptr = out_bufs.last_mut().unwrap().as_mut_ptr();
                 (desc.connect_port)(handle, i as c_ulong, ptr);
+                port_buffers[i as usize] = ptr;
             } else if is_control && is_input {
                 let sr_scale = if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
                     sample_rate as f32
@@ -387,6 +425,7 @@ pub fn instantiate(
                 let storage_idx = control_storage.len() - 1;
                 let ptr = control_storage.as_mut_ptr().add(storage_idx);
                 (desc.connect_port)(handle, i as c_ulong, ptr);
+                port_buffers[i as usize] = ptr;
 
                 let atomic = Arc::new(AtomicF32::new(default));
                 control_input_storage_indices.push(storage_idx);
@@ -399,6 +438,7 @@ pub fn instantiate(
                 let storage_idx = control_storage.len() - 1;
                 let ptr = control_storage.as_mut_ptr().add(storage_idx);
                 (desc.connect_port)(handle, i as c_ulong, ptr);
+                port_buffers[i as usize] = ptr;
             }
         }
 
@@ -408,6 +448,8 @@ pub fn instantiate(
 
         let effect = LadspaEffect {
             _library: lib,
+            descriptor: desc_ptr,
+            port_buffers,
             handle,
             run_fn: desc.run,
             deactivate_fn: desc.deactivate,

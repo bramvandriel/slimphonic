@@ -145,21 +145,31 @@ impl SlimphonicApp {
     pub(crate) fn check_audio_watchdog(&mut self) {
         const WATCHDOG_TIMEOUT_SECS: f64 = 2.0;
         let Some(audio) = &mut self.audio else { return };
+        // The callback's own request (blocks panicking in a row) is handled
+        // like a stall: a rebuild recreates everything the callback owns.
+        let internal_error = audio.take_needs_rebuild();
         let hb = audio.heartbeat();
-        if hb != self.audio_last_heartbeat {
-            self.audio_last_heartbeat = hb;
-            self.audio_last_heartbeat_seen_at = self.ui_time;
-            return;
-        }
-        if self.ui_time - self.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
-            return;
+        if !internal_error {
+            if hb != self.audio_last_heartbeat {
+                self.audio_last_heartbeat = hb;
+                self.audio_last_heartbeat_seen_at = self.ui_time;
+                return;
+            }
+            if self.ui_time - self.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
+                return;
+            }
         }
         // Loud on purpose: a recovery from a real failure, not housekeeping.
-        let stalled_secs = self.ui_time - self.audio_last_heartbeat_seen_at;
         let frames = audio.buffer_size_frames;
         let sample_rate = audio.sample_rate;
+        let cause = if internal_error {
+            "callback kept panicking".to_string()
+        } else {
+            let stalled_secs = self.ui_time - self.audio_last_heartbeat_seen_at;
+            format!("callback stalled for {stalled_secs:.2}s (heartbeat stuck at {hb})")
+        };
         eprintln!(
-            "[{}] AUDIO WATCHDOG: callback stalled for {stalled_secs:.2}s (heartbeat stuck at {hb}) — rebuilding stream (buffer={frames:?} frames, {sample_rate}Hz, was_playing={}, playhead_beats={:.3})",
+            "[{}] AUDIO WATCHDOG: {cause} — rebuilding stream (buffer={frames:?} frames, {sample_rate}Hz, was_playing={}, playhead_beats={:.3})",
             timestamp_str(),
             self.playing,
             self.playhead_beats,
@@ -170,7 +180,12 @@ impl SlimphonicApp {
                     "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
                     timestamp_str()
                 );
-                Some("Audio stream stalled — reconnected (see terminal).".to_string())
+                Some(if internal_error {
+                    "Audio engine hit an internal error and was restarted (see terminal)."
+                        .to_string()
+                } else {
+                    "Audio stream stalled — reconnected (see terminal).".to_string()
+                })
             }
             Err(e) => {
                 eprintln!(

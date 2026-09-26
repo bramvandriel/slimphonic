@@ -82,7 +82,8 @@ instead of SDK crates) exist specifically to keep that true.
     implements, so the wrapper window/companion-window machinery above
     it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
     Parameters mirror both ways between the editor and this app's own
-    panels. No MIDI CC passthrough, no generic state persistence yet —
+    panels. Project save/load persists component and controller state
+    (`getState`/`setState`, `Vst3SavedState`). No MIDI CC passthrough —
     see that file's own top-of-file doc comment for the full, current
     scope list.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
@@ -112,32 +113,61 @@ Three layers, cleanly separated:
      stored via their bit pattern — see `store_f32`/`load_f32`), owned
      by `TrackHandle`. The GUI thread writes these directly; there is no
      command queue.
-   - Anything the audio thread needs that *isn't* a single atomic value
-     (the track list itself, per-track note/automation lists, the
-     instrument slot) lives behind a `Mutex`, and the audio thread only
-     ever `try_lock()`s it — it never blocks waiting for the GUI thread.
-     A `try_lock` failure just means that block skips whatever it was
-     about to read, never a stall. The GUI thread is free to use a
-     normal blocking `.lock()`. Every lock site goes through
+   - A GUI-built value that *isn't* a single atomic (the track list
+     itself, each track's notes, routes and bound input, the automation
+     lists, the preview source) is handed over through `published::
+     Published` (an `rt_handoff::Mailbox`): the GUI publishes a new
+     copy, the audio thread installs it at block start and retires the
+     old one, and the GUI frees that (`AudioEngine::collect_retired`,
+     once per frame). No lock is shared, so neither side can make the
+     other miss or wait, and the audio thread never allocates or frees
+     for it. What's left behind a `Mutex` the audio thread `try_lock()`s
+     is either audio-thread-only (commented as such at the field) or one
+     of the render-critical plugin locks (the instrument slot, an
+     effect chain's `slots`, an effect slot's `processor`), which other
+     threads take only for rare structural edits. A `try_lock` failure
+     just means that block skips whatever it was about to read, never a
+     stall. Every lock site goes through
      `lock::LockIgnorePoison` rather than `.lock().unwrap()`: the
      callback's `catch_unwind` (below) would otherwise leave a poisoned
      mutex that reads as "busy" forever.
-   - The instrument slot's mutex is taken by the audio thread only.
-     Live note/CC/pitch-bend events from the MIDI thread and the GUI go
-     through `live_events.rs` (a wait-free single-consumer ring the
-     callback drains while it already holds the instrument), and
-     per-frame GUI readouts (gain reduction, sampler playhead, recorder
-     status) come from `plugin_readouts.rs` (atomics the plugin wrapper
-     publishes after each `process`), so neither side ever contends
-     with rendering.
+   - Every hosted plugin is split in two. Its **audio half** sits behind
+     a `lock::AudioMutex` (`TrackHandle::instrument`, `EffectSlot::
+     processor`, and the chain's `EffectChain::slots`), which has only
+     two accesses: `try_lock_audio` for the audio thread, and
+     `lock_structural` for the GUI to add, remove or replace a plugin,
+     held for a pointer swap only, never around plugin code or I/O. Its
+     **main-thread half** (`clap_host::ClapMainThread`, `vst3_host::
+     Vst3Gui`, behind `native_gui`, a lock the audio thread never takes)
+     serves every main-thread call both specs allow alongside
+     `process()`: parameter reads and adoption, state save/load,
+     latency, GUI, timers, presets, pad and sample loads (which the
+     bundled plugins hand to `process()` through a `Mailbox`). So no GUI
+     action other than a structural edit can make the audio thread miss
+     a render lock; `lock_discipline_tests.rs` proves it by holding
+     every render lock while the GUI paths run. Live note/CC/pitch-bend
+     events from the MIDI thread and the GUI go through `live_events.rs`
+     (a wait-free single-consumer ring the callback drains while it
+     holds the instrument), and per-frame GUI readouts (gain reduction,
+     sampler playhead, recorder status) come from `plugin_readouts.rs`
+     (atomics the plugin wrapper publishes after each `process`).
+   - **Accepted residual risk, by the user's decision (2026-09-25):**
+     replacing an instrument, or adding or removing an effect, *during
+     playback* has a sub-microsecond window (the structural pointer
+     swap) in which that one track or effect can lose one block. The
+     dropout counters count it (`lost_instrument_lock`,
+     `lost_effect_lock`). Closing it would mean moving plugin ownership
+     into audio-thread-only state. That is deliberately not done: don't
+     reopen it unless the counters show losses during plugin swaps or
+     users hear a glitch while swapping plugins during playback.
    - Events are sample-accurate: every scheduled note carries its frame
      offset into the block (`Instrument::note_on_at`, CLAP `header.time`,
      VST3 `sampleOffset`), and beat-to-sample arithmetic is `f64`.
      Fader/pan/master gain ramp linearly across the block (`ramp_gain`),
      and the audio threads enable FTZ/DAZ so denormals can't stall them.
    - Per-frame GUI-to-audio snapshots (note lists, automation) are
-     republished only when they changed (`publish_if_changed`), so the
-     audio thread's `try_lock` on them almost never misses.
+     republished only when they changed (`Published::
+     publish_if_changed`).
    - The callback itself is wrapped in `std::panic::catch_unwind` — a
      panic anywhere inside it produces one silent block instead of
      permanently killing the stream (a real, previously-shipped bug
@@ -203,6 +233,9 @@ Three layers, cleanly separated:
      (previewing a MIDI clip from the library/piano-roll independent
      of the song's own transport) — not to be confused with
      `app_transport.rs`'s own, separate main transport.
+   - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
+     memory, plays it, reports the dropout counters and closes (the
+     ritual's smoke run, see "Established conventions").
    - `app_undo.rs` — undo/redo: the snapshot types and the
      snapshot/push/restore/undo/redo machinery itself.
    - `app_clips.rs` — the placement operations every clip kind shares
@@ -210,9 +243,9 @@ Three layers, cleanly separated:
      `clip_placement::PlacedClip`; the kind-named entry points in
      `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
      wrappers over these.
-   - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator, so
-     one specific test (`effects::sidechain_tests`) can prove a hot
-     path doesn't allocate; never compiled into a real build.
+   - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator
+     (allocations and frees, per thread), so tests can prove a hot path
+     neither allocates nor frees; never compiled into a real build.
    - `piano_roll.rs`/`automation.rs` hold the underlying *data* these
      lean on (`MidiClip`, `AutomationPoint`/curve evaluation, ...), as
      before — unaffected by this split.
@@ -306,9 +339,9 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `EffectControl.value` and reported as a last-touched-parameter touch,
   so automation binding and the DAW's own panels follow it. Cheap by
   construction: a small round-robin budget of reads per frame (smaller
-  while playing). A CLAP read goes through the plugin's main-thread half
-  (`clap_host::ClapMainThread`), never the audio mutex; a VST3 adoption
-  still `try_lock`s its processor and just skips on a miss. CLAP
+  while playing). A read goes through the plugin's main-thread half
+  (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`), never an audio
+  mutex. CLAP
   additionally jumps the queue: the plugin's own `CLAP_EVENT_
   PARAM_VALUE` output events (`clap_host::out_events_try_push`, which
   carries the instance's `PluginReadouts` as its context) set a
@@ -323,17 +356,13 @@ mechanism (see `plans/D.Automation.md` for the full design):
   parallel copies of the same pure logic, not shared code — see
   `vst3_host.rs`'s own top-of-file doc comment on why the two host
   files stay independent): the live value is compared against what the
-  host *last delivered* (`last_sent` for CLAP, shared by both halves;
-  `last_values` for VST3), never against `EffectControl.value`, so a knob
-  drag or automation write the audio thread hasn't processed yet is
-  never overwritten; CLAP adopts by compare-exchange, since its audio
-  half runs concurrently (see `clap_host::adopt_plugin_param_value`).
-  For VST3 specifically, the read
-  (`Vst3Gui::live_param_value`, off the controller, independent of
-  whether a view is even open) and the write (into `Vst3Effect`/
-  `Vst3Instrument`'s own atomics) are two separate locks, since the
-  controller now lives on `Vst3Gui` rather than on the processor.
-  LADSPA has no GUI at all, so nothing to poll.
+  host *last delivered* (`last_sent`, shared by both halves), never
+  against `EffectControl.value`, so a knob drag or automation write the
+  audio thread hasn't processed yet is never overwritten; the adoption
+  is a compare-exchange, since the audio half runs concurrently (see
+  `clap_host::adopt_plugin_param_value`). A VST3 read comes off the
+  controller (`Vst3Gui::live_param_value`), whether or not a view is
+  open. LADSPA has no GUI at all, so nothing to poll.
 - **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
@@ -520,7 +549,10 @@ writer, copied rather than shared, plus the pure latency/pre-zero-trim
 placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll and
-automation editor share), `lock.rs` (`LockIgnorePoison`),
+automation editor share), `lock.rs` (`LockIgnorePoison`, and
+`AudioMutex`, the audio half's lock; see "Audio engine" above),
+`published.rs` (`Published<T>`, the GUI-to-audio handoff described
+under "Audio engine" above),
 `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives
 every foreign-content load path now uses — see "Established
 conventions" below), `live_events.rs` (the MIDI/GUI-to-audio event
@@ -929,14 +961,20 @@ Letters are chronological. **Done** (`plans/done/`):
   create → destroy → recreate → destroy, then drop while the processor
   is still alive, all clean. `poll_plugin_params` now also covers VST3
   instruments/effects (`Vst3Gui::live_param_value` off the controller,
-  independent of whether a view is open, adopted through `Vst3Effect`/
-  `Vst3Instrument::adopt_plugin_param_value`'s own three-way guard) —
+  independent of whether a view is open, adopted by `Vst3Gui::adopt_
+  plugin_param_value` with no audio lock) —
   always the plain round-robin share, never the priority path, since
   this host doesn't wire an output parameter-changes queue for VST3 and
-  so has no real per-block dirty signal the way CLAP's does. Still open,
-  deliberately deferred: state save/load (`getState`/`setState`
-  persistence — the plan's own step 4). `plans/20260920.Vst3Gui.md` has
-  the full design; not moved to `plans/done/` until that lands.
+  so has no real per-block dirty signal the way CLAP's does. State
+  save/load (the plan's own step 4) has landed since: component and
+  controller state round-trip through `Vst3SavedState` on project
+  save/load. `plans/20260920.Vst3Gui.md` has the full design. Since
+  `plans/20260924.AudioRealtimeHardening.md` step 2.15 the plugin
+  instance itself is a shared `Vst3Core` (component, processor, library)
+  held by both the audio half and `Vst3Gui`, so `getState` (project
+  save) and `getLatencySamples` run on the main thread with no audio
+  lock; `restartComponent(kLatencyChanged)` triggers an immediate
+  latency re-query (no activation cycle yet, `TODO(restart)`).
 ## Established conventions
 
 - **Pre-1.0, backward compatibility is not a goal.** No released version
@@ -950,10 +988,23 @@ Letters are chronological. **Done** (`plans/done/`):
   every time until v1.0 actually ships; revisit this note once it has.
 - **Before every commit:** `cargo build --quiet`, `cargo test --quiet`,
   `cargo clippy --quiet --all-targets`, and a runtime smoke test
-  (`timeout 20 cargo run --release --quiet`, redirected to a file rather
-  than piped through another command — piping alongside `timeout` has
-  silently dropped buffered stdout in practice). All four clean before
-  considering a change done. CI (`.github/workflows/ci.yml`) reruns the
+  (`SLIMPHONIC_SMOKE=1 timeout 20 cargo run --release --quiet > FILE
+  2>&1`, redirected to a file rather than piped through another command
+  — piping alongside `timeout` has silently dropped buffered stdout in
+  practice; build the release binary first so the 20 s aren't spent
+  compiling). Smoke mode (`app_smoke.rs`) plays a built-in song for
+  `SLIMPHONIC_SMOKE_SECS` (default 15), prints one `[smoke]` line with
+  the dropout counters, and closes through the normal exit path, which
+  prints `[smoke] shutdown done`. All four clean before considering a
+  change done. A change to DSP or the audio path also gets the offline
+  benchmarks: `cargo test --release bench_ -- --ignored --nocapture
+  --test-threads=1` (`clap_host/bench.rs`, each bundled plugin through
+  the host; `audio.rs`'s `bench_mix_callback`). Old vs new must run in
+  one process, interleaved: set `SLIMPHONIC_BENCH_BASELINE=<dir of the
+  old .clap files>` (plus `SLIMPHONIC_BENCH_COMPARE=1` to bit-compare
+  outputs). This laptop's clocks swing 3× between separate runs with the
+  power profile, so separate runs don't compare; note the profile
+  (`powerprofilesctl get`) with the numbers. CI (`.github/workflows/ci.yml`) reruns the
   first three with `RUSTFLAGS=-D warnings` plus `cargo fmt --check`, for
   the app and for each `crates/*` and `plugins/*` project separately —
   so a crate's own tests must keep compiling even when only the app

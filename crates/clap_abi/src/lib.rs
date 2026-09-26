@@ -837,3 +837,100 @@ impl AtomicF32 {
         self.0.store(v.to_bits(), Ordering::Relaxed);
     }
 }
+
+// Panic containment for the bundled plugins. Plain Rust, not wire format
+// (like `AtomicF32` above): it lives here because this is the one crate
+// every bundled plugin already depends on. An unwind out of an
+// `extern "C"` function aborts the whole host process, so every entry
+// point of every bundled plugin runs inside one of these.
+
+/// Runs `f`, returning `fallback` instead if it panics.
+pub fn ffi_guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// A bundled plugin's `clap_plugin`, with a flag the process guard sets
+/// after a panic. `plugin` comes first, so the pointer the host holds is
+/// a pointer to it.
+#[repr(C)]
+pub struct GuardedPlugin {
+    pub plugin: ClapPlugin,
+    poisoned: std::sync::atomic::AtomicBool,
+}
+
+/// Boxes `plugin` for the host (`factory.create_plugin`'s return value).
+pub fn into_guarded_plugin(plugin: ClapPlugin) -> *const ClapPlugin {
+    let boxed = Box::new(GuardedPlugin {
+        plugin,
+        poisoned: std::sync::atomic::AtomicBool::new(false),
+    });
+    Box::into_raw(boxed) as *const ClapPlugin
+}
+
+/// Frees what `into_guarded_plugin` returned (`destroy`'s last step).
+///
+/// # Safety
+/// `plugin` must come from `into_guarded_plugin` and not be used again.
+pub unsafe fn drop_guarded_plugin(plugin: *const ClapPlugin) {
+    drop(Box::from_raw(plugin as *mut GuardedPlugin));
+}
+
+/// `process` inside the guard. After a panic the instance is poisoned
+/// (its state may be inconsistent): from then on every block outputs
+/// silence and returns `CLAP_PROCESS_ERROR` without running `f`.
+///
+/// # Safety
+/// `plugin` must come from `into_guarded_plugin`; `process` must be the
+/// host's valid `clap_process`.
+pub unsafe fn guarded_process(
+    plugin: *const ClapPlugin,
+    process: *const ClapProcess,
+    f: impl FnOnce() -> i32,
+) -> i32 {
+    let guarded = &*(plugin as *const GuardedPlugin);
+    if !guarded.poisoned.load(std::sync::atomic::Ordering::Acquire) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(status) => return status,
+            Err(_) => guarded
+                .poisoned
+                .store(true, std::sync::atomic::Ordering::Release),
+        }
+    }
+    silence_outputs(process);
+    CLAP_PROCESS_ERROR
+}
+
+/// Zeroes every output channel of `process`.
+unsafe fn silence_outputs(process: *const ClapProcess) {
+    if process.is_null() {
+        return;
+    }
+    let process = &*process;
+    let frames = process.frames_count as usize;
+    if process.audio_outputs.is_null() {
+        return;
+    }
+    for port in 0..process.audio_outputs_count as usize {
+        let buffer = &*process.audio_outputs.add(port);
+        if buffer.data32.is_null() {
+            continue;
+        }
+        for channel in 0..buffer.channel_count as usize {
+            let data = *buffer.data32.add(channel);
+            if !data.is_null() {
+                std::slice::from_raw_parts_mut(data, frames).fill(0.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn ffi_guard_returns_the_fallback_on_a_panic() {
+        assert_eq!(ffi_guard(7, || 3), 3);
+        assert_eq!(ffi_guard(7, || -> i32 { panic!("inside a plugin") }), 7);
+    }
+}

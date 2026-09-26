@@ -28,6 +28,8 @@ use clap_abi::*;
 mod concurrency_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod vital_tests;
 
 /// Host-callback state reachable from inside `process()`
 /// (`clap.thread-check`, `clap.thread-pool`). Written only while loading,
@@ -200,10 +202,14 @@ static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
 };
 
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     std::thread::current().id() == state.main_thread_id
 }
 unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     std::thread::current().id() != state.main_thread_id
 }
@@ -602,6 +608,8 @@ unsafe extern "C" fn clap_host_get_extension(
     _host: *const ClapHost,
     id: *const c_char,
 ) -> *const c_void {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
     match CStr::from_ptr(id).to_bytes() {
         b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
         b"clap.timer-support" => {
@@ -678,7 +686,39 @@ struct EventList {
     offsets: Vec<usize>,
 }
 
+/// The largest event this host ever queues, for pre-sizing `EventList`.
+const MAX_QUEUED_EVENT_SIZE: usize = {
+    let sizes = [
+        std::mem::size_of::<ClapEventTransport>(),
+        std::mem::size_of::<ClapEventParamValue>(),
+        std::mem::size_of::<ClapEventNote>(),
+        std::mem::size_of::<ClapEventMidi>(),
+    ];
+    let mut max = 0;
+    let mut i = 0;
+    while i < sizes.len() {
+        if sizes[i] > max {
+            max = sizes[i];
+        }
+        i += 1;
+    }
+    max
+};
+
+/// Events per block a plugin's lists are sized for beyond one per param:
+/// notes, MIDI and the transport. More only grows the list once.
+const EVENT_HEADROOM: usize = 512;
+
 impl EventList {
+    /// Room for `events` events, so a block's pushes don't grow it on the
+    /// audio thread.
+    fn with_capacity(events: usize) -> Self {
+        Self {
+            arena: Vec::with_capacity(events * MAX_QUEUED_EVENT_SIZE),
+            offsets: Vec::with_capacity(events),
+        }
+    }
+
     fn push<T>(&mut self, event: T) {
         let offset = self.arena.len();
         let bytes = unsafe {
@@ -805,6 +845,10 @@ impl Effect for ClapEffect {
         }
     }
 
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.core.reactivate(sample_rate, self.max_block)
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
         self.process_with_sidechain(buffer, None, channels, sample_rate);
     }
@@ -816,7 +860,7 @@ impl Effect for ClapEffect {
         channels: usize,
         _sample_rate: u32,
     ) {
-        if channels == 0 {
+        if channels == 0 || !self.core.is_processing() {
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
@@ -993,10 +1037,10 @@ impl Effect for ClapEffect {
 
         unsafe {
             let plugin_ptr = self.core.plugin_ptr;
-            self.last_process_status.store(
-                ((*plugin_ptr).process)(plugin_ptr, &process),
-                Ordering::Relaxed,
-            );
+            let status = ((*plugin_ptr).process)(plugin_ptr, &process);
+            self.last_process_status.store(status, Ordering::Relaxed);
+            self.readouts
+                .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
@@ -1155,10 +1199,11 @@ impl ClapEffect {
 
     /// Delivers every pending host-side param change now, for a save with
     /// no stream running (see `ClapMainThread::await_param_delivery` for
-    /// the running case). The caller holds this half's lock, so nothing
-    /// else processes the plugin.
-    pub fn deliver_pending_params_offline(&mut self) {
-        crate::audio_role::run_as_audio_role(|| self.flush_pending_params());
+    /// the running case). Call only as the audio role
+    /// (`run_as_audio_role`), holding this half's lock, so nothing else
+    /// processes the plugin.
+    pub fn flush_pending_params_offline(&mut self) {
+        self.flush_pending_params();
     }
 
     /// See `flush_pending_param_changes`.
@@ -1291,6 +1336,32 @@ unsafe impl Send for ClapPluginCore {}
 unsafe impl Sync for ClapPluginCore {}
 
 impl ClapPluginCore {
+    /// Whether the plugin is activated and processing, so the audio half
+    /// may call `process` (after a refused `reactivate` it isn't).
+    fn is_processing(&self) -> bool {
+        self.processing_started.load(Ordering::Acquire)
+    }
+
+    /// The spec's full cycle for a new sample rate: `stop_processing` and
+    /// `start_processing` on an audio-role thread, `deactivate` and
+    /// `activate` here. Main thread, while nothing processes the plugin.
+    /// `false` if it refused to activate or start; it then stays stopped.
+    fn reactivate(&self, sample_rate: u32, max_block: usize) -> bool {
+        self.stop_processing();
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            (plugin.deactivate)(self.plugin_ptr);
+            if !(plugin.activate)(self.plugin_ptr, sample_rate as f64, 1, max_block as u32) {
+                return false;
+            }
+        }
+        let started = crate::audio_role::run_as_audio_role(|| unsafe {
+            ((*self.plugin_ptr).start_processing)(self.plugin_ptr)
+        });
+        self.processing_started.store(started, Ordering::Release);
+        started
+    }
+
     /// `stop_processing`, if processing, on an audio-role thread. The
     /// caller guarantees nothing processes the plugin any more.
     fn stop_processing(&self) {
@@ -1473,6 +1544,8 @@ impl ClapPluginCore {
 
 impl Drop for ClapPluginCore {
     fn drop(&mut self) {
+        #[cfg(test)]
+        crate::lock::test_counters::note_plugin_code();
         debug_assert_eq!(
             std::thread::current().id(),
             self.host_data.thread_check.main_thread_id,
@@ -1932,7 +2005,7 @@ pub fn instantiate(
             sidechain_in_ptrs: vec![std::ptr::null_mut(); sidechain_channels],
             in_ptrs: vec![std::ptr::null_mut(); in_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
-            pending_events: EventList::default(),
+            pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
             param_atomics,
             last_sent,
             steady_time: 0,
@@ -2392,7 +2465,7 @@ impl ClapMainThread {
 
     /// The plugin's full `clap.state` blob, for project save. Pending host
     /// param changes must have reached the plugin first
-    /// (`await_param_delivery`, or `deliver_pending_params_offline` on the
+    /// (`await_param_delivery`, or `flush_pending_params_offline` on the
     /// audio half with no stream).
     pub fn save_state(&mut self) -> Option<Vec<u8>> {
         self.core.save_state()
@@ -2743,16 +2816,27 @@ impl crate::instrument::Instrument for ClapInstrument {
     }
 
     fn control_change(&mut self, cc: u8, value: u8) {
-        // 0xB0 = Control Change, channel 0.
-        self.queue(0, QueuedKind::Midi([0xB0, cc & 0x7F, value & 0x7F]));
+        self.control_change_at(cc, value, 0);
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
+        self.pitch_bend_at(value_14bit, 0);
+    }
+
+    fn control_change_at(&mut self, cc: u8, value: u8, offset_frames: u32) {
+        // 0xB0 = Control Change, channel 0.
+        self.queue(
+            offset_frames,
+            QueuedKind::Midi([0xB0, cc & 0x7F, value & 0x7F]),
+        );
+    }
+
+    fn pitch_bend_at(&mut self, value_14bit: u16, offset_frames: u32) {
         // 0xE0 = Pitch Bend, channel 0 — 14-bit value split LSB-first
         // per the MIDI spec.
         let v = value_14bit.min(0x3FFF);
         self.queue(
-            0,
+            offset_frames,
             QueuedKind::Midi([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]),
         );
     }
@@ -2763,6 +2847,10 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.flush_pending_params();
             self.core.acknowledge_flush(request);
         }
+    }
+
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.core.reactivate(sample_rate, self.max_block)
     }
 
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
@@ -2778,7 +2866,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         gain_r: f32,
         transport: &crate::instrument::TransportInfo,
     ) {
-        if out_channels == 0 {
+        if out_channels == 0 || !self.core.is_processing() {
             return;
         }
         let frame_count = (output.len() / out_channels).min(self.max_block);
@@ -2948,10 +3036,10 @@ impl crate::instrument::Instrument for ClapInstrument {
 
         unsafe {
             let plugin_ptr = self.core.plugin_ptr;
-            self.last_process_status.store(
-                ((*plugin_ptr).process)(plugin_ptr, &process),
-                Ordering::Relaxed,
-            );
+            let status = ((*plugin_ptr).process)(plugin_ptr, &process);
+            self.last_process_status.store(status, Ordering::Relaxed);
+            self.readouts
+                .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
         self.core.acknowledge_flush(flush_request);
         if self.core.sampler_playhead_ext.is_some() {
@@ -3049,9 +3137,9 @@ impl ClapInstrument {
             .inject_param_value_for_test(index, value, &self.readouts);
     }
 
-    /// See `ClapEffect::deliver_pending_params_offline`.
-    pub fn deliver_pending_params_offline(&mut self) {
-        crate::audio_role::run_as_audio_role(|| self.flush_pending_params());
+    /// See `ClapEffect::flush_pending_params_offline`.
+    pub fn flush_pending_params_offline(&mut self) {
+        self.flush_pending_params();
     }
 
     /// See `flush_pending_param_changes`.
@@ -3192,12 +3280,12 @@ pub fn instantiate_instrument(
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
-            pending_events: EventList::default(),
+            pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
+            pending: Vec::with_capacity(EVENT_HEADROOM),
             param_atomics,
             param_cells,
             param_names,
             last_sent,
-            pending: Vec::new(),
             pending_choke: false,
             steady_time: 0,
             max_block,
@@ -4981,6 +5069,38 @@ mod save_flush_tests {
         (threshold_in(&state, threshold), wanted)
     }
 
+    /// Step 5.1: a chain's slots re-activate at a new rate (the full
+    /// stop/deactivate/activate/start cycle) and keep processing.
+    #[test]
+    fn a_chain_reactivates_its_clap_effects_at_a_new_rate() {
+        let (slot, _) = gate_slot();
+        let chain = EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        assert_eq!(chain.reactivate_all(44_100), 0, "no slot refused");
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: false,
+            song_pos_beats: 0.0,
+        };
+        let mut buffer = vec![0.25f32; 256 * 2];
+        let mut scratch = Vec::new();
+        let missed = crate::lock::as_audio_thread(|| {
+            chain.process(
+                &mut buffer,
+                2,
+                44_100,
+                &transport,
+                0,
+                &mut scratch,
+                &mut |_, _| false,
+            )
+        });
+        assert_eq!(missed, 0);
+        assert!(buffer.iter().all(|s| s.is_finite()));
+    }
+
     /// With nothing pending, a save doesn't wait at all, even with a
     /// heartbeat that never moves.
     #[test]
@@ -5084,7 +5204,7 @@ mod latency_refresh_tests {
         );
 
         // Held throughout, as the audio thread would.
-        let mut processor = slot.processor.lock_ignore_poison();
+        let mut processor = slot.processor.lock_for_test();
         heavy(&mut processor, 2.0);
         slot.refresh_latency();
         assert_eq!(
@@ -5110,5 +5230,48 @@ mod latency_refresh_tests {
             0,
             "polled after the interval"
         );
+    }
+}
+
+#[cfg(test)]
+mod bench;
+
+/// Step 4.2 for the CLAP host: an instrument's event lists are sized at
+/// instantiation, so its first block (every param moved plus a chord and
+/// the transport) doesn't grow them on the audio thread.
+#[cfg(test)]
+mod first_block_alloc_tests {
+    use super::*;
+
+    #[test]
+    fn a_clap_instrument_s_first_busy_block_does_not_allocate_or_free() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_triadic_synth/triadic_synth.clap");
+        let info = plugins_in_file(&path).into_iter().next().expect("synth");
+        let (mut synth, controls) =
+            instantiate_instrument(&info, 48_000, 256, None).expect("synth loads");
+        for c in &controls {
+            c.value.set(c.min + (c.max - c.min) * 0.37);
+        }
+        for note in [48, 55, 60, 64, 67, 72] {
+            synth.note_on_at(note, 100, 3);
+        }
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            song_pos_beats: 0.0,
+        };
+        let mut buffer = vec![0.0f32; 256 * 2];
+        let counts = || {
+            (
+                crate::alloc_tracking::thread_alloc_count(),
+                crate::alloc_tracking::thread_dealloc_count(),
+            )
+        };
+        let before = counts();
+        synth.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+        assert_eq!(counts(), before, "(allocations, frees) in the first block");
     }
 }

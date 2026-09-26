@@ -69,35 +69,30 @@ fn load_vst3_saved_state(
     crate::vst3_host::Vst3SavedState::decode(&bytes)
 }
 
-/// Pulls the full save-time state (component + controller, if any) from a
-/// live VST3 instrument -- both locks `save_project` must take (the
-/// controller lives on `Vst3Gui`/`native_gui`, the component on
-/// `instrument`/`processor` -- see CLAUDE.md's "Two-lock pattern for
-/// VST3 cross-cutting features"). `None` only when the plugin declined
-/// `getState` outright (no component state at all to save).
-fn vst3_instrument_saved_state(
-    handle: &crate::audio::TrackHandle,
-) -> Option<crate::vst3_host::Vst3SavedState> {
-    let component = handle.with_vst3_instrument_mut(|i| i.get_component_state())??;
-    let controller = handle
-        .with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| g.get_controller_state()))
-        .flatten();
+/// A live VST3 instance's full save-time state (component + controller,
+/// if any), read through its `Vst3Gui` alone: no audio lock is held, so
+/// the callback keeps processing while the plugin serializes. `None` when
+/// the plugin declined `getState` outright (no component state to save).
+fn vst3_saved_state(gui: &crate::vst3_host::Vst3Gui) -> Option<crate::vst3_host::Vst3SavedState> {
     Some(crate::vst3_host::Vst3SavedState {
-        component,
-        controller,
+        component: gui.get_component_state()?,
+        controller: gui.get_controller_state(),
     })
 }
 
-/// `vst3_instrument_saved_state`'s effect-slot sibling.
+/// `vst3_saved_state` for a track's VST3 instrument.
+fn vst3_instrument_saved_state(
+    handle: &crate::audio::TrackHandle,
+) -> Option<crate::vst3_host::Vst3SavedState> {
+    handle
+        .with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| vst3_saved_state(g)))
+        .flatten()
+}
+
+/// `vst3_saved_state` for a VST3 effect slot.
 fn vst3_effect_saved_state(slot: &effects::EffectSlot) -> Option<crate::vst3_host::Vst3SavedState> {
-    let component = slot.with_vst3_effect_mut(|e| e.get_component_state())??;
-    let controller = slot
-        .with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| g.get_controller_state()))
-        .flatten();
-    Some(crate::vst3_host::Vst3SavedState {
-        component,
-        controller,
-    })
+    slot.with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| vst3_saved_state(g)))
+        .flatten()
 }
 
 /// Writes a plugin's saved state to `<project>/plugins/<file_name>`,

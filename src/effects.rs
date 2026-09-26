@@ -2,7 +2,7 @@
 //! in series. The chain only calls `Effect::process`, so LADSPA, CLAP and
 //! VST3 slots share one shape.
 
-use crate::lock::{LockIgnorePoison, WouldBlock};
+use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -149,6 +149,13 @@ pub trait Effect: Send {
     /// slot, a muted track): hands the plugin any param changes a save is
     /// waiting on (see `clap_host::ClapMainThread::await_param_delivery`).
     fn deliver_requested_params(&mut self) {}
+    /// Main thread, while no stream renders anything (a sample-rate
+    /// change): re-activates the plugin at `sample_rate`. `false` if it
+    /// refused; it then processes as a pass-through until the next
+    /// successful one.
+    fn reactivate(&mut self, _sample_rate: u32) -> bool {
+        true
+    }
 }
 
 /// One editable parameter, shared lock-free between the GUI and the
@@ -241,7 +248,7 @@ pub struct EffectSlot {
     /// against the window manager).
     pub focus_until: Mutex<Option<f64>>,
     pub controls: Vec<EffectControl>,
-    pub processor: Mutex<Box<dyn Effect>>,
+    pub processor: AudioMutex<Box<dyn Effect>>,
     /// Pre/post spectrum taps for a panel that draws an analyzer (the
     /// Parametric EQ).
     pub spectrum_tap: Option<Arc<SpectrumTap>>,
@@ -349,7 +356,7 @@ impl EffectSlot {
             show_editor: AtomicBool::new(false),
             focus_until: Mutex::new(None),
             controls,
-            processor: Mutex::new(processor),
+            processor: AudioMutex::new(processor),
             spectrum_tap,
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
@@ -394,7 +401,17 @@ impl EffectSlot {
                 self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
             }
             None => {
-                self.with_clap_effect_mut(|e| e.deliver_pending_params_offline())?;
+                // As `TrackHandle::save_clap_instrument_state`: standing in
+                // for the audio thread, and a busy processor (something
+                // renders it after all) doesn't stop the save.
+                let _ = crate::audio_role::run_as_audio_role(|| {
+                    let mut guard = self.processor.try_lock_audio().ok()?;
+                    let clap = guard
+                        .as_any_mut()
+                        .downcast_mut::<crate::clap_host::ClapEffect>()?;
+                    clap.flush_pending_params_offline();
+                    Some(())
+                });
             }
         }
         self.with_clap_main_thread(|main| main.save_state())
@@ -414,7 +431,7 @@ impl EffectSlot {
     /// Audio thread, for a slot `process` skips this block; a busy
     /// processor just retries next block.
     fn deliver_requested_params(&self) {
-        if let Ok(mut processor) = self.processor.try_lock_ignore_poison() {
+        if let Ok(mut processor) = self.processor.try_lock_audio() {
             processor.deliver_requested_params();
         }
     }
@@ -431,48 +448,17 @@ impl EffectSlot {
             .store(false, Ordering::Relaxed);
     }
 
-    /// Runs `f` on the CLAP effect, if it is one. Main thread only;
-    /// blocking.
+    /// Tests only: runs `f` on the CLAP effect, holding its lock.
+    #[cfg(test)]
     pub fn with_clap_effect_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R,
     ) -> Option<R> {
-        let mut guard = self.processor.lock_ignore_poison();
+        let mut guard = self.processor.lock_for_test();
         let clap_effect = guard
             .as_any_mut()
             .downcast_mut::<crate::clap_host::ClapEffect>()?;
         Some(f(clap_effect))
-    }
-
-    /// The VST3 processor, `try_lock`ed -- see `audio::
-    /// TrackHandle::try_with_vst3_instrument_mut`'s own doc comment for
-    /// why this owns the atomics/`last_values` `poll_plugin_params`'
-    /// catch-all adopts a polled value into, separate from `Vst3Gui`.
-    pub fn try_with_vst3_effect_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Effect) -> R,
-    ) -> Option<R> {
-        let mut guard = self.processor.try_lock_ignore_poison().ok()?;
-        let vst3_effect = guard
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Effect>()?;
-        Some(f(vst3_effect))
-    }
-
-    /// `with_clap_effect_mut`'s VST3 sibling -- the blocking counterpart
-    /// to `try_with_vst3_effect_mut`, for `save_project`'s `getState`
-    /// pull (main-thread only, never from the audio thread, and a save
-    /// should never silently skip a slot just because the audio thread
-    /// happened to hold the lock this frame).
-    pub fn with_vst3_effect_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::vst3_host::Vst3Effect) -> R,
-    ) -> Option<R> {
-        let mut guard = self.processor.lock_ignore_poison();
-        let vst3_effect = guard
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Effect>()?;
-        Some(f(vst3_effect))
     }
 
     /// Destroys the native GUI for good (slot removal, exit); the caller
@@ -505,14 +491,12 @@ impl EffectSlot {
 /// analyzer's STFT window.
 pub const SPECTRUM_RING_CAPACITY: usize = 1 << 15;
 
-/// A fixed-capacity ring of (pre, post) mono sample pairs: the audio
-/// thread pushes a block's pairs together under one `try_lock`, the GUI
-/// reads both channels under one lock, so the two always cover the
-/// identical span of time. They used to be two rings with two locks:
-/// each dropped its own blocks whenever the GUI held it, and the GUI
-/// read them a moment apart, so Pre and Post drifted against each
-/// other and an unfiltered signal analyzed differently on the two --
-/// most visibly in the treble, where content changes fastest.
+/// A fixed-capacity ring of (pre, post) mono sample pairs, the GUI's own
+/// history (`SpectrumTap::history`). Pairs always travel together, so
+/// the two channels cover the identical span of time: two separate rings
+/// used to drift against each other, and an unfiltered signal analyzed
+/// differently on the two -- most visibly in the treble, where content
+/// changes fastest.
 pub struct SpectrumRing {
     pre: Vec<f32>,
     post: Vec<f32>,
@@ -565,22 +549,36 @@ impl SpectrumRing {
     }
 }
 
+/// Pairs the audio thread can hand over before the GUI drains them: a
+/// few GUI frames' worth. While nothing reads (the panel is closed) the
+/// ring fills and further blocks are dropped; the history the GUI shows
+/// catches up within a frame of reopening.
+const SPECTRUM_TRANSFER_PAIRS: usize = 8192;
+
 /// Pre/post mono audio history for one slot's analyzer or meter (the
 /// Parametric EQ, Limiter and dynamics panels). The audio thread calls
 /// `capture_pre` before the slot processes a block and `push_post`
-/// after; a block's pairs land in the ring together or not at all.
+/// after, handing the block's (pre, post) pairs over through a wait-free
+/// `SpscRing`; the GUI drains that into its own `history`, so neither
+/// side ever waits on or blocks the other.
 pub struct SpectrumTap {
-    ring: Mutex<SpectrumRing>,
-    /// The block's pre-processing downmix, held between `capture_pre`
-    /// and `push_post`; only the audio thread ever locks it.
-    pre_scratch: Mutex<Vec<f32>>,
+    /// Interleaved (pre, post) pairs. The capacity is odd so its usable
+    /// size (one slot always stays empty) is even: every push and pop is
+    /// whole pairs, so a pair never splits.
+    transfer: rt_handoff::SpscRing,
+    /// Audio thread only: the block's pairs being assembled, pre in the
+    /// even slots (`capture_pre`), post in the odd ones (`push_post`).
+    pairs_scratch: Mutex<Vec<f32>>,
+    /// GUI only: the history the panels read.
+    history: Mutex<SpectrumRing>,
 }
 
 impl SpectrumTap {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            ring: Mutex::new(SpectrumRing::new()),
-            pre_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES]),
+            transfer: rt_handoff::SpscRing::new(SPECTRUM_TRANSFER_PAIRS * 2 + 1),
+            pairs_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES * 2]),
+            history: Mutex::new(SpectrumRing::new()),
         })
     }
 
@@ -589,26 +587,47 @@ impl SpectrumTap {
         if channels == 0 {
             return;
         }
-        if let Ok(mut scratch) = self.pre_scratch.try_lock_ignore_poison() {
-            for (frame, slot) in buffer.chunks_exact(channels).zip(scratch.iter_mut()) {
-                *slot = frame.iter().sum::<f32>() / channels as f32;
+        if let Ok(mut scratch) = self.pairs_scratch.try_lock_ignore_poison() {
+            for (frame, pair) in buffer
+                .chunks_exact(channels)
+                .zip(scratch.as_chunks_mut::<2>().0)
+            {
+                pair[0] = frame.iter().sum::<f32>() / channels as f32;
             }
         }
     }
 
     /// Audio thread, after the slot processed `buffer` in place: pairs
-    /// the captured pre downmix with the post one. A `try_lock` miss
-    /// (the GUI is reading) drops the whole block for both channels.
+    /// the captured pre downmix with the post one and hands the block
+    /// over (as much of it as fits; see `SPECTRUM_TRANSFER_PAIRS`).
     pub fn push_post(&self, buffer: &[f32], channels: usize) {
         if channels == 0 {
             return;
         }
-        let Ok(scratch) = self.pre_scratch.try_lock_ignore_poison() else {
+        let Ok(mut scratch) = self.pairs_scratch.try_lock_ignore_poison() else {
             return;
         };
-        if let Ok(mut ring) = self.ring.try_lock_ignore_poison() {
-            for (frame, &pre) in buffer.chunks_exact(channels).zip(scratch.iter()) {
-                ring.push_pair(pre, frame.iter().sum::<f32>() / channels as f32);
+        let mut frames = 0;
+        for (frame, pair) in buffer
+            .chunks_exact(channels)
+            .zip(scratch.as_chunks_mut::<2>().0)
+        {
+            pair[1] = frame.iter().sum::<f32>() / channels as f32;
+            frames += 1;
+        }
+        self.transfer.push(&scratch[..frames * 2]);
+    }
+
+    /// GUI: moves every pair the audio thread handed over into `history`.
+    fn drain(&self, history: &mut SpectrumRing) {
+        let mut chunk = [0.0f32; 1024];
+        loop {
+            let n = self.transfer.pop(&mut chunk);
+            for pair in chunk[..n].as_chunks::<2>().0 {
+                history.push_pair(pair[0], pair[1]);
+            }
+            if n < chunk.len() {
+                break;
             }
         }
     }
@@ -616,16 +635,16 @@ impl SpectrumTap {
     /// GUI: the latest pairs, oldest first, both channels over one and
     /// the same span of time; returns how many were available.
     pub fn copy_latest(&self, pre_out: &mut [f32], post_out: &mut [f32]) -> usize {
-        self.ring
-            .lock_ignore_poison()
-            .copy_latest(Some(pre_out), Some(post_out))
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        history.copy_latest(Some(pre_out), Some(post_out))
     }
 
     /// GUI: only the post channel.
     pub fn copy_latest_post(&self, post_out: &mut [f32]) -> usize {
-        self.ring
-            .lock_ignore_poison()
-            .copy_latest(None, Some(post_out))
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        history.copy_latest(None, Some(post_out))
     }
 }
 
@@ -664,7 +683,7 @@ mod spectrum_tap_tests {
 ///   Every GUI read goes through `snapshot`, so no GUI read, and no
 ///   plugin instantiation or teardown, ever holds the audio thread's lock.
 pub struct EffectChain {
-    slots: Mutex<Vec<Arc<EffectSlot>>>,
+    slots: AudioMutex<Vec<Arc<EffectSlot>>>,
     gui_slots: Mutex<Vec<Arc<EffectSlot>>>,
     /// The last sum `total_latency_samples` computed, for a block in which
     /// `slots` is busy.
@@ -674,7 +693,7 @@ pub struct EffectChain {
 impl EffectChain {
     pub fn new() -> Self {
         Self {
-            slots: Mutex::new(Vec::new()),
+            slots: AudioMutex::new(Vec::new()),
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
         }
@@ -684,6 +703,24 @@ impl EffectChain {
     /// thread; never locks `slots`.
     pub fn snapshot(&self) -> Vec<Arc<EffectSlot>> {
         self.gui_slots.lock_ignore_poison().clone()
+    }
+
+    /// See `audio::AudioEngine::reactivate_plugins`: re-activates every
+    /// slot at `rate`, standing in for the audio thread (no stream runs),
+    /// and re-queries its latency. Returns how many refused.
+    pub fn reactivate_all(&self, rate: u32) -> usize {
+        let mut refused = 0;
+        for slot in self.snapshot() {
+            let ok = crate::lock::as_audio_thread(|| match slot.processor.try_lock_audio() {
+                Ok(mut processor) => processor.reactivate(rate),
+                Err(_) => false,
+            });
+            refused += usize::from(!ok);
+            if let Some(latency) = slot.with_native_gui_mut(|gui| gui.query_latency()) {
+                slot.latency.store(latency, Ordering::Relaxed);
+            }
+        }
+        refused
     }
 
     /// Changes the chain: `f` edits the GUI mirror, then a clone of the
@@ -698,7 +735,7 @@ impl EffectChain {
     pub fn edit<R>(&self, f: impl FnOnce(&mut Vec<Arc<EffectSlot>>) -> R) -> R {
         let mut gui = self.gui_slots.lock_ignore_poison();
         let result = f(&mut gui);
-        let previous = std::mem::replace(&mut *self.slots.lock_ignore_poison(), gui.clone());
+        let previous = std::mem::replace(&mut *self.slots.lock_structural(), gui.clone());
         drop(gui);
         drop(previous);
         result
@@ -706,8 +743,15 @@ impl EffectChain {
 
     /// The audio thread's view, `try_lock`ed; a miss means an `edit` is
     /// swapping right now.
+    /// Tests only: the chain's `slots` lock, for holding it the way a busy
+    /// audio thread would.
+    #[cfg(test)]
+    pub fn slots_mutex_for_test(&self) -> &AudioMutex<Vec<Arc<EffectSlot>>> {
+        &self.slots
+    }
+
     pub fn try_audio_slots(&self) -> Result<MutexGuard<'_, Vec<Arc<EffectSlot>>>, WouldBlock> {
-        self.slots.try_lock_ignore_poison()
+        self.slots.try_lock_audio()
     }
 
     /// Sum of every non-bypassed slot's latency, from the slots' atomics.
@@ -715,7 +759,7 @@ impl EffectChain {
     /// never 0, which would jump delay compensation on every other track.
     /// Audio thread.
     pub fn total_latency_samples(&self) -> u32 {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else {
+        let Ok(slots) = self.slots.try_lock_audio() else {
             return self.last_total_latency.load(Ordering::Relaxed);
         };
         let total = slots
@@ -730,7 +774,7 @@ impl EffectChain {
     /// Audio thread, for a chain that isn't processed this block (its
     /// track is muted): see `Effect::deliver_requested_params`.
     pub fn deliver_requested_params(&self) {
-        if let Ok(slots) = self.slots.try_lock_ignore_poison() {
+        if let Ok(slots) = self.slots.try_lock_audio() {
             for slot in slots.iter() {
                 slot.deliver_requested_params();
             }
@@ -740,7 +784,7 @@ impl EffectChain {
     /// Calls `f` with every track id some slot uses as its sidechain
     /// source (audio thread, `try_lock`).
     pub fn for_each_sidechain_source(&self, mut f: impl FnMut(u64)) {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else {
+        let Ok(slots) = self.slots.try_lock_audio() else {
             return;
         };
         for id in slots.iter().filter_map(|slot| slot.sidechain_source()) {
@@ -768,7 +812,7 @@ impl EffectChain {
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
     ) -> u32 {
         let mut missed = 0;
-        if let Ok(slots) = self.slots.try_lock_ignore_poison() {
+        if let Ok(slots) = self.slots.try_lock_audio() {
             // The block's real-time budget, for each slot's CPU-load reading.
             let budget_secs = buffer
                 .len()
@@ -783,7 +827,7 @@ impl EffectChain {
                 if let Some(tap) = &slot.spectrum_tap {
                     tap.capture_pre(buffer, channels);
                 }
-                if let Ok(mut processor) = slot.processor.try_lock_ignore_poison() {
+                if let Ok(mut processor) = slot.processor.try_lock_audio() {
                     processor.set_transport(transport, playhead_samples);
                     let has_sidechain = slot
                         .sidechain_source()
@@ -904,10 +948,10 @@ mod sidechain_tests {
 
         let slot = chain.snapshot()[0].clone();
         {
-            let _busy = slot.processor.lock_ignore_poison();
+            let _busy = slot.processor.lock_for_test();
             assert_eq!(process(&chain), 1, "a busy slot is one miss");
         }
-        let _busy = chain.slots.lock_ignore_poison();
+        let _busy = chain.slots.lock_for_test();
         assert_eq!(process(&chain), 1, "a busy chain is one miss");
     }
 
@@ -922,7 +966,7 @@ mod sidechain_tests {
         let slot = chain.snapshot()[0].clone();
         slot.latency.store(128, Ordering::Relaxed);
         {
-            let _busy = slot.processor.lock_ignore_poison();
+            let _busy = slot.processor.lock_for_test();
             assert_eq!(chain.total_latency_samples(), 128);
         }
         slot.bypassed.store(true, Ordering::Relaxed);
@@ -933,7 +977,7 @@ mod sidechain_tests {
         );
         slot.bypassed.store(false, Ordering::Relaxed);
         assert_eq!(chain.total_latency_samples(), 128);
-        let _busy = chain.slots.lock_ignore_poison();
+        let _busy = chain.slots.lock_for_test();
         assert_eq!(chain.total_latency_samples(), 128, "the last sum");
     }
 
@@ -974,7 +1018,7 @@ mod sidechain_tests {
         let slots = chain.snapshot();
         let captured = slots[0]
             .processor
-            .lock_ignore_poison()
+            .lock_for_test()
             .as_any_mut()
             .downcast_mut::<RecordingEffect>()
             .unwrap()
