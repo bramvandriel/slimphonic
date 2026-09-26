@@ -468,3 +468,38 @@ fn velocity_brightens_the_note() {
         }
     }
 }
+
+/// *Bow grip* (phase-3 queue item 6): at 1 the bristles stiffen with the
+/// force's place in its window, so the whole force knob plays closer in
+/// tune at the Init speed and at twice it, and velocity brightens the bow
+/// more than at grip 0 (the plan's fixed corner, the default).
+#[test]
+fn bow_grip_keeps_the_bow_in_tune_and_brighter() {
+    use physmod_core::analysis::peak_frequency;
+    let cents_at = |grip: f64, knob: f64, speed: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, 3.0);
+        inst.set_param_now(params::BOW_GRIP, grip);
+        inst.set_param_now(params::BOW_FORCE, knob);
+        inst.set_param_now(params::BOW_SPEED, speed);
+        let (spec, _) = inst.note_spec(57, 100.0 / 127.0);
+        let mut e = Engine::new(Instrument::engine_config(FS));
+        e.note_on(&spec).unwrap();
+        let mut out = vec![0.0f32; 48_000];
+        e.process(&mut out);
+        1200.0 * (peak_frequency(&out[24_000..], FS, 220.0, 0.1) / 220.0).log2()
+    };
+    for speed in [0.08, 0.165] {
+        let worst = |grip: f64| {
+            [0.0, 0.5, 1.0]
+                .iter()
+                .map(|&k| cents_at(grip, k, speed).abs())
+                .fold(0.0f64, f64::max)
+        };
+        let (plain, gripped) = (worst(0.0), worst(1.0));
+        println!(
+            "bow A3 at {speed} m/s: worst over the knob {plain:.1} cents, with grip {gripped:.1}"
+        );
+        assert!(gripped < plain);
+    }
+}

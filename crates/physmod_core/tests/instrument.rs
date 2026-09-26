@@ -366,7 +366,8 @@ fn sweep(name: &str, exciter: f64, mut automate: impl FnMut(&mut Instrument, f64
 
 /// Stealing: with the budget out of the way a 17th held note fades the
 /// oldest out and never more than 16 sound; with a tight budget (1200
-/// ns) the budget binds first (11 plucked voices) and is never exceeded.
+/// ns) the budget binds first (6 plucked voices around E2..A3, each
+/// priced by its loop's length) and is never exceeded.
 #[test]
 fn a_seventeenth_note_steals_the_oldest() {
     for open_budget in [true, false] {
@@ -386,9 +387,10 @@ fn a_seventeenth_note_steals_the_oldest() {
             assert_eq!(r.voices, POLYPHONY);
             assert_eq!(r.voice_cap, POLYPHONY);
         } else {
-            assert!(r.voices >= 8 && r.voices < POLYPHONY);
+            assert!(r.voices >= 5 && r.voices < POLYPHONY);
             assert!(r.budget_used_ns <= r.budget_ns);
-            assert_eq!(r.voices, r.voice_cap, "the cap is what the budget holds");
+            // The cap is priced at A3; these lower notes cost a little more.
+            assert!(r.voices <= r.voice_cap, "the cap is what the budget holds");
         }
         assert_eq!(r.hard_cuts, 0);
         assert!(out.iter().all(|v| v.is_finite()));
@@ -467,7 +469,7 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
         bowed(48_000.0),
         bowed(96_000.0)
     );
-    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (4, 1));
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (3, 1));
 }
 
 /// CLAP note addressing (plan 22 queue item 5): with note ids, a
@@ -756,7 +758,9 @@ fn test_23_absolute_positions_clamp_at_the_top() {
     assert!((0.05..=0.45).contains(&damper.position));
 }
 
-/// Test 24 (plan 17E): Vel +100 % on Hardness spans its 1.5 decades
+/// Test 24 (plan 17E): Vel +100 % on Hardness spans its decade span (1.8
+/// decades since phase 3: the plan's 1.5 widened so the Dynamics share
+/// can stay <= 1)
 /// between velocity 1 and 127, within 5 %; the slider is detached from
 /// *Dynamics* for it, and reattaching it hands it back to the macro.
 #[test]
@@ -773,12 +777,12 @@ fn test_24_vel_on_hardness_spans_one_and_a_half_decades() {
     inst.set_param_now(slider, 1.0);
     let decades = (hardness(&inst, 1.0) / hardness(&inst, 1.0 / 127.0)).log10();
     println!("Vel +100 % on Hardness: {decades:.3} decades from v1 to v127");
-    assert!((decades / 1.5 - 1.0).abs() <= 0.05);
+    assert!((decades / 1.8 - 1.0).abs() <= 0.05);
 
     inst.set_param_now(slider, 0.0);
     assert_eq!(hardness(&inst, 1.0), hardness(&inst, 1.0 / 127.0));
     inst.set_key_vel_detached(slider, false);
-    let expected = 1.2 * inst.param(params::DYNAMICS);
+    let expected = inst.param(params::DYNAMICS);
     assert!((inst.key_vel_value(slider) - expected).abs() < 1e-12);
 }
 

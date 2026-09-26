@@ -495,6 +495,28 @@ impl WaveguideString {
         delta != wanted || w != self.w1 * ratio
     }
 
+    /// [`WaveguideString::set_pitch_ratio`], returning (clamped, the change
+    /// in stored energy it implies). Only the nut-side line's counted
+    /// window moves, so the change is the samples entering or leaving it:
+    /// O(the change), not O(the loop) (the phase-2a review: two full
+    /// energy sums per voice per sub-block cost vibrato +50-90 %).
+    pub fn set_pitch_ratio_booked(&mut self, ratio: f64) -> (bool, f64) {
+        let old = self.nut_window;
+        let clamped = self.set_pitch_ratio(ratio);
+        let new = self.nut_window;
+        let line = &self.fwd[self.count];
+        let (lo, hi, sign) = if new >= old {
+            (old, new, 1.0)
+        } else {
+            (new, old, -1.0)
+        };
+        let cap = line.capacity();
+        let squares: f64 = (lo + 1..=hi.min(cap))
+            .map(|d| (line.read_int(d) as f64).powi(2))
+            .sum();
+        (clamped, sign * self.impedance * self.k * squares)
+    }
+
     /// Work (J) the fractional nut-side read did since the last call.
     pub fn take_interp_work(&mut self) -> f64 {
         std::mem::take(&mut self.interp_work)
@@ -765,6 +787,30 @@ mod tests {
                 window_peak = e;
             }
             last = e;
+        }
+    }
+
+    /// The O(change) booking of a retune equals the full energy sum's
+    /// change, up and down.
+    #[test]
+    fn a_booked_retune_matches_the_energy_change() {
+        let mut s = WaveguideString::new(48_000.0);
+        s.configure(&params(220.0, 0.0005), 0.2);
+        for i in 0..2_000 {
+            s.begin();
+            if i < 10 {
+                s.apply_force(0.1);
+            }
+            s.finish(0.0);
+        }
+        for ratio in [1.01, 0.97, 1.2, 0.8, 1.0] {
+            let before = s.energy();
+            let (_, booked) = s.set_pitch_ratio_booked(ratio);
+            let actual = s.energy() - before;
+            assert!(
+                (booked - actual).abs() <= 1e-9 * before,
+                "{ratio}: {booked} vs {actual}"
+            );
         }
     }
 

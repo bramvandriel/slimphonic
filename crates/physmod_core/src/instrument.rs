@@ -85,6 +85,10 @@ const MUTED_SYMPATHETIC_T60_S: f64 = 0.05;
 /// segment sample allows (plan 5: 8 cm at 48 kHz).
 const MIN_COUPLING_M: f64 = 0.08;
 
+/// *Bow grip* at 1 raises the bristles' corner by this many f0 at the
+/// top of the force window.
+const BOW_GRIP_SPAN: f64 = 3.0;
+
 /// The pedal thump's peak force into the body (N) at the default
 /// Mechanics: -30 dB re the Init note (measured, test
 /// `the_pedal_thumps_quietly`).
@@ -135,22 +139,22 @@ const HAMMER_SPEED_SPAN: f64 = 30.0;
 /// brighter (Bram's phase-1 note, plan 18: velocity should brighten, not
 /// only louden). The bow's lean on force stays inside the pitch-capped
 /// window (`bow_force_speed`).
-/// A share above 1 pushes that slider near its end at the default
-/// Dynamics (0.6) already; the slider clamps at +-100 %.
+/// Every share stays <= 1, so the sliders never clip below full Dynamics;
+/// the pairs' decade spans carry the strength (`params::KEY_VEL_PAIRS`).
 /// *Key follow* drives the Key sliders: higher notes die sooner and a
 /// little darker.
 const DYNAMICS_BUNDLE: [f64; kv::COUNT] = [
     1.0,  // protrusion
-    1.4,  // pick stiffness
+    1.0,  // pick stiffness
     0.0,  // hammer mass
-    1.2,  // hardness
+    1.0,  // hardness
     1.0,  // bow force
     0.6,  // bow speed
     -0.5, // position (toward the bridge)
     0.0,  // damper mass
     0.0,  // damper position
     0.0,  // damping
-    1.6,  // brightness
+    1.0,  // brightness
 ];
 const KEY_FOLLOW_BUNDLE: [f64; kv::COUNT] = [
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, // damping
@@ -575,15 +579,32 @@ impl Instrument {
         cost::budget_ns(self.params.get(params::BUDGET), self.sample_rate)
     }
 
-    /// What one note of the current patch costs (ns per host sample).
+    /// What one note of the current patch costs (ns per host sample): at
+    /// A3 for the readout's voice cap, at `key` for a note-on.
     fn patch_price(&self) -> f64 {
+        self.price_at(57)
+    }
+
+    fn price_at(&self, key: u8) -> f64 {
         let high = self.high_tier();
         let bowing = match (self.exciter_kind(), high) {
             (ExciterKind::Bow, true) => cost::Bowing::ElastoPlastic,
             (ExciterKind::Bow, false) => cost::Bowing::Table,
             _ => cost::Bowing::None,
         };
-        cost::voice_ns(self.string_count(), 0, bowing, high)
+        let strings = if self.strings_mode() {
+            1
+        } else {
+            self.string_count()
+        };
+        cost::voice_ns(&cost::VoiceShape {
+            strings,
+            fdtd_points: 0,
+            loop_samples: self.sample_rate / units::midi_to_hz(key as f64),
+            bowing,
+            secondary: high,
+            terminated: self.termination().is_some(),
+        })
     }
 
     /// How many sympathetic strings are placed.
@@ -1101,7 +1122,7 @@ impl Instrument {
                     ExciterSpec::Bow {
                         force,
                         speed,
-                        friction: FrictionParams::default(),
+                        friction: self.bow_friction(&string, position, speed, force),
                     },
                     0.0,
                     force,
@@ -1254,6 +1275,46 @@ impl Instrument {
         // it: every velocity still plays, in tune.
         let (lo, hi) = playability::force_window_at(model, Self::TEMPLATE, beta, r_s, speed, f0);
         ((force * force_factor).clamp(lo, hi), speed)
+    }
+
+    /// The bow's friction for a stroke at `force` and `speed` (phase-3
+    /// queue item 6): with *Bow grip* up the bristles' corner rises with
+    /// the force's place in its window, from 3 f0 at the bottom to up to
+    /// 6 f0 at the top, so a harder bow is less compliant — brighter and
+    /// less flat — while a soft one keeps the corner that plays in tune.
+    /// Measured at grip 1 (A3): the knob's whole travel within +2.6 /
+    /// -2.1 cents at the Init speed (-9.4 at grip 0), -12..-16 cents at
+    /// twice it (-14..-45), and v30 to v127 centroid x0.73 (x0.56). Off by
+    /// default: at the instrument's bowing point it moves test 7's
+    /// out-of-mask power by up to +12 dB on single notes (MIDI 69, 70, 75,
+    /// 78) though the octave's mean improves 1.5 dB.
+    fn bow_friction(
+        &self,
+        string: &StringParams,
+        beta: f64,
+        speed: f64,
+        force: f64,
+    ) -> FrictionParams {
+        let model = if self.high_tier() {
+            BowModel::ElastoPlastic
+        } else {
+            BowModel::Table
+        };
+        let (lo, hi) = playability::force_window_at(
+            model,
+            Self::TEMPLATE,
+            beta,
+            string.wave_impedance(),
+            speed,
+            string.f0,
+        );
+        let place = ((force / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
+        let base = FrictionParams::default();
+        FrictionParams {
+            bristle_corner: base.bristle_corner
+                + BOW_GRIP_SPAN * self.params.get(params::BOW_GRIP) * place,
+            ..base
+        }
     }
 
     /// The damper a new note gets (plan 17B, 13): *Release* scales the
@@ -1527,7 +1588,7 @@ impl Instrument {
             }
         }
         self.last_x = extras.bridge_x;
-        let price = self.patch_price();
+        let price = self.price_at(key);
         let budget = self.budget_ns();
         while self.live_voices().count() >= POLYPHONY
             || (self.live_voices().count() > 0 && self.budget_used() + price > budget)

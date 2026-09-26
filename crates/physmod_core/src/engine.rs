@@ -887,12 +887,12 @@ impl Engine {
             if slot.model != StringModel::Waveguide {
                 continue;
             }
-            let before = slot.energy();
-            clamps += u32::from(slot.wave.set_pitch_ratio(ratio));
+            let (clamped, delta) = slot.wave.set_pitch_ratio_booked(ratio);
+            clamps += u32::from(clamped);
+            work += delta;
             if slot.has_secondary {
-                slot.secondary.set_pitch_ratio(ratio);
+                work += slot.secondary.set_pitch_ratio_booked(ratio).1;
             }
-            work += slot.energy() - before;
         }
         self.guards[voice].add_work(work);
         self.stats.parameter_clamps += clamps;

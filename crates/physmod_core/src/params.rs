@@ -283,6 +283,9 @@ pub const BOUNCE: u32 = STRING_0 + 28;
 /// at v100.
 pub const BOW_FORCE: u32 = STRING_0 + 30;
 pub const BOW_SPEED: u32 = STRING_0 + 31;
+/// *Bow grip* (Workshop, phase-3 queue item 6): how much a harder stroke
+/// stiffens the bow's bristles (0 = the plan's fixed 3 f0 corner).
+pub const BOW_GRIP: u32 = STRING_0 + 29;
 /// *Stroke* (plan 19.16) for the pick and finger: Rest (toward the
 /// soundboard, 20 % into the second polarisation) or Free (55 %).
 pub const STROKE: u32 = STRING_0 + 32;
@@ -293,19 +296,22 @@ pub const STROKE_LABELS: &[&str] = &["Rest", "Free"];
 pub const KEY_VEL: u32 = STRING_0 + 40;
 /// What each pair scales, and its decade span D (plan 17E: a slider s
 /// scales the value by 10^(s D x), x the key's or velocity's normalised
-/// distance from C4 / v100).
+/// distance from C4 / v100). Pick stiffness, Hardness and Brightness are
+/// wider than the plan's 0.5 / 1.5 / 0.3 so the Dynamics bundle reaches
+/// its velocity-to-brightness push with shares <= 1 (the phase-2a review:
+/// shares above 1 clipped the slider at Dynamics 0.63-0.83).
 pub const KEY_VEL_PAIRS: &[(&str, f64)] = &[
     ("Protrusion", 0.5),
-    ("Pick stiffness", 0.5),
+    ("Pick stiffness", 0.7),
     ("Hammer mass", 0.5),
-    ("Hardness", 1.5),
+    ("Hardness", 1.8),
     ("Bow force", 0.6),
     ("Bow speed", 0.6),
     ("Position", 0.3),
     ("Damper mass", 0.5),
     ("Damper position", 0.3),
     ("Damping", 0.5),
-    ("Brightness", 0.3),
+    ("Brightness", 0.48),
 ];
 /// The pairs by role (indices into [`KEY_VEL_PAIRS`]).
 pub mod kv {
@@ -376,6 +382,7 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
     ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
     ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
+    ParamSpec::knob(BOW_GRIP, "Bow grip", (0.0, 1.0), 0.0, "", false),
     ParamSpec::choice(STROKE, "Stroke", STROKE_LABELS, 0.0),
     ParamSpec::knob(KEY_FOLLOW, "Key follow", (0.0, 1.0), 0.4, "", false),
     ParamSpec::knob(POSITION, "Pick position", (1.0, 17.5), 6.0, "cm", false),
