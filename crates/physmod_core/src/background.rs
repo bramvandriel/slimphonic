@@ -53,17 +53,22 @@ pub struct BackgroundBank {
     c: Vec<f64>,
     s: Vec<f64>,
     r: Vec<f64>,
-    r_full: Vec<f64>,
-    r_damped: Vec<f64>,
     /// Input gain (the undamped bandwidth) times the partial's weight;
     /// 0 for a culled resonator.
     input: Vec<f64>,
+    culled: Vec<bool>,
+    /// Per partial number (the decay depends on it alone): the pole
+    /// radius ringing and damped, and the input gain.
+    mode_full: [f64; MAX_MODES],
+    mode_damped: [f64; MAX_MODES],
+    mode_input: [f64; MAX_MODES],
     damped: [bool; MAX_STRINGS],
     /// Output gain: *Resonance* amount / sqrt(strings).
     gain: f64,
     /// The resonators not culled, in order: the only ones `tick` runs.
     active: Vec<u16>,
     active_count: usize,
+    active_dirty: bool,
     /// Sleeping (plan 26): `tick` returns 0 until the drive wakes it.
     asleep: bool,
     wake_force: f64,
@@ -87,13 +92,16 @@ impl BackgroundBank {
             c: vec![1.0; n],
             s: vec![0.0; n],
             r: vec![0.0; n],
-            r_full: vec![0.0; n],
-            r_damped: vec![0.0; n],
             input: vec![0.0; n],
+            culled: vec![true; n],
+            mode_full: [0.0; MAX_MODES],
+            mode_damped: [0.0; MAX_MODES],
+            mode_input: [0.0; MAX_MODES],
             damped: [false; MAX_STRINGS],
             gain: 0.0,
             active: vec![0; n],
             active_count: 0,
+            active_dirty: false,
             asleep: true,
             wake_force: WAKE_FLOOR,
             block_out: 0.0,
@@ -117,62 +125,137 @@ impl BackgroundBank {
     }
 
     /// Tunes string j to `pitches[j]` (Hz) for every j, with `p`'s decay
-    /// and stiffness, and sets the output gain from `amount`. Keeps every
-    /// resonator's state (a Root glide calls this per sub-block); strings
-    /// past the new count fall silent at once.
+    /// and stiffness, and sets the output gain from `amount`: the whole
+    /// of [`BackgroundBank::set_layout`], `set_decay`, `retune` per
+    /// string, `set_amount` and `finish_retune`. Keeps every resonator's
+    /// state; strings past the new count fall silent at once.
     pub fn configure(&mut self, pitches: &[f64], p: &BankParams, amount: f64) {
-        let strings = pitches.len().min(MAX_STRINGS);
-        let modes = p.modes.clamp(1, MAX_MODES);
+        self.set_layout(pitches.len(), p.modes);
+        self.set_decay(p.t60, p.brightness);
+        for (j, &f0) in pitches.iter().take(self.strings).enumerate() {
+            self.retune(j, f0, p.stiffness);
+        }
+        self.set_amount(amount);
+        self.finish_retune();
+    }
+
+    /// `strings` strings of `modes` resonators; `true` if that is a new
+    /// layout (every string then waits for its `retune`: until then it is
+    /// culled). What the old layout held has nowhere to go.
+    pub fn set_layout(&mut self, strings: usize, modes: usize) -> bool {
+        let strings = strings.min(MAX_STRINGS);
+        let modes = modes.clamp(1, MAX_MODES);
+        if strings == self.strings && modes == self.modes {
+            return false;
+        }
         if modes != self.modes || strings < self.strings {
-            // A new layout: what the old one held has nowhere to go.
-            self.x.iter_mut().for_each(|v| *v = 0.0);
-            self.y.iter_mut().for_each(|v| *v = 0.0);
+            self.reset();
+        }
+        if modes != self.modes {
+            self.culled.iter_mut().for_each(|c| *c = true);
+            self.input.iter_mut().for_each(|v| *v = 0.0);
+            self.r.iter_mut().for_each(|v| *v = 0.0);
+        }
+        for i in strings * modes..MAX_STRINGS * MAX_MODES {
+            self.culled[i] = true;
+            self.input[i] = 0.0;
         }
         self.strings = strings;
         self.modes = modes;
-        self.gain = if strings > 0 {
-            amount.max(0.0) / (strings as f64).sqrt()
+        self.active_dirty = true;
+        true
+    }
+
+    /// The Background Damping and Brightness: every partial's decay,
+    /// ringing and damped (pedal up), and its input gain. One exp pair
+    /// per partial number, not per resonator.
+    pub fn set_decay(&mut self, t60: f64, brightness: f64) {
+        let loss = LossRates::from_t60(t60, brightness);
+        let damped = LossRates::from_t60(DAMPED_T60_S, brightness);
+        for m in 0..MAX_MODES {
+            let n = (m + 1) as f64;
+            self.mode_full[m] = (-loss.rate(n) / self.fs).exp();
+            self.mode_damped[m] = (-damped.rate(n).max(loss.rate(n)) / self.fs).exp();
+            // A real sine meets one pole of the pair: 2 (1 - r) for unit
+            // gain at resonance.
+            self.mode_input[m] = 2.0 * (1.0 - self.mode_full[m]) / n;
+        }
+        for j in 0..self.strings {
+            for m in 0..self.modes {
+                let i = j * self.modes + m;
+                if !self.culled[i] {
+                    self.input[i] = self.mode_input[m];
+                    self.r[i] = self.radius(j, m);
+                }
+            }
+        }
+    }
+
+    fn radius(&self, j: usize, m: usize) -> f64 {
+        if self.damped[j] {
+            self.mode_damped[m]
+        } else {
+            self.mode_full[m]
+        }
+    }
+
+    /// The *Resonance* amount: output gain amount / sqrt(strings).
+    pub fn set_amount(&mut self, amount: f64) {
+        self.gain = if self.strings > 0 {
+            amount.max(0.0) / (self.strings as f64).sqrt()
         } else {
             0.0
         };
-        let loss = LossRates::from_t60(p.t60, p.brightness);
-        let damped = LossRates::from_t60(DAMPED_T60_S, p.brightness);
-        let b = p.stiffness.max(0.0);
-        for (j, &f0) in pitches.iter().take(strings).enumerate() {
-            for m in 0..modes {
-                let i = j * modes + m;
-                let n = (m + 1) as f64;
-                let f = n * f0 * (1.0 + b * n * n).sqrt() / (1.0 + b).sqrt();
-                if !(20.0..=0.45 * self.fs).contains(&f) || !f.is_finite() {
-                    self.input[i] = 0.0;
-                    self.r[i] = 0.0;
-                    self.r_full[i] = 0.0;
-                    self.r_damped[i] = 0.0;
-                    self.x[i] = 0.0;
-                    self.y[i] = 0.0;
-                    continue;
+    }
+
+    /// Tunes string j to `f0` (Hz) with inharmonicity `stiffness`,
+    /// keeping its resonators' state (a Root glide retunes a few strings
+    /// per sub-block, plan 26 item 6); partials outside [20 Hz, 0.45 fs]
+    /// are culled.
+    pub fn retune(&mut self, j: usize, f0: f64, stiffness: f64) {
+        if j >= self.strings {
+            return;
+        }
+        let b = stiffness.max(0.0);
+        for m in 0..self.modes {
+            let i = j * self.modes + m;
+            let n = (m + 1) as f64;
+            let f = n * f0 * (1.0 + b * n * n).sqrt() / (1.0 + b).sqrt();
+            let cull = !(20.0..=0.45 * self.fs).contains(&f) || !f.is_finite();
+            if cull != self.culled[i] {
+                self.culled[i] = cull;
+                self.active_dirty = true;
+            }
+            if cull {
+                self.input[i] = 0.0;
+                self.r[i] = 0.0;
+                self.x[i] = 0.0;
+                self.y[i] = 0.0;
+                continue;
+            }
+            let w = 2.0 * PI * f / self.fs;
+            (self.s[i], self.c[i]) = w.sin_cos();
+            self.r[i] = self.radius(j, m);
+            self.input[i] = self.mode_input[m];
+        }
+    }
+
+    /// After a batch of `retune`s: rebuilds the list of running
+    /// resonators if culling changed, and sleeps a bank with nothing to
+    /// hear.
+    pub fn finish_retune(&mut self) {
+        if self.active_dirty {
+            self.active_dirty = false;
+            let mut count = 0;
+            for i in 0..self.strings * self.modes {
+                if !self.culled[i] {
+                    self.active[count] = i as u16;
+                    count += 1;
                 }
-                let w = 2.0 * PI * f / self.fs;
-                (self.s[i], self.c[i]) = w.sin_cos();
-                let full = (-loss.rate(n) / self.fs).exp();
-                let short = (-damped.rate(n).max(loss.rate(n)) / self.fs).exp();
-                self.r_full[i] = full;
-                self.r_damped[i] = short;
-                self.r[i] = if self.damped[j] { short } else { full };
-                // A real sine meets one pole of the pair: 2 (1 - r) for
-                // unit gain at resonance.
-                self.input[i] = 2.0 * (1.0 - full) / n;
             }
+            self.active_count = count;
         }
-        let mut count = 0;
-        for i in 0..strings * modes {
-            if self.input[i] != 0.0 {
-                self.active[count] = i as u16;
-                count += 1;
-            }
-        }
-        self.active_count = count;
-        if self.gain == 0.0 || count == 0 {
+        if (self.gain == 0.0 || self.active_count == 0) && !self.asleep {
             // Nothing to hear: the state has nowhere to go.
             self.sleep(WAKE_FLOOR);
         }
@@ -195,11 +278,9 @@ impl BackgroundBank {
         if j < self.strings {
             for m in 0..self.modes {
                 let i = j * self.modes + m;
-                self.r[i] = if damped {
-                    self.r_damped[i]
-                } else {
-                    self.r_full[i]
-                };
+                if !self.culled[i] {
+                    self.r[i] = self.radius(j, m);
+                }
             }
         }
     }
@@ -265,6 +346,29 @@ impl BackgroundBank {
                 *v = 0.0;
             }
         }
+    }
+}
+
+/// Keys the stretch table covers: every key the bank or a note can
+/// place (Root 24..96 +- 48, and the MIDI range).
+pub const STRETCH_LOW_KEY: i64 = -24;
+pub const STRETCH_KEYS: usize = 169;
+
+/// [`stretch_cents`] for keys `STRETCH_LOW_KEY ..` into `out`, as running
+/// sums from A4: one octave law per key instead of up to |key - 69| of
+/// them per lookup (plan 26 item 6).
+pub fn stretch_table(b_a4: f64, slope: f64, out: &mut [f64; STRETCH_KEYS]) {
+    let octave_cents = |k: i64| {
+        let b = units::stiffness_at(units::midi_to_hz(k as f64), b_a4, slope).max(0.0);
+        600.0 * ((1.0 + 4.0 * b) / (1.0 + b)).log2()
+    };
+    let a4 = (69 - STRETCH_LOW_KEY) as usize;
+    out[a4] = 0.0;
+    for i in a4 + 1..STRETCH_KEYS {
+        out[i] = out[i - 1] + octave_cents(i as i64 - 1 + STRETCH_LOW_KEY) / 12.0;
+    }
+    for i in (0..a4).rev() {
+        out[i] = out[i + 1] - octave_cents(i as i64 + STRETCH_LOW_KEY) / 12.0;
     }
 }
 
@@ -401,6 +505,18 @@ mod tests {
         bank.configure(&[220.0], &p, 0.0);
         assert!(bank.is_asleep());
         assert_eq!(block(&mut bank, 1.0), 0.0);
+    }
+
+    /// The table equals the per-key sums (plan 26 item 6).
+    #[test]
+    fn the_stretch_table_matches_the_sums() {
+        let mut t = [0.0; STRETCH_KEYS];
+        stretch_table(0.001, 0.9, &mut t);
+        for (i, v) in t.iter().enumerate() {
+            let key = i as i64 + STRETCH_LOW_KEY;
+            let direct = stretch_cents(key as f64, 0.001, 0.9);
+            assert!((v - direct).abs() < 1e-9, "{key}: {v} vs {direct}");
+        }
     }
 
     /// Test 28 (plan 19.5): the Railsback stretch is monotone over C1..C8

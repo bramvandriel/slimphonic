@@ -54,6 +54,11 @@ pub const NETWORK_NS: f64 = 85.0;
 pub const SYMPATHETIC_NS: f64 = 60.0;
 /// One background resonator (plan 6.2), per sample.
 pub const BACKGROUND_MODE_NS: f64 = 1.36;
+/// Retuning one background resonator (a Root glide, a Tuning or
+/// Pure-Tempered move: plan 26 item 6), its string's pitch included:
+/// 22.6 ns measured for the resonator (`bench_background_retune`) plus
+/// its share of the string's powf.
+pub const BACKGROUND_RETUNE_NS: f64 = 40.0;
 
 /// A budget given at 48 kHz, per host sample at `sample_rate` (the same
 /// share of a core at any rate: fewer nanoseconds per sample as the rate

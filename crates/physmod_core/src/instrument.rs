@@ -23,7 +23,7 @@
 //! the exciter are set at note-on, and so is the damper (plan 17B), a pad
 //! on each polarisation dropped on note-off unless Sustain holds it.
 
-use crate::background::{self, BackgroundBank, BankParams};
+use crate::background::{self, BackgroundBank};
 use crate::bridge::Template;
 use crate::cost;
 use crate::defaults;
@@ -104,6 +104,8 @@ const BOW_FORCE_CEILING: f64 = 3.0;
 const BOW_QUIET_BELOW: f64 = 0.2;
 const BOW_QUIET_HIGH: f64 = 0.5;
 
+/// A background pitch move retunes the bank over this many sub-blocks.
+const BG_RETUNE_SUB_BLOCKS: usize = 8;
 /// The pedal thump's peak force into the body (N) at the default
 /// Mechanics: -30 dB re the Init note (measured, test
 /// `the_pedal_thumps_quietly`).
@@ -533,6 +535,15 @@ pub struct Instrument {
     bg_target: f64,
     bg_rate: f64,
     bg_tuned: Option<(usize, f64, [f64; 6])>,
+    bg_decay: Option<[f64; 2]>,
+    /// Strings still to retune after the last pitch change, and where the
+    /// round-robin retune is (plan 26 item 6: a few per sub-block).
+    bg_retune_left: usize,
+    bg_cursor: usize,
+    /// The Auto-stretch offsets per key (cents) and the stiffness law
+    /// they were computed for.
+    stretch_table: [f64; background::STRETCH_KEYS],
+    stretch_for: Option<(f64, f64)>,
     /// The pedal's thump (plan 19.12).
     thump: Thump,
     /// Where the latest note sits along the bridge (m, *Key spread*): the
@@ -604,6 +615,11 @@ impl Instrument {
             bg_target: params.get(params::ROOT).round(),
             bg_rate: 0.0,
             bg_tuned: None,
+            bg_decay: None,
+            bg_retune_left: 0,
+            bg_cursor: 0,
+            stretch_table: [0.0; background::STRETCH_KEYS],
+            stretch_for: None,
             thump: Thump::new(sample_rate),
             last_x: 0.0,
             snap_pending: false,
@@ -925,6 +941,7 @@ impl Instrument {
         self.bg_target = self.bg_root;
         self.bg_rate = 0.0;
         self.bg_tuned = None;
+        self.bg_decay = None;
         self.tuning = params::tuning(&self.params, 0);
         self.bend = self.bend_target;
     }
@@ -1496,9 +1513,17 @@ impl Instrument {
     /// strings.
     fn network_ns(&self) -> f64 {
         let (strings, modes) = self.background_layout();
+        // While the bank retunes, an eighth of it per sub-block.
+        let retune = if self.bg_retune_left > 0 {
+            (strings * modes) as f64 * cost::BACKGROUND_RETUNE_NS
+                / (BG_RETUNE_SUB_BLOCKS * SUB_BLOCK) as f64
+        } else {
+            0.0
+        };
         cost::NETWORK_NS
             + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
             + (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
+            + retune
     }
 
     /// Background strings and resonators per string for the current
@@ -1603,8 +1628,24 @@ impl Instrument {
         if self.params.get(params::AUTO_STRETCH) < 0.5 {
             return 0.0;
         }
-        let (b, slope) = self.stiffness_law();
-        background::stretch_cents(key, b, slope) / 100.0
+        let law = self.stiffness_law();
+        let i = key.round() as i64 - background::STRETCH_LOW_KEY;
+        match usize::try_from(i) {
+            Ok(i) if i < background::STRETCH_KEYS && self.stretch_for == Some(law) => {
+                self.stretch_table[i] / 100.0
+            }
+            // Outside `process` before the table caught up (a probe).
+            _ => background::stretch_cents(key, law.0, law.1) / 100.0,
+        }
+    }
+
+    /// Recomputes the stretch table when the stiffness law moved.
+    fn refresh_stretch(&mut self) {
+        let law = self.stiffness_law();
+        if self.params.get(params::AUTO_STRETCH) >= 0.5 && self.stretch_for != Some(law) {
+            background::stretch_table(law.0, law.1, &mut self.stretch_table);
+            self.stretch_for = Some(law);
+        }
     }
 
     /// A wound string's (plan 19.5) stiffness and T60 factors at `key`.
@@ -1620,6 +1661,26 @@ impl Instrument {
     }
 
     /// Tunes, damps and glides the background strings (per sub-block).
+    /// Background string j's pitch (Hz) of `strings` around the gliding
+    /// Root: tempered (stretched) blended toward its just ratio, with
+    /// Age's drift.
+    fn bg_pitch(&self, j: usize, strings: usize) -> f64 {
+        let p = &self.params;
+        let r = (strings / 2) as f64;
+        let tuning = params::tuning(p, 0);
+        let root = self.bg_root;
+        let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
+        let i = j as f64 - r;
+        let key = root + i;
+        let tempered = units::midi_to_hz(key + tuning + self.stretch(key));
+        let steps = i.round() as i64;
+        let (n, d) = params::JUST_RATIOS[steps.rem_euclid(12) as usize];
+        let just = root_hz * n as f64 / d as f64 * 2f64.powi(steps.div_euclid(12) as i32);
+        tempered
+            * (just / tempered).powf(params::just_blend(p))
+            * self.age_other_drift(key.round() as i64, 4)
+    }
+
     fn update_background(&mut self) {
         let (strings, modes) = self.background_layout();
         let p = &self.params;
@@ -1634,46 +1695,49 @@ impl Instrument {
             let step = self.bg_rate.max(1e-6);
             self.bg_root += (target - self.bg_root).clamp(-step, step);
         }
+        let decay = [p.get(params::BG_DAMPING), p.get(params::BG_BRIGHTNESS)];
+        let amount = p.get(params::BG_AMOUNT);
+        // The pitch key only: decay and amount no longer retune (plan 26
+        // item 6), and Age's drift is in it (plan 25's R3 found it missing).
         let knobs = [
             params::just_blend(p),
             params::tuning(p, 0),
-            p.get(params::BG_DAMPING),
-            p.get(params::BG_BRIGHTNESS),
             p.get(params::BG_STIFFNESS),
-            p.get(params::BG_AMOUNT)
-                + 10.0 * p.get(params::AUTO_STRETCH)
-                + 100.0 * p.get(params::STIFFNESS),
+            p.get(params::AUTO_STRETCH),
+            p.get(params::STIFFNESS),
+            p.get(params::AGE),
         ];
         let tuned = (strings * 8 + modes, self.bg_root, knobs);
+        let new_layout = self.background.set_layout(strings, modes);
+        if new_layout || self.bg_decay != Some(decay) {
+            self.bg_decay = Some(decay);
+            self.background.set_decay(decay[0], decay[1]);
+        }
+        self.background.set_amount(amount);
         if self.bg_tuned != Some(tuned) {
             self.bg_tuned = Some(tuned);
-            let r = (strings / 2) as f64;
-            let tuning = params::tuning(p, 0);
-            let root = self.bg_root;
-            let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
-            let blend = params::just_blend(p);
-            let mut pitches = [0.0; background::MAX_STRINGS];
-            for (j, f) in pitches.iter_mut().enumerate().take(strings) {
-                let i = j as f64 - r;
-                let key = root + i;
-                let tempered = units::midi_to_hz(key + tuning + self.stretch(key));
-                let steps = i.round() as i64;
-                let (n, d) = params::JUST_RATIOS[steps.rem_euclid(12) as usize];
-                let just = root_hz * n as f64 / d as f64 * 2f64.powi(steps.div_euclid(12) as i32);
-                *f = tempered
-                    * (just / tempered).powf(blend)
-                    * self.age_other_drift(key.round() as i64, 4);
-            }
-            let bank = BankParams {
-                t60: p.get(params::BG_DAMPING),
-                brightness: p.get(params::BG_BRIGHTNESS),
-                stiffness: params::stiffness_from_knob(p.get(params::BG_STIFFNESS)),
-                modes,
-            };
-            let amount = p.get(params::BG_AMOUNT);
-            self.background
-                .configure(&pitches[..strings], &bank, amount);
+            self.bg_retune_left = strings;
+            self.bg_cursor %= strings.max(1);
         }
+        if self.bg_retune_left > 0 {
+            // A new layout tunes at once; a pitch move (a Root glide, a
+            // Tuning sweep) retunes an eighth of the strings per sub-block,
+            // round robin, so each follows within ~5 ms.
+            let batch = if new_layout {
+                strings
+            } else {
+                strings.div_ceil(BG_RETUNE_SUB_BLOCKS)
+            };
+            let b = params::stiffness_from_knob(self.params.get(params::BG_STIFFNESS));
+            for _ in 0..batch.min(self.bg_retune_left) {
+                let j = self.bg_cursor;
+                let f = self.bg_pitch(j, strings);
+                self.background.retune(j, f, b);
+                self.bg_cursor = (j + 1) % strings;
+                self.bg_retune_left -= 1;
+            }
+        }
+        self.background.finish_retune();
         // Pedal (plan 19.12): down, everything rings; up, a string rings
         // only while its key is held, or above F6.
         let mut held = [false; 128];
@@ -1965,6 +2029,7 @@ impl Instrument {
         ];
         let bow_moved = bow_knobs != self.bow_knobs;
         self.bow_knobs = bow_knobs;
+        self.refresh_stretch();
         self.update_sympathetic();
         self.update_background();
         self.bowing = false;

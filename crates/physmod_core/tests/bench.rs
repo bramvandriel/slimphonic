@@ -119,3 +119,33 @@ fn bench_instrument_costs() {
         (fretted - strings1) / 8.0
     );
 }
+
+/// A background string's retune (plan 26 item 6: priced per retuned
+/// resonator), timed on the bank alone: Wide on High, 97 strings x 6.
+#[test]
+#[ignore]
+fn bench_background_retune() {
+    use physmod_core::background::{BackgroundBank, BankParams};
+    let mut bank = BackgroundBank::new(FS);
+    let p = BankParams {
+        t60: 4.0,
+        brightness: 0.5,
+        stiffness: 0.0005,
+        modes: 6,
+    };
+    let pitches: Vec<f64> = (0..97)
+        .map(|k| 440.0 * 2f64.powf((k as f64 - 48.0) / 12.0))
+        .collect();
+    bank.configure(&pitches, &p, 1.0);
+    let rounds = 2_000;
+    let start = Instant::now();
+    for r in 0..rounds {
+        let detune = 1.0 + 1e-6 * r as f64;
+        for (j, f) in pitches.iter().enumerate() {
+            bank.retune(j, f * detune, p.stiffness);
+        }
+        bank.finish_retune();
+    }
+    let ns = start.elapsed().as_nanos() as f64 / (rounds * 97 * 6) as f64;
+    println!("background retune {ns:.1} ns per resonator");
+}
