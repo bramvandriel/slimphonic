@@ -25,6 +25,13 @@ pub const MAX_MODES: usize = 6;
 pub const DAMPED_T60_S: f64 = 0.1;
 /// Strings above this key have no damper (F6, plan 19.12).
 pub const UNDAMPED_ABOVE: f64 = 89.0;
+/// The bank sleeps once a block's output and drive are both this far
+/// under their peaks since it woke (-60 dB, Bram's #6 amendment), and
+/// wakes when the drive rises 20 dB over what it was when it fell asleep.
+const SLEEP_RATIO: f64 = 1e-3;
+const WAKE_RATIO: f64 = 10.0;
+/// A drive below this never wakes the bank (N).
+const WAKE_FLOOR: f64 = 1e-9;
 
 /// The bank's shared knobs: the Background sub-row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +61,17 @@ pub struct BackgroundBank {
     damped: [bool; MAX_STRINGS],
     /// Output gain: *Resonance* amount / sqrt(strings).
     gain: f64,
+    /// The resonators not culled, in order: the only ones `tick` runs.
+    active: Vec<u16>,
+    active_count: usize,
+    /// Sleeping (plan 26): `tick` returns 0 until the drive wakes it.
+    asleep: bool,
+    wake_force: f64,
+    /// This block's and the waking stretch's output and drive peaks.
+    block_out: f64,
+    block_force: f64,
+    peak_out: f64,
+    peak_force: f64,
 }
 
 impl BackgroundBank {
@@ -74,7 +92,24 @@ impl BackgroundBank {
             input: vec![0.0; n],
             damped: [false; MAX_STRINGS],
             gain: 0.0,
+            active: vec![0; n],
+            active_count: 0,
+            asleep: true,
+            wake_force: WAKE_FLOOR,
+            block_out: 0.0,
+            block_force: 0.0,
+            peak_out: 0.0,
+            peak_force: 0.0,
         }
+    }
+
+    /// Resonators `tick` runs (culled ones left out).
+    pub fn active_resonators(&self) -> usize {
+        self.active_count
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
     }
 
     pub fn strings(&self) -> usize {
@@ -129,6 +164,26 @@ impl BackgroundBank {
                 self.input[i] = 2.0 * (1.0 - full) / n;
             }
         }
+        let mut count = 0;
+        for i in 0..strings * modes {
+            if self.input[i] != 0.0 {
+                self.active[count] = i as u16;
+                count += 1;
+            }
+        }
+        self.active_count = count;
+        if self.gain == 0.0 || count == 0 {
+            // Nothing to hear: the state has nowhere to go.
+            self.sleep(WAKE_FLOOR);
+        }
+    }
+
+    /// Falls asleep, silencing every resonator; a drive above
+    /// `wake_force` wakes it.
+    fn sleep(&mut self, wake_force: f64) {
+        self.asleep = true;
+        self.wake_force = wake_force.max(WAKE_FLOOR);
+        self.reset();
     }
 
     /// Damps string j (pedal up, key not held) or lets it ring.
@@ -160,15 +215,20 @@ impl BackgroundBank {
     }
 
     /// One sample driven by `force` (N); returns the bank's force-like
-    /// output.
+    /// output. Asleep, it costs a comparison.
     #[inline]
     pub fn tick(&mut self, force: f64) -> f64 {
-        let n = self.strings * self.modes;
-        if n == 0 {
-            return 0.0;
+        if self.asleep {
+            if force.abs() <= self.wake_force || self.gain == 0.0 || self.active_count == 0 {
+                return 0.0;
+            }
+            self.asleep = false;
+            self.peak_out = 0.0;
+            self.peak_force = 0.0;
         }
         let mut out = 0.0;
-        for i in 0..n {
+        for &i in &self.active[..self.active_count] {
+            let i = i as usize;
             let u = self.x[i] + self.input[i] * force;
             let (c, s, r) = (self.c[i], self.s[i], self.r[i]);
             let x = r * (c * u - s * self.y[i]);
@@ -177,11 +237,28 @@ impl BackgroundBank {
             self.y[i] = y;
             out += y;
         }
+        self.block_out = self.block_out.max(out.abs());
+        self.block_force = self.block_force.max(force.abs());
         self.gain * out
     }
 
-    /// Block end: flushes resonators below 1e-30 (plan 3).
+    /// Block end: sleeps if the block was 60 dB under the peaks since
+    /// waking, and flushes resonators below 1e-30 (plan 3).
     pub fn flush_denormals(&mut self) {
+        if !self.asleep {
+            self.peak_out = self.peak_out.max(self.block_out);
+            self.peak_force = self.peak_force.max(self.block_force);
+            if self.block_out <= SLEEP_RATIO * self.peak_out
+                && self.block_force <= SLEEP_RATIO * self.peak_force
+            {
+                self.sleep(WAKE_RATIO * self.block_force);
+            }
+        }
+        self.block_out = 0.0;
+        self.block_force = 0.0;
+        if self.asleep {
+            return;
+        }
         let n = self.strings * self.modes;
         for v in self.x[..n].iter_mut().chain(self.y[..n].iter_mut()) {
             if v.abs() < 1e-30 {
@@ -281,6 +358,49 @@ mod tests {
         assert!((0.8..1.2).contains(&peak), "{peak}");
         // Partials 5 and 6 of 5 kHz sit above 0.45 fs: culled.
         assert_eq!(bank.input[4], 0.0);
+    }
+
+    /// Plan 26 item 1: the bank runs only its unculled resonators, falls
+    /// asleep (silent, costing nothing) once a block sits 60 dB under its
+    /// peaks, and wakes on the next real drive; at amount 0 it never runs.
+    #[test]
+    fn the_bank_sleeps_when_silent_and_wakes_on_a_drive() {
+        let fs = 48_000.0;
+        let p = BankParams {
+            t60: 0.5,
+            brightness: 0.5,
+            stiffness: 0.0,
+            modes: 6,
+        };
+        let mut bank = BackgroundBank::new(fs);
+        bank.configure(&[5_000.0, 220.0], &p, 1.0);
+        // 5 kHz's partials 5 and 6 are culled.
+        assert_eq!(bank.active_resonators(), 10);
+        let block = |bank: &mut BackgroundBank, drive: f64| {
+            let peak = (0..256).fold(0.0f64, |m, i| {
+                let f = drive * (2.0 * PI * 220.0 * i as f64 / fs).sin();
+                m.max(bank.tick(f).abs())
+            });
+            bank.flush_denormals();
+            peak
+        };
+        let loud = block(&mut bank, 1.0);
+        assert!(loud > 0.0 && !bank.is_asleep());
+        let mut blocks = 0;
+        while !bank.is_asleep() {
+            let level = block(&mut bank, 0.0);
+            assert!(level > 0.0, "silenced before it slept");
+            blocks += 1;
+            assert!(blocks < 2_000, "never slept");
+        }
+        let t = blocks as f64 * 256.0 / fs;
+        println!("asleep {t:.2} s after the drive stopped (T60 0.5 s)");
+        assert!((0.4..0.8).contains(&t), "{t}");
+        assert_eq!(block(&mut bank, 0.0), 0.0);
+        assert!(block(&mut bank, 1.0) > 0.0 && !bank.is_asleep());
+        bank.configure(&[220.0], &p, 0.0);
+        assert!(bank.is_asleep());
+        assert_eq!(block(&mut bank, 1.0), 0.0);
     }
 
     /// Test 28 (plan 19.5): the Railsback stretch is monotone over C1..C8

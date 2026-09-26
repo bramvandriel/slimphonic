@@ -105,6 +105,18 @@ fn measure(current: Subject, baseline: Option<Subject>, compare: bool) -> Measur
 /// `measure` with `frames`-frame blocks.
 fn measure_frames(
     frames: usize,
+    current: Subject,
+    baseline: Option<Subject>,
+    compare: bool,
+) -> Measured {
+    measure_sized(frames, BATCHES, BATCH_BLOCKS, current, baseline, compare)
+}
+
+/// `measure_frames` over `batches` batches of `batch_blocks` blocks.
+fn measure_sized(
+    frames: usize,
+    batches: usize,
+    batch_blocks: usize,
     mut current: Subject,
     mut baseline: Option<Subject>,
     compare: bool,
@@ -112,10 +124,10 @@ fn measure_frames(
     let mut out_current = vec![0.0f32; frames * 2];
     let mut out_baseline = vec![0.0f32; frames * 2];
     let mut diffs = 0usize;
-    let mut batches_current = Vec::with_capacity(BATCHES);
-    let mut batches_baseline = Vec::with_capacity(BATCHES);
+    let mut batches_current = Vec::with_capacity(batches);
+    let mut batches_baseline = Vec::with_capacity(batches);
     let (mut worst_current, mut worst_baseline) = (0.0f64, 0.0f64);
-    let total = WARMUP_BLOCKS + BATCHES * BATCH_BLOCKS;
+    let total = WARMUP_BLOCKS + batches * batch_blocks;
     let (mut batch_current, mut batch_baseline) = (0.0f64, 0.0f64);
     for block in 0..total {
         let time = |subject: &mut Subject, out: &mut [f32]| {
@@ -150,9 +162,9 @@ fn measure_frames(
             batch_baseline += t;
             worst_baseline = worst_baseline.max(t);
         }
-        if (block - WARMUP_BLOCKS + 1).is_multiple_of(BATCH_BLOCKS) {
-            batches_current.push(batch_current / BATCH_BLOCKS as f64);
-            batches_baseline.push(batch_baseline / BATCH_BLOCKS as f64);
+        if (block - WARMUP_BLOCKS + 1).is_multiple_of(batch_blocks) {
+            batches_current.push(batch_current / batch_blocks as f64);
+            batches_baseline.push(batch_baseline / batch_blocks as f64);
             batch_current = 0.0;
             batch_baseline = 0.0;
         }
@@ -750,4 +762,160 @@ fn ab_triadic_synth() {
         worst = worst.max(max_diff);
     }
     assert!(worst < 1e-6, "max |diff| {worst:e} over every scenario");
+}
+
+/// One Luthier scenario: its name, controls set up front, and the script
+/// run before each block.
+type LuthierScenario = (&'static str, &'static [(&'static str, f32)], SynthScript);
+
+fn no_notes(_: usize, _: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {}
+
+/// A four-note pluck every 64 blocks, released after 20.
+fn plucks(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    let keys = [45u8, 52, 57, 61];
+    if block.is_multiple_of(64) {
+        for &k in &keys {
+            synth.note_on_at(k, 100, 0);
+        }
+    }
+    if block % 64 == 20 {
+        for &k in &keys {
+            synth.note_off_at(k, 0);
+        }
+    }
+}
+
+/// One four-note pluck at block 0, released at block 20, then nothing:
+/// the released voices' tails and what runs once they are gone.
+fn one_pluck(block: usize, synth: &mut dyn crate::instrument::Instrument, c: &[EffectControl]) {
+    if block < 64 {
+        plucks(block, synth, c);
+    }
+}
+
+/// Sixteen held notes (E2 up in minor thirds), struck at block 0.
+fn chord16(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    if block == 0 {
+        for i in 0..16u8 {
+            synth.note_on_at(40 + 3 * i, 100, 0);
+        }
+    }
+}
+
+/// Eight held notes, struck at block 0.
+fn chord8(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    if block == 0 {
+        for i in 0..8u8 {
+            synth.note_on_at(40 + 3 * i, 100, 0);
+        }
+    }
+}
+
+/// `chord8` with the Damping knob swept every block (automation).
+fn chord8_damping(
+    block: usize,
+    synth: &mut dyn crate::instrument::Instrument,
+    c: &[EffectControl],
+) {
+    chord8(block, synth, c);
+    let x = 0.5 + 0.4 * (block as f32 * 0.05).sin();
+    set_control(c, "Damping", 2.0 + 20.0 * x);
+}
+
+/// `plucks` with the Root gliding (the background bank retunes).
+fn plucks_root(block: usize, synth: &mut dyn crate::instrument::Instrument, c: &[EffectControl]) {
+    plucks(block, synth, c);
+    set_control(c, "Root", 48.0 + 12.0 * (block as f32 * 0.01).sin());
+}
+
+/// Four held bows on the High tier.
+fn bows(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    if block == 0 {
+        for k in [48u8, 52, 55, 60] {
+            synth.note_on_at(k, 100, 0);
+        }
+    }
+}
+
+const LUTHIER_SCENARIOS: &[LuthierScenario] = &[
+    ("idle", &[], no_notes),
+    ("one pluck + tail", &[], one_pluck),
+    ("plucks", &[], plucks),
+    ("16 held Eco", &[("Damping", 30.0)], chord16),
+    ("16 held High", &[("Damping", 30.0), ("Tier", 1.0)], chord16),
+    ("8 held Damping moving", &[], chord8_damping),
+    (
+        "8 held vibrato",
+        &[("Damping", 30.0), ("Vib depth", 50.0), ("Vib delay", 0.0)],
+        chord8,
+    ),
+    ("4 bows High", &[("Exciter", 3.0), ("Tier", 1.0)], bows),
+    (
+        "plucks + 4 sympathetic",
+        &[("Sympathetic strings", 4.0)],
+        plucks,
+    ),
+    ("plucks + Wide", &[("Background range", 2.0)], plucks),
+    ("idle Wide", &[("Background range", 2.0)], no_notes),
+    (
+        "plucks + Wide, Root gliding",
+        &[("Background range", 2.0)],
+        plucks_root,
+    ),
+];
+
+/// A Luthier running `script` with `preset`.
+fn luthier_subject(
+    path: &Path,
+    preset: &'static [(&'static str, f32)],
+    script: SynthScript,
+) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut synth, controls) =
+        instantiate_instrument(&info, 48_000, FRAMES).expect("luthier loads");
+    for &(name, value) in preset {
+        set_control(&controls, name, value);
+    }
+    let transport = transport();
+    Box::new(move |block, out| {
+        script(block, synth.as_mut(), &controls);
+        out.fill(0.0);
+        synth.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
+/// Luthier CPU scenarios, old vs new interleaved in one process (plan
+/// 26's audit items are judged by these): `SLIMPHONIC_BENCH_BASELINE=<dir
+/// holding the old luthier.clap> cargo test --release bench_luthier --
+/// --ignored --nocapture --test-threads=1`. Prints µs per 256-frame block
+/// (median of 5 x 400) and new/old.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_luthier() {
+    let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
+    let compare = std::env::var_os("SLIMPHONIC_BENCH_COMPARE").is_some();
+    let (dir, file) = ("slimphonic_luthier", "luthier.clap");
+    let only = std::env::var("SLIMPHONIC_BENCH_ONLY").ok();
+    for &(name, preset, script) in LUTHIER_SCENARIOS {
+        if only.as_deref().is_some_and(|o| !name.contains(o)) {
+            continue;
+        }
+        let current = luthier_subject(&plugin_path(dir, file, None).unwrap(), preset, script);
+        let old = baseline_dir
+            .as_deref()
+            .and_then(|b| plugin_path(dir, file, Some(b)))
+            .map(|p| luthier_subject(&p, preset, script));
+        let m = measure_sized(FRAMES, 5, 400, current, old, compare);
+        let ratio = m.baseline.map_or(String::new(), |b| {
+            format!("  new/old {:.3}", m.current.median / b.median)
+        });
+        println!(
+            "[bench] luthier {name:<28} {:>8.1} µs{}{ratio}{}",
+            m.current.median,
+            m.baseline
+                .map_or(String::new(), |b| format!(" | old {:>8.1} µs", b.median)),
+            m.diffs
+                .map_or(String::new(), |d| format!(" | {d} differing samples")),
+        );
+    }
 }
