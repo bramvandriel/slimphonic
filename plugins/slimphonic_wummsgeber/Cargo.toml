@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 wummsgeber_core = { path = "../../crates/wummsgeber_core" }
 clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 biquad = { path = "../../crates/biquad" }
 
 [dev-dependencies]

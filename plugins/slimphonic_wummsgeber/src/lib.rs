@@ -12,7 +12,7 @@
 //!
 //! Every parameter is a plain atomic read fresh each block; main-thread
 //! callbacks (`state_load`, `params.*`, the meter and phase getters) touch
-//! only atomics (see `PluginInstance`).
+//! only atomics (see `Shared`).
 //!
 //! Rebuild after editing (never `cp` straight over the `.clap`: a running
 //! host has it mapped and dies with SIGBUS; a rename swaps it safely):
@@ -21,7 +21,9 @@
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
-use std::cell::UnsafeCell;
+use clap_plugin_support::{
+    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+};
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{
     cycle_beats_for_rate_index, default_shape_slot, WummsgeberEngine, DEFAULT_SHAPE,
@@ -95,23 +97,10 @@ fn shape_param_id(slot: usize, field: ShapeField) -> u32 {
 /// One parameter's description, the single source every `params_*`
 /// function and the defaults read. Built on demand, main thread only:
 /// the shape slots' names are formatted per slot.
-struct ParamSpec {
-    name: String,
-    min: f64,
-    max: f64,
-    default: f64,
-    stepped: bool,
-}
-
 fn param_spec(id: u32) -> Option<ParamSpec> {
     let spec = |name: &str, min: f64, max: f64, default: f64, stepped: bool| {
-        Some(ParamSpec {
-            name: name.to_string(),
-            min,
-            max,
-            default,
-            stepped,
-        })
+        let spec = ParamSpec::new("", min, max, default).with_name(name.to_string());
+        Some(if stepped { spec.stepped() } else { spec })
     };
     match id {
         // 0 = 1/1 ... 5 = 1/32 — see `RATE_LABELS` below for display text.
@@ -186,22 +175,57 @@ struct Shared {
 }
 
 impl Shared {
-    fn param_value(&self, id: u32) -> Option<f64> {
-        self.params.get(id as usize).map(|p| p.get() as f64)
-    }
-
-    fn apply_param_value(&self, id: u32, value: f64) {
-        if let Some(p) = self.params.get(id as usize) {
-            p.set(value as f32);
-        }
-    }
-
     fn audio_trigger_mode(&self) -> bool {
         self.params[PARAM_TRIGGER_MODE as usize].get() >= 0.5
     }
 }
 
-/// What only the audio-thread callbacks touch (see `audio_of`).
+impl PluginParams for Shared {
+    const COUNT: u32 = PARAM_COUNT;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        param_spec(id)
+    }
+
+    fn value(&self, id: u32) -> Option<f64> {
+        self.params.get(id as usize).map(|p| p.get() as f64)
+    }
+
+    fn set_value(&self, id: u32, value: f64) {
+        if let Some(p) = self.params.get(id as usize) {
+            p.set(value as f32);
+        }
+    }
+
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Some(match id {
+            PARAM_RATE => RATE_LABELS
+                .get(value.round().clamp(0.0, 5.0) as usize)
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            PARAM_DEPTH | PARAM_OUTPUT_GAIN | PARAM_SENSITIVITY => format!("{value:.1} dB"),
+            PARAM_SHAPE_POINTS => format!("{}", value.round()),
+            PARAM_TRIGGER_MODE => {
+                if value >= 0.5 {
+                    "Audio".to_string()
+                } else {
+                    "Sync".to_string()
+                }
+            }
+            PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
+            _ => match shape_param(id) {
+                // A plain fraction of the cycle, so `text_to_value` reads it
+                // straight back.
+                Some((_, ShapeField::Time)) => format!("{value:.3}"),
+                Some((_, ShapeField::Level)) => format!("{value:.0}%"),
+                Some((_, ShapeField::Tension)) => format!("{value:.2}"),
+                None => return None,
+            },
+        })
+    }
+}
+
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f32,
     engine: WummsgeberEngine,
@@ -248,71 +272,33 @@ impl AudioState {
     }
 }
 
-/// The instance behind `plugin_data`, split by who may touch what. No
-/// `&mut PluginInstance` is ever formed. This plugin reports no latency,
-/// so it never calls the host back and keeps no host pointer.
-struct PluginInstance {
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
-}
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`).
+type Plugin = Instance<Shared, AudioState>;
 
-// SAFETY: `shared` is atomics only. `audio` is only
-// ever dereferenced through `audio_of`, and only from `process` and
-// `reset` (audio thread) or `activate`/`deactivate`/`destroy` (main
-// thread, while no processing can happen); CLAP never runs two of those at
-// once, so at most one `&mut AudioState` exists. The main-thread callbacks
-// that may run alongside `process` (`params.*`, `state.*` and the other
-// getters) read and write only `shared`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
-
-impl PluginInstance {
-    fn new(_host: *const ClapHost) -> Self {
-        let sample_rate = 48_000.0;
-        let params = std::array::from_fn(|i| {
-            AtomicF32::new(param_spec(i as u32).map_or(0.0, |s| s.default as f32))
-        });
-        Self {
-            shared: Shared {
-                params,
-                last_gain_reduction_db: AtomicF32::new(0.0),
-                last_phase: AtomicF32::new(0.0),
-                last_cycle_samples: AtomicF32::new(0.0),
-            },
-            audio: UnsafeCell::new(AudioState {
-                sample_rate,
-                engine: WummsgeberEngine::new(),
-                was_playing: false,
-                gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
-            }),
-        }
-    }
-}
-
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
-/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
+fn new_instance(host: *const ClapHost) -> Plugin {
+    let sample_rate = 48_000.0;
+    let params = std::array::from_fn(|i| {
+        AtomicF32::new(param_spec(i as u32).map_or(0.0, |s| s.default as f32))
+    });
+    Instance::new(
+        host,
+        Shared {
+            params,
+            last_gain_reduction_db: AtomicF32::new(0.0),
+            last_phase: AtomicF32::new(0.0),
+            last_cycle_samples: AtomicF32::new(0.0),
+        },
+        AudioState {
+            sample_rate,
+            engine: WummsgeberEngine::new(),
+            was_playing: false,
+            gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
+        },
+    )
 }
 
 // clap_plugin
-
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        drop(Box::from_raw((*plugin).plugin_data as *mut PluginInstance));
-        clap_abi::drop_guarded_plugin(plugin);
-    })
-}
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
@@ -321,8 +307,8 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let shared = &shared_of(plugin).shared;
-        let inst = audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         inst.sample_rate = sample_rate.max(1.0) as f32;
         inst.apply_derived_state(shared);
         // Rebuilt at the real rate and snapped to unity: a fresh activation has
@@ -332,19 +318,9 @@ unsafe extern "C" fn plugin_activate(
     })
 }
 
-unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        let inst = audio_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         inst.engine.sync_free_running_to(0.0);
         inst.engine.trigger.reset();
         inst.was_playing = false;
@@ -356,8 +332,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
-        let shared = &shared_of(plugin).shared;
-        let inst = audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = (proc.frames_count as usize).min(8192);
 
@@ -373,7 +349,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     continue;
                 }
                 let ev = &*(header as *const ClapEventParamValue);
-                shared.apply_param_value(ev.param_id, ev.value);
+                shared.set_value(ev.param_id, ev.value);
             }
         }
         // Re-derived every block: param changes from `state_load`/`flush`
@@ -511,85 +487,7 @@ const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
 /// fail cleanly rather than land its values on the wrong params.
 const STATE_VERSION: u32 = 3;
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
-unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
-    let istream = &*stream;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = (istream.read)(
-            stream,
-            buf[filled..].as_mut_ptr() as *mut c_void,
-            (buf.len() - filled) as u64,
-        );
-        if n <= 0 {
-            return false;
-        }
-        filled += n as usize;
-    }
-    true
-}
-
-unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-        {
-            return false;
-        }
-        for id in 0..PARAM_COUNT {
-            let value = inst.param_value(id).unwrap_or(0.0);
-            if !stream_write_all(stream, &value.to_le_bytes()) {
-                return false;
-            }
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        // Main thread, possibly during `process`: only the atomics; `process`
-        // re-derives from them each block.
-        let inst = &shared_of(plugin).shared;
-        let mut magic_buf = [0u8; 4];
-        if !stream_read_exact(stream, &mut magic_buf)
-            || u32::from_le_bytes(magic_buf) != STATE_MAGIC
-        {
-            return false;
-        }
-        let mut version_buf = [0u8; 4];
-        if !stream_read_exact(stream, &mut version_buf)
-            || u32::from_le_bytes(version_buf) != STATE_VERSION
-        {
-            return false;
-        }
-        for id in 0..PARAM_COUNT {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            inst.apply_param_value(id, f64::from_le_bytes(buf));
-        }
-        true
-    })
-}
-
-static STATE_EXT: ClapPluginState = ClapPluginState {
-    save: state_save,
-    load: state_load,
-};
+static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
 // com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
 
@@ -601,7 +499,7 @@ unsafe extern "C" fn dynamics_meter_get(
         if out.is_null() {
             return false;
         }
-        (*out).gain_reduction_db = shared_of(plugin).shared.last_gain_reduction_db.get();
+        (*out).gain_reduction_db = Plugin::shared_of(plugin).last_gain_reduction_db.get();
         true
     })
 }
@@ -621,7 +519,7 @@ unsafe extern "C" fn envelope_phase_get(
         if out.is_null() {
             return false;
         }
-        let inst = &shared_of(plugin).shared;
+        let inst = Plugin::shared_of(plugin);
         (*out).phase = inst.last_phase.get();
         (*out).cycle_samples = inst.last_cycle_samples.get();
         true
@@ -654,20 +552,7 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 // clap.audio-ports: one main stereo pair plus an optional sidechain
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
-}
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
     clap_abi::ffi_guard(0, || if is_input { 2 } else { 1 })
@@ -729,263 +614,39 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.params
 
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || PARAM_COUNT)
-}
-
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(spec) = param_spec(index) else {
-            return false;
-        };
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = index;
-        info.cookie = std::ptr::null_mut();
-        write_c_string(&mut info.name, &spec.name);
-        write_c_string(&mut info.module, "");
-        info.flags = CLAP_PARAM_IS_AUTOMATABLE
-            | if spec.stepped {
-                CLAP_PARAM_IS_STEPPED
-            } else {
-                0
-            };
-        info.min_value = spec.min;
-        info.max_value = spec.max;
-        info.default_value = spec.default;
-        true
-    })
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        match shared_of(plugin).shared.param_value(param_id) {
-            Some(v) => {
-                *out_value = v;
-                true
-            }
-            None => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let text = match param_id {
-            PARAM_RATE => RATE_LABELS
-                .get(value.round().clamp(0.0, 5.0) as usize)
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
-            PARAM_DEPTH | PARAM_OUTPUT_GAIN | PARAM_SENSITIVITY => format!("{value:.1} dB"),
-            PARAM_SHAPE_POINTS => format!("{}", value.round()),
-            PARAM_TRIGGER_MODE => {
-                if value >= 0.5 {
-                    "Audio".to_string()
-                } else {
-                    "Sync".to_string()
-                }
-            }
-            PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
-            _ => match shape_param(param_id) {
-                // A plain fraction of the cycle, so `text_to_value` reads it
-                // straight back.
-                Some((_, ShapeField::Time)) => format!("{value:.3}"),
-                Some((_, ShapeField::Level)) => format!("{value:.0}%"),
-                Some((_, ShapeField::Tension)) => format!("{value:.2}"),
-                None => return false,
-            },
-        };
-        let dst = std::slice::from_raw_parts_mut(out_buf, out_size as usize);
-        write_c_string(dst, &text);
-        true
-    })
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    _param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            return false;
-        };
-        let numeric: String = text
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-            .collect();
-        match numeric.parse::<f64>() {
-            Ok(v) => {
-                *out_value = v;
-                true
-            }
-            Err(_) => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        // Either thread; only the atomics (`process` re-derives each block).
-        let inst = &shared_of(plugin).shared;
-        let events = &*in_events;
-        let n = (events.size)(in_events);
-        for i in 0..n {
-            let header = (events.get)(in_events, i);
-            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                continue;
-            }
-            let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
-        }
-    })
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.wummsgeber";
-const PLUGIN_NAME: &CStr = c"Slim Wummsgeber";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"A sync-locked ducking/pumping envelope shaper";
-const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
-const FEATURE_UTILITY: &CStr = c"utility";
 
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_AUDIO_EFFECT.as_ptr(),
-            FEATURE_UTILITY.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Wummsgeber",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"A sync-locked ducking/pumping envelope shaper",
+    features: &[c"audio-effect", c"utility"],
+};
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: does_nothing,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: does_nothing,
     }
 }
 
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if index != 0 {
-            return std::ptr::null();
-        }
-        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-    })
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-            return std::ptr::null();
-        };
-        if id != PLUGIN_ID.to_str().unwrap() {
-            return std::ptr::null();
-        }
-        let instance = Box::new(PluginInstance::new(host));
-        let plugin = ClapPlugin {
-            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-            plugin_data: Box::into_raw(instance) as *mut c_void,
-            init: plugin_init,
-            destroy: plugin_destroy,
-            activate: plugin_activate,
-            deactivate: plugin_deactivate,
-            start_processing: plugin_start_processing,
-            stop_processing: plugin_stop_processing,
-            reset: plugin_reset,
-            process: plugin_process,
-            get_extension: plugin_get_extension,
-            on_main_thread: plugin_on_main_thread,
-        };
-        clap_abi::into_guarded_plugin(plugin)
-    })
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn entry_deinit() {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-        if id == CLAP_PLUGIN_FACTORY_ID {
-            &FACTORY as *const ClapPluginFactory as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
-}
-
-#[no_mangle]
-#[allow(non_upper_case_globals)]
-pub static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
-};
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
 mod param_tests {
@@ -1028,10 +689,9 @@ mod param_tests {
     /// The default params rebuild exactly `DEFAULT_SHAPE`.
     #[test]
     fn default_params_build_the_default_shape() {
-        let instance = PluginInstance::new(std::ptr::null());
-        // SAFETY: nothing else touches this fresh instance.
-        let audio = unsafe { &mut *instance.audio.get() };
-        audio.apply_derived_state(&instance.shared);
+        let mut instance = new_instance(std::ptr::null());
+        let (shared, audio) = instance.parts_mut();
+        audio.apply_derived_state(shared);
         let points: Vec<(f32, f32, f32)> = audio
             .engine
             .points()

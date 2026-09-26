@@ -57,6 +57,11 @@ impl<S, A> Instance<S, A> {
         &self.shared
     }
 
+    /// Both halves of an instance owned outright (tests).
+    pub fn parts_mut(&mut self) -> (&S, &mut A) {
+        (&self.shared, self.audio.get_mut())
+    }
+
     /// # Safety
     /// `plugin` must be a live plugin whose `plugin_data` came from
     /// [`Self::into_plugin_data`] of this same `Instance<S, A>` type.
