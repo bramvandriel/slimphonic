@@ -61,7 +61,7 @@ const BODY_TO_OUTPUT: f64 = 150.0;
 /// -12 dB direct gain; calibrated the same way.
 const FORCE_TO_OUTPUT: f64 = 1.75;
 /// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak.
-const OUTPUT_CALIBRATION: f64 = 0.0377;
+const OUTPUT_CALIBRATION: f64 = 0.0400;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Event {
@@ -128,6 +128,8 @@ pub struct Instrument {
     brightness: f64,
     release: f64,
     gain: f64,
+    /// Output's linear gain, set once per sub-block; `gain` ramps to it.
+    gain_target: f64,
     events: Vec<Timed>,
     seq: u32,
     scrape_counter: u64,
@@ -159,6 +161,7 @@ impl Instrument {
             brightness: 0.0,
             release: 0.0,
             gain: 0.0,
+            gain_target: 0.0,
             events: Vec::with_capacity(EVENT_CAPACITY),
             seq: 0,
             scrape_counter: 0,
@@ -215,6 +218,7 @@ impl Instrument {
         self.brightness = self.params.get(params::BRIGHTNESS);
         self.release = self.params.get(params::RELEASE);
         self.gain = db_to_gain(self.params.get(params::OUTPUT));
+        self.gain_target = self.gain;
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -298,7 +302,11 @@ impl Instrument {
             f0,
             tension: defaults::TENSION_N,
             length_a4: defaults::LENGTH_A4_M,
-            stiffness: units::stiffness_at(f0, p.get(params::STIFFNESS), defaults::STIFFNESS_SLOPE),
+            stiffness: units::stiffness_at(
+                f0,
+                params::stiffness_from_knob(p.get(params::STIFFNESS)),
+                defaults::STIFFNESS_SLOPE,
+            ),
             t60: p.get(params::DAMPING),
             brightness: (p.get(params::BRIGHTNESS) + brightness_offset).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
@@ -433,6 +441,7 @@ impl Instrument {
         let loss_moved = follow(&mut self.log_t60, self.params.get(params::DAMPING).ln())
             | follow(&mut self.brightness, self.params.get(params::BRIGHTNESS));
         follow(&mut self.release, self.params.get(params::RELEASE));
+        self.gain_target = db_to_gain(self.params.get(params::OUTPUT));
         let t60 = self.log_t60.exp();
         // Gated damper: -60 dB in 3 s (soft) .. 30 ms (hard).
         let damper_t60 = 3.0 * 10f64.powf(-2.0 * self.release);
@@ -506,9 +515,9 @@ impl Instrument {
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)
             * FORCE_TO_OUTPUT
             * (step.force + SCRAPE_TO_MIC * scrape);
-        // Output follows its knob per sample (a gain, not a coefficient).
-        let target = db_to_gain(self.params.get(params::OUTPUT));
-        self.gain += (target - self.gain) / (SMOOTHING_S * self.sample_rate);
+        // Output follows its knob per sample (a gain, not a coefficient),
+        // toward the target the sub-block set.
+        self.gain += (self.gain_target - self.gain) / (SMOOTHING_S * self.sample_rate);
         OUTPUT_CALIBRATION * self.gain * self.mic.tick(body, direct)
     }
 

@@ -2959,7 +2959,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.readouts.set_sampler_playhead(playhead);
         }
         if let Some(ext) = self.core.luthier_readouts_ext {
-            let mut r = ClapLuthierReadouts::default();
+            let mut r = ClapLuthierReadouts::for_get();
             let ok = unsafe { ((*ext).get)(self.core.plugin_ptr, &mut r) };
             self.readouts
                 .set_luthier(ok.then_some(crate::plugin_readouts::LuthierReadout {
@@ -2967,6 +2967,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                     max_voices: r.max_voices,
                     budget_used_ns: r.budget_used_ns,
                     budget_ns: r.budget_ns,
+                    events_dropped: r.events_dropped,
                 }));
         }
 

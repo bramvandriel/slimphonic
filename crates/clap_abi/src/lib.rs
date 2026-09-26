@@ -432,9 +432,14 @@ pub struct ClapPluginDynamicsMeter {
 
 pub const CLAP_EXT_LUTHIER_READOUTS: &[u8] = b"com.slimphonic.luthier.readouts\0";
 
+/// The caller sets `size` to `size_of::<ClapLuthierReadouts>()` before
+/// `get`; a plugin fills only a struct at least as large as its own, so
+/// either side can grow the struct later without the other overrunning
+/// it.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct ClapLuthierReadouts {
+    pub size: u32,
     pub voices: u32,
     pub max_voices: u32,
     pub budget_used_ns: f32,
@@ -445,12 +450,25 @@ pub struct ClapLuthierReadouts {
     pub network_resets: u32,
     /// Notes the FDTD grid could not resolve, played on the waveguide.
     pub fdtd_fallbacks: u32,
+    /// Note/param events a block could not queue (more than its capacity).
+    pub events_dropped: u32,
+}
+
+impl ClapLuthierReadouts {
+    /// An empty reading with `size` set, ready for `get`.
+    pub fn for_get() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>() as u32,
+            ..Self::default()
+        }
+    }
 }
 
 #[repr(C)]
 pub struct ClapPluginLuthierReadouts {
     /// Writes the readings after the last `process` into `*out`; `false`
-    /// before the first one. `[thread-safe]` (atomics plugin-side).
+    /// before the first one, or when `(*out).size` is smaller than the
+    /// plugin's struct. `[thread-safe]` (atomics plugin-side).
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapLuthierReadouts) -> bool,
 }
 

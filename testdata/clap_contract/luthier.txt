@@ -18,9 +18,9 @@ params 10
   #2 id=1002 name="Brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
      text min/default/max: "0 %" / "60 %" / "100 %"
      text_to_value(text(default)) = 0.6
-  #3 id=1003 name="Stiffness" module="String 1" min=0.0 max=0.02 default=0.0005 flags=0x20 value=0.0005
-     text min/default/max: "0.0000" / "0.0005" / "0.0200"
-     text_to_value(text(default)) = 0.0005
+  #3 id=1003 name="Stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
+     text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
+     text_to_value(text(default)) = 0.4
   #4 id=1004 name="Protrusion" module="String 1" min=0.5 max=6.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "0.5 mm" / "2.0 mm" / "6.0 mm"
      text_to_value(text(default)) = 2.0
@@ -39,19 +39,18 @@ params 10
   #9 id=0 name="Output" module="Global" min=-24.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24.0 dB" / "+0.0 dB" / "+12.0 dB"
      text_to_value(text(default)) = 0.0
-state_default 162 bytes
+state_default 159 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a312c22706172616d73223a7b2231303030223a302e302c223130303122
-    3a342e302c2231303032223a302e362c2231303033223a302e303030352c2231
-    303034223a322e302c2231303035223a313530302e302c2231303036223a302e
-    362c2231303038223a302e352c2231303039223a302e32352c2230223a302e30
-    7d7d
-state_after_first_min_last_max 165 bytes
+    3a342e302c2231303032223a302e362c2231303033223a302e342c2231303034
+    223a322e302c2231303035223a313530302e302c2231303036223a302e362c22
+    31303038223a302e352c2231303039223a302e32352c2230223a302e307d7d
+state_after_first_min_last_max 162 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a312c22706172616d73223a7b2231303030223a2d32342e302c22313030
-    31223a342e302c2231303032223a302e362c2231303033223a302e303030352c
-    2231303034223a322e302c2231303035223a313530302e302c2231303036223a
-    302e362c2231303038223a302e352c2231303039223a302e32352c2230223a31
-    322e307d7d
+    31223a342e302c2231303032223a302e362c2231303033223a302e342c223130
+    3034223a322e302c2231303035223a313530302e302c2231303036223a302e36
+    2c2231303038223a302e352c2231303039223a302e32352c2230223a31322e30
+    7d7d
 process(silence) 1
 process(silence) after reset 1

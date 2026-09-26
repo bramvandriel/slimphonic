@@ -1,9 +1,9 @@
 //! Microphones (plan 9), phase-1 form: one fixed Cardioid 15 cm outside
 //! the Rounded outline, facing the hole, Level 0 dB: the body at 0 dB and
 //! the string directs (their bridge forces, plus the Mechanics send) at
-//! -12 dB re the body (phase 1's close-mic simplification; plan 9's
-//! smooth zone law, -18 dB x leak at a distance, arrives with the mic
-//! positions), each delayed by its distance / 343 m/s. Proximity shelf
+//! plan 9's outside value, -18 dB x leak (leak 1 off the Upright; w_in = 0
+//! 15 cm outside), so phase 5's zone law starts from the level approved
+//! here. Each is delayed by its distance / 343 m/s. Proximity shelf
 //! off, dual-mono stereo, a 15 Hz DC blocker on the output. Positions,
 //! patterns and a second mic arrive in phase 5.
 
@@ -15,8 +15,8 @@ pub const SPEED_OF_SOUND: f64 = 343.0;
 const BODY_DISTANCE_M: f64 = 0.65;
 /// Mic to the bridge, where the strings' direct sound starts.
 const DIRECT_DISTANCE_M: f64 = 0.45;
-/// The string directs, re the body's level.
-pub const DIRECT_GAIN_DB: f64 = -12.0;
+/// The string directs outside the cabinet, re the body's level (plan 9).
+pub const DIRECT_GAIN_DB: f64 = -18.0;
 /// DC blocker corner (plan 3).
 const DC_BLOCK_HZ: f64 = 15.0;
 

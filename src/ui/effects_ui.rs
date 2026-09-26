@@ -595,12 +595,14 @@ fn draw_instrument_panel(
         }
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
-            super::luthier_ui::draw_luthier_panel(
-                ui,
-                &handle.controls,
-                track.luthier_readouts(),
-                salt,
-            );
+            let readout = track.luthier_readouts();
+            super::luthier_ui::draw_luthier_panel(ui, &handle.controls, readout, salt);
+            // Keep the readouts live while notes sound, even with the
+            // transport stopped (live MIDI), as the Sampler's playhead does.
+            if readout.is_some_and(|r| r.voices > 0) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
         None => {
             draw_generic_instrument_panel(ui, handle, track, test_note_held);

@@ -72,6 +72,16 @@ pub(crate) enum KnobFormat {
         decimals: usize,
         suffix: &'static str,
     },
+    /// A knob whose raw value is a position the plugin maps to what it
+    /// means (Slim Luthier's Stiffness: 0..1 onto a log B): `show` gives
+    /// the shown text for a raw value (suffix included), `number` the
+    /// bare number manual entry starts from, `from_number` a typed number
+    /// back to the raw value. Linear travel in the raw value.
+    Mapped {
+        show: fn(f32) -> String,
+        number: fn(f32) -> String,
+        from_number: fn(f32) -> f32,
+    },
 }
 
 /// Every host-native volume/pan-style knob, stored in percent-like units.
@@ -93,6 +103,7 @@ impl KnobFormat {
             KnobFormat::StepLabels(labels) => step_label(labels, value).to_string(),
             KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
             KnobFormat::Frequency => format_frequency(value),
+            KnobFormat::Mapped { show, .. } => show(value),
         }
     }
 
@@ -116,6 +127,7 @@ impl KnobFormat {
             // back to the plain step number.
             KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => format!("{:.0}", value.floor()),
             KnobFormat::Frequency => format!("{value:.0}"),
+            KnobFormat::Mapped { number, .. } => number(value),
         }
     }
 
@@ -126,11 +138,15 @@ impl KnobFormat {
             return parse_frequency(text).map(|hz| hz.clamp(min, max));
         }
         let typed: f32 = text.trim().parse().ok()?;
+        if let KnobFormat::Mapped { from_number, .. } = self {
+            return Some(from_number(typed).clamp(min, max));
+        }
         let raw = match self {
             KnobFormat::Percent { hundred_percent_at } => typed / 100.0 * hundred_percent_at,
             KnobFormat::SecondsFromMs => typed * 1000.0,
             KnobFormat::Raw { .. }
             | KnobFormat::LogRaw { .. }
+            | KnobFormat::Mapped { .. }
             | KnobFormat::StepLabels(_)
             | KnobFormat::Steps { .. }
             | KnobFormat::Frequency => typed,

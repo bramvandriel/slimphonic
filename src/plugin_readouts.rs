@@ -38,6 +38,7 @@ pub struct PluginReadouts {
     luthier_max_voices: AtomicU32,
     luthier_budget_used_ns: AtomicF32,
     luthier_budget_ns: AtomicF32,
+    luthier_events_dropped: AtomicU32,
     /// Set by the audio thread when the plugin pushed a parameter event
     /// of its own (a knob dragged in its native GUI); the GUI's parameter
     /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
@@ -77,6 +78,7 @@ pub struct LuthierReadout {
     pub max_voices: u32,
     pub budget_used_ns: f32,
     pub budget_ns: f32,
+    pub events_dropped: u32,
 }
 
 /// The Recorder's status as the GUI reads it — mirrors
@@ -166,6 +168,7 @@ impl PluginReadouts {
             max_voices: self.luthier_max_voices.load(Ordering::Relaxed),
             budget_used_ns: self.luthier_budget_used_ns.get(),
             budget_ns: self.luthier_budget_ns.get(),
+            events_dropped: self.luthier_events_dropped.load(Ordering::Relaxed),
         })
     }
 
@@ -177,6 +180,8 @@ impl PluginReadouts {
                     .store(r.max_voices, Ordering::Relaxed);
                 self.luthier_budget_used_ns.set(r.budget_used_ns);
                 self.luthier_budget_ns.set(r.budget_ns);
+                self.luthier_events_dropped
+                    .store(r.events_dropped, Ordering::Relaxed);
                 self.luthier_present.store(true, Ordering::Release);
             }
             None => self.luthier_present.store(false, Ordering::Release),

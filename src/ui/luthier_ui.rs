@@ -50,6 +50,44 @@ fn raw(decimals: usize, suffix: &'static str) -> KnobFormat {
     KnobFormat::Raw { decimals, suffix }
 }
 
+/// Slim Luthier's Stiffness map (`physmod_core::params::stiffness_from_
+/// knob`, repeated here since the app does not link physmod_core): the
+/// knob position 0..1 onto B at A4, 0 at the bottom, 0.0005 at 40 %,
+/// 0.02 at the top, log in between. Shown in thousandths of B.
+const STIFFNESS_DEFAULT_KNOB: f32 = 0.4;
+const STIFFNESS_DEFAULT_B: f32 = 0.0005;
+const STIFFNESS_MAX_B: f32 = 0.02;
+
+fn stiffness_span() -> f32 {
+    (STIFFNESS_MAX_B / STIFFNESS_DEFAULT_B).ln() / (1.0 - STIFFNESS_DEFAULT_KNOB)
+}
+
+fn stiffness_b(t: f32) -> f32 {
+    if t <= 0.0 {
+        0.0
+    } else {
+        STIFFNESS_DEFAULT_B * (stiffness_span() * (t.min(1.0) - STIFFNESS_DEFAULT_KNOB)).exp()
+    }
+}
+
+fn stiffness_number(t: f32) -> String {
+    format!("{:.3}", stiffness_b(t) * 1e3)
+}
+
+fn stiffness_show(t: f32) -> String {
+    format!("{} x1e-3", stiffness_number(t))
+}
+
+/// A typed B in thousandths back to the knob position.
+fn stiffness_position(thousandths: f32) -> f32 {
+    let b = thousandths * 1e-3;
+    if b <= 0.0 {
+        0.0
+    } else {
+        ((b / STIFFNESS_DEFAULT_B).ln() / stiffness_span() + STIFFNESS_DEFAULT_KNOB).clamp(0.0, 1.0)
+    }
+}
+
 const STRING_KNOBS: [Knob; 4] = [
     Knob {
         param: "Tuning",
@@ -79,7 +117,11 @@ const STRING_KNOBS: [Knob; 4] = [
         param: "Stiffness",
         label: "Stiffness",
         size: KnobSize::L,
-        format: |_| raw(4, ""),
+        format: |_| KnobFormat::Mapped {
+            show: stiffness_show,
+            number: stiffness_number,
+            from_number: stiffness_position,
+        },
         centered: false,
     },
 ];
@@ -355,7 +397,7 @@ mod tests {
             ("Tuning", -24.0, 24.0, 0.0),
             ("Damping", 0.2, 30.0, 4.0),
             ("Brightness", 0.0, 1.0, 0.6),
-            ("Stiffness", 0.0, 0.02, 0.0005),
+            ("Stiffness", 0.0, 1.0, 0.4),
             ("Protrusion", 0.5, 6.0, 2.0),
             ("Pick stiffness", 200.0, 5000.0, 1500.0),
             ("Dynamics", 0.0, 1.0, 0.6),
@@ -409,8 +451,21 @@ mod tests {
             max_voices: 16,
             budget_used_ns: 1_500.0,
             budget_ns: 1_200.0,
+            events_dropped: 0,
         };
         assert_eq!(laid_out_size(900.0, None), laid_out_size(900.0, Some(r)));
+    }
+
+    /// The panel's copy of the plugin's Stiffness map: the numbers the
+    /// plugin's own text shows (its contract golden) and a round trip.
+    #[test]
+    fn stiffness_knob_reads_b_in_thousandths() {
+        assert_eq!(stiffness_show(0.0), "0.000 x1e-3");
+        assert_eq!(stiffness_show(0.4), "0.500 x1e-3");
+        assert_eq!(stiffness_show(1.0), "20.000 x1e-3");
+        for t in [0.1, 0.4, 0.8] {
+            assert!((stiffness_position(stiffness_b(t) * 1e3) - t).abs() < 1e-4);
+        }
     }
 
     #[test]
@@ -420,6 +475,7 @@ mod tests {
             max_voices: 16,
             budget_used_ns: 600.0,
             budget_ns: 1_200.0,
+            events_dropped: 0,
         };
         let (voices, budget, fraction) = readout_lines(Some(r));
         assert_eq!(voices, "voices 3/16");

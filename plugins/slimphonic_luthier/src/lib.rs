@@ -65,6 +65,7 @@ struct Shared {
     runaway_voices: AtomicU32,
     network_resets: AtomicU32,
     fdtd_fallbacks: AtomicU32,
+    events_dropped: AtomicU32,
 }
 
 impl Shared {
@@ -95,6 +96,8 @@ impl Shared {
             .store(r.engine.network_resets, Ordering::Relaxed);
         self.fdtd_fallbacks
             .store(r.engine.fdtd_fallbacks, Ordering::Relaxed);
+        self.events_dropped
+            .store(r.events_dropped, Ordering::Relaxed);
         self.readouts_valid.store(true, Ordering::Release);
     }
 }
@@ -151,6 +154,7 @@ impl PluginInstance {
                 runaway_voices: AtomicU32::new(0),
                 network_resets: AtomicU32::new(0),
                 fdtd_fallbacks: AtomicU32::new(0),
+                events_dropped: AtomicU32::new(0),
             },
             audio: UnsafeCell::new(AudioState {
                 applied: std::array::from_fn(|i| instrument.params().0[i]),
@@ -302,13 +306,19 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
     }
 
-    if proc.audio_outputs_count == 0 || frame_count == 0 {
+    let no_output = proc.audio_outputs_count == 0
+        || frame_count == 0
+        || (*proc.audio_outputs).channel_count < 2
+        || (*proc.audio_outputs).data32.is_null();
+    if no_output {
+        // Nothing to render into: apply this block's events now (a
+        // zero-length process does), so they are not replayed at stale
+        // offsets inside the next block.
+        audio.instrument.process(&mut [], &mut []);
+        shared.publish(&audio.instrument);
         return CLAP_PROCESS_CONTINUE;
     }
     let output = &mut *proc.audio_outputs;
-    if output.channel_count < 2 || output.data32.is_null() {
-        return CLAP_PROCESS_CONTINUE;
-    }
     let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
     let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
     audio.instrument.process(out_l, out_r);
@@ -428,11 +438,15 @@ unsafe extern "C" fn readouts_get(
     out: *mut ClapLuthierReadouts,
 ) -> bool {
     let shared = &shared_of(plugin).shared;
-    if out.is_null() || !shared.readouts_valid.load(Ordering::Acquire) {
+    if out.is_null()
+        || ((*out).size as usize) < std::mem::size_of::<ClapLuthierReadouts>()
+        || !shared.readouts_valid.load(Ordering::Acquire)
+    {
         return false;
     }
     let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
     *out = ClapLuthierReadouts {
+        size: std::mem::size_of::<ClapLuthierReadouts>() as u32,
         voices: shared.voices.load(Ordering::Relaxed),
         max_voices: POLYPHONY as u32,
         budget_used_ns: f(&shared.budget_used_ns),
@@ -440,6 +454,7 @@ unsafe extern "C" fn readouts_get(
         runaway_voices: shared.runaway_voices.load(Ordering::Relaxed),
         network_resets: shared.network_resets.load(Ordering::Relaxed),
         fdtd_fallbacks: shared.fdtd_fallbacks.load(Ordering::Relaxed),
+        events_dropped: shared.events_dropped.load(Ordering::Relaxed),
     };
     true
 }
@@ -598,7 +613,8 @@ fn format_value(id: u32, value: f64) -> Option<String> {
     Some(match id {
         params::TUNING => format!("{value:+.2} st"),
         params::DAMPING => format!("{value:.2} s"),
-        params::STIFFNESS => format!("{value:.4}"),
+        // B itself, in thousandths, not the knob position.
+        params::STIFFNESS => format!("{:.3} x1e-3", params::stiffness_from_knob(value) * 1e3),
         params::PROTRUSION => format!("{value:.1} mm"),
         params::PICK_STIFFNESS => format!("{value:.0} N/m"),
         params::OUTPUT => format!("{value:+.1} dB"),
@@ -634,6 +650,9 @@ unsafe extern "C" fn params_text_to_value(
     let Some(spec) = params::spec(param_id) else {
         return false;
     };
+    if text.is_null() || out_value.is_null() {
+        return false;
+    }
     let Ok(text) = CStr::from_ptr(text).to_str() else {
         return false;
     };
@@ -647,6 +666,10 @@ unsafe extern "C" fn params_text_to_value(
     };
     if text.trim_end().ends_with('%') {
         v /= 100.0;
+    }
+    if param_id == params::STIFFNESS {
+        // Typed in B's thousandths, as shown.
+        v = params::stiffness_to_knob(v * 1e-3);
     }
     *out_value = v.clamp(spec.min, spec.max);
     true
@@ -842,8 +865,14 @@ mod tests {
                 .extension::<ClapPluginLuthierReadouts>(CLAP_EXT_LUTHIER_READOUTS)
                 .expect("readouts extension")
         };
-        let mut out = ClapLuthierReadouts::default();
+        let mut small = ClapLuthierReadouts::default();
+        assert!(
+            !unsafe { (ext.get)(plugin.ptr(), &mut small) },
+            "a struct without its size set is refused"
+        );
+        let mut out = ClapLuthierReadouts::for_get();
         assert!(unsafe { (ext.get)(plugin.ptr(), &mut out) });
+        assert_eq!(out.events_dropped, 0);
         assert_eq!(out.voices, 1);
         assert_eq!(out.max_voices, POLYPHONY as u32);
         assert!(out.budget_used_ns > 0.0 && out.budget_used_ns < out.budget_ns);
@@ -863,6 +892,30 @@ mod tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "process allocated");
+    }
+
+    /// A block with no frames (or no outputs) applies its events at
+    /// once instead of leaving them queued: the note it carried sounds
+    /// from the start of the next block, not at a stale offset.
+    #[test]
+    fn a_zero_frame_block_does_not_defer_its_events() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; 0], vec![0.0f32; 0]);
+        plugin.process(None, &mut l, &mut r, &[57]);
+        let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        let onset = l.iter().position(|v| v.abs() > 1e-6);
+        assert!(onset.is_some_and(|i| i < 200), "onset {onset:?}");
+    }
+
+    #[test]
+    fn null_text_pointers_are_refused() {
+        let mut v = 0.0;
+        let text = c"1.0";
+        assert!(!unsafe { params_text_to_value(std::ptr::null(), 0, std::ptr::null(), &mut v) });
+        assert!(!unsafe {
+            params_text_to_value(std::ptr::null(), 0, text.as_ptr(), std::ptr::null_mut())
+        });
     }
 
     #[test]

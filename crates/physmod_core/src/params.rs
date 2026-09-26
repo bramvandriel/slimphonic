@@ -39,6 +39,7 @@ pub const STRING_0: u32 = 1000;
 pub const TUNING: u32 = STRING_0;
 pub const DAMPING: u32 = STRING_0 + 1;
 pub const BRIGHTNESS: u32 = STRING_0 + 2;
+/// A knob position 0..1, not B itself: see [`stiffness_from_knob`].
 pub const STIFFNESS: u32 = STRING_0 + 3;
 pub const PROTRUSION: u32 = STRING_0 + 4;
 pub const PICK_STIFFNESS: u32 = STRING_0 + 5;
@@ -82,8 +83,8 @@ pub const PARAMS: &[ParamSpec] = &[
         id: STIFFNESS,
         name: "Stiffness",
         min: 0.0,
-        max: 0.02,
-        default: 0.0005,
+        max: 1.0,
+        default: STIFFNESS_DEFAULT_KNOB,
         unit: "",
         log: false,
     },
@@ -143,6 +144,34 @@ pub const PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// The Stiffness knob's (inharmonicity B at A4) default position and the
+/// B it reads there, and the top of its range (plan 4.1: 0..0.02).
+pub const STIFFNESS_DEFAULT_KNOB: f64 = 0.4;
+pub const STIFFNESS_DEFAULT_B: f64 = 0.0005;
+pub const STIFFNESS_MAX_B: f64 = 0.02;
+
+/// B at A4 for a Stiffness knob position `t` (0..1). Log above zero, so
+/// the realistic 1e-5..1e-3 range gets most of the travel (linear put it
+/// in the first 5 %): exactly 0 at the bottom, 0.0005 at 40 %, 0.02 at
+/// the top, ~4.3e-5 just above zero.
+pub fn stiffness_from_knob(t: f64) -> f64 {
+    if !t.is_finite() || t <= 0.0 {
+        return 0.0;
+    }
+    let t = t.min(1.0);
+    let span = (STIFFNESS_MAX_B / STIFFNESS_DEFAULT_B).ln() / (1.0 - STIFFNESS_DEFAULT_KNOB);
+    STIFFNESS_DEFAULT_B * (span * (t - STIFFNESS_DEFAULT_KNOB)).exp()
+}
+
+/// The knob position that reads `b` (the inverse; 0 for b <= 0).
+pub fn stiffness_to_knob(b: f64) -> f64 {
+    if !b.is_finite() || b <= 0.0 {
+        return 0.0;
+    }
+    let span = (STIFFNESS_MAX_B / STIFFNESS_DEFAULT_B).ln() / (1.0 - STIFFNESS_DEFAULT_KNOB);
+    ((b / STIFFNESS_DEFAULT_B).ln() / span + STIFFNESS_DEFAULT_KNOB).clamp(0.0, 1.0)
+}
+
 /// Index of `id` in [`PARAMS`].
 pub fn index_of(id: u32) -> Option<usize> {
     PARAMS.iter().position(|p| p.id == id)
@@ -192,5 +221,17 @@ mod tests {
         assert_eq!(v.get(DAMPING), 30.0);
         v.set(DAMPING, f64::NAN);
         assert_eq!(v.get(DAMPING), 30.0);
+    }
+
+    #[test]
+    fn stiffness_map_puts_the_default_at_40_percent_and_round_trips() {
+        assert_eq!(stiffness_from_knob(0.0), 0.0);
+        assert!((stiffness_from_knob(0.4) - 0.0005).abs() < 1e-15);
+        assert!((stiffness_from_knob(1.0) - 0.02).abs() < 1e-12);
+        let low = stiffness_from_knob(1e-9);
+        assert!((4e-5..5e-5).contains(&low), "{low}");
+        for t in [0.05, 0.3, 0.4, 0.77, 1.0] {
+            assert!((stiffness_to_knob(stiffness_from_knob(t)) - t).abs() < 1e-12);
+        }
     }
 }
