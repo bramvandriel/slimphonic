@@ -1703,6 +1703,14 @@ impl Instrument {
                 .sum::<f64>()
     }
 
+    /// What the voices still fading out cost (plan 26 item 10).
+    fn fading_ns(&self) -> f64 {
+        (0..MAX_VOICES)
+            .filter(|&v| self.engine.voice_fading(v))
+            .map(|v| self.voices[v].cost_ns)
+            .sum()
+    }
+
     fn start_note(&mut self, key: u8, channel: i16, note_id: Option<i32>, velocity: f64) {
         // One string per key: re-plucking a sounding key stops it first.
         for v in 0..MAX_VOICES {
@@ -2051,7 +2059,10 @@ impl Instrument {
         self.background.flush_denormals();
         self.readouts.voices = self.live_voices().count();
         self.readouts.voice_cap = self.voice_cap();
-        self.readouts.budget_used_ns = self.budget_used();
+        // The bar shows the load, fading voices included; stealing
+        // judges live voices only (a fading one frees itself within 5 ms,
+        // and counting it there made each note-on steal one more).
+        self.readouts.budget_used_ns = self.budget_used() + self.fading_ns();
         self.readouts.budget_ns = self.budget_ns();
         self.readouts.engine = self.engine.stats();
         self.maybe_sleep(block_peak);

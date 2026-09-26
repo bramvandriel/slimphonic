@@ -785,6 +785,18 @@ fn plucks(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[Effe
     }
 }
 
+/// A note every 320 blocks (1.7 s) over 24 keys, each released after 8: with
+/// Sustain on, released voices pile up until they retire.
+fn arpeggio(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    let key = |b: usize| 40 + ((b / 320) % 24) as u8 * 2;
+    if block.is_multiple_of(320) {
+        synth.note_on_at(key(block), 90, 0);
+    }
+    if block % 320 == 8 {
+        synth.note_off_at(key(block), 0);
+    }
+}
+
 /// One four-note pluck at block 0, released at block 20, then nothing:
 /// the released voices' tails and what runs once they are gone.
 fn one_pluck(block: usize, synth: &mut dyn crate::instrument::Instrument, c: &[EffectControl]) {
@@ -841,6 +853,7 @@ const LUTHIER_SCENARIOS: &[LuthierScenario] = &[
     ("idle", &[], no_notes),
     ("one pluck + tail", &[], one_pluck),
     ("plucks", &[], plucks),
+    ("arpeggio, Sustain on", &[("Sustain", 1.0)], arpeggio),
     ("16 held Eco", &[("Damping", 30.0)], chord16),
     ("16 held High", &[("Damping", 30.0), ("Tier", 1.0)], chord16),
     ("8 held Damping moving", &[], chord8_damping),

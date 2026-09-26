@@ -865,30 +865,34 @@ fn high_pass_20hz(x: &[f32]) -> Vec<f32> {
     y.into_iter().map(|v| v as f32).collect()
 }
 
-/// Retiring a damped voice makes no sound (the phase-2a review's release
-/// knock): the voice retires only once its ringing is 80 dB down on
-/// the note's peak, and its pad's static load on the bridge is handed to
+/// Retiring a released voice makes no sound (the phase-2a review's
+/// release knock): the voice retires only once its ringing is 80 dB down
+/// on the note's peak, and a pad's static load on the bridge is handed to
 /// the node, which lets it go over seconds. After the retirement nothing
 /// in the audible band stands more than 6 dB above the envelope just
-/// before it, and nothing exceeds -60 dB re the peak.
+/// before it, and nothing exceeds -60 dB re the peak. An undamped one
+/// (Sustain) retires the same way (plan 26 item 10), no longer ringing on
+/// to 1e-14 J.
 #[test]
-fn retiring_a_damped_voice_is_silent() {
-    let cases: [(&str, u8, f64); 3] = [
-        ("pick A3", 57, 0.0),
-        ("hammer E2", 40, 2.0),
-        ("bow A3", 57, 3.0),
+fn retiring_a_released_voice_is_silent() {
+    let cases: [(&str, u8, f64, f64); 4] = [
+        ("pick A3", 57, 0.0, 0.0),
+        ("hammer E2", 40, 2.0, 0.0),
+        ("bow A3", 57, 3.0, 0.0),
+        ("sustained pick A3", 57, 0.0, 1.0),
     ];
     let mut failures = Vec::new();
-    for (name, key, exciter) in cases {
+    for (name, key, exciter, sustain) in cases {
         let mut inst = Instrument::new();
         inst.set_param_now(params::EXCITER, exciter);
+        inst.set_param_now(params::SUSTAIN, sustain);
         inst.set_param_now(params::MECHANICS, 0.0);
         inst.activate(FS, 256);
         inst.note_on(key, V100, 0);
         let mut out = render(&mut inst, 24_000);
         inst.note_off(key, 0);
         let mut retired = None;
-        for block in 0..(6.0 * FS / 256.0) as usize {
+        for block in 0..(8.0 * FS / 256.0) as usize {
             out.extend(render(&mut inst, 256));
             if retired.is_none() && inst.readouts().voices == 0 {
                 retired = Some(24_000 + (block + 1) * 256);

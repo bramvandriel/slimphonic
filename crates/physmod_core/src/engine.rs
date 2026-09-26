@@ -30,15 +30,19 @@ use crate::waveguide_string::{Contact, Termination, WaveguideString};
 /// the `u32` onsets mask).
 pub const MAX_VOICES: usize = 32;
 pub const MAX_STRINGS: usize = 3;
-/// A released voice whose strings hold less than this is retired (J).
+/// A released voice whose strings hold less than this is retired (J),
+/// whatever its peak.
 const SILENCE_J: f64 = 1e-14;
-/// A damped voice has rung out once the ringing power its strings send
-/// into the bridge (their incoming waves, DC-blocked: a pad's static
-/// deflection holds a constant wave there) has stayed below this fraction
-/// of the note's loudest guard block for `SETTLED_BLOCKS` blocks in a row
-/// (~20 ms, a period of the lowest string). -80 dB, because a pluck's
-/// loudest block is its attack, far above its ring: at -60 dB a pick A3
-/// still sounded at -48 dB re its peak when freed.
+/// A released voice, damped or not (Sustain, the pedal), has rung out
+/// once the ringing power its strings send into the bridge (their
+/// incoming waves, DC-blocked: a pad's static deflection holds a constant
+/// wave there) has stayed below this fraction of the note's loudest guard
+/// block for `SETTLED_BLOCKS` blocks in a row (~20 ms, a period of the
+/// lowest string): Bram's "-60 dB re the voice's own peak" (plan 26
+/// item 10), as heard. -80 dB of bridge power, because a pluck's loudest
+/// block is its attack, far above its ring: at -60 dB a pick A3 still
+/// sounded at -48 dB re its peak when freed. Undamped released voices
+/// used to ring on, fully priced, down to `SILENCE_J` (~7 s).
 const RUNG_OUT_POWER: f64 = 1e-8;
 const SETTLED_BLOCKS: u16 = 30;
 /// A retired damped voice's static load on the bridge (its pad holds the
@@ -940,12 +944,13 @@ impl Engine {
         }
     }
 
-    /// Frees a rung-out damped voice without a sound: its strings' force on
-    /// the bridge (2 R v of their incoming waves; with the ringing 80 dB
-    /// down that is the pad's static load) moves to the node's bias, which
+    /// Frees a rung-out released voice without a sound: its strings' force
+    /// on the bridge (2 R v of their incoming waves; with the ringing 80 dB
+    /// down that is a pad's static load, or ~0 undamped) moves to the
+    /// node's bias, which
     /// lets go slowly. The incoming wave itself, not a low-passed estimate:
     /// the estimate's lag left a step at -88 dB re the note's peak.
-    fn retire_damped(&mut self, voice: usize) {
+    fn retire_rung_out(&mut self, voice: usize) {
         let (dp, dq) = (self.d_primary, self.d_secondary);
         for slot in &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
             if !slot.active || slot.model != StringModel::Waveguide {
@@ -1488,9 +1493,6 @@ impl Engine {
             let slots = &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS];
             let stored: f64 = slots.iter().filter(|s| s.active).map(|s| s.energy()).sum();
             let exciting = slots.iter().any(|s| s.active && s.exciter.is_active());
-            let damped = slots
-                .iter()
-                .any(|s| s.active && s.damper[0].is_some_and(|d| d.is_pressed()));
             // A fading voice is being scaled down on purpose (and ends in
             // a few ms): only non-finite energy counts there.
             let tripped = if self.voice_fade[voice] > 0 {
@@ -1500,7 +1502,7 @@ impl Engine {
             };
             let ring = std::mem::take(&mut self.ring_power[voice]);
             self.ring_peak[voice] = self.ring_peak[voice].max(ring);
-            let quiet = damped && ring <= RUNG_OUT_POWER * self.ring_peak[voice];
+            let quiet = ring <= RUNG_OUT_POWER * self.ring_peak[voice];
             self.quiet_blocks[voice] = if quiet {
                 self.quiet_blocks[voice].saturating_add(1)
             } else {
@@ -1508,20 +1510,21 @@ impl Engine {
             };
             // A trip fades the voice out over the steal fade (plan 5); a
             // non-finite one can't be faded and is cut, as is a released
-            // voice that has rung out. A damped one has rung out once its
-            // ringing is 80 dB down; its static load on the bridge then
-            // moves to the node's bias (`retire_damped`).
+            // voice that has rung out. A released one (damped or not) has
+            // rung out once its ringing is 80 dB down; a pad's static load
+            // on the bridge then moves to the node's bias
+            // (`retire_rung_out`).
             let released = self.voice_released[voice] && !exciting;
             let rung_out = released && stored < SILENCE_J;
-            let damped_out = released
+            let settled = released
                 && self.voice_fade[voice] == 0
                 && self.quiet_blocks[voice] >= SETTLED_BLOCKS;
             if tripped && stored.is_finite() {
                 self.fade_voice(voice);
             } else if tripped || rung_out {
                 self.kill_voice(voice);
-            } else if damped_out {
-                self.retire_damped(voice);
+            } else if settled {
+                self.retire_rung_out(voice);
             }
         }
     }
