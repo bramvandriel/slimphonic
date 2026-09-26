@@ -108,27 +108,32 @@ enum PreviewSource {
 }
 
 /// The Browser's one-shot sample-audition voice, independent of the
-/// song's tracks and transport. The GUI publishes `source` and flips
-/// `playing`.
+/// song's tracks and transport. The GUI publishes `source` and sets
+/// `playing_generation`.
 pub struct PreviewPlayer {
-    /// The source, tagged with the `generation` it was published under.
+    /// The source, tagged with the generation it was published under.
     source: Published<(u64, Option<PreviewSource>)>,
-    /// The latest published generation. Until the audio thread has
-    /// installed that one, it plays nothing and never clears `playing`
-    /// (which belongs to the newer source).
-    generation: AtomicU64,
+    /// The generation that should play (the latest published one), or
+    /// `PREVIEW_STOPPED`. The audio thread plays its installed source only
+    /// while this names it, so it plays nothing until it has installed
+    /// the latest one, and it stops a finished source by compare-exchange
+    /// from that source's generation: a newer source published meanwhile
+    /// is never stopped by the old one finishing.
+    playing_generation: AtomicU64,
     /// Reset by the audio thread whenever it installs a new source.
     position_frames: AtomicU64,
-    playing: AtomicBool,
 }
+
+/// `PreviewPlayer::playing_generation` with nothing to play; generations
+/// count up from 1.
+const PREVIEW_STOPPED: u64 = 0;
 
 impl PreviewPlayer {
     fn new() -> Self {
         Self {
             source: Published::new((0, None)),
-            generation: AtomicU64::new(0),
+            playing_generation: AtomicU64::new(PREVIEW_STOPPED),
             position_frames: AtomicU64::new(0),
-            playing: AtomicBool::new(false),
         }
     }
 
@@ -155,10 +160,27 @@ impl PreviewPlayer {
                 old.cancel();
             }
             *generation += 1;
-            self.generation.store(*generation, Ordering::Release);
+            self.playing_generation.store(
+                if playing {
+                    *generation
+                } else {
+                    PREVIEW_STOPPED
+                },
+                Ordering::Release,
+            );
             *source = next;
         });
-        self.playing.store(playing, Ordering::Relaxed);
+    }
+
+    /// Audio thread: stops the source published as `generation`, unless a
+    /// newer one replaced it since.
+    fn finish(&self, generation: u64) {
+        let _ = self.playing_generation.compare_exchange(
+            generation,
+            PREVIEW_STOPPED,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
     }
 
     /// Audio-thread side: adds the next block of the preview into `output`
@@ -168,14 +190,14 @@ impl PreviewPlayer {
         if self.source.refresh() {
             self.position_frames.store(0, Ordering::Relaxed);
         }
-        if channels == 0 || !self.playing.load(Ordering::Relaxed) {
+        if channels == 0 {
             return;
         }
         let Some(guard) = self.source.current() else {
             return;
         };
         let (generation, source) = &**guard;
-        if *generation != self.generation.load(Ordering::Acquire) {
+        if *generation != self.playing_generation.load(Ordering::Acquire) {
             return;
         }
         let frame_count = output.len() / channels;
@@ -220,8 +242,56 @@ impl PreviewPlayer {
             }
         }
         if finished {
-            self.playing.store(false, Ordering::Relaxed);
+            self.finish(*generation);
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_player_tests {
+    use super::*;
+
+    fn buffer(frames: usize, value: f32) -> Arc<AudioBuffer> {
+        Arc::new(AudioBuffer {
+            samples: vec![value; frames * 2],
+            frames,
+        })
+    }
+
+    fn render(player: &PreviewPlayer) -> Vec<f32> {
+        let mut out = vec![0.0f32; 64 * 2];
+        player.process_into(&mut out, 2);
+        out
+    }
+
+    /// The old source finishing after a new one was published (between
+    /// the audio thread's generation check and its stop) leaves the new
+    /// one playing.
+    #[test]
+    fn a_finishing_source_never_stops_its_replacement() {
+        let player = PreviewPlayer::new();
+        player.play(buffer(64, 0.25));
+        assert_eq!(render(&player)[0], 0.25);
+        let (old_generation, _) = **player.source.current().unwrap();
+
+        player.play(buffer(1_000, 0.5));
+        player.finish(old_generation);
+        assert_eq!(render(&player)[0], 0.5, "the new preview still plays");
+
+        let (generation, _) = **player.source.current().unwrap();
+        player.finish(generation);
+        assert_eq!(render(&player)[0], 0.0, "its own finish stops it");
+    }
+
+    #[test]
+    fn a_preview_stops_once_played_through() {
+        let player = PreviewPlayer::new();
+        player.play(buffer(100, 0.25));
+        assert_eq!(render(&player)[127], 0.25);
+        let second = render(&player);
+        assert_eq!(second[2 * 35], 0.25);
+        assert_eq!(second[2 * 36], 0.0, "past the end");
+        assert!(render(&player).iter().all(|&s| s == 0.0), "stopped");
     }
 }
 
