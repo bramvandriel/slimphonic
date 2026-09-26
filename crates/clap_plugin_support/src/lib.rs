@@ -13,6 +13,8 @@
 //! - [`save_f64_params`]/[`load_f64_params`] and
 //!   [`Instance::f64_state_ext`]: magic, version, then one f64 per
 //!   parameter;
+//! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
+//!   state;
 //! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`.
 //!
 //! Every callback here is wrapped in `clap_abi::ffi_guard`, as the
@@ -20,6 +22,7 @@
 
 mod entry;
 mod instance;
+mod main_thread;
 mod params;
 mod state;
 mod stream;
@@ -30,6 +33,7 @@ pub use entry::{
     returns_true, PluginInfo,
 };
 pub use instance::Instance;
+pub use main_thread::MainThreadCell;
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
 pub use state::{load_f64_params, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};

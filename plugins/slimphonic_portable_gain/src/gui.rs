@@ -80,10 +80,9 @@ fn window_settings() -> egui_baseview::EguiWindowSettings {
 
 /// The plugin's `clap.gui` state. Only from the `clap.gui` callbacks below,
 /// which CLAP runs on the main thread, one at a time (see
-/// `PluginInstance`'s `Sync` argument), and only once per call.
-#[allow(clippy::mut_from_ref)]
+/// `MainThreadCell`), and only once per call.
 unsafe fn gui_of<'a>(plugin: *const ClapPlugin) -> &'a mut Option<GuiState> {
-    &mut *crate::shared_of(plugin).gui.get()
+    crate::Plugin::shared_of(plugin).gui.get()
 }
 
 unsafe extern "C" fn is_api_supported(
@@ -205,7 +204,7 @@ unsafe extern "C" fn set_parent(plugin: *const ClapPlugin, window: *const ClapWi
         let Some(gui) = gui_of(plugin).as_mut() else {
             return false;
         };
-        let shared = &crate::shared_of(plugin).shared;
+        let shared = crate::Plugin::shared_of(plugin);
 
         let parent = ClapParentWindow {
             window_id: window.handle,

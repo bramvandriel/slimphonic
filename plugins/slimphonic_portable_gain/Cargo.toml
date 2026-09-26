@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 waveshaping = { path = "../../crates/waveshaping" }
 biquad = { path = "../../crates/biquad" }
 clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 
 # Experiment-only: this plugin carries its own native GUI (see src/lib.rs),
 # a scoped exception to the no-second-GUI-toolkit rule.
