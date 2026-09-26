@@ -63,77 +63,128 @@ pub struct AudioEngine {
     /// report what Default resolves to.
     pub buffer_size_frames: Option<u32>,
     /// Frames per callback as actually observed; zero until the first
-    /// callback.
+    /// callback. Fresh per stream (see `rebuild_stream`).
     observed_buffer_frames: Arc<AtomicU32>,
-    playing: Arc<AtomicBool>,
-    playhead_samples: Arc<AtomicU64>,
-    tempo_bpm_bits: Arc<AtomicU32>,
-    time_sig_num: Arc<AtomicU32>,
-    time_sig_den: Arc<AtomicU32>,
+    /// Everything the GUI and the callback share, kept across stream
+    /// rebuilds.
+    shared: Arc<EngineShared>,
+    /// Master insert chain, run once on the summed mix: the same `Arc` as
+    /// `shared.master_effects`, public for the GUI.
+    pub master_effects: Arc<EffectChain>,
+}
+
+/// The transport, master and meter state the GUI (`AudioEngine`) and the
+/// audio callback (`mix_callback`) share: plain atomics the GUI writes
+/// and the callback reads (or the other way round for meters), plus the
+/// `Published` lists. One `Arc` for the whole set, kept across stream
+/// rebuilds.
+pub(crate) struct EngineShared {
+    playing: AtomicBool,
+    playhead_samples: AtomicU64,
+    tempo_bpm: AtomicF32,
+    time_sig_num: AtomicU32,
+    time_sig_den: AtomicU32,
     /// Where playback wraps, in beats — the GUI pushes the song's length
     /// here every frame.
-    loop_length_beats_bits: Arc<AtomicU32>,
+    loop_length_beats: AtomicF32,
     /// Master hard-clip oversampling factor (1/2/4/8, see `oversampling`).
-    oversampling_factor_bits: Arc<AtomicU32>,
+    oversampling_factor: AtomicU32,
     /// The highest per-block share of the real-time budget since the GUI
     /// last took it, 0..100 (past 100 on an overrun). A peak, not the
     /// latest block, so a one-block spike between two GUI frames still
     /// shows; the GUI adds peak-hold on top.
-    cpu_load: Arc<AtomicF32>,
-    master_volume_bits: Arc<AtomicU32>,
-    master_pan_bits: Arc<AtomicU32>,
+    cpu_load: AtomicF32,
+    master_volume: AtomicF32,
+    master_pan: AtomicF32,
     /// Master peak level in dBFS, post hard-clip (combined, both
     /// channels) -- feeds the loudness chart.
-    master_level_dbfs_bits: Arc<AtomicU32>,
+    master_level_dbfs: AtomicF32,
     /// Master peak level in dBFS, post hard-clip, split by channel --
     /// feeds the Mixer's Master Pan (left) and Gain (right) VU discs, the
     /// same treatment `TrackHandle::level_l_dbfs_bits` gives every track.
-    master_level_l_dbfs_bits: Arc<AtomicU32>,
-    master_level_r_dbfs_bits: Arc<AtomicU32>,
+    master_level_l_dbfs: AtomicF32,
+    master_level_r_dbfs: AtomicF32,
     /// Master momentary LUFS and dB(A), from the same block.
-    master_level_lufs_bits: Arc<AtomicU32>,
-    master_level_dba_bits: Arc<AtomicU32>,
-    tracks: Arc<Published<Vec<Arc<TrackHandle>>>>,
+    master_level_lufs: AtomicF32,
+    master_level_dba: AtomicF32,
+    tracks: Published<Vec<Arc<TrackHandle>>>,
     /// Master insert chain, run once on the summed mix.
-    pub master_effects: Arc<EffectChain>,
+    master_effects: Arc<EffectChain>,
     /// Track-bound automation, evaluated once per block against the
     /// playhead.
-    automation_tracks: Arc<Published<Vec<crate::automation::PlacedAutomationTrack>>>,
+    automation_tracks: Published<Vec<crate::automation::PlacedAutomationTrack>>,
     /// Clip-bound automation lanes, emitted as MIDI CC/pitch bend to the
     /// named track's instrument (see `PlacedMidiAutomation`).
-    midi_automation: Arc<Published<Vec<crate::automation::PlacedMidiAutomation>>>,
+    midi_automation: Published<Vec<crate::automation::PlacedMidiAutomation>>,
     /// A pending Stop/seek position (`NO_SEEK` for none), applied by the
     /// callback itself so `playhead_samples` has exactly one writer.
-    pending_seek: Arc<AtomicU64>,
+    pending_seek: AtomicU64,
     /// Incremented per callback; the GUI watchdog rebuilds the stream if
     /// it stops moving (an unrecovered ALSA underrun, observed live).
-    heartbeat: Arc<AtomicU64>,
-    dropouts: Arc<DropoutCounters>,
+    heartbeat: AtomicU64,
+    dropouts: DropoutCounters,
     /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
     /// instrument to be reset; the callback resets each track whose
     /// `TrackHandle::reset_applied` is behind, at its next block, on the
     /// audio thread (`apply_reset`).
-    reset_generation: Arc<AtomicU64>,
+    reset_generation: AtomicU64,
     /// The Browser's sample-audition voice.
-    preview: Arc<PreviewPlayer>,
+    preview: PreviewPlayer,
     /// Whether the top bar's metronome toggle is on -- clicked on every
     /// beat while playing (`mix_callback`'s own scan), independent of
     /// the count-in below.
-    metronome_enabled: Arc<AtomicBool>,
+    metronome_enabled: AtomicBool,
     /// A pre-roll count-in in progress: nonzero while one bar's worth of
     /// samples remain (see `start_count_in`). `playing` stays `false`
     /// throughout, so nothing else (note scheduling, playhead advance,
     /// recording) starts early; only the click itself sounds.
-    count_in_target_samples: Arc<AtomicU32>,
-    count_in_elapsed_samples: Arc<AtomicU32>,
+    count_in_target_samples: AtomicU32,
+    count_in_elapsed_samples: AtomicU32,
     /// Set once by the callback when a count-in finishes; the GUI polls
     /// and clears it (`take_count_in_finished`), then starts playback for
     /// real.
-    count_in_finished: Arc<AtomicBool>,
+    count_in_finished: AtomicBool,
     /// Set by the callback after `REBUILD_AFTER_CONSECUTIVE_PANICS`
     /// panicking blocks in a row; the GUI watchdog rebuilds the stream
     /// (`take_needs_rebuild`), which recreates all of the callback's state.
-    needs_rebuild: Arc<AtomicBool>,
+    needs_rebuild: AtomicBool,
+}
+
+impl EngineShared {
+    /// A stopped transport at 120 bpm, 4/4, no tracks.
+    fn new(oversampling_factor: u32) -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            playhead_samples: AtomicU64::new(0),
+            tempo_bpm: AtomicF32::new(120.0),
+            time_sig_num: AtomicU32::new(4),
+            time_sig_den: AtomicU32::new(4),
+            loop_length_beats: AtomicF32::new(total_beats(4)),
+            oversampling_factor: AtomicU32::new(oversampling_factor),
+            cpu_load: AtomicF32::new(0.0),
+            master_volume: AtomicF32::new(100.0),
+            master_pan: AtomicF32::new(50.0),
+            master_level_dbfs: AtomicF32::new(f32::NEG_INFINITY),
+            master_level_l_dbfs: AtomicF32::new(f32::NEG_INFINITY),
+            master_level_r_dbfs: AtomicF32::new(f32::NEG_INFINITY),
+            master_level_lufs: AtomicF32::new(f32::NEG_INFINITY),
+            master_level_dba: AtomicF32::new(f32::NEG_INFINITY),
+            tracks: Published::new(Vec::new()),
+            master_effects: Arc::new(EffectChain::new()),
+            automation_tracks: Published::new(Vec::new()),
+            midi_automation: Published::new(Vec::new()),
+            pending_seek: AtomicU64::new(NO_SEEK),
+            heartbeat: AtomicU64::new(0),
+            dropouts: DropoutCounters::default(),
+            reset_generation: AtomicU64::new(0),
+            preview: PreviewPlayer::new(),
+            metronome_enabled: AtomicBool::new(false),
+            count_in_target_samples: AtomicU32::new(0),
+            count_in_elapsed_samples: AtomicU32::new(0),
+            count_in_finished: AtomicBool::new(false),
+            needs_rebuild: AtomicBool::new(false),
+        }
+    }
 }
 
 impl AudioEngine {
@@ -154,39 +205,8 @@ impl AudioEngine {
             device.name().unwrap_or_else(|_| "<unknown>".to_string())
         );
 
-        let playing = Arc::new(AtomicBool::new(false));
-        let playhead_samples = Arc::new(AtomicU64::new(0));
-        let tempo_bpm_bits = Arc::new(AtomicU32::new(120f32.to_bits()));
-        let time_sig_num = Arc::new(AtomicU32::new(4));
-        let time_sig_den = Arc::new(AtomicU32::new(4));
-        let loop_length_beats_bits = Arc::new(AtomicU32::new(total_beats(4).to_bits()));
-        let oversampling_factor_bits =
-            Arc::new(AtomicU32::new(default_oversampling_factor(target_rate)));
-        let cpu_load = Arc::new(AtomicF32::new(0.0));
-        let master_volume_bits = Arc::new(AtomicU32::new(100f32.to_bits()));
-        let master_pan_bits = Arc::new(AtomicU32::new(50f32.to_bits()));
-        let master_level_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-        let master_level_l_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-        let master_level_r_dbfs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-        let master_level_lufs_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-        let master_level_dba_bits = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-        let tracks: Arc<Published<Vec<Arc<TrackHandle>>>> = Arc::new(Published::new(Vec::new()));
-        let master_effects = Arc::new(EffectChain::new());
+        let shared = Arc::new(EngineShared::new(default_oversampling_factor(target_rate)));
         let observed_buffer_frames = Arc::new(AtomicU32::new(0));
-        let automation_tracks: Arc<Published<Vec<crate::automation::PlacedAutomationTrack>>> =
-            Arc::new(Published::new(Vec::new()));
-        let midi_automation: Arc<Published<Vec<crate::automation::PlacedMidiAutomation>>> =
-            Arc::new(Published::new(Vec::new()));
-        let pending_seek = Arc::new(AtomicU64::new(NO_SEEK));
-        let heartbeat = Arc::new(AtomicU64::new(0));
-        let dropouts = Arc::new(DropoutCounters::default());
-        let reset_generation = Arc::new(AtomicU64::new(0));
-        let preview = Arc::new(PreviewPlayer::new());
-        let metronome_enabled = Arc::new(AtomicBool::new(false));
-        let count_in_target_samples = Arc::new(AtomicU32::new(0));
-        let count_in_elapsed_samples = Arc::new(AtomicU32::new(0));
-        let needs_rebuild = Arc::new(AtomicBool::new(false));
-        let count_in_finished = Arc::new(AtomicBool::new(false));
 
         // 512 frames by default: responsive, and clear of the sizes that
         // crackle.
@@ -195,36 +215,8 @@ impl AudioEngine {
             &range,
             target_rate,
             Some(512),
-            playing.clone(),
-            playhead_samples.clone(),
-            tempo_bpm_bits.clone(),
-            time_sig_num.clone(),
-            time_sig_den.clone(),
-            loop_length_beats_bits.clone(),
-            oversampling_factor_bits.clone(),
-            cpu_load.clone(),
-            master_volume_bits.clone(),
-            master_pan_bits.clone(),
-            master_level_dbfs_bits.clone(),
-            master_level_l_dbfs_bits.clone(),
-            master_level_r_dbfs_bits.clone(),
-            master_level_lufs_bits.clone(),
-            master_level_dba_bits.clone(),
-            tracks.clone(),
-            master_effects.clone(),
+            shared.clone(),
             observed_buffer_frames.clone(),
-            automation_tracks.clone(),
-            midi_automation.clone(),
-            heartbeat.clone(),
-            dropouts.clone(),
-            reset_generation.clone(),
-            pending_seek.clone(),
-            preview.clone(),
-            metronome_enabled.clone(),
-            count_in_target_samples.clone(),
-            count_in_elapsed_samples.clone(),
-            count_in_finished.clone(),
-            needs_rebuild.clone(),
         )?;
 
         Ok(Self {
@@ -234,79 +226,54 @@ impl AudioEngine {
             sample_rate_max: max_rate,
             buffer_size_frames: Some(512),
             observed_buffer_frames,
-            playing,
-            playhead_samples,
-            tempo_bpm_bits,
-            time_sig_num,
-            time_sig_den,
-            loop_length_beats_bits,
-            oversampling_factor_bits,
-            cpu_load,
-            master_volume_bits,
-            master_pan_bits,
-            master_level_dbfs_bits,
-            master_level_l_dbfs_bits,
-            master_level_r_dbfs_bits,
-            master_level_lufs_bits,
-            master_level_dba_bits,
-            tracks,
-            master_effects,
-            automation_tracks,
-            midi_automation,
-            pending_seek,
-            heartbeat,
-            dropouts,
-            reset_generation,
-            preview,
-            metronome_enabled,
-            count_in_target_samples,
-            count_in_elapsed_samples,
-            count_in_finished,
-            needs_rebuild,
+            master_effects: shared.master_effects.clone(),
+            shared,
         })
     }
 
     /// See `PreviewPlayer::play`.
     pub fn preview_play(&self, buffer: Arc<AudioBuffer>) {
-        self.preview.play(buffer);
+        self.shared.preview.play(buffer);
     }
 
     /// See `PreviewPlayer::play_stream`.
     pub fn preview_play_stream(&self, stream: Arc<PreviewStream>) {
-        self.preview.play_stream(stream);
+        self.shared.preview.play_stream(stream);
     }
 
     /// The callback's heartbeat itself, for a GUI-side wait on the audio
     /// thread (`wait_while_callback_runs`).
     pub fn heartbeat_counter(&self) -> &AtomicU64 {
-        &self.heartbeat
+        &self.shared.heartbeat
     }
 
     /// See `heartbeat`.
     pub fn heartbeat(&self) -> u64 {
-        self.heartbeat.load(Ordering::Relaxed)
+        self.shared.heartbeat.load(Ordering::Relaxed)
     }
 
     /// Whether the callback asked for a stream rebuild (see
     /// `needs_rebuild`), cleared on read.
     pub fn take_needs_rebuild(&self) -> bool {
-        self.needs_rebuild.swap(false, Ordering::Acquire)
+        self.shared.needs_rebuild.swap(false, Ordering::Acquire)
     }
 
     /// See `DropoutCounters`.
     pub fn dropouts(&self) -> &DropoutCounters {
-        &self.dropouts
+        &self.shared.dropouts
     }
 
     /// Called every GUI frame; publishes only when the list changed.
     pub fn set_automation_tracks(&self, tracks: Vec<crate::automation::PlacedAutomationTrack>) {
-        self.automation_tracks
+        self.shared
+            .automation_tracks
             .publish_if_changed(tracks, |a, b| a == b);
     }
 
     /// Called every GUI frame; publishes only when the list changed.
     pub fn set_midi_automation(&self, lanes: Vec<crate::automation::PlacedMidiAutomation>) {
-        self.midi_automation
+        self.shared
+            .midi_automation
             .publish_if_changed(lanes, |a, b| a == b);
     }
 
@@ -314,12 +281,13 @@ impl AudioEngine {
     /// since the last frame (track lists, notes, routes, automation,
     /// inputs, the preview source), on this thread.
     pub fn collect_retired(&self) {
-        self.tracks.collect_retired();
-        self.tracks
+        self.shared.tracks.collect_retired();
+        self.shared
+            .tracks
             .with_published(|tracks| tracks.iter().for_each(|t| t.collect_retired()));
-        self.automation_tracks.collect_retired();
-        self.midi_automation.collect_retired();
-        self.preview.collect_retired();
+        self.shared.automation_tracks.collect_retired();
+        self.shared.midi_automation.collect_retired();
+        self.shared.preview.collect_retired();
     }
 
     /// See `sample_rate_min`.
@@ -368,7 +336,7 @@ impl AudioEngine {
     /// Master's) at `rate`, and re-queries their latency. Main thread, with
     /// no stream running. Returns how many plugins refused.
     fn reactivate_plugins(&self, rate: u32) -> usize {
-        let tracks = self.tracks.with_published(|tracks| tracks.clone());
+        let tracks = self.shared.tracks.with_published(|tracks| tracks.clone());
         let mut refused = 0;
         for track in &tracks {
             refused += usize::from(!track.reactivate_instrument(rate));
@@ -399,36 +367,8 @@ impl AudioEngine {
             &range,
             rate,
             frames,
-            self.playing.clone(),
-            self.playhead_samples.clone(),
-            self.tempo_bpm_bits.clone(),
-            self.time_sig_num.clone(),
-            self.time_sig_den.clone(),
-            self.loop_length_beats_bits.clone(),
-            self.oversampling_factor_bits.clone(),
-            self.cpu_load.clone(),
-            self.master_volume_bits.clone(),
-            self.master_pan_bits.clone(),
-            self.master_level_dbfs_bits.clone(),
-            self.master_level_l_dbfs_bits.clone(),
-            self.master_level_r_dbfs_bits.clone(),
-            self.master_level_lufs_bits.clone(),
-            self.master_level_dba_bits.clone(),
-            self.tracks.clone(),
-            self.master_effects.clone(),
+            self.shared.clone(),
             self.observed_buffer_frames.clone(),
-            self.automation_tracks.clone(),
-            self.midi_automation.clone(),
-            self.heartbeat.clone(),
-            self.dropouts.clone(),
-            self.reset_generation.clone(),
-            self.pending_seek.clone(),
-            self.preview.clone(),
-            self.metronome_enabled.clone(),
-            self.count_in_target_samples.clone(),
-            self.count_in_elapsed_samples.clone(),
-            self.count_in_finished.clone(),
-            self.needs_rebuild.clone(),
         )?;
 
         self.stream = Some(stream);
@@ -448,10 +388,12 @@ impl AudioEngine {
         let handle = TrackHandle::new(id);
         // A new track has nothing to reset from an earlier Stop.
         handle.reset_applied.store(
-            self.reset_generation.load(Ordering::Acquire),
+            self.shared.reset_generation.load(Ordering::Acquire),
             Ordering::Relaxed,
         );
-        self.tracks.edit(|tracks| tracks.push(handle.clone()));
+        self.shared
+            .tracks
+            .edit(|tracks| tracks.push(handle.clone()));
         handle
     }
 
@@ -459,31 +401,38 @@ impl AudioEngine {
     /// `collect_retired`, so the handle (and its plugins) is never dropped
     /// on the audio thread.
     pub fn remove_track(&self, track: &Arc<TrackHandle>) {
-        self.tracks
+        self.shared
+            .tracks
             .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, track)));
     }
 
     pub fn set_playing(&self, playing: bool) {
-        self.playing.store(playing, Ordering::Relaxed);
+        self.shared.playing.store(playing, Ordering::Relaxed);
     }
 
     pub fn is_playing(&self) -> bool {
-        self.playing.load(Ordering::Relaxed)
+        self.shared.playing.load(Ordering::Relaxed)
     }
 
     pub fn stop(&self) {
-        self.playing.store(false, Ordering::Relaxed);
+        self.shared.playing.store(false, Ordering::Relaxed);
         // A count-in in progress (metronome-on Play, not yet actually
         // playing) is cancelled the same way -- see `start_count_in`.
-        self.count_in_target_samples.store(0, Ordering::Relaxed);
-        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
-        self.count_in_finished.store(false, Ordering::Relaxed);
+        self.shared
+            .count_in_target_samples
+            .store(0, Ordering::Relaxed);
+        self.shared
+            .count_in_elapsed_samples
+            .store(0, Ordering::Relaxed);
+        self.shared
+            .count_in_finished
+            .store(false, Ordering::Relaxed);
         // Posted for the callback to apply — see `pending_seek`.
-        self.pending_seek.store(0, Ordering::Relaxed);
+        self.shared.pending_seek.store(0, Ordering::Relaxed);
         // Last, with Release: a callback that sees the new generation also
         // sees `playing == false`, so it never schedules new notes in the
         // block it resets in.
-        self.reset_generation.fetch_add(1, Ordering::Release);
+        self.shared.reset_generation.fetch_add(1, Ordering::Release);
     }
 
     /// Resets every instrument and waits until it happened, for shutdown,
@@ -493,9 +442,9 @@ impl AudioEngine {
     /// heartbeat hasn't moved for 50 ms (the stream is dead). Tracks that
     /// didn't acknowledge get `TrackHandle::reset_offline`.
     pub fn reset_all_and_wait(&self, timeout: std::time::Duration) {
-        let target = self.reset_generation.fetch_add(1, Ordering::Release) + 1;
-        let tracks = self.tracks.with_published(|tracks| tracks.clone());
-        let unacknowledged = wait_for_reset_acks(&tracks, target, &self.heartbeat, timeout);
+        let target = self.shared.reset_generation.fetch_add(1, Ordering::Release) + 1;
+        let tracks = self.shared.tracks.with_published(|tracks| tracks.clone());
+        let unacknowledged = wait_for_reset_acks(&tracks, target, &self.shared.heartbeat, timeout);
         for track in unacknowledged {
             track.reset_offline(self.sample_rate);
             track.reset_applied.store(target, Ordering::Release);
@@ -503,7 +452,9 @@ impl AudioEngine {
     }
 
     pub fn set_metronome_enabled(&self, enabled: bool) {
-        self.metronome_enabled.store(enabled, Ordering::Relaxed);
+        self.shared
+            .metronome_enabled
+            .store(enabled, Ordering::Relaxed);
     }
 
     /// Whether a pre-roll count-in is currently running (see
@@ -512,7 +463,7 @@ impl AudioEngine {
     /// Play/Record again mid-count-in stops it instead of stacking a
     /// second one.
     pub fn is_counting_in(&self) -> bool {
-        self.count_in_target_samples.load(Ordering::Relaxed) > 0
+        self.shared.count_in_target_samples.load(Ordering::Relaxed) > 0
     }
 
     /// Starts a one-bar count-in at the current tempo/time signature:
@@ -523,96 +474,103 @@ impl AudioEngine {
     /// after this point -- once started, a count-in always finishes on
     /// schedule rather than getting stuck if the toggle changes mid-way.
     pub fn start_count_in(&self) {
-        let time_sig_num = self.time_sig_num.load(Ordering::Relaxed).max(1);
-        let tempo = load_f32(&self.tempo_bpm_bits).max(1.0) as f64;
+        let time_sig_num = self.shared.time_sig_num.load(Ordering::Relaxed).max(1);
+        let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
         let bar_samples =
             beats_to_sample(time_sig_num as f64, tempo, self.sample_rate as f64).max(1) as u32;
-        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
-        self.count_in_finished.store(false, Ordering::Relaxed);
+        self.shared
+            .count_in_elapsed_samples
+            .store(0, Ordering::Relaxed);
+        self.shared
+            .count_in_finished
+            .store(false, Ordering::Relaxed);
         // Set last: this is what `is_counting_in` checks, so a concurrent
         // reader never sees a nonzero target before elapsed/finished are
         // already reset.
-        self.count_in_target_samples
+        self.shared
+            .count_in_target_samples
             .store(bar_samples, Ordering::Release);
     }
 
     /// Whether a count-in just finished, cleared on read. The GUI's
     /// response is simply to start playback for real (`set_playing(true)`).
     pub fn take_count_in_finished(&self) -> bool {
-        self.count_in_finished.swap(false, Ordering::Relaxed)
+        self.shared.count_in_finished.swap(false, Ordering::Relaxed)
     }
 
     pub fn seek(&self, beats: f32) {
-        let tempo = load_f32(&self.tempo_bpm_bits);
+        let tempo = self.shared.tempo_bpm.get();
         let samples = (beats.max(0.0) / tempo * 60.0 * self.sample_rate as f32) as u64;
-        self.pending_seek
+        self.shared
+            .pending_seek
             .store(samples.min(NO_SEEK - 1), Ordering::Relaxed);
     }
 
     pub fn set_tempo(&self, bpm: f32) {
-        store_f32(&self.tempo_bpm_bits, bpm);
+        self.shared.tempo_bpm.set(bpm);
     }
 
     pub fn set_time_sig_num(&self, n: u32) {
-        self.time_sig_num.store(n, Ordering::Relaxed);
+        self.shared.time_sig_num.store(n, Ordering::Relaxed);
     }
 
     pub fn set_time_sig_den(&self, d: u32) {
-        self.time_sig_den.store(d, Ordering::Relaxed);
+        self.shared.time_sig_den.store(d, Ordering::Relaxed);
     }
 
     /// Loop length in beats, pushed every frame from the song's length.
     pub fn set_loop_length_beats(&self, beats: f32) {
-        store_f32(&self.loop_length_beats_bits, beats.max(1.0));
+        self.shared.loop_length_beats.set(beats.max(1.0));
     }
 
     /// Anything other than 1/2/4/8 acts as 1 (see `oversampling`).
     pub fn set_oversampling_factor(&self, factor: u32) {
-        self.oversampling_factor_bits
+        self.shared
+            .oversampling_factor
             .store(factor, Ordering::Relaxed);
     }
 
     /// The peak CPU load since the last call (see `cpu_load`); resets it.
     pub fn take_cpu_load_peak_percent(&self) -> f32 {
-        self.cpu_load.swap(0.0)
+        self.shared.cpu_load.swap(0.0)
     }
 
     pub fn set_master_volume(&self, v: f32) {
-        store_f32(&self.master_volume_bits, v);
+        self.shared.master_volume.set(v);
     }
 
     pub fn set_master_pan(&self, v: f32) {
-        store_f32(&self.master_pan_bits, v);
+        self.shared.master_pan.set(v);
     }
 
     /// Master peak, dBFS, post hard-clip (combined, both channels).
     pub fn master_level_dbfs(&self) -> f32 {
-        load_f32(&self.master_level_dbfs_bits)
+        self.shared.master_level_dbfs.get()
     }
 
     /// Master left-channel peak, dBFS, post hard-clip.
     pub fn master_level_l_dbfs(&self) -> f32 {
-        load_f32(&self.master_level_l_dbfs_bits)
+        self.shared.master_level_l_dbfs.get()
     }
 
     /// Master right-channel peak, dBFS, post hard-clip.
     pub fn master_level_r_dbfs(&self) -> f32 {
-        load_f32(&self.master_level_r_dbfs_bits)
+        self.shared.master_level_r_dbfs.get()
     }
 
     /// Master momentary LUFS.
     pub fn master_level_lufs(&self) -> f32 {
-        load_f32(&self.master_level_lufs_bits)
+        self.shared.master_level_lufs.get()
     }
 
     /// Master A-weighted RMS.
     pub fn master_level_dba(&self) -> f32 {
-        load_f32(&self.master_level_dba_bits)
+        self.shared.master_level_dba.get()
     }
 
     pub fn playhead_beats(&self) -> f32 {
-        let samples = self.playhead_samples.load(Ordering::Relaxed) as f32;
-        let tempo = load_f32(&self.tempo_bpm_bits);
+        let samples = self.shared.playhead_samples.load(Ordering::Relaxed) as f32;
+        let tempo = self.shared.tempo_bpm.get();
         samples / self.sample_rate as f32 / 60.0 * tempo
     }
 }
@@ -669,42 +627,13 @@ pub(crate) fn wait_while_callback_runs(
 }
 
 /// Builds and starts the output stream; shared by `new` and the rebuilds.
-#[allow(clippy::too_many_arguments)]
 fn build_stream(
     device: &cpal::Device,
     range: &cpal::SupportedStreamConfigRange,
     sample_rate: u32,
     frames: Option<u32>,
-    playing: Arc<AtomicBool>,
-    playhead_samples: Arc<AtomicU64>,
-    tempo_bpm_bits: Arc<AtomicU32>,
-    time_sig_num: Arc<AtomicU32>,
-    time_sig_den: Arc<AtomicU32>,
-    loop_length_beats_bits: Arc<AtomicU32>,
-    oversampling_factor_bits: Arc<AtomicU32>,
-    cpu_load: Arc<AtomicF32>,
-    master_volume_bits: Arc<AtomicU32>,
-    master_pan_bits: Arc<AtomicU32>,
-    master_level_dbfs_bits: Arc<AtomicU32>,
-    master_level_l_dbfs_bits: Arc<AtomicU32>,
-    master_level_r_dbfs_bits: Arc<AtomicU32>,
-    master_level_lufs_bits: Arc<AtomicU32>,
-    master_level_dba_bits: Arc<AtomicU32>,
-    tracks: Arc<Published<Vec<Arc<TrackHandle>>>>,
-    master_effects: Arc<EffectChain>,
+    shared: Arc<EngineShared>,
     observed_buffer_frames: Arc<AtomicU32>,
-    automation_tracks: Arc<Published<Vec<crate::automation::PlacedAutomationTrack>>>,
-    midi_automation: Arc<Published<Vec<crate::automation::PlacedMidiAutomation>>>,
-    heartbeat: Arc<AtomicU64>,
-    dropouts: Arc<DropoutCounters>,
-    reset_generation: Arc<AtomicU64>,
-    pending_seek: Arc<AtomicU64>,
-    preview: Arc<PreviewPlayer>,
-    metronome_enabled: Arc<AtomicBool>,
-    count_in_target_samples: Arc<AtomicU32>,
-    count_in_elapsed_samples: Arc<AtomicU32>,
-    count_in_finished: Arc<AtomicBool>,
-    needs_rebuild: Arc<AtomicBool>,
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
     let mut config: cpal::StreamConfig = supported.config();
@@ -728,8 +657,8 @@ fn build_stream(
     // A rebuilt stream continues the transport; it isn't a fresh Play or a
     // Stop reset, so it keeps every automation override.
     scratch.routing.continue_transport(
-        playing.load(Ordering::Acquire),
-        reset_generation.load(Ordering::Acquire),
+        shared.playing.load(Ordering::Acquire),
+        shared.reset_generation.load(Ordering::Acquire),
     );
     let mut consecutive_panics = 0u32;
     let mut priority_tid_sent = false;
@@ -741,7 +670,7 @@ fn build_stream(
     // detection. Fresh per stream, so the first callback after a rebuild
     // is never compared against the old stream's.
     let mut previous_callback: Option<(cpal::StreamInstant, usize)> = None;
-    let stream_error_dropouts = dropouts.clone();
+    let stream_error_shared = shared.clone();
 
     let stream = device
         .build_output_stream(
@@ -763,12 +692,12 @@ fn build_stream(
                         .duration_since(&previous)
                         .is_some_and(|d| is_timeline_gap(d, previous_frames, sample_rate))
                     {
-                        dropouts.xruns.fetch_add(1, Ordering::Relaxed);
+                        shared.dropouts.xruns.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 previous_callback = Some((playback, frames));
                 // A plain counter, never a timestamp: nothing here can stall.
-                heartbeat.fetch_add(1, Ordering::Relaxed);
+                shared.heartbeat.fetch_add(1, Ordering::Relaxed);
                 // cpal's ALSA backend can hand over more frames than any
                 // buffer is sized for (a long default period at a high rate,
                 // or the catch-up after an xrun), so render in blocks of at
@@ -777,56 +706,18 @@ fn build_stream(
                 // advance per call), so splitting a callback is exact.
                 let panicked =
                     render_in_blocks(output, out_channels, &mut consecutive_panics, |block| {
-                        mix_callback(
-                            block,
-                            out_channels,
-                            sample_rate,
-                            &playing,
-                            &playhead_samples,
-                            &tempo_bpm_bits,
-                            &time_sig_num,
-                            &time_sig_den,
-                            &loop_length_beats_bits,
-                            &oversampling_factor_bits,
-                            &master_volume_bits,
-                            &master_pan_bits,
-                            &master_level_dbfs_bits,
-                            &master_level_l_dbfs_bits,
-                            &master_level_r_dbfs_bits,
-                            &master_level_lufs_bits,
-                            &master_level_dba_bits,
-                            &tracks,
-                            &master_effects,
-                            &mut scratch.track,
-                            &mut scratch.sidechain,
-                            &mut scratch.input,
-                            &mut scratch.routing,
-                            &mut scratch.a_weighting,
-                            &mut scratch.k_weighting,
-                            &mut scratch.oversamplers,
-                            &cpu_load,
-                            &dropouts,
-                            &reset_generation,
-                            &automation_tracks,
-                            &midi_automation,
-                            &pending_seek,
-                            &preview,
-                            &metronome_enabled,
-                            &count_in_target_samples,
-                            &count_in_elapsed_samples,
-                            &count_in_finished,
-                            &mut scratch.metronome,
-                        );
+                        mix_callback(block, out_channels, sample_rate, &shared, &mut scratch);
                     });
                 // Counted, not printed: this is the audio thread (the GUI
                 // reports `DropoutCounters`).
-                DropoutCounters::add(&dropouts.panicked_blocks, panicked);
+                DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
                 if consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
-                    needs_rebuild.store(true, Ordering::Release);
+                    shared.needs_rebuild.store(true, Ordering::Release);
                 }
             },
             move |err| {
-                stream_error_dropouts
+                stream_error_shared
+                    .dropouts
                     .stream_errors
                     .fetch_add(1, Ordering::Relaxed);
                 eprintln!("audio stream error: {err}");
@@ -1181,51 +1072,60 @@ fn resize_vov<T>(v: &mut Vec<Vec<T>>, n: usize) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn mix_callback(
     output: &mut [f32],
     out_channels: usize,
     sample_rate: u32,
-    playing: &AtomicBool,
-    playhead_samples: &AtomicU64,
-    tempo_bpm_bits: &AtomicU32,
-    time_sig_num: &AtomicU32,
-    time_sig_den: &AtomicU32,
-    loop_length_beats_bits: &AtomicU32,
-    oversampling_factor_bits: &AtomicU32,
-    master_volume_bits: &AtomicU32,
-    master_pan_bits: &AtomicU32,
-    master_level_dbfs_bits: &AtomicU32,
-    master_level_l_dbfs_bits: &AtomicU32,
-    master_level_r_dbfs_bits: &AtomicU32,
-    master_level_lufs_bits: &AtomicU32,
-    master_level_dba_bits: &AtomicU32,
-    tracks: &Published<Vec<Arc<TrackHandle>>>,
-    master_effects: &EffectChain,
-    track_scratch: &mut Vec<f32>,
-    // Reused sidechain-lookup scratch (see the closure below).
-    sidechain_scratch: &mut Vec<f32>,
-    // Reused live-input scratch (stereo-interleaved), see the bound-input
-    // mixing step below.
-    input_scratch: &mut Vec<f32>,
-    // See `RoutingScratch`.
-    routing_scratch: &mut RoutingScratch,
-    master_a_weighting: &mut [crate::metering::AWeighting],
-    master_k_weighting: &mut [crate::metering::KWeighting],
-    oversamplers: &mut [crate::oversampling::ChannelOversampler],
-    cpu_load: &AtomicF32,
-    dropouts: &DropoutCounters,
-    reset_generation: &AtomicU64,
-    automation_tracks: &Published<Vec<crate::automation::PlacedAutomationTrack>>,
-    midi_automation: &Published<Vec<crate::automation::PlacedMidiAutomation>>,
-    pending_seek: &AtomicU64,
-    preview: &PreviewPlayer,
-    metronome_enabled: &AtomicBool,
-    count_in_target_samples: &AtomicU32,
-    count_in_elapsed_samples: &AtomicU32,
-    count_in_finished: &AtomicBool,
-    metronome: &mut Metronome,
+    shared: &EngineShared,
+    scratch: &mut CallbackScratch,
 ) {
+    let EngineShared {
+        playing,
+        playhead_samples,
+        tempo_bpm,
+        time_sig_num,
+        time_sig_den,
+        loop_length_beats,
+        oversampling_factor,
+        cpu_load,
+        master_volume,
+        master_pan,
+        master_level_dbfs,
+        master_level_l_dbfs,
+        master_level_r_dbfs,
+        master_level_lufs,
+        master_level_dba,
+        tracks,
+        master_effects,
+        automation_tracks,
+        midi_automation,
+        pending_seek,
+        dropouts,
+        reset_generation,
+        preview,
+        metronome_enabled,
+        count_in_target_samples,
+        count_in_elapsed_samples,
+        count_in_finished,
+        heartbeat: _,
+        needs_rebuild: _,
+    } = shared;
+    let CallbackScratch {
+        track: track_scratch,
+        // Reused sidechain-lookup scratch (see the closure below).
+        sidechain: sidechain_scratch,
+        // Reused live-input scratch (stereo-interleaved), see the bound-
+        // input mixing step below.
+        input: input_scratch,
+        routing: routing_scratch,
+        a_weighting: master_a_weighting,
+        k_weighting: master_k_weighting,
+        oversamplers,
+        metronome,
+    } = scratch;
+    let master_a_weighting: &mut [crate::metering::AWeighting] = master_a_weighting;
+    let master_k_weighting: &mut [crate::metering::KWeighting] = master_k_weighting;
+    let oversamplers: &mut [crate::oversampling::ChannelOversampler] = oversamplers;
     // CPU load = wall-clock used against this block's real-time budget,
     // measured across the whole function.
     let block_start = std::time::Instant::now();
@@ -1275,15 +1175,15 @@ fn mix_callback(
     let reset_generation = reset_generation.load(Ordering::Acquire);
     let is_playing = playing.load(Ordering::Relaxed);
     let base_sample = playhead_samples.load(Ordering::Relaxed);
-    let tempo = load_f32(tempo_bpm_bits).max(1.0);
-    let master = load_f32(master_volume_bits) / 100.0;
+    let tempo = tempo_bpm.get().max(1.0);
+    let master = master_volume.get() / 100.0;
     let sr64 = sample_rate as f64;
     let tempo64 = tempo as f64;
     // The loop wraps inside this callback, at its exact frame (see
     // `loop_wrap_offset`, `schedule_block`). The loop is always on: its
     // length is pushed every frame from the song's length.
     let loop_total_samples = if is_playing {
-        let loop_length_beats = load_f32(loop_length_beats_bits).max(1.0);
+        let loop_length_beats = loop_length_beats.get().max(1.0);
         beats_to_sample(loop_length_beats as f64, tempo64, sr64).max(0) as u64
     } else {
         0
@@ -1888,7 +1788,7 @@ fn mix_callback(
 
     // Master pan, ramped (see `ramp_gain`).
     if out_channels >= 2 {
-        let master_pan = (load_f32(master_pan_bits) / 100.0).clamp(0.0, 1.0);
+        let master_pan = (master_pan.get() / 100.0).clamp(0.0, 1.0);
         let mpan_l = (1.0 - master_pan).sqrt();
         let mpan_r = master_pan.sqrt();
         routing_scratch.last_master_pan_l = ramp_gain(
@@ -1909,28 +1809,22 @@ fn mix_callback(
 
     // Hard clip: the final safety net. Oversampled so the clip's harmonics
     // don't fold back as aliasing (see `oversampling`).
-    let oversampling_factor = oversampling_factor_bits.load(Ordering::Relaxed);
+    let oversampling_factor = oversampling_factor.load(Ordering::Relaxed);
     for (ch, sampler) in oversamplers.iter_mut().enumerate().take(out_channels) {
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
     // Master VU reading, post-clip: combined (feeds the loudness chart)
     // and split by channel (feeds the Mixer's Pan/Gain VU discs -- see
-    // `master_level_l_dbfs_bits`'s own doc comment).
-    store_f32(master_level_dbfs_bits, crate::metering::dbfs_peak(output));
+    // `EngineShared::master_level_l_dbfs`'s doc comment).
+    master_level_dbfs.set(crate::metering::dbfs_peak(output));
     if out_channels >= 2 {
-        store_f32(
-            master_level_l_dbfs_bits,
-            crate::metering::dbfs_peak_channel(output, 0, out_channels),
-        );
-        store_f32(
-            master_level_r_dbfs_bits,
-            crate::metering::dbfs_peak_channel(output, 1, out_channels),
-        );
+        master_level_l_dbfs.set(crate::metering::dbfs_peak_channel(output, 0, out_channels));
+        master_level_r_dbfs.set(crate::metering::dbfs_peak_channel(output, 1, out_channels));
     } else {
         let combined = crate::metering::dbfs_peak(output);
-        store_f32(master_level_l_dbfs_bits, combined);
-        store_f32(master_level_r_dbfs_bits, combined);
+        master_level_l_dbfs.set(combined);
+        master_level_r_dbfs.set(combined);
     }
 
     // Momentary LUFS/dB(A): each channel through its own weighting filter,
@@ -1961,7 +1855,7 @@ fn mix_callback(
         } else {
             f32::NEG_INFINITY
         };
-        store_f32(master_level_lufs_bits, lufs);
+        master_level_lufs.set(lufs);
 
         let a_mean_sq = a_mean_sq_sum / out_channels as f64;
         let dba = if a_mean_sq > 0.0 {
@@ -1969,7 +1863,7 @@ fn mix_callback(
         } else {
             f32::NEG_INFINITY
         };
-        store_f32(master_level_dba_bits, dba);
+        master_level_dba.set(dba);
     }
 
     if is_playing {
