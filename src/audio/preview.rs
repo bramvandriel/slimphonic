@@ -1,0 +1,277 @@
+//! The Browser's sample-audition voice (`PreviewPlayer`) and the
+//! streamed preview it can play (`PreviewStream`).
+
+use super::*;
+
+/// A large file's preview, decoded and resampled to the device rate on a
+/// streamer thread (`sample_preview.rs`) while the audio thread plays it
+/// back: a single-producer single-consumer ring of interleaved stereo
+/// samples plus two flags. `finished` means the producer pushed its last
+/// sample (drain what's left, then stop); `cancelled` means stop *now*,
+/// whatever is still in the ring -- the Browser cursor moved on. The
+/// consumer side touches only atomics and its own `head`.
+pub struct PreviewStream {
+    pub(super) ring: rt_handoff::SpscRing,
+    pub(super) finished: AtomicBool,
+    pub(super) cancelled: AtomicBool,
+}
+
+impl PreviewStream {
+    /// `capacity` in samples (frames x 2); one slot stays empty to tell
+    /// full from empty.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            ring: rt_handoff::SpscRing::new(capacity),
+            finished: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    /// Producer: appends as much of `samples` as fits and returns how many
+    /// it took; the caller waits (checking `is_cancelled`) and retries
+    /// with the rest.
+    pub fn push(&self, samples: &[f32]) -> usize {
+        self.ring.push(samples)
+    }
+
+    /// Consumer: moves up to `out.len()` samples into `out`, returning how
+    /// many were available.
+    pub(super) fn pop(&self, out: &mut [f32]) -> usize {
+        self.ring.pop(out)
+    }
+
+    /// Samples queued but not yet played.
+    pub fn queued(&self) -> usize {
+        self.ring.queued()
+    }
+
+    /// Producer: no more samples are coming.
+    pub fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+    }
+
+    /// Either side: stop this preview at once (the cursor moved on).
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+}
+
+/// What the preview voice is playing: a whole decoded file, or a
+/// `PreviewStream` being filled as it plays. Exactly one at a time --
+/// starting either kind replaces the other, which is the whole
+/// "never collide" rule between the cached and the streamed preview.
+#[derive(Clone)]
+pub(super) enum PreviewSource {
+    Buffer(Arc<AudioBuffer>),
+    Stream(Arc<PreviewStream>),
+}
+
+/// The Browser's one-shot sample-audition voice, independent of the
+/// song's tracks and transport. The GUI publishes `source` and sets
+/// `playing_generation`.
+pub struct PreviewPlayer {
+    /// The source, tagged with the generation it was published under.
+    pub(super) source: Published<(u64, Option<PreviewSource>)>,
+    /// The generation that should play (the latest published one), or
+    /// `PREVIEW_STOPPED`. The audio thread plays its installed source only
+    /// while this names it, so it plays nothing until it has installed
+    /// the latest one, and it stops a finished source by compare-exchange
+    /// from that source's generation: a newer source published meanwhile
+    /// is never stopped by the old one finishing.
+    pub(super) playing_generation: AtomicU64,
+    /// Reset by the audio thread whenever it installs a new source.
+    pub(super) position_frames: AtomicU64,
+}
+
+/// `PreviewPlayer::playing_generation` with nothing to play; generations
+/// count up from 1.
+pub(super) const PREVIEW_STOPPED: u64 = 0;
+
+impl PreviewPlayer {
+    pub(super) fn new() -> Self {
+        Self {
+            source: Published::new((0, None)),
+            playing_generation: AtomicU64::new(PREVIEW_STOPPED),
+            position_frames: AtomicU64::new(0),
+        }
+    }
+
+    /// GUI, once per frame: see `Published::collect_retired`.
+    pub(super) fn collect_retired(&self) {
+        self.source.collect_retired();
+    }
+
+    /// Starts `buffer` from the top, replacing any current preview
+    /// (a running stream is cancelled so its producer stops too).
+    pub(super) fn play(&self, buffer: Arc<AudioBuffer>) {
+        self.replace_source(Some(PreviewSource::Buffer(buffer)));
+    }
+
+    /// Plays `stream` as it fills, replacing any current preview.
+    pub(super) fn play_stream(&self, stream: Arc<PreviewStream>) {
+        self.replace_source(Some(PreviewSource::Stream(stream)));
+    }
+
+    pub(super) fn replace_source(&self, next: Option<PreviewSource>) {
+        let playing = next.is_some();
+        self.source.edit(|(generation, source)| {
+            if let Some(PreviewSource::Stream(old)) = source.as_ref() {
+                old.cancel();
+            }
+            *generation += 1;
+            self.playing_generation.store(
+                if playing {
+                    *generation
+                } else {
+                    PREVIEW_STOPPED
+                },
+                Ordering::Release,
+            );
+            *source = next;
+        });
+    }
+
+    /// Audio thread: stops the source published as `generation`, unless a
+    /// newer one replaced it since.
+    pub(super) fn finish(&self, generation: u64) {
+        let _ = self.playing_generation.compare_exchange(
+            generation,
+            PREVIEW_STOPPED,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Audio-thread side: adds the next block of the preview into `output`
+    /// and stops once the source is exhausted. Extra channels beyond
+    /// stereo get the L/R average.
+    pub(super) fn process_into(&self, output: &mut [f32], channels: usize) {
+        if self.source.refresh() {
+            self.position_frames.store(0, Ordering::Relaxed);
+        }
+        if channels == 0 {
+            return;
+        }
+        let Some(guard) = self.source.current() else {
+            return;
+        };
+        let (generation, source) = &**guard;
+        if *generation != self.playing_generation.load(Ordering::Acquire) {
+            return;
+        }
+        let frame_count = output.len() / channels;
+        let mut finished = false;
+        match source.as_ref() {
+            None => finished = true,
+            Some(PreviewSource::Buffer(buffer)) => {
+                let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
+                for frame in 0..frame_count {
+                    if pos >= buffer.frames {
+                        finished = true;
+                        break;
+                    }
+                    let (l, r) = (buffer.samples[pos * 2], buffer.samples[pos * 2 + 1]);
+                    mix_preview_frame(output, channels, frame, l, r);
+                    pos += 1;
+                }
+                self.position_frames.store(pos as u64, Ordering::Relaxed);
+            }
+            Some(PreviewSource::Stream(stream)) => {
+                if stream.is_cancelled() {
+                    finished = true;
+                } else {
+                    // Whatever the streamer has managed to push so far; a
+                    // short read before `finish` is a momentary underrun,
+                    // the rest of the block stays silent.
+                    let mut pair = [0.0f32; 2];
+                    let mut frames_read = 0;
+                    for frame in 0..frame_count {
+                        if stream.pop(&mut pair) < 2 {
+                            break;
+                        }
+                        mix_preview_frame(output, channels, frame, pair[0], pair[1]);
+                        frames_read += 1;
+                    }
+                    if frames_read < frame_count && stream.is_finished() && stream.queued() < 2 {
+                        finished = true;
+                    }
+                    self.position_frames
+                        .fetch_add(frames_read as u64, Ordering::Relaxed);
+                }
+            }
+        }
+        if finished {
+            self.finish(*generation);
+        }
+    }
+}
+
+/// Adds one preview frame into `output` at `frame`: L/R, and the L/R
+/// average on every channel past the second.
+#[inline]
+pub(super) fn mix_preview_frame(output: &mut [f32], channels: usize, frame: usize, l: f32, r: f32) {
+    let base = frame * channels;
+    output[base] += l;
+    if channels >= 2 {
+        output[base + 1] += r;
+    }
+    for sample in output[base + 2.min(channels)..base + channels].iter_mut() {
+        *sample += (l + r) * 0.5;
+    }
+}
+
+#[cfg(test)]
+mod preview_player_tests {
+    use super::*;
+
+    fn buffer(frames: usize, value: f32) -> Arc<AudioBuffer> {
+        Arc::new(AudioBuffer {
+            samples: vec![value; frames * 2],
+            frames,
+        })
+    }
+
+    fn render(player: &PreviewPlayer) -> Vec<f32> {
+        let mut out = vec![0.0f32; 64 * 2];
+        player.process_into(&mut out, 2);
+        out
+    }
+
+    /// The old source finishing after a new one was published (between
+    /// the audio thread's generation check and its stop) leaves the new
+    /// one playing.
+    #[test]
+    fn a_finishing_source_never_stops_its_replacement() {
+        let player = PreviewPlayer::new();
+        player.play(buffer(64, 0.25));
+        assert_eq!(render(&player)[0], 0.25);
+        let (old_generation, _) = **player.source.current().unwrap();
+
+        player.play(buffer(1_000, 0.5));
+        player.finish(old_generation);
+        assert_eq!(render(&player)[0], 0.5, "the new preview still plays");
+
+        let (generation, _) = **player.source.current().unwrap();
+        player.finish(generation);
+        assert_eq!(render(&player)[0], 0.0, "its own finish stops it");
+    }
+
+    #[test]
+    fn a_preview_stops_once_played_through() {
+        let player = PreviewPlayer::new();
+        player.play(buffer(100, 0.25));
+        assert_eq!(render(&player)[127], 0.25);
+        let second = render(&player);
+        assert_eq!(second[2 * 35], 0.25);
+        assert_eq!(second[2 * 36], 0.0, "past the end");
+        assert!(render(&player).iter().all(|&s| s == 0.0), "stopped");
+    }
+}

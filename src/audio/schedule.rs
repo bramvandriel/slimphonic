@@ -1,0 +1,399 @@
+//! Placed notes as the audio thread sees them, and the per-block note
+//! scheduling `mix_callback` runs over them.
+
+use super::*;
+
+/// A piano-roll note as the audio thread sees it (absolute song beats).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedMidiNote {
+    pub note: u8,
+    pub start_beat: f32,
+    pub length_beats: f32,
+    pub velocity: u8,
+}
+
+/// One placed sample clip as the audio thread sees it. Triggers the
+/// track's bundled Sampler at a fixed note (`SAMPLE_CLIP_TRIGGER_NOTE`);
+/// the extra fields drive the Sampler's "Start Offset" so playback can
+/// begin partway into the sample (a trimmed clip, or a transport
+/// start/seek inside the clip's span).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedSampleNote {
+    pub start_beat: f32,
+    pub length_beats: f32,
+    /// Where inside the sample this instance's window starts
+    /// (`SampleClipInstance::trim_start`).
+    pub trim_start_beats: f32,
+    /// The library sample's full length in beats, to normalize an
+    /// offset into the 0..1 "Start Offset" fraction.
+    pub natural_length_beats: f32,
+}
+
+/// A placed note or clip's span in song beats, for `SortedNotes`.
+pub trait NoteSpan {
+    fn start_beat(&self) -> f32;
+    fn length_beats(&self) -> f32;
+    /// In `f64`, as `schedule_segment` computes the note-off sample.
+    fn end_beat(&self) -> f64 {
+        self.start_beat() as f64 + self.length_beats() as f64
+    }
+}
+
+impl NoteSpan for PlacedMidiNote {
+    fn start_beat(&self) -> f32 {
+        self.start_beat
+    }
+    fn length_beats(&self) -> f32 {
+        self.length_beats
+    }
+}
+
+impl NoteSpan for PlacedSampleNote {
+    fn start_beat(&self) -> f32 {
+        self.start_beat
+    }
+    fn length_beats(&self) -> f32 {
+        self.length_beats
+    }
+}
+
+/// A track's placed notes as published to the audio thread: sorted by
+/// start (stable, so notes starting together keep the GUI's order), plus
+/// each prefix's latest end, so a block binary-searches the few notes that
+/// can start or still sound in it (`in_segment`) instead of scanning the
+/// whole song. Built on the GUI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SortedNotes<N> {
+    pub(super) notes: Vec<N>,
+    /// `max_end_beats[i]`: the latest `end_beat` among `notes[..=i]`.
+    pub(super) max_end_beats: Vec<f64>,
+}
+
+impl<N: NoteSpan> SortedNotes<N> {
+    pub fn new(mut notes: Vec<N>) -> Self {
+        notes.sort_by(|a, b| a.start_beat().total_cmp(&b.start_beat()));
+        let mut latest = f64::NEG_INFINITY;
+        let max_end_beats = notes
+            .iter()
+            .map(|n| {
+                latest = latest.max(n.end_beat());
+                latest
+            })
+            .collect();
+        Self {
+            notes,
+            max_end_beats,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn notes(&self) -> &[N] {
+        &self.notes
+    }
+
+    /// A slice holding every note that can start in `[seg_start, seg_end)`
+    /// or still sound at `seg_start` (samples, at `tempo`/`sr`), plus some
+    /// that do neither, which the caller's own checks skip. Since
+    /// `beats_to_sample` is monotonic, a note before the slice ends before
+    /// `seg_start` (so it neither starts in the segment nor spans it), and
+    /// one after it starts at or past `seg_end`.
+    pub(super) fn in_segment(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[N] {
+        let lo = self
+            .max_end_beats
+            .partition_point(|&end| beats_to_sample(end, tempo, sr) < seg_start);
+        let hi = self
+            .notes
+            .partition_point(|n| beats_to_sample(n.start_beat() as f64, tempo, sr) < seg_end);
+        self.notes.get(lo..hi).unwrap_or(&[])
+    }
+}
+
+/// The fixed note every sample clip triggers at: the Sampler's root
+/// note (C5/72), so its pitch shift is a no-op.
+pub(super) const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 72;
+
+/// Beats to an absolute sample index, in `f64`: `f32` loses sample
+/// precision past 2^24 samples (about six minutes at 48kHz), which
+/// would silently undo sample-accurate scheduling on a long song.
+/// Truncates, matching the block-boundary comparisons around it.
+pub(super) fn beats_to_sample(beats: f64, tempo_bpm: f64, sample_rate: f64) -> i64 {
+    (beats / tempo_bpm * 60.0 * sample_rate) as i64
+}
+
+/// Where an absolute sample index lands inside the current block, for
+/// `Instrument::note_on_at`/`note_off_at` — an overdue event (a note-off
+/// whose deadline a tempo change moved behind this block) lands on
+/// frame 0, one past the end on the last frame.
+pub(super) fn block_offset(sample: i64, block_start: i64, frame_count: usize) -> u32 {
+    (sample - block_start).clamp(0, frame_count as i64 - 1) as u32
+}
+
+/// Queues an onset for `mix_callback`'s deferred note emission and
+/// books its note-off deadline. If an earlier note on the same pitch is
+/// still sounding, its own note-off is queued first, no later than this
+/// onset's offset, so the plugin sees off-then-on rather than a stale
+/// note-off cutting the new note short.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn queue_onset(
+    track: &TrackHandle,
+    note_offs: &mut Vec<(u8, u32)>,
+    note_ons: &mut Vec<(u8, u8, u32)>,
+    pitch: u8,
+    velocity: u8,
+    offset: u32,
+    end_sample: i64,
+    segment: &Segment,
+) {
+    let prior_due = track.scheduled_note_off_sample(pitch);
+    if prior_due < i64::MAX {
+        note_offs.push((pitch, segment.offset_of(prior_due).min(offset)));
+    }
+    track.mark_note_on(pitch);
+    track.schedule_note_off(pitch, end_sample);
+    note_ons.push((pitch, velocity, offset));
+}
+
+/// One block's clip-note scheduling for one track, sample-accurate.
+///
+/// Without a wrap it is one segment, `[base, base + frames)`. With a loop
+/// wrap at offset `w` (`wrap_at`, see `loop_wrap_offset`) it is:
+/// 1. the segment up to the loop end, `[base, base + w)`, skipped when
+///    `w == 0`;
+/// 2. every note still sounding from clip playback (a scheduled deadline)
+///    cut at `w`. Live keys have no deadline, so a held key keeps sounding
+///    across the wrap;
+/// 3. the segment from the loop start, `[0, frames - w)`, delivered at
+///    offsets `w..`, with no catch-up onsets (nothing before sample 0 can
+///    be owed).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn schedule_block(
+    track: &TrackHandle,
+    instrument: &mut dyn Instrument,
+    note_offs: &mut Vec<(u8, u32)>,
+    note_ons: &mut Vec<(u8, u8, u32)>,
+    base: i64,
+    frames: usize,
+    wrap_at: Option<u32>,
+    tempo64: f64,
+    sr64: f64,
+) {
+    let Some(w) = wrap_at else {
+        schedule_segment(
+            track, instrument, note_offs, note_ons, base, frames, 0, true, tempo64, sr64,
+        );
+        sweep_note_offs(track, instrument, base, frames, 0);
+        return;
+    };
+    let w_frames = w as usize;
+    if w_frames > 0 {
+        schedule_segment(
+            track, instrument, note_offs, note_ons, base, w_frames, 0, true, tempo64, sr64,
+        );
+        sweep_note_offs(track, instrument, base, w_frames, 0);
+    }
+    for pitch in 0u8..128 {
+        if track.scheduled_note_off_sample(pitch) < i64::MAX {
+            instrument.note_off_at(pitch, w);
+            track.mark_note_off(pitch);
+            track.clear_scheduled_note_off(pitch);
+        }
+    }
+    let rest = frames - w_frames;
+    if rest > 0 {
+        schedule_segment(
+            track, instrument, note_offs, note_ons, 0, rest, w, false, tempo64, sr64,
+        );
+        sweep_note_offs(track, instrument, 0, rest, w);
+    }
+}
+
+/// Onsets of the track's clip notes (MIDI and sample clips) that fall in
+/// the song-time segment `[seg_start, seg_start + seg_len)`, delivered at
+/// `offset_base + (onset - seg_start)` in the block. With `allow_catch_up`,
+/// a note whose start already passed without firing (playback started or
+/// jumped past it, or a tempo change moved it) fires at the segment's
+/// first frame. `seg_len` must be at least 1.
+///
+/// Onsets and their paired note-offs are collected first, then delivered
+/// offs before ons: a pitch still sounding from an earlier note gets that
+/// note's own note-off no later than the new onset. `sweep_note_offs` runs
+/// *after* this, so a note ending in this segment isn't first marked
+/// inactive and then re-fired as a catch-up onset.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn schedule_segment(
+    track: &TrackHandle,
+    instrument: &mut dyn Instrument,
+    note_offs: &mut Vec<(u8, u32)>,
+    note_ons: &mut Vec<(u8, u8, u32)>,
+    seg_start: i64,
+    seg_len: usize,
+    offset_base: u32,
+    allow_catch_up: bool,
+    tempo64: f64,
+    sr64: f64,
+) {
+    let seg_end = seg_start + seg_len as i64;
+    let segment = Segment {
+        start: seg_start,
+        len: seg_len,
+        offset_base,
+    };
+    note_offs.clear();
+    note_ons.clear();
+
+    if let Some(notes) = track.midi_notes.current() {
+        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
+            let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
+            let end_sample = beats_to_sample(
+                note.start_beat as f64 + note.length_beats as f64,
+                tempo64,
+                sr64,
+            );
+            let ordinary_onset = start_sample >= seg_start && start_sample < seg_end;
+            // `!is_note_active` alone decides: it also lets two genuinely
+            // overlapping same-pitch notes both trigger via `ordinary_onset`.
+            let catch_up_onset = allow_catch_up
+                && start_sample < seg_start
+                && end_sample > seg_start
+                && !track.is_note_active(note.note);
+            if ordinary_onset || catch_up_onset {
+                let offset = if ordinary_onset {
+                    segment.offset_of(start_sample)
+                } else {
+                    offset_base
+                };
+                queue_onset(
+                    track,
+                    note_offs,
+                    note_ons,
+                    note.note,
+                    note.velocity,
+                    offset,
+                    end_sample,
+                    &segment,
+                );
+            }
+        }
+    }
+    // Sample-clip playback: the same onset scan, triggering a fixed
+    // note/velocity (see `PlacedSampleNote`) on the bundled Sampler — an
+    // always-empty list on any other track kind.
+    if let Some(notes) = track.sample_notes.current() {
+        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
+            let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
+            let end_sample = beats_to_sample(
+                note.start_beat as f64 + note.length_beats as f64,
+                tempo64,
+                sr64,
+            );
+            let ordinary_onset = start_sample >= seg_start && start_sample < seg_end;
+            let catch_up_onset = allow_catch_up
+                && start_sample < seg_start
+                && end_sample > seg_start
+                && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
+            if ordinary_onset || catch_up_onset {
+                // How far into the sample this trigger begins: the clip's
+                // trim, plus — on a catch-up — how far past the clip's
+                // nominal start this segment already is.
+                let extra_beats = if catch_up_onset {
+                    ((seg_start as f64 / sr64 / 60.0 * tempo64) - note.start_beat as f64).max(0.0)
+                } else {
+                    0.0
+                };
+                let offset_beats = note.trim_start_beats as f64 + extra_beats;
+                let offset_fraction = if note.natural_length_beats > 0.0 {
+                    (offset_beats / note.natural_length_beats as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                if let Some(clap_instrument) = instrument
+                    .as_any_mut()
+                    .downcast_mut::<crate::clap_host::ClapInstrument>()
+                {
+                    clap_instrument.set_param_by_name("Start Offset", offset_fraction);
+                }
+                let offset = if ordinary_onset {
+                    segment.offset_of(start_sample)
+                } else {
+                    offset_base
+                };
+                queue_onset(
+                    track,
+                    note_offs,
+                    note_ons,
+                    SAMPLE_CLIP_TRIGGER_NOTE,
+                    127,
+                    offset,
+                    end_sample,
+                    &segment,
+                );
+            }
+        }
+    }
+    for &(pitch, offset) in note_offs.iter() {
+        instrument.note_off_at(pitch, offset);
+    }
+    for &(pitch, velocity, offset) in note_ons.iter() {
+        instrument.note_on_at(pitch, velocity, offset);
+    }
+}
+
+/// Note-off sweep over one segment (see `schedule_segment`): every pitch
+/// whose scheduled deadline falls inside (or, after a tempo change,
+/// before) it. Deadlines are frozen at onset time
+/// (`TrackHandle::scheduled_off_sample`), so a tempo change can't move one
+/// behind the playhead and leave the note stuck on.
+pub(super) fn sweep_note_offs(
+    track: &TrackHandle,
+    instrument: &mut dyn Instrument,
+    seg_start: i64,
+    seg_len: usize,
+    offset_base: u32,
+) {
+    let segment = Segment {
+        start: seg_start,
+        len: seg_len,
+        offset_base,
+    };
+    let seg_end = seg_start + seg_len as i64;
+    for pitch in 0u8..128 {
+        let due_at = track.scheduled_note_off_sample(pitch);
+        if due_at < i64::MAX && due_at < seg_end {
+            track.mark_note_off(pitch);
+            track.clear_scheduled_note_off(pitch);
+            instrument.note_off_at(pitch, segment.offset_of(due_at));
+        }
+    }
+}
+
+/// A stretch of song time `[start, start + len)` delivered at block offsets
+/// `offset_base..offset_base + len`.
+pub(super) struct Segment {
+    pub(super) start: i64,
+    pub(super) len: usize,
+    pub(super) offset_base: u32,
+}
+
+impl Segment {
+    /// Where a song-time sample lands in the block (see `block_offset`).
+    pub(super) fn offset_of(&self, sample: i64) -> u32 {
+        self.offset_base + block_offset(sample, self.start, self.len)
+    }
+}
+
+/// Where this block wraps back to the loop start, if it does, as a frame
+/// offset: `Some(0)` when the block starts at or past the loop end (the
+/// loop was shortened live, or the previous block ended exactly on it),
+/// `Some(w)` with `0 < w < frames` when the loop end falls strictly inside
+/// the block, else `None`. `total == 0` means no loop.
+pub(super) fn loop_wrap_offset(base: u64, frames: usize, total: u64) -> Option<u32> {
+    if total == 0 {
+        None
+    } else if base >= total {
+        Some(0)
+    } else if base + frames as u64 > total {
+        Some((total - base) as u32)
+    } else {
+        None
+    }
+}

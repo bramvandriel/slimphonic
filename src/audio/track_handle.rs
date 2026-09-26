@@ -1,0 +1,762 @@
+//! `TrackHandle`: per-track state shared between the GUI and the audio
+//! callback.
+
+use super::*;
+
+/// Per-track state shared between the GUI and the audio callback. Live
+/// scalars are atomics; lists sit behind a `Mutex` the callback only
+/// ever `try_lock`s (a miss skips that data for one block).
+pub struct TrackHandle {
+    /// Same `u64` as the GUI-side `Track::id`; lets the audio thread
+    /// resolve a `ParameterOwner::TrackStrip(id)` target to this handle.
+    pub(super) id: u64,
+    pub(super) input_gain_bits: AtomicU32,
+    /// Built-in Volume/Pan, shaped like a hosted plugin's parameter so
+    /// automation addresses them uniformly (`ParameterOwner::TrackStrip`,
+    /// index 0 = Volume, 1 = Pan) with the same manual-drag-wins gate.
+    pub volume_control: crate::effects::EffectControl,
+    pub pan_control: crate::effects::EffectControl,
+    pub(super) muted: AtomicBool,
+    /// Piano-roll notes, republished by the GUI whenever they change.
+    pub midi_notes: Published<SortedNotes<PlacedMidiNote>>,
+    /// Placed sample clips (Sample and Recording tracks only; empty
+    /// elsewhere).
+    pub sample_notes: Published<SortedNotes<PlacedSampleNote>>,
+    /// The instrument in this track's slot. Only the audio thread (and
+    /// rare main-thread operations) lock this; live events go through
+    /// `live_events`.
+    pub(super) instrument: AudioMutex<Option<Box<dyn Instrument>>>,
+    /// Which of the 128 notes is sounding — lit up in the piano roll.
+    pub(super) active_notes: [AtomicBool; 128],
+    /// Per pitch: the absolute sample at which the currently-sounding
+    /// scheduled note gets its note-off, frozen at onset time from the
+    /// tempo live then. Recomputing it each block from the current tempo
+    /// let a tempo change move the deadline behind the playhead and
+    /// leave the note stuck on. `i64::MAX` = nothing scheduled.
+    pub(super) scheduled_off_sample: [AtomicI64; 128],
+    /// The last `AudioEngine::reset_generation` this track's instrument was
+    /// reset for (`apply_reset`). Written by whoever holds `instrument` for
+    /// the reset: the audio thread, or `reset_offline` at shutdown.
+    pub(super) reset_applied: AtomicU64,
+    /// Insert-effect chain, run on this track's signal plus anything
+    /// routed in.
+    pub effects: EffectChain,
+    /// Other tracks this one feeds, each with a 0..100 gain — the routing
+    /// graph `mix_callback` topologically sorts every block.
+    pub(super) route_targets: Published<Vec<(Arc<TrackHandle>, f32)>>,
+    /// Whether the signal also goes straight to master (a track can do
+    /// both).
+    pub(super) routes_to_master: AtomicBool,
+    /// Gain (0..100) on the direct-to-master connection.
+    pub(super) master_gain_bits: AtomicU32,
+    /// Sum of everything routed into this track this block, cleared at
+    /// the start of each callback. Audio thread only; a `Mutex` just to
+    /// keep `TrackHandle: Send + Sync`.
+    pub(super) received_input: Mutex<Vec<f32>>,
+    /// This track's latest block, post-effects and *pre-fader*, for other
+    /// tracks' sidechain-aware effects to read. Pre-fader on purpose: a
+    /// sidechain feed track is conventionally pulled to zero on its fader.
+    /// Audio thread only.
+    pub(super) sidechain_tap: Mutex<Vec<f32>>,
+    /// Post-fader peak level in dBFS from the latest block, split by
+    /// channel: the mixer paints these behind the Pan (left) and Gain
+    /// (right) knobs respectively, so a genuinely stereo signal reads as
+    /// two independent meters instead of one combined one. Mono output
+    /// devices (`out_channels < 2` in `mix_callback`) publish the same
+    /// combined reading to both.
+    pub(super) level_l_dbfs_bits: AtomicU32,
+    pub(super) level_r_dbfs_bits: AtomicU32,
+    /// Plugin-delay-compensation delay lines, sized once to
+    /// `MAX_COMPENSATION_SAMPLES` (resizing on the audio thread would
+    /// allocate). See `mix_callback`'s pre-pass. Audio thread only.
+    pub(super) compensation_delay_l: Mutex<delay_line::DelayLine>,
+    pub(super) compensation_delay_r: Mutex<delay_line::DelayLine>,
+    /// The instrument's highest per-block CPU load since the GUI last took
+    /// it, as a percentage of the block's real-time budget.
+    pub(super) instrument_cpu_load: AtomicF32,
+    /// Whether the instrument implements a native GUI, cached after the
+    /// first check: a transient `try_lock` miss used to read as "no GUI"
+    /// and hide an embedded window for a frame.
+    pub(super) gui_supported_cache: std::sync::OnceLock<bool>,
+    /// The instrument's main-thread half (`plugin_gui::NativeGui`; a CLAP
+    /// `ClapMainThread` or a VST3 `Vst3Gui`), behind its own mutex so GUI
+    /// upkeep and state saves never contend with `process()`. Replaced
+    /// together with `instrument` by `set_instrument`.
+    pub(super) native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
+    /// Live note/controller events from the MIDI thread and the GUI,
+    /// drained by the audio thread while it holds `instrument` — see
+    /// `live_events`. Nothing outside the callback locks `instrument`
+    /// for a live event any more.
+    pub(super) live_events: crate::live_events::LiveEventQueue,
+    /// The current instrument's lock-free GUI readouts (Sampler
+    /// playhead). Replaced only by `set_instrument`; the audio thread
+    /// never touches this mutex.
+    pub(super) readouts: Mutex<Arc<crate::plugin_readouts::PluginReadouts>>,
+    /// The instrument's latency in samples, which the audio thread reads
+    /// for delay compensation without any lock. Set before a new
+    /// instrument is published (`set_instrument`) and refreshed through the
+    /// main-thread half (`refresh_instrument_latency`).
+    pub(super) instrument_latency: AtomicU32,
+    /// The fader/pan gain pair the previous block *ended* on, `NaN`
+    /// until the first block — written only by the audio thread, so a
+    /// fader move ramps linearly across the next block instead of
+    /// stepping (zipper noise). See `ramp_gain`.
+    pub(super) last_gain_l_bits: AtomicU32,
+    pub(super) last_gain_r_bits: AtomicU32,
+    /// Whether the current instrument implements `clap.preset-load`;
+    /// read once in `set_instrument` so the editor doesn't lock
+    /// `instrument` every frame to ask.
+    pub(super) instrument_preset_load_supported: AtomicBool,
+    /// This track's bound external input (Recording tracks only, `plans/
+    /// 20260919.AudioInput.md`), if connected. Published on
+    /// connect/disconnect; `input_capture` reads the GUI's copy.
+    pub(super) input: Published<Option<Arc<dyn crate::audio_input::InputCapture>>>,
+    /// The last clip-bound automation value sent to the instrument per MIDI
+    /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
+    /// evaluation must send. Audio thread only, besides `set_instrument`
+    /// forgetting them under the instrument lock.
+    pub(super) sent_controllers: [AtomicU16; CONTROLLER_SLOTS],
+    /// Per controller slot (as `sent_controllers`), the
+    /// `automation_override` epoch a live CC/pitch bend last arrived in:
+    /// the clip-bound lane on that controller stays silent for the rest of
+    /// that pass, so a hardware knob the user turned keeps its value.
+    pub(super) controller_override: [AtomicU64; CONTROLLER_SLOTS],
+}
+
+/// CC 0..127, then pitch bend.
+pub(super) const CONTROLLER_SLOTS: usize = 129;
+/// Outside every CC (0..127) and pitch-bend (0..16383) value.
+pub(super) const CONTROLLER_UNSENT: u16 = u16::MAX;
+
+/// `sent_controllers`'s index and the wire value for one clip-bound
+/// automation target at `value_percent` (0..100). 0..100% maps to CC
+/// 0..127; pitch bend centers 50% on 8192 so a fresh flat clip (0%) doesn't
+/// yank pitch to the floor.
+pub(super) fn controller_slot(
+    target: crate::midi_clip::MidiAutomationTarget,
+    value_percent: f32,
+) -> (usize, u16) {
+    let cc_value = || (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u16;
+    match target {
+        crate::midi_clip::MidiAutomationTarget::Cc(cc) => ((cc & 0x7f) as usize, cc_value()),
+        crate::midi_clip::MidiAutomationTarget::ModWheel => (1, cc_value()),
+        crate::midi_clip::MidiAutomationTarget::PitchBend => (
+            CONTROLLER_SLOTS - 1,
+            (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
+                .round()
+                .clamp(0.0, 16383.0) as u16,
+        ),
+    }
+}
+
+/// Drops the main-thread half before `instrument`, as `set_instrument`
+/// does: a VST3 controller and view must go before the processor
+/// (`vst3_host::Vst3Instrument`'s `Drop`). A CLAP plugin doesn't care; its
+/// `ClapPluginCore` goes with whichever half is dropped last.
+impl Drop for TrackHandle {
+    fn drop(&mut self) {
+        drop(self.native_gui.lock_ignore_poison().take());
+    }
+}
+
+/// Headroom for plugin latency (a linear-phase EQ runs to a few
+/// thousand samples); beyond it compensation reads clamp, not crash.
+pub(super) const MAX_COMPENSATION_SAMPLES: usize = 65_536;
+
+impl TrackHandle {
+    pub fn new(id: u64) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            input_gain_bits: AtomicU32::new(100f32.to_bits()),
+            volume_control: crate::effects::EffectControl::new(
+                "Volume".to_string(),
+                Arc::new(AtomicF32::new(crate::DEFAULT_VOLUME)),
+                0.0,
+                crate::VOLUME_MAX,
+                crate::DEFAULT_VOLUME,
+            ),
+            pan_control: crate::effects::EffectControl::new(
+                "Pan".to_string(),
+                Arc::new(AtomicF32::new(crate::DEFAULT_PAN)),
+                0.0,
+                100.0,
+                crate::DEFAULT_PAN,
+            ),
+            muted: AtomicBool::new(false),
+            midi_notes: Published::new(SortedNotes::new(Vec::new())),
+            sample_notes: Published::new(SortedNotes::new(Vec::new())),
+            instrument: AudioMutex::new(None),
+            active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
+            scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
+            reset_applied: AtomicU64::new(0),
+            effects: EffectChain::new(),
+            route_targets: Published::new(Vec::new()),
+            routes_to_master: AtomicBool::new(true),
+            master_gain_bits: AtomicU32::new(100f32.to_bits()),
+            // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
+            // thread; a device with more than two output channels grows
+            // them once.
+            received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
+                MAX_COMPENSATION_SAMPLES + 8,
+            )),
+            compensation_delay_r: Mutex::new(delay_line::DelayLine::new(
+                MAX_COMPENSATION_SAMPLES + 8,
+            )),
+            instrument_cpu_load: AtomicF32::new(0.0),
+            gui_supported_cache: std::sync::OnceLock::new(),
+            native_gui: Mutex::new(None),
+            live_events: crate::live_events::LiveEventQueue::new(),
+            readouts: Mutex::new(Arc::new(Default::default())),
+            instrument_latency: AtomicU32::new(0),
+            instrument_preset_load_supported: AtomicBool::new(false),
+            last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
+            last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
+            input: Published::new(None),
+            sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
+            controller_override: std::array::from_fn(|_| {
+                AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)
+            }),
+        })
+    }
+
+    /// Makes the next clip-bound automation evaluation re-send every
+    /// controller: after a seek, a loop wrap, a reset or a new instrument,
+    /// the instrument's controller state can no longer be assumed.
+    pub(super) fn forget_sent_controllers(&self) {
+        for cell in &self.sent_controllers {
+            cell.store(CONTROLLER_UNSENT, Ordering::Relaxed);
+        }
+    }
+
+    /// GUI-side: binds (or clears, with `None`) this track's external
+    /// input. Dropping the last handle to a capture joins its thread (up
+    /// to one blocking read); that last handle always goes on the GUI
+    /// thread (the published copy here, or `collect_retired`), never on
+    /// the audio thread.
+    pub fn set_input(&self, capture: Option<Arc<dyn crate::audio_input::InputCapture>>) {
+        self.input.publish(capture);
+    }
+
+    /// A clone of the current binding, for the GUI's own meter/status
+    /// reads (the GUI's published copy; the audio thread has its own).
+    pub fn input_capture(&self) -> Option<Arc<dyn crate::audio_input::InputCapture>> {
+        self.input.with_published(|input| input.clone())
+    }
+
+    /// Audio thread, at block start: installs whatever the GUI published
+    /// since the last block (notes, routes, input).
+    pub(super) fn refresh_published(&self) {
+        self.midi_notes.refresh();
+        self.sample_notes.refresh();
+        self.route_targets.refresh();
+        self.input.refresh();
+    }
+
+    /// GUI, once per frame: drops the values the audio thread replaced.
+    pub fn collect_retired(&self) {
+        self.midi_notes.collect_retired();
+        self.sample_notes.collect_retired();
+        self.route_targets.collect_retired();
+        self.input.collect_retired();
+    }
+
+    pub fn mark_note_on(&self, note: u8) {
+        if let Some(cell) = self.active_notes.get(note as usize) {
+            cell.store(true, Ordering::Relaxed);
+        }
+    }
+    pub fn mark_note_off(&self, note: u8) {
+        if let Some(cell) = self.active_notes.get(note as usize) {
+            cell.store(false, Ordering::Relaxed);
+        }
+    }
+    pub fn is_note_active(&self, note: u8) -> bool {
+        self.active_notes
+            .get(note as usize)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    }
+
+    /// Freezes the note-off deadline for `note` — see `scheduled_off_sample`.
+    pub(super) fn schedule_note_off(&self, note: u8, due_at_sample: i64) {
+        if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
+            cell.store(due_at_sample, Ordering::Relaxed);
+        }
+    }
+    pub(super) fn clear_scheduled_note_off(&self, note: u8) {
+        if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
+            cell.store(i64::MAX, Ordering::Relaxed);
+        }
+    }
+    pub(super) fn scheduled_note_off_sample(&self, note: u8) -> i64 {
+        self.scheduled_off_sample
+            .get(note as usize)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(i64::MAX)
+    }
+
+    /// The instrument's peak CPU load since the last call; resets it.
+    pub fn take_instrument_cpu_load_peak_percent(&self) -> f32 {
+        self.instrument_cpu_load.swap(0.0)
+    }
+
+    /// Post-fader left-channel peak level in dBFS from the latest block.
+    pub fn level_l_dbfs(&self) -> f32 {
+        load_f32(&self.level_l_dbfs_bits)
+    }
+
+    /// Post-fader right-channel peak level in dBFS from the latest block.
+    pub fn level_r_dbfs(&self) -> f32 {
+        load_f32(&self.level_r_dbfs_bits)
+    }
+
+    pub fn set_input_gain(&self, v: f32) {
+        store_f32(&self.input_gain_bits, v);
+    }
+    pub fn set_output_gain(&self, v: f32) {
+        self.volume_control.value.set(v);
+    }
+    pub fn set_pan(&self, v: f32) {
+        self.pan_control.value.set(v);
+    }
+
+    /// Set for the duration of a Volume knob drag; automation skips the
+    /// parameter while set.
+    pub fn set_volume_user_controlled(&self, v: bool) {
+        self.volume_control.set_user_controlled(v);
+    }
+    /// Same idea as `set_volume_user_controlled`, for the Pan knob.
+    pub fn set_pan_user_controlled(&self, v: bool) {
+        self.pan_control.set_user_controlled(v);
+    }
+
+    /// Live Volume (0..`VOLUME_MAX`) / Pan (0..100, 50 = center) values.
+    pub fn output_gain(&self) -> f32 {
+        self.volume_control.value.get()
+    }
+    pub fn pan(&self) -> f32 {
+        self.pan_control.value.get()
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub fn set_muted(&self, m: bool) {
+        self.muted.store(m, Ordering::Relaxed);
+    }
+
+    /// Replaces the set of tracks this one feeds (each with a 0..100 gain).
+    pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
+        let same = |a: &Vec<(Arc<TrackHandle>, f32)>, b: &Vec<(Arc<TrackHandle>, f32)>| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| Arc::ptr_eq(&x.0, &y.0) && x.1 == y.1)
+        };
+        self.route_targets.publish_if_changed(targets, same);
+    }
+
+    pub fn set_routes_to_master(&self, v: bool) {
+        self.routes_to_master.store(v, Ordering::Relaxed);
+    }
+
+    /// Gain (0..100) on the direct-to-master connection.
+    pub fn set_master_gain(&self, v: f32) {
+        store_f32(&self.master_gain_bits, v);
+    }
+
+    /// Called every GUI frame; publishes only when the list changed.
+    pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
+        self.midi_notes
+            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
+    }
+
+    pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
+        self.sample_notes
+            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
+    }
+
+    /// The only place `instrument`/`native_gui` are replaced. The new
+    /// instrument's main-thread half moves into `native_gui` before the
+    /// instrument itself becomes visible to the audio thread; the old
+    /// halves are dropped last, outside both locks, and whichever goes
+    /// last destroys the plugin (`clap_host::ClapPluginCore`).
+    pub fn set_instrument(&self, mut instrument: Option<Box<dyn Instrument>>) {
+        let mut native_gui: Option<Box<dyn crate::plugin_gui::NativeGui>> = None;
+        let mut latency = 0;
+        let mut readouts: Arc<crate::plugin_readouts::PluginReadouts> =
+            Arc::new(Default::default());
+        let mut preset_load_supported = false;
+        if let Some(instrument) = instrument.as_mut() {
+            let any = instrument.as_any_mut();
+            if let Some(clap_instrument) = any.downcast_mut::<crate::clap_host::ClapInstrument>() {
+                native_gui = clap_instrument
+                    .take_main_thread()
+                    .map(|main| main as Box<dyn crate::plugin_gui::NativeGui>);
+                readouts = clap_instrument.readouts();
+                preset_load_supported = clap_instrument.preset_load_supported();
+            } else if let Some(vst3_instrument) =
+                any.downcast_mut::<crate::vst3_host::Vst3Instrument>()
+            {
+                native_gui = vst3_instrument
+                    .take_gui_state()
+                    .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
+            }
+            if let Some(gui) = native_gui.as_mut() {
+                latency = gui.query_latency();
+            }
+        }
+        // Before the instrument is published, so compensation never sees it
+        // with the old instrument's latency for longer than one block.
+        self.instrument_latency.store(latency, Ordering::Relaxed);
+        let old_gui = std::mem::replace(&mut *self.native_gui.lock_ignore_poison(), native_gui);
+        let old_instrument = {
+            let mut guard = self.instrument.lock_structural();
+            // Holding `instrument`, this thread is the queue's consumer —
+            // stale live events must not reach the new instrument.
+            self.live_events.discard_all();
+            // Under the lock, so no block sends to the new instrument
+            // believing it already has the old one's controller values.
+            self.forget_sent_controllers();
+            std::mem::replace(&mut *guard, instrument)
+        };
+        *self.readouts.lock_ignore_poison() = readouts;
+        self.instrument_preset_load_supported
+            .store(preset_load_supported, Ordering::Relaxed);
+        drop(old_gui);
+        drop(old_instrument);
+    }
+
+    /// The Sampler's playhead as of the last rendered block, `None` when
+    /// no voice is active — lock-free (see `plugin_readouts`).
+    pub fn sampler_playhead(&self) -> Option<f32> {
+        self.readouts.lock_ignore_poison().sampler_playhead()
+    }
+
+    /// Slim Luthier's voices and CPU budget as of the last rendered
+    /// block; `None` for any other instrument — lock-free (see
+    /// `plugin_readouts`).
+    pub fn luthier_readouts(&self) -> Option<crate::plugin_readouts::LuthierReadout> {
+        self.readouts.lock_ignore_poison().luthier()
+    }
+
+    /// See `instrument_preset_load_supported`.
+    pub fn instrument_preset_load_supported(&self) -> bool {
+        self.instrument_preset_load_supported
+            .load(Ordering::Relaxed)
+    }
+
+    /// The instrument's `clap.note-name` entries, cached on its
+    /// main-thread half (`ClapMainThread::note_names`); never touches
+    /// `instrument`.
+    pub fn note_names_cached(&self) -> Vec<crate::clap_host::ClapNoteNameEntry> {
+        self.with_clap_main_thread(|main| main.note_names())
+            .unwrap_or_default()
+    }
+
+    /// The instrument's latency as the audio thread reads it.
+    pub fn instrument_latency(&self) -> u32 {
+        self.instrument_latency.load(Ordering::Relaxed)
+    }
+
+    /// Main thread, once per frame: see `NativeGui::latency_if_due`.
+    /// See `AudioEngine::reactivate_plugins`: re-activates the instrument
+    /// at `rate`, standing in for the audio thread (no stream runs), then
+    /// re-queries its latency. `false` if the plugin refused.
+    pub fn reactivate_instrument(&self, rate: u32) -> bool {
+        let ok = crate::lock::as_audio_thread(|| {
+            let Ok(mut slot) = self.instrument.try_lock_audio() else {
+                return false;
+            };
+            slot.as_mut()
+                .is_none_or(|instrument| instrument.reactivate(rate))
+        });
+        if let Some(latency) = self.with_native_gui_mut(|gui| gui.query_latency()) {
+            self.instrument_latency.store(latency, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    pub fn refresh_instrument_latency(&self) {
+        if let Some(latency) = self
+            .with_native_gui_mut(|gui| gui.latency_if_due())
+            .flatten()
+        {
+            self.instrument_latency.store(latency, Ordering::Relaxed);
+        }
+    }
+
+    /// Live (MIDI-thread or GUI) note-on: lights the note immediately
+    /// and queues it for the audio thread — never locks `instrument`.
+    pub fn note_on(&self, note: u8, velocity: u8) {
+        self.mark_note_on(note);
+        self.live_events
+            .push(crate::live_events::LiveEvent::NoteOn { note, velocity });
+    }
+
+    pub fn note_off(&self, note: u8) {
+        self.mark_note_off(note);
+        self.live_events
+            .push(crate::live_events::LiveEvent::NoteOff { note });
+    }
+
+    /// Audio thread, for a track not rendered this block: see
+    /// `Instrument::deliver_requested_params`. A busy lock retries next
+    /// block.
+    pub(super) fn deliver_requested_params(&self) {
+        if let Ok(mut slot) = self.instrument.try_lock_audio() {
+            if let Some(instrument) = slot.as_mut() {
+                instrument.deliver_requested_params();
+            }
+        }
+        self.effects.deliver_requested_params();
+    }
+
+    /// Hands every queued live event to `instrument`, each at the offset
+    /// `timing` gives its arrival time (a fixed one-block delay, see
+    /// `LiveTiming`) — the audio thread's own per-block step, also used by
+    /// `render_for_test`.
+    pub(super) fn drain_live_events(
+        &self,
+        instrument: &mut dyn Instrument,
+        timing: &crate::live_events::LiveTiming,
+    ) {
+        use crate::live_events::LiveEvent;
+        while let Some((event, t_ns)) = self.live_events.pop_timed() {
+            let offset = timing.offset(t_ns);
+            match event {
+                LiveEvent::NoteOn { note, velocity } => {
+                    instrument.note_on_at(note, velocity, offset)
+                }
+                LiveEvent::NoteOff { note } => instrument.note_off_at(note, offset),
+                // The producer already latched `controller_override`, so the
+                // clip-bound lane stays quiet for the rest of the pass;
+                // forgetting its last send makes it re-assert once that ends.
+                LiveEvent::PitchBend(value) => {
+                    instrument.pitch_bend_at(value, offset);
+                    self.sent_controllers[CONTROLLER_SLOTS - 1]
+                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
+                }
+                LiveEvent::ControlChange { cc, value } => {
+                    instrument.control_change_at(cc, value, offset);
+                    self.sent_controllers[(cc & 0x7f) as usize]
+                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch
+    /// bend over from clip-bound automation for the rest of the pass.
+    pub fn pitch_bend(&self, value_14bit: u16) {
+        self.controller_override[CONTROLLER_SLOTS - 1]
+            .store(crate::automation_override::current(), Ordering::Relaxed);
+        self.live_events
+            .push(crate::live_events::LiveEvent::PitchBend(value_14bit));
+    }
+
+    /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
+    /// Takes CC `cc` over from clip-bound automation for the rest of the
+    /// pass.
+    pub fn control_change(&self, cc: u8, value: u8) {
+        self.controller_override[(cc & 0x7f) as usize]
+            .store(crate::automation_override::current(), Ordering::Relaxed);
+        self.live_events
+            .push(crate::live_events::LiveEvent::ControlChange { cc, value });
+    }
+
+    /// Hard-silences `instrument` (release tails included) and forgets
+    /// every sounding and scheduled note: transport Stop and app shutdown.
+    /// `reset` first (the queued live events are discarded too), then an
+    /// explicit note-off per held note (a lone choke event failed to
+    /// silence Vital). The caller holds `instrument`, which makes it the
+    /// live-event queue's consumer.
+    pub(super) fn apply_reset(&self, instrument: &mut dyn Instrument) {
+        self.live_events.discard_all();
+        instrument.reset();
+        self.forget_sent_controllers();
+        for (note, cell) in self.active_notes.iter().enumerate() {
+            if cell.load(Ordering::Relaxed) {
+                instrument.note_off(note as u8);
+            }
+        }
+        for cell in &self.active_notes {
+            cell.store(false, Ordering::Relaxed);
+        }
+        for cell in &self.scheduled_off_sample {
+            cell.store(i64::MAX, Ordering::Relaxed);
+        }
+    }
+
+    /// `apply_reset` without the audio thread, for a track that didn't
+    /// acknowledge a reset in time (see `AudioEngine::reset_all_and_wait`),
+    /// or when there is no stream at all. On an audio-role helper thread
+    /// (not the main thread, which is what CLAP's thread-check treats as
+    /// the audio thread) it runs the reset plus one 64-frame render, so
+    /// the note-offs reach the plugin now. A callback still mid-block gets
+    /// a few milliseconds to finish; one that never lets go (a stalled
+    /// stream) is left alone rather than hanging shutdown on it.
+    pub fn reset_offline(&self, sample_rate: u32) {
+        crate::audio_role::run_as_audio_role(|| {
+            let mut slot = None;
+            for _ in 0..20 {
+                if let Ok(guard) = self.instrument.try_lock_audio() {
+                    slot = Some(guard);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let Some(mut slot) = slot else {
+                return;
+            };
+            let Some(instrument) = slot.as_mut() else {
+                return;
+            };
+            let instrument: &mut dyn Instrument = instrument.as_mut();
+            self.apply_reset(instrument);
+            let mut scratch = [0.0f32; 64 * 2];
+            let transport = crate::instrument::TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: false,
+                song_pos_beats: 0.0,
+            };
+            instrument.render(&mut scratch, 2, sample_rate, 0.0, 0.0, &transport);
+        });
+    }
+
+    /// Loads `buffer` into the instrument via `clap.state` (the bundled
+    /// Sampler), through its main-thread half; `false` if the plugin has no
+    /// state extension.
+    pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
+        self.with_clap_main_thread(|main| main.load_sample(&buffer))
+            .unwrap_or(false)
+    }
+
+    /// The CLAP instrument's `clap.state` for a project save, with every
+    /// host-side param change delivered first: by the callback while the
+    /// stream runs (`heartbeat` is its counter), or directly with no
+    /// stream. `None` for a non-CLAP instrument or a plugin without state.
+    pub fn save_clap_instrument_state(&self, heartbeat: Option<&AtomicU64>) -> Option<Vec<u8>> {
+        match heartbeat {
+            Some(heartbeat) => {
+                self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
+            }
+            None => {
+                // Busy only if something renders it after all; the save
+                // goes ahead either way.
+                let _ = self.with_clap_instrument_offline(|i| i.flush_pending_params_offline());
+            }
+        }
+        self.with_clap_main_thread(|main| main.save_state())
+            .flatten()
+    }
+
+    /// Runs `f` on the CLAP instrument's main-thread half, if there is one.
+    /// Never touches `instrument`.
+    pub fn with_clap_main_thread<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapMainThread) -> R,
+    ) -> Option<R> {
+        self.with_native_gui_mut(|gui| gui.as_clap_main_mut().map(f))
+            .flatten()
+    }
+
+    /// Runs `f` on the CLAP instrument from an audio-role helper thread,
+    /// standing in for the audio thread while no stream renders it (a save
+    /// with no audio device). `None` if it isn't CLAP, or if something is
+    /// rendering it right now (which then delivers the change itself).
+    pub(super) fn with_clap_instrument_offline<R: Send>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R + Send,
+    ) -> Option<R> {
+        crate::audio_role::run_as_audio_role(|| {
+            let mut guard = self.instrument.try_lock_audio().ok()?;
+            let clap_instrument = guard
+                .as_mut()?
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()?;
+            Some(f(clap_instrument))
+        })
+    }
+
+    /// Tests only: the instrument's lock, for holding it the way a busy
+    /// audio thread would.
+    #[cfg(test)]
+    pub fn instrument_mutex_for_test(&self) -> &AudioMutex<Option<Box<dyn Instrument>>> {
+        &self.instrument
+    }
+
+    /// Tests only: runs `f` on the CLAP instrument, holding its lock.
+    #[cfg(test)]
+    pub fn with_clap_instrument_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
+    ) -> Option<R> {
+        let mut guard = self.instrument.lock_for_test();
+        let instrument = guard.as_mut()?;
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapInstrument>()?;
+        Some(f(clap_instrument))
+    }
+
+    /// The current instrument's readouts handle (see `plugin_readouts`).
+    pub fn instrument_readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
+        self.readouts.lock_ignore_poison().clone()
+    }
+
+    /// Runs `f` on the instrument's native-GUI state — a separate lock
+    /// the audio thread never takes, so per-frame GUI upkeep never
+    /// contends with `process()`.
+    pub fn with_native_gui_mut<R>(
+        &self,
+        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
+    ) -> Option<R> {
+        let mut guard = self.native_gui.lock_ignore_poison();
+        Some(f(&mut **guard.as_mut()?))
+    }
+
+    /// See `gui_supported_cache`'s own field doc comment.
+    pub fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
+        &self.gui_supported_cache
+    }
+
+    /// Test-only: renders the instrument directly, without the callback.
+    #[cfg(test)]
+    pub fn render_for_test(
+        &self,
+        output: &mut [f32],
+        out_channels: usize,
+        sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+    ) {
+        if let Some(instrument) = self.instrument.lock_for_test().as_mut() {
+            self.drain_live_events(
+                instrument.as_mut(),
+                &crate::live_events::LiveTiming::IMMEDIATE,
+            );
+            let transport = crate::instrument::TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: false,
+                song_pos_beats: 0.0,
+            };
+            instrument.render(
+                output,
+                out_channels,
+                sample_rate,
+                gain_l,
+                gain_r,
+                &transport,
+            );
+        }
+    }
+}
