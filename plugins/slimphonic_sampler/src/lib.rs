@@ -12,7 +12,7 @@
 //! block. A new sample is decoded on the main thread (`state_load`) and
 //! handed to `process` through an `rt_handoff::Mailbox`; the replaced one
 //! comes back to `on_main_thread` to be freed, so `process` never
-//! allocates or frees for it (see `PluginInstance`). Whole-sample work
+//! allocates or frees for it (see `Shared`). Whole-sample work
 //! (the edit toggles' rescan, the cubic path's band-limited copies) runs
 //! on a per-instance `sampler-derive` worker thread and reaches `process`
 //! through a second `Mailbox` (see `DeriveShared`).
@@ -27,12 +27,15 @@ use sample_asset::{
     LoopMode, LoopSettings, LoopedSampleSource, NormalizeMode, SampleAsset, SampleAssetChannel,
     SampleEdits,
 };
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, stream_read_exact, stream_write_all, write_c_string, Instance,
+    ParamSpec, PluginInfo, PluginParams,
+};
 
 #[cfg(test)]
 mod alloc_tracking;
@@ -43,15 +46,6 @@ mod alloc_tracking;
 #[global_allocator]
 static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
     alloc_tracking::CountingAllocator;
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
-}
 
 fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -90,35 +84,9 @@ const PARAM_OUTPUT_GAIN: u32 = 22;
 const PARAM_START_OFFSET: u32 = 23;
 /// Shows/hides the AHDSR cluster and actually enables envelope shaping;
 /// off gives every voice a fixed minimal-click gate envelope. See
-/// `PluginInstance::envelope_params`.
+/// `Params::envelope_params`.
 const PARAM_ENVELOPE_ACTIVE: u32 = 24;
-const PARAM_IDS: [u32; 25] = [
-    PARAM_ROOT_KEY,
-    PARAM_KEYBOARD_TRACKING,
-    PARAM_COARSE_TUNE,
-    PARAM_FINE_TUNE,
-    PARAM_INTERP_QUALITY,
-    PARAM_POLYPHONY,
-    PARAM_ATTACK,
-    PARAM_ATTACK_TENSION,
-    PARAM_HOLD,
-    PARAM_DECAY,
-    PARAM_DECAY_TENSION,
-    PARAM_SUSTAIN,
-    PARAM_RELEASE,
-    PARAM_RELEASE_TENSION,
-    PARAM_LOOP_MODE,
-    PARAM_LOOP_START,
-    PARAM_LOOP_END,
-    PARAM_LOOP_CROSSFADE,
-    PARAM_REVERSE,
-    PARAM_SWAP_STEREO,
-    PARAM_REMOVE_DC,
-    PARAM_NORMALIZE_MODE,
-    PARAM_OUTPUT_GAIN,
-    PARAM_START_OFFSET,
-    PARAM_ENVELOPE_ACTIVE,
-];
+const PARAM_COUNT: u32 = 25;
 
 /// A hard ceiling against runaway CPU from pathological input, not a
 /// default anyone reaches; not exposed in the Sampler's panel.
@@ -464,11 +432,11 @@ fn derive_worker(shared: Arc<DeriveShared>) {
 // Plugin state
 
 /// One bucketed event within a block, kept in event-order alongside its
-/// own sample offset (`PluginInstance::segments`) so the block renders
+/// own sample offset (`AudioState::segments`) so the block renders
 /// in offset-aligned segments: a note starts or stops at its exact
 /// sample. Was a `plugin_process`-local enum; moved to module scope so
 /// `segments` -- previously a local `Vec` rebuilt every block -- can
-/// live on `PluginInstance` instead and be `clear()`-ed rather than
+/// live on `AudioState` instead and be `clear()`-ed rather than
 /// reallocated (an adversarial performance review flagged this file's
 /// own per-block `Vec::new()`s).
 enum Pending {
@@ -520,37 +488,77 @@ struct Params {
 /// Sample-track playback triggers note 72 expecting rate 1.0 there.
 const DEFAULT_ROOT_KEY: f32 = 72.0;
 
+/// Every parameter in id order: name, range, flags and default, the one
+/// table `clap.params` and `Params::new` read.
+static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
+    ParamSpec::new("Root Key", 0.0, 127.0, DEFAULT_ROOT_KEY as f64).stepped(),
+    ParamSpec::new("Keyboard Tracking", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::new("Coarse Tune", -48.0, 48.0, 0.0).stepped(),
+    ParamSpec::new("Fine Tune", -100.0, 100.0, 0.0),
+    // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc.
+    ParamSpec::new("Interpolation", 0.0, 2.0, 1.0).stepped(),
+    ParamSpec::new("Polyphony", 1.0, MAX_POLYPHONY, DEFAULT_POLYPHONY).stepped(),
+    // Attack/Hold/Decay/Release in milliseconds (what the shared knob
+    // cluster assumes), converted at the DSP boundary. The maxima (32s,
+    // Hold 4s) are the knob curve's reference ceilings.
+    ParamSpec::new("Attack", 0.0, 32_000.0, 5.0),
+    ParamSpec::new("Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Hold", 0.0, 4_000.0, 0.0),
+    ParamSpec::new("Decay", 0.0, 32_000.0, 50.0),
+    ParamSpec::new("Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Sustain", 0.0, 1.0, 1.0),
+    ParamSpec::new("Release", 0.0, 32_000.0, 50.0),
+    ParamSpec::new("Release Tension", -1.0, 1.0, 0.0),
+    // 0=Off, 1=Forward, 2=PingPong, 3=UntilRelease.
+    ParamSpec::new("Loop Mode", 0.0, 3.0, 0.0).stepped(),
+    // A normalized fraction of the loaded sample's length, since a fixed
+    // CLAP range can't depend on which sample is loaded.
+    ParamSpec::new("Loop Start", 0.0, 1.0, 0.0),
+    ParamSpec::new("Loop End", 0.0, 1.0, 1.0),
+    ParamSpec::new("Loop Crossfade", 0.0, 1.0, 0.0),
+    ParamSpec::new("Reverse", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Swap Stereo", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Remove DC Offset", 0.0, 1.0, 0.0).stepped(),
+    // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS), fixed targets.
+    ParamSpec::new("Normalize", 0.0, 2.0, 0.0).stepped(),
+    ParamSpec::new("Output Gain", -12.0, 6.0, 0.0),
+    // Normally driven by `set_param_by_name` right before a note-on;
+    // still an ordinary automatable param.
+    ParamSpec::new("Start Offset", 0.0, 1.0, 0.0),
+    ParamSpec::new("Envelope", 0.0, 1.0, 0.0).stepped(),
+];
+
 impl Params {
     fn new() -> Self {
+        let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
         Self {
-            root_key: AtomicF32::new(DEFAULT_ROOT_KEY),
-            keyboard_tracking: AtomicF32::new(1.0),
-            coarse_tune: AtomicF32::new(0.0),
-            fine_tune: AtomicF32::new(0.0),
-            interp_quality: AtomicF32::new(1.0), // Cubic
-            polyphony: AtomicF32::new(DEFAULT_POLYPHONY as f32),
-            attack: AtomicF32::new(5.0),
-            attack_tension: AtomicF32::new(0.0),
-            hold: AtomicF32::new(0.0),
-            decay: AtomicF32::new(50.0),
-            decay_tension: AtomicF32::new(0.0),
-            sustain: AtomicF32::new(1.0),
-            release: AtomicF32::new(50.0),
-            release_tension: AtomicF32::new(0.0),
-            loop_mode: AtomicF32::new(0.0), // Off
-            loop_start: AtomicF32::new(0.0),
-            loop_end: AtomicF32::new(1.0),
-            loop_crossfade: AtomicF32::new(0.0),
-            reverse: AtomicF32::new(0.0),
-            swap_stereo: AtomicF32::new(0.0),
-            remove_dc: AtomicF32::new(0.0),
-            normalize_mode: AtomicF32::new(0.0), // Off
-            output_gain_db: AtomicF32::new(0.0),
-            start_offset: AtomicF32::new(0.0),
-            envelope_active: AtomicF32::new(0.0),
+            root_key: default(PARAM_ROOT_KEY),
+            keyboard_tracking: default(PARAM_KEYBOARD_TRACKING),
+            coarse_tune: default(PARAM_COARSE_TUNE),
+            fine_tune: default(PARAM_FINE_TUNE),
+            interp_quality: default(PARAM_INTERP_QUALITY),
+            polyphony: default(PARAM_POLYPHONY),
+            attack: default(PARAM_ATTACK),
+            attack_tension: default(PARAM_ATTACK_TENSION),
+            hold: default(PARAM_HOLD),
+            decay: default(PARAM_DECAY),
+            decay_tension: default(PARAM_DECAY_TENSION),
+            sustain: default(PARAM_SUSTAIN),
+            release: default(PARAM_RELEASE),
+            release_tension: default(PARAM_RELEASE_TENSION),
+            loop_mode: default(PARAM_LOOP_MODE),
+            loop_start: default(PARAM_LOOP_START),
+            loop_end: default(PARAM_LOOP_END),
+            loop_crossfade: default(PARAM_LOOP_CROSSFADE),
+            reverse: default(PARAM_REVERSE),
+            swap_stereo: default(PARAM_SWAP_STEREO),
+            remove_dc: default(PARAM_REMOVE_DC),
+            normalize_mode: default(PARAM_NORMALIZE_MODE),
+            output_gain_db: default(PARAM_OUTPUT_GAIN),
+            start_offset: default(PARAM_START_OFFSET),
+            envelope_active: default(PARAM_ENVELOPE_ACTIVE),
         }
     }
-
     /// How many voices may sound at once, from `PARAM_POLYPHONY`.
     fn polyphony_limit(&self) -> usize {
         self.polyphony
@@ -600,7 +608,7 @@ impl Params {
     }
 
     /// The current value of param `id`.
-    fn param_value(&self, id: u32) -> Option<f64> {
+    fn value(&self, id: u32) -> Option<f64> {
         Some(match id {
             PARAM_ROOT_KEY => self.root_key.get() as f64,
             PARAM_KEYBOARD_TRACKING => self.keyboard_tracking.get() as f64,
@@ -631,7 +639,7 @@ impl Params {
         })
     }
 
-    fn apply_param_value(&self, id: u32, value: f64) {
+    fn set_value(&self, id: u32, value: f64) {
         let v = value as f32;
         match id {
             PARAM_ROOT_KEY => self.root_key.set(v),
@@ -707,8 +715,71 @@ struct Shared {
     derive: Arc<DeriveShared>,
     /// The worker, for `process` to unpark; set once in `init`.
     worker_thread: OnceLock<std::thread::Thread>,
-    /// Main thread only: joined in `destroy`.
+    /// Main thread only: joined when `Shared` drops (in `destroy`).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl PluginParams for Shared {
+    const COUNT: u32 = PARAM_COUNT;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        PARAM_SPECS.get(id as usize).cloned()
+    }
+
+    fn value(&self, id: u32) -> Option<f64> {
+        self.params.value(id)
+    }
+
+    fn set_value(&self, id: u32, value: f64) {
+        self.params.set_value(id, value)
+    }
+
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Some(match id {
+            PARAM_ROOT_KEY => format!("{}", value.round() as i32),
+            PARAM_KEYBOARD_TRACKING
+            | PARAM_REVERSE
+            | PARAM_SWAP_STEREO
+            | PARAM_REMOVE_DC
+            | PARAM_ENVELOPE_ACTIVE => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+            PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
+            PARAM_FINE_TUNE => format!("{value:+.0} ct"),
+            PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]
+                .get(value.round() as usize)
+                .copied()
+                .unwrap_or("?")
+                .to_string(),
+            PARAM_POLYPHONY => format!("{}", value.round() as i32),
+            PARAM_ATTACK | PARAM_HOLD | PARAM_DECAY | PARAM_RELEASE => format!("{value:.1} ms"),
+            PARAM_ATTACK_TENSION | PARAM_DECAY_TENSION | PARAM_RELEASE_TENSION => {
+                format!("{value:+.2}")
+            }
+            PARAM_SUSTAIN => format!("{:.0}%", value * 100.0),
+            PARAM_LOOP_MODE => ["Off", "Forward", "Ping-Pong", "Until Release"]
+                .get(value.round() as usize)
+                .copied()
+                .unwrap_or("?")
+                .to_string(),
+            PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_START_OFFSET => {
+                format!("{:.1}%", value * 100.0)
+            }
+            PARAM_NORMALIZE_MODE => ["Off", "Peak", "RMS"]
+                .get(value.round() as usize)
+                .copied()
+                .unwrap_or("?")
+                .to_string(),
+            PARAM_OUTPUT_GAIN => format!("{value:+.1} dB"),
+            _ => return None,
+        })
+    }
+}
+
+/// The worker is stopped and joined before the rest of the instance is
+/// freed.
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.stop_worker();
+    }
 }
 
 impl Shared {
@@ -717,7 +788,7 @@ impl Shared {
     }
 }
 
-/// What only the audio-thread callbacks touch (see `audio_of`).
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f64,
     /// The raw asset as loaded (edit toggles of the time applied). See
@@ -828,87 +899,74 @@ impl AudioState {
     }
 }
 
-/// The instance behind `plugin_data`, split by who may touch what:
-/// `shared` is `Sync` on its own; `audio` is reached only through
-/// `audio_of`. No `&mut PluginInstance` is ever formed, so a main-thread
-/// callback running during `process` (which CLAP allows) never aliases
-/// the audio thread's `&mut AudioState`.
-struct PluginInstance {
-    /// The host, for `request_callback`; null in unit tests.
-    host: *const ClapHost,
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`).
+type Plugin = Instance<Shared, AudioState>;
+
+fn new_instance(host: *const ClapHost) -> Plugin {
+    let sample_rate = DEFAULT_TONE_SAMPLE_RATE as f64;
+    let asset = Arc::new(build_default_tone_asset());
+    Instance::new(
+        host,
+        Shared {
+            params: Params::new(),
+            sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
+            sample_path: Mutex::new(None),
+            swap: Mailbox::new(),
+            next_generation: AtomicU64::new(0),
+            active_voices: AtomicU32::new(0),
+            derive: Arc::new(DeriveShared {
+                request: Mutex::new(None),
+                source: Mutex::new(Some((0, asset.clone()))),
+                results: Mailbox::new(),
+                shutdown: AtomicBool::new(false),
+            }),
+            worker_thread: OnceLock::new(),
+            worker: Mutex::new(None),
+        },
+        AudioState {
+            sample_rate,
+            asset,
+            voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize),
+            voice_pool_capacity: DEFAULT_POLYPHONY as usize,
+            asset_generation: 0,
+            derived: None,
+            requested: None,
+            segments: Vec::with_capacity(SEGMENTS_CAPACITY),
+            finished_notes: Vec::with_capacity(FINISHED_CAPACITY),
+            finished_voices: Vec::with_capacity(FINISHED_CAPACITY),
+        },
+    )
 }
 
-// SAFETY: `host` is an immutable pointer the host keeps valid for the
-// plugin's lifetime, and `clap_host::request_callback` is `[thread-safe]`.
-// `shared` is atomics, a `Mutex` and a `Mailbox`, all `Sync`. `audio` is
-// only ever dereferenced through `audio_of`, and only from the callbacks
-// CLAP runs on the audio thread (`process`, `reset`, and this plugin's own
-// `sampler_playhead.get`, which the host calls right after `process`) or
-// on the main thread while no processing can happen (`activate`,
-// `deactivate`, `destroy`). CLAP never runs two of those at once, so at
-// most one `&mut AudioState` exists at any time, and no main-thread
-// callback that may run alongside `process` (`params.*`, `state.*`,
-// `voice-info.get`, `on_main_thread`) touches `audio`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
-
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        let sample_rate = DEFAULT_TONE_SAMPLE_RATE as f64;
-        let asset = Arc::new(build_default_tone_asset());
-        Self {
-            host,
-            shared: Shared {
-                params: Params::new(),
-                sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
-                sample_path: Mutex::new(None),
-                swap: Mailbox::new(),
-                next_generation: AtomicU64::new(0),
-                active_voices: AtomicU32::new(0),
-                derive: Arc::new(DeriveShared {
-                    request: Mutex::new(None),
-                    source: Mutex::new(Some((0, asset.clone()))),
-                    results: Mailbox::new(),
-                    shutdown: AtomicBool::new(false),
-                }),
-                worker_thread: OnceLock::new(),
-                worker: Mutex::new(None),
-            },
-            audio: UnsafeCell::new(AudioState {
-                sample_rate,
-                asset,
-                voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize),
-                voice_pool_capacity: DEFAULT_POLYPHONY as usize,
-                asset_generation: 0,
-                derived: None,
-                requested: None,
-                segments: Vec::with_capacity(SEGMENTS_CAPACITY),
-                finished_notes: Vec::with_capacity(FINISHED_CAPACITY),
-                finished_voices: Vec::with_capacity(FINISHED_CAPACITY),
-            }),
-        }
+/// Asks the host for `on_main_thread`, where the retired swap is freed.
+fn request_main_thread_callback(host: *const ClapHost) {
+    if !host.is_null() {
+        // SAFETY: the host outlives the plugin; `request_callback` is
+        // `[thread-safe]`.
+        unsafe { ((*host).request_callback)(host) };
     }
+}
 
+impl Shared {
     /// Starts the `sampler-derive` worker. Main thread, from `init`.
     fn start_worker(&self) -> bool {
-        let derive = self.shared.derive.clone();
+        let derive = self.derive.clone();
         let Ok(handle) = std::thread::Builder::new()
             .name("sampler-derive".to_string())
             .spawn(move || derive_worker(derive))
         else {
             return false;
         };
-        let _ = self.shared.worker_thread.set(handle.thread().clone());
-        *lock(&self.shared.worker) = Some(handle);
+        let _ = self.worker_thread.set(handle.thread().clone());
+        *lock(&self.worker) = Some(handle);
         true
     }
 
-    /// Stops and joins the worker. Main thread, from `destroy`.
+    /// Stops and joins the worker. Main thread, from `Drop` (in `destroy`).
     fn stop_worker(&self) {
-        self.shared.derive.shutdown.store(true, Ordering::Release);
-        if let Some(handle) = lock(&self.shared.worker).take() {
+        self.derive.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = lock(&self.worker).take() {
             handle.thread().unpark();
             let _ = handle.join();
         }
@@ -918,7 +976,7 @@ impl PluginInstance {
     /// the one last asked for, for the installed asset; otherwise hands it
     /// straight back, unused. No allocation, no free.
     fn install_derived(&self, audio: &mut AudioState) {
-        let results = &self.shared.derive.results;
+        let results = &self.derive.results;
         let Some(new) = results.take() else {
             return;
         };
@@ -956,7 +1014,7 @@ impl PluginInstance {
         };
         let want = DeriveRequest {
             generation: audio.asset_generation,
-            toggles: self.shared.params.edit_toggles(),
+            toggles: self.params.edit_toggles(),
             cutoff_hz: needed_cutoff.or(have_cutoff),
         };
         if (want.toggles, want.cutoff_hz) == (have_toggles, have_cutoff) {
@@ -967,7 +1025,7 @@ impl PluginInstance {
         if audio.requested == Some(want) {
             return;
         }
-        let mut slot = match self.shared.derive.request.try_lock() {
+        let mut slot = match self.derive.request.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => return,
@@ -975,47 +1033,35 @@ impl PluginInstance {
         *slot = Some(want);
         drop(slot);
         audio.requested = Some(want);
-        if let Some(worker) = self.shared.worker_thread.get() {
+        if let Some(worker) = self.worker_thread.get() {
             worker.unpark();
-        }
-    }
-
-    /// Asks the host for `on_main_thread`, where the retired swap is freed.
-    fn request_main_thread_callback(&self) {
-        if !self.host.is_null() {
-            // SAFETY: the host outlives the plugin; `request_callback` is
-            // `[thread-safe]`.
-            unsafe { ((*self.host).request_callback)(self.host) };
         }
     }
 
     /// Installs a pending new sample, if `process`/`activate` may take one.
     /// Audio-thread state; the caller holds `audio`.
     fn install_pending_swap(&self, audio: &mut AudioState) -> bool {
-        let Some(mut swap) = self.shared.swap.take() else {
+        let Some(mut swap) = self.swap.take() else {
             return false;
         };
-        audio.install(&mut swap, &self.shared.params);
-        self.shared.swap.retire(swap);
+        audio.install(&mut swap, &self.params);
+        self.swap.retire(swap);
         true
     }
 
     /// Hands a newly decoded sample to `process`. Main thread.
     fn offer_asset(&self, mut asset: SampleAsset) {
-        self.shared.params.edit_toggles().apply(&mut asset);
+        self.params.edit_toggles().apply(&mut asset);
         let asset = Arc::new(asset);
-        let generation = self.shared.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         // The worker's clone first, so a request for this generation always
         // finds its asset.
-        *lock(&self.shared.derive.source) = Some((generation, asset.clone()));
+        *lock(&self.derive.source) = Some((generation, asset.clone()));
         #[cfg(test)]
         LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
-        self.shared.swap.offer(Box::new(SamplerSwap {
+        self.swap.offer(Box::new(SamplerSwap {
             asset,
-            voice_pool: new_voice_pool(
-                self.shared.sample_rate(),
-                self.shared.params.polyphony_limit(),
-            ),
+            voice_pool: new_voice_pool(self.sample_rate(), self.params.polyphony_limit()),
             generation,
             derived: None,
         }));
@@ -1024,30 +1070,8 @@ impl PluginInstance {
 
 // clap_plugin vtable
 
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`,
-/// `process` and `sampler_playhead.get` (see `PluginInstance`'s `Sync`
-/// argument), and only once per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
-}
-
 unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || shared_of(plugin).start_worker())
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-        inst.stop_worker();
-        drop(inst);
-        clap_abi::drop_guarded_plugin(plugin);
-    })
+    clap_abi::ffi_guard(false, || Plugin::shared_of(plugin).start_worker())
 }
 
 unsafe extern "C" fn plugin_activate(
@@ -1057,35 +1081,23 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let inst = shared_of(plugin);
-        let audio = audio_of(plugin);
+        let inst = Plugin::shared_of(plugin);
+        let audio = Plugin::audio_of(plugin);
         audio.sample_rate = sample_rate.max(1.0);
-        inst.shared
-            .sample_rate_bits
+        inst.sample_rate_bits
             .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
-        audio.voice_pool_capacity = inst.shared.params.polyphony_limit();
+        audio.voice_pool_capacity = inst.params.polyphony_limit();
         audio.voice_pool = new_voice_pool(audio.sample_rate, audio.voice_pool_capacity);
         // A sample loaded before activation; main thread, so collected at once.
         inst.install_pending_swap(audio);
-        inst.shared.swap.collect_retired();
+        inst.swap.collect_retired();
         true
     })
 }
 
-unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        audio_of(plugin).voice_pool.reset();
+        Plugin::audio_of(plugin).voice_pool.reset();
     })
 }
 
@@ -1117,16 +1129,16 @@ unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
-        let shared = shared_of(plugin);
-        let inst = audio_of(plugin);
-        let params = &shared.shared.params;
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
+        let params = &shared.params;
         let proc = &*process;
         let frame_count = proc.frames_count as usize;
 
         // A sample `state_load` decoded on the main thread: installed by
         // swapping, and the replaced one handed back to be freed there.
         if shared.install_pending_swap(inst) {
-            shared.request_main_thread_callback();
+            request_main_thread_callback(Plugin::host_of(plugin));
         }
         shared.install_derived(inst);
 
@@ -1166,7 +1178,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 match (*header).event_type {
                     CLAP_EVENT_PARAM_VALUE => {
                         let ev = &*(header as *const ClapEventParamValue);
-                        params.apply_param_value(ev.param_id, ev.value);
+                        params.set_value(ev.param_id, ev.value);
                     }
                     CLAP_EVENT_NOTE_ON => {
                         let ev = &*(header as *const ClapEventNote);
@@ -1316,7 +1328,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // any) builds on today's capacity instead of starting from zero.
         inst.segments = segments;
         inst.finished_notes = finished_notes;
-        shared.shared.active_voices.store(
+        shared.active_voices.store(
             inst.voice_pool.active_voice_count() as u32,
             Ordering::Relaxed,
         );
@@ -1472,7 +1484,7 @@ unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVo
         if info.is_null() {
             return false;
         }
-        let shared = &shared_of(plugin).shared;
+        let shared = Plugin::shared_of(plugin);
         let info = &mut *info;
         info.voice_count = shared.active_voices.load(Ordering::Relaxed);
         info.voice_capacity = shared.params.polyphony_limit() as u32;
@@ -1492,8 +1504,8 @@ unsafe extern "C" fn sampler_playhead_get(
     out_position: *mut f32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let params = &shared_of(plugin).shared.params;
-        let inst = audio_of(plugin);
+        let params = &Plugin::shared_of(plugin).params;
+        let inst = Plugin::audio_of(plugin);
         let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else {
             return false;
         };
@@ -1527,313 +1539,24 @@ static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhe
 
 // clap.params
 
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || PARAM_IDS.len() as u32)
-}
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(&id) = PARAM_IDS.get(index as usize) else {
-            return false;
-        };
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = id;
-        info.cookie = std::ptr::null_mut();
-        write_c_string(&mut info.module, "");
-
-        let (name, flags, min, max, default): (&str, u32, f64, f64, f64) = match id {
-            PARAM_ROOT_KEY => (
-                "Root Key",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                127.0,
-                DEFAULT_ROOT_KEY as f64,
-            ),
-            PARAM_KEYBOARD_TRACKING => (
-                "Keyboard Tracking",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                1.0,
-                1.0,
-            ),
-            PARAM_COARSE_TUNE => (
-                "Coarse Tune",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                -48.0,
-                48.0,
-                0.0,
-            ),
-            PARAM_FINE_TUNE => ("Fine Tune", CLAP_PARAM_IS_AUTOMATABLE, -100.0, 100.0, 0.0),
-            // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc.
-            PARAM_INTERP_QUALITY => (
-                "Interpolation",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                2.0,
-                1.0,
-            ),
-            PARAM_POLYPHONY => (
-                "Polyphony",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                1.0,
-                MAX_POLYPHONY,
-                DEFAULT_POLYPHONY,
-            ),
-            // Attack/Hold/Decay/Release in milliseconds (what the shared knob
-            // cluster assumes), converted at the DSP boundary. The maxima
-            // (32s, Hold 4s) are the knob curve's reference ceilings.
-            PARAM_ATTACK => ("Attack", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 5.0),
-            PARAM_ATTACK_TENSION => ("Attack Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
-            PARAM_HOLD => ("Hold", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 4_000.0, 0.0),
-            PARAM_DECAY => ("Decay", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 50.0),
-            PARAM_DECAY_TENSION => ("Decay Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
-            PARAM_SUSTAIN => ("Sustain", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 1.0),
-            PARAM_RELEASE => ("Release", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 32_000.0, 50.0),
-            PARAM_RELEASE_TENSION => ("Release Tension", CLAP_PARAM_IS_AUTOMATABLE, -1.0, 1.0, 0.0),
-            // 0=Off, 1=Forward, 2=PingPong, 3=UntilRelease.
-            PARAM_LOOP_MODE => (
-                "Loop Mode",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                3.0,
-                0.0,
-            ),
-            // A normalized fraction of the loaded sample's length, since a
-            // fixed CLAP range can't depend on which sample is loaded.
-            PARAM_LOOP_START => ("Loop Start", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
-            PARAM_LOOP_END => ("Loop End", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 1.0),
-            PARAM_LOOP_CROSSFADE => ("Loop Crossfade", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
-            PARAM_REVERSE => (
-                "Reverse",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                1.0,
-                0.0,
-            ),
-            PARAM_SWAP_STEREO => (
-                "Swap Stereo",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                1.0,
-                0.0,
-            ),
-            PARAM_REMOVE_DC => (
-                "Remove DC Offset",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                1.0,
-                0.0,
-            ),
-            // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS), fixed targets.
-            PARAM_NORMALIZE_MODE => (
-                "Normalize",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                2.0,
-                0.0,
-            ),
-            PARAM_OUTPUT_GAIN => ("Output Gain", CLAP_PARAM_IS_AUTOMATABLE, -12.0, 6.0, 0.0),
-            // Normally driven by `set_param_by_name` right before a note-on;
-            // still an ordinary automatable param.
-            PARAM_START_OFFSET => ("Start Offset", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 1.0, 0.0),
-            PARAM_ENVELOPE_ACTIVE => (
-                "Envelope",
-                CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED,
-                0.0,
-                1.0,
-                0.0,
-            ),
-            _ => return false,
-        };
-        write_c_string(&mut info.name, name);
-        info.flags = flags;
-        info.min_value = min;
-        info.max_value = max;
-        info.default_value = default;
-        true
-    })
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        match shared_of(plugin).shared.params.param_value(param_id) {
-            Some(v) => {
-                *out_value = v;
-                true
-            }
-            None => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let text = match param_id {
-            PARAM_ROOT_KEY => format!("{}", value.round() as i32),
-            PARAM_KEYBOARD_TRACKING
-            | PARAM_REVERSE
-            | PARAM_SWAP_STEREO
-            | PARAM_REMOVE_DC
-            | PARAM_ENVELOPE_ACTIVE => if value >= 0.5 { "On" } else { "Off" }.to_string(),
-            PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
-            PARAM_FINE_TUNE => format!("{value:+.0} ct"),
-            PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]
-                .get(value.round() as usize)
-                .copied()
-                .unwrap_or("?")
-                .to_string(),
-            PARAM_POLYPHONY => format!("{}", value.round() as i32),
-            PARAM_ATTACK | PARAM_HOLD | PARAM_DECAY | PARAM_RELEASE => format!("{value:.1} ms"),
-            PARAM_ATTACK_TENSION | PARAM_DECAY_TENSION | PARAM_RELEASE_TENSION => {
-                format!("{value:+.2}")
-            }
-            PARAM_SUSTAIN => format!("{:.0}%", value * 100.0),
-            PARAM_LOOP_MODE => ["Off", "Forward", "Ping-Pong", "Until Release"]
-                .get(value.round() as usize)
-                .copied()
-                .unwrap_or("?")
-                .to_string(),
-            PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_START_OFFSET => {
-                format!("{:.1}%", value * 100.0)
-            }
-            PARAM_NORMALIZE_MODE => ["Off", "Peak", "RMS"]
-                .get(value.round() as usize)
-                .copied()
-                .unwrap_or("?")
-                .to_string(),
-            PARAM_OUTPUT_GAIN => format!("{value:+.1} dB"),
-            _ => return false,
-        };
-        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-        let bytes = text.as_bytes();
-        let n = bytes.len().min(out.len().saturating_sub(1));
-        out[..n].copy_from_slice(&bytes[..n]);
-        if n < out.len() {
-            out[n] = 0;
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    _param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            return false;
-        };
-        let numeric: String = text
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-            .collect();
-        match numeric.parse::<f64>() {
-            Ok(v) => {
-                *out_value = v;
-                true
-            }
-            Err(_) => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        // Either thread; touches only the param atomics.
-        let params = &shared_of(plugin).shared.params;
-        let events = &*in_events;
-        let n = (events.size)(in_events);
-        for i in 0..n {
-            let header = (events.get)(in_events, i);
-            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                continue;
-            }
-            let ev = &*(header as *const ClapEventParamValue);
-            params.apply_param_value(ev.param_id, ev.value);
-        }
-    })
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
-
-// clap.state: magic+version, every param's f64 in `PARAM_IDS` order,
+// clap.state: magic+version, every param's f64 in id order,
 // then the sample path (`u32` length + UTF-8; 0 = default tone).
 
 const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
 const STATE_VERSION: u32 = 1;
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
-unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
-    let istream = &*stream;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = (istream.read)(
-            stream,
-            buf[filled..].as_mut_ptr() as *mut c_void,
-            (buf.len() - filled) as u64,
-        );
-        if n <= 0 {
-            return false;
-        }
-        filled += n as usize;
-    }
-    true
-}
-
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
-        let shared = &shared_of(plugin).shared;
+        let shared = Plugin::shared_of(plugin);
         if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
             || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
         {
             return false;
         }
-        for &id in &PARAM_IDS {
-            let value = shared.params.param_value(id).unwrap_or(0.0);
+        for id in 0..PARAM_COUNT {
+            let value = shared.params.value(id).unwrap_or(0.0);
             if !stream_write_all(stream, &value.to_le_bytes()) {
                 return false;
             }
@@ -1854,11 +1577,7 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
 /// magic or params. Used whenever a `.wav` is dropped on a track, so
 /// `state_load` must keep recognizing it. The host pre-resamples to the
 /// session rate, so the asset's rate is the current session rate.
-unsafe fn state_load_raw_pcm(
-    inst: &PluginInstance,
-    stream: *const ClapIStream,
-    frame_count: u32,
-) -> bool {
+unsafe fn state_load_raw_pcm(inst: &Shared, stream: *const ClapIStream, frame_count: u32) -> bool {
     let frame_count = frame_count as usize;
     let mut byte_buf = vec![0u8; frame_count * 2 * 4];
     if !stream_read_exact(stream, &mut byte_buf) {
@@ -1870,13 +1589,9 @@ unsafe fn state_load_raw_pcm(
         .iter()
         .map(|&c| f32::from_le_bytes(c))
         .collect();
-    let rate = inst.shared.sample_rate().max(1.0) as u32;
+    let rate = inst.sample_rate().max(1.0) as u32;
     inst.offer_asset(SampleAsset::new(2, rate, data));
-    *inst
-        .shared
-        .sample_path
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
+    *inst.sample_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
     true
 }
 
@@ -1884,8 +1599,8 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     clap_abi::ffi_guard(false, || {
         // Main thread, possibly while `process` runs: decodes here and hands
         // the result over through the mailbox, never touching `audio`.
-        let inst = shared_of(plugin);
-        inst.shared.swap.collect_retired();
+        let inst = Plugin::shared_of(plugin);
+        inst.swap.collect_retired();
         let mut first4 = [0u8; 4];
         if !stream_read_exact(stream, &mut first4) {
             return false;
@@ -1902,14 +1617,12 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         if version != STATE_VERSION {
             return false;
         }
-        for &id in &PARAM_IDS {
+        for id in 0..PARAM_COUNT {
             let mut buf = [0u8; 8];
             if !stream_read_exact(stream, &mut buf) {
                 return false;
             }
-            inst.shared
-                .params
-                .apply_param_value(id, f64::from_le_bytes(buf));
+            inst.params.set_value(id, f64::from_le_bytes(buf));
         }
         let mut len_buf = [0u8; 4];
         if !stream_read_exact(stream, &mut len_buf) {
@@ -1929,11 +1642,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             if let Ok(asset) = load_audio_file(&path) {
                 inst.offer_asset(asset);
             }
-            *inst
-                .shared
-                .sample_path
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(path);
+            *inst.sample_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
         }
         true
     })
@@ -1968,128 +1677,44 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-/// Frees what `process` retired (see `PluginInstance::install_pending_swap`).
+/// Frees what `process` retired (see `Shared::install_pending_swap`).
 unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        shared_of(plugin).shared.swap.collect_retired();
+        Plugin::shared_of(plugin).swap.collect_retired();
     })
 }
 
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.sampler";
-const PLUGIN_NAME: &CStr = c"Slim Sampler";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr =
-    c"Sample playback instrument with loop points and non-destructive edits";
-const FEATURE_INSTRUMENT: &CStr = c"instrument";
-const FEATURE_SAMPLER: &CStr = c"sampler";
 
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_INSTRUMENT.as_ptr(),
-            FEATURE_SAMPLER.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Sampler",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"Sample playback instrument with loop points and non-destructive edits",
+    features: &[c"instrument", c"sampler"],
+};
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: plugin_init,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: does_nothing,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: plugin_on_main_thread,
     }
 }
 
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if index != 0 {
-            return std::ptr::null();
-        }
-        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-    })
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-            return std::ptr::null();
-        };
-        if id != PLUGIN_ID.to_str().unwrap() {
-            return std::ptr::null();
-        }
-        let instance = Box::new(PluginInstance::new(host));
-        let plugin = ClapPlugin {
-            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-            plugin_data: Box::into_raw(instance) as *mut c_void,
-            init: plugin_init,
-            destroy: plugin_destroy,
-            activate: plugin_activate,
-            deactivate: plugin_deactivate,
-            start_processing: plugin_start_processing,
-            stop_processing: plugin_stop_processing,
-            reset: plugin_reset,
-            process: plugin_process,
-            get_extension: plugin_get_extension,
-            on_main_thread: plugin_on_main_thread,
-        };
-        clap_abi::into_guarded_plugin(plugin)
-    })
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn entry_deinit() {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-        if id == CLAP_PLUGIN_FACTORY_ID {
-            &FACTORY as *const ClapPluginFactory as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
-}
-
-/// The one symbol a CLAP host looks for (`clap_entry`), a `static` per
-/// the spec.
-#[no_mangle]
-#[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
-};
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
 mod tests {
@@ -2123,7 +1748,7 @@ mod scratch_alloc_tests {
     /// The bug this guards: `segments`/`finished_notes` used to be
     /// local `Vec::new()`s rebuilt every `plugin_process` call (found
     /// by an adversarial performance review). Now they're persisted
-    /// `PluginInstance` fields, moved out via `mem::take` and back
+    /// `AudioState` fields, moved out via `mem::take` and back
     /// rather than reallocated. Exercises the same push/drain/mem::take
     /// cycle directly on the fields, rather than through the full
     /// C-ABI `plugin_process` entry point (no existing harness for
@@ -2131,8 +1756,8 @@ mod scratch_alloc_tests {
     /// fields' own allocation behavior.
     #[test]
     fn segments_and_finished_notes_do_not_reallocate_once_warmed_up() {
-        let mut instance = PluginInstance::new(std::ptr::null());
-        let inst = instance.audio.get_mut();
+        let mut instance = new_instance(std::ptr::null());
+        let inst = instance.audio_mut();
 
         // Warm-up: each Vec grows once, deliberately excluded from the
         // count.
@@ -2209,7 +1834,9 @@ mod handoff_tests {
         fn new() -> Self {
             let host = stub_host();
             unsafe {
-                let ptr = factory_create_plugin(std::ptr::null(), &*host, PLUGIN_ID.as_ptr());
+                let factory = (clap_entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr().cast())
+                    as *const ClapPluginFactory;
+                let ptr = ((*factory).create_plugin)(factory, &*host, PLUGIN_ID.as_ptr());
                 assert!(!ptr.is_null());
                 assert!(((*ptr).init)(ptr));
                 assert!(((*ptr).activate)(ptr, 48_000.0, 1, 512));
@@ -2305,14 +1932,13 @@ mod handoff_tests {
 
         /// Sets a param as a param event would: an atomic store.
         fn set_param(&self, id: u32, value: f64) {
-            unsafe { shared_of(self.ptr) }
-                .shared
+            unsafe { super::Plugin::shared_of(self.ptr) }
                 .params
-                .apply_param_value(id, value);
+                .set_value(id, value);
         }
 
         fn audio(&self) -> &AudioState {
-            unsafe { &*shared_of(self.ptr).audio.get() }
+            unsafe { super::Plugin::audio_of(self.ptr) }
         }
     }
 
@@ -2386,8 +2012,8 @@ mod handoff_tests {
         let params = Params::new();
         let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
         bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
-        for &id in &PARAM_IDS {
-            bytes.extend_from_slice(&params.param_value(id).unwrap().to_le_bytes());
+        for id in 0..PARAM_COUNT {
+            bytes.extend_from_slice(&params.value(id).unwrap().to_le_bytes());
         }
         bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
         bytes.extend_from_slice(path.as_bytes());
@@ -2468,10 +2094,10 @@ mod handoff_tests {
                     assert!(plugin.load(&raw_pcm(1_000 + loads % 500, value)));
                 }
             }
-            for &id in &PARAM_IDS {
+            for id in 0..PARAM_COUNT {
                 let mut out = 0.0;
                 unsafe {
-                    assert!(params_get_value(plugin.ptr, id, &mut out));
+                    assert!((PARAMS_EXT.get_value)(plugin.ptr, id, &mut out));
                 }
             }
             plugin.on_main_thread();
@@ -2700,39 +2326,37 @@ mod derive_install_tests {
 
     #[test]
     fn only_the_build_last_asked_for_the_installed_asset_is_installed() {
-        let mut instance = PluginInstance::new(std::ptr::null());
-        let inst = &instance;
-        let audio = unsafe { &mut *inst.audio.get() };
+        let mut instance = new_instance(std::ptr::null());
+        let (inst, audio) = instance.parts_mut();
         audio.asset_generation = 3;
 
         // Built for an older asset: handed back, not installed.
         audio.requested = Some(request(3, true));
-        inst.shared.derive.results.offer(derived(request(2, true)));
+        inst.derive.results.offer(derived(request(2, true)));
         inst.install_derived(audio);
         assert!(
             audio.derived.is_none(),
             "a stale generation is not installed"
         );
-        inst.shared.derive.results.collect_retired();
+        inst.derive.results.collect_retired();
 
         // For this asset, but no longer what was asked for: handed back.
-        inst.shared.derive.results.offer(derived(request(3, false)));
+        inst.derive.results.offer(derived(request(3, false)));
         inst.install_derived(audio);
         assert!(
             audio.derived.is_none(),
             "a superseded request is not installed"
         );
-        inst.shared.derive.results.collect_retired();
+        inst.derive.results.collect_retired();
 
         // The one asked for: installed, and the request is satisfied.
-        inst.shared.derive.results.offer(derived(request(3, true)));
+        inst.derive.results.offer(derived(request(3, true)));
         inst.install_derived(audio);
         assert_eq!(
             audio.derived.as_ref().map(|d| d.request),
             Some(request(3, true))
         );
         assert_eq!(audio.requested, None);
-        let _ = instance.audio.get_mut();
     }
 
     #[test]
