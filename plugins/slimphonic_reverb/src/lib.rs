@@ -8,7 +8,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_reverb.so reverb.clap
+//!   cp target/release/libslimphonic_reverb.so reverb.clap.tmp && mv reverb.clap.tmp reverb.clap
 //!
 //! Every parameter is a plain atomic read fresh each block; everything
 //! is sized once in `activate()`. `ui/reverb_ui.rs` is the panel; params

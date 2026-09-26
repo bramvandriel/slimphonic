@@ -7,7 +7,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_limiter.so limiter.clap
+//!   cp target/release/libslimphonic_limiter.so limiter.clap.tmp && mv limiter.clap.tmp limiter.clap
 //!
 //! Every parameter is a plain atomic read fresh each block; the dither
 //! PRNG state is per instance, audio thread only. Main-thread callbacks

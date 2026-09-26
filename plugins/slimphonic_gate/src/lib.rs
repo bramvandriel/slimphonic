@@ -7,7 +7,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_gate.so gate.clap
+//!   cp target/release/libslimphonic_gate.so gate.clap.tmp && mv gate.clap.tmp gate.clap
 //!
 //! Every parameter is a plain atomic read fresh each block; nothing
 //! allocates on the audio thread. Main-thread callbacks (`state_load`,

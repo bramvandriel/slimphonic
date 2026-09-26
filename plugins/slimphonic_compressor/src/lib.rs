@@ -6,7 +6,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_compressor.so compressor.clap
+//!   cp target/release/libslimphonic_compressor.so compressor.clap.tmp && mv compressor.clap.tmp compressor.clap
 //!
 //! Auto Release blends the effective release between 50ms and 800ms
 //! based on the previous block's gain reduction (more reduction, slower

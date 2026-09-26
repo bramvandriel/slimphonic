@@ -10,7 +10,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_luthier.so luthier.clap
+//!   cp target/release/libslimphonic_luthier.so luthier.clap.tmp && mv luthier.clap.tmp luthier.clap
 //!
 //! Main-thread/audio split as in the Dynamics plugins: parameter values
 //! and readouts are plain atomics; `state_load`, `params.*` and the

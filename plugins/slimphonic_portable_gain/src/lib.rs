@@ -9,7 +9,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_portable_gain.so portable_gain.clap
+//!   cp target/release/libslimphonic_portable_gain.so portable_gain.clap.tmp && mv portable_gain.clap.tmp portable_gain.clap
 //!
 //! `process` and the `clap.gui` callbacks share only the two param
 //! atomics; the DSP state is the audio thread's alone and the GUI state the

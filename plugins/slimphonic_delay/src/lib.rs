@@ -4,7 +4,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_delay.so delay.clap
+//!   cp target/release/libslimphonic_delay.so delay.clap.tmp && mv delay.clap.tmp delay.clap
 //!
 //! Free-ms or tempo-synced time per channel, independent feedback,
 //! Ping-Pong, low/high cut on the repeats, feedback saturation

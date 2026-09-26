@@ -11,7 +11,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_wummsgeber.so wummsgeber.clap
+//!   cp target/release/libslimphonic_wummsgeber.so wummsgeber.clap.tmp && mv wummsgeber.clap.tmp wummsgeber.clap
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;

@@ -984,3 +984,18 @@ layout or state bug rather than stray control flow. The fix: never
 none() { /* generic classifier */ } else { /* just record no resize
 state */ }`) so control always falls back out to the row's own
 remaining code.
+
+
+## Rebuilding a plugin the host may have loaded
+
+Never write a new `.clap` over the old file in place (`cp new.so X.clap`,
+`gcc -o X.clap`): a running Slimphonic (or any host) has `X.clap`
+`dlopen`ed, i.e. memory-mapped, and truncating or rewriting that file
+under it makes the next page fault on the old code a SIGBUS — it
+happened for real, the app died two seconds after a worktree rebuilt
+`luthier.clap` while Bram played it. Write beside it and rename over it:
+`cp target/release/libX.so X.clap.tmp && mv X.clap.tmp X.clap`. The
+rename swaps the directory entry; the running process keeps the old
+inode and picks up the new binary on its next launch. Every plugin's
+documented rebuild command and `tools/install_clap_plugins.sh` do it
+this way.

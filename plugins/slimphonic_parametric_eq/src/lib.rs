@@ -4,7 +4,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_parametric_eq.so parametric_eq.clap
+//!   cp target/release/libslimphonic_parametric_eq.so parametric_eq.clap.tmp && mv parametric_eq.clap.tmp parametric_eq.clap
 //!
 //! Whenever an active band's frequency crosses roughly a quarter of the
 //! session rate the whole cascade runs at 2x (`oversample.rs`); the
