@@ -94,11 +94,11 @@ impl ModalBank {
         let lanes = self.count.div_ceil(4);
         let mut acc = [0.0f32; 4];
         for g in 0..lanes {
-            for l in 0..4 {
+            for (l, a) in acc.iter_mut().enumerate() {
                 let i = 4 * g + l;
                 let re = self.re[i] + impulse * self.drive[i];
                 let im = self.im[i];
-                acc[l] += self.listen[i] * re;
+                *a += self.listen[i] * re;
                 self.re[i] = self.radius[i] * (self.cos[i] * re - self.sin[i] * im);
                 self.im[i] = self.radius[i] * (self.sin[i] * re + self.cos[i] * im);
             }

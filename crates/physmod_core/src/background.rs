@@ -77,12 +77,14 @@ impl Run {
         let mut acc = [0.0f32; 4];
         let lanes = self
             .x
-            .chunks_exact_mut(4)
-            .zip(self.y.chunks_exact_mut(4))
-            .zip(self.c.chunks_exact(4))
-            .zip(self.s.chunks_exact(4))
-            .zip(self.r.chunks_exact(4))
-            .zip(self.input.chunks_exact(4))
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.y.as_chunks_mut::<4>().0)
+            .zip(self.c.as_chunks::<4>().0)
+            .zip(self.s.as_chunks::<4>().0)
+            .zip(self.r.as_chunks::<4>().0)
+            .zip(self.input.as_chunks::<4>().0)
             .take(n / 4);
         for (((((x, y), c), s), r), input) in lanes {
             for l in 0..4 {
