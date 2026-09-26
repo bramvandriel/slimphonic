@@ -28,6 +28,8 @@ use clap_abi::*;
 mod concurrency_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod vital_tests;
 
 /// Host-callback state reachable from inside `process()`
 /// (`clap.thread-check`, `clap.thread-pool`). Written only while loading,

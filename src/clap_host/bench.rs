@@ -8,6 +8,9 @@
 //! rising arpeggio over a long sample. Prints µs per block (the median of
 //! several batches) and the slowest single block.
 //!
+//! Vital (`~/.clap/Vital.clap`, skipped if absent) runs last, at 128 and
+//! 512 frames, 1/8/16 held voices, still and with 8 params automated.
+//!
 //! **Comparing builds:** `SLIMPHONIC_BENCH_BASELINE=<dir>` names a folder
 //! of older `.clap` files (flat: `gate.clap`, `reverb.clap`, ...). Each
 //! plugin found there runs alongside the current one in the same process,
@@ -73,7 +76,8 @@ fn noise(block: usize, out: &mut [f32]) {
     }
 }
 
-/// Something that renders block `block` into `out` (stereo, `FRAMES`).
+/// Something that renders block `block` into `out` (stereo, `FRAMES`
+/// frames unless measured with `measure_frames`).
 type Subject<'a> = Box<dyn FnMut(usize, &mut [f32]) + 'a>;
 
 /// One subject's timing: median µs per block over the batches, and the
@@ -94,9 +98,19 @@ struct Measured {
 
 /// Times `current` (and `baseline`, interleaved block by block, first
 /// one then the other alternately, so ordering can't favour either).
-fn measure(mut current: Subject, mut baseline: Option<Subject>, compare: bool) -> Measured {
-    let mut out_current = vec![0.0f32; FRAMES * 2];
-    let mut out_baseline = vec![0.0f32; FRAMES * 2];
+fn measure(current: Subject, baseline: Option<Subject>, compare: bool) -> Measured {
+    measure_frames(FRAMES, current, baseline, compare)
+}
+
+/// `measure` with `frames`-frame blocks.
+fn measure_frames(
+    frames: usize,
+    mut current: Subject,
+    mut baseline: Option<Subject>,
+    compare: bool,
+) -> Measured {
+    let mut out_current = vec![0.0f32; frames * 2];
+    let mut out_baseline = vec![0.0f32; frames * 2];
     let mut diffs = 0usize;
     let mut batches_current = Vec::with_capacity(BATCHES);
     let mut batches_baseline = Vec::with_capacity(BATCHES);
@@ -263,6 +277,119 @@ fn sampler_subject(path: &Path) -> Subject<'static> {
     })
 }
 
+/// The Vital parameters `vital_subject` automates when `moving`: continuous
+/// ones a typical automation lane would drive.
+const VITAL_MOVING: [&str; 8] = [
+    "Filter 1 Cutoff",
+    "Filter 1 Resonance",
+    "Oscillator 1 Wave Frame",
+    "Oscillator 1 Pan",
+    "Oscillator 2 Level",
+    "Macro 1",
+    "Macro 2",
+    "Volume",
+];
+
+/// An instrument created, and later destroyed, on a helper thread that
+/// stays alive in between: the host's `thread-check` calls that thread the
+/// main thread, so the bench thread counts as the audio thread. Rendering
+/// on the main thread makes Vital's CLAP helpers build an error string
+/// every block, and destroying it elsewhere logs misbehaviour.
+struct OnMainThread {
+    instrument: Option<Box<dyn crate::instrument::Instrument>>,
+    give_back: std::sync::mpsc::Sender<Box<dyn crate::instrument::Instrument>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OnMainThread {
+    fn instantiate(info: &ClapPluginInfo, frames: usize) -> (Self, Vec<EffectControl>) {
+        let info = info.clone();
+        let (made_tx, made_rx) = std::sync::mpsc::channel();
+        let (give_back, back_rx) =
+            std::sync::mpsc::channel::<Box<dyn crate::instrument::Instrument>>();
+        let thread = std::thread::spawn(move || {
+            let made = instantiate_instrument(&info, 48_000, frames, None).expect("loads");
+            made_tx.send(made).expect("bench alive");
+            drop(back_rx.recv());
+        });
+        let (instrument, controls) = made_rx.recv().expect("instantiated");
+        let owned = Self {
+            instrument: Some(instrument),
+            give_back,
+            thread: Some(thread),
+        };
+        (owned, controls)
+    }
+
+    fn instrument(&mut self) -> &mut dyn crate::instrument::Instrument {
+        self.instrument.as_deref_mut().expect("until dropped")
+    }
+}
+
+impl Drop for OnMainThread {
+    fn drop(&mut self) {
+        if let Some(instrument) = self.instrument.take() {
+            let _ = self.give_back.send(instrument);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Vital (default patch, polyphony raised to fit) holding `voices` notes,
+/// re-struck every ~2 s;
+/// `moving` sweeps `VITAL_MOVING` by ±10 % around their defaults each
+/// block.
+fn vital_subject(
+    info: &ClapPluginInfo,
+    frames: usize,
+    voices: u8,
+    moving: bool,
+) -> Subject<'static> {
+    let (mut vital, controls) = OnMainThread::instantiate(info, frames);
+    let moving: Vec<EffectControl> = if moving {
+        VITAL_MOVING
+            .iter()
+            .map(|name| {
+                controls
+                    .iter()
+                    .find(|c| c.name == *name)
+                    .unwrap_or_else(|| panic!("Vital has no {name}"))
+                    .clone()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // The default patch allows 8 voices; Polyphony's 0..1 maps to 1..32.
+    controls
+        .iter()
+        .find(|c| c.name == "Polyphony")
+        .expect("Vital has Polyphony")
+        .value
+        .set((voices.max(8) - 1) as f32 / 31.0);
+    let keys: Vec<u8> = (0..voices).map(|v| 36 + v * 3).collect();
+    let restrike = (2 * 48_000 / frames).max(1);
+    let transport = transport();
+    Box::new(move |block, out| {
+        let vital = vital.instrument();
+        if block % restrike == 0 {
+            for &k in &keys {
+                vital.note_off(k);
+                vital.note_on_at(k, 100, 0);
+            }
+        }
+        for (i, c) in moving.iter().enumerate() {
+            let x = 0.1 * ((block as f32) * 0.05 + i as f32).sin();
+            c.value
+                .set((c.default + (c.max - c.min) * x).clamp(c.min, c.max));
+        }
+        out.fill(0.0);
+        vital.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
 /// One line: current (and baseline) median and worst, and the diffs.
 fn report(name: &str, label: &str, m: &Measured) {
     let mut line = format!(
@@ -325,4 +452,31 @@ fn bench_clap_host() {
     }
     let m = pair("slimphonic_sampler", "sampler.clap", &sampler_subject);
     report("sampler", "arpegg", &m);
+
+    // Vital, if installed: no baseline (not ours), one line per block size,
+    // voice count and automation, with its share of the block's budget.
+    if let Some(vital) = super::contract_tests::installed_vital() {
+        for frames in [128usize, 512] {
+            let budget_us = frames as f64 / 48_000.0 * 1e6;
+            for voices in [1u8, 8, 16] {
+                for (label, moving) in [("still", false), ("moving", true)] {
+                    let m = measure_frames(
+                        frames,
+                        vital_subject(&vital, frames, voices, moving),
+                        None,
+                        false,
+                    );
+                    println!(
+                        "[bench] vital {frames:>3} fr {voices:>2} voices {label:<7} {:>8.2} µs \
+                         (worst {:>6.0}) = {:>5.1} % of the {budget_us:.0} µs budget",
+                        m.current.median,
+                        m.current.worst,
+                        m.current.median / budget_us * 100.0
+                    );
+                }
+            }
+        }
+    } else {
+        println!("[bench] vital: not installed in ~/.clap, skipped");
+    }
 }

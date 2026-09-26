@@ -355,6 +355,27 @@ pub fn process_while_main_thread_runs(
     duration: Duration,
     extra: impl Fn(&TestPlugin, u32),
 ) {
+    process_while_main_thread_runs_normalized(
+        entry,
+        plugin_id,
+        is_instrument,
+        duration,
+        |state| state.to_vec(),
+        extra,
+    );
+}
+
+/// [`process_while_main_thread_runs`], with the final state check made on
+/// `normalize(state)`: for a third-party plugin whose state carries data
+/// that legitimately changes across a load (Vital's embedded sample).
+pub fn process_while_main_thread_runs_normalized(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    is_instrument: bool,
+    duration: Duration,
+    normalize: impl Fn(&[u8]) -> Vec<u8>,
+    extra: impl Fn(&TestPlugin, u32),
+) {
     let plugin = Arc::new(TestPlugin::new(entry, plugin_id));
     let params = plugin.params();
     let defaults: Vec<(u32, f64)> = params
@@ -464,9 +485,8 @@ pub fn process_while_main_thread_runs(
     );
     assert!(loads > 10, "the main thread really loaded ({loads} loads)");
     match &moved_state {
-        Some(moved_state) => assert_eq!(
-            &plugin.save().expect("save"),
-            moved_state,
+        Some(moved_state) => assert!(
+            normalize(&plugin.save().expect("save")) == normalize(moved_state),
             "the final state is the last one loaded"
         ),
         None => {

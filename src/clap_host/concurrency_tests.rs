@@ -9,7 +9,7 @@
 //! its own, and it checks the binaries that actually ship rather than a
 //! fresh build of their source.
 
-use super::contract_tests::bundled_plugin_files;
+use super::contract_tests::{bundled_plugin_files, installed_vital, mask_vital_samples};
 use super::*;
 use std::time::Duration;
 
@@ -32,8 +32,9 @@ fn sampler_raw_pcm(round: u32) -> Vec<u8> {
     bytes
 }
 
-/// One plugin's run, with its own main-thread extras.
-fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path) {
+/// One plugin's run, with its own main-thread extras; the final state
+/// check compares `normalize`d states.
+fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) -> Vec<u8>) {
     let lib = unsafe { libloading::Library::new(&info.path) }
         .unwrap_or_else(|e| panic!("{}: {e}", info.path.display()));
     let entry: &ClapPluginEntry = unsafe {
@@ -55,11 +56,12 @@ fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path) {
     let id = CString::new(info.plugin_id.as_str()).unwrap();
     let pad_path = pad_wav.to_string_lossy().into_owned();
     let duration = Duration::from_secs(1);
-    clap_test_host::process_while_main_thread_runs(
+    clap_test_host::process_while_main_thread_runs_normalized(
         entry,
         &id,
         info.is_instrument,
         duration,
+        normalize,
         |plugin, round| match info.plugin_id.as_str() {
             SAMPLER_ID => assert!(plugin.load(&sampler_raw_pcm(round)), "sample load"),
             DRUMKIT_ID => unsafe {
@@ -114,7 +116,7 @@ fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
                     &info.plugin_id,
                     std::thread::Builder::new()
                         .name(info.plugin_id.clone())
-                        .spawn_scoped(scope, move || run(info, pad_wav))
+                        .spawn_scoped(scope, move || run(info, pad_wav, <[u8]>::to_vec))
                         .unwrap(),
                 )
             })
@@ -126,4 +128,16 @@ fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
     });
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// The same run for Vital (`~/.clap/Vital.clap`, skipped if absent): the
+/// heaviest third-party plugin hosted here, with its own threads.
+#[test]
+fn vital_processes_safely_while_the_main_thread_calls_in() {
+    let Some(vital) = installed_vital() else {
+        eprintln!("skipping: Vital not installed in ~/.clap");
+        return;
+    };
+    // Unused: only the Drum Kit loads a pad file.
+    run(&vital, std::path::Path::new(""), mask_vital_samples);
 }
