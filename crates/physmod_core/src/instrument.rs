@@ -649,7 +649,7 @@ impl Instrument {
     fn sympathetic_target(&self, i: usize) -> f64 {
         let p = &self.params;
         let get = |offset: u32| p.get(params::sym_param(i, offset));
-        let tuning = p.get(params::TUNING);
+        let tuning = params::tuning(p, 0);
         let root = units::midi_to_hz(p.get(params::ROOT).round() + tuning);
         let base = if get(sym::FOLLOW) >= 0.5 {
             self.follow_base.unwrap_or(root)
@@ -722,7 +722,7 @@ impl Instrument {
         if self.follow_pending && self.clock >= self.last_note_event + settle {
             self.follow_pending = false;
             if let Some(key) = self.lowest_held() {
-                let tuning = self.params.get(params::TUNING);
+                let tuning = params::tuning(&self.params, 0);
                 let base = units::midi_to_hz(key as f64 + tuning);
                 if self.follow_base != Some(base) {
                     self.follow_base = Some(base);
@@ -831,7 +831,7 @@ impl Instrument {
         self.bg_target = self.bg_root;
         self.bg_rate = 0.0;
         self.bg_tuned = None;
-        self.tuning = self.params.get(params::TUNING);
+        self.tuning = params::tuning(&self.params, 0);
         self.bend = self.bend_target;
     }
 
@@ -1002,7 +1002,7 @@ impl Instrument {
     pub fn note_spec(&self, key: u8, velocity: f64) -> (NoteSpec, NoteExtras) {
         let p = &self.params;
         let kind = self.exciter_kind();
-        let f0 = units::midi_to_hz(key as f64 + p.get(params::TUNING) + self.stretch(key as f64))
+        let f0 = units::midi_to_hz(key as f64 + params::tuning(p, 0) + self.stretch(key as f64))
             .max(units::MIN_F0_HZ);
         let (wound_b, _) = self.winding(key);
         let dynamics = p.get(params::DYNAMICS);
@@ -1177,12 +1177,12 @@ impl Instrument {
         }
         let mut overrides = [None; MAX_STRINGS];
         for (s, o) in overrides.iter_mut().enumerate().take(n).skip(1) {
-            let pitch = key as f64 + p.get(params::slot_param(params::TUNING, s));
+            let pitch = key as f64 + params::tuning(p, s);
             *o = Some(self.slot_string(s, pitch, key, damping_factor, brightness_factor));
         }
         if slot > 0 {
             // Stopped on that string: its own string, at the key's pitch.
-            let pitch = key as f64 + p.get(params::TUNING);
+            let pitch = key as f64 + params::tuning(p, 0);
             overrides[0] =
                 Some(self.slot_string(slot, pitch, key, damping_factor, brightness_factor));
         }
@@ -1396,7 +1396,7 @@ impl Instrument {
             if s == 0 {
                 root
             } else {
-                root + self.params.get(params::slot_param(params::TUNING, s))
+                root + params::tuning(&self.params, s)
             }
         };
         let n = self.string_count();
@@ -1497,7 +1497,7 @@ impl Instrument {
         }
         let knobs = [
             p.get(params::BLEND),
-            p.get(params::TUNING),
+            params::tuning(p, 0),
             p.get(params::BG_DAMPING),
             p.get(params::BG_BRIGHTNESS),
             p.get(params::BG_STIFFNESS),
@@ -1510,7 +1510,7 @@ impl Instrument {
         if self.bg_tuned != Some(tuned) {
             self.bg_tuned = Some(tuned);
             let r = (strings / 2) as f64;
-            let tuning = p.get(params::TUNING);
+            let tuning = params::tuning(p, 0);
             let root = self.bg_root;
             let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
             let blend = p.get(params::BLEND);
@@ -1626,7 +1626,7 @@ impl Instrument {
             extras,
             position: spec.position,
             damper_pending: false,
-            tuning_on: self.params.get(params::TUNING),
+            tuning_on: params::tuning(&self.params, 0),
             vibrato: Vibrato::new(self.params.get(params::VIB_ERROR), seed),
             ratio: 1.0,
         };
@@ -1789,7 +1789,7 @@ impl Instrument {
             loss_moved |= follow(&mut self.log_t60[s], damping.ln());
             loss_moved |= follow(&mut self.brightness[s], brightness);
         }
-        follow(&mut self.tuning, self.params.get(params::TUNING));
+        follow(&mut self.tuning, params::tuning(&self.params, 0));
         // A bend glides faster than a knob: a wheel is played.
         let bend_step = (SUB_BLOCK as f64 / (BEND_SMOOTHING_S * self.sample_rate)).min(1.0);
         self.bend += (self.bend_target - self.bend) * bend_step;

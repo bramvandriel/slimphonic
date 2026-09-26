@@ -58,8 +58,8 @@ fn test_33_strings_voice_mode() {
     inst.set_param_now(params::VOICE_MODE, 1.0);
     inst.set_param_now(params::STRINGS, 2.0);
     inst.set_param_now(params::ROOT, 40.0);
-    inst.set_param_now(params::slot_param(params::TUNING, 1), 5.0);
-    inst.set_param_now(params::slot_param(params::TUNING, 2), 10.0);
+    inst.set_param_now(params::slot_param(params::STEP, 1), 5.0);
+    inst.set_param_now(params::slot_param(params::STEP, 2), 10.0);
     for (key, slot) in [
         (38u8, 0),
         (40, 0),

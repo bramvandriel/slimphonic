@@ -8,7 +8,8 @@
 //! - Top strip: the Eco / High tier pills, the **Workshop** toggle, and
 //!   the voices / CPU budget readout with its bar.
 //! - "String": the excited-string selector (1-3, with - / +), then the
-//!   selected string's Tuning, Damping, Brightness, Stiffness.
+//!   selected string's Step and Fine (TriadicSynth's tuning pair, shared)
+//!   over its Damping, Brightness, Stiffness.
 //! - "Play": the exciter; the Termination (Open / Fingered / Fretted);
 //!   the damper, Sustain and the exciter's context pills (a hammer's Rest,
 //!   a pick's or finger's Stroke); then the exciter's own pair, Dynamics,
@@ -42,7 +43,8 @@ use eframe::egui;
 
 use super::widgets::{
     knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control, pill_button_sized,
-    styled_pane, KnobFormat, KnobSize, PILL_HEIGHT, PILL_SPACING,
+    step_fine_knobs, step_fine_width, styled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT,
+    PILL_SPACING, STEP_FORMAT,
 };
 use crate::effects;
 use crate::plugin_readouts::{LuthierReadout, LUTHIER_KEY_VEL_SLIDERS};
@@ -289,14 +291,17 @@ const NOTE_FORMAT: fn(&effects::EffectControl) -> KnobFormat = |_| KnobFormat::M
 
 // Every knob, once.
 
-const TUNING: Knob = Knob {
+// Step and Fine (drawn by `widgets::step_fine_knobs`: these give their
+// names and let the intuitiveness test count them).
+const STEP: Knob = Knob {
     centered: true,
-    ..named(
-        Name::Excited("Tuning", "tuning"),
-        "Tuning",
-        |_| raw(2, " st"),
-        None,
-    )
+    size: KnobSize::M,
+    ..named(Name::Excited("Step", "step"), "step", |_| STEP_FORMAT, None)
+};
+const FINE: Knob = Knob {
+    centered: true,
+    size: KnobSize::M,
+    ..named(Name::Excited("Fine", "fine"), "fine", |_| FINE_FORMAT, None)
 };
 const DAMPING: Knob = named(
     Name::Excited("Damping", "damping"),
@@ -532,6 +537,9 @@ const fn every(knob: &'static Knob) -> Slot {
 
 /// A row of knob columns; a `workshop` row shows only with Workshop on.
 struct KnobRow {
+    /// A Step / Fine pair, drawn by the shared tuning widget exactly as
+    /// TriadicSynth's oscillators (`widgets::step_fine_knobs`).
+    tuning: bool,
     workshop: bool,
     slots: &'static [Slot],
 }
@@ -623,15 +631,17 @@ const STRING_PANE: Pane = Pane {
     pills: &[pills(STRING_SELECTOR)],
     rows: &[
         KnobRow {
+            tuning: true,
             workshop: false,
-            slots: &[
-                every(&TUNING),
-                every(&DAMPING),
-                every(&BRIGHTNESS),
-                every(&STIFFNESS),
-            ],
+            slots: &[every(&STEP), every(&FINE)],
         },
         KnobRow {
+            tuning: false,
+            workshop: false,
+            slots: &[every(&DAMPING), every(&BRIGHTNESS), every(&STIFFNESS)],
+        },
+        KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[
                 every(&KEY_FOLLOW),
@@ -683,6 +693,7 @@ const PLAY_PANE: Pane = Pane {
     ],
     rows: &[
         KnobRow {
+            tuning: false,
             workshop: false,
             slots: &[
                 [
@@ -714,6 +725,7 @@ const PLAY_PANE: Pane = Pane {
         },
         // Where the exciter touches, and what else it has.
         KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[
                 [
@@ -729,6 +741,7 @@ const PLAY_PANE: Pane = Pane {
         },
         // The termination's own values (plan 17C) and the fret's gap.
         KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[
                 every(&STOP_MASS),
@@ -738,6 +751,7 @@ const PLAY_PANE: Pane = Pane {
             ],
         },
         KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[
                 every(&DAMPER_POSITION),
@@ -747,6 +761,7 @@ const PLAY_PANE: Pane = Pane {
         },
         // Vibrato shaping; a bow has rate and depth on its main row.
         KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[
                 [
@@ -790,6 +805,7 @@ const SYMPATHETIC_PANE: Pane = Pane {
     ],
     rows: &[
         KnobRow {
+            tuning: false,
             workshop: false,
             slots: &[
                 every(&SYM_DAMPING),
@@ -798,6 +814,7 @@ const SYMPATHETIC_PANE: Pane = Pane {
             ],
         },
         KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[every(&SYM_P), every(&SYM_Q), every(&SYM_DISTANCE)],
         },
@@ -825,6 +842,7 @@ const GLOBAL_PANE: Pane = Pane {
     ],
     rows: &[
         KnobRow {
+            tuning: false,
             workshop: false,
             slots: &[
                 every(&ROOT),
@@ -835,6 +853,7 @@ const GLOBAL_PANE: Pane = Pane {
             ],
         },
         KnobRow {
+            tuning: false,
             workshop: true,
             slots: &[
                 every(&BUDGET),
@@ -989,6 +1008,26 @@ fn knob_column(
 
 /// A row of knob columns for the selection's exciter.
 fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
+    if row.tuning {
+        let find_slot = |i: usize| {
+            row.slots
+                .get(i)
+                .and_then(|slot| slot[cx.sel.exciter])
+                .and_then(|k| find(cx.controls, &k.param.resolve(cx.sel)))
+        };
+        // Bounded height: the shared widget stacks bottom-up in whatever
+        // height it is given (StyleGuide 1's unbounded-frame class).
+        let height = KnobSize::M.px() + ui.text_style_height(&egui::TextStyle::Body) + ROW_GAP;
+        let desired = egui::vec2(step_fine_width(), height);
+        ui.allocate_ui_with_layout(
+            desired,
+            egui::Layout::left_to_right(egui::Align::Max),
+            |ui| {
+                step_fine_knobs(ui, (cx.salt, cx.sel.string), find_slot(0), find_slot(1));
+            },
+        );
+        return;
+    }
     ui.horizontal(|ui| {
         for slot in row.slots {
             let width = slot_width(ui, slot, cx.workshop);

@@ -35,6 +35,8 @@ pub struct ParamSpec {
     pub log: bool,
     /// A choice (a pill row): integer values `min..=max`, one label each.
     pub labels: &'static [&'static str],
+    /// Whole numbers only (a stepped knob, *Step*).
+    pub integer: bool,
 }
 
 impl ParamSpec {
@@ -55,6 +57,21 @@ impl ParamSpec {
             unit,
             log,
             labels: &[],
+            integer: false,
+        }
+    }
+
+    /// A knob of whole numbers (the host sees a stepped param).
+    const fn steps(
+        id: u32,
+        name: &'static str,
+        range: (f64, f64),
+        default: f64,
+        unit: &'static str,
+    ) -> Self {
+        Self {
+            integer: true,
+            ..Self::knob(id, name, range, default, unit, false)
         }
     }
 
@@ -73,6 +90,7 @@ impl ParamSpec {
             unit: "",
             log: false,
             labels,
+            integer: true,
         }
     }
 
@@ -80,6 +98,11 @@ impl ParamSpec {
     /// counts only once it is detached from its macro (see `key_vel`).
     const fn slider(id: u32, name: &'static str) -> Self {
         Self::knob(id, name, (-1.0, 1.0), 0.0, "%", false)
+    }
+
+    /// Whole numbers only: a choice or a stepped knob.
+    pub fn is_stepped(&self) -> bool {
+        self.integer
     }
 
     pub fn is_choice(&self) -> bool {
@@ -216,8 +239,15 @@ pub const FRET_STIFFNESS: u32 = STRING_0 + 38;
 /// 19.13).
 pub const BUZZ: u32 = STRING_0 + 39;
 
+/// Excited-string slot `slot`'s tuning in semitones: its Step plus its
+/// Fine.
+pub fn tuning(values: &ParamValues, slot: usize) -> f64 {
+    values.get(slot_param(STEP, slot)).round() + values.get(slot_param(FINE, slot)) / 100.0
+}
+
 /// Excited-string slot `slot`'s copy of a String-row parameter (`base` is
-/// slot 0's id: [`TUNING`], [`DAMPING`], [`BRIGHTNESS`], [`STIFFNESS`]).
+/// slot 0's id: [`STEP`], [`FINE`], [`DAMPING`], [`BRIGHTNESS`],
+/// [`STIFFNESS`]).
 pub const fn slot_param(base: u32, slot: usize) -> u32 {
     base + 100 * slot as u32
 }
@@ -234,7 +264,11 @@ pub const VIB_ERROR: u32 = 105;
 
 /// First excited string's block (slot 0).
 pub const STRING_0: u32 = 1000;
-pub const TUNING: u32 = STRING_0;
+/// A string's tuning, as TriadicSynth's oscillators have it: *Step*
+/// (whole semitones) and *Fine* (cents); slot 0's pair is the
+/// instrument's tuning, which held notes follow live.
+pub const STEP: u32 = STRING_0;
+pub const FINE: u32 = STRING_0 + 10;
 pub const DAMPING: u32 = STRING_0 + 1;
 pub const BRIGHTNESS: u32 = STRING_0 + 2;
 /// A knob position 0..1, not B itself: see [`stiffness_from_knob`].
@@ -342,7 +376,8 @@ pub const PIN_LABELS: &[&str] = &["Relative", "Absolute"];
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
 pub const PARAMS: &[ParamSpec] = &[
-    ParamSpec::knob(TUNING, "Tuning", (-24.0, 24.0), 0.0, "st", false),
+    ParamSpec::steps(STEP, "Step", (-24.0, 24.0), 0.0, "st"),
+    ParamSpec::knob(FINE, "Fine", (-100.0, 100.0), 0.0, "ct", false),
     ParamSpec::knob(DAMPING, "Damping", (0.2, 30.0), 4.0, "s", true),
     ParamSpec::knob(BRIGHTNESS, "Brightness", (0.0, 1.0), 0.6, "", false),
     ParamSpec::knob(
@@ -848,12 +883,19 @@ pub const PARAMS: &[ParamSpec] = &[
     ),
     ParamSpec::knob(sym_param(5, sym::P), "Sym 6 p", (0.0, 64.0), 0.0, "", false),
     ParamSpec::knob(sym_param(5, sym::Q), "Sym 6 q", (1.0, 64.0), 1.0, "", false),
-    ParamSpec::knob(
-        slot_param(TUNING, 1),
-        "String 2 tuning",
+    ParamSpec::steps(
+        slot_param(STEP, 1),
+        "String 2 step",
         (-24.0, 24.0),
         0.0,
         "st",
+    ),
+    ParamSpec::knob(
+        slot_param(FINE, 1),
+        "String 2 fine",
+        (-100.0, 100.0),
+        0.0,
+        "ct",
         false,
     ),
     ParamSpec::knob(
@@ -880,12 +922,19 @@ pub const PARAMS: &[ParamSpec] = &[
         "",
         false,
     ),
-    ParamSpec::knob(
-        slot_param(TUNING, 2),
-        "String 3 tuning",
+    ParamSpec::steps(
+        slot_param(STEP, 2),
+        "String 3 step",
         (-24.0, 24.0),
         0.0,
         "st",
+    ),
+    ParamSpec::knob(
+        slot_param(FINE, 2),
+        "String 3 fine",
+        (-100.0, 100.0),
+        0.0,
+        "ct",
         false,
     ),
     ParamSpec::knob(
@@ -990,7 +1039,7 @@ pub fn sanitize(spec: &ParamSpec, value: f64) -> Option<f64> {
         return None;
     }
     let v = value.clamp(spec.min, spec.max);
-    Some(if spec.is_choice() { v.round() } else { v })
+    Some(if spec.is_stepped() { v.round() } else { v })
 }
 
 /// Values for every parameter, indexed like [`PARAMS`].

@@ -693,7 +693,7 @@ fn a_warm_up_block_and_reset_leave_nothing_behind() {
         (params::DAMPING, 9.0),
         (params::BRIGHTNESS, 0.3),
         (params::OUTPUT, -6.0),
-        (params::TUNING, 0.5),
+        (params::FINE, 50.0),
         (params::SYMPATHETIC_COUNT, 2.0),
         (params::RESONANCE_RANGE, 1.0),
         (params::ROOT, 50.0),
@@ -1007,7 +1007,7 @@ fn extra_strings_cost_and_play_their_own_tuning() {
     assert!(three < one);
     let mut inst = Instrument::new();
     inst.set_param_now(params::STRINGS, 1.0);
-    inst.set_param_now(params::slot_param(params::TUNING, 1), 12.0);
+    inst.set_param_now(params::slot_param(params::STEP, 1), 12.0);
     let (spec, _) = inst.note_spec(57, V100);
     assert_eq!(spec.strings, 2);
     let octave = spec.overrides[1].unwrap().f0 / spec.string.f0;

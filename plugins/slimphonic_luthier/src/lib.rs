@@ -712,7 +712,7 @@ unsafe extern "C" fn params_get_info(
     };
     write_c_string(&mut info.module, module);
     info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-    if spec.is_choice() {
+    if spec.is_stepped() {
         info.flags |= CLAP_PARAM_IS_STEPPED;
     }
     info.min_value = spec.min;
@@ -743,7 +743,7 @@ fn slot_base(id: u32) -> u32 {
     if id == params::BG_STIFFNESS {
         return params::STIFFNESS;
     }
-    for base in [params::TUNING, params::STIFFNESS] {
+    for base in [params::STEP, params::FINE, params::STIFFNESS] {
         if (0..params::MAX_EXCITED).any(|s| params::slot_param(base, s) == id) {
             return base;
         }
@@ -780,7 +780,8 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         return spec.label(value).map(str::to_string);
     }
     Some(match (slot_base(id), spec.unit) {
-        (params::TUNING, _) => format!("{value:+.2} st"),
+        (params::STEP, _) => format!("{:+.0} st", value.round()),
+        (params::FINE, _) => format!("{value:+.0} ct"),
         // B itself, in thousandths, not the knob position.
         (params::STIFFNESS, _) => {
             format!("{:.3} x1e-3", params::stiffness_from_knob(value) * 1e3)

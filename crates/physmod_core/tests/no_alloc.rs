@@ -217,7 +217,8 @@ fn test_13_instrument_path_does_not_allocate() {
         if (91..120).contains(&block) {
             inst.set_param_at(params::BOW_FORCE, (block - 90) as f64 / 30.0, 7);
             inst.set_param_at(params::VIB_DEPTH, 40.0, 0);
-            inst.set_param_at(params::TUNING, (block - 90) as f64 / 10.0, 30);
+            inst.set_param_at(params::STEP, ((block - 90) / 10) as f64, 30);
+            inst.set_param_at(params::FINE, (block - 90) as f64 * 3.0, 31);
             inst.pitch_bend((block as f64 - 105.0) / 15.0, 11);
             inst.mod_wheel(0.5, 12);
         }
