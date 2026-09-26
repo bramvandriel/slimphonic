@@ -1,7 +1,7 @@
 //! Slim Luthier, the bundled physical-modelling string instrument: a thin
 //! CLAP wrapper around `physmod_core::instrument::Instrument` (plan
-//! `20260925.Luthier.md`: waveguide strings played by a pick, a finger or
-//! a hammer, a fixed Rounded body, one close mic). Implements
+//! `20260925.Luthier.md`: waveguide strings played by a pick, a finger,
+//! a hammer or a bow, a fixed Rounded body, one close mic). Implements
 //! `clap.params` (fixed ids in plan 19.9's slot layout, so automation
 //! bound by id survives later phases adding objects), `clap.state`
 //! (JSON: params by id), `clap.note-ports`, `clap.audio-ports` (stereo
@@ -675,7 +675,7 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         (params::OUTPUT, _) => format!("{value:+.1} dB"),
         (_, "") if spec.max == 1.0 && spec.min == 0.0 => format!("{:.0} %", value * 100.0),
         (_, "") => format!("{value:.3}"),
-        (_, unit @ ("s" | "g")) => format!("{value:.2} {unit}"),
+        (_, unit @ ("s" | "g" | "m/s")) => format!("{value:.2} {unit}"),
         (_, unit @ "mm") => format!("{value:.1} {unit}"),
         (_, unit) => format!("{value:.0} {unit}"),
     })
@@ -782,7 +782,7 @@ const PLUGIN_NAME: &CStr = c"Slim Luthier";
 const PLUGIN_VENDOR: &CStr = c"Slimphonic";
 const PLUGIN_VERSION: &CStr = c"0.1.0";
 const PLUGIN_DESCRIPTION: &CStr =
-    c"A physically modelled string instrument: plucked and struck strings on a resonant body";
+    c"A physically modelled string instrument: plucked, struck and bowed strings on a resonant body";
 const FEATURE_INSTRUMENT: &CStr = c"instrument";
 const FEATURE_SYNTHESIZER: &CStr = c"synthesizer";
 const FEATURE_STEREO: &CStr = c"stereo";

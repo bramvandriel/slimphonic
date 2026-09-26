@@ -30,6 +30,10 @@ pub const HAMMER_HARDNESS_SLOPE: f64 = 1.0;
 /// The instrument's strike speed at v100 (m/s): sized so a hammered note
 /// sits near a plucked one's level rather than 12 dB above it.
 pub const HAMMER_SPEED_V100: f64 = 0.35;
+/// The bow's speed across the keys, (f0 / 440)^0.45 (test 3): the
+/// string impedance's f0^-0.3 in the bridge force, plus the node's
+/// low modes loading the bass notes.
+pub const BOW_SPEED_SLOPE: f64 = 0.45;
 /// *Hardness* default: force at 1 mm, N (log knob 20..400, mid ~90).
 pub const HAMMER_F1MM_N: f64 = 80.0;
 pub const HAMMER_FELT: f64 = 0.5;

@@ -280,6 +280,15 @@ impl StringSlot {
         }
     }
 
+    /// Drops the exciter, keeping a bow's solver counters in `into` so
+    /// the engine's statistics cover every note, not only sounding ones.
+    fn retire_exciter(&mut self, into: &mut BowStats) {
+        if let Exciter::Bow(b) = &self.exciter {
+            into.add(&b.stats());
+        }
+        self.exciter = Exciter::None;
+    }
+
     fn secondary_energy(&self) -> f64 {
         if self.has_secondary {
             self.secondary.energy()
@@ -470,6 +479,7 @@ impl Engine {
             }
             let strength = note.strength[s];
             let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.seed_counter;
+            slot.retire_exciter(&mut self.stats.bow);
             slot.exciter = match note.exciter {
                 ExciterSpec::Hammer(h) => Exciter::Hammer(Hammer::new(
                     &HammerParams {
@@ -592,8 +602,11 @@ impl Engine {
         let rho = 1e-3f64.powf(1.0 / samples);
         self.voice_fade[voice] = samples as u32;
         self.voice_released[voice] = true;
-        for slot in self.voice_slots_mut(voice) {
-            slot.exciter = Exciter::None;
+        for slot in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            if !slot.active {
+                continue;
+            }
+            slot.retire_exciter(&mut self.stats.bow);
             slot.fdtd.set_fade(rho);
             slot.wave.set_fade(rho);
             slot.secondary.set_fade(rho);
@@ -620,7 +633,7 @@ impl Engine {
     pub fn kill_voice(&mut self, voice: usize) {
         for s in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
             s.active = false;
-            s.exciter = Exciter::None;
+            s.retire_exciter(&mut self.stats.bow);
         }
         self.voice_active[voice] = false;
         self.voice_fade[voice] = 0;

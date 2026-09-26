@@ -181,6 +181,26 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.note_on(62, 0.9, 10);
             inst.note_off(62, 200);
         }
+        // Every exciter on both tiers, a held bow following its knobs.
+        if block == 90 {
+            inst.set_param_at(params::EXCITER, 3.0, 0);
+            inst.note_on(55, 0.7, 5);
+        }
+        if (91..120).contains(&block) {
+            inst.set_param_at(params::BOW_FORCE, (block - 90) as f64 / 30.0, 7);
+        }
+        if block == 120 {
+            inst.set_param_at(params::EXCITER, 2.0, 0);
+            inst.set_param_at(params::REST, 1.0, 0);
+            inst.note_on(48, 0.9, 0);
+        }
+        if block == 140 {
+            inst.set_param_at(params::TIER, 0.0, 0);
+            for exciter in 0..4 {
+                inst.set_param_at(params::EXCITER, exciter as f64, 10 * exciter);
+                inst.note_on(70 + exciter as u8, 0.8, 10 * exciter + 1);
+            }
+        }
         inst.process(&mut l, &mut r);
     }
     let _ = inst.readouts();

@@ -116,7 +116,7 @@ pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
 /// The exciter type: see [`EXCITER_LABELS`].
 pub const EXCITER: u32 = STRING_0 + 4;
-pub const EXCITER_LABELS: &[&str] = &["Pick", "Finger", "Hammer"];
+pub const EXCITER_LABELS: &[&str] = &["Pick", "Finger", "Hammer", "Bow"];
 /// The pick's knob pair (Workshop range, see the module doc).
 pub const PROTRUSION: u32 = STRING_0 + 20;
 pub const PICK_STIFFNESS: u32 = STRING_0 + 21;
@@ -135,6 +135,11 @@ pub const REST: u32 = STRING_0 + 27;
 pub const REST_LABELS: &[&str] = &["Piano", "Dulcimer"];
 /// The dulcimer handle spring's period (plan 17G's *Bounce rate*).
 pub const BOUNCE: u32 = STRING_0 + 28;
+/// The bow's pair: *Bow force* is Schelleng-relative (plan 19.6: 0..1
+/// across the playable window at the bowing point), *Bow speed* in m/s
+/// at v100.
+pub const BOW_FORCE: u32 = STRING_0 + 30;
+pub const BOW_SPEED: u32 = STRING_0 + 31;
 
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
@@ -177,6 +182,8 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(FELT, "Felt", (0.0, 1.0), 0.5, "", false),
     ParamSpec::choice(REST, "Rest", REST_LABELS, 0.0),
     ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
+    ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.06, "m/s", true),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
     ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
     ParamSpec::knob(

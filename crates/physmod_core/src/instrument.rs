@@ -27,13 +27,15 @@ use crate::engine::{
     Engine, EngineConfig, EngineStats, ExciterSpec, NoteError, NoteSpec, StringModel, MAX_STRINGS,
     MAX_VOICES,
 };
+use crate::exciters::bow::FrictionParams;
 use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
-use crate::mechanics::{self, Knock, Scrape};
+use crate::mechanics::{self, BowNoise, Knock, Scrape};
 use crate::mics::{self, CloseMic};
 use crate::modal_bank::{self, ModalBank};
 use crate::params::{self, ParamValues};
+use crate::playability::{self, BowModel};
 use crate::units;
 
 /// Most notes sounding at once (plan 4.1); the engine's other slots hold
@@ -68,9 +70,17 @@ const FINGER_SCRAPE_RATIO: f64 = 0.15;
 const FINGER_SCRAPE_S: f64 = 0.008;
 /// Knock peak at Mechanics 1, relative to the hammer's peak force.
 const KNOCK_FORCE_RATIO: f64 = 0.05;
+/// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
+/// its bow speed of slip.
+const BOW_HAIR_RATIO: f64 = 0.02;
 /// A hammer's strike speed across the velocity range, 0.2..6 m/s at full
 /// Dynamics (plan 4.3), log.
 const HAMMER_SPEED_SPAN: f64 = 30.0;
+/// A bow's speed across the velocity range at full Dynamics (plan 4.3:
+/// 0.05..0.6 m/s), log.
+const BOW_SPEED_SPAN: f64 = 12.0;
+/// The bowing point, a fraction of the string from the bridge.
+const BOW_POSITION: f64 = 0.15;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_minus_12_dbfs`).
@@ -88,6 +98,7 @@ pub enum ExciterKind {
     Pick,
     Finger,
     Hammer,
+    Bow,
 }
 
 impl ExciterKind {
@@ -96,6 +107,7 @@ impl ExciterKind {
         match value.round() as i64 {
             1 => Self::Finger,
             2 => Self::Hammer,
+            3 => Self::Bow,
             _ => Self::Pick,
         }
     }
@@ -106,6 +118,7 @@ impl ExciterKind {
             Self::Pick => [params::PROTRUSION, params::PICK_STIFFNESS],
             Self::Finger => [params::FINGER_DEPTH, params::FINGER_STIFFNESS],
             Self::Hammer => [params::HARDNESS, params::HAMMER_MASS],
+            Self::Bow => [params::BOW_FORCE, params::BOW_SPEED],
         }
     }
 }
@@ -117,8 +130,11 @@ pub struct NoteExtras {
     /// Brightness offset this note's velocity added.
     pub brightness_offset: f64,
     /// The force scale (N) its Mechanics layer is sized from: the pick's
-    /// release force, the hammer's peak force.
+    /// release force, the hammer's peak force, the bow's normal force.
     pub mechanics_force: f64,
+    /// A bowed note's speed relative to the *Bow speed* knob (its
+    /// velocity's share), so a held bow follows the knob.
+    pub bow_speed_factor: f64,
 }
 
 /// Which sounding notes a note-off or choke addresses (CLAP's rule: each
@@ -225,6 +241,11 @@ pub struct Instrument {
     mic: CloseMic,
     scrapes: [Scrape; MAX_VOICES],
     knocks: [Knock; MAX_VOICES],
+    bow_noise: [BowNoise; MAX_VOICES],
+    /// Some bowed voice may be sounding (skips the hair-noise loop).
+    bowing: bool,
+    /// The Bow knobs as last handed to the held bows.
+    bow_knobs: [f64; 2],
     voices: [Voice; MAX_VOICES],
     params: ParamValues,
     /// Smoothed physical values: log T60, Brightness, Release, output
@@ -259,6 +280,9 @@ impl Instrument {
             mic: CloseMic::new(sample_rate),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
             knocks: [Knock::new(sample_rate); MAX_VOICES],
+            bow_noise: [BowNoise::new(sample_rate); MAX_VOICES],
+            bowing: false,
+            bow_knobs: [params.get(params::BOW_FORCE), params.get(params::BOW_SPEED)],
             voices: [Voice::default(); MAX_VOICES],
             params,
             log_t60: 0.0,
@@ -278,8 +302,12 @@ impl Instrument {
     }
 
     /// The network the instrument plays on (phase 1: the Rounded node).
+    /// The cabinet template the instrument plays on (fixed until the
+    /// cabinet arrives).
+    pub const TEMPLATE: Template = Template::Rounded;
+
     pub fn engine_config(sample_rate: f64) -> EngineConfig {
-        EngineConfig::new(sample_rate, Template::Rounded)
+        EngineConfig::new(sample_rate, Self::TEMPLATE)
     }
 
     /// (Re)builds everything for `sample_rate`: the only call that
@@ -305,7 +333,13 @@ impl Instrument {
 
     /// What one note of the current patch costs (ns per host sample).
     fn patch_price(&self) -> f64 {
-        cost::voice_ns(1, 0, false, self.high_tier())
+        let high = self.high_tier();
+        let bowing = match (self.exciter_kind(), high) {
+            (ExciterKind::Bow, true) => cost::Bowing::ElastoPlastic,
+            (ExciterKind::Bow, false) => cost::Bowing::Table,
+            _ => cost::Bowing::None,
+        };
+        cost::voice_ns(1, 0, bowing, high)
     }
 
     /// The *Tier* pill: High (physical exciters, both polarisations) or
@@ -329,6 +363,7 @@ impl Instrument {
         self.mic.reset();
         self.scrapes = [Scrape::new(self.sample_rate); MAX_VOICES];
         self.knocks = [Knock::new(self.sample_rate); MAX_VOICES];
+        self.bow_noise = [BowNoise::new(self.sample_rate); MAX_VOICES];
         self.voices = [Voice::default(); MAX_VOICES];
         self.events.clear();
         self.mechanics_counter = 0;
@@ -477,6 +512,7 @@ impl Instrument {
             bend_range: defaults::BEND_RANGE_ST,
         };
         let pluck_position = (PICK_POSITION_M / string.length()).clamp(0.02, 0.5);
+        let mut bow_speed_factor = 1.0;
         let (exciter, position, share, mechanics_force) = match kind {
             ExciterKind::Pick | ExciterKind::Finger => {
                 let finger = kind == ExciterKind::Finger;
@@ -547,6 +583,23 @@ impl Instrument {
                     KNOCK_FORCE_RATIO * hammer.peak_force(),
                 )
             }
+            ExciterKind::Bow => {
+                // Velocity leans the bow speed (Dynamics' share), and the
+                // Schelleng-relative force follows the speed, so every
+                // velocity plays inside the window.
+                bow_speed_factor = BOW_SPEED_SPAN.powf(dynamics * lean);
+                let (force, speed) = self.bow_force_speed(&string, bow_speed_factor);
+                (
+                    ExciterSpec::Bow {
+                        force,
+                        speed,
+                        friction: FrictionParams::default(),
+                    },
+                    BOW_POSITION,
+                    0.0,
+                    force,
+                )
+            }
         };
         // Eco (plan 23): the same knobs drive the cheap exciters, on
         // strings without their second polarisation.
@@ -554,6 +607,14 @@ impl Instrument {
         let exciter = match exciter {
             ExciterSpec::Plectrum(pick) if !high => ExciterSpec::RaisedCosinePluck(pick),
             ExciterSpec::Hammer(hammer) if !high => ExciterSpec::CommutedHammer(hammer),
+            ExciterSpec::Bow { friction, .. } if !high => {
+                let (force, speed) = self.bow_force_speed(&string, bow_speed_factor);
+                ExciterSpec::TableBow {
+                    force,
+                    speed,
+                    friction,
+                }
+            }
             other => other,
         };
         let spec = NoteSpec {
@@ -571,8 +632,36 @@ impl Instrument {
             kind,
             brightness_offset,
             mechanics_force,
+            bow_speed_factor,
         };
         (spec, extras)
+    }
+
+    /// A bow's normal force (N) and speed (m/s) on `string` from the Bow
+    /// knobs: speed = the knob times this note's velocity factor and the
+    /// voicing law, force
+    /// the Schelleng-relative knob's point in the window at that speed
+    /// (the table bow's window on Eco).
+    fn bow_force_speed(&self, string: &StringParams, speed_factor: f64) -> (f64, f64) {
+        let model = if self.high_tier() {
+            BowModel::ElastoPlastic
+        } else {
+            BowModel::Table
+        };
+        // Voicing law (plan 4.2): the bridge force of Helmholtz motion goes
+        // as R_s v_b / beta, and R_s = T / (2 L f0) falls as f0^-0.3 on
+        // this scale, so the bow speeds up by the same law across the keys.
+        let voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
+        let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing).clamp(0.02, 1.0);
+        let force = playability::schelleng_force(
+            model,
+            Self::TEMPLATE,
+            self.params.get(params::BOW_FORCE),
+            BOW_POSITION,
+            string.wave_impedance(),
+            speed,
+        );
+        (force, speed)
     }
 
     /// The *Exciter* pill's current choice.
@@ -642,6 +731,7 @@ impl Instrument {
             extras,
             damper: 1.0,
         };
+        self.bowing |= extras.kind == ExciterKind::Bow;
     }
 
     fn release(&mut self, m: NoteMatch) {
@@ -701,9 +791,28 @@ impl Instrument {
         // Gated damper: -60 dB in 3 s (soft) .. 30 ms (hard).
         let damper_t60 = 3.0 * 10f64.powf(-2.0 * self.release);
         let damper = 1e-3f64.powf(1.0 / (damper_t60 * self.sample_rate));
+        // Held bows follow their knobs (the bow ramps each change over
+        // 10 ms itself).
+        let bow_knobs = [
+            self.params.get(params::BOW_FORCE),
+            self.params.get(params::BOW_SPEED),
+        ];
+        let bow_moved = bow_knobs != self.bow_knobs;
+        self.bow_knobs = bow_knobs;
+        self.bowing = false;
         for v in 0..MAX_VOICES {
             if !self.engine.voice_active(v) || self.engine.voice_fading(v) {
                 continue;
+            }
+            if self.voices[v].extras.kind == ExciterKind::Bow {
+                self.bowing = true;
+                if bow_moved {
+                    let voice = self.voices[v];
+                    let factor = voice.extras.bow_speed_factor;
+                    let (force, speed) = self.bow_force_speed(&voice.string, factor);
+                    self.voices[v].extras.mechanics_force = force;
+                    self.engine.set_bow(v, force, speed);
+                }
             }
             if loss_moved {
                 let voice = &self.voices[v];
@@ -771,15 +880,43 @@ impl Instrument {
         for k in self.knocks.iter_mut().filter(|k| k.is_active()) {
             knock += k.tick();
         }
-        let into_body = SCRAPE_TO_BODY * scrape + KNOCK_TO_BODY * knock;
+        let hair = self.bow_hair();
+        let into_body = SCRAPE_TO_BODY * (scrape + hair) + KNOCK_TO_BODY * knock;
         let body = BODY_TO_OUTPUT * self.body.tick(step.force + into_body);
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)
             * FORCE_TO_OUTPUT
-            * (step.force + MECHANICS_TO_MIC * (scrape + knock));
+            * (step.force + MECHANICS_TO_MIC * (scrape + knock + hair));
         // Output follows its knob per sample (a gain, not a coefficient),
         // toward the target the sub-block set.
         self.gain += (self.gain_target - self.gain) / (SMOOTHING_S * self.sample_rate);
         OUTPUT_CALIBRATION * self.gain * self.mic.tick(body, direct)
+    }
+
+    /// The bows' hair noise this sample (plan 4.5): each bow on its
+    /// string makes band noise whose level follows how fast the string
+    /// slides under it, |v_bow - v_string| relative to the bow's speed
+    /// (loud in slip, near silent in stick), times its normal force.
+    fn bow_hair(&mut self) -> f64 {
+        let amount = self.params.get(params::MECHANICS);
+        if amount <= 0.0 || !self.bowing {
+            return 0.0;
+        }
+        let speed = self.params.get(params::BOW_SPEED);
+        let mut hair = 0.0;
+        for v in 0..MAX_VOICES {
+            let extras = self.voices[v].extras;
+            if extras.kind != ExciterKind::Bow
+                || !self.engine.voice_active(v)
+                || self.engine.exciter_force(v) == 0.0
+            {
+                continue;
+            }
+            let slide = self.engine.bow_relative_velocity(v).unwrap_or(0.0).abs()
+                / (speed * extras.bow_speed_factor).max(1e-3);
+            let level = amount * BOW_HAIR_RATIO * extras.mechanics_force * slide.min(2.0);
+            hair += self.bow_noise[v].tick(level);
+        }
+        hair
     }
 
     /// Fires each voice's Mechanics layer at the moment its exciter
@@ -805,6 +942,7 @@ impl Instrument {
                 }
                 ExciterKind::Finger => self.scrapes[v].trigger(peak, FINGER_SCRAPE_S, seed),
                 ExciterKind::Hammer => self.knocks[v].trigger(peak, seed),
+                ExciterKind::Bow => self.bow_noise[v].restart(seed),
             }
         }
     }

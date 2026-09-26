@@ -154,6 +154,7 @@ fn bow(kind: EngineKind, string: &StringParams, beta: f64, knob: f64) -> Excite 
     Excite::Bow {
         force: playability::schelleng_force(
             kind.bow_model(),
+            Template::Rounded,
             knob,
             beta,
             string.wave_impedance(),
@@ -328,9 +329,20 @@ impl Motion {
 /// Returns the class and the slip fraction (how much of the period the
 /// string slides; ideal Helmholtz slides for beta of it).
 fn classify(kind: EngineKind, f0: f64, beta: f64, force: f64, speed: f64) -> (Motion, f64) {
+    classify_on(Template::Rounded, kind, f0, beta, force, speed)
+}
+
+fn classify_on(
+    template: Template,
+    kind: EngineKind,
+    f0: f64,
+    beta: f64,
+    force: f64,
+    speed: f64,
+) -> (Motion, f64) {
     let string = defaults::init_string(f0);
     let n = note(kind, string, Excite::Bow { force, speed }, beta, 1);
-    let mut engine = Engine::new(config(Template::Rounded));
+    let mut engine = Engine::new(config(template));
     engine.note_on(&n).expect("one voice");
     let total = (0.1 * FS) as usize;
     let start = (0.06 * FS) as usize;
@@ -484,7 +496,7 @@ fn playability(out: &Path) {
         if !c_min.is_empty() {
             let cmin = c_min.iter().cloned().fold(f64::MIN, f64::max);
             let cmax = c_max.iter().cloned().fold(f64::MAX, f64::min);
-            let w = model.window();
+            let w = model.window(Template::Rounded, 0.12);
             let _ = writeln!(
                 txt,
                 "Conservative constants over the betas with a window (whole knob travel inside \
@@ -510,12 +522,18 @@ fn playability(out: &Path) {
         let model = kind.bow_model();
         let line: String = (0..9)
             .map(|i| {
-                let force =
-                    playability::schelleng_force(model, i as f64 / 8.0, beta, rs, BOW_SPEED);
+                let force = playability::schelleng_force(
+                    model,
+                    Template::Rounded,
+                    i as f64 / 8.0,
+                    beta,
+                    rs,
+                    BOW_SPEED,
+                );
                 classify(kind, f, beta, force, BOW_SPEED).0.symbol()
             })
             .collect();
-        let (lo, hi) = playability::force_window(model, beta, rs, BOW_SPEED);
+        let (lo, hi) = playability::force_window(model, Template::Rounded, beta, rs, BOW_SPEED);
         let _ = writeln!(
             txt,
             "engine {kind:?} {f:>5} Hz, beta {beta:.2}: {line}   ({lo:.2}..{hi:.2} N)"
@@ -566,7 +584,13 @@ fn phrase_1(kind: EngineKind) -> Vec<f32> {
 /// below, through and above the playable window.
 fn phrase_2(kind: EngineKind) -> Vec<f32> {
     let s = defaults::init_string(220.0);
-    let (lo, hi) = playability::force_window(kind.bow_model(), 0.12, s.wave_impedance(), BOW_SPEED);
+    let (lo, hi) = playability::force_window(
+        kind.bow_model(),
+        Template::Rounded,
+        0.12,
+        s.wave_impedance(),
+        BOW_SPEED,
+    );
     let (start, end) = (lo / 4.0, hi * 2.0);
     let mut events = vec![Event::On(
         0.0,
@@ -1155,7 +1179,7 @@ fn cost(out: &Path) {
         "  -> network {idle:.0} ns, {:.0} ns per voice; cost.rs has network {} ns, voice {} ns",
         (full - idle) / n as f64,
         cost::NETWORK_NS,
-        cost::voice_ns(1, 0, false, true),
+        cost::voice_ns(1, 0, cost::Bowing::None, true),
     );
     let _ = writeln!(
         txt,
@@ -1164,6 +1188,73 @@ fn cost(out: &Path) {
     fs::write(out.join("cost.txt"), &txt).expect("write cost.txt");
     print!("{txt}");
     let _ = units::cents(1.0);
+}
+
+// ---------------------------------------------------------------------
+// Schelleng windows per template (plan 19.6, re-measured in phase 2 on
+// the instrument's engine C).
+
+fn windows(out: &Path) {
+    let mut txt = String::new();
+    let _ = writeln!(
+        txt,
+        "Force windows, engine C (waveguide + elasto-plastic bow), v_b = {BOW_SPEED} m/s,\n\
+         48 log steps 0.2..200 N, classified as in `playability` (H = Helmholtz).\n"
+    );
+    let fine = log_space(0.2, 200.0, 48);
+    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        let (mut c_min, mut c_max) = (f64::MIN, f64::MAX);
+        for f0 in [110.0, 220.0, 440.0] {
+            let r_s = defaults::init_string(f0).wave_impedance();
+            for beta in [0.06, 0.12, 0.25] {
+                let row: Vec<Motion> = fine
+                    .iter()
+                    .map(|f| classify_on(template, EngineKind::C, f0, beta, *f, BOW_SPEED).0)
+                    .collect();
+                let line: String = row.iter().map(|m| m.symbol()).collect();
+                let _ = write!(txt, "{template:?} {f0:>5} Hz beta {beta:.2}: {line}");
+                match helmholtz_run(&row) {
+                    Some((lo, hi, _)) => {
+                        let lo_c = fine[lo] * beta * beta / (r_s * BOW_SPEED);
+                        let hi_c = fine[hi] * beta / (r_s * BOW_SPEED);
+                        c_min = c_min.max(lo_c);
+                        c_max = c_max.min(hi_c);
+                        let _ = writeln!(txt, "  c_min {lo_c:.3} c_max {hi_c:.2}");
+                    }
+                    None => txt += "  no window\n",
+                }
+            }
+        }
+        let _ = writeln!(
+            txt,
+            "{template:?}: tightest c_min = {c_min:.3}, c_max = {c_max:.2}\n"
+        );
+        // The compiled tables: the whole knob (9 steps) at each point.
+        for f0 in [110.0, 220.0, 440.0] {
+            let r_s = defaults::init_string(f0).wave_impedance();
+            for beta in [0.06, 0.09, 0.12, 0.18, 0.25] {
+                let line: String = (0..9)
+                    .map(|i| {
+                        let force = playability::schelleng_force(
+                            BowModel::ElastoPlastic,
+                            template,
+                            i as f64 / 8.0,
+                            beta,
+                            r_s,
+                            BOW_SPEED,
+                        );
+                        classify_on(template, EngineKind::C, f0, beta, force, BOW_SPEED)
+                            .0
+                            .symbol()
+                    })
+                    .collect();
+                let _ = writeln!(txt, "  knob check {f0:>5} Hz beta {beta:.2}: {line}");
+            }
+        }
+        txt += "\n";
+    }
+    fs::write(out.join("windows.txt"), &txt).expect("write windows.txt");
+    print!("{txt}");
 }
 
 // ---------------------------------------------------------------------
@@ -1275,6 +1366,9 @@ fn main() {
     }
     if what == "all" || what == "cost" {
         cost(&out);
+    }
+    if what == "windows" {
+        windows(&out);
     }
     if what == "p8check" {
         p8_check(&out);

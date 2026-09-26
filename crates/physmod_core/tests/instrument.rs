@@ -17,6 +17,8 @@ fn the_eco_tier_plays_cheaper() {
     let run = |tier: f64, exciter: usize| {
         let mut inst = Instrument::new();
         inst.set_param_now(params::TIER, tier);
+        // Tight enough that the tiers' prices show in the cap.
+        inst.set_budget_ns_at_48k(1_200.0);
         inst.set_param_now(params::EXCITER, exciter as f64);
         inst.activate(FS, 256);
         inst.note_on(57, V100, 0);
@@ -90,7 +92,7 @@ fn test_03_voicing_across_the_compass() {
     // Finger and hammer miss the plan's 3 and 4 dB by a little (3.6 and
     // 4.4 dB measured, see `defaults::FINGER_DEPTH_SLOPE` and
     // `HAMMER_MASS_SLOPE`): pinned there as regression guards.
-    for (kind, limit) in [(0.0, 3.0), (1.0, 3.75), (2.0, 4.75)] {
+    for (kind, limit) in [(0.0, 3.0), (1.0, 3.75), (2.0, 4.75), (3.0, 4.0)] {
         let mut inst = Instrument::new();
         inst.set_param_now(params::EXCITER, kind);
         let name = format!("{:?}", inst.exciter_kind());
@@ -225,15 +227,13 @@ fn test_14_parameter_sweeps_do_not_zipper() {
 }
 
 /// Stealing: with the budget out of the way a 17th held note fades the
-/// oldest out and never more than 16 sound; at the default budget the
-/// budget binds first (11 plucked voices) and is never exceeded.
+/// oldest out and never more than 16 sound; with a tight budget (1200
+/// ns) the budget binds first (11 plucked voices) and is never exceeded.
 #[test]
 fn a_seventeenth_note_steals_the_oldest() {
     for open_budget in [true, false] {
         let mut inst = Instrument::new();
-        if open_budget {
-            inst.set_budget_ns_at_48k(1e9);
-        }
+        inst.set_budget_ns_at_48k(if open_budget { 1e9 } else { 1_200.0 });
         inst.activate(FS, 256);
         for (i, key) in (40u8..=57).enumerate() {
             inst.note_on(key, V100, (i * 10) as u32);

@@ -138,7 +138,7 @@ const fn log_raw(decimals: usize, suffix: &'static str) -> KnobFormat {
 /// The Play row's first two knobs: the active exciter's own pair (each
 /// exciter has its own param ids, so automation never changes meaning),
 /// indexed like the plugin's *Exciter* labels.
-const EXCITER_PAIRS: [[Knob; 2]; 3] = [
+const EXCITER_PAIRS: [[Knob; 2]; 4] = [
     [
         Knob {
             param: "Protrusion",
@@ -187,9 +187,25 @@ const EXCITER_PAIRS: [[Knob; 2]; 3] = [
             centered: false,
         },
     ],
+    [
+        Knob {
+            param: "Bow force",
+            label: "Bow force",
+            size: KnobSize::L,
+            format: percent_of_control,
+            centered: false,
+        },
+        Knob {
+            param: "Bow speed",
+            label: "Bow speed",
+            size: KnobSize::L,
+            format: |_| log_raw(2, " m/s"),
+            centered: false,
+        },
+    ],
 ];
 
-const EXCITER_LABELS: [&str; 3] = ["Pick", "Finger", "Hammer"];
+const EXCITER_LABELS: [&str; 4] = ["Pick", "Finger", "Hammer", "Bow"];
 const REST_LABELS: [&str; 2] = ["Piano", "Dulcimer"];
 const TIER_LABELS: [&str; 2] = ["Eco", "High"];
 
@@ -557,7 +573,7 @@ mod tests {
             ("Damping", 0.2, 30.0, 4.0),
             ("Brightness", 0.0, 1.0, 0.6),
             ("Stiffness", 0.0, 1.0, 0.4),
-            ("Exciter", 0.0, 2.0, 0.0),
+            ("Exciter", 0.0, 3.0, 0.0),
             ("Protrusion", 0.5, 6.0, 2.0),
             ("Pick stiffness", 200.0, 5000.0, 1000.0),
             ("Finger depth", 0.5, 6.0, 3.0),
@@ -565,6 +581,8 @@ mod tests {
             ("Hardness", 20.0, 400.0, 80.0),
             ("Hammer mass", 2.0, 20.0, 6.0),
             ("Rest", 0.0, 1.0, 0.0),
+            ("Bow force", 0.0, 1.0, 0.5),
+            ("Bow speed", 0.02, 0.6, 0.06),
             ("Dynamics", 0.0, 1.0, 0.6),
             ("Release", 0.0, 1.0, 0.5),
             ("Mechanics", 0.0, 1.0, 0.25),

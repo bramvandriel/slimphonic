@@ -296,3 +296,38 @@ fn each_exciter_sits_near_the_init_level() {
         assert!((db + 12.0).abs() <= 6.0, "{db}");
     }
 }
+
+/// Test 10 through the instrument: a 10-note bowed phrase across the
+/// keys and velocities with the Bow force and speed knobs swept over
+/// their whole travel (held notes following), and the bow's solver
+/// converges on > 99.9 % of its samples.
+#[test]
+fn test_10_bow_converges_in_the_instrument() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::EXCITER, 3.0);
+    inst.set_param_now(params::MECHANICS, 0.0);
+    inst.activate(FS, 256);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    for i in 0..10u32 {
+        let key = 36 + 6 * i as u8;
+        inst.note_on(key, 0.2 + 0.08 * i as f64, 0);
+        for block in 0..60u32 {
+            let t = (i * 60 + block) as f64 / 600.0;
+            inst.set_param_at(params::BOW_FORCE, t, 0);
+            inst.set_param_at(params::BOW_SPEED, 0.02 * 30f64.powf(1.0 - t), 128);
+            inst.process(&mut l, &mut r);
+            assert!(l.iter().all(|v| v.is_finite()));
+        }
+        inst.note_off(key, 0);
+    }
+    let bow = inst.readouts().engine.bow;
+    let ratio = bow.non_converged as f64 / bow.solves.max(1) as f64;
+    println!(
+        "instrument bow: {} solves, {} non-converged ({:.4} %)",
+        bow.solves,
+        bow.non_converged,
+        100.0 * ratio
+    );
+    assert!(bow.solves > 100_000);
+    assert!(ratio < 0.001, "{ratio}");
+}

@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=3 preferred=1 name="Notes In"
 note_ports out 0
-params 20
+params 22
   #0 id=1000 name="Tuning" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24.00 st" / "+0.00 st" / "+24.00 st"
      text_to_value(text(default)) = 0.0
@@ -21,8 +21,8 @@ params 20
   #3 id=1003 name="Stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
      text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
      text_to_value(text(default)) = 0.4
-  #4 id=1004 name="Exciter" module="String 1" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Pick" / "Pick" / "Hammer"
+  #4 id=1004 name="Exciter" module="String 1" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Pick" / "Pick" / "Bow"
      text_to_value(text(default)) = 0.0
   #5 id=1006 name="Dynamics" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
      text min/default/max: "0 %" / "60 %" / "100 %"
@@ -60,26 +60,33 @@ params 20
   #16 id=1028 name="Bounce rate" module="String 1" min=60.0 max=120.0 default=90.0 flags=0x20 value=90.0
      text min/default/max: "60 ms" / "90 ms" / "120 ms"
      text_to_value(text(default)) = 90.0
-  #17 id=0 name="Output" module="Global" min=-24.0 max=12.0 default=0.0 flags=0x20 value=0.0
+  #17 id=1030 name="Bow force" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+     text min/default/max: "0 %" / "50 %" / "100 %"
+     text_to_value(text(default)) = 0.5
+  #18 id=1031 name="Bow speed" module="String 1" min=0.02 max=0.6 default=0.06 flags=0x20 value=0.06
+     text min/default/max: "0.02 m/s" / "0.06 m/s" / "0.60 m/s"
+     text_to_value(text(default)) = 0.06
+  #19 id=0 name="Output" module="Global" min=-24.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24.0 dB" / "+0.0 dB" / "+12.0 dB"
      text_to_value(text(default)) = 0.0
-  #18 id=1 name="Tier" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+  #20 id=1 name="Tier" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Eco" / "High" / "High"
      text_to_value(text(default)) = 1.0
-  #19 id=20 name="Budget" module="Global" min=300.0 max=6000.0 default=1200.0 flags=0x20 value=1200.0
-     text min/default/max: "300 ns" / "1200 ns" / "6000 ns"
-     text_to_value(text(default)) = 1200.0
-state_default 271 bytes
+  #21 id=20 name="Budget" module="Global" min=300.0 max=6000.0 default=2400.0 flags=0x20 value=2400.0
+     text min/default/max: "300 ns" / "2400 ns" / "6000 ns"
+     text_to_value(text(default)) = 2400.0
+state_default 294 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a312c22706172616d73223a7b2230223a302e302c2231223a312e302c22
-    3230223a313230302e302c2231303030223a302e302c2231303031223a342e30
+    3230223a323430302e302c2231303030223a302e302c2231303031223a342e30
     2c2231303032223a302e362c2231303033223a302e342c2231303034223a302e
     302c2231303036223a302e362c2231303038223a302e352c2231303039223a30
     2e32352c2231303230223a322e302c2231303231223a313030302e302c223130
     3232223a332e302c2231303233223a3730302e302c2231303234223a38302e30
     2c2231303235223a362e302c2231303236223a302e352c2231303237223a302e
-    302c2231303238223a39302e307d7d
-state_after_first_min_last_max 273 bytes
+    302c2231303238223a39302e302c2231303330223a302e352c2231303331223a
+    302e30367d7d
+state_after_first_min_last_max 296 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a312c22706172616d73223a7b2230223a302e302c2231223a312e302c22
     3230223a363030302e302c2231303030223a2d32342e302c2231303031223a34
@@ -88,6 +95,7 @@ state_after_first_min_last_max 273 bytes
     3a302e32352c2231303230223a322e302c2231303231223a313030302e302c22
     31303232223a332e302c2231303233223a3730302e302c2231303234223a3830
     2e302c2231303235223a362e302c2231303236223a302e352c2231303237223a
-    302e302c2231303238223a39302e307d7d
+    302e302c2231303238223a39302e302c2231303330223a302e352c2231303331
+    223a302e30367d7d
 process(silence) 1
 process(silence) after reset 1
