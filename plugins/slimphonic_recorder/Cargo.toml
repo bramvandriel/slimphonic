@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 rt_handoff = { path = "../../crates/rt_handoff" }
 
 [dev-dependencies]
