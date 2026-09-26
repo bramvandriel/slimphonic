@@ -29,6 +29,8 @@ mod ladspa;
 mod live_events;
 mod load_safety;
 mod lock;
+#[cfg(test)]
+mod lock_discipline_tests;
 mod metering;
 mod midi;
 mod midi_file;

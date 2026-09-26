@@ -1,5 +1,5 @@
 use crate::atomic_value::AtomicF32;
-use crate::lock::LockIgnorePoison;
+use crate::lock::{AudioMutex, LockIgnorePoison};
 use crate::published::Published;
 use crate::rt_priority::{
     current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
@@ -366,7 +366,7 @@ pub struct TrackHandle {
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
     /// `live_events`.
-    instrument: Mutex<Option<Box<dyn Instrument>>>,
+    instrument: AudioMutex<Option<Box<dyn Instrument>>>,
     /// Which of the 128 notes is sounding — lit up in the piano roll.
     active_notes: [AtomicBool; 128],
     /// Per pitch: the absolute sample at which the currently-sounding
@@ -493,7 +493,7 @@ impl TrackHandle {
             muted: AtomicBool::new(false),
             midi_notes: Published::new(Vec::new()),
             sample_notes: Published::new(Vec::new()),
-            instrument: Mutex::new(None),
+            instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
             reset_applied: AtomicU64::new(0),
@@ -705,7 +705,7 @@ impl TrackHandle {
         self.instrument_latency.store(latency, Ordering::Relaxed);
         let old_gui = std::mem::replace(&mut *self.native_gui.lock_ignore_poison(), native_gui);
         let old_instrument = {
-            let mut guard = self.instrument.lock_ignore_poison();
+            let mut guard = self.instrument.lock_structural();
             // Holding `instrument`, this thread is the queue's consumer —
             // stale live events must not reach the new instrument.
             self.live_events.discard_all();
@@ -771,7 +771,7 @@ impl TrackHandle {
     /// `Instrument::deliver_requested_params`. A busy lock retries next
     /// block.
     fn deliver_requested_params(&self) {
-        if let Ok(mut slot) = self.instrument.try_lock_ignore_poison() {
+        if let Ok(mut slot) = self.instrument.try_lock_audio() {
             if let Some(instrument) = slot.as_mut() {
                 instrument.deliver_requested_params();
             }
@@ -832,18 +832,29 @@ impl TrackHandle {
 
     /// `apply_reset` without the audio thread, for a track that didn't
     /// acknowledge a reset in time (see `AudioEngine::reset_all_and_wait`),
-    /// or when there is no stream at all. Blocking-locks `instrument`
-    /// (safe: the audio thread only `try_lock`s it), then on a scoped
-    /// helper thread runs the reset plus one 64-frame render, so the
-    /// note-offs reach the plugin now. The helper is not the main thread,
-    /// which is what CLAP's thread-check treats as the audio thread.
+    /// or when there is no stream at all. On an audio-role helper thread
+    /// (not the main thread, which is what CLAP's thread-check treats as
+    /// the audio thread) it runs the reset plus one 64-frame render, so
+    /// the note-offs reach the plugin now. A callback still mid-block gets
+    /// a few milliseconds to finish; one that never lets go (a stalled
+    /// stream) is left alone rather than hanging shutdown on it.
     pub fn reset_offline(&self, sample_rate: u32) {
-        let mut slot = self.instrument.lock_ignore_poison();
-        let Some(instrument) = slot.as_mut() else {
-            return;
-        };
-        let instrument: &mut dyn Instrument = instrument.as_mut();
         crate::audio_role::run_as_audio_role(|| {
+            let mut slot = None;
+            for _ in 0..20 {
+                if let Ok(guard) = self.instrument.try_lock_audio() {
+                    slot = Some(guard);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let Some(mut slot) = slot else {
+                return;
+            };
+            let Some(instrument) = slot.as_mut() else {
+                return;
+            };
+            let instrument: &mut dyn Instrument = instrument.as_mut();
             self.apply_reset(instrument);
             let mut scratch = [0.0f32; 64 * 2];
             let transport = crate::instrument::TransportInfo {
@@ -875,7 +886,9 @@ impl TrackHandle {
                 self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
             }
             None => {
-                self.with_clap_instrument_mut(|i| i.deliver_pending_params_offline())?;
+                // Busy only if something renders it after all; the save
+                // goes ahead either way.
+                let _ = self.with_clap_instrument_offline(|i| i.flush_pending_params_offline());
             }
         }
         self.with_clap_main_thread(|main| main.save_state())
@@ -892,12 +905,38 @@ impl TrackHandle {
             .flatten()
     }
 
-    /// Runs `f` on the CLAP instrument, if there is one. Main thread only.
+    /// Runs `f` on the CLAP instrument from an audio-role helper thread,
+    /// standing in for the audio thread while no stream renders it (a save
+    /// with no audio device). `None` if it isn't CLAP, or if something is
+    /// rendering it right now (which then delivers the change itself).
+    fn with_clap_instrument_offline<R: Send>(
+        &self,
+        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R + Send,
+    ) -> Option<R> {
+        crate::audio_role::run_as_audio_role(|| {
+            let mut guard = self.instrument.try_lock_audio().ok()?;
+            let clap_instrument = guard
+                .as_mut()?
+                .as_any_mut()
+                .downcast_mut::<crate::clap_host::ClapInstrument>()?;
+            Some(f(clap_instrument))
+        })
+    }
+
+    /// Tests only: the instrument's lock, for holding it the way a busy
+    /// audio thread would.
+    #[cfg(test)]
+    pub fn instrument_mutex_for_test(&self) -> &AudioMutex<Option<Box<dyn Instrument>>> {
+        &self.instrument
+    }
+
+    /// Tests only: runs `f` on the CLAP instrument, holding its lock.
+    #[cfg(test)]
     pub fn with_clap_instrument_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R,
     ) -> Option<R> {
-        let mut guard = self.instrument.lock_ignore_poison();
+        let mut guard = self.instrument.lock_for_test();
         let instrument = guard.as_mut()?;
         let clap_instrument = instrument
             .as_any_mut()
@@ -936,7 +975,7 @@ impl TrackHandle {
         gain_l: f32,
         gain_r: f32,
     ) {
-        if let Some(instrument) = self.instrument.lock_ignore_poison().as_mut() {
+        if let Some(instrument) = self.instrument.lock_for_test().as_mut() {
             self.drain_live_events(instrument.as_mut());
             let transport = crate::instrument::TransportInfo {
                 tempo_bpm: 120.0,
@@ -2591,7 +2630,7 @@ fn mix_callback(
                         // hence `param_cells()`.
                         crate::parameters::ParameterOwner::Instrument(track_id) => {
                             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                                if let Ok(guard) = handle.instrument.try_lock_ignore_poison() {
+                                if let Ok(guard) = handle.instrument.try_lock_audio() {
                                     if let Some(cell) = guard
                                         .as_ref()
                                         .and_then(|inst| inst.param_cells().get(index))
@@ -2648,7 +2687,7 @@ fn mix_callback(
                     let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else {
                         continue;
                     };
-                    if let Ok(mut instrument) = handle.instrument.try_lock_ignore_poison() {
+                    if let Ok(mut instrument) = handle.instrument.try_lock_audio() {
                         if let Some(instrument) = instrument.as_mut() {
                             match entry.target {
                                 crate::piano_roll::MidiAutomationTarget::Cc(cc) => {
@@ -2817,7 +2856,7 @@ fn mix_callback(
             // track or one without an instrument, so `reset_all_and_wait`
             // never waits on them. A busy instrument retries next block.
             if track.reset_applied.load(Ordering::Relaxed) != reset_generation {
-                if let Ok(mut slot) = track.instrument.try_lock_ignore_poison() {
+                if let Ok(mut slot) = track.instrument.try_lock_audio() {
                     if let Some(instrument) = slot.as_mut() {
                         track.apply_reset(instrument.as_mut());
                     }
@@ -2837,7 +2876,7 @@ fn mix_callback(
 
             // Instruments render regardless of transport so live input can be
             // monitored while stopped. Pan and fader apply further down, once.
-            if let Ok(mut instrument) = track.instrument.try_lock_ignore_poison() {
+            if let Ok(mut instrument) = track.instrument.try_lock_audio() {
                 if let Some(instrument) = instrument.as_mut() {
                     // Live input first (a held key, the test-note
                     // button, a clip preview), regardless of transport.
@@ -3846,6 +3885,10 @@ mod bus_routing_tests {
         /// they have grown, this allocates nothing.
         fn render_into(&self, scratch: &mut BlockScratch) {
             scratch.output.fill(0.0);
+            crate::lock::as_audio_thread(|| self.mix_into(scratch));
+        }
+
+        fn mix_into(&self, scratch: &mut BlockScratch) {
             mix_callback(
                 &mut scratch.output,
                 2,
@@ -4115,7 +4158,7 @@ mod bus_routing_tests {
         let harness = MixHarness::new(vec![track.clone()]);
         harness.reset_generation.store(1, Ordering::Release);
         {
-            let _busy = track.instrument.lock_ignore_poison();
+            let _busy = track.instrument.lock_for_test();
             harness.render_block();
         }
         assert_eq!(track.reset_applied.load(Ordering::Relaxed), 0);
@@ -5060,7 +5103,7 @@ mod bus_routing_tests {
         harness.render_block();
         assert_eq!(dropout_total(&harness.dropouts.snapshot()), 0);
 
-        let _busy = track.instrument.lock_ignore_poison();
+        let _busy = track.instrument.lock_for_test();
         harness.render_block();
         assert_eq!(counter(&harness, "lost_instrument_lock"), 1);
     }
@@ -5154,7 +5197,7 @@ mod bus_routing_tests {
         run_one_block(); // a Stop's reset
                          // The dropout-counting path too: a busy instrument.
         {
-            let _busy = source.instrument.lock_ignore_poison();
+            let _busy = source.instrument.lock_for_test();
             run_one_block();
         }
         let after = crate::alloc_tracking::thread_alloc_count();

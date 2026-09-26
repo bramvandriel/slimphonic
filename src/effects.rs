@@ -2,7 +2,7 @@
 //! in series. The chain only calls `Effect::process`, so LADSPA, CLAP and
 //! VST3 slots share one shape.
 
-use crate::lock::{LockIgnorePoison, WouldBlock};
+use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -241,7 +241,7 @@ pub struct EffectSlot {
     /// against the window manager).
     pub focus_until: Mutex<Option<f64>>,
     pub controls: Vec<EffectControl>,
-    pub processor: Mutex<Box<dyn Effect>>,
+    pub processor: AudioMutex<Box<dyn Effect>>,
     /// Pre/post spectrum taps for a panel that draws an analyzer (the
     /// Parametric EQ).
     pub spectrum_tap: Option<Arc<SpectrumTap>>,
@@ -349,7 +349,7 @@ impl EffectSlot {
             show_editor: AtomicBool::new(false),
             focus_until: Mutex::new(None),
             controls,
-            processor: Mutex::new(processor),
+            processor: AudioMutex::new(processor),
             spectrum_tap,
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
@@ -394,7 +394,17 @@ impl EffectSlot {
                 self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
             }
             None => {
-                self.with_clap_effect_mut(|e| e.deliver_pending_params_offline())?;
+                // As `TrackHandle::save_clap_instrument_state`: standing in
+                // for the audio thread, and a busy processor (something
+                // renders it after all) doesn't stop the save.
+                let _ = crate::audio_role::run_as_audio_role(|| {
+                    let mut guard = self.processor.try_lock_audio().ok()?;
+                    let clap = guard
+                        .as_any_mut()
+                        .downcast_mut::<crate::clap_host::ClapEffect>()?;
+                    clap.flush_pending_params_offline();
+                    Some(())
+                });
             }
         }
         self.with_clap_main_thread(|main| main.save_state())
@@ -414,7 +424,7 @@ impl EffectSlot {
     /// Audio thread, for a slot `process` skips this block; a busy
     /// processor just retries next block.
     fn deliver_requested_params(&self) {
-        if let Ok(mut processor) = self.processor.try_lock_ignore_poison() {
+        if let Ok(mut processor) = self.processor.try_lock_audio() {
             processor.deliver_requested_params();
         }
     }
@@ -431,13 +441,13 @@ impl EffectSlot {
             .store(false, Ordering::Relaxed);
     }
 
-    /// Runs `f` on the CLAP effect, if it is one. Main thread only;
-    /// blocking.
+    /// Tests only: runs `f` on the CLAP effect, holding its lock.
+    #[cfg(test)]
     pub fn with_clap_effect_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapEffect) -> R,
     ) -> Option<R> {
-        let mut guard = self.processor.lock_ignore_poison();
+        let mut guard = self.processor.lock_for_test();
         let clap_effect = guard
             .as_any_mut()
             .downcast_mut::<crate::clap_host::ClapEffect>()?;
@@ -666,7 +676,7 @@ mod spectrum_tap_tests {
 ///   Every GUI read goes through `snapshot`, so no GUI read, and no
 ///   plugin instantiation or teardown, ever holds the audio thread's lock.
 pub struct EffectChain {
-    slots: Mutex<Vec<Arc<EffectSlot>>>,
+    slots: AudioMutex<Vec<Arc<EffectSlot>>>,
     gui_slots: Mutex<Vec<Arc<EffectSlot>>>,
     /// The last sum `total_latency_samples` computed, for a block in which
     /// `slots` is busy.
@@ -676,7 +686,7 @@ pub struct EffectChain {
 impl EffectChain {
     pub fn new() -> Self {
         Self {
-            slots: Mutex::new(Vec::new()),
+            slots: AudioMutex::new(Vec::new()),
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
         }
@@ -700,7 +710,7 @@ impl EffectChain {
     pub fn edit<R>(&self, f: impl FnOnce(&mut Vec<Arc<EffectSlot>>) -> R) -> R {
         let mut gui = self.gui_slots.lock_ignore_poison();
         let result = f(&mut gui);
-        let previous = std::mem::replace(&mut *self.slots.lock_ignore_poison(), gui.clone());
+        let previous = std::mem::replace(&mut *self.slots.lock_structural(), gui.clone());
         drop(gui);
         drop(previous);
         result
@@ -708,8 +718,15 @@ impl EffectChain {
 
     /// The audio thread's view, `try_lock`ed; a miss means an `edit` is
     /// swapping right now.
+    /// Tests only: the chain's `slots` lock, for holding it the way a busy
+    /// audio thread would.
+    #[cfg(test)]
+    pub fn slots_mutex_for_test(&self) -> &AudioMutex<Vec<Arc<EffectSlot>>> {
+        &self.slots
+    }
+
     pub fn try_audio_slots(&self) -> Result<MutexGuard<'_, Vec<Arc<EffectSlot>>>, WouldBlock> {
-        self.slots.try_lock_ignore_poison()
+        self.slots.try_lock_audio()
     }
 
     /// Sum of every non-bypassed slot's latency, from the slots' atomics.
@@ -717,7 +734,7 @@ impl EffectChain {
     /// never 0, which would jump delay compensation on every other track.
     /// Audio thread.
     pub fn total_latency_samples(&self) -> u32 {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else {
+        let Ok(slots) = self.slots.try_lock_audio() else {
             return self.last_total_latency.load(Ordering::Relaxed);
         };
         let total = slots
@@ -732,7 +749,7 @@ impl EffectChain {
     /// Audio thread, for a chain that isn't processed this block (its
     /// track is muted): see `Effect::deliver_requested_params`.
     pub fn deliver_requested_params(&self) {
-        if let Ok(slots) = self.slots.try_lock_ignore_poison() {
+        if let Ok(slots) = self.slots.try_lock_audio() {
             for slot in slots.iter() {
                 slot.deliver_requested_params();
             }
@@ -742,7 +759,7 @@ impl EffectChain {
     /// Calls `f` with every track id some slot uses as its sidechain
     /// source (audio thread, `try_lock`).
     pub fn for_each_sidechain_source(&self, mut f: impl FnMut(u64)) {
-        let Ok(slots) = self.slots.try_lock_ignore_poison() else {
+        let Ok(slots) = self.slots.try_lock_audio() else {
             return;
         };
         for id in slots.iter().filter_map(|slot| slot.sidechain_source()) {
@@ -770,7 +787,7 @@ impl EffectChain {
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
     ) -> u32 {
         let mut missed = 0;
-        if let Ok(slots) = self.slots.try_lock_ignore_poison() {
+        if let Ok(slots) = self.slots.try_lock_audio() {
             // The block's real-time budget, for each slot's CPU-load reading.
             let budget_secs = buffer
                 .len()
@@ -785,7 +802,7 @@ impl EffectChain {
                 if let Some(tap) = &slot.spectrum_tap {
                     tap.capture_pre(buffer, channels);
                 }
-                if let Ok(mut processor) = slot.processor.try_lock_ignore_poison() {
+                if let Ok(mut processor) = slot.processor.try_lock_audio() {
                     processor.set_transport(transport, playhead_samples);
                     let has_sidechain = slot
                         .sidechain_source()
@@ -906,10 +923,10 @@ mod sidechain_tests {
 
         let slot = chain.snapshot()[0].clone();
         {
-            let _busy = slot.processor.lock_ignore_poison();
+            let _busy = slot.processor.lock_for_test();
             assert_eq!(process(&chain), 1, "a busy slot is one miss");
         }
-        let _busy = chain.slots.lock_ignore_poison();
+        let _busy = chain.slots.lock_for_test();
         assert_eq!(process(&chain), 1, "a busy chain is one miss");
     }
 
@@ -924,7 +941,7 @@ mod sidechain_tests {
         let slot = chain.snapshot()[0].clone();
         slot.latency.store(128, Ordering::Relaxed);
         {
-            let _busy = slot.processor.lock_ignore_poison();
+            let _busy = slot.processor.lock_for_test();
             assert_eq!(chain.total_latency_samples(), 128);
         }
         slot.bypassed.store(true, Ordering::Relaxed);
@@ -935,7 +952,7 @@ mod sidechain_tests {
         );
         slot.bypassed.store(false, Ordering::Relaxed);
         assert_eq!(chain.total_latency_samples(), 128);
-        let _busy = chain.slots.lock_ignore_poison();
+        let _busy = chain.slots.lock_for_test();
         assert_eq!(chain.total_latency_samples(), 128, "the last sum");
     }
 
@@ -976,7 +993,7 @@ mod sidechain_tests {
         let slots = chain.snapshot();
         let captured = slots[0]
             .processor
-            .lock_ignore_poison()
+            .lock_for_test()
             .as_any_mut()
             .downcast_mut::<RecordingEffect>()
             .unwrap()

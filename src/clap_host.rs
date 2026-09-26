@@ -200,10 +200,14 @@ static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
 };
 
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     std::thread::current().id() == state.main_thread_id
 }
 unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     std::thread::current().id() != state.main_thread_id
 }
@@ -598,6 +602,8 @@ unsafe extern "C" fn clap_host_get_extension(
     _host: *const ClapHost,
     id: *const c_char,
 ) -> *const c_void {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
     match CStr::from_ptr(id).to_bytes() {
         b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
         b"clap.timer-support" => {
@@ -1151,10 +1157,11 @@ impl ClapEffect {
 
     /// Delivers every pending host-side param change now, for a save with
     /// no stream running (see `ClapMainThread::await_param_delivery` for
-    /// the running case). The caller holds this half's lock, so nothing
-    /// else processes the plugin.
-    pub fn deliver_pending_params_offline(&mut self) {
-        crate::audio_role::run_as_audio_role(|| self.flush_pending_params());
+    /// the running case). Call only as the audio role
+    /// (`run_as_audio_role`), holding this half's lock, so nothing else
+    /// processes the plugin.
+    pub fn flush_pending_params_offline(&mut self) {
+        self.flush_pending_params();
     }
 
     /// See `flush_pending_param_changes`.
@@ -1468,6 +1475,8 @@ impl ClapPluginCore {
 
 impl Drop for ClapPluginCore {
     fn drop(&mut self) {
+        #[cfg(test)]
+        crate::lock::test_counters::note_plugin_code();
         debug_assert_eq!(
             std::thread::current().id(),
             self.host_data.thread_check.main_thread_id,
@@ -2386,7 +2395,7 @@ impl ClapMainThread {
 
     /// The plugin's full `clap.state` blob, for project save. Pending host
     /// param changes must have reached the plugin first
-    /// (`await_param_delivery`, or `deliver_pending_params_offline` on the
+    /// (`await_param_delivery`, or `flush_pending_params_offline` on the
     /// audio half with no stream).
     pub fn save_state(&mut self) -> Option<Vec<u8>> {
         self.core.save_state()
@@ -3031,9 +3040,9 @@ impl ClapInstrument {
             .inject_param_value_for_test(index, value, &self.readouts);
     }
 
-    /// See `ClapEffect::deliver_pending_params_offline`.
-    pub fn deliver_pending_params_offline(&mut self) {
-        crate::audio_role::run_as_audio_role(|| self.flush_pending_params());
+    /// See `ClapEffect::flush_pending_params_offline`.
+    pub fn flush_pending_params_offline(&mut self) {
+        self.flush_pending_params();
     }
 
     /// See `flush_pending_param_changes`.
@@ -5066,7 +5075,7 @@ mod latency_refresh_tests {
         );
 
         // Held throughout, as the audio thread would.
-        let mut processor = slot.processor.lock_ignore_poison();
+        let mut processor = slot.processor.lock_for_test();
         heavy(&mut processor, 2.0);
         slot.refresh_latency();
         assert_eq!(

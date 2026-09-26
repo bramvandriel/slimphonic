@@ -82,7 +82,8 @@ instead of SDK crates) exist specifically to keep that true.
     implements, so the wrapper window/companion-window machinery above
     it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
     Parameters mirror both ways between the editor and this app's own
-    panels. No MIDI CC passthrough, no generic state persistence yet —
+    panels. Project save/load persists component and controller state
+    (`getState`/`setState`, `Vst3SavedState`). No MIDI CC passthrough —
     see that file's own top-of-file doc comment for the full, current
     scope list.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
@@ -130,14 +131,35 @@ Three layers, cleanly separated:
      `lock::LockIgnorePoison` rather than `.lock().unwrap()`: the
      callback's `catch_unwind` (below) would otherwise leave a poisoned
      mutex that reads as "busy" forever.
-   - The instrument slot's mutex is taken by the audio thread only.
-     Live note/CC/pitch-bend events from the MIDI thread and the GUI go
-     through `live_events.rs` (a wait-free single-consumer ring the
-     callback drains while it already holds the instrument), and
-     per-frame GUI readouts (gain reduction, sampler playhead, recorder
-     status) come from `plugin_readouts.rs` (atomics the plugin wrapper
-     publishes after each `process`), so neither side ever contends
-     with rendering.
+   - Every hosted plugin is split in two. Its **audio half** sits behind
+     a `lock::AudioMutex` (`TrackHandle::instrument`, `EffectSlot::
+     processor`, and the chain's `EffectChain::slots`), which has only
+     two accesses: `try_lock_audio` for the audio thread, and
+     `lock_structural` for the GUI to add, remove or replace a plugin,
+     held for a pointer swap only, never around plugin code or I/O. Its
+     **main-thread half** (`clap_host::ClapMainThread`, `vst3_host::
+     Vst3Gui`, behind `native_gui`, a lock the audio thread never takes)
+     serves every main-thread call both specs allow alongside
+     `process()`: parameter reads and adoption, state save/load,
+     latency, GUI, timers, presets, pad and sample loads (which the
+     bundled plugins hand to `process()` through a `Mailbox`). So no GUI
+     action other than a structural edit can make the audio thread miss
+     a render lock; `lock_discipline_tests.rs` proves it by holding
+     every render lock while the GUI paths run. Live note/CC/pitch-bend
+     events from the MIDI thread and the GUI go through `live_events.rs`
+     (a wait-free single-consumer ring the callback drains while it
+     holds the instrument), and per-frame GUI readouts (gain reduction,
+     sampler playhead, recorder status) come from `plugin_readouts.rs`
+     (atomics the plugin wrapper publishes after each `process`).
+   - **Accepted residual risk, by the user's decision (2026-09-25):**
+     replacing an instrument, or adding or removing an effect, *during
+     playback* has a sub-microsecond window (the structural pointer
+     swap) in which that one track or effect can lose one block. The
+     dropout counters count it (`lost_instrument_lock`,
+     `lost_effect_lock`). Closing it would mean moving plugin ownership
+     into audio-thread-only state. That is deliberately not done: don't
+     reopen it unless the counters show losses during plugin swaps or
+     users hear a glitch while swapping plugins during playback.
    - Events are sample-accurate: every scheduled note carries its frame
      offset into the block (`Instrument::note_on_at`, CLAP `header.time`,
      VST3 `sampleOffset`), and beat-to-sample arithmetic is `f64`.
@@ -527,7 +549,8 @@ writer, copied rather than shared, plus the pure latency/pre-zero-trim
 placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll and
-automation editor share), `lock.rs` (`LockIgnorePoison`),
+automation editor share), `lock.rs` (`LockIgnorePoison`, and
+`AudioMutex`, the audio half's lock; see "Audio engine" above),
 `published.rs` (`Published<T>`, the GUI-to-audio handoff described
 under "Audio engine" above),
 `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives
@@ -942,10 +965,10 @@ Letters are chronological. **Done** (`plans/done/`):
   plugin_param_value` with no audio lock) —
   always the plain round-robin share, never the priority path, since
   this host doesn't wire an output parameter-changes queue for VST3 and
-  so has no real per-block dirty signal the way CLAP's does. Still open,
-  deliberately deferred: state save/load (`getState`/`setState`
-  persistence — the plan's own step 4). `plans/20260920.Vst3Gui.md` has
-  the full design; not moved to `plans/done/` until that lands. Since
+  so has no real per-block dirty signal the way CLAP's does. State
+  save/load (the plan's own step 4) has landed since: component and
+  controller state round-trip through `Vst3SavedState` on project
+  save/load. `plans/20260920.Vst3Gui.md` has the full design. Since
   `plans/20260924.AudioRealtimeHardening.md` step 2.15 the plugin
   instance itself is a shared `Vst3Core` (component, processor, library)
   held by both the audio half and `Vst3Gui`, so `getState` (project

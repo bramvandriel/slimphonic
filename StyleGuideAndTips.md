@@ -646,13 +646,34 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   inside `process()`; it doesn't parse the `CLAP_EVENT_PARAM_VALUE`
   payload or touch `EffectControl.value`, it only marks the instance's
   `PluginReadouts::params_dirty`. `SlimphonicApp::poll_plugin_params`
-  then calls `clap.params.get_value` (a `[main-thread]` function) under
-  a `try_lock`. When adopting the value, compare it with what the host
-  *last sent* (`last_values`), not with the shared atomic: the atomic
-  may hold a knob drag or automation write the callback hasn't
-  delivered yet, and clobbering it loses a user gesture. Set both the
-  atomic and `last_values` on adoption, or the next block sends the old
-  value straight back to the plugin.
+  then calls `clap.params.get_value` (a `[main-thread]` function)
+  through the plugin's main-thread half. When adopting the value,
+  compare it with what the host *last sent* (`last_sent`, shared by
+  both halves), not with the shared atomic: the atomic may hold a knob
+  drag or automation write the callback hasn't delivered yet, and
+  clobbering it loses a user gesture. Adopt by compare-exchange on the
+  atomic, then set `last_sent`, or the next block sends the old value
+  straight back to the plugin.
+- **A main-thread plugin call never takes an audio mutex.** Every
+  hosted plugin is split into a main-thread half (`clap_host::
+  ClapMainThread`, `vst3_host::Vst3Gui`, behind `native_gui`) and an
+  audio half (behind `TrackHandle::instrument`/`EffectSlot::processor`,
+  `lock::AudioMutex`). Both formats' specs let main-thread calls
+  (`params.get_value`, `state.save/load`, `latency.get`, GUI, timers,
+  presets; VST3 `getState`, `getLatencySamples`, controller calls) run
+  alongside `process()`, so they go through the main-thread half and
+  the audio thread never loses a block to them. `AudioMutex` has only
+  `try_lock_audio` (the audio thread, or a stand-in inside
+  `lock::as_audio_thread`) and `lock_structural` (a pointer swap on
+  add/remove/replace, nothing else); `lock_discipline_tests.rs` holds
+  every render lock and proves the GUI paths still finish.
+- **A bundled plugin hands data to `process()` through `rt_handoff::
+  Mailbox`, never by mutating shared state from a main-thread
+  callback.** A sample load, a pad load or a state load builds the new
+  value on the main thread, offers it, and `process()` takes it at the
+  start of a block and retires the old one for the main thread to free;
+  a main-thread callback writing into state `process()` reads is a data
+  race the host no longer serializes away.
 
 ## 12. Hand-rolling a COM/vtable ABI (VST3) — from `src/vst3_host.rs`
 

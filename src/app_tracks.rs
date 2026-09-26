@@ -1235,7 +1235,7 @@ mod app_instrument_flow_tests {
 
         slot.with_clap_effect_mut(|e| e.simulate_callback_request());
         assert!(slot.readouts.main_thread_callback_pending());
-        let _rendering = slot.processor.lock_ignore_poison();
+        let _rendering = slot.processor.lock_for_test();
         app.service_plugin_callbacks();
         assert!(
             !slot.readouts.main_thread_callback_pending(),
