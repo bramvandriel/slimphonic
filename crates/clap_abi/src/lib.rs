@@ -502,6 +502,8 @@ pub struct ClapPluginEnvelopePhase {
 // through the standard `clap.note-name` (the loaded sample's stem).
 
 pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphonic.drumkit.pad\0";
+/// Pads the Drum Kit has; `pad_index` runs `0..CLAP_DRUMKIT_PAD_COUNT`.
+pub const CLAP_DRUMKIT_PAD_COUNT: u32 = 16;
 
 #[repr(C)]
 pub struct ClapPluginDrumkitPad {
@@ -513,6 +515,13 @@ pub struct ClapPluginDrumkitPad {
     /// reports), replacing the file-stem default; used for a co-located
     /// `.idf`'s names. `false` for a bad index. Main thread only.
     pub set_pad_name: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
+    /// The sample path the last `clap.state` load named for pad
+    /// `pad_index` but couldn't load (a missing or undecodable file), so
+    /// the host can report it: copies up to `capacity` bytes of it (UTF-8)
+    /// into `out` and returns its full length, or 0 when that pad loaded,
+    /// was empty in the state, or was loaded or cleared since. Main thread
+    /// only.
+    pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
 }
 
 // clap.gui (embedding a third-party plugin's native GUI; see

@@ -217,6 +217,9 @@ impl PadParams {
 struct PadInfo {
     sample_path: Option<String>,
     sample_name: String,
+    /// The path the last state load couldn't load onto this pad (see
+    /// `get_unloaded_path`); cleared by any later load or clear.
+    unloaded_path: Option<String>,
 }
 
 /// A pad's playing state; audio thread only (see `audio_of`).
@@ -459,6 +462,7 @@ impl PluginInstance {
         let mut info = self.pad_info();
         info[pad_index].sample_name = path.map(sample_display_name).unwrap_or_default();
         info[pad_index].sample_path = path.map(str::to_string);
+        info[pad_index].unloaded_path = None;
     }
 
     /// Overrides `pad_index`'s display name (see `set_pad_name` in
@@ -932,9 +936,32 @@ unsafe extern "C" fn drumkit_pad_set_name(
     })
 }
 
+unsafe extern "C" fn drumkit_pad_get_unloaded_path(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        let info = shared_of(plugin).pad_info();
+        let Some(path) = info
+            .get(pad_index as usize)
+            .and_then(|pad| pad.unloaded_path.as_deref())
+        else {
+            return 0;
+        };
+        if !out.is_null() {
+            let n = path.len().min(capacity as usize);
+            std::ptr::copy_nonoverlapping(path.as_ptr(), out, n);
+        }
+        path.len() as u32
+    })
+}
+
 static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     load_pad: drumkit_pad_load,
     set_pad_name: drumkit_pad_set_name,
+    get_unloaded_path: drumkit_pad_get_unloaded_path,
 };
 
 // clap.params
@@ -1242,10 +1269,14 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             }
             // A pad with no sample, or one whose file can't be decoded, ends
             // up empty, as on a fresh instance.
-            let loaded = String::from_utf8(path_buf)
-                .is_ok_and(|path| !path.is_empty() && inst.load_pad(pad_index, &path));
+            let path = String::from_utf8_lossy(&path_buf).into_owned();
+            let loaded = !path.is_empty()
+                && std::str::from_utf8(&path_buf).is_ok()
+                && inst.load_pad(pad_index, &path);
             if !loaded {
                 inst.clear_pad(pad_index);
+                // After `clear_pad`, which resets it.
+                inst.pad_info()[pad_index].unloaded_path = (!path.is_empty()).then_some(path);
             }
         }
         true
@@ -1609,6 +1640,14 @@ mod handoff_tests {
             unsafe { ((*self.ptr).on_main_thread)(self.ptr) };
         }
 
+        fn unloaded_path(&self, pad: u32) -> Option<String> {
+            let mut buf = vec![0u8; 4096];
+            let n = unsafe {
+                drumkit_pad_get_unloaded_path(self.ptr, pad, buf.as_mut_ptr(), buf.len() as u32)
+            };
+            (n > 0).then(|| String::from_utf8(buf[..n as usize].to_vec()).unwrap())
+        }
+
         fn pad_frames(&self, pad: usize) -> Option<usize> {
             let audio = unsafe { &*shared_of(self.ptr).audio.get() };
             audio.pads[pad].sample.as_ref().map(|s| s.frame_count())
@@ -1683,6 +1722,24 @@ mod handoff_tests {
         assert_eq!(plugin.pad_frames(5), None, "an undecodable sample file");
         assert_eq!(plugin.note_name(3), "Pad 4", "back to its default name");
         assert_eq!(plugin.note_name(5), "Pad 6", "back to its default name");
+
+        // The host reads back what couldn't be loaded, to report it.
+        assert_eq!(plugin.unloaded_path(3), None, "empty in the state");
+        assert_eq!(plugin.unloaded_path(5).as_deref(), Some(missing));
+        let mut short = [0u8; 4];
+        let full = unsafe { drumkit_pad_get_unloaded_path(plugin.ptr, 5, short.as_mut_ptr(), 4) };
+        assert_eq!(full as usize, missing.len(), "full length, truncated copy");
+        assert_eq!(&short, &missing.as_bytes()[..4]);
+        assert!(plugin.load_pad(5, &kick));
+        assert_eq!(plugin.unloaded_path(5), None, "a later load clears it");
+        let mut paths = [""; PAD_COUNT];
+        paths[5] = &kick;
+        assert!(plugin.state_load(&plugin.state_blob(&paths)));
+        assert_eq!(
+            plugin.unloaded_path(5),
+            None,
+            "a later state load that works"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

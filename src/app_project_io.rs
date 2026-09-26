@@ -417,6 +417,9 @@ impl SlimphonicApp {
                         saved_state.as_deref(),
                         !TrackKind::from_project_str(&td.kind).supports_sample_clips(),
                     );
+                    if saved_state.is_some() {
+                        self.report_unloaded_drum_pads(idx, &mut warnings);
+                    }
                 }
                 project::InstrumentData::Vst3 {
                     so_path,
@@ -1095,6 +1098,34 @@ impl SlimphonicApp {
     }
 }
 
+impl SlimphonicApp {
+    /// A Drum Kit's pad samples live only in its `clap.state`, so a pad
+    /// whose file is gone loads empty with nothing in `project.json` to
+    /// check; the plugin reports which state paths it couldn't load.
+    fn report_unloaded_drum_pads(&self, idx: usize, warnings: &mut LoadWarnings) {
+        let unloaded = self
+            .tracks
+            .get(idx)
+            .and_then(|t| {
+                t.track
+                    .with_clap_main_thread(|main| main.unloaded_drum_pads())
+            })
+            .unwrap_or_default();
+        for (pad, path) in unloaded {
+            let why = if Path::new(&path).exists() {
+                "couldn't be loaded"
+            } else {
+                "not found"
+            };
+            warnings.push(format!(
+                "track {}: Drum Kit pad {} sample {why}, pad left empty: {path}",
+                idx + 1,
+                pad + 1
+            ));
+        }
+    }
+}
+
 /// Regression tests for the "loads what it can, reports the rest"
 /// contract `open_project` is supposed to hold when project.json
 /// contains a stale by-position or by-id reference (a hand-edit, or a
@@ -1437,6 +1468,50 @@ mod clap_state_project_tests {
             assert_eq!(names[2].name, stem, "pad 3 must still hold its sample");
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&wav).ok();
+        });
+    }
+
+    /// A pad sample that's gone when the project reopens leaves the pad
+    /// empty and is reported, naming the track, the pad and the file.
+    #[test]
+    fn a_missing_drum_kit_pad_sample_is_reported_on_open() {
+        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx =
+                app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+            let kept = temp_wav("drum_pad_kept", 48_000, 4800);
+            let gone = temp_wav("drum_pad_gone", 48_000, 4800);
+            for (pad, wav) in [(0, &kept), (2, &gone)] {
+                let loaded = app.tracks[idx].track.with_clap_main_thread(|main| {
+                    main.load_drum_pad(pad, &wav.display().to_string())
+                });
+                assert_eq!(loaded, Some(true));
+            }
+
+            let dir = empty_dir("drumkit_missing");
+            app.save_project_as(dir.clone()).expect("save");
+            std::fs::remove_file(&gone).unwrap();
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened
+                .open_project(dir.clone())
+                .expect("a missing pad file must not fail the load");
+
+            let names = reopened.tracks[0].track.note_names_cached();
+            let kept_stem = kept.file_stem().unwrap().to_string_lossy();
+            assert_eq!(names[0].name, kept_stem, "pad 1 still loads");
+            let msg = reopened.status_message.as_deref().unwrap_or_default();
+            assert!(
+                msg.contains(&format!(
+                    "track 1: Drum Kit pad 3 sample not found, pad left empty: {}",
+                    gone.display()
+                )),
+                "expected the missing pad file to be reported, got: {msg:?}"
+            );
+            assert!(!msg.contains("pad 1 "), "only the missing pad: {msg:?}");
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_file(&kept).ok();
         });
     }
 }
