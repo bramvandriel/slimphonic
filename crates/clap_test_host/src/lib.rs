@@ -83,15 +83,15 @@ impl TestPlugin {
     }
 
     /// One block: `input` (stereo, may be empty for an instrument) into
-    /// `out_l`/`out_r`, with note-ons for `keys` at offset 0. Allocates
-    /// nothing itself.
+    /// `out_l`/`out_r`, with note-ons for `keys` at offset 0. Returns the
+    /// plugin's status. Allocates nothing itself.
     pub fn process(
         &self,
         input: Option<(&[f32], &[f32])>,
         out_l: &mut [f32],
         out_r: &mut [f32],
         keys: &[i16],
-    ) {
+    ) -> i32 {
         let note = |key: i16| ClapEventNote {
             header: ClapEventHeader {
                 size: std::mem::size_of::<ClapEventNote>() as u32,
@@ -151,7 +151,7 @@ impl TestPlugin {
             in_events: &in_events,
             out_events: &out_events,
         };
-        unsafe { ((*self.ptr).process)(self.ptr, &process) };
+        unsafe { ((*self.ptr).process)(self.ptr, &process) }
     }
 
     /// `(id, min, max)` of every parameter.

@@ -1031,10 +1031,10 @@ impl Effect for ClapEffect {
 
         unsafe {
             let plugin_ptr = self.core.plugin_ptr;
-            self.last_process_status.store(
-                ((*plugin_ptr).process)(plugin_ptr, &process),
-                Ordering::Relaxed,
-            );
+            let status = ((*plugin_ptr).process)(plugin_ptr, &process);
+            self.last_process_status.store(status, Ordering::Relaxed);
+            self.readouts
+                .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
@@ -3028,10 +3028,10 @@ impl crate::instrument::Instrument for ClapInstrument {
 
         unsafe {
             let plugin_ptr = self.core.plugin_ptr;
-            self.last_process_status.store(
-                ((*plugin_ptr).process)(plugin_ptr, &process),
-                Ordering::Relaxed,
-            );
+            let status = ((*plugin_ptr).process)(plugin_ptr, &process);
+            self.last_process_status.store(status, Ordering::Relaxed);
+            self.readouts
+                .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
         self.core.acknowledge_flush(flush_request);
         if self.core.sampler_playhead_ext.is_some() {

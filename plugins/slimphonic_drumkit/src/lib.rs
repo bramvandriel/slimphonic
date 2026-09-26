@@ -526,13 +526,15 @@ unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
 }
 
 unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    true
+    clap_abi::ffi_guard(false, || true)
 }
 
 unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-    drop(inst);
-    drop(Box::from_raw(plugin as *mut ClapPlugin));
+    clap_abi::ffi_guard((), || {
+        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
+        drop(inst);
+        clap_abi::drop_guarded_plugin(plugin);
+    })
 }
 
 unsafe extern "C" fn plugin_activate(
@@ -541,192 +543,202 @@ unsafe extern "C" fn plugin_activate(
     _min_frames: u32,
     _max_frames: u32,
 ) -> bool {
-    let inst = shared_of(plugin);
-    let audio = audio_of(plugin);
-    audio.sample_rate = sample_rate.max(1.0);
-    inst.shared
-        .sample_rate_bits
-        .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
-    for pad in &mut audio.pads {
-        pad.voice_pool = VoicePool::new(PAD_VOICE_CAPACITY, audio.sample_rate as f32);
-    }
-    audio.compressor = compressor::Compressor::new(audio.sample_rate as f32);
-    // Pads loaded before activation; main thread, so collected at once.
-    inst.install_pending_swaps(audio);
-    inst.collect_retired();
-    true
+    clap_abi::ffi_guard(false, || {
+        let inst = shared_of(plugin);
+        let audio = audio_of(plugin);
+        audio.sample_rate = sample_rate.max(1.0);
+        inst.shared
+            .sample_rate_bits
+            .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
+        for pad in &mut audio.pads {
+            pad.voice_pool = VoicePool::new(PAD_VOICE_CAPACITY, audio.sample_rate as f32);
+        }
+        audio.compressor = compressor::Compressor::new(audio.sample_rate as f32);
+        // Pads loaded before activation; main thread, so collected at once.
+        inst.install_pending_swaps(audio);
+        inst.collect_retired();
+        true
+    })
 }
 
-unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {}
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    true
+unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {})
 }
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {}
+unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || true)
+}
+unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {})
+}
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    let audio = audio_of(plugin);
-    for pad in &mut audio.pads {
-        pad.choke();
-    }
-    audio.compressor.reset();
+    clap_abi::ffi_guard((), || {
+        let audio = audio_of(plugin);
+        for pad in &mut audio.pads {
+            pad.choke();
+        }
+        audio.compressor.reset();
+    })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
-    const CLAP_PROCESS_CONTINUE: i32 = 1;
-    let shared_inst = shared_of(plugin);
-    let shared = &shared_inst.shared;
-    let inst = audio_of(plugin);
-    let proc = &*process;
-    let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
+    clap_abi::guarded_process(plugin, process, || {
+        const CLAP_PROCESS_CONTINUE: i32 = 1;
+        let shared_inst = shared_of(plugin);
+        let shared = &shared_inst.shared;
+        let inst = audio_of(plugin);
+        let proc = &*process;
+        let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-    // Pad samples `load_pad` decoded on the main thread: installed by
-    // swapping, the replaced ones handed back to be freed there.
-    if shared_inst.install_pending_swaps(inst) {
-        shared_inst.request_main_thread_callback();
-    }
-
-    if proc.audio_outputs_count == 0 || frame_count == 0 {
-        return CLAP_PROCESS_CONTINUE;
-    }
-    let output = &mut *proc.audio_outputs;
-    if output.channel_count < 2 || output.data32.is_null() {
-        return CLAP_PROCESS_CONTINUE;
-    }
-    let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
-    let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
-    out_l.fill(0.0);
-    out_r.fill(0.0);
-
-    // Note events bucketed by sample offset, applied between render
-    // segments; `PARAM_VALUE` stays block-granular. `inst.segments` is
-    // always fully drained below, so it's already empty here on every
-    // call -- no separate clear needed.
-    if !proc.in_events.is_null() {
-        let events = &*proc.in_events;
-        let n = (events.size)(proc.in_events);
-        for i in 0..n {
-            let header = (events.get)(proc.in_events, i);
-            if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
-                continue;
-            }
-            match (*header).event_type {
-                CLAP_EVENT_PARAM_VALUE => {
-                    let ev = &*(header as *const ClapEventParamValue);
-                    shared_inst.apply_param_value(ev.param_id, ev.value);
-                }
-                CLAP_EVENT_NOTE_ON => {
-                    let ev = &*(header as *const ClapEventNote);
-                    if ev.key >= FIRST_PAD_NOTE as i16
-                        && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
-                    {
-                        let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                        // Clamped defensively: FFI-sourced.
-                        let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                        inst.segments.push((
-                            (*header).time,
-                            PadEvent::NoteOn {
-                                pad_index,
-                                velocity,
-                            },
-                        ));
-                    }
-                }
-                CLAP_EVENT_NOTE_OFF => {
-                    let ev = &*(header as *const ClapEventNote);
-                    if ev.key >= FIRST_PAD_NOTE as i16
-                        && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
-                    {
-                        let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                        inst.segments
-                            .push(((*header).time, PadEvent::NoteOff { pad_index }));
-                    }
-                }
-                CLAP_EVENT_NOTE_CHOKE => {
-                    inst.segments.push(((*header).time, PadEvent::ChokeAll));
-                }
-                _ => {}
-            }
+        // Pad samples `load_pad` decoded on the main thread: installed by
+        // swapping, the replaced ones handed back to be freed there.
+        if shared_inst.install_pending_swaps(inst) {
+            shared_inst.request_main_thread_callback();
         }
-    }
-    inst.segments.sort_by_key(|(time, _)| *time);
 
-    let mut cursor = 0u32;
-    // Moved out of `inst` for the rest of this function -- see the
-    // Sampler's own identical `mem::take` reasoning (`render_pads_
-    // segment` below takes `&mut PluginInstance` as a whole, which the
-    // borrow checker can't reconcile with also holding a live borrow
-    // into `inst.segments` across that call).
-    let mut segments = std::mem::take(&mut inst.segments);
-    for (time, event) in segments.drain(..) {
-        let time = time.min(frame_count as u32);
-        if time > cursor {
-            render_pads_segment(inst, shared, cursor as usize, time as usize, out_l, out_r);
+        if proc.audio_outputs_count == 0 || frame_count == 0 {
+            return CLAP_PROCESS_CONTINUE;
         }
-        match event {
-            PadEvent::NoteOn {
-                pad_index,
-                velocity,
-            } => {
-                let group = shared.pads[pad_index].choke_group.get();
-                if group > 0.0 {
-                    for j in 0..PAD_COUNT {
-                        if j != pad_index && shared.pads[j].choke_group.get() == group {
-                            inst.pads[j].choke();
+        let output = &mut *proc.audio_outputs;
+        if output.channel_count < 2 || output.data32.is_null() {
+            return CLAP_PROCESS_CONTINUE;
+        }
+        let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
+        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+
+        // Note events bucketed by sample offset, applied between render
+        // segments; `PARAM_VALUE` stays block-granular. `inst.segments` is
+        // always fully drained below, so it's already empty here on every
+        // call -- no separate clear needed.
+        if !proc.in_events.is_null() {
+            let events = &*proc.in_events;
+            let n = (events.size)(proc.in_events);
+            for i in 0..n {
+                let header = (events.get)(proc.in_events, i);
+                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
+                    continue;
+                }
+                match (*header).event_type {
+                    CLAP_EVENT_PARAM_VALUE => {
+                        let ev = &*(header as *const ClapEventParamValue);
+                        shared_inst.apply_param_value(ev.param_id, ev.value);
+                    }
+                    CLAP_EVENT_NOTE_ON => {
+                        let ev = &*(header as *const ClapEventNote);
+                        if ev.key >= FIRST_PAD_NOTE as i16
+                            && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
+                        {
+                            let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                            // Clamped defensively: FFI-sourced.
+                            let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
+                            inst.segments.push((
+                                (*header).time,
+                                PadEvent::NoteOn {
+                                    pad_index,
+                                    velocity,
+                                },
+                            ));
                         }
                     }
-                }
-                let sample_rate = inst.sample_rate;
-                inst.pads[pad_index].trigger(&shared.pads[pad_index], sample_rate, velocity);
-            }
-            // A no-op unless this pad's own "Note-off stops sample" is
-            // on — see this file's own top-of-file doc comment.
-            PadEvent::NoteOff { pad_index } => {
-                if shared.pads[pad_index].choke_on_release.get() >= 0.5 {
-                    inst.pads[pad_index].choke();
-                }
-            }
-            PadEvent::ChokeAll => {
-                for pad in &mut inst.pads {
-                    pad.choke();
+                    CLAP_EVENT_NOTE_OFF => {
+                        let ev = &*(header as *const ClapEventNote);
+                        if ev.key >= FIRST_PAD_NOTE as i16
+                            && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
+                        {
+                            let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                            inst.segments
+                                .push(((*header).time, PadEvent::NoteOff { pad_index }));
+                        }
+                    }
+                    CLAP_EVENT_NOTE_CHOKE => {
+                        inst.segments.push(((*header).time, PadEvent::ChokeAll));
+                    }
+                    _ => {}
                 }
             }
         }
-        cursor = time;
-    }
-    if (cursor as usize) < frame_count {
-        render_pads_segment(inst, shared, cursor as usize, frame_count, out_l, out_r);
-    }
-    // Fully drained by now; moved back so next block's growth (if any)
-    // builds on today's capacity instead of starting from zero.
-    inst.segments = segments;
+        inst.segments.sort_by_key(|(time, _)| *time);
 
-    let warmth = (shared.warmth_amount.get() / 100.0).clamp(0.0, 1.0);
-    if warmth > 0.0 {
-        for i in 0..frame_count {
-            out_l[i] = saturation::warm(out_l[i], warmth);
-            out_r[i] = saturation::warm(out_r[i], warmth);
+        let mut cursor = 0u32;
+        // Moved out of `inst` for the rest of this function -- see the
+        // Sampler's own identical `mem::take` reasoning (`render_pads_
+        // segment` below takes `&mut PluginInstance` as a whole, which the
+        // borrow checker can't reconcile with also holding a live borrow
+        // into `inst.segments` across that call).
+        let mut segments = std::mem::take(&mut inst.segments);
+        for (time, event) in segments.drain(..) {
+            let time = time.min(frame_count as u32);
+            if time > cursor {
+                render_pads_segment(inst, shared, cursor as usize, time as usize, out_l, out_r);
+            }
+            match event {
+                PadEvent::NoteOn {
+                    pad_index,
+                    velocity,
+                } => {
+                    let group = shared.pads[pad_index].choke_group.get();
+                    if group > 0.0 {
+                        for j in 0..PAD_COUNT {
+                            if j != pad_index && shared.pads[j].choke_group.get() == group {
+                                inst.pads[j].choke();
+                            }
+                        }
+                    }
+                    let sample_rate = inst.sample_rate;
+                    inst.pads[pad_index].trigger(&shared.pads[pad_index], sample_rate, velocity);
+                }
+                // A no-op unless this pad's own "Note-off stops sample" is
+                // on — see this file's own top-of-file doc comment.
+                PadEvent::NoteOff { pad_index } => {
+                    if shared.pads[pad_index].choke_on_release.get() >= 0.5 {
+                        inst.pads[pad_index].choke();
+                    }
+                }
+                PadEvent::ChokeAll => {
+                    for pad in &mut inst.pads {
+                        pad.choke();
+                    }
+                }
+            }
+            cursor = time;
         }
-    }
-
-    let glue = (shared.glue_amount.get() / 100.0).clamp(0.0, 1.0);
-    if glue > 0.0 {
-        // A fixed glue recipe (4:1, 25ms attack, 120ms release, -18dB
-        // threshold); the knob only scales `mix`.
-        for i in 0..frame_count {
-            inst.compressor.process_stereo(
-                &mut out_l[i],
-                &mut out_r[i],
-                -18.0,
-                4.0,
-                25.0,
-                120.0,
-                3.0,
-                glue,
-            );
+        if (cursor as usize) < frame_count {
+            render_pads_segment(inst, shared, cursor as usize, frame_count, out_l, out_r);
         }
-    }
+        // Fully drained by now; moved back so next block's growth (if any)
+        // builds on today's capacity instead of starting from zero.
+        inst.segments = segments;
 
-    CLAP_PROCESS_CONTINUE
+        let warmth = (shared.warmth_amount.get() / 100.0).clamp(0.0, 1.0);
+        if warmth > 0.0 {
+            for i in 0..frame_count {
+                out_l[i] = saturation::warm(out_l[i], warmth);
+                out_r[i] = saturation::warm(out_r[i], warmth);
+            }
+        }
+
+        let glue = (shared.glue_amount.get() / 100.0).clamp(0.0, 1.0);
+        if glue > 0.0 {
+            // A fixed glue recipe (4:1, 25ms attack, 120ms release, -18dB
+            // threshold); the knob only scales `mix`.
+            for i in 0..frame_count {
+                inst.compressor.process_stereo(
+                    &mut out_l[i],
+                    &mut out_r[i],
+                    -18.0,
+                    4.0,
+                    25.0,
+                    120.0,
+                    3.0,
+                    glue,
+                );
+            }
+        }
+
+        CLAP_PROCESS_CONTINUE
+    })
 }
 
 /// Renders every pad with an active voice into `[start, end)` of the
@@ -782,11 +794,7 @@ fn render_pads_segment(
 // clap.audio-ports: one stereo output, no input
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    if is_input {
-        0
-    } else {
-        1
-    }
+    clap_abi::ffi_guard(0, || if is_input { 0 } else { 1 })
 }
 
 unsafe extern "C" fn audio_ports_get(
@@ -795,17 +803,19 @@ unsafe extern "C" fn audio_ports_get(
     is_input: bool,
     info: *mut ClapAudioPortInfo,
 ) -> bool {
-    if is_input || index != 0 || info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = 0;
-    write_c_string(&mut info.name, "Output");
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-    info.channel_count = 2;
-    info.port_type = c"stereo".as_ptr();
-    info.in_place_pair = u32::MAX;
-    true
+    clap_abi::ffi_guard(false, || {
+        if is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        write_c_string(&mut info.name, "Output");
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.channel_count = 2;
+        info.port_type = c"stereo".as_ptr();
+        info.in_place_pair = u32::MAX;
+        true
+    })
 }
 
 static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
@@ -816,11 +826,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.note-ports: one input port
 
 unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    if is_input {
-        1
-    } else {
-        0
-    }
+    clap_abi::ffi_guard(0, || if is_input { 1 } else { 0 })
 }
 
 unsafe extern "C" fn note_ports_get(
@@ -829,15 +835,17 @@ unsafe extern "C" fn note_ports_get(
     is_input: bool,
     info: *mut ClapNotePortInfo,
 ) -> bool {
-    if !is_input || index != 0 || info.is_null() {
-        return false;
-    }
-    let info = &mut *info;
-    info.id = 0;
-    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
-    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-    write_c_string(&mut info.name, "Pads");
-    true
+    clap_abi::ffi_guard(false, || {
+        if !is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        write_c_string(&mut info.name, "Pads");
+        true
+    })
 }
 
 static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
@@ -848,7 +856,7 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
 // clap.note-name: every pad reports its name at its trigger key.
 
 unsafe extern "C" fn note_name_count(_plugin: *const ClapPlugin) -> u32 {
-    PAD_COUNT as u32
+    clap_abi::ffi_guard(0, || PAD_COUNT as u32)
 }
 
 unsafe extern "C" fn note_name_get(
@@ -856,27 +864,29 @@ unsafe extern "C" fn note_name_get(
     index: u32,
     out: *mut ClapNoteName,
 ) -> bool {
-    let info = shared_of(plugin).pad_info();
-    let Some(pad) = info.get(index as usize) else {
-        return false;
-    };
-    if out.is_null() {
-        return false;
-    }
-    let name = if pad.sample_name.is_empty() {
-        format!("Pad {}", index + 1)
-    } else {
-        pad.sample_name.clone()
-    };
-    let out = &mut *out;
-    write_c_string(
-        std::slice::from_raw_parts_mut(out.name.as_mut_ptr(), out.name.len()),
-        &name,
-    );
-    out.port = -1;
-    out.key = FIRST_PAD_NOTE as i16 + index as i16;
-    out.channel = -1;
-    true
+    clap_abi::ffi_guard(false, || {
+        let info = shared_of(plugin).pad_info();
+        let Some(pad) = info.get(index as usize) else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        let name = if pad.sample_name.is_empty() {
+            format!("Pad {}", index + 1)
+        } else {
+            pad.sample_name.clone()
+        };
+        let out = &mut *out;
+        write_c_string(
+            std::slice::from_raw_parts_mut(out.name.as_mut_ptr(), out.name.len()),
+            &name,
+        );
+        out.port = -1;
+        out.key = FIRST_PAD_NOTE as i16 + index as i16;
+        out.channel = -1;
+        true
+    })
 }
 
 static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName {
@@ -892,14 +902,16 @@ unsafe extern "C" fn drumkit_pad_load(
     path: *const u8,
     path_len: u32,
 ) -> bool {
-    if path.is_null() {
-        return false;
-    }
-    let bytes = std::slice::from_raw_parts(path, path_len as usize);
-    let Ok(path) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    shared_of(plugin).load_pad(pad_index as usize, path)
+    clap_abi::ffi_guard(false, || {
+        if path.is_null() {
+            return false;
+        }
+        let bytes = std::slice::from_raw_parts(path, path_len as usize);
+        let Ok(path) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        shared_of(plugin).load_pad(pad_index as usize, path)
+    })
 }
 
 unsafe extern "C" fn drumkit_pad_set_name(
@@ -908,14 +920,16 @@ unsafe extern "C" fn drumkit_pad_set_name(
     name: *const u8,
     name_len: u32,
 ) -> bool {
-    if name.is_null() {
-        return false;
-    }
-    let bytes = std::slice::from_raw_parts(name, name_len as usize);
-    let Ok(name) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    shared_of(plugin).set_pad_name(pad_index as usize, name)
+    clap_abi::ffi_guard(false, || {
+        if name.is_null() {
+            return false;
+        }
+        let bytes = std::slice::from_raw_parts(name, name_len as usize);
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        shared_of(plugin).set_pad_name(pad_index as usize, name)
+    })
 }
 
 static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
@@ -926,7 +940,7 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
 // clap.params
 
 unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    TOTAL_PARAM_COUNT
+    clap_abi::ffi_guard(0, || TOTAL_PARAM_COUNT)
 }
 
 unsafe extern "C" fn params_get_info(
@@ -934,83 +948,85 @@ unsafe extern "C" fn params_get_info(
     index: u32,
     info: *mut ClapParamInfo,
 ) -> bool {
-    if index >= TOTAL_PARAM_COUNT || info.is_null() {
-        return false;
-    }
-    let id = index;
-    let info = &mut *info;
-    info.id = id;
-    info.cookie = std::ptr::null_mut();
+    clap_abi::ffi_guard(false, || {
+        if index >= TOTAL_PARAM_COUNT || info.is_null() {
+            return false;
+        }
+        let id = index;
+        let info = &mut *info;
+        info.id = id;
+        info.cookie = std::ptr::null_mut();
 
-    if id == GLUE_PARAM_ID {
-        write_c_string(&mut info.name, "Glue");
-        write_c_string(&mut info.module, "");
-        info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-        info.min_value = 0.0;
-        info.max_value = 100.0;
-        info.default_value = 0.0;
-        return true;
-    }
-    if id == WARMTH_PARAM_ID {
-        write_c_string(&mut info.name, "Warmth");
-        write_c_string(&mut info.module, "");
-        info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-        info.min_value = 0.0;
-        info.max_value = 100.0;
-        info.default_value = 0.0;
-        return true;
-    }
-    if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
-        let pad = id - CHOKE_ON_RELEASE_BASE_ID;
-        write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
-        write_c_string(
-            &mut info.name,
-            &format!("Pad {} Note-Off Stops Sample", pad + 1),
-        );
-        // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
-        // a structural playback-mode choice, not a performance knob.
-        info.flags = CLAP_PARAM_IS_STEPPED;
-        info.min_value = 0.0;
-        info.max_value = 1.0;
-        info.default_value = 0.0;
-        return true;
-    }
-
-    let pad = id / SLOTS_PER_PAD;
-    write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
-    match id % SLOTS_PER_PAD {
-        SLOT_VOLUME_DB => {
-            write_c_string(&mut info.name, &format!("Pad {} Volume", pad + 1));
+        if id == GLUE_PARAM_ID {
+            write_c_string(&mut info.name, "Glue");
+            write_c_string(&mut info.module, "");
             info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = VOLUME_MIN_DB;
-            info.max_value = VOLUME_MAX_DB;
+            info.min_value = 0.0;
+            info.max_value = 100.0;
             info.default_value = 0.0;
+            return true;
         }
-        SLOT_PAN => {
-            write_c_string(&mut info.name, &format!("Pad {} Pan", pad + 1));
+        if id == WARMTH_PARAM_ID {
+            write_c_string(&mut info.name, "Warmth");
+            write_c_string(&mut info.module, "");
             info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = -1.0;
-            info.max_value = 1.0;
+            info.min_value = 0.0;
+            info.max_value = 100.0;
             info.default_value = 0.0;
+            return true;
         }
-        SLOT_TUNE_SEMITONES => {
-            write_c_string(&mut info.name, &format!("Pad {} Tune", pad + 1));
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-            info.min_value = TUNE_MIN_SEMITONES;
-            info.max_value = TUNE_MAX_SEMITONES;
-            info.default_value = 0.0;
-        }
-        SLOT_CHOKE_GROUP => {
-            write_c_string(&mut info.name, &format!("Pad {} Choke Group", pad + 1));
-            // Not automatable: a structural routing choice.
+        if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+            let pad = id - CHOKE_ON_RELEASE_BASE_ID;
+            write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
+            write_c_string(
+                &mut info.name,
+                &format!("Pad {} Note-Off Stops Sample", pad + 1),
+            );
+            // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
+            // a structural playback-mode choice, not a performance knob.
             info.flags = CLAP_PARAM_IS_STEPPED;
             info.min_value = 0.0;
-            info.max_value = MAX_CHOKE_GROUP;
+            info.max_value = 1.0;
             info.default_value = 0.0;
+            return true;
         }
-        _ => return false,
-    }
-    true
+
+        let pad = id / SLOTS_PER_PAD;
+        write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
+        match id % SLOTS_PER_PAD {
+            SLOT_VOLUME_DB => {
+                write_c_string(&mut info.name, &format!("Pad {} Volume", pad + 1));
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = VOLUME_MIN_DB;
+                info.max_value = VOLUME_MAX_DB;
+                info.default_value = 0.0;
+            }
+            SLOT_PAN => {
+                write_c_string(&mut info.name, &format!("Pad {} Pan", pad + 1));
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info.min_value = -1.0;
+                info.max_value = 1.0;
+                info.default_value = 0.0;
+            }
+            SLOT_TUNE_SEMITONES => {
+                write_c_string(&mut info.name, &format!("Pad {} Tune", pad + 1));
+                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+                info.min_value = TUNE_MIN_SEMITONES;
+                info.max_value = TUNE_MAX_SEMITONES;
+                info.default_value = 0.0;
+            }
+            SLOT_CHOKE_GROUP => {
+                write_c_string(&mut info.name, &format!("Pad {} Choke Group", pad + 1));
+                // Not automatable: a structural routing choice.
+                info.flags = CLAP_PARAM_IS_STEPPED;
+                info.min_value = 0.0;
+                info.max_value = MAX_CHOKE_GROUP;
+                info.default_value = 0.0;
+            }
+            _ => return false,
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn params_get_value(
@@ -1018,13 +1034,13 @@ unsafe extern "C" fn params_get_value(
     param_id: u32,
     out_value: *mut f64,
 ) -> bool {
-    match shared_of(plugin).param_value(param_id) {
+    clap_abi::ffi_guard(false, || match shared_of(plugin).param_value(param_id) {
         Some(v) => {
             *out_value = v;
             true
         }
         None => false,
-    }
+    })
 }
 
 unsafe extern "C" fn params_value_to_text(
@@ -1034,40 +1050,42 @@ unsafe extern "C" fn params_value_to_text(
     out_buf: *mut c_char,
     out_size: u32,
 ) -> bool {
-    let text = if param_id == GLUE_PARAM_ID || param_id == WARMTH_PARAM_ID {
-        format!("{value:.0}%")
-    } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&param_id) {
-        if value >= 0.5 {
-            "On".to_string()
-        } else {
-            "Off".to_string()
-        }
-    } else {
-        match param_id % SLOTS_PER_PAD {
-            SLOT_VOLUME_DB => format!("{value:+.1} dB"),
-            SLOT_PAN => format!("{value:+.2}"),
-            SLOT_TUNE_SEMITONES => format!("{value:+.0} st"),
-            SLOT_CHOKE_GROUP => {
-                if value <= 0.0 {
-                    "None".to_string()
-                } else {
-                    format!("Group {}", value.round() as i32)
-                }
+    clap_abi::ffi_guard(false, || {
+        let text = if param_id == GLUE_PARAM_ID || param_id == WARMTH_PARAM_ID {
+            format!("{value:.0}%")
+        } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&param_id) {
+            if value >= 0.5 {
+                "On".to_string()
+            } else {
+                "Off".to_string()
             }
-            _ => return false,
+        } else {
+            match param_id % SLOTS_PER_PAD {
+                SLOT_VOLUME_DB => format!("{value:+.1} dB"),
+                SLOT_PAN => format!("{value:+.2}"),
+                SLOT_TUNE_SEMITONES => format!("{value:+.0} st"),
+                SLOT_CHOKE_GROUP => {
+                    if value <= 0.0 {
+                        "None".to_string()
+                    } else {
+                        format!("Group {}", value.round() as i32)
+                    }
+                }
+                _ => return false,
+            }
+        };
+        if out_buf.is_null() {
+            return false;
         }
-    };
-    if out_buf.is_null() {
-        return false;
-    }
-    let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-    let bytes = text.as_bytes();
-    let n = bytes.len().min(out.len().saturating_sub(1));
-    out[..n].copy_from_slice(&bytes[..n]);
-    if n < out.len() {
-        out[n] = 0;
-    }
-    true
+        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(out.len().saturating_sub(1));
+        out[..n].copy_from_slice(&bytes[..n]);
+        if n < out.len() {
+            out[n] = 0;
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn params_text_to_value(
@@ -1076,20 +1094,22 @@ unsafe extern "C" fn params_text_to_value(
     text: *const c_char,
     out_value: *mut f64,
 ) -> bool {
-    let Ok(text) = CStr::from_ptr(text).to_str() else {
-        return false;
-    };
-    let numeric: String = text
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-        .collect();
-    match numeric.parse::<f64>() {
-        Ok(v) => {
-            *out_value = v;
-            true
+    clap_abi::ffi_guard(false, || {
+        let Ok(text) = CStr::from_ptr(text).to_str() else {
+            return false;
+        };
+        let numeric: String = text
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+            .collect();
+        match numeric.parse::<f64>() {
+            Ok(v) => {
+                *out_value = v;
+                true
+            }
+            Err(_) => false,
         }
-        Err(_) => false,
-    }
+    })
 }
 
 unsafe extern "C" fn params_flush(
@@ -1097,22 +1117,24 @@ unsafe extern "C" fn params_flush(
     in_events: *const ClapInputEvents,
     _out_events: *const ClapOutputEvents,
 ) {
-    if in_events.is_null() {
-        return;
-    }
-    // Either thread; touches only the param atomics.
-    let inst = shared_of(plugin);
-    let events = &*in_events;
-    let n = (events.size)(in_events);
-    for i in 0..n {
-        let header = (events.get)(in_events, i);
-        if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-            continue;
+    clap_abi::ffi_guard((), || {
+        if in_events.is_null() {
+            return;
         }
-        let ev = &*(header as *const ClapEventParamValue);
-        inst.apply_param_value(ev.param_id, ev.value);
-    }
-    inst.request_restart_if_needed();
+        // Either thread; touches only the param atomics.
+        let inst = shared_of(plugin);
+        let events = &*in_events;
+        let n = (events.size)(in_events);
+        for i in 0..n {
+            let header = (events.get)(in_events, i);
+            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
+                continue;
+            }
+            let ev = &*(header as *const ClapEventParamValue);
+            inst.apply_param_value(ev.param_id, ev.value);
+        }
+        inst.request_restart_if_needed();
+    })
 }
 
 static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
@@ -1161,69 +1183,73 @@ unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool 
 }
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let inst = shared_of(plugin);
-    if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-        || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-    {
-        return false;
-    }
-    for id in 0..TOTAL_PARAM_COUNT {
-        let value = inst.param_value(id).unwrap_or(0.0);
-        if !stream_write_all(stream, &value.to_le_bytes()) {
-            return false;
-        }
-    }
-    for pad in inst.pad_info().iter() {
-        let path_bytes = pad.sample_path.as_deref().unwrap_or("").as_bytes();
-        if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
-            || !stream_write_all(stream, path_bytes)
+    clap_abi::ffi_guard(false, || {
+        let inst = shared_of(plugin);
+        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
+            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
         {
             return false;
         }
-    }
-    true
+        for id in 0..TOTAL_PARAM_COUNT {
+            let value = inst.param_value(id).unwrap_or(0.0);
+            if !stream_write_all(stream, &value.to_le_bytes()) {
+                return false;
+            }
+        }
+        for pad in inst.pad_info().iter() {
+            let path_bytes = pad.sample_path.as_deref().unwrap_or("").as_bytes();
+            if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
+                || !stream_write_all(stream, path_bytes)
+            {
+                return false;
+            }
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    // Main thread, possibly while `process` runs: decodes here and hands
-    // each pad over through its mailbox, never touching `audio`.
-    let inst = shared_of(plugin);
-    inst.collect_retired();
-    let mut header = [0u8; 8];
-    if !stream_read_exact(stream, &mut header) {
-        return false;
-    }
-    let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
-    let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    if magic != STATE_MAGIC || version != STATE_VERSION {
-        return false; // an unrecognized/future format — decline rather than misread it
-    }
-    for id in 0..TOTAL_PARAM_COUNT {
-        let mut buf = [0u8; 8];
-        if !stream_read_exact(stream, &mut buf) {
+    clap_abi::ffi_guard(false, || {
+        // Main thread, possibly while `process` runs: decodes here and hands
+        // each pad over through its mailbox, never touching `audio`.
+        let inst = shared_of(plugin);
+        inst.collect_retired();
+        let mut header = [0u8; 8];
+        if !stream_read_exact(stream, &mut header) {
             return false;
         }
-        inst.apply_param_value(id, f64::from_le_bytes(buf));
-    }
-    for pad_index in 0..PAD_COUNT {
-        let mut len_buf = [0u8; 4];
-        if !stream_read_exact(stream, &mut len_buf) {
-            return false;
+        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
+        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        if magic != STATE_MAGIC || version != STATE_VERSION {
+            return false; // an unrecognized/future format — decline rather than misread it
         }
-        let len = u32::from_le_bytes(len_buf) as usize;
-        let mut path_buf = vec![0u8; len];
-        if !stream_read_exact(stream, &mut path_buf) {
-            return false;
+        for id in 0..TOTAL_PARAM_COUNT {
+            let mut buf = [0u8; 8];
+            if !stream_read_exact(stream, &mut buf) {
+                return false;
+            }
+            inst.apply_param_value(id, f64::from_le_bytes(buf));
         }
-        // A pad with no sample, or one whose file can't be decoded, ends
-        // up empty, as on a fresh instance.
-        let loaded = String::from_utf8(path_buf)
-            .is_ok_and(|path| !path.is_empty() && inst.load_pad(pad_index, &path));
-        if !loaded {
-            inst.clear_pad(pad_index);
+        for pad_index in 0..PAD_COUNT {
+            let mut len_buf = [0u8; 4];
+            if !stream_read_exact(stream, &mut len_buf) {
+                return false;
+            }
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut path_buf = vec![0u8; len];
+            if !stream_read_exact(stream, &mut path_buf) {
+                return false;
+            }
+            // A pad with no sample, or one whose file can't be decoded, ends
+            // up empty, as on a fresh instance.
+            let loaded = String::from_utf8(path_buf)
+                .is_ok_and(|path| !path.is_empty() && inst.load_pad(pad_index, &path));
+            if !loaded {
+                inst.clear_pad(pad_index);
+            }
         }
-    }
-    true
+        true
+    })
 }
 
 static STATE_EXT: ClapPluginState = ClapPluginState {
@@ -1266,18 +1292,20 @@ fn descriptor() -> ClapPluginDescriptor {
 }
 
 unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    1
+    clap_abi::ffi_guard(0, || 1)
 }
 
 unsafe extern "C" fn factory_get_plugin_descriptor(
     _factory: *const ClapPluginFactory,
     index: u32,
 ) -> *const ClapPluginDescriptor {
-    if index != 0 {
-        return std::ptr::null();
-    }
-    static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-    DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        if index != 0 {
+            return std::ptr::null();
+        }
+        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
+        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
+    })
 }
 
 unsafe extern "C" fn factory_create_plugin(
@@ -1285,28 +1313,30 @@ unsafe extern "C" fn factory_create_plugin(
     host: *const ClapHost,
     plugin_id: *const c_char,
 ) -> *const ClapPlugin {
-    let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-        return std::ptr::null();
-    };
-    if id != PLUGIN_ID.to_str().unwrap() {
-        return std::ptr::null();
-    }
-    let instance = Box::new(PluginInstance::new(host));
-    let plugin = ClapPlugin {
-        desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-        plugin_data: Box::into_raw(instance) as *mut c_void,
-        init: plugin_init,
-        destroy: plugin_destroy,
-        activate: plugin_activate,
-        deactivate: plugin_deactivate,
-        start_processing: plugin_start_processing,
-        stop_processing: plugin_stop_processing,
-        reset: plugin_reset,
-        process: plugin_process,
-        get_extension: plugin_get_extension,
-        on_main_thread: plugin_on_main_thread,
-    };
-    Box::into_raw(Box::new(plugin))
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
+            return std::ptr::null();
+        };
+        if id != PLUGIN_ID.to_str().unwrap() {
+            return std::ptr::null();
+        }
+        let instance = Box::new(PluginInstance::new(host));
+        let plugin = ClapPlugin {
+            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
+            plugin_data: Box::into_raw(instance) as *mut c_void,
+            init: plugin_init,
+            destroy: plugin_destroy,
+            activate: plugin_activate,
+            deactivate: plugin_deactivate,
+            start_processing: plugin_start_processing,
+            stop_processing: plugin_stop_processing,
+            reset: plugin_reset,
+            process: plugin_process,
+            get_extension: plugin_get_extension,
+            on_main_thread: plugin_on_main_thread,
+        };
+        clap_abi::into_guarded_plugin(plugin)
+    })
 }
 
 static FACTORY: ClapPluginFactory = ClapPluginFactory {
@@ -1316,43 +1346,51 @@ static FACTORY: ClapPluginFactory = ClapPluginFactory {
 };
 
 unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    true
+    clap_abi::ffi_guard(false, || true)
 }
-unsafe extern "C" fn entry_deinit() {}
+unsafe extern "C" fn entry_deinit() {
+    clap_abi::ffi_guard((), || {})
+}
 unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-    if id == CLAP_PLUGIN_FACTORY_ID {
-        &FACTORY as *const ClapPluginFactory as *const c_void
-    } else {
-        std::ptr::null()
-    }
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
+        if id == CLAP_PLUGIN_FACTORY_ID {
+            &FACTORY as *const ClapPluginFactory as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    })
 }
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    let id = CStr::from_ptr(id).to_bytes_with_nul();
-    if id == CLAP_EXT_AUDIO_PORTS {
-        &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-    } else if id == CLAP_EXT_NOTE_PORTS {
-        &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-    } else if id == CLAP_EXT_NOTE_NAME {
-        &NOTE_NAME_EXT as *const ClapPluginNoteName as *const c_void
-    } else if id == CLAP_EXT_PARAMS {
-        &PARAMS_EXT as *const ClapPluginParams as *const c_void
-    } else if id == CLAP_EXT_STATE {
-        &STATE_EXT as *const ClapPluginState as *const c_void
-    } else if id == CLAP_EXT_DRUMKIT_PAD {
-        &DRUMKIT_PAD_EXT as *const ClapPluginDrumkitPad as *const c_void
-    } else {
-        std::ptr::null()
-    }
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let id = CStr::from_ptr(id).to_bytes_with_nul();
+        if id == CLAP_EXT_AUDIO_PORTS {
+            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
+        } else if id == CLAP_EXT_NOTE_PORTS {
+            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
+        } else if id == CLAP_EXT_NOTE_NAME {
+            &NOTE_NAME_EXT as *const ClapPluginNoteName as *const c_void
+        } else if id == CLAP_EXT_PARAMS {
+            &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else if id == CLAP_EXT_STATE {
+            &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_DRUMKIT_PAD {
+            &DRUMKIT_PAD_EXT as *const ClapPluginDrumkitPad as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    })
 }
 
 /// Frees what `process` retired (see `PluginInstance::install_pending_swaps`).
 unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
-    shared_of(plugin).collect_retired();
+    clap_abi::ffi_guard((), || {
+        shared_of(plugin).collect_retired();
+    })
 }
 
 /// The one symbol a CLAP host looks for by name (`b"clap_entry\0"`) in
