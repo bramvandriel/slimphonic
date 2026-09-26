@@ -171,6 +171,13 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.set_param_at(params::SYMPATHETIC_COUNT, 6.0, 0);
             inst.set_param_at(params::sym_param(1, params::sym::FOLLOW), 1.0, 0);
             inst.una_corda(true, 3);
+            inst.set_param_at(params::RESONANCE_RANGE, 2.0, 5);
+            inst.set_param_at(params::AUTO_STRETCH, 1.0, 6);
+            inst.set_param_at(params::WOUND_BELOW, 50.0, 7);
+        }
+        if block == 50 {
+            inst.set_param_at(params::ROOT, 40.0, 0);
+            inst.set_param_at(params::RESONANCE_RANGE, 1.0, 100);
         }
         if block == 100 {
             inst.set_param_at(params::SYMPATHETIC_COUNT, 2.0, 0);

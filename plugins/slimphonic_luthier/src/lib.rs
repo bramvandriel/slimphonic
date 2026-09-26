@@ -737,8 +737,12 @@ unsafe extern "C" fn params_get_value(
 
 /// A value as its knob shows it.
 /// Every excited-string slot's copy of `base` (slot 0's id) maps to it,
-/// so each slot's knob reads like slot 0's.
+/// so each slot's knob reads like slot 0's (and the Background's B like
+/// Stiffness).
 fn slot_base(id: u32) -> u32 {
+    if id == params::BG_STIFFNESS {
+        return params::STIFFNESS;
+    }
     for base in [params::TUNING, params::STIFFNESS] {
         if (0..params::MAX_EXCITED).any(|s| params::slot_param(base, s) == id) {
             return base;

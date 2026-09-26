@@ -171,6 +171,26 @@ pub const JUST_RATIO_LABELS: &[&str] = &[
 pub const OCTAVE_LABELS: &[&str] = &["x1/2", "x1", "x2", "x4"];
 pub const FOLLOW_LABELS: &[&str] = &["Root", "Lowest"];
 
+/// The background strings (plan 6.2): *Resonance* Off / Near / Wide
+/// (0 / 12 / 48 semitones around the Root) and its amount.
+pub const RESONANCE_RANGE: u32 = 6;
+pub const RESONANCE_RANGE_LABELS: &[&str] = &["Off", "Near", "Wide"];
+pub const RESONANCE: u32 = 7;
+/// The cabinet's block (plan 12); its Workshop row: *Auto-stretch*
+/// (plan 19.5) and the Background sub-row (Damping, Brightness, B).
+pub const CABINET: u32 = 200;
+pub const AUTO_STRETCH: u32 = CABINET;
+pub const OFF_ON_LABELS: &[&str] = &["Off", "On"];
+pub const BG_DAMPING: u32 = CABINET + 1;
+pub const BG_BRIGHTNESS: u32 = CABINET + 2;
+/// A knob position like *Stiffness*'s ([`stiffness_from_knob`]).
+pub const BG_STIFFNESS: u32 = CABINET + 3;
+/// B across the compass (plan 19.5): B(f0) = B_A4 (f0 / 440)^slope.
+pub const STIFFNESS_SLOPE: u32 = STRING_0 + 33;
+/// Strings below this key are wound (plan 19.5): B x 0.3, damping x 1.3.
+/// 0 = none.
+pub const WOUND_BELOW: u32 = STRING_0 + 34;
+
 /// Excited-string slot `slot`'s copy of a String-row parameter (`base` is
 /// slot 0's id: [`TUNING`], [`DAMPING`], [`BRIGHTNESS`], [`STIFFNESS`]).
 pub const fn slot_param(base: u32, slot: usize) -> u32 {
@@ -413,6 +433,47 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(VIB_ERROR, "Vib error", (0.0, 1.0), 0.2, "", false),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
     ParamSpec::choice(STRINGS, "Strings", STRINGS_LABELS, 0.0),
+    ParamSpec::choice(
+        RESONANCE_RANGE,
+        "Resonance range",
+        RESONANCE_RANGE_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(RESONANCE, "Resonance", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
+    ParamSpec::knob(
+        BG_DAMPING,
+        "Background damping",
+        (0.2, 30.0),
+        4.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        BG_BRIGHTNESS,
+        "Background brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        BG_STIFFNESS,
+        "Background stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        STIFFNESS_SLOPE,
+        "Stiffness slope",
+        (0.0, 1.5),
+        0.9,
+        "",
+        false,
+    ),
+    ParamSpec::knob(WOUND_BELOW, "Wound below", (0.0, 127.0), 0.0, "note", false),
     ParamSpec::choice(
         SYMPATHETIC_COUNT,
         "Sympathetic strings",

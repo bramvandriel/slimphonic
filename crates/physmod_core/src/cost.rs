@@ -31,6 +31,9 @@ pub const CONTACT_NS: f64 = 65.0;
 /// A placed sympathetic string: its waveguide plus its node's solve and
 /// segment (plan 6.1), always running while placed.
 pub const SYMPATHETIC_NS: f64 = WAVEGUIDE_STRING_NS + 20.0;
+/// One background resonator (plan 6.2), per sample (a coupled-form
+/// rotation and a multiply-add).
+pub const BACKGROUND_MODE_NS: f64 = 1.5;
 /// The instance's fixed network with no voice sounding: main-node solve,
 /// body bank, mic, voice bookkeeping.
 pub const NETWORK_NS: f64 = 160.0;

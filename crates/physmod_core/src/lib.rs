@@ -12,6 +12,7 @@
 //! (seeded xorshift, no global state).
 
 pub mod analysis;
+pub mod background;
 pub mod bridge;
 pub mod cost;
 pub mod defaults;

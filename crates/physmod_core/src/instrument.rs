@@ -23,6 +23,7 @@
 //! the exciter are set at note-on, and so is the damper (plan 17B), a pad
 //! on each polarisation dropped on note-off unless Sustain holds it.
 
+use crate::background::{self, BackgroundBank, BankParams};
 use crate::bridge::Template;
 use crate::cost;
 use crate::defaults;
@@ -35,7 +36,7 @@ use crate::exciters::damper::DamperParams;
 use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
-use crate::mechanics::{self, BowNoise, Knock, Scrape};
+use crate::mechanics::{self, BowNoise, Knock, Scrape, Thump};
 use crate::mics::{self, CloseMic};
 use crate::modal_bank::{self, ModalBank};
 use crate::params::{self, kv, sym, ParamValues};
@@ -44,6 +45,10 @@ use crate::sympathetic::{self, Glide};
 use crate::units;
 use crate::xorshift::XorShift64Star;
 
+/// The pedal thump's peak force into the body (N) at the default
+/// Mechanics: -30 dB re the Init note (measured, test
+/// `the_pedal_thumps_quietly`).
+const PEDAL_THUMP_N: f64 = 0.067;
 /// Most notes sounding at once (plan 4.1); the engine's other slots hold
 /// stolen voices while they fade.
 pub const POLYPHONY: usize = 16;
@@ -399,6 +404,15 @@ pub struct Instrument {
     clock: u64,
     /// Times the Follow base moved (test 16).
     follow_retunes: u32,
+    /// The background strings (plan 6.2), the Root they glide to (in
+    /// semitones, smoothed) and what they were last tuned with.
+    background: BackgroundBank,
+    bg_root: f64,
+    bg_target: f64,
+    bg_rate: f64,
+    bg_tuned: Option<(usize, f64, [f64; 6])>,
+    /// The pedal's thump (plan 19.12).
+    thump: Thump,
     /// Note-ons since `activate` or the last transport start: seeds each
     /// note's vibrato error.
     note_counter: u64,
@@ -454,6 +468,12 @@ impl Instrument {
             last_note_event: 0,
             clock: 0,
             follow_retunes: 0,
+            background: BackgroundBank::new(sample_rate),
+            bg_root: params.get(params::ROOT).round(),
+            bg_target: params.get(params::ROOT).round(),
+            bg_rate: 0.0,
+            bg_tuned: None,
+            thump: Thump::new(sample_rate),
             note_counter: 0,
             detached: [false; 2 * kv::COUNT],
             voices: [Voice::default(); MAX_VOICES],
@@ -566,7 +586,7 @@ impl Instrument {
                 stiffness: units::stiffness_at(
                     f0,
                     params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                    defaults::STIFFNESS_SLOPE,
+                    p.get(params::STIFFNESS_SLOPE),
                 ),
                 t60: get(sym::DAMPING),
                 brightness: get(sym::BRIGHTNESS),
@@ -664,6 +684,8 @@ impl Instrument {
         }
         self.sym = [Glide::default(); MAX_SYMPATHETIC];
         self.sym_applied = [None; MAX_SYMPATHETIC];
+        self.background.reset();
+        self.thump = Thump::new(self.sample_rate);
         self.engine.reset();
         self.body.reset();
         self.mic.reset();
@@ -856,7 +878,9 @@ impl Instrument {
     pub fn note_spec(&self, key: u8, velocity: f64) -> (NoteSpec, NoteExtras) {
         let p = &self.params;
         let kind = self.exciter_kind();
-        let f0 = units::midi_to_hz(key as f64 + p.get(params::TUNING)).max(units::MIN_F0_HZ);
+        let f0 = units::midi_to_hz(key as f64 + p.get(params::TUNING) + self.stretch(key as f64))
+            .max(units::MIN_F0_HZ);
+        let (wound_b, wound_t60) = self.winding(key);
         let dynamics = p.get(params::DYNAMICS);
         let strength = velocity.clamp(0.0, 1.0);
         let lean = strength - REFERENCE_VELOCITY;
@@ -869,9 +893,9 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                defaults::STIFFNESS_SLOPE,
-            ),
-            t60: p.get(params::DAMPING) * damping_factor,
+                p.get(params::STIFFNESS_SLOPE),
+            ) * wound_b,
+            t60: p.get(params::DAMPING) * damping_factor * wound_t60,
             brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         };
@@ -1047,7 +1071,9 @@ impl Instrument {
     ) -> StringParams {
         let p = &self.params;
         let get = |base: u32| p.get(params::slot_param(base, s));
-        let f0 = units::midi_to_hz(key as f64 + get(params::TUNING)).max(units::MIN_F0_HZ);
+        let pitch = key as f64 + get(params::TUNING);
+        let f0 = units::midi_to_hz(pitch + self.stretch(pitch)).max(units::MIN_F0_HZ);
+        let (wound_b, wound_t60) = self.winding(key);
         StringParams {
             f0,
             tension: defaults::TENSION_N,
@@ -1055,9 +1081,9 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(get(params::STIFFNESS)),
-                defaults::STIFFNESS_SLOPE,
-            ),
-            t60: get(params::DAMPING) * damping_factor,
+                p.get(params::STIFFNESS_SLOPE),
+            ) * wound_b,
+            t60: get(params::DAMPING) * damping_factor * wound_t60,
             brightness: (get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         }
@@ -1138,7 +1164,120 @@ impl Instrument {
     /// The instance's fixed cost: the network and its placed sympathetic
     /// strings.
     fn network_ns(&self) -> f64 {
-        cost::NETWORK_NS + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
+        let (strings, modes) = self.background_layout();
+        cost::NETWORK_NS
+            + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
+            + (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
+    }
+
+    /// Background strings and resonators per string for the current
+    /// *Resonance* and tier (plan 6.2: M = 6 High, 3 Eco).
+    fn background_layout(&self) -> (usize, usize) {
+        let r = [0, 12, 48][(self.params.get(params::RESONANCE_RANGE).round() as usize).min(2)];
+        let strings = if r == 0 { 0 } else { 2 * r + 1 };
+        let modes = if self.high_tier() { 6 } else { 3 };
+        (strings, modes)
+    }
+
+    /// B at A4 (the Stiffness knob) and the slope across the compass.
+    fn stiffness_law(&self) -> (f64, f64) {
+        (
+            params::stiffness_from_knob(self.params.get(params::STIFFNESS)),
+            self.params.get(params::STIFFNESS_SLOPE),
+        )
+    }
+
+    /// The Auto-stretch offset (semitones) at `key`, 0 when it is off.
+    fn stretch(&self, key: f64) -> f64 {
+        if self.params.get(params::AUTO_STRETCH) < 0.5 {
+            return 0.0;
+        }
+        let (b, slope) = self.stiffness_law();
+        background::stretch_cents(key, b, slope) / 100.0
+    }
+
+    /// A wound string's (plan 19.5) stiffness and T60 factors at `key`.
+    fn winding(&self, key: u8) -> (f64, f64) {
+        if (key as f64) < self.params.get(params::WOUND_BELOW).round() {
+            (0.3, 1.0 / 1.3)
+        } else {
+            (1.0, 1.0)
+        }
+    }
+
+    /// Tunes, damps and glides the background strings (per sub-block).
+    fn update_background(&mut self) {
+        let (strings, modes) = self.background_layout();
+        let p = &self.params;
+        let target = p.get(params::ROOT).round();
+        let glide = sympathetic::GLIDE_S * self.sample_rate / SUB_BLOCK as f64;
+        if target != self.bg_target {
+            // A Root change glides the whole bank over 30 ms.
+            self.bg_target = target;
+            self.bg_rate = (target - self.bg_root).abs() / glide.max(1.0);
+        }
+        if self.bg_root != target {
+            let step = self.bg_rate.max(1e-6);
+            self.bg_root += (target - self.bg_root).clamp(-step, step);
+        }
+        let knobs = [
+            p.get(params::BLEND),
+            p.get(params::TUNING),
+            p.get(params::BG_DAMPING),
+            p.get(params::BG_BRIGHTNESS),
+            p.get(params::BG_STIFFNESS),
+            p.get(params::RESONANCE)
+                + 10.0 * p.get(params::AUTO_STRETCH)
+                + 100.0 * p.get(params::STIFFNESS)
+                + 1000.0 * p.get(params::STIFFNESS_SLOPE),
+        ];
+        let tuned = (strings * 8 + modes, self.bg_root, knobs);
+        if self.bg_tuned != Some(tuned) {
+            self.bg_tuned = Some(tuned);
+            let r = (strings / 2) as f64;
+            let tuning = p.get(params::TUNING);
+            let root = self.bg_root;
+            let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
+            let blend = p.get(params::BLEND);
+            let mut pitches = [0.0; background::MAX_STRINGS];
+            for (j, f) in pitches.iter_mut().enumerate().take(strings) {
+                let i = j as f64 - r;
+                let key = root + i;
+                let tempered = units::midi_to_hz(key + tuning + self.stretch(key));
+                let steps = i.round() as i64;
+                let (n, d) = params::JUST_RATIOS[steps.rem_euclid(12) as usize];
+                let just = root_hz * n as f64 / d as f64 * 2f64.powi(steps.div_euclid(12) as i32);
+                *f = tempered * (just / tempered).powf(blend);
+            }
+            let bank = BankParams {
+                t60: p.get(params::BG_DAMPING),
+                brightness: p.get(params::BG_BRIGHTNESS),
+                stiffness: params::stiffness_from_knob(p.get(params::BG_STIFFNESS)),
+                modes,
+            };
+            let amount = p.get(params::RESONANCE);
+            self.background
+                .configure(&pitches[..strings], &bank, amount);
+        }
+        // Pedal (plan 19.12): down, everything rings; up, a string rings
+        // only while its key is held, or above F6.
+        let mut held = [false; 128];
+        for v in 0..MAX_VOICES {
+            if let Some(key) = self.voices[v].key {
+                if self.engine.voice_active(v) && !self.engine.voice_released(v) {
+                    held[key as usize] = true;
+                }
+            }
+        }
+        let sustaining = self.sustaining();
+        let low = self.bg_root.round() as i64 - (strings / 2) as i64;
+        for j in 0..strings {
+            let key = low + j as i64;
+            let free = sustaining
+                || (0..128).contains(&key) && held[key as usize]
+                || key as f64 > background::UNDAMPED_ABOVE;
+            self.background.set_damped(j, !free);
+        }
     }
 
     fn budget_used(&self) -> f64 {
@@ -1272,6 +1411,17 @@ impl Instrument {
         self.push(frame_offset, Event::SustainPedal(down));
     }
 
+    /// The pedal's thump (plan 19.12): -30 dB re the Init note at the
+    /// default Mechanics, scaled with the Mechanics knob.
+    fn pedal_thump(&mut self) {
+        let amount = self.params.get(params::MECHANICS) / 0.25;
+        if amount > 0.0 {
+            self.mechanics_counter += 1;
+            self.thump
+                .trigger(PEDAL_THUMP_N * amount, self.mechanics_counter);
+        }
+    }
+
     /// A note started or stopped: *Follow = Lowest* looks again once the
     /// chord has settled.
     fn note_event(&mut self) {
@@ -1318,7 +1468,12 @@ impl Instrument {
             }
             Event::PitchBend(value) => self.bend_target = value,
             Event::ModWheel(value) => self.wheel = value,
-            Event::SustainPedal(down) => self.pedal = down,
+            Event::SustainPedal(down) => {
+                if down != self.pedal {
+                    self.pedal_thump();
+                }
+                self.pedal = down;
+            }
             Event::UnaCorda(down) => self.una_corda = down,
         }
     }
@@ -1360,6 +1515,7 @@ impl Instrument {
         let bow_moved = bow_knobs != self.bow_knobs;
         self.bow_knobs = bow_knobs;
         self.update_sympathetic();
+        self.update_background();
         self.bowing = false;
         let sustaining = self.sustaining();
         for v in 0..MAX_VOICES {
@@ -1428,6 +1584,7 @@ impl Instrument {
         self.events.clear();
         self.engine.end_block();
         self.body.flush_denormals();
+        self.background.flush_denormals();
         self.readouts.voices = self.live_voices().count();
         self.readouts.voice_cap = self.voice_cap();
         self.readouts.budget_used_ns = self.budget_used();
@@ -1453,8 +1610,10 @@ impl Instrument {
         let into_body = SCRAPE_TO_BODY * (scrape + hair) + KNOCK_TO_BODY * knock;
         // The sympathetic strings' nodes drive the soundboard where they
         // sit, beside the main node.
-        let bridge_force = step.force + step.sympathetic_force;
-        let body = BODY_TO_OUTPUT * self.body.tick(bridge_force + into_body);
+        let resonance = self.background.tick(step.force);
+        let thump = self.thump.tick();
+        let bridge_force = step.force + step.sympathetic_force + resonance;
+        let body = BODY_TO_OUTPUT * self.body.tick(bridge_force + into_body + thump);
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)
             * FORCE_TO_OUTPUT
             * (bridge_force + MECHANICS_TO_MIC * (scrape + knock + hair));
