@@ -559,12 +559,13 @@ fn db(ratio: f32) -> f64 {
 /// N, peaked a treble note at -0.4 dBFS and cost CPU. The bow now stops at
 /// 5 % of the string, slows near the bridge and never presses harder than
 /// 3x its home window's top. Across the whole knob at v127, both tiers:
-/// no guard trip, never above -3 dBFS (Eco C7 at home is already -9.4
-/// at v127), the solver no busier than 1.5x
-/// home, and the peak within +9 dB of the home stroke. (+9, not +6: the
-/// knob's far end on Eco's C2 reads +8.4 — a longer bow stroke, not a
-/// near-bridge effect — and High's treble homes sit 15 dB under its
-/// middle, so its +7.9 at C6 still peaks 8 dB below A3's home.)
+/// no guard trip, never above -0.5 dBFS (Eco's C7 home stroke is -5.7
+/// at v127 since the directs rose 8 dB, Bram #3: a treble bow is mostly
+/// direct sound; it was -3 against a -9.4 home), the solver no busier
+/// than 1.5x home, and the peak within +9 dB of the home stroke. (+9, not
+/// +6: the knob's far end on Eco's C2 reads +7.6 — a longer bow stroke,
+/// not a near-bridge effect — and High's treble homes sit ~10 dB under
+/// its middle, so its +8.0 at C6 still peaks 9 dB below A3's home.)
 #[test]
 fn bowing_near_the_bridge_stays_in_bounds() {
     for tier in [0.0, 1.0] {
@@ -574,10 +575,15 @@ fn bowing_near_the_bridge_stays_in_bounds() {
             for cm in [17.5, 5.0, 3.0, 1.75] {
                 let s = stroke(tier, 3.0, key, cm, 2.0);
                 let what = format!("tier {tier} key {key} at {cm} cm");
+                println!(
+                    "{what}: {:.1} dBFS ({:+.1} dB re home)",
+                    db(s.peak),
+                    db(s.peak / home.peak)
+                );
                 assert_eq!(s.guard, 0, "{what}: guard tripped");
                 assert_eq!(s.non_converged, 0, "{what}: bow solve failed");
-                assert!(db(s.peak) < -3.0, "{what}: {:.1} dBFS", db(s.peak));
                 let rise = db(s.peak / home.peak);
+                assert!(db(s.peak) < -0.5, "{what}: {:.1} dBFS", db(s.peak));
                 assert!(rise < 9.0, "{what}: {rise:+.1} dB re home");
                 assert!(
                     s.iterations_per_solve <= 1.5 * home.iterations_per_solve.max(1.0),

@@ -1,9 +1,8 @@
 //! Microphones (plan 9), phase-1 form: one fixed Cardioid 15 cm outside
 //! the Rounded outline, facing the hole, Level 0 dB: the body at 0 dB and
 //! the string directs (their bridge forces, plus the Mechanics send) at
-//! plan 9's outside value, -18 dB x leak (leak 1 off the Upright; w_in = 0
-//! 15 cm outside), so phase 5's zone law starts from the level approved
-//! here. Each is delayed by its distance / 343 m/s. Proximity shelf
+//! -10 dB, 8 dB above plan 9's outside value (see [`DIRECT_GAIN_DB`]),
+//! both delayed by the body's distance / 343 m/s. Proximity shelf
 //! off, dual-mono stereo, a 15 Hz DC blocker on the output. Positions,
 //! patterns and a second mic arrive in phase 5.
 
@@ -13,10 +12,19 @@ use delay_line::DelayLine;
 pub const SPEED_OF_SOUND: f64 = 343.0;
 /// Mic to the body's centre: half the 1 m Size plus the 15 cm stand-off.
 const BODY_DISTANCE_M: f64 = 0.65;
-/// Mic to the bridge, where the strings' direct sound starts.
-const DIRECT_DISTANCE_M: f64 = 0.45;
-/// The string directs outside the cabinet, re the body's level (plan 9).
-pub const DIRECT_GAIN_DB: f64 = -18.0;
+/// Mic to where the directs radiate from: the body's centre too, since
+/// they stand in for the body's own dense radiating modes (see
+/// [`DIRECT_GAIN_DB`]). From the bridge (0.45 m) they arrived 28 samples
+/// before the body and combed each note's fundamental by up to 8 dB,
+/// key by key. Phase 5 gives each source its own distance again.
+const DIRECT_DISTANCE_M: f64 = BODY_DISTANCE_M;
+/// The string directs outside the cabinet, re the body's level. Plan 9
+/// says -18 dB, but the directs also stand in for the dense radiating
+/// modes the 32-mode body lacks above ~1 kHz: at -18 dB the body's two
+/// lowest modes sat 32 dB over the string's own spectrum, where the
+/// exciters differ, and the four exciter pills sounded alike (Bram #3).
+/// Phase 5's zone law starts from this outside level.
+pub const DIRECT_GAIN_DB: f64 = -10.0;
 /// DC blocker corner (plan 3).
 const DC_BLOCK_HZ: f64 = 15.0;
 

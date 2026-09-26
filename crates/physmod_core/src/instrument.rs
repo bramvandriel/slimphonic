@@ -138,8 +138,11 @@ const SCRAPE_FORCE_RATIO: f64 = 0.5;
 /// A fingertip's rub is softer and longer than a nail's scrape.
 const FINGER_SCRAPE_RATIO: f64 = 0.15;
 const FINGER_SCRAPE_S: f64 = 0.008;
-/// Knock peak at Mechanics 1, relative to the hammer's peak force.
-const KNOCK_FORCE_RATIO: f64 = 0.05;
+/// Knock peak at Mechanics 1, relative to the hammer's peak force. The
+/// knock is a 1 ms click: at the 0.05 it had, it sat ~38 dB under the
+/// pick's scrape at full Mechanics and the hammer had no Mechanics layer
+/// to hear (Bram #3); at 1 it sits ~12 dB under the scrape.
+const KNOCK_FORCE_RATIO: f64 = 1.0;
 /// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
 /// its bow speed of slip.
 const BOW_HAIR_RATIO: f64 = 0.02;
@@ -202,7 +205,7 @@ const BODY_TO_OUTPUT: f64 = 150.0;
 /// -12 dB direct gain; calibrated the same way.
 const FORCE_TO_OUTPUT: f64 = 1.75;
 /// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak.
-const OUTPUT_CALIBRATION: f64 = 0.0608;
+const OUTPUT_CALIBRATION: f64 = 0.0666;
 
 /// The *Exciter* pill: what plays the string.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

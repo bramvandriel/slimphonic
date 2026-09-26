@@ -111,6 +111,10 @@ impl ModalBank {
     }
 }
 
+/// The Rounded body's air and top (1,1) mode Q (see [`rounded_body`]).
+const AIR_Q: f64 = 12.0;
+const TOP_Q: f64 = 15.0;
+
 /// Spruce density (kg/m^3) for the quarter-plate modal mass.
 const SPRUCE_DENSITY: f64 = 450.0;
 
@@ -128,6 +132,13 @@ const SPRUCE_DENSITY: f64 = 450.0;
 /// better than the others. Modal mass is the usual quarter plate mass
 /// rho A t / 4, A = 0.45 Size^2. No user parameters yet (plan 7's knobs
 /// arrive in phase 4).
+///
+/// The air and (1,1) modes ring at Q 12 and 15, not the 20-25 of the
+/// dense set: every onset's net impulse rings them, the same two pitches
+/// under every note, and at the higher Q that wooden "tok" rang ~50 ms
+/// and out-shouted an A4's own fundamental by 4-12 dB in its first
+/// 150 ms, so every exciter sounded like a hammer on a box (Bram #3,
+/// `tests/exciter_character.rs`).
 pub fn rounded_body() -> [ModeSpec; MAX_MODES] {
     const SIZE_M: f64 = 1.0;
     const THICKNESS_M: f64 = 0.003;
@@ -160,7 +171,7 @@ pub fn rounded_body() -> [ModeSpec; MAX_MODES] {
     // hole the mic faces.
     modes[0] = ModeSpec {
         freq_hz: 110.0,
-        q: 20.0,
+        q: AIR_Q,
         drive: 0.6 / mass,
         listen: 1.0,
     };
@@ -171,7 +182,11 @@ pub fn rounded_body() -> [ModeSpec; MAX_MODES] {
         let breathes = p % 2 == 1 && q % 2 == 1;
         let listen = if breathes { 1.0 } else { 0.3 } / (p * q) as f64;
         // Q falls from ~25 at the bottom to ~15 in the dense set.
-        let q_factor = 25.0 - 10.0 * (i as f64 / (MAX_MODES - 2) as f64);
+        let q_factor = if i == 0 {
+            TOP_Q
+        } else {
+            25.0 - 10.0 * (i as f64 / (MAX_MODES - 2) as f64)
+        };
         modes[i + 1] = ModeSpec {
             freq_hz: f,
             q: q_factor,
