@@ -218,7 +218,8 @@ struct PadInfo {
     sample_path: Option<String>,
     sample_name: String,
     /// The path the last state load couldn't load onto this pad (see
-    /// `get_unloaded_path`); cleared by any later load or clear.
+    /// `get_unloaded_path`); cleared by any later load or clear. Saved
+    /// back in its place, so the reference survives; the pad stays silent.
     unloaded_path: Option<String>,
 }
 
@@ -1224,7 +1225,10 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
             }
         }
         for pad in inst.pad_info().iter() {
-            let path_bytes = pad.sample_path.as_deref().unwrap_or("").as_bytes();
+            // A pad whose file was missing at load keeps its reference, so
+            // saving before the file is back doesn't lose it.
+            let path = pad.sample_path.as_deref().or(pad.unloaded_path.as_deref());
+            let path_bytes = path.unwrap_or("").as_bytes();
             if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
                 || !stream_write_all(stream, path_bytes)
             {
@@ -1619,6 +1623,21 @@ mod handoff_tests {
             bytes
         }
 
+        fn save_state(&self) -> Vec<u8> {
+            unsafe extern "C" fn write(s: *const ClapOStream, buf: *const c_void, n: u64) -> i64 {
+                let out = &mut *((*s).ctx as *mut Vec<u8>);
+                out.extend_from_slice(std::slice::from_raw_parts(buf as *const u8, n as usize));
+                n as i64
+            }
+            let mut out = Vec::new();
+            let stream = ClapOStream {
+                ctx: &mut out as *mut Vec<u8> as *mut c_void,
+                write,
+            };
+            assert!(unsafe { state_save(self.ptr, &stream) });
+            out
+        }
+
         fn state_load(&self, bytes: &[u8]) -> bool {
             struct Reader<'a>(&'a [u8], usize);
             unsafe extern "C" fn read(s: *const ClapIStream, buf: *mut c_void, n: u64) -> i64 {
@@ -1726,12 +1745,25 @@ mod handoff_tests {
         // The host reads back what couldn't be loaded, to report it.
         assert_eq!(plugin.unloaded_path(3), None, "empty in the state");
         assert_eq!(plugin.unloaded_path(5).as_deref(), Some(missing));
+        // The reference survives a save and reload; the pad stays silent.
+        let saved = plugin.save_state();
+        assert!(plugin.state_load(&saved));
+        assert_eq!(plugin.unloaded_path(5).as_deref(), Some(missing));
+        assert_eq!(plugin.pad_frames(5), None);
+        assert_eq!(plugin.save_state(), saved, "the round trip keeps the path");
         let mut short = [0u8; 4];
         let full = unsafe { drumkit_pad_get_unloaded_path(plugin.ptr, 5, short.as_mut_ptr(), 4) };
         assert_eq!(full as usize, missing.len(), "full length, truncated copy");
         assert_eq!(&short, &missing.as_bytes()[..4]);
         assert!(plugin.load_pad(5, &kick));
         assert_eq!(plugin.unloaded_path(5), None, "a later load clears it");
+        let mut expected = [""; PAD_COUNT];
+        expected[5] = &kick;
+        assert_eq!(
+            plugin.save_state(),
+            plugin.state_blob(&expected),
+            "the loaded sample replaces the missing path"
+        );
         let mut paths = [""; PAD_COUNT];
         paths[5] = &kick;
         assert!(plugin.state_load(&plugin.state_blob(&paths)));

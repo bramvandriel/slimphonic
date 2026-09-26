@@ -1510,6 +1510,14 @@ mod clap_state_project_tests {
                 "expected the missing pad file to be reported, got: {msg:?}"
             );
             assert!(!msg.contains("pad 1 "), "only the missing pad: {msg:?}");
+
+            // Saving before the file is back keeps the reference.
+            let again = save_and_reopen(&mut reopened, &dir);
+            let msg = again.status_message.as_deref().unwrap_or_default();
+            assert!(
+                msg.contains(&gone.display().to_string()),
+                "the missing path must survive a save: {msg:?}"
+            );
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&kept).ok();
         });
