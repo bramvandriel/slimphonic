@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::atomic_value::AtomicF32;
-use crate::effects::{Effect, EffectControl};
+use crate::effects::{ControlRange, Effect, EffectControl};
 
 type LadspaHandle = *mut c_void;
 
@@ -39,6 +39,7 @@ const HINT_DEFAULT_MASK: i32 = 0x3C0;
 // --- raw FFI layout, matching ladspa.h field-for-field ---
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct RawPortRangeHint {
     hint_descriptor: i32,
     lower_bound: f32,
@@ -212,6 +213,31 @@ fn default_from_hint(hint_descriptor: i32, lower: Option<f32>, upper: Option<f32
     }
 }
 
+/// A control input port's (min, max, default) at `sample_rate`: the
+/// hint's bounds, times the rate for a `HINT_SAMPLE_RATE` port, with a
+/// made-up upper end when the port has none.
+fn control_range(hint: &RawPortRangeHint, sample_rate: u32) -> (f32, f32, f32) {
+    let scale = if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
+        sample_rate as f32
+    } else {
+        1.0
+    };
+    let lower =
+        (hint.hint_descriptor & HINT_BOUNDED_BELOW != 0).then_some(hint.lower_bound * scale);
+    let upper =
+        (hint.hint_descriptor & HINT_BOUNDED_ABOVE != 0).then_some(hint.upper_bound * scale);
+    let default = default_from_hint(hint.hint_descriptor, lower, upper);
+    let min = lower.unwrap_or(0.0);
+    let max = upper.unwrap_or_else(|| {
+        if hint.hint_descriptor & HINT_INTEGER != 0 {
+            10.0
+        } else {
+            (default.abs() * 2.0).max(1.0)
+        }
+    });
+    (min, max, default)
+}
+
 /// The audio-thread side of one LADSPA instance: audio ports connected
 /// to fixed scratch buffers (addresses never move), control ports to an
 /// owned buffer refreshed from the atomics before every block.
@@ -231,6 +257,9 @@ pub struct LadspaEffect {
     control_storage: Vec<f32>,
     control_input_storage_indices: Vec<usize>,
     control_atomics: Vec<Arc<AtomicF32>>,
+    /// The `HINT_SAMPLE_RATE` control ports' hints and their controls'
+    /// shared ranges, rescaled by `reactivate`.
+    rate_scaled: Vec<(RawPortRangeHint, Arc<ControlRange>)>,
     max_block: usize,
 }
 
@@ -258,8 +287,20 @@ impl Effect for LadspaEffect {
     /// instance at `sample_rate`, connects it to the same port buffers
     /// (the control values carry over: they live in `control_storage` and
     /// the shared atomics, not in the instance) and replaces the old one.
-    /// Port ranges scaled by the rate (`HINT_SAMPLE_RATE`) keep the bounds
-    /// computed at load.
+    ///
+    /// Ports whose range scales with the rate (`HINT_SAMPLE_RATE`) get
+    /// their range and default recomputed, in the controls' shared
+    /// `ControlRange`, so every panel and the automation mapping follow.
+    /// The value stays what it was: it is what the plugin sees (in Hz,
+    /// say), so a rate change doesn't retune a filter. That can leave it
+    /// outside the new range (a cutoff above the new Nyquist) until the
+    /// user moves it; the plugin gets the same value it did before.
+    ///
+    /// Rescaling in place, rather than rebuilding the slot's controls:
+    /// the slot is shared (`Arc<EffectSlot>`), identified by its id for
+    /// automation targets, and holds GUI state a rebuild would have to
+    /// copy field by field; clones of its controls elsewhere would also
+    /// keep the old bounds.
     fn reactivate(&mut self, sample_rate: u32) -> bool {
         unsafe {
             let desc = &*self.descriptor;
@@ -280,6 +321,10 @@ impl Effect for LadspaEffect {
             }
             (self.cleanup_fn)(self.handle);
             self.handle = handle;
+        }
+        for (hint, range) in &self.rate_scaled {
+            let (min, max, default) = control_range(hint, sample_rate);
+            range.set(min, max, default);
         }
         true
     }
@@ -366,11 +411,25 @@ pub fn instantiate(
                 info.name, info.index
             ));
         }
+        instantiate_descriptor(lib, desc_ptr, &info.name, sample_rate, max_block)
+    }
+}
+
+/// `instantiate` from the descriptor on: instantiate, connect every port,
+/// activate. `desc_ptr` must be valid for as long as `lib` is loaded.
+unsafe fn instantiate_descriptor(
+    lib: Arc<libloading::Library>,
+    desc_ptr: *const RawDescriptor,
+    name: &str,
+    sample_rate: u32,
+    max_block: usize,
+) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    {
         let desc = &*desc_ptr;
 
         let handle = (desc.instantiate)(desc_ptr, sample_rate as c_ulong);
         if handle.is_null() {
-            return Err(format!("{} failed to instantiate", info.name));
+            return Err(format!("{name} failed to instantiate"));
         }
 
         let mut in_bufs: Vec<Vec<f32>> = Vec::new();
@@ -379,6 +438,7 @@ pub fn instantiate(
         let mut control_input_storage_indices: Vec<usize> = Vec::new();
         let mut control_atomics: Vec<Arc<AtomicF32>> = Vec::new();
         let mut controls_out: Vec<EffectControl> = Vec::new();
+        let mut rate_scaled = Vec::new();
         let mut port_buffers: Vec<*mut f32> = vec![std::ptr::null_mut(); desc.port_count as usize];
 
         for i in 0..desc.port_count as isize {
@@ -402,24 +462,7 @@ pub fn instantiate(
                 (desc.connect_port)(handle, i as c_ulong, ptr);
                 port_buffers[i as usize] = ptr;
             } else if is_control && is_input {
-                let sr_scale = if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
-                    sample_rate as f32
-                } else {
-                    1.0
-                };
-                let lower = (hint.hint_descriptor & HINT_BOUNDED_BELOW != 0)
-                    .then_some(hint.lower_bound * sr_scale);
-                let upper = (hint.hint_descriptor & HINT_BOUNDED_ABOVE != 0)
-                    .then_some(hint.upper_bound * sr_scale);
-                let default = default_from_hint(hint.hint_descriptor, lower, upper);
-                let min = lower.unwrap_or(0.0);
-                let max = upper.unwrap_or_else(|| {
-                    if hint.hint_descriptor & HINT_INTEGER != 0 {
-                        10.0
-                    } else {
-                        (default.abs() * 2.0).max(1.0)
-                    }
-                });
+                let (min, max, default) = control_range(hint, sample_rate);
 
                 control_storage.push(default);
                 let storage_idx = control_storage.len() - 1;
@@ -430,7 +473,11 @@ pub fn instantiate(
                 let atomic = Arc::new(AtomicF32::new(default));
                 control_input_storage_indices.push(storage_idx);
                 control_atomics.push(atomic.clone());
-                controls_out.push(EffectControl::new(name, atomic, min, max, default));
+                let control = EffectControl::new(name, atomic, min, max, default);
+                if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
+                    rate_scaled.push((*hint, control.range.clone()));
+                }
+                controls_out.push(control);
             } else if is_control {
                 // A control output port (a meter) must still be connected
                 // somewhere or `run` may crash.
@@ -459,9 +506,149 @@ pub fn instantiate(
             control_storage,
             control_input_storage_indices,
             control_atomics,
+            rate_scaled,
             max_block,
         };
 
         Ok((Box::new(effect) as Box<dyn Effect>, controls_out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const CUTOFF: RawPortRangeHint = RawPortRangeHint {
+        hint_descriptor: HINT_BOUNDED_BELOW | HINT_BOUNDED_ABOVE | HINT_SAMPLE_RATE | 0xC0,
+        lower_bound: 0.0,
+        upper_bound: 0.5,
+    };
+    const MIX: RawPortRangeHint = RawPortRangeHint {
+        hint_descriptor: HINT_BOUNDED_BELOW | HINT_BOUNDED_ABOVE | 0xC0,
+        lower_bound: 0.0,
+        upper_bound: 1.0,
+    };
+
+    #[test]
+    fn a_rate_scaled_range_follows_the_rate_and_a_plain_one_does_not() {
+        assert_eq!(control_range(&CUTOFF, 48_000), (0.0, 24_000.0, 12_000.0));
+        assert_eq!(control_range(&CUTOFF, 96_000), (0.0, 48_000.0, 24_000.0));
+        assert_eq!(control_range(&MIX, 48_000), control_range(&MIX, 96_000));
+        let lower_only = RawPortRangeHint {
+            hint_descriptor: HINT_BOUNDED_BELOW | HINT_SAMPLE_RATE | 0x40,
+            lower_bound: 0.001,
+            upper_bound: 0.0,
+        };
+        let (min, max, default) = control_range(&lower_only, 44_100);
+        assert!((min - 44.1).abs() < 1e-3 && (default - min).abs() < 1e-6);
+        assert!(
+            (max - 88.2).abs() < 1e-3,
+            "twice the default when unbounded above"
+        );
+    }
+
+    /// A fake plugin: one output that carries the cutoff port's value, so
+    /// a test sees exactly what the plugin sees, and the rate it was
+    /// instantiated at.
+    struct Fake {
+        ports: [*mut f32; 3],
+    }
+    static LAST_RATE: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn fake_instantiate(_: *const RawDescriptor, rate: c_ulong) -> LadspaHandle {
+        LAST_RATE.store(rate as u32, Ordering::Relaxed);
+        Box::into_raw(Box::new(Fake {
+            ports: [std::ptr::null_mut(); 3],
+        })) as LadspaHandle
+    }
+    unsafe extern "C" fn fake_connect(h: LadspaHandle, port: c_ulong, data: *mut f32) {
+        (*(h as *mut Fake)).ports[port as usize] = data;
+    }
+    unsafe extern "C" fn fake_run(h: LadspaHandle, frames: c_ulong) {
+        let fake = &*(h as *mut Fake);
+        for i in 0..frames as usize {
+            *fake.ports[0].add(i) = *fake.ports[1];
+        }
+    }
+    unsafe extern "C" fn fake_cleanup(h: LadspaHandle) {
+        drop(Box::from_raw(h as *mut Fake));
+    }
+
+    fn fake_descriptor() -> &'static RawDescriptor {
+        const OUT: i32 = PORT_AUDIO;
+        const IN_CONTROL: i32 = PORT_INPUT | PORT_CONTROL;
+        let leak = |s: &str| CString::new(s).unwrap().into_raw() as *const c_char;
+        let descriptors: &'static [i32; 3] = Box::leak(Box::new([OUT, IN_CONTROL, IN_CONTROL]));
+        let names: &'static [*const c_char; 3] =
+            Box::leak(Box::new([leak("Out"), leak("Cutoff"), leak("Mix")]));
+        let hints: &'static [RawPortRangeHint; 3] = Box::leak(Box::new([
+            RawPortRangeHint {
+                hint_descriptor: 0,
+                lower_bound: 0.0,
+                upper_bound: 0.0,
+            },
+            CUTOFF,
+            MIX,
+        ]));
+        Box::leak(Box::new(RawDescriptor {
+            unique_id: 1,
+            label: leak("fake"),
+            properties: 0,
+            name: leak("Fake"),
+            maker: leak(""),
+            copyright: leak(""),
+            port_count: 3,
+            port_descriptors: descriptors.as_ptr(),
+            port_names: names.as_ptr(),
+            port_range_hints: hints.as_ptr(),
+            implementation_data: std::ptr::null_mut(),
+            instantiate: fake_instantiate,
+            connect_port: fake_connect,
+            activate: None,
+            run: fake_run,
+            run_adding: None,
+            set_run_adding_gain: None,
+            deactivate: None,
+            cleanup: fake_cleanup,
+        }))
+    }
+
+    /// After a rate change a `HINT_SAMPLE_RATE` port's range and default
+    /// follow the new rate, for every clone of the control, while the
+    /// value the plugin sees stays the same; a plain port is untouched.
+    #[test]
+    fn reactivate_rescales_rate_scaled_bounds_and_keeps_the_value() {
+        let lib = Arc::new(libloading::Library::from(
+            libloading::os::unix::Library::this(),
+        ));
+        let (mut effect, controls) =
+            unsafe { instantiate_descriptor(lib, fake_descriptor(), "Fake", 48_000, 64) }
+                .expect("instantiates");
+        let (cutoff, mix) = (&controls[0], &controls[1]);
+        let panel_copy = cutoff.clone();
+        assert_eq!(
+            (cutoff.min(), cutoff.max(), cutoff.default()),
+            (0.0, 24_000.0, 12_000.0)
+        );
+        cutoff.value.set(5_000.0);
+
+        assert!(effect.reactivate(96_000));
+        assert_eq!(LAST_RATE.load(Ordering::Relaxed), 96_000);
+        assert_eq!(
+            (cutoff.min(), cutoff.max(), cutoff.default()),
+            (0.0, 48_000.0, 24_000.0)
+        );
+        assert_eq!(panel_copy.max(), 48_000.0, "clones share the range");
+        assert_eq!((mix.min(), mix.max(), mix.default()), (0.0, 1.0, 0.5));
+        assert_eq!(cutoff.value.get(), 5_000.0);
+
+        let mut buffer = vec![0.0f32; 8];
+        effect.process(&mut buffer, 1, 96_000);
+        assert!(
+            buffer.iter().all(|&s| s == 5_000.0),
+            "the plugin still sees 5 kHz"
+        );
     }
 }

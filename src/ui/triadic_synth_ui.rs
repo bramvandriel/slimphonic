@@ -292,7 +292,7 @@ struct SaveDraft {
 /// longer the mechanism this button uses.
 fn reset_to_init(handle: &Arc<ClapInstrumentHandle>) {
     for control in &handle.controls {
-        control.value.set(control.default);
+        control.value.set(control.default());
         parameters::record_control_touch(control);
     }
 }

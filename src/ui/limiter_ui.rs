@@ -100,7 +100,7 @@ fn draw_graph_and_meter(
         GRAPH_SIZE,
         &mut computer,
         GRAPH_DB_RANGE,
-        ceiling.min..=ceiling.max,
+        ceiling.min()..=ceiling.max(),
         FIXED_RATIO..=FIXED_RATIO,
     );
     if changed {

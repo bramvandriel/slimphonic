@@ -639,7 +639,7 @@ fn draw_vst3_instrument_panel(
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
-                let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
                 if resp.changed() {
                     parameters::record_control_touch(control);
                     control.value.set(value);
@@ -737,7 +737,7 @@ fn draw_generic_instrument_panel(
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
                 let mut value = control.value.get();
-                let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
                 if resp.changed() {
                     parameters::record_control_touch(control);
                     control.value.set(value);
@@ -906,10 +906,10 @@ fn draw_osc_control(
             ui,
             egui::Id::new((salt, "osclvl", osc_num)),
             &mut lvl,
-            level_control.min,
-            level_control.max,
+            level_control.min(),
+            level_control.max(),
             KnobSize::L,
-            level_control.default,
+            level_control.default(),
             percent_of_control(level_control),
             Some(egui::Color32::BLACK),
             Some(ui.visuals().selection.bg_fill),
@@ -1147,7 +1147,7 @@ fn draw_effect_editor_window(
                                 let row = ui.horizontal(|ui| {
                                     ui.add(egui::Label::new(&control.name).truncate());
                                     let mut value = control.value.get();
-                                    let resp = ui.add(egui::Slider::new(&mut value, control.min..=control.max));
+                                    let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
                                     if resp.changed() {
                                         parameters::record_control_touch(control);
                                         control.value.set(value);

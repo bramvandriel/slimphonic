@@ -3610,7 +3610,7 @@ mod parametric_eq_hosting_tests {
             let type_control = &controls[band * 5];
             assert_eq!(type_control.name, format!("Band {} Type", band + 1));
             assert_eq!(
-                type_control.default,
+                type_control.default(),
                 expected,
                 "Band {}'s own default Type param value",
                 band + 1
@@ -5182,7 +5182,7 @@ mod save_flush_tests {
     fn save_right_after_a_change(callback: Option<bool>) -> (f32, f32) {
         let (slot, threshold) = gate_slot();
         let control = &slot.controls[threshold];
-        let wanted = control.min + (control.max - control.min) * 0.25;
+        let wanted = control.min() + (control.max() - control.min()) * 0.25;
         assert!((control.value.get() - wanted).abs() > 1e-3, "a real change");
         let Some(bypassed) = callback else {
             control.value.set(wanted);
@@ -5414,7 +5414,7 @@ mod first_block_alloc_tests {
         let (mut synth, controls) =
             instantiate_instrument(&info, 48_000, 256, None).expect("synth loads");
         for c in &controls {
-            c.value.set(c.min + (c.max - c.min) * 0.37);
+            c.value.set(c.min() + (c.max() - c.min()) * 0.37);
         }
         for note in [48, 55, 60, 64, 67, 72] {
             synth.note_on_at(note, 100, 3);

@@ -1080,7 +1080,7 @@ impl SlimphonicApp {
     fn poll_plugin_param(&self, target: &ParamPollTarget, index: usize) -> Option<Option<f32>> {
         let epsilon = |controls: &[effects::EffectControl]| {
             let ctl = &controls[index];
-            ((ctl.max - ctl.min).abs() * 1e-4).max(1e-6)
+            ((ctl.max() - ctl.min()).abs() * 1e-4).max(1e-6)
         };
         match &target.owner {
             ParamPollOwner::Instrument { track_index } => {

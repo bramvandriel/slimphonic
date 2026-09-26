@@ -158,16 +158,54 @@ pub trait Effect: Send {
     }
 }
 
+/// A control's range and default, shared by every clone of the control
+/// so a change (a LADSPA port scaled by the sample rate, after a rate
+/// change) reaches every panel and the automation pass at once.
+pub struct ControlRange {
+    min: AtomicF32,
+    max: AtomicF32,
+    default: AtomicF32,
+}
+
+impl ControlRange {
+    fn new(min: f32, max: f32, default: f32) -> Self {
+        Self {
+            min: AtomicF32::new(min),
+            max: AtomicF32::new(max),
+            default: AtomicF32::new(default),
+        }
+    }
+
+    pub fn min(&self) -> f32 {
+        self.min.get()
+    }
+
+    pub fn max(&self) -> f32 {
+        self.max.get()
+    }
+
+    pub fn default(&self) -> f32 {
+        self.default.get()
+    }
+
+    /// Main thread. A reader racing it can see old and new bounds mixed
+    /// for one read, which at worst maps one value into a stale range.
+    pub fn set(&self, min: f32, max: f32, default: f32) {
+        self.min.set(min);
+        self.max.set(max);
+        self.default.set(default);
+    }
+}
+
 /// One editable parameter, shared lock-free between the GUI and the
 /// plugin's processor. `Clone` shares the same live cells.
 #[derive(Clone)]
 pub struct EffectControl {
     pub name: String,
     pub value: Arc<AtomicF32>,
-    pub min: f32,
-    pub max: f32,
-    /// The plugin's declared default (double-click reset).
-    pub default: f32,
+    /// Range and declared default (double-click reset); see `min`,
+    /// `max`, `default`.
+    pub range: Arc<ControlRange>,
     /// Set while the user drags a widget bound to this control (or a
     /// VST3 editor holds a begin/endEdit gesture); automation skips the
     /// parameter while set.
@@ -184,12 +222,23 @@ impl EffectControl {
         Self {
             name,
             value,
-            min,
-            max,
-            default,
+            range: Arc::new(ControlRange::new(min, max, default)),
             user_controlled: Arc::new(AtomicBool::new(false)),
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
         }
+    }
+
+    pub fn min(&self) -> f32 {
+        self.range.min()
+    }
+
+    pub fn max(&self) -> f32 {
+        self.range.max()
+    }
+
+    /// The plugin's declared default (double-click reset).
+    pub fn default(&self) -> f32 {
+        self.range.default()
     }
 
     pub fn is_user_controlled(&self) -> bool {
@@ -223,8 +272,8 @@ impl EffectControl {
     /// user has taken the parameter over (`is_automation_overridden`).
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.is_automation_overridden() {
-            self.value
-                .set(self.min + value_percent / 100.0 * (self.max - self.min));
+            let (min, max) = (self.min(), self.max());
+            self.value.set(min + value_percent / 100.0 * (max - min));
         }
     }
 
@@ -235,8 +284,7 @@ impl EffectControl {
             value: self.value.clone(),
             user_controlled: self.user_controlled.clone(),
             override_epoch: self.override_epoch.clone(),
-            min: self.min,
-            max: self.max,
+            range: self.range.clone(),
         }
     }
 }
@@ -252,16 +300,15 @@ pub struct ParamCell {
     pub value: Arc<AtomicF32>,
     pub user_controlled: Arc<AtomicBool>,
     pub override_epoch: Arc<AtomicU64>,
-    pub min: f32,
-    pub max: f32,
+    pub range: Arc<ControlRange>,
 }
 
 impl ParamCell {
     /// See `EffectControl::apply_automated_percent`.
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !overridden(&self.user_controlled, &self.override_epoch) {
-            self.value
-                .set(self.min + value_percent / 100.0 * (self.max - self.min));
+            let (min, max) = (self.range.min(), self.range.max());
+            self.value.set(min + value_percent / 100.0 * (max - min));
         }
     }
 }

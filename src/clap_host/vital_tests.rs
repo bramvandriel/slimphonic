@@ -450,7 +450,7 @@ fn vital_audio_thread_allocations() {
                     for b in 0..2_000usize {
                         for (i, c) in controls.iter().take(moving).enumerate() {
                             let x = 0.5 + 0.1 * ((b as f32) * 0.05 + i as f32).sin();
-                            c.value.set(c.min + (c.max - c.min) * x);
+                            c.value.set(c.min() + (c.max() - c.min()) * x);
                         }
                         let c = shim.count(|| {
                             if b % 64 == 0 {

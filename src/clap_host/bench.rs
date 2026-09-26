@@ -63,7 +63,7 @@ fn transport() -> TransportInfo {
 fn wiggle(controls: &[EffectControl], block: usize) {
     for (i, c) in controls.iter().enumerate() {
         let x = 0.5 + 0.4 * ((block as f32) * 0.05 + i as f32).sin();
-        c.value.set(c.min + (c.max - c.min) * x);
+        c.value.set(c.min() + (c.max() - c.min()) * x);
     }
 }
 
@@ -383,7 +383,7 @@ fn vital_subject(
         for (i, c) in moving.iter().enumerate() {
             let x = 0.1 * ((block as f32) * 0.05 + i as f32).sin();
             c.value
-                .set((c.default + (c.max - c.min) * x).clamp(c.min, c.max));
+                .set((c.default() + (c.max() - c.min()) * x).clamp(c.min(), c.max()));
         }
         out.fill(0.0);
         vital.render(out, 2, 48_000, 1.0, 1.0, &transport);
