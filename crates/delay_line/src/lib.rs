@@ -17,6 +17,20 @@ fn flush_denormal(x: f32) -> f32 {
     }
 }
 
+/// Sum of squares of `x` in `f64`, four partial sums at a time.
+fn squares(x: &[f32]) -> f64 {
+    let mut acc = [0.0f64; 4];
+    let (chunks, rest) = x.as_chunks::<4>();
+    for c in chunks {
+        for (a, v) in acc.iter_mut().zip(c) {
+            let v = *v as f64;
+            *a += v * v;
+        }
+    }
+    let rest: f64 = rest.iter().map(|v| (*v as f64).powi(2)).sum();
+    (acc[0] + acc[1]) + (acc[2] + acc[3]) + rest
+}
+
 /// A circular buffer read back with linear-interpolated fractional delay:
 /// the primitive behind a delay effect's lines and an FDN's channels.
 pub struct DelayLine {
@@ -52,7 +66,11 @@ impl DelayLine {
             .min(len - 1.0);
         let i0 = read_pos.floor() as usize;
         let frac = read_pos - i0 as f32;
-        let i1 = (i0 + 1) % self.buffer.len();
+        let i1 = if i0 + 1 == self.buffer.len() {
+            0
+        } else {
+            i0 + 1
+        };
         self.buffer[i0] * (1.0 - frac) + self.buffer[i1] * frac
     }
 
@@ -63,7 +81,11 @@ impl DelayLine {
     pub fn read_int(&self, delay_samples: usize) -> f32 {
         let len = self.buffer.len();
         let delay = delay_samples.clamp(1, len);
-        self.buffer[(self.write_pos + len - delay) % len]
+        // write_pos < len and delay in 1..=len: one conditional wrap does
+        // what `%` did at ~8x the cost (a division per read; plan 26 of
+        // the Luthier, which reads these 8 times per string per sample).
+        let i = self.write_pos + len - delay;
+        self.buffer[if i >= len { i - len } else { i }]
     }
 
     /// Fractional delay by third-order (4-point) Lagrange interpolation.
@@ -98,17 +120,28 @@ impl DelayLine {
     /// stored energy of a waveguide section of that length (times its
     /// impedance and time step), for passivity checks.
     pub fn sum_of_squares(&self, len: usize) -> f64 {
-        (1..=len.min(self.buffer.len()))
-            .map(|d| {
-                let x = self.read_int(d) as f64;
-                x * x
-            })
-            .sum()
+        let len = len.min(self.buffer.len());
+        let w = self.write_pos;
+        // The newest `len` writes: one contiguous run, or two across the
+        // wrap. Four accumulators break the add chain's latency.
+        let (head, tail) = if len <= w {
+            (&self.buffer[w - len..w], &[][..])
+        } else {
+            let wrapped = len - w;
+            (
+                &self.buffer[..w],
+                &self.buffer[self.buffer.len() - wrapped..],
+            )
+        };
+        squares(head) + squares(tail)
     }
 
     pub fn write(&mut self, sample: f32) {
         self.buffer[self.write_pos] = flush_denormal(sample);
-        self.write_pos = (self.write_pos + 1) % self.buffer.len();
+        self.write_pos += 1;
+        if self.write_pos == self.buffer.len() {
+            self.write_pos = 0;
+        }
     }
 
     /// The fixed capacity in samples, so a caller can size modulation
@@ -252,6 +285,32 @@ impl Lfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read_int` and `sum_of_squares` agree with a plain modulo walk
+    /// at every write position, across the wrap.
+    #[test]
+    fn integer_taps_and_sum_of_squares_across_the_wrap() {
+        let mut line = DelayLine::new(7);
+        let mut history = Vec::new();
+        for n in 0..40 {
+            let x = (n as f32 * 0.37).sin() + 0.1;
+            line.write(x);
+            history.push(x);
+            for d in 1..=7usize.min(history.len()) {
+                assert_eq!(line.read_int(d), history[history.len() - d], "{n} {d}");
+            }
+            for len in 0..=7usize.min(history.len()) {
+                let naive: f64 = history[history.len() - len..]
+                    .iter()
+                    .map(|v| (*v as f64).powi(2))
+                    .sum();
+                assert!(
+                    (line.sum_of_squares(len) - naive).abs() < 1e-12,
+                    "{n} {len}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn delay_line_reads_back_an_exact_integer_delay() {
