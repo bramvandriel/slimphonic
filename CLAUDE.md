@@ -656,8 +656,15 @@ Letters are chronological. **Done** (`plans/done/`):
 - **P. Sidechain** — real sidechain routing for CLAP effects (a tap, not
   a route; the Routing tab; a deletion warning). Deferred: VST3 and
   Master-chain sidechain.
-- **Q. Wummsgeber** — single band, Sync and Audio trigger. Deferred: the
-  free-draw "Advanced view" and multiband.
+- **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
+  a free-drawn level curve (2-16 points, `wummsgeber_core::DEFAULT_
+  SHAPE` as the default and Reset), stored as plain params ("Shape
+  Points" plus a Time/Level/Tension triple per slot) and edited on the
+  cycle view with the automation clip editor's own gesture function
+  (`automation_ui::edit_curve_points`, both ends time-pinned); it
+  replaced the Attack/Hold/Release/Curve knobs. In Audio mode a played-
+  out cycle holds unity until the next hit, since a drawn curve needn't
+  end there. Deferred: multiband.
 - **T./U. Threading review** — the checklist and the audit; every
   finding fixed except the process-wide VST3 library dedupe (harmless).
 - **Y. Mixer Volume/Pan as plugin parameters** — the addressing change

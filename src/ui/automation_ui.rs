@@ -6,7 +6,9 @@
 //! first/last point only move in value); right-click an interior point
 //! to delete it; drag on the curve (not on a point) to bend that
 //! segment's tension. The row UI lives in `ui/tracks.rs` like every
-//! other track kind.
+//! other track kind. The gestures and the curve drawing
+//! (`edit_curve_points`, `paint_curve`) work on a bare point list, so the
+//! Wummsgeber's cycle view edits its shape with the same code.
 
 use eframe::egui;
 
@@ -235,27 +237,8 @@ fn draw_automation_clip_editor(
         let y_to_value = |y: f32| {
             ((grid_rect.bottom() - y) / grid_rect.height().max(1.0) * 100.0).clamp(0.0, 100.0)
         };
-        let color = theme::palette().waveform_selected;
-
-        // The curve, sampled densely enough per segment to read as
-        // smooth at any tension.
         let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
-        for w in clip.points.windows(2) {
-            let pts = segment_screen_points(&w[0], &w[1], &beat_to_x, &value_to_y);
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
-        }
-        for point in &clip.points {
-            let center = egui::pos2(
-                view.beat_to_x(grid_rect, point.time_beats),
-                value_to_y(point.value),
-            );
-            painter.circle_filled(center, 4.0, color);
-            painter.circle_stroke(
-                center,
-                4.0,
-                egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
-            );
-        }
+        paint_curve(painter, &clip.points, &beat_to_x, &value_to_y);
 
         handle_point_and_curve_interaction(
             ui, grid_rect, &view, clip, snap_step, value_to_y, y_to_value,
@@ -263,12 +246,37 @@ fn draw_automation_clip_editor(
     });
 }
 
-/// All click/drag handling for the grid: moving, deleting, bending a
-/// segment, adding a point.
-/// `snap_step` is the grid division to snap a point's time to, `None`
-/// with snapping off (or Alt held). Every edit snapshots the point list
-/// onto `clip.history` first: a click or double-click before it acts, a
-/// drag on its first frame.
+/// An editable curve as the editors draw it: the line, sampled densely
+/// enough per segment to read as smooth at any tension, plus a circle on
+/// every point. Shared by the automation editor and the Wummsgeber's
+/// cycle view.
+pub(crate) fn paint_curve(
+    painter: &egui::Painter,
+    points: &[AutomationPoint],
+    time_to_x: &impl Fn(f32) -> f32,
+    value_to_y: &impl Fn(f32) -> f32,
+) {
+    let color = theme::palette().waveform_selected;
+    for w in points.windows(2) {
+        let pts = segment_screen_points(&w[0], &w[1], time_to_x, value_to_y);
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
+    }
+    for point in points {
+        let center = egui::pos2(time_to_x(point.time_beats), value_to_y(point.value));
+        painter.circle_filled(center, 4.0, color);
+        painter.circle_stroke(
+            center,
+            4.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
+        );
+    }
+}
+
+/// The automation editor's grid gestures: `edit_curve_points` under the
+/// clip's own rules. `snap_step` is the grid division to snap a point's
+/// time to, `None` with snapping off (or Alt held). Every edit snapshots
+/// the point list onto `clip.history` first: a click or double-click
+/// before it acts, a drag on its first frame.
 fn handle_point_and_curve_interaction(
     ui: &mut egui::Ui,
     grid_rect: egui::Rect,
@@ -279,38 +287,160 @@ fn handle_point_and_curve_interaction(
     y_to_value: impl Fn(f32) -> f32,
 ) {
     let id = ui.id().with("automation_grid");
-    let response = ui.interact(grid_rect, id, egui::Sense::click_and_drag());
+    let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
+    let x_to_beat = |x: f32| view.x_to_beat(grid_rect, x);
+    let mapping = CurveMapping {
+        time_to_x: &beat_to_x,
+        x_to_time: &x_to_beat,
+        value_to_y: &value_to_y,
+        y_to_value: &y_to_value,
+    };
+    let rules = CurveEditRules {
+        time_range: (0.0, clip.length_beats),
+        end_times: EndPointTimes::LastFree,
+        max_points: None,
+        snap_step,
+        min_time_gap: 0.01,
+        new_point_id: clip.next_point_id,
+    };
+    let history = &mut clip.history;
+    let result = edit_curve_points(
+        ui,
+        id,
+        grid_rect,
+        &mut clip.points,
+        &mapping,
+        &rules,
+        &mut |before| history.push(before.to_vec()),
+    );
+    match result.edit {
+        Some(CurveEdit::Inserted { .. }) => clip.next_point_id += 1,
+        // The last point is the clip's end: moving it in time resizes it.
+        Some(CurveEdit::Moved { index }) if index + 1 == clip.points.len() => {
+            clip.length_beats = clip.points[index].time_beats.max(0.01);
+        }
+        _ => {}
+    }
+}
+
+/// How a curve's screen space maps to its own time/value space, as plain
+/// closures so a zoomed/scrolled timeline and a fixed box share
+/// `edit_curve_points`.
+pub(crate) struct CurveMapping<'a> {
+    pub(crate) time_to_x: &'a dyn Fn(f32) -> f32,
+    pub(crate) x_to_time: &'a dyn Fn(f32) -> f32,
+    pub(crate) value_to_y: &'a dyn Fn(f32) -> f32,
+    pub(crate) y_to_value: &'a dyn Fn(f32) -> f32,
+}
+
+/// What an end point's time does when dragged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EndPointTimes {
+    /// The first point keeps its time; the last moves freely past its
+    /// neighbor (an automation clip's last point is its end, and the
+    /// caller resizes the clip to follow it, see `move_point`).
+    LastFree,
+    /// Both ends keep their time; only their values move (a cycle's
+    /// shape, pinned to `0..1`).
+    Pinned,
+}
+
+/// What a curve owner allows `edit_curve_points` to do.
+pub(crate) struct CurveEditRules {
+    /// Where a double-click may add a point, in curve time.
+    pub(crate) time_range: (f32, f32),
+    pub(crate) end_times: EndPointTimes,
+    /// A double-click add is refused once the curve holds this many.
+    pub(crate) max_points: Option<usize>,
+    /// The grid division a time snaps to (values then snap to the value
+    /// grid too); `None` for no snapping.
+    pub(crate) snap_step: Option<u32>,
+    /// The closest a dragged point may come to a neighbor, in curve time.
+    pub(crate) min_time_gap: f32,
+    /// The id a point added this frame gets.
+    pub(crate) new_point_id: u64,
+}
+
+/// Which edit `edit_curve_points` made this frame, by the point's index
+/// in the list afterwards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CurveEdit {
+    Inserted { index: usize },
+    Deleted { index: usize },
+    Moved { index: usize },
+    Bent { index: usize },
+}
+
+pub(crate) struct CurveEditResult {
+    /// The grid's own response, for hover text and drag edges.
+    pub(crate) response: egui::Response,
+    pub(crate) edit: Option<CurveEdit>,
+}
+
+/// All click/drag handling for a free-draw curve in `rect`: drag a point
+/// (clamped between its neighbors), double-click the line to add one,
+/// right-click an interior point to delete it, drag the line itself to
+/// bend that segment's tension. The one copy of these gestures, shared
+/// by the automation clip editor and the Wummsgeber's cycle view.
+/// `before_edit` gets the point list as it was just before it changes: a
+/// click or double-click before it acts, a drag on its first frame.
+pub(crate) fn edit_curve_points(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    points: &mut Vec<AutomationPoint>,
+    mapping: &CurveMapping,
+    rules: &CurveEditRules,
+    before_edit: &mut dyn FnMut(&[AutomationPoint]),
+) -> CurveEditResult {
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let edit = edit_curve_points_with(ui, id, rect, &response, points, mapping, rules, before_edit);
+    CurveEditResult { response, edit }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edit_curve_points_with(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    response: &egui::Response,
+    points: &mut Vec<AutomationPoint>,
+    mapping: &CurveMapping,
+    rules: &CurveEditRules,
+    before_edit: &mut dyn FnMut(&[AutomationPoint]),
+) -> Option<CurveEdit> {
+    let time_to_x = mapping.time_to_x;
+    let value_to_y = mapping.value_to_y;
     // A middle-drag over this grid is the timeline pan; `press_origin()`,
     // `dragged()` and `drag_point_2d` are all button-agnostic, so without
     // this a pan would also bend a segment or move a point.
     if non_primary_button_held(ui) {
-        return;
+        return None;
     }
     if response.drag_started_by(egui::PointerButton::Primary) {
-        clip.history.push(clip.points.clone());
+        before_edit(points);
     }
-    // Shared with the lane's own preview/hit-testing (`ui/tracks.rs`), just
-    // bound to this editor's own zoomed/scrolled grid.
-    let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
+    let index_of =
+        |points: &[AutomationPoint], point_id: u64| points.iter().position(|p| p.id == point_id);
 
     // Which point this press grabbed, resolved once and remembered by
     // `drag_point_2d`.
     let grabbed_point = drag_point_2d(
         ui,
         id,
-        grid_rect,
+        rect,
         POINT_HIT_RADIUS,
-        clip.points.iter().map(|p| {
+        points.iter().map(|p| {
             (
                 p.id,
-                egui::pos2(view.beat_to_x(grid_rect, p.time_beats), value_to_y(p.value)),
+                egui::pos2(time_to_x(p.time_beats), value_to_y(p.value)),
             )
         }),
     );
 
     let Some(press_pos) = ui
         .input(|i| i.pointer.press_origin())
-        .filter(|p| grid_rect.contains(*p))
+        .filter(|p| rect.contains(*p))
     else {
         // No button down: nothing is grabbed (this covers the release frame
         // too; `press_origin()` is already `None` there). Only the segment
@@ -321,69 +451,69 @@ fn handle_point_and_curve_interaction(
         // nothing (no ambiguity with adding a point on top of one that's
         // already there).
         if response.double_clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
+            let room = rules.max_points.is_none_or(|max| points.len() < max);
+            if let Some(pos) = response.interact_pointer_pos().filter(|_| room) {
                 let near_point =
-                    point_near(&clip.points, &beat_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
-                        .is_some();
+                    point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS).is_some();
                 let near_line =
-                    curve_distance(clip, &beat_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
+                    curve_distance(points, &time_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
                 if near_line && !near_point {
-                    clip.history.push(clip.points.clone());
-                    let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
-                    let value = snap_value(y_to_value(pos.y), snap_step.is_some());
-                    insert_point(clip, time, value);
+                    before_edit(points);
+                    let time = snap_time((mapping.x_to_time)(pos.x), rules.snap_step)
+                        .clamp(rules.time_range.0, rules.time_range.1);
+                    let value = snap_value((mapping.y_to_value)(pos.y), rules.snap_step.is_some());
+                    insert_curve_point(points, rules.new_point_id, time, value);
+                    return index_of(points, rules.new_point_id)
+                        .map(|index| CurveEdit::Inserted { index });
                 }
             }
         } else if response.secondary_clicked() {
-            // Right-click on a point removes it; find-then-delete over the
-            // two shared pieces (`interior_point_near`, `delete_point`) the
-            // lane's own right-click uses too. Removing it from
-            // `clip.points` is the whole fix -- the curve is drawn fresh
+            // Right-click on a point removes it; the curve is drawn fresh
             // from consecutive pairs every frame (`segment_screen_points`),
-            // so the line to its former neighbors reconnects for free,
-            // nothing to patch up separately.
+            // so the line to its former neighbors reconnects for free.
             if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(point_id) = interior_point_near(
-                    &clip.points,
-                    &beat_to_x,
-                    &value_to_y,
-                    pos,
-                    POINT_HIT_RADIUS,
-                ) {
-                    let before = clip.points.clone();
-                    if delete_point(clip, point_id) {
-                        clip.history.push(before);
+                if let Some(point_id) =
+                    interior_point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
+                {
+                    let index = index_of(points, point_id);
+                    let before = points.clone();
+                    if delete_point(points, point_id) {
+                        before_edit(&before);
+                        return index.map(|index| CurveEdit::Deleted { index });
                     }
                 }
             }
         }
-        return;
+        return None;
     };
 
     if let Some(point_id) = grabbed_point {
         if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
-                let time = snap_time(view.x_to_beat(grid_rect, pos.x), snap_step);
-                let value = snap_value(y_to_value(pos.y), snap_step.is_some());
-                move_point(clip, point_id, time, value);
+                let time = snap_time((mapping.x_to_time)(pos.x), rules.snap_step);
+                let value = snap_value((mapping.y_to_value)(pos.y), rules.snap_step.is_some());
+                let pin_last = rules.end_times == EndPointTimes::Pinned;
+                move_curve_point(points, point_id, time, value, rules.min_time_gap, pin_last);
+                return index_of(points, point_id).map(|index| CurveEdit::Moved { index });
             }
         }
-        return;
+        return None;
     }
 
     // Not a point: bending a segment's tension. Needs its own
     // "resolve once, remember" memory so a diagonal drag can't wander
     // into a neighboring segment.
+    let first_id = points.first()?.id;
     let segment_key = id.with("grabbed_segment");
     let left_id: u64 = ui
         .memory(|m| m.data.get_temp(segment_key))
         .unwrap_or_else(|| {
-            let seg = clip.points.windows(2).find(|w| {
-                let x0 = view.beat_to_x(grid_rect, w[0].time_beats);
-                let x1 = view.beat_to_x(grid_rect, w[1].time_beats);
+            let seg = points.windows(2).find(|w| {
+                let x0 = time_to_x(w[0].time_beats);
+                let x1 = time_to_x(w[1].time_beats);
                 press_pos.x >= x0 && press_pos.x <= x1
             });
-            let resolved = seg.map(|w| w[0].id).unwrap_or(clip.points[0].id);
+            let resolved = seg.map(|w| w[0].id).unwrap_or(first_id);
             ui.memory_mut(|m| m.data.insert_temp(segment_key, resolved));
             resolved
         });
@@ -394,8 +524,10 @@ fn handle_point_and_curve_interaction(
         // -- `bend_segment` (shared with the lane's identical gesture,
         // `ui/tracks.rs`) is what encodes that direction rule.
         let delta_y = ui.input(|i| i.pointer.delta().y);
-        bend_segment(clip, left_id, delta_y, grid_rect.height());
+        bend_segment(points, left_id, delta_y, rect.height());
+        return index_of(points, left_id).map(|index| CurveEdit::Bent { index });
     }
+    None
 }
 
 /// Bends the segment starting at `left_point_id`'s tension by one
@@ -417,20 +549,20 @@ fn handle_point_and_curve_interaction(
 /// arbitrary sign at exactly zero is harmless; nothing here divides by
 /// the slope, so it can't produce NaN.
 pub(crate) fn bend_segment(
-    clip: &mut AutomationLibraryClip,
+    points: &mut [AutomationPoint],
     left_point_id: u64,
     delta_y_px: f32,
     height_px: f32,
 ) {
-    let Some(index) = clip.points.iter().position(|p| p.id == left_point_id) else {
+    let Some(index) = points.iter().position(|p| p.id == left_point_id) else {
         return;
     };
-    let Some(right_value) = clip.points.get(index + 1).map(|p| p.value) else {
+    let Some(right_value) = points.get(index + 1).map(|p| p.value) else {
         return;
     };
-    let direction = (right_value - clip.points[index].value).signum();
+    let direction = (right_value - points[index].value).signum();
     let raw = delta_y_px / height_px.max(1.0) * 3.0;
-    let left = &mut clip.points[index];
+    let left = &mut points[index];
     left.tension = (left.tension + raw * direction).clamp(-1.0, 1.0);
 }
 
@@ -440,13 +572,13 @@ pub(crate) fn bend_segment(
 /// so both the editor's zoomed/scrolled grid and the Tracks-pane lane's
 /// clip-local mapping (`ui/tracks.rs`) can share this unchanged.
 pub(crate) fn curve_distance(
-    clip: &AutomationLibraryClip,
+    points: &[AutomationPoint],
     beat_to_x: &impl Fn(f32) -> f32,
     value_to_y: &impl Fn(f32) -> f32,
     pos: egui::Pos2,
 ) -> f32 {
     let mut best = f32::INFINITY;
-    for w in clip.points.windows(2) {
+    for w in points.windows(2) {
         let pts = segment_screen_points(&w[0], &w[1], beat_to_x, value_to_y);
         for pair in pts.windows(2) {
             best = best.min(distance_point_to_segment(pos, pair[0], pair[1]));
@@ -518,14 +650,24 @@ pub(crate) fn insert_point(clip: &mut AutomationLibraryClip, time_beats: f32, va
     let time_beats = time_beats.clamp(0.0, clip.length_beats);
     let id = clip.next_point_id;
     clip.next_point_id += 1;
-    clip.points.push(AutomationPoint {
+    insert_curve_point(&mut clip.points, id, time_beats, value);
+}
+
+/// Adds a straight-segment point `id` at `(time, value)` and sorts it
+/// into place by time; the caller has already clamped `time`.
+pub(crate) fn insert_curve_point(
+    points: &mut Vec<AutomationPoint>,
+    id: u64,
+    time: f32,
+    value: f32,
+) {
+    points.push(AutomationPoint {
         id,
-        time_beats,
+        time_beats: time,
         value,
         tension: 0.0,
     });
-    clip.points
-        .sort_by(|a, b| a.time_beats.total_cmp(&b.time_beats));
+    points.sort_by(|a, b| a.time_beats.total_cmp(&b.time_beats));
 }
 
 /// A point's value on the value grid while snapping (the same Snap
@@ -563,33 +705,48 @@ pub(crate) fn move_point(
     time_beats: f32,
     value: f32,
 ) {
-    let Some(index) = clip.points.iter().position(|p| p.id == point_id) else {
+    move_curve_point(&mut clip.points, point_id, time_beats, value, 0.01, false);
+    if let Some(last) = clip.points.last().filter(|p| p.id == point_id) {
+        clip.length_beats = last.time_beats.max(0.01);
+    }
+}
+
+/// Moves point `point_id` to `(time, value)`, its time clamped to stay
+/// `min_gap` clear of both neighbors. The first point never moves in
+/// time; the last only when `pin_last` is off (free to the right, since
+/// nothing follows it).
+pub(crate) fn move_curve_point(
+    points: &mut [AutomationPoint],
+    point_id: u64,
+    time: f32,
+    value: f32,
+    min_gap: f32,
+    pin_last: bool,
+) {
+    let Some(index) = points.iter().position(|p| p.id == point_id) else {
         return;
     };
     let is_first = index == 0;
-    let is_last = index == clip.points.len() - 1;
+    let is_last = index == points.len() - 1;
     let prev_time = if index > 0 {
-        clip.points[index - 1].time_beats
+        points[index - 1].time_beats
     } else {
         0.0
     };
-    let next_time = if index + 1 < clip.points.len() {
-        clip.points[index + 1].time_beats
+    let next_time = if index + 1 < points.len() {
+        points[index + 1].time_beats
     } else {
         f32::INFINITY
     };
-    let point = &mut clip.points[index];
+    let point = &mut points[index];
     point.value = value;
-    if !is_first {
-        // An epsilon gap so it never lands exactly on a neighbor's time.
-        let min_time = prev_time + 0.01;
-        let max_time = next_time - 0.01;
+    if !is_first && !(is_last && pin_last) {
+        // A gap so it never lands exactly on a neighbor's time.
+        let min_time = prev_time + min_gap;
+        let max_time = next_time - min_gap;
         if max_time > min_time {
-            point.time_beats = time_beats.clamp(min_time, max_time);
+            point.time_beats = time.clamp(min_time, max_time);
         }
-    }
-    if is_last {
-        clip.length_beats = clip.points[index].time_beats.max(0.01);
     }
 }
 
@@ -604,8 +761,8 @@ pub(crate) fn move_point(
 /// end-point grabs value-only, symmetrically, sidesteps that conflict
 /// instead of needing a tie-break rule (`plans/20260919.
 /// WaveformLodAndInlineAutomation.md` Part C).
-pub(crate) fn move_point_value_only(clip: &mut AutomationLibraryClip, point_id: u64, value: f32) {
-    if let Some(point) = clip.points.iter_mut().find(|p| p.id == point_id) {
+pub(crate) fn move_point_value_only(points: &mut [AutomationPoint], point_id: u64, value: f32) {
+    if let Some(point) = points.iter_mut().find(|p| p.id == point_id) {
         point.value = value;
     }
 }
@@ -661,17 +818,17 @@ pub(crate) fn interior_point_near(
 
 /// Deletes point `point_id`, refusing the first and last -- the mutation
 /// half of `interior_point_near`'s hit test. Whether one was deleted.
-pub(crate) fn delete_point(clip: &mut AutomationLibraryClip, point_id: u64) -> bool {
-    if clip.points.len() <= 2 {
+pub(crate) fn delete_point(points: &mut Vec<AutomationPoint>, point_id: u64) -> bool {
+    if points.len() <= 2 {
         return false;
     }
-    let Some(index) = clip.points.iter().position(|p| p.id == point_id) else {
+    let Some(index) = points.iter().position(|p| p.id == point_id) else {
         return false;
     };
-    if index == 0 || index == clip.points.len() - 1 {
+    if index == 0 || index == points.len() - 1 {
         return false;
     }
-    clip.points.remove(index);
+    points.remove(index);
     true
 }
 
@@ -763,20 +920,13 @@ pub(crate) fn segment_at(
 /// to its other meaning, opening the full editor, same as landing
 /// anywhere else that isn't "on the curve, off a point."
 pub(crate) fn should_add_point_on_double_click(
-    clip: &AutomationLibraryClip,
+    points: &[AutomationPoint],
     beat_to_x: &impl Fn(f32) -> f32,
     value_to_y: &impl Fn(f32) -> f32,
     pos: egui::Pos2,
 ) -> bool {
-    point_near(
-        &clip.points,
-        beat_to_x,
-        value_to_y,
-        pos,
-        LANE_POINT_HIT_RADIUS,
-    )
-    .is_none()
-        && curve_distance(clip, beat_to_x, value_to_y, pos) <= LANE_LINE_HIT_DISTANCE
+    point_near(points, beat_to_x, value_to_y, pos, LANE_POINT_HIT_RADIUS).is_none()
+        && curve_distance(points, beat_to_x, value_to_y, pos) <= LANE_LINE_HIT_DISTANCE
 }
 
 #[cfg(test)]
@@ -838,7 +988,7 @@ mod tests {
         // A point on the vertical line, halfway between the two values.
         let x = view.beat_to_x(rect, 2.0);
         let pos = egui::pos2(x, value_to_y(50.0));
-        let dist = curve_distance(&clip, &beat_to_x, &value_to_y, pos);
+        let dist = curve_distance(&clip.points, &beat_to_x, &value_to_y, pos);
         assert!(
             dist < 1.0,
             "expected a near-zero distance on the line itself, got {dist}"
@@ -900,7 +1050,7 @@ mod tests {
             POINT_HIT_RADIUS,
         );
         assert_eq!(hit, Some(2));
-        assert!(delete_point(&mut clip, hit.unwrap()));
+        assert!(delete_point(&mut clip.points, hit.unwrap()));
         assert_eq!(
             clip.points.iter().map(|p| p.id).collect::<Vec<_>>(),
             vec![1, 3],
@@ -932,8 +1082,8 @@ mod tests {
             ),
             None
         );
-        assert!(!delete_point(&mut clip, 1));
-        assert!(!delete_point(&mut clip, 2));
+        assert!(!delete_point(&mut clip.points, 1));
+        assert!(!delete_point(&mut clip.points, 2));
         assert_eq!(clip.points.len(), 2);
     }
 
@@ -1014,7 +1164,7 @@ mod tests {
         let clip = clip_from(vec![point(1, 0.0, 0.0), point(2, 8.0, 100.0)]);
         let on_curve = egui::pos2(view.beat_to_x(rect, 4.0), value_to_y(50.0));
         assert!(should_add_point_on_double_click(
-            &clip,
+            &clip.points,
             &beat_to_x,
             &value_to_y,
             on_curve
@@ -1022,14 +1172,14 @@ mod tests {
 
         let on_first_point = egui::pos2(view.beat_to_x(rect, 0.0), value_to_y(0.0));
         assert!(!should_add_point_on_double_click(
-            &clip,
+            &clip.points,
             &beat_to_x,
             &value_to_y,
             on_first_point
         ));
         let on_last_point = egui::pos2(view.beat_to_x(rect, 8.0), value_to_y(100.0));
         assert!(!should_add_point_on_double_click(
-            &clip,
+            &clip.points,
             &beat_to_x,
             &value_to_y,
             on_last_point
@@ -1037,7 +1187,7 @@ mod tests {
 
         let far_away = egui::pos2(rect.left() + 5.0, rect.top() + 5.0);
         assert!(!should_add_point_on_double_click(
-            &clip,
+            &clip.points,
             &beat_to_x,
             &value_to_y,
             far_away
@@ -1057,7 +1207,7 @@ mod tests {
             let linear_mid = (a_value + b_value) / 2.0;
 
             let mut up = base.clone();
-            bend_segment(&mut up, 1, -20.0, 200.0); // drag up: negative delta_y
+            bend_segment(&mut up.points, 1, -20.0, 200.0); // drag up: negative delta_y
             let up_mid = automation::evaluate_curve(&up.points, 2.0).unwrap();
             assert!(
                 up_mid > linear_mid,
@@ -1065,7 +1215,7 @@ mod tests {
             );
 
             let mut down = base.clone();
-            bend_segment(&mut down, 1, 20.0, 200.0); // drag down: positive delta_y
+            bend_segment(&mut down.points, 1, 20.0, 200.0); // drag down: positive delta_y
             let down_mid = automation::evaluate_curve(&down.points, 2.0).unwrap();
             assert!(
                 down_mid < linear_mid,
@@ -1079,8 +1229,8 @@ mod tests {
         let mut clip = AutomationLibraryClip::new(1, "Test", 4.0);
         clip.points = vec![point(1, 0.0, 0.0), point(2, 4.0, 100.0)];
         let before = clip.points.clone();
-        bend_segment(&mut clip, 999, -20.0, 200.0); // no such point
-        bend_segment(&mut clip, 2, -20.0, 200.0); // the last point has no segment after it
+        bend_segment(&mut clip.points, 999, -20.0, 200.0); // no such point
+        bend_segment(&mut clip.points, 2, -20.0, 200.0); // the last point has no segment after it
         assert_eq!(clip.points, before);
     }
 
@@ -1149,7 +1299,7 @@ mod tests {
         let mut clip = AutomationLibraryClip::new(1, "Test", 8.0);
         clip.points = vec![point(1, 0.0, 0.0), point(2, 8.0, 100.0)];
 
-        move_point_value_only(&mut clip, 1, 40.0);
+        move_point_value_only(&mut clip.points, 1, 40.0);
         assert_eq!(clip.points[0].value, 40.0);
         assert_eq!(
             clip.points[0].time_beats, 0.0,
@@ -1160,7 +1310,7 @@ mod tests {
             "a first-point value drag must never resize the clip"
         );
 
-        move_point_value_only(&mut clip, 2, 60.0);
+        move_point_value_only(&mut clip.points, 2, 60.0);
         assert_eq!(clip.points[1].value, 60.0);
         assert_eq!(
             clip.points[1].time_beats, 8.0,

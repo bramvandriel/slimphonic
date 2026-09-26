@@ -1,9 +1,8 @@
 //! Shared DSP core for the Wummsgeber ducker/shaper, used by both the
-//! plugin's `process()` and the GUI's live curve/meter rendering. v1: a
-//! single band, one repeating 4-point envelope (`curve::CurvePoint`)
-//! built from Attack/Hold/Release/Curve knobs (Kickstart-style), host
-//! tempo synced or audio triggered; free-node editing and multiband are
-//! later phases.
+//! plugin's `process()` and the GUI's live curve/meter rendering: a
+//! single band, one repeating free-drawn level curve of 2 to 16
+//! `curve::CurvePoint`s over one cycle, host tempo synced or audio
+//! triggered. Multiband is a later phase.
 
 /// The cycle length for one of the 6 sync divisions (`1/1` to `1/32`), a
 /// bare index so it round-trips through a stepped `clap.params` value.
@@ -13,53 +12,72 @@ pub fn cycle_beats_for_rate_index(rate_index: u32) -> f32 {
     4.0 / (1u32 << rate_index.min(5)) as f32
 }
 
-/// The envelope shape as 4 `curve::CurvePoint`s from fractions of a
-/// cycle plus one bow. Values are `0.0..=100.0` reduction percentages
-/// (`100` = full `depth_db`). Instantly at full reduction at the cycle
-/// start (a sidechain duck wants to be already ducked when the trigger
-/// lands), held through `attack_frac` and `hold_frac`, then a
-/// `tension`-bowed recovery to unity over `release_frac`, held until the
-/// cycle wraps.
-pub fn build_shape_points(
-    attack_frac: f32,
-    hold_frac: f32,
-    release_frac: f32,
-    tension: f32,
-) -> [curve::CurvePoint; 4] {
-    let attack_frac = attack_frac.clamp(0.0, 0.9);
-    let hold_end = (attack_frac + hold_frac.max(0.0)).min(0.95);
-    let release_end = (hold_end + release_frac.max(0.001)).clamp(hold_end + 0.001, 0.99);
-    // Every point stays `Smooth`; no corner points here yet.
-    [
-        curve::CurvePoint {
-            id: 0,
-            time: 0.0,
-            value: 100.0,
-            tension: 0.0,
+/// Most points a shape can hold: the plugin exposes this many
+/// Time/Level/Tension param slots.
+pub const MAX_SHAPE_POINTS: usize = 16;
+/// Fewest points a shape can hold: one at each end of the cycle.
+pub const MIN_SHAPE_POINTS: usize = 2;
+
+/// The shape a fresh instance starts with, as `(time, level, tension)`:
+/// `time` a fraction of the cycle, `level` a percentage (`100` = unity,
+/// `0` = the full `depth_db`), `tension` the bow to the next point (see
+/// `curve::CurvePoint`). A small dip just after the beat, an S-shaped
+/// rise to unity by 40 % of the cycle, a flat top and a sharp drop right
+/// before the next beat; the first and last levels match so the wrap is
+/// seamless. The one source of the plugin's defaults and the panel's
+/// Reset.
+pub const DEFAULT_SHAPE: [(f32, f32, f32); 6] = [
+    (0.00, 40.0, -0.3),
+    (0.06, 30.0, 0.5),
+    (0.22, 62.0, -0.5),
+    (0.40, 100.0, 0.0),
+    (0.93, 100.0, 0.4),
+    (1.00, 40.0, 0.0),
+];
+
+/// Point slot `slot`'s default `(time, level, tension)`: `DEFAULT_SHAPE`,
+/// then unity at the cycle end for the slots it doesn't fill.
+pub fn default_shape_slot(slot: usize) -> (f32, f32, f32) {
+    DEFAULT_SHAPE
+        .get(slot)
+        .copied()
+        .unwrap_or((1.0, 100.0, 0.0))
+}
+
+/// Writes `raw` `(time, level, tension)` points into `out` as a valid
+/// shape and returns how many it holds. Never allocates, since the plugin
+/// runs it on the audio thread every block. The count is clamped to
+/// `MIN_SHAPE_POINTS..=MAX_SHAPE_POINTS` (a missing point pads as unity
+/// at the cycle end); the first point is pinned to time `0.0` and the
+/// last to `1.0`, every other time is kept between the previous one and
+/// `1.0`, levels are clamped to `0..=100` and tensions to `-1..=1`. A
+/// non-finite value reads as the lower bound.
+pub fn sanitize_shape(
+    raw: &[(f32, f32, f32)],
+    out: &mut [curve::CurvePoint; MAX_SHAPE_POINTS],
+) -> usize {
+    let count = raw.len().clamp(MIN_SHAPE_POINTS, MAX_SHAPE_POINTS);
+    let finite_or = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+    let mut previous_time = 0.0;
+    for (i, point) in out.iter_mut().enumerate().take(count) {
+        let (time, level, tension) = raw.get(i).copied().unwrap_or((1.0, 100.0, 0.0));
+        let time = if i == 0 {
+            0.0
+        } else if i == count - 1 {
+            1.0
+        } else {
+            finite_or(time, previous_time).clamp(previous_time, 1.0)
+        };
+        previous_time = time;
+        *point = curve::CurvePoint {
+            id: i as u64,
+            time,
+            value: finite_or(level, 0.0).clamp(0.0, 100.0),
+            tension: finite_or(tension, 0.0).clamp(-1.0, 1.0),
             kind: curve::PointKind::Smooth,
-        },
-        curve::CurvePoint {
-            id: 1,
-            time: attack_frac,
-            value: 100.0,
-            tension: 0.0,
-            kind: curve::PointKind::Smooth,
-        },
-        curve::CurvePoint {
-            id: 2,
-            time: hold_end,
-            value: 100.0,
-            tension: tension.clamp(-1.0, 1.0),
-            kind: curve::PointKind::Smooth,
-        },
-        curve::CurvePoint {
-            id: 3,
-            time: release_end,
-            value: 0.0,
-            tension: 0.0,
-            kind: curve::PointKind::Smooth,
-        },
-    ]
+        };
+    }
+    count
 }
 
 /// Default `Smooth` for the Audio-trigger detector, in ms.
@@ -161,9 +179,12 @@ impl TransientTrigger {
 #[derive(Clone)]
 pub struct WummsgeberEngine {
     pub cycle_beats: f32,
-    pub points: [curve::CurvePoint; 4],
-    /// Maximum reduction in dB, always `<= 0.0`; point values scale into
-    /// `0..depth_db`.
+    /// The shape's storage; only the first `point_count` are live. Fixed
+    /// size so `set_points` never allocates on the audio thread.
+    points: [curve::CurvePoint; MAX_SHAPE_POINTS],
+    point_count: usize,
+    /// Maximum reduction in dB, always `<= 0.0`: a level of `0` reaches
+    /// it, `100` is unity.
     pub depth_db: f32,
     /// Final output trim in dB, an automatable param so stacking never
     /// silently loses level.
@@ -186,9 +207,18 @@ impl Default for WummsgeberEngine {
 
 impl WummsgeberEngine {
     pub fn new() -> Self {
+        let mut points = [curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 100.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        }; MAX_SHAPE_POINTS];
+        let point_count = sanitize_shape(&DEFAULT_SHAPE, &mut points);
         Self {
             cycle_beats: cycle_beats_for_rate_index(2),
-            points: build_shape_points(0.02, 0.0, 0.7, 0.3),
+            points,
+            point_count,
             depth_db: -12.0,
             output_gain_db: 0.0,
             free_song_pos_beats: 0.0,
@@ -214,13 +244,47 @@ impl WummsgeberEngine {
     }
 
     /// Advances the audio-triggered clock by one sample's beats; call
-    /// after `gain_linear_at_phase` has read this sample's phase.
+    /// after `audio_triggered_gain_linear` has read this sample.
     pub fn advance_audio_triggered(&mut self, beats: f64) {
         self.audio_triggered_elapsed_beats += beats;
     }
 
-    pub fn set_shape(&mut self, attack_frac: f32, hold_frac: f32, release_frac: f32, tension: f32) {
-        self.points = build_shape_points(attack_frac, hold_frac, release_frac, tension);
+    /// Audio mode's reduction in dB: the curve over the cycle since the
+    /// last transient, then none once that cycle has played out. A drawn
+    /// curve needn't end at unity (the default drops right before the
+    /// next beat, which only makes sense in Sync mode), and between hits
+    /// the signal must pass untouched.
+    pub fn audio_triggered_reduction_db(&self) -> f32 {
+        let cycle = self.cycle_beats.max(0.001) as f64;
+        if self.audio_triggered_elapsed_beats >= cycle {
+            0.0
+        } else {
+            self.reduction_db_at_phase(self.audio_triggered_phase())
+        }
+    }
+
+    /// Audio mode's linear output gain: `audio_triggered_reduction_db`
+    /// plus the output trim.
+    pub fn audio_triggered_gain_linear(&self) -> f32 {
+        10f32.powf((self.audio_triggered_reduction_db() + self.output_gain_db) / 20.0)
+    }
+
+    /// Replaces the shape with `raw` `(time, level, tension)` points,
+    /// sanitized by `sanitize_shape`. Allocation-free.
+    pub fn set_points(&mut self, raw: &[(f32, f32, f32)]) {
+        self.point_count = sanitize_shape(raw, &mut self.points);
+    }
+
+    /// The live shape, sorted by time from `0.0` to `1.0`.
+    pub fn points(&self) -> &[curve::CurvePoint] {
+        &self.points[..self.point_count]
+    }
+
+    /// The curve's level (`0..=100`) at `phase`.
+    pub fn level_at_phase(&self, phase: f32) -> f32 {
+        curve::evaluate_curve(self.points(), phase)
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0)
     }
 
     /// Phase (`0.0..1.0`) within the cycle at `song_pos_beats`;
@@ -230,21 +294,18 @@ impl WummsgeberEngine {
         (song_pos_beats.rem_euclid(cycle) / cycle) as f32
     }
 
-    /// The linear output gain at `phase`: the curve's reduction scaled into
-    /// `depth_db`, plus the output trim.
+    /// The linear output gain at `phase`: the reduction plus the output
+    /// trim.
     pub fn gain_linear_at_phase(&self, phase: f32) -> f32 {
-        let reduction_frac =
-            (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
-        let gain_db = reduction_frac * self.depth_db + self.output_gain_db;
+        let gain_db = self.reduction_db_at_phase(phase) + self.output_gain_db;
         10f32.powf(gain_db / 20.0)
     }
 
     /// The current reduction in dB (`<= 0.0`, excluding the trim): the
-    /// real computed value a meter should show.
+    /// real computed value a meter should show. A level of `100` is no
+    /// reduction, `0` the full `depth_db`.
     pub fn reduction_db_at_phase(&self, phase: f32) -> f32 {
-        let reduction_frac =
-            (curve::evaluate_curve(&self.points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
-        reduction_frac * self.depth_db
+        (1.0 - self.level_at_phase(phase) / 100.0) * self.depth_db
     }
 
     /// Convenience: `gain_linear_at_phase(phase_at(song_pos_beats))`.
@@ -279,24 +340,120 @@ mod tests {
         assert_eq!(cycle_beats_for_rate_index(5), 0.125); // 1/32
     }
 
+    /// A level maps linearly into dB: 100 is unity, 0 the full Depth,
+    /// 50 half of it.
     #[test]
-    fn the_cycle_start_is_always_at_full_reduction() {
+    fn level_maps_linearly_into_the_depth_in_db() {
         let mut engine = WummsgeberEngine::new();
         engine.depth_db = -18.0;
-        let gain_at_zero = engine.gain_linear_at_phase(0.0);
-        let expected = 10f32.powf(-18.0 / 20.0);
-        assert!((gain_at_zero - expected).abs() < 0.01, "expected the cycle's own start to sit at full depth, got {gain_at_zero}, expected {expected}");
+        for (level, expected_db) in [(100.0, 0.0), (50.0, -9.0), (0.0, -18.0)] {
+            engine.set_points(&[(0.0, level, 0.0), (1.0, level, 0.0)]);
+            let reduction = engine.reduction_db_at_phase(0.3);
+            assert!(
+                (reduction - expected_db).abs() < 1e-4,
+                "level {level}: {reduction} dB"
+            );
+            let gain = engine.gain_linear_at_phase(0.3);
+            let expected_gain = 10f32.powf(expected_db / 20.0);
+            assert!((gain - expected_gain).abs() < 1e-4, "level {level}: {gain}");
+        }
+    }
+
+    /// The default shape as drawn: ~40 at the beat, a small dip to ~30
+    /// right after it, a steady rise to unity by 40 % of the cycle, flat
+    /// unity to 93 %, then down to 40 again at the wrap.
+    #[test]
+    fn the_default_shape_matches_its_description() {
+        let engine = WummsgeberEngine::new();
+        let level = |p: f32| engine.level_at_phase(p);
+        assert!((level(0.0) - 40.0).abs() < 1e-4);
+        assert!((level(1.0) - 40.0).abs() < 1e-4, "seamless wrap");
+        let (min_phase, min_level) = (0..=400)
+            .map(|i| i as f32 / 1000.0)
+            .map(|p| (p, level(p)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        assert!(
+            (min_level - 30.0).abs() < 1.0,
+            "dip to ~30, got {min_level}"
+        );
+        assert!(
+            (0.03..=0.09).contains(&min_phase),
+            "dip near 0.06, at {min_phase}"
+        );
+        let mut previous = min_level;
+        for i in 60..=400 {
+            let l = level(i as f32 / 1000.0);
+            assert!(
+                l + 1e-3 >= previous,
+                "rise not monotonic at {i}: {l} < {previous}"
+            );
+            previous = l;
+        }
+        assert!((level(0.40) - 100.0).abs() < 1e-4);
+        for i in 400..=930 {
+            assert!(
+                (level(i as f32 / 1000.0) - 100.0).abs() < 1e-3,
+                "flat top at {i}"
+            );
+        }
+        assert!(level(0.97) < 90.0, "a sharp drop at the very end");
     }
 
     #[test]
-    fn the_envelope_recovers_to_unity_before_the_cycle_wraps() {
+    fn sanitize_pins_the_ends_and_keeps_times_ordered() {
+        let mut out = [curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 0.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        }; MAX_SHAPE_POINTS];
+        let raw = [
+            (0.3, 50.0, 0.0),
+            (0.6, 150.0, 2.0),
+            (0.2, -10.0, -3.0),
+            (f32::NAN, 70.0, f32::NAN),
+            (0.5, 20.0, 0.0),
+        ];
+        let n = sanitize_shape(&raw, &mut out);
+        assert_eq!(n, 5);
+        let times: Vec<f32> = out[..n].iter().map(|p| p.time).collect();
+        assert_eq!(times, vec![0.0, 0.6, 0.6, 0.6, 1.0]);
+        let values: Vec<f32> = out[..n].iter().map(|p| p.value).collect();
+        assert_eq!(values, vec![50.0, 100.0, 0.0, 70.0, 20.0]);
+        let tensions: Vec<f32> = out[..n].iter().map(|p| p.tension).collect();
+        assert_eq!(tensions, vec![0.0, 1.0, -1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn sanitize_bounds_the_point_count() {
+        let mut out = [curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 0.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        }; MAX_SHAPE_POINTS];
+        // Too few: padded to two, the missing end at unity.
+        assert_eq!(sanitize_shape(&[(0.5, 20.0, 0.0)], &mut out), 2);
+        assert_eq!((out[0].time, out[0].value), (0.0, 20.0));
+        assert_eq!((out[1].time, out[1].value), (1.0, 100.0));
+        assert_eq!(sanitize_shape(&[], &mut out), 2);
+        // Too many: only the first MAX_SHAPE_POINTS, the last pinned to 1.
+        let many: Vec<(f32, f32, f32)> = (0..40).map(|i| (i as f32 / 40.0, 50.0, 0.0)).collect();
+        assert_eq!(sanitize_shape(&many, &mut out), MAX_SHAPE_POINTS);
+        assert_eq!(out[MAX_SHAPE_POINTS - 1].time, 1.0);
+    }
+
+    /// The engine's own entry point keeps only the live points.
+    #[test]
+    fn set_points_replaces_the_live_shape() {
         let mut engine = WummsgeberEngine::new();
-        engine.set_shape(0.02, 0.0, 0.3, 0.0);
-        let recovered = engine.gain_linear_at_phase(0.9);
-        assert!(
-            (recovered - 1.0).abs() < 0.01,
-            "expected full recovery well before the cycle wraps, got {recovered}"
-        );
+        assert_eq!(engine.points().len(), DEFAULT_SHAPE.len());
+        engine.set_points(&[(0.0, 0.0, 0.0), (0.5, 100.0, 0.0), (1.0, 0.0, 0.0)]);
+        assert_eq!(engine.points().len(), 3);
+        assert!((engine.level_at_phase(0.25) - 50.0).abs() < 1e-3);
     }
 
     #[test]
@@ -312,7 +469,7 @@ mod tests {
     fn output_gain_shifts_every_phase_equally() {
         let mut engine = WummsgeberEngine::new();
         engine.output_gain_db = 6.0;
-        let at_unity = engine.gain_linear_at_phase(0.99); // recovered, no reduction
+        let at_unity = engine.gain_linear_at_phase(0.6); // the flat top, no reduction
         let expected = 10f32.powf(6.0 / 20.0);
         assert!(
             (at_unity - expected).abs() < 0.01,
@@ -405,11 +562,19 @@ mod tests {
             0.0,
             "expected phase 0.0 on the sample a trigger fires"
         );
+        assert!(
+            engine.audio_triggered_reduction_db() < -1.0,
+            "the default shape ducks on the hit"
+        );
         engine.advance_audio_triggered(2.0); // well past a 1.0-beat cycle
         assert!(
             (engine.audio_triggered_phase() - 1.0).abs() < 1e-6,
             "expected phase to clamp at 1.0 (held at full recovery), not keep climbing or wrap"
         );
+        // The default curve ends ducked (level 40), but a played-out
+        // cycle holds unity until the next hit.
+        assert_eq!(engine.audio_triggered_reduction_db(), 0.0);
+        assert!((engine.audio_triggered_gain_linear() - 1.0).abs() < 1e-6);
     }
 
     /// Triggers counted for four kicks (a 50 Hz sine decaying over

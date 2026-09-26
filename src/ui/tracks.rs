@@ -537,7 +537,12 @@ pub(crate) fn classify_automation_double_click(
 ) -> AutomationDoubleClickOutcome {
     let beat_to_x = |t: f32| map.beat_to_x(t);
     let value_to_y = |v: f32| map.value_to_y(v);
-    if super::automation_ui::should_add_point_on_double_click(clip, &beat_to_x, &value_to_y, pos) {
+    if super::automation_ui::should_add_point_on_double_click(
+        &clip.points,
+        &beat_to_x,
+        &value_to_y,
+        pos,
+    ) {
         let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap_step);
         let value = super::automation_ui::snap_value(map.y_to_value(pos.y), snap_step.is_some());
         AutomationDoubleClickOutcome::AddPoint { time_beats, value }
@@ -2492,7 +2497,7 @@ mod automation_lane_tests {
             "no point sits within LANE_POINT_HIT_RADIUS of this press"
         );
         assert!(
-            crate::ui::automation_ui::curve_distance(&clip, &beat_to_x, &value_to_y, press)
+            crate::ui::automation_ui::curve_distance(&clip.points, &beat_to_x, &value_to_y, press)
                 <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE,
             "the press must genuinely sit on the curve for this to be a real priority conflict"
         );
@@ -2566,7 +2571,7 @@ mod automation_lane_tests {
             "away from any edge this press must classify as a body hit, got {action:?}"
         );
         assert!(
-            crate::ui::automation_ui::curve_distance(&clip, &beat_to_x, &value_to_y, press)
+            crate::ui::automation_ui::curve_distance(&clip.points, &beat_to_x, &value_to_y, press)
                 <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE,
             "the press must sit on the curve for the segment check to even apply"
         );

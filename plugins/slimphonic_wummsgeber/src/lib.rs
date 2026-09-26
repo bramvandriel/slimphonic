@@ -2,14 +2,20 @@
 //! repeating gain-ducking envelope (the Kickstart/VolumeShaper category),
 //! built on `crates/wummsgeber_core` and `crates/curve`. Implements
 //! `clap.state` and `com.slimphonic.dynamics.meter` so its panel can draw
-//! a live meter and curve. v1: single band; multiband and MIDI trigger
-//! are later phases.
+//! a live meter and curve. Single band; multiband and MIDI trigger are
+//! later phases.
+//!
+//! The envelope is a free-drawn level curve of 2 to 16 points, exposed as
+//! plain params ("Shape Points" plus a Time/Level/Tension triple per
+//! slot) so the host's panel can edit it, automation can reach it and
+//! `clap.state` saves it with no extra format.
 //!
 //! Every parameter is a plain atomic read fresh each block; main-thread
 //! callbacks (`state_load`, `params.*`, the meter and phase getters) touch
 //! only atomics (see `PluginInstance`).
 //!
-//! Rebuild after editing:
+//! Rebuild after editing (never `cp` straight over the `.clap`: a running
+//! host has it mapped and dies with SIGBUS; a rename swaps it safely):
 //!   cargo build --release
 //!   cp target/release/libslimphonic_wummsgeber.so wummsgeber.clap.tmp && mv wummsgeber.clap.tmp wummsgeber.clap
 
@@ -17,7 +23,10 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
-use wummsgeber_core::{cycle_beats_for_rate_index, WummsgeberEngine};
+use wummsgeber_core::{
+    cycle_beats_for_rate_index, default_shape_slot, WummsgeberEngine, DEFAULT_SHAPE,
+    MAX_SHAPE_POINTS, MIN_SHAPE_POINTS,
+};
 
 /// How fast `gain_smoother` chases the engine's stepped curve: short
 /// enough that the duck reads as instant, long enough to remove the
@@ -28,115 +37,140 @@ const GAIN_SMOOTH_MS: f32 = 1.0;
 
 const PARAM_RATE: u32 = 0;
 const PARAM_DEPTH: u32 = 1;
-const PARAM_ATTACK: u32 = 2;
-const PARAM_HOLD: u32 = 3;
-const PARAM_RELEASE: u32 = 4;
-const PARAM_CURVE: u32 = 5;
-const PARAM_OUTPUT_GAIN: u32 = 6;
+const PARAM_OUTPUT_GAIN: u32 = 2;
 /// 0 = Sync (locked to song position), 1 = Audio (retriggers off the
 /// sidechain input).
-const PARAM_TRIGGER_MODE: u32 = 7;
+const PARAM_TRIGGER_MODE: u32 = 3;
 /// Audio mode only — the level (dBFS) the detector's own smoothed
 /// envelope must cross to fire a new trigger.
-const PARAM_SENSITIVITY: u32 = 8;
+const PARAM_SENSITIVITY: u32 = 4;
 /// Audio mode only: the detector's level-follower smoothing, exposed as
 /// a knob since a fixed detector feels slow on fast material.
-const PARAM_SMOOTH: u32 = 9;
+const PARAM_SMOOTH: u32 = 5;
 /// Audio mode only — the minimum gap between two triggers, so one
 /// transient's own decay ripple can't double-fire.
-const PARAM_RETRIGGER_GUARD: u32 = 10;
-const PARAM_COUNT: u32 = 11;
+const PARAM_RETRIGGER_GUARD: u32 = 6;
+/// How many of the shape's point slots are live (`MIN_SHAPE_POINTS..=
+/// MAX_SHAPE_POINTS`).
+const PARAM_SHAPE_POINTS: u32 = 7;
+/// Point slot `i`'s Time is `PARAM_SHAPE_BASE + 3 * i`, its Level the
+/// next id and its Tension the one after. Slots at or past the live
+/// count are ignored.
+const PARAM_SHAPE_BASE: u32 = 8;
+const PARAM_COUNT: u32 = PARAM_SHAPE_BASE + 3 * MAX_SHAPE_POINTS as u32;
 
-/// One entry per parameter in id order, the single table every
-/// `params_*` function reads.
+/// Which field of a point slot a shape param id addresses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ShapeField {
+    Time,
+    Level,
+    Tension,
+}
+
+/// `(slot, field)` for a shape point param id, `None` for any other id.
+fn shape_param(id: u32) -> Option<(usize, ShapeField)> {
+    let offset = id.checked_sub(PARAM_SHAPE_BASE)?;
+    let slot = (offset / 3) as usize;
+    if slot >= MAX_SHAPE_POINTS {
+        return None;
+    }
+    let field = match offset % 3 {
+        0 => ShapeField::Time,
+        1 => ShapeField::Level,
+        _ => ShapeField::Tension,
+    };
+    Some((slot, field))
+}
+
+fn shape_param_id(slot: usize, field: ShapeField) -> u32 {
+    PARAM_SHAPE_BASE
+        + 3 * slot as u32
+        + match field {
+            ShapeField::Time => 0,
+            ShapeField::Level => 1,
+            ShapeField::Tension => 2,
+        }
+}
+
+/// One parameter's description, the single source every `params_*`
+/// function and the defaults read. Built on demand, main thread only:
+/// the shape slots' names are formatted per slot.
 struct ParamSpec {
-    name: &'static str,
+    name: String,
     min: f64,
     max: f64,
     default: f64,
     stepped: bool,
 }
 
-const PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    // 0 = 1/1 ... 5 = 1/32 — see `RATE_LABELS` below for display text.
-    ParamSpec {
-        name: "Rate",
-        min: 0.0,
-        max: 5.0,
-        default: 2.0,
-        stepped: true,
-    },
-    ParamSpec {
-        name: "Depth",
-        min: -40.0,
-        max: 0.0,
-        default: -12.0,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Attack",
-        min: 0.0,
-        max: 30.0,
-        default: 2.0,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Hold",
-        min: 0.0,
-        max: 50.0,
-        default: 0.0,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Release",
-        min: 1.0,
-        max: 90.0,
-        default: 70.0,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Curve",
-        min: -1.0,
-        max: 1.0,
-        default: 0.3,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Output Gain",
-        min: -12.0,
-        max: 12.0,
-        default: 0.0,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Trigger Mode",
-        min: 0.0,
-        max: 1.0,
-        default: 0.0,
-        stepped: true,
-    },
-    ParamSpec {
-        name: "Sensitivity",
-        min: -40.0,
-        max: 0.0,
-        default: -20.0,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Smooth",
-        min: 0.1,
-        max: 50.0,
-        default: wummsgeber_core::DEFAULT_SMOOTH_MS as f64,
-        stepped: false,
-    },
-    ParamSpec {
-        name: "Retrigger Guard",
-        min: 0.0,
-        max: 200.0,
-        default: wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS as f64,
-        stepped: false,
-    },
-];
+fn param_spec(id: u32) -> Option<ParamSpec> {
+    let spec = |name: &str, min: f64, max: f64, default: f64, stepped: bool| {
+        Some(ParamSpec {
+            name: name.to_string(),
+            min,
+            max,
+            default,
+            stepped,
+        })
+    };
+    match id {
+        // 0 = 1/1 ... 5 = 1/32 — see `RATE_LABELS` below for display text.
+        PARAM_RATE => spec("Rate", 0.0, 5.0, 2.0, true),
+        PARAM_DEPTH => spec("Depth", -40.0, 0.0, -12.0, false),
+        PARAM_OUTPUT_GAIN => spec("Output Gain", -12.0, 12.0, 0.0, false),
+        PARAM_TRIGGER_MODE => spec("Trigger Mode", 0.0, 1.0, 0.0, true),
+        PARAM_SENSITIVITY => spec("Sensitivity", -40.0, 0.0, -20.0, false),
+        PARAM_SMOOTH => spec(
+            "Smooth",
+            0.1,
+            50.0,
+            wummsgeber_core::DEFAULT_SMOOTH_MS as f64,
+            false,
+        ),
+        PARAM_RETRIGGER_GUARD => spec(
+            "Retrigger Guard",
+            0.0,
+            200.0,
+            wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS as f64,
+            false,
+        ),
+        PARAM_SHAPE_POINTS => spec(
+            "Shape Points",
+            MIN_SHAPE_POINTS as f64,
+            MAX_SHAPE_POINTS as f64,
+            DEFAULT_SHAPE.len() as f64,
+            true,
+        ),
+        _ => {
+            let (slot, field) = shape_param(id)?;
+            let (time, level, tension) = default_shape_slot(slot);
+            let n = slot + 1;
+            match field {
+                ShapeField::Time => spec(
+                    &format!("Shape Point {n} Time"),
+                    0.0,
+                    1.0,
+                    time as f64,
+                    false,
+                ),
+                ShapeField::Level => spec(
+                    &format!("Shape Point {n} Level"),
+                    0.0,
+                    100.0,
+                    level as f64,
+                    false,
+                ),
+                ShapeField::Tension => spec(
+                    &format!("Shape Point {n} Tension"),
+                    -1.0,
+                    1.0,
+                    tension as f64,
+                    false,
+                ),
+            }
+        }
+    }
+}
 
 const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
 
@@ -190,12 +224,19 @@ impl AudioState {
             .round()
             .clamp(0.0, 5.0) as u32;
         self.engine.cycle_beats = cycle_beats_for_rate_index(rate_index);
-        let attack_frac = shared.params[PARAM_ATTACK as usize].get() / 100.0;
-        let hold_frac = shared.params[PARAM_HOLD as usize].get() / 100.0;
-        let release_frac = shared.params[PARAM_RELEASE as usize].get() / 100.0;
-        let tension = shared.params[PARAM_CURVE as usize].get();
-        self.engine
-            .set_shape(attack_frac, hold_frac, release_frac, tension);
+        // A stack array, so rebuilding the shape never allocates.
+        let count = (shared.params[PARAM_SHAPE_POINTS as usize].get().round() as usize)
+            .clamp(MIN_SHAPE_POINTS, MAX_SHAPE_POINTS);
+        let mut raw = [(0.0f32, 0.0f32, 0.0f32); MAX_SHAPE_POINTS];
+        for (slot, point) in raw.iter_mut().enumerate().take(count) {
+            let get = |field| shared.params[shape_param_id(slot, field) as usize].get();
+            *point = (
+                get(ShapeField::Time),
+                get(ShapeField::Level),
+                get(ShapeField::Tension),
+            );
+        }
+        self.engine.set_points(&raw[..count]);
         self.engine.depth_db = shared.params[PARAM_DEPTH as usize].get();
         self.engine.output_gain_db = shared.params[PARAM_OUTPUT_GAIN as usize].get();
         self.engine.trigger.set_params(
@@ -228,7 +269,9 @@ unsafe impl Send for PluginInstance {}
 impl PluginInstance {
     fn new(_host: *const ClapHost) -> Self {
         let sample_rate = 48_000.0;
-        let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
+        let params = std::array::from_fn(|i| {
+            AtomicF32::new(param_spec(i as u32).map_or(0.0, |s| s.default as f32))
+        });
         Self {
             shared: Shared {
                 params,
@@ -413,13 +456,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 for i in 0..frame_count {
                     inst.engine
                         .feed_trigger_sample((detector_l[i] + detector_r[i]) * 0.5);
-                    let phase = inst.engine.audio_triggered_phase();
                     inst.gain_smoother
-                        .set_target(inst.engine.gain_linear_at_phase(phase));
+                        .set_target(inst.engine.audio_triggered_gain_linear());
                     let gain = inst.gain_smoother.tick();
                     shared
                         .last_gain_reduction_db
-                        .set(inst.engine.reduction_db_at_phase(phase));
+                        .set(inst.engine.audio_triggered_reduction_db());
                     out_l[i] = in_l[i] * gain;
                     out_r[i] = in_r[i] * gain;
                     inst.engine.advance_audio_triggered(beats_per_sample);
@@ -465,10 +507,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state: every param in id order, magic-prefixed and versioned
 
 const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
-                                      // Bumped from 1 when PARAM_COUNT grew from 7 to 11: an old blob is
-                                      // shorter than expected and must fail cleanly rather than read into the
-                                      // next stream data.
-const STATE_VERSION: u32 = 2;
+/// Bumped whenever the param list changes: a blob of another layout must
+/// fail cleanly rather than land its values on the wrong params.
+const STATE_VERSION: u32 = 3;
 
 unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
     let ostream = &*stream;
@@ -698,7 +739,7 @@ unsafe extern "C" fn params_get_info(
     info: *mut ClapParamInfo,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let Some(spec) = PARAM_SPECS.get(index as usize) else {
+        let Some(spec) = param_spec(index) else {
             return false;
         };
         if info.is_null() {
@@ -707,7 +748,7 @@ unsafe extern "C" fn params_get_info(
         let info = &mut *info;
         info.id = index;
         info.cookie = std::ptr::null_mut();
-        write_c_string(&mut info.name, spec.name);
+        write_c_string(&mut info.name, &spec.name);
         write_c_string(&mut info.module, "");
         info.flags = CLAP_PARAM_IS_AUTOMATABLE
             | if spec.stepped {
@@ -752,8 +793,7 @@ unsafe extern "C" fn params_value_to_text(
                 .map(|s| s.to_string())
                 .unwrap_or_default(),
             PARAM_DEPTH | PARAM_OUTPUT_GAIN | PARAM_SENSITIVITY => format!("{value:.1} dB"),
-            PARAM_ATTACK | PARAM_HOLD | PARAM_RELEASE => format!("{value:.0}%"),
-            PARAM_CURVE => format!("{value:.2}"),
+            PARAM_SHAPE_POINTS => format!("{}", value.round()),
             PARAM_TRIGGER_MODE => {
                 if value >= 0.5 {
                     "Audio".to_string()
@@ -762,7 +802,14 @@ unsafe extern "C" fn params_value_to_text(
                 }
             }
             PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
-            _ => return false,
+            _ => match shape_param(param_id) {
+                // A plain fraction of the cycle, so `text_to_value` reads it
+                // straight back.
+                Some((_, ShapeField::Time)) => format!("{value:.3}"),
+                Some((_, ShapeField::Level)) => format!("{value:.0}%"),
+                Some((_, ShapeField::Tension)) => format!("{value:.2}"),
+                None => return false,
+            },
         };
         let dst = std::slice::from_raw_parts_mut(out_buf, out_size as usize);
         write_c_string(dst, &text);
@@ -939,6 +986,61 @@ pub static clap_entry: ClapPluginEntry = ClapPluginEntry {
     deinit: entry_deinit,
     get_factory: entry_get_factory,
 };
+
+#[cfg(test)]
+mod param_tests {
+    use super::*;
+
+    #[test]
+    fn every_param_id_has_a_unique_named_in_range_spec() {
+        let mut names = std::collections::HashSet::new();
+        for id in 0..PARAM_COUNT {
+            let spec = param_spec(id).unwrap_or_else(|| panic!("no spec for {id}"));
+            assert!(names.insert(spec.name.clone()), "duplicate {}", spec.name);
+            assert!(
+                (spec.min..=spec.max).contains(&spec.default),
+                "{}",
+                spec.name
+            );
+        }
+        assert!(param_spec(PARAM_COUNT).is_none());
+        assert_eq!(
+            param_spec(shape_param_id(2, ShapeField::Level))
+                .unwrap()
+                .name,
+            "Shape Point 3 Level"
+        );
+    }
+
+    #[test]
+    fn shape_param_ids_round_trip() {
+        for slot in 0..MAX_SHAPE_POINTS {
+            for field in [ShapeField::Time, ShapeField::Level, ShapeField::Tension] {
+                assert_eq!(
+                    shape_param(shape_param_id(slot, field)),
+                    Some((slot, field))
+                );
+            }
+        }
+        assert_eq!(shape_param(PARAM_SHAPE_POINTS), None);
+    }
+
+    /// The default params rebuild exactly `DEFAULT_SHAPE`.
+    #[test]
+    fn default_params_build_the_default_shape() {
+        let instance = PluginInstance::new(std::ptr::null());
+        // SAFETY: nothing else touches this fresh instance.
+        let audio = unsafe { &mut *instance.audio.get() };
+        audio.apply_derived_state(&instance.shared);
+        let points: Vec<(f32, f32, f32)> = audio
+            .engine
+            .points()
+            .iter()
+            .map(|p| (p.time, p.value, p.tension))
+            .collect();
+        assert_eq!(points, DEFAULT_SHAPE.to_vec());
+    }
+}
 
 #[cfg(test)]
 mod thread_safety_tests {

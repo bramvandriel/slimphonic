@@ -1025,25 +1025,27 @@ mod wummsgeber_hosting_tests {
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        let expected_count = 8 + 3 * wummsgeber_core::MAX_SHAPE_POINTS;
         assert_eq!(
             controls.len(),
-            11,
-            "expected 11 parameters, got {}: {:?}",
+            expected_count,
+            "expected {expected_count} parameters, got {}: {:?}",
             controls.len(),
             names
         );
         for name in [
             "Rate",
             "Depth",
-            "Attack",
-            "Hold",
-            "Release",
-            "Curve",
             "Output Gain",
             "Trigger Mode",
             "Sensitivity",
             "Smooth",
             "Retrigger Guard",
+            "Shape Points",
+            "Shape Point 1 Time",
+            "Shape Point 1 Level",
+            "Shape Point 1 Tension",
+            "Shape Point 16 Tension",
         ] {
             assert!(
                 controls.iter().any(|c| c.name == name),
@@ -1051,73 +1053,174 @@ mod wummsgeber_hosting_tests {
                 names
             );
         }
-    }
-
-    /// The ducking envelope must follow song position: Rate index 2 (one
-    /// beat per cycle), Curve 0 (linear release).
-    #[test]
-    fn envelope_follows_song_position_and_repeats_every_cycle() {
-        let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphonic_wummsgeber first)");
-            return;
-        };
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| {
+        // The shape's defaults are the core's own default shape.
+        let value = |name: &str| {
             controls
                 .iter()
                 .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("no control {name}"))
-                .value
-                .set(v)
+                .map(|c| c.value.get())
         };
-        set("Rate", 2.0); // 1/4 note -> 1 beat per cycle
-        set("Depth", -12.0);
-        set("Attack", 2.0);
-        set("Hold", 0.0);
-        set("Release", 70.0);
-        set("Curve", 0.0);
-        set("Output Gain", 0.0);
+        for (slot, &(time, level, tension)) in wummsgeber_core::DEFAULT_SHAPE.iter().enumerate() {
+            let n = slot + 1;
+            assert_eq!(value(&format!("Shape Point {n} Time")), Some(time));
+            assert_eq!(value(&format!("Shape Point {n} Level")), Some(level));
+            assert_eq!(value(&format!("Shape Point {n} Tension")), Some(tension));
+        }
+        assert_eq!(
+            value("Shape Points"),
+            Some(wummsgeber_core::DEFAULT_SHAPE.len() as f32)
+        );
+    }
 
-        // Frame 350 (~7ms): past the plugin's ~1ms gain smoother, still
-        // inside the attack plateau.
-        let gain_at = |effect: &mut Box<dyn Effect>, song_pos_beats: f64| -> f32 {
-            let transport = crate::instrument::TransportInfo {
-                tempo_bpm: 120.0,
-                time_sig_num: 4,
-                time_sig_den: 4,
-                playing: true,
-                song_pos_beats,
-            };
-            effect.set_transport(&transport, 0);
-            let mut block = vec![1.0f32; 512 * 2]; // constant, loud input — output IS the applied gain
-            effect.process(&mut block, 2, sample_rate);
-            block[350 * 2]
+    /// Instantiates the Wummsgeber at 48 kHz with Rate 1/4 (one beat per
+    /// cycle at 120 bpm) and Depth -12 dB, plus a setter for its controls.
+    fn hosted() -> Option<(Box<dyn Effect>, Vec<crate::effects::EffectControl>)> {
+        let Some(info) = find_wummsgeber() else {
+            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphonic_wummsgeber first)");
+            return None;
         };
+        let (effect, controls) = instantiate(&info, 48_000, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        set(&controls, "Rate", 2.0);
+        set(&controls, "Depth", -12.0);
+        set(&controls, "Output Gain", 0.0);
+        Some((effect, controls))
+    }
 
-        // Cycle start (the trigger moment): full -12dB reduction.
-        let at_start = gain_at(&mut effect, 0.0);
-        let expected_full = 10f32.powf(-12.0 / 20.0);
-        assert!((at_start - expected_full).abs() < 0.02, "expected full -12dB reduction at the cycle's own start, got {at_start} (expected ~{expected_full})");
+    fn set(controls: &[crate::effects::EffectControl], name: &str, v: f32) {
+        controls
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no control {name}"))
+            .value
+            .set(v)
+    }
 
-        // Midpoint of the linear release: partway back to unity.
-        let at_mid = gain_at(&mut effect, 0.5);
-        assert!(at_mid > at_start + 0.1 && at_mid < 0.9, "expected the midpoint to have recovered partway toward unity, got {at_mid} (was {at_start} at the start)");
+    /// Sets the shape to `points` `(time, level, tension)`.
+    fn set_shape(controls: &[crate::effects::EffectControl], points: &[(f32, f32, f32)]) {
+        for (slot, &(time, level, tension)) in points.iter().enumerate() {
+            let n = slot + 1;
+            set(controls, &format!("Shape Point {n} Time"), time);
+            set(controls, &format!("Shape Point {n} Level"), level);
+            set(controls, &format!("Shape Point {n} Tension"), tension);
+        }
+        set(controls, "Shape Points", points.len() as f32);
+    }
 
-        // Past the release window (0.72 of the cycle): fully recovered.
-        let at_recovered = gain_at(&mut effect, 0.9);
+    /// Frame 350 (~7 ms into a block): past the plugin's ~1 ms gain
+    /// smoother.
+    const READ_FRAME: usize = 350;
+
+    /// Plays one block from `start_beats` (a one-beat cycle, so beats are
+    /// phase) and returns the applied gain at `READ_FRAME` with that
+    /// frame's phase: a constant loud input makes the output the gain.
+    fn gain_at(effect: &mut Box<dyn Effect>, start_beats: f64) -> (f32, f32) {
+        let beats_per_frame = 2.0 / 48_000.0; // 120 bpm
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            song_pos_beats: start_beats,
+        };
+        effect.set_transport(&transport, 0);
+        let mut block = vec![1.0f32; 512 * 2];
+        effect.process(&mut block, 2, 48_000);
+        let read_beats = start_beats + READ_FRAME as f64 * beats_per_frame;
+        (block[READ_FRAME * 2], read_beats.fract() as f32)
+    }
+
+    /// What the core computes for `points` at `phase`, at the same depth.
+    fn expected_gain(points: &[(f32, f32, f32)], phase: f32) -> f32 {
+        let mut engine = wummsgeber_core::WummsgeberEngine::new();
+        engine.depth_db = -12.0;
+        engine.set_points(points);
+        engine.gain_linear_at_phase(phase)
+    }
+
+    /// A flat shape at level 100 is no reduction at all, anywhere in the
+    /// cycle.
+    #[test]
+    fn a_flat_full_level_shape_passes_unity() {
+        let Some((mut effect, controls)) = hosted() else {
+            return;
+        };
+        set_shape(&controls, &[(0.0, 100.0, 0.0), (1.0, 100.0, 0.0)]);
+        for start in [0.0, 1.1, 1.5, 1.9] {
+            let (gain, _) = gain_at(&mut effect, start);
+            assert!((gain - 1.0).abs() < 1e-3, "from beat {start}: gain {gain}");
+        }
+    }
+
+    /// The default shape ducks where it's drawn: its dip to 30 % just
+    /// after the beat, the rise, unity on the flat top -- exactly as the
+    /// core computes it.
+    #[test]
+    fn the_default_shape_ducks_on_the_beat_and_passes_unity_on_its_flat_top() {
+        let Some((mut effect, _controls)) = hosted() else {
+            return;
+        };
+        let default = wummsgeber_core::DEFAULT_SHAPE;
+        let mut read = |start: f64| {
+            let (gain, phase) = gain_at(&mut effect, start);
+            let expected = expected_gain(&default, phase);
+            assert!(
+                (gain - expected).abs() < 0.01,
+                "phase {phase}: gain {gain}, expected {expected}"
+            );
+            gain
+        };
+        let on_dip = read(1.05);
+        let rising = read(1.3);
+        let on_top = read(1.6);
+        assert!(on_dip < 0.7, "a real duck on the dip: {on_dip}");
+        assert!(rising > on_dip && rising < on_top, "rising: {rising}");
+        assert!((on_top - 1.0).abs() < 1e-3, "flat top: {on_top}");
+    }
+
+    /// The ducking envelope must follow song position and repeat every
+    /// cycle.
+    #[test]
+    fn envelope_follows_song_position_and_repeats_every_cycle() {
+        let Some((mut effect, controls)) = hosted() else {
+            return;
+        };
+        // Full depth at the cycle start, a straight rise to unity by 70 %.
+        let shape = [(0.0, 0.0, 0.0), (0.7, 100.0, 0.0), (1.0, 100.0, 0.0)];
+        set_shape(&controls, &shape);
+        let mut read = |start: f64| {
+            let (gain, phase) = gain_at(&mut effect, start);
+            let expected = expected_gain(&shape, phase);
+            assert!(
+                (gain - expected).abs() < 0.01,
+                "phase {phase}: gain {gain}, expected {expected}"
+            );
+            gain
+        };
+        let full = 10f32.powf(-12.0 / 20.0);
+        let at_start = read(0.0);
         assert!(
-            (at_recovered - 1.0).abs() < 0.02,
-            "expected full recovery well before the cycle wraps, got {at_recovered}"
+            (at_start - full).abs() < 0.02,
+            "full reduction on the beat: {at_start}"
+        );
+        let at_mid = read(0.35);
+        assert!(
+            at_mid > at_start + 0.1 && at_mid < 0.9,
+            "partway up: {at_mid}"
+        );
+        let at_recovered = read(0.9);
+        assert!(
+            (at_recovered - 1.0).abs() < 1e-3,
+            "recovered: {at_recovered}"
+        );
+        let at_next_cycle = read(3.0);
+        assert!(
+            (at_next_cycle - at_start).abs() < 1e-3,
+            "the envelope repeats: {at_next_cycle}"
         );
 
-        // One cycle later: full reduction again — a repeating envelope.
-        let at_next_cycle = gain_at(&mut effect, 1.0);
-        assert!((at_next_cycle - expected_full).abs() < 0.02, "expected the envelope to repeat every cycle, got {at_next_cycle} (expected ~{expected_full})");
-
         // The envelope-phase readout the panel's cycle view follows: the
-        // last block started at beat 1.0, so a one-beat cycle (24,000
+        // last block started at beat 3.0, so a one-beat cycle (24,000
         // samples at 120 bpm) is one 512-frame block past its start.
         let clap_effect = effect
             .as_any_mut()
@@ -1131,7 +1234,7 @@ mod wummsgeber_hosting_tests {
             (cycle_samples - 24_000.0).abs() < 1.0,
             "cycle length {cycle_samples}"
         );
-        let block_beats = 512.0 / sample_rate as f32 * 2.0;
+        let block_beats = 512.0 / 48_000.0 * 2.0;
         assert!(
             (phase - block_beats).abs() < 1e-3,
             "phase {phase}, expected ~{block_beats}"
@@ -1139,16 +1242,14 @@ mod wummsgeber_hosting_tests {
     }
 
     /// Audio trigger mode must follow the sidechain input, not song
-    /// position (set to an arbitrary non-zero value to catch a regression).
+    /// position (set to an arbitrary non-zero value to catch a
+    /// regression), and pass unity between hits even though the default
+    /// shape ends ducked.
     #[test]
     fn audio_trigger_mode_ducks_off_the_sidechain_input_not_song_position() {
-        let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphonic_wummsgeber first)");
+        let Some((mut effect, controls)) = hosted() else {
             return;
         };
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
         assert!(
             effect
                 .as_any_mut()
@@ -1157,25 +1258,10 @@ mod wummsgeber_hosting_tests {
                 .has_sidechain_port(),
             "Slim Wummsgeber declares a second input port — the host must see it"
         );
-        let set = |name: &str, v: f32| {
-            controls
-                .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("no control {name}"))
-                .value
-                .set(v)
-        };
-        set("Trigger Mode", 1.0); // Audio
-        set("Rate", 2.0);
-        set("Depth", -12.0);
-        set("Attack", 2.0);
-        set("Hold", 0.0);
-        set("Release", 70.0);
-        set("Curve", 0.0);
-        set("Output Gain", 0.0);
-        set("Sensitivity", -20.0);
-        set("Smooth", 1.0);
-        set("Retrigger Guard", 10.0);
+        set(&controls, "Trigger Mode", 1.0); // Audio
+        set(&controls, "Sensitivity", -20.0);
+        set(&controls, "Smooth", 1.0);
+        set(&controls, "Retrigger Guard", 10.0);
 
         // Arbitrary, deliberately non-zero and never varied — Audio
         // mode must ignore this entirely.
@@ -1194,7 +1280,7 @@ mod wummsgeber_hosting_tests {
 
         // No transient yet: unity gain.
         let mut main = vec![0.6f32; frame_count * 2];
-        effect.process_with_sidechain(&mut main, Some(&quiet_sidechain), 2, sample_rate);
+        effect.process_with_sidechain(&mut main, Some(&quiet_sidechain), 2, 48_000);
         assert!(
             (main[0] - 0.6).abs() < 0.02,
             "expected unity gain before any sidechain transient, got {}",
@@ -1206,7 +1292,7 @@ mod wummsgeber_hosting_tests {
         let mut ducked = false;
         for _ in 0..200 {
             main.fill(0.6);
-            effect.process_with_sidechain(&mut main, Some(&loud_sidechain), 2, sample_rate);
+            effect.process_with_sidechain(&mut main, Some(&loud_sidechain), 2, 48_000);
             if main[0] < 0.6 * 0.9 {
                 ducked = true;
                 break;
@@ -1215,6 +1301,19 @@ mod wummsgeber_hosting_tests {
         assert!(
             ducked,
             "expected a loud sidechain burst to eventually trigger and duck the main signal"
+        );
+
+        // Once the one-beat cycle (24,000 frames) has played out with no
+        // new hit (plus the gain smoother's settling), the signal passes
+        // untouched again.
+        for _ in 0..(24_000 / frame_count + 20) {
+            main.fill(0.6);
+            effect.process_with_sidechain(&mut main, Some(&quiet_sidechain), 2, 48_000);
+        }
+        assert!(
+            (main[frame_count * 2 - 1] - 0.6).abs() < 1e-3,
+            "unity after the cycle, got {}",
+            main[frame_count * 2 - 1]
         );
     }
 }

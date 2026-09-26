@@ -1689,7 +1689,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                             let beat_to_x = |t: f32| map.beat_to_x(t);
                             let value_to_y = |v: f32| map.value_to_y(v);
                             let near_curve = crate::ui::automation_ui::curve_distance(
-                                clip,
+                                &clip.points,
                                 &beat_to_x,
                                 &value_to_y,
                                 *pos,

@@ -804,8 +804,12 @@ fn lane_hover_cursor(
                     )
                     .is_some();
                 let near_curve = !near_point
-                    && crate::ui::automation_ui::curve_distance(clip, &beat_to_x, &value_to_y, pos)
-                        <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE;
+                    && crate::ui::automation_ui::curve_distance(
+                        &clip.points,
+                        &beat_to_x,
+                        &value_to_y,
+                        pos,
+                    ) <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE;
                 if near_point || (near_curve && !near_edge) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1099,7 +1103,7 @@ fn lane_drag_start(
                             let beat_to_x = |t: f32| map.beat_to_x(t);
                             let value_to_y = |v: f32| map.value_to_y(v);
                             let near_curve = crate::ui::automation_ui::curve_distance(
-                                clip,
+                                &clip.points,
                                 &beat_to_x,
                                 &value_to_y,
                                 *pos,

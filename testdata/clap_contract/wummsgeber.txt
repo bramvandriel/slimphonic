@@ -7,47 +7,206 @@ audio_ports in 2
   id=1 name="Sidechain" flags=0 channels=2 type="stereo" in_place=4294967295
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
-params 11
+params 56
   #0 id=0 name="Rate" module="" min=0.0 max=5.0 default=2.0 flags=0x21 value=2.0
      text min/default/max: "1/1" / "1/4" / "1/32"
      text_to_value(text(default)) = 1.0
   #1 id=1 name="Depth" module="" min=-40.0 max=0.0 default=-12.0 flags=0x20 value=-12.0
      text min/default/max: "-40.0 dB" / "-12.0 dB" / "0.0 dB"
      text_to_value(text(default)) = -12.0
-  #2 id=2 name="Attack" module="" min=0.0 max=30.0 default=2.0 flags=0x20 value=2.0
-     text min/default/max: "0%" / "2%" / "30%"
-     text_to_value(text(default)) = 2.0
-  #3 id=3 name="Hold" module="" min=0.0 max=50.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "50%"
-     text_to_value(text(default)) = 0.0
-  #4 id=4 name="Release" module="" min=1.0 max=90.0 default=70.0 flags=0x20 value=70.0
-     text min/default/max: "1%" / "70%" / "90%"
-     text_to_value(text(default)) = 70.0
-  #5 id=5 name="Curve" module="" min=-1.0 max=1.0 default=0.3 flags=0x20 value=0.30000001192092896
-     text min/default/max: "-1.00" / "0.30" / "1.00"
-     text_to_value(text(default)) = 0.3
-  #6 id=6 name="Output Gain" module="" min=-12.0 max=12.0 default=0.0 flags=0x20 value=0.0
+  #2 id=2 name="Output Gain" module="" min=-12.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-12.0 dB" / "0.0 dB" / "12.0 dB"
      text_to_value(text(default)) = 0.0
-  #7 id=7 name="Trigger Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #3 id=3 name="Trigger Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Sync" / "Sync" / "Audio"
      text_to_value(text(default)) = <refused>
-  #8 id=8 name="Sensitivity" module="" min=-40.0 max=0.0 default=-20.0 flags=0x20 value=-20.0
+  #4 id=4 name="Sensitivity" module="" min=-40.0 max=0.0 default=-20.0 flags=0x20 value=-20.0
      text min/default/max: "-40.0 dB" / "-20.0 dB" / "0.0 dB"
      text_to_value(text(default)) = -20.0
-  #9 id=9 name="Smooth" module="" min=0.1 max=50.0 default=5.0 flags=0x20 value=5.0
+  #5 id=5 name="Smooth" module="" min=0.1 max=50.0 default=5.0 flags=0x20 value=5.0
      text min/default/max: "0.1 ms" / "5.0 ms" / "50.0 ms"
      text_to_value(text(default)) = 5.0
-  #10 id=10 name="Retrigger Guard" module="" min=0.0 max=200.0 default=50.0 flags=0x20 value=50.0
+  #6 id=6 name="Retrigger Guard" module="" min=0.0 max=200.0 default=50.0 flags=0x20 value=50.0
      text min/default/max: "0.0 ms" / "50.0 ms" / "200.0 ms"
      text_to_value(text(default)) = 50.0
-state_default 96 bytes
-    534d555702000000000000000000004000000000000028c00000000000000040
-    00000000000000000000000000805140000000403333d33f0000000000000000
+  #7 id=7 name="Shape Points" module="" min=2.0 max=16.0 default=6.0 flags=0x21 value=6.0
+     text min/default/max: "2" / "6" / "16"
+     text_to_value(text(default)) = 6.0
+  #8 id=8 name="Shape Point 1 Time" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0.000" / "0.000" / "1.000"
+     text_to_value(text(default)) = 0.0
+  #9 id=9 name="Shape Point 1 Level" module="" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
+     text min/default/max: "0%" / "40%" / "100%"
+     text_to_value(text(default)) = 40.0
+  #10 id=10 name="Shape Point 1 Tension" module="" min=-1.0 max=1.0 default=-0.30000001192092896 flags=0x20 value=-0.30000001192092896
+     text min/default/max: "-1.00" / "-0.30" / "1.00"
+     text_to_value(text(default)) = -0.3
+  #11 id=11 name="Shape Point 2 Time" module="" min=0.0 max=1.0 default=0.05999999865889549 flags=0x20 value=0.05999999865889549
+     text min/default/max: "0.000" / "0.060" / "1.000"
+     text_to_value(text(default)) = 0.06
+  #12 id=12 name="Shape Point 2 Level" module="" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
+     text min/default/max: "0%" / "30%" / "100%"
+     text_to_value(text(default)) = 30.0
+  #13 id=13 name="Shape Point 2 Tension" module="" min=-1.0 max=1.0 default=0.5 flags=0x20 value=0.5
+     text min/default/max: "-1.00" / "0.50" / "1.00"
+     text_to_value(text(default)) = 0.5
+  #14 id=14 name="Shape Point 3 Time" module="" min=0.0 max=1.0 default=0.2199999988079071 flags=0x20 value=0.2199999988079071
+     text min/default/max: "0.000" / "0.220" / "1.000"
+     text_to_value(text(default)) = 0.22
+  #15 id=15 name="Shape Point 3 Level" module="" min=0.0 max=100.0 default=62.0 flags=0x20 value=62.0
+     text min/default/max: "0%" / "62%" / "100%"
+     text_to_value(text(default)) = 62.0
+  #16 id=16 name="Shape Point 3 Tension" module="" min=-1.0 max=1.0 default=-0.5 flags=0x20 value=-0.5
+     text min/default/max: "-1.00" / "-0.50" / "1.00"
+     text_to_value(text(default)) = -0.5
+  #17 id=17 name="Shape Point 4 Time" module="" min=0.0 max=1.0 default=0.4000000059604645 flags=0x20 value=0.4000000059604645
+     text min/default/max: "0.000" / "0.400" / "1.000"
+     text_to_value(text(default)) = 0.4
+  #18 id=18 name="Shape Point 4 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #19 id=19 name="Shape Point 4 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #20 id=20 name="Shape Point 5 Time" module="" min=0.0 max=1.0 default=0.9300000071525574 flags=0x20 value=0.9300000071525574
+     text min/default/max: "0.000" / "0.930" / "1.000"
+     text_to_value(text(default)) = 0.93
+  #21 id=21 name="Shape Point 5 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #22 id=22 name="Shape Point 5 Tension" module="" min=-1.0 max=1.0 default=0.4000000059604645 flags=0x20 value=0.4000000059604645
+     text min/default/max: "-1.00" / "0.40" / "1.00"
+     text_to_value(text(default)) = 0.4
+  #23 id=23 name="Shape Point 6 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #24 id=24 name="Shape Point 6 Level" module="" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
+     text min/default/max: "0%" / "40%" / "100%"
+     text_to_value(text(default)) = 40.0
+  #25 id=25 name="Shape Point 6 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #26 id=26 name="Shape Point 7 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #27 id=27 name="Shape Point 7 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #28 id=28 name="Shape Point 7 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #29 id=29 name="Shape Point 8 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #30 id=30 name="Shape Point 8 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #31 id=31 name="Shape Point 8 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #32 id=32 name="Shape Point 9 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #33 id=33 name="Shape Point 9 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #34 id=34 name="Shape Point 9 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #35 id=35 name="Shape Point 10 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #36 id=36 name="Shape Point 10 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #37 id=37 name="Shape Point 10 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #38 id=38 name="Shape Point 11 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #39 id=39 name="Shape Point 11 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #40 id=40 name="Shape Point 11 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #41 id=41 name="Shape Point 12 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #42 id=42 name="Shape Point 12 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #43 id=43 name="Shape Point 12 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #44 id=44 name="Shape Point 13 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #45 id=45 name="Shape Point 13 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #46 id=46 name="Shape Point 13 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #47 id=47 name="Shape Point 14 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #48 id=48 name="Shape Point 14 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #49 id=49 name="Shape Point 14 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #50 id=50 name="Shape Point 15 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #51 id=51 name="Shape Point 15 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #52 id=52 name="Shape Point 15 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #53 id=53 name="Shape Point 16 Time" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0.000" / "1.000" / "1.000"
+     text_to_value(text(default)) = 1.0
+  #54 id=54 name="Shape Point 16 Level" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #55 id=55 name="Shape Point 16 Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-1.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+state_default 456 bytes
+    534d555703000000000000000000004000000000000028c00000000000000000
     000000000000000000000000000034c000000000000014400000000000004940
-state_after_first_min_last_max 96 bytes
-    534d555702000000000000000000000000000000000028c00000000000000040
-    00000000000000000000000000805140000000403333d33f0000000000000000
-    000000000000000000000000000034c000000000000014400000000000006940
+    000000000000184000000000000000000000000000004440000000403333d3bf
+    000000e051b8ae3f0000000000003e40000000000000e03f000000c0f528cc3f
+    0000000000004f40000000000000e0bf000000a09999d93f0000000000005940
+    0000000000000000000000608fc2ed3f0000000000005940000000a09999d93f
+    000000000000f03f00000000000044400000000000000000000000000000f03f
+    00000000000059400000000000000000000000000000f03f0000000000005940
+    0000000000000000000000000000f03f00000000000059400000000000000000
+    000000000000f03f00000000000059400000000000000000000000000000f03f
+    00000000000059400000000000000000000000000000f03f0000000000005940
+    0000000000000000000000000000f03f00000000000059400000000000000000
+    000000000000f03f00000000000059400000000000000000000000000000f03f
+    00000000000059400000000000000000000000000000f03f0000000000005940
+    0000000000000000
+state_after_first_min_last_max 456 bytes
+    534d555703000000000000000000000000000000000028c00000000000000000
+    000000000000000000000000000034c000000000000014400000000000004940
+    000000000000184000000000000000000000000000004440000000403333d3bf
+    000000e051b8ae3f0000000000003e40000000000000e03f000000c0f528cc3f
+    0000000000004f40000000000000e0bf000000a09999d93f0000000000005940
+    0000000000000000000000608fc2ed3f0000000000005940000000a09999d93f
+    000000000000f03f00000000000044400000000000000000000000000000f03f
+    00000000000059400000000000000000000000000000f03f0000000000005940
+    0000000000000000000000000000f03f00000000000059400000000000000000
+    000000000000f03f00000000000059400000000000000000000000000000f03f
+    00000000000059400000000000000000000000000000f03f0000000000005940
+    0000000000000000000000000000f03f00000000000059400000000000000000
+    000000000000f03f00000000000059400000000000000000000000000000f03f
+    00000000000059400000000000000000000000000000f03f0000000000005940
+    000000000000f03f
 process(silence) 1
 process(silence) after reset 1

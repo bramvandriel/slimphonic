@@ -1,21 +1,41 @@
 //! The Wummsgeber's dedicated editor panel. Top row: the cycle view (the
-//! duck curve over one Rate period of input and output audio, drawn from
-//! the left edge each cycle) and the shared gain-reduction meter. Bottom
-//! row: Trigger, Rate, Shape, Output.
+//! level curve over one Rate period of input and output audio, drawn from
+//! the left edge each cycle, and edited in place with the automation
+//! clip editor's own gestures) and the shared gain-reduction meter.
+//! Bottom row: Trigger, Rate, Shape, Output.
 
 use std::sync::Arc;
 
 use eframe::egui;
+use wummsgeber_core::{MAX_SHAPE_POINTS, MIN_SHAPE_POINTS};
 
+use super::automation_ui::{
+    edit_curve_points, paint_curve, CurveEditRules, CurveMapping, EndPointTimes,
+};
 use super::widgets::{
     gain_reduction_meter, labeled_knob_control_sized, pane_title, pill_button_sized,
     pill_row_ordered, pill_width_for, styled_pane, waveform_peaks_ui, KnobFormat, KnobSize,
 };
+use crate::automation::AutomationPoint;
 use crate::{effects, name_color, parameters};
 
 const ROW_GAP: f32 = 3.0;
-const PANE_HEIGHT: f32 = 120.0;
-const METER_SIZE: egui::Vec2 = egui::vec2(28.0, PANE_HEIGHT);
+/// Taller than the controls row's panes, so the curve's points have room
+/// to be placed precisely.
+const CYCLE_VIEW_HEIGHT: f32 = 160.0;
+const METER_SIZE: egui::Vec2 = egui::vec2(28.0, CYCLE_VIEW_HEIGHT);
+/// The top row's least width: the controls row's width back when the
+/// Shape pane held four knobs (509 px measured), so the curve editor
+/// keeps that room now the Shape pane is narrower.
+const MIN_TOP_ROW_WIDTH: f32 = 509.0;
+/// How far the plotted curve and audio sit inside the cycle view's frame,
+/// so a point at either end or at 0/100 % draws (and grabs) whole.
+const PLOT_INSET: f32 = 6.0;
+/// The closest two points may be dragged together, as a fraction of the
+/// cycle.
+const MIN_POINT_GAP: f32 = 0.005;
+const SHAPE_HINT: &str =
+    "Drag a point · double-click the line to add · right-click to remove · drag the line to bend";
 /// Rate pills shortest to longest, as `(param value, label)`: the param
 /// itself counts from the longest (`0` = 1/1).
 const RATE_PILLS: [(usize, &str); 6] = [
@@ -27,8 +47,6 @@ const RATE_PILLS: [(usize, &str); 6] = [
     (0, "1/1"),
 ];
 const TRIGGER_LABELS: [&str; 2] = ["Sync", "Audio"];
-/// Points the duck curve is sampled at across the cycle view.
-const CURVE_SAMPLES: usize = 128;
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -43,7 +61,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
 
     // The cycle view spans the controls row below it, less the meter.
-    let cycle_width = controls_row_width() - METER_SIZE.x - ROW_GAP;
+    let cycle_width = controls_row_width().max(MIN_TOP_ROW_WIDTH) - METER_SIZE.x - ROW_GAP;
     let top = ui
         .horizontal(|ui| {
             draw_cycle_view(ui, c, slot, salt, cycle_width);
@@ -61,7 +79,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 fn draw_controls_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     draw_trigger_pane(ui, c, salt);
     draw_rate_pane(ui, c);
-    draw_shape_pane(ui, c, salt);
+    draw_shape_pane(ui, c);
     draw_output_pane(ui, c, salt);
 }
 
@@ -89,11 +107,11 @@ fn controls_row_width() -> f32 {
     })
 }
 
-/// One Rate period of the duck curve, in the accent color, over that
-/// cycle's input (dark grey) and output (lighter grey) audio. The audio
-/// is drawn statically from the left edge as the cycle plays and starts
-/// over at the next cycle -- a new beat in Sync mode, a new detected
-/// transient in Audio mode.
+/// One Rate period of the level curve, over that cycle's input (dark
+/// grey) and output (lighter grey) audio. The audio is drawn statically
+/// from the left edge as the cycle plays and starts over at the next
+/// cycle -- a new beat in Sync mode, a new detected transient in Audio
+/// mode. The curve on top is the shape editor (`draw_shape_editor`).
 fn draw_cycle_view(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -101,24 +119,26 @@ fn draw_cycle_view(
     salt: usize,
     width: f32,
 ) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, PANE_HEIGHT), egui::Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, CYCLE_VIEW_HEIGHT), egui::Sense::hover());
     let visuals = ui.visuals().clone();
     ui.painter()
         .rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    let plot = rect.shrink(PLOT_INSET);
 
     if let (Some(tap), Some((phase, cycle_samples))) =
         (&slot.spectrum_tap, slot.readouts.envelope_phase())
     {
         let id = egui::Id::new((salt, "cycle_waveform"));
         let mut wave: CycleWaveform = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
-        let buckets = (rect.width().round() as usize).max(1);
+        let buckets = (plot.width().round() as usize).max(1);
         wave.advance(buckets, phase, cycle_samples, |pre, post| {
             tap.copy_latest(pre, post)
         });
         let filled = wave.filled_buckets();
         let filled_rect = egui::Rect::from_min_size(
-            rect.min,
-            egui::vec2(rect.width() * filled as f32 / buckets as f32, rect.height()),
+            plot.min,
+            egui::vec2(plot.width() * filled as f32 / buckets as f32, plot.height()),
         );
         waveform_peaks_ui(
             ui,
@@ -134,7 +154,7 @@ fn draw_cycle_view(
         );
         ui.memory_mut(|m| m.data.insert_temp(id, wave));
         if phase < 1.0 {
-            let x = rect.left() + phase.clamp(0.0, 1.0) * rect.width();
+            let x = plot.left() + phase.clamp(0.0, 1.0) * plot.width();
             ui.painter().vline(
                 x,
                 rect.y_range(),
@@ -144,19 +164,8 @@ fn draw_cycle_view(
         ui.ctx().request_repaint();
     }
 
-    if let (Some(attack), Some(hold), Some(release), Some(curve_ctrl)) = (
-        find(c, "Attack"),
-        find(c, "Hold"),
-        find(c, "Release"),
-        find(c, "Curve"),
-    ) {
-        let points = wummsgeber_core::build_shape_points(
-            attack.value.get() / 100.0,
-            hold.value.get() / 100.0,
-            release.value.get() / 100.0,
-            curve_ctrl.value.get(),
-        );
-        draw_curve(ui, rect, &points, visuals.selection.bg_fill);
+    if let Some(shape) = ShapeControls::find(c) {
+        draw_shape_editor(ui, rect, &shape, salt);
     }
     ui.painter().rect_stroke(
         rect,
@@ -165,25 +174,163 @@ fn draw_cycle_view(
     );
 }
 
-/// The duck curve as a plain line: no reduction at the top, the full
-/// Depth at the bottom (so a shallow duck still spans the view).
-fn draw_curve(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    points: &[curve::CurvePoint; 4],
-    color: egui::Color32,
-) {
-    let line: Vec<egui::Pos2> = (0..=CURVE_SAMPLES)
-        .map(|i| {
-            let phase = i as f32 / CURVE_SAMPLES as f32;
-            let reduction_frac =
-                (curve::evaluate_curve(points, phase).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
-            let y = rect.top() + reduction_frac * rect.height();
-            egui::pos2(rect.left() + phase * rect.width(), y)
+/// The plugin's shape params: "Shape Points" plus one Time/Level/Tension
+/// triple per slot, in slot order.
+struct ShapeControls<'a> {
+    count: &'a effects::EffectControl,
+    slots: Vec<[&'a effects::EffectControl; 3]>,
+}
+
+impl<'a> ShapeControls<'a> {
+    fn find(c: &'a [effects::EffectControl]) -> Option<Self> {
+        let count = find(c, "Shape Points")?;
+        let slots = (1..=MAX_SHAPE_POINTS)
+            .map(|n| {
+                Some([
+                    find(c, &format!("Shape Point {n} Time"))?,
+                    find(c, &format!("Shape Point {n} Level"))?,
+                    find(c, &format!("Shape Point {n} Tension"))?,
+                ])
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { count, slots })
+    }
+
+    fn all(&self) -> impl Iterator<Item = &'a effects::EffectControl> + '_ {
+        std::iter::once(self.count).chain(self.slots.iter().flatten().copied())
+    }
+
+    /// The shape exactly as the plugin plays it (`sanitize_shape`), as
+    /// editable points whose ids are their slots.
+    fn read(&self) -> Vec<AutomationPoint> {
+        let count =
+            (self.count.value.get().round() as usize).clamp(MIN_SHAPE_POINTS, MAX_SHAPE_POINTS);
+        let raw: Vec<(f32, f32, f32)> = self.slots[..count]
+            .iter()
+            .map(|[t, l, k]| (t.value.get(), l.value.get(), k.value.get()))
+            .collect();
+        let mut out = [curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 0.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        }; MAX_SHAPE_POINTS];
+        let n = wummsgeber_core::sanitize_shape(&raw, &mut out);
+        out[..n]
+            .iter()
+            .map(|p| AutomationPoint {
+                id: p.id,
+                time_beats: p.time,
+                value: p.value,
+                tension: p.tension,
+            })
+            .collect()
+    }
+
+    /// Hands every slot value that differs between `before` and `after`
+    /// to `write`, slot by slot. The count goes last when the shape grows
+    /// and first when it shrinks, so the plugin never plays a slot that
+    /// isn't filled in yet.
+    fn write_changes(
+        &self,
+        before: &[AutomationPoint],
+        after: &[AutomationPoint],
+        write: &mut impl FnMut(&effects::EffectControl, f32),
+    ) {
+        let count = after.len().min(self.slots.len());
+        if count < before.len() {
+            write(self.count, count as f32);
+        }
+        for (slot, point) in after.iter().take(count).enumerate() {
+            let old = before.get(slot);
+            let [time, level, tension] = self.slots[slot];
+            for (ctrl, new, old) in [
+                (time, point.time_beats, old.map(|p| p.time_beats)),
+                (level, point.value, old.map(|p| p.value)),
+                (tension, point.tension, old.map(|p| p.tension)),
+            ] {
+                if old != Some(new) {
+                    write(ctrl, new);
+                }
+            }
+        }
+        if count > before.len() {
+            write(self.count, count as f32);
+        }
+    }
+}
+
+/// The shape as a free-draw curve over the cycle view, edited with the
+/// automation clip editor's own gestures (`edit_curve_points`): x is the
+/// phase, y the level (100 % at the top). Every edit lands on the
+/// plugin's params as a user edit, and a drag holds the params it moves
+/// user-controlled until release, like a knob.
+fn draw_shape_editor(ui: &mut egui::Ui, rect: egui::Rect, shape: &ShapeControls, salt: usize) {
+    let plot = rect.shrink(PLOT_INSET);
+    let time_to_x = |t: f32| plot.left() + t * plot.width();
+    let x_to_time = |x: f32| ((x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+    let value_to_y = |v: f32| plot.bottom() - v / 100.0 * plot.height();
+    let y_to_value =
+        |y: f32| ((plot.bottom() - y) / plot.height().max(1.0) * 100.0).clamp(0.0, 100.0);
+    let mapping = CurveMapping {
+        time_to_x: &time_to_x,
+        x_to_time: &x_to_time,
+        value_to_y: &value_to_y,
+        y_to_value: &y_to_value,
+    };
+    let before = shape.read();
+    let mut points = before.clone();
+    let rules = CurveEditRules {
+        time_range: (0.0, 1.0),
+        end_times: EndPointTimes::Pinned,
+        max_points: Some(MAX_SHAPE_POINTS),
+        snap_step: None,
+        min_time_gap: MIN_POINT_GAP,
+        // Ids are slots, `0..len`.
+        new_point_id: points.len() as u64,
+    };
+    let id = egui::Id::new((salt, "shape_editor"));
+    let result = edit_curve_points(ui, id, rect, &mut points, &mapping, &rules, &mut |_| {});
+
+    let held_key = id.with("user_controlled");
+    let mut held: Vec<String> = ui.memory(|m| m.data.get_temp(held_key)).unwrap_or_default();
+    let dragging = result.response.dragged_by(egui::PointerButton::Primary);
+    shape.write_changes(&before, &points, &mut |ctrl, value| {
+        if dragging && !held.contains(&ctrl.name) {
+            ctrl.set_user_controlled(true);
+            held.push(ctrl.name.clone());
+        }
+        parameters::apply_user_edit(ctrl, value);
+    });
+    if !ui.input(|i| i.pointer.primary_down()) {
+        for ctrl in shape.all().filter(|c| held.contains(&c.name)) {
+            ctrl.set_user_controlled(false);
+        }
+        held.clear();
+    }
+    ui.memory_mut(|m| m.data.insert_temp(held_key, held));
+
+    paint_curve(ui.painter(), &points, &time_to_x, &value_to_y);
+    result.response.on_hover_text(SHAPE_HINT);
+}
+
+/// Puts the shape back to `wummsgeber_core::DEFAULT_SHAPE`, writing only
+/// the values that differ.
+fn reset_shape(shape: &ShapeControls) {
+    let default: Vec<AutomationPoint> = wummsgeber_core::DEFAULT_SHAPE
+        .iter()
+        .enumerate()
+        .map(|(slot, &(time, level, tension))| AutomationPoint {
+            id: slot as u64,
+            time_beats: time,
+            value: level,
+            tension,
         })
         .collect();
-    ui.painter()
-        .add(egui::Shape::line(line, egui::Stroke::new(2.0_f32, color)));
+    shape.write_changes(&shape.read(), &default, &mut |ctrl, value| {
+        parameters::apply_user_edit(ctrl, value)
+    });
 }
 
 /// One cycle's min/max waveform per pixel column, for input (`pre`) and
@@ -347,70 +494,20 @@ fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     });
 }
 
-fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+/// The shape itself is drawn on the cycle view; this pane only resets it.
+fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     styled_pane(ui, 0.0, None, |ui| {
         ui.vertical(|ui| {
             pane_title(ui, "Shape");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Attack") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Attack",
-                        (salt, "attack"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "%",
-                        },
-                        2.2,
-                    );
+            if let Some(shape) = ShapeControls::find(c) {
+                let width = pill_width_for(ui, &["Reset"]);
+                if pill_button_sized(ui, "Reset", false, width)
+                    .on_hover_text("Back to the default shape")
+                    .clicked()
+                {
+                    reset_shape(&shape);
                 }
-                if let Some(ctrl) = find(c, "Hold") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Hold",
-                        (salt, "hold"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "%",
-                        },
-                        2.0,
-                    );
-                }
-            });
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Release") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Release",
-                        (salt, "release"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "%",
-                        },
-                        2.4,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Curve") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Curve",
-                        (salt, "curve"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 2,
-                            suffix: "",
-                        },
-                        2.0,
-                    );
-                }
-            });
+            }
         });
     });
 }
@@ -467,31 +564,51 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
+/// The plugin's params with their defaults, the shape's taken from
+/// `wummsgeber_core` like the plugin's own.
 fn probe_controls() -> Vec<effects::EffectControl> {
-    [
+    let mut specs: Vec<(String, f32, f32, f32)> = [
         ("Rate", 0.0, 5.0, 2.0),
         ("Depth", -40.0, 0.0, -12.0),
-        ("Attack", 0.0, 30.0, 2.0),
-        ("Hold", 0.0, 50.0, 0.0),
-        ("Release", 1.0, 90.0, 70.0),
-        ("Curve", -1.0, 1.0, 0.3),
         ("Output Gain", -12.0, 12.0, 0.0),
         ("Trigger Mode", 0.0, 1.0, 0.0),
         ("Sensitivity", -40.0, 0.0, -20.0),
-        ("Smooth", 0.1, 50.0, 5.0),
-        ("Retrigger Guard", 0.0, 200.0, 50.0),
+        ("Smooth", 0.1, 50.0, wummsgeber_core::DEFAULT_SMOOTH_MS),
+        (
+            "Retrigger Guard",
+            0.0,
+            200.0,
+            wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS,
+        ),
+        (
+            "Shape Points",
+            MIN_SHAPE_POINTS as f32,
+            MAX_SHAPE_POINTS as f32,
+            wummsgeber_core::DEFAULT_SHAPE.len() as f32,
+        ),
     ]
     .into_iter()
-    .map(|(name, min, max, default)| {
-        effects::EffectControl::new(
-            name.to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(default)),
-            min,
-            max,
-            default,
-        )
-    })
-    .collect()
+    .map(|(name, min, max, default)| (name.to_string(), min, max, default))
+    .collect();
+    for slot in 0..MAX_SHAPE_POINTS {
+        let (time, level, tension) = wummsgeber_core::default_shape_slot(slot);
+        let n = slot + 1;
+        specs.push((format!("Shape Point {n} Time"), 0.0, 1.0, time));
+        specs.push((format!("Shape Point {n} Level"), 0.0, 100.0, level));
+        specs.push((format!("Shape Point {n} Tension"), -1.0, 1.0, tension));
+    }
+    specs
+        .into_iter()
+        .map(|(name, min, max, default)| {
+            effects::EffectControl::new(
+                name,
+                Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                min,
+                max,
+                default,
+            )
+        })
+        .collect()
 }
 
 /// A throwaway `EffectSlot` so the probe can call the real `draw_panel`.
@@ -579,6 +696,223 @@ mod cycle_waveform_tests {
         let size = measure_panel_size();
         assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
         assert!(size.x > 200.0 && size.x < 1000.0, "{size:?}");
-        assert!(size.y > PANE_HEIGHT && size.y < 600.0, "{size:?}");
+        assert!(size.y > CYCLE_VIEW_HEIGHT && size.y < 600.0, "{size:?}");
+    }
+}
+
+/// The shape editor driven through real synthetic input, the way a user
+/// edits it: every gesture must land on the plugin's params.
+#[cfg(test)]
+mod shape_editor_tests {
+    use super::*;
+
+    const RECT: egui::Rect = egui::Rect {
+        min: egui::pos2(0.0, 0.0),
+        max: egui::pos2(400.0, CYCLE_VIEW_HEIGHT),
+    };
+
+    /// Screen position of `(time, level)` on the editor's plot.
+    fn pos_of(time: f32, level: f32) -> egui::Pos2 {
+        let plot = RECT.shrink(PLOT_INSET);
+        egui::pos2(
+            plot.left() + time * plot.width(),
+            plot.bottom() - level / 100.0 * plot.height(),
+        )
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        controls: Vec<effects::EffectControl>,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                controls: probe_controls(),
+                time: 0.0,
+            }
+        }
+
+        fn shape(&self) -> ShapeControls<'_> {
+            ShapeControls::find(&self.controls).expect("every shape param")
+        }
+
+        fn points(&self) -> Vec<(f32, f32, f32)> {
+            self.shape()
+                .read()
+                .iter()
+                .map(|p| (p.time_beats, p.value, p.tension))
+                .collect()
+        }
+
+        fn value(&self, name: &str) -> f32 {
+            find(&self.controls, name).unwrap().value.get()
+        }
+
+        /// One frame per event, like real input arrives.
+        fn frames(&mut self, events: Vec<egui::Event>) {
+            for event in std::iter::once(None).chain(events.into_iter().map(Some)) {
+                self.time += 0.05;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    time: Some(self.time),
+                    events: event.into_iter().collect(),
+                    ..Default::default()
+                };
+                let controls = &self.controls;
+                let _ = self.ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let shape = ShapeControls::find(controls).unwrap();
+                        draw_shape_editor(ui, RECT, &shape, 0);
+                    });
+                });
+            }
+        }
+
+        fn click(&mut self, pos: egui::Pos2, button: egui::PointerButton, times: usize) {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            for _ in 0..times {
+                events.push(press(button, true, pos));
+                events.push(press(button, false, pos));
+            }
+            self.frames(events);
+        }
+
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            let mid = from + (to - from) * 0.5;
+            self.frames(vec![
+                egui::Event::PointerMoved(from),
+                press(egui::PointerButton::Primary, true, from),
+                egui::Event::PointerMoved(mid),
+                egui::Event::PointerMoved(to),
+                press(egui::PointerButton::Primary, false, to),
+            ]);
+        }
+    }
+
+    fn press(button: egui::PointerButton, pressed: bool, pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn assert_near(actual: f32, expected: f32, what: &str) {
+        assert!(
+            (actual - expected).abs() < 0.02 * expected.abs().max(1.0),
+            "{what}: {actual}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn double_click_on_the_line_adds_a_point() {
+        let mut h = Harness::new();
+        // The flat top between 0.40 and 0.93.
+        h.click(pos_of(0.6, 100.0), egui::PointerButton::Primary, 2);
+        let points = h.points();
+        assert_eq!(points.len(), 7, "{points:?}");
+        assert_eq!(h.value("Shape Points"), 7.0);
+        assert_near(points[4].0, 0.6, "the new point's time");
+        assert_near(points[4].1, 100.0, "the new point's level");
+        // The later points shifted up a slot.
+        assert_eq!(h.value("Shape Point 6 Time"), 0.93);
+        assert_eq!(h.value("Shape Point 7 Time"), 1.0);
+        assert_eq!(h.value("Shape Point 7 Level"), 40.0);
+    }
+
+    #[test]
+    fn a_double_click_is_refused_at_the_point_limit() {
+        let mut h = Harness::new();
+        find(&h.controls, "Shape Points")
+            .unwrap()
+            .value
+            .set(MAX_SHAPE_POINTS as f32);
+        let before = h.points();
+        // Slots 7.. default to unity at the cycle end: the flat top is
+        // still a line to double-click on.
+        h.click(pos_of(0.6, 100.0), egui::PointerButton::Primary, 2);
+        assert_eq!(h.points(), before);
+        assert_eq!(h.value("Shape Points"), MAX_SHAPE_POINTS as f32);
+    }
+
+    #[test]
+    fn right_click_on_an_interior_point_removes_it() {
+        let mut h = Harness::new();
+        h.click(pos_of(0.22, 62.0), egui::PointerButton::Secondary, 1);
+        let points = h.points();
+        assert_eq!(points.len(), 5, "{points:?}");
+        assert_eq!(h.value("Shape Points"), 5.0);
+        assert!(points.iter().all(|p| p.0 != 0.22), "{points:?}");
+        assert_eq!(points[2], (0.40, 100.0, 0.0), "slots shifted down");
+        assert_eq!(*points.last().unwrap(), (1.0, 40.0, 0.0));
+    }
+
+    #[test]
+    fn dragging_a_point_writes_its_time_and_level() {
+        let mut h = Harness::new();
+        h.drag(pos_of(0.22, 62.0), pos_of(0.30, 50.0));
+        assert_near(h.value("Shape Point 3 Time"), 0.30, "time");
+        assert_near(h.value("Shape Point 3 Level"), 50.0, "level");
+        assert_eq!(h.value("Shape Points"), 6.0);
+        assert!(
+            h.shape().all().all(|c| !c.is_user_controlled()),
+            "released with the mouse button"
+        );
+    }
+
+    /// Dragging the line between two points bends that segment only.
+    #[test]
+    fn dragging_the_line_bends_its_segment() {
+        let mut h = Harness::new();
+        h.drag(pos_of(0.6, 100.0), pos_of(0.6, 80.0));
+        assert_ne!(h.value("Shape Point 4 Tension"), 0.0);
+        let points = h.points();
+        assert_eq!(
+            (points[3].0, points[3].1),
+            (0.40, 100.0),
+            "the point stays put"
+        );
+        assert_eq!(points[4].2, 0.4, "the next segment is untouched");
+    }
+
+    #[test]
+    fn end_points_keep_their_times_and_move_only_in_level() {
+        let mut h = Harness::new();
+        h.drag(pos_of(1.0, 40.0), pos_of(0.8, 70.0));
+        h.drag(pos_of(0.0, 40.0), pos_of(0.1, 20.0));
+        let points = h.points();
+        assert_eq!(points[0].0, 0.0);
+        assert_near(points[0].1, 20.0, "first level");
+        assert_eq!(points[5].0, 1.0);
+        assert_near(points[5].1, 70.0, "last level");
+        assert_eq!(h.value("Shape Point 1 Time"), 0.0);
+        assert_eq!(h.value("Shape Point 6 Time"), 1.0);
+    }
+
+    #[test]
+    fn reset_restores_the_default_shape() {
+        let mut h = Harness::new();
+        h.click(pos_of(0.22, 62.0), egui::PointerButton::Secondary, 1);
+        h.drag(pos_of(0.06, 30.0), pos_of(0.1, 5.0));
+        assert_ne!(h.points(), wummsgeber_core::DEFAULT_SHAPE.to_vec());
+        reset_shape(&h.shape());
+        assert_eq!(h.points(), wummsgeber_core::DEFAULT_SHAPE.to_vec());
+        assert_eq!(h.value("Shape Points"), 6.0);
+    }
+
+    /// `SHAPE_HINT`'s separator must be in egui's bundled font
+    /// (`StyleGuideAndTips.md` section 2).
+    #[test]
+    fn the_hint_separator_has_a_glyph() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        assert!(ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), '·')));
     }
 }

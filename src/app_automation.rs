@@ -444,7 +444,7 @@ impl SlimphonicApp {
             if first_frame {
                 clip.history.push(clip.points.clone());
             }
-            automation_ui::move_point_value_only(clip, point_id, value);
+            automation_ui::move_point_value_only(&mut clip.points, point_id, value);
         }
     }
 
@@ -469,7 +469,7 @@ impl SlimphonicApp {
             if first_frame {
                 clip.history.push(clip.points.clone());
             }
-            automation_ui::bend_segment(clip, left_point_id, delta_y_px, height_px);
+            automation_ui::bend_segment(&mut clip.points, left_point_id, delta_y_px, height_px);
         }
     }
 
@@ -484,7 +484,7 @@ impl SlimphonicApp {
         let deleted = match self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             Some(clip) => {
                 let before = clip.points.clone();
-                let deleted = automation_ui::delete_point(clip, point_id);
+                let deleted = automation_ui::delete_point(&mut clip.points, point_id);
                 if deleted {
                     clip.history.push(before);
                 }
