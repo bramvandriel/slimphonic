@@ -550,7 +550,11 @@ trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted
 through) and `instrument.rs` (the matching `Instrument` trait) are the
 two core plugin-hosting abstractions everything else in this list
 implements — start there for "how does a hosted effect/instrument
-actually plug in" questions. Smaller, single-purpose modules:
+actually plug in" questions. An `EffectControl`'s range and default
+live in a shared `ControlRange` (read through `min()`/`max()`/
+`default()`), so they can change after load and every clone sees it:
+`LadspaEffect::reactivate` rescales `HINT_SAMPLE_RATE` ports this way.
+Smaller, single-purpose modules:
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_input.rs` (a Sample track's external
 input: the `AudioInputBackend`/`InputCapture` traits and the libpulse
