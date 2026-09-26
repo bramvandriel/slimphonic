@@ -340,6 +340,85 @@ pub struct PlacedSampleNote {
     pub natural_length_beats: f32,
 }
 
+/// A placed note or clip's span in song beats, for `SortedNotes`.
+pub trait NoteSpan {
+    fn start_beat(&self) -> f32;
+    fn length_beats(&self) -> f32;
+    /// In `f64`, as `schedule_segment` computes the note-off sample.
+    fn end_beat(&self) -> f64 {
+        self.start_beat() as f64 + self.length_beats() as f64
+    }
+}
+
+impl NoteSpan for PlacedMidiNote {
+    fn start_beat(&self) -> f32 {
+        self.start_beat
+    }
+    fn length_beats(&self) -> f32 {
+        self.length_beats
+    }
+}
+
+impl NoteSpan for PlacedSampleNote {
+    fn start_beat(&self) -> f32 {
+        self.start_beat
+    }
+    fn length_beats(&self) -> f32 {
+        self.length_beats
+    }
+}
+
+/// A track's placed notes as published to the audio thread: sorted by
+/// start (stable, so notes starting together keep the GUI's order), plus
+/// each prefix's latest end, so a block binary-searches the few notes that
+/// can start or still sound in it (`in_segment`) instead of scanning the
+/// whole song. Built on the GUI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SortedNotes<N> {
+    notes: Vec<N>,
+    /// `max_end_beats[i]`: the latest `end_beat` among `notes[..=i]`.
+    max_end_beats: Vec<f64>,
+}
+
+impl<N: NoteSpan> SortedNotes<N> {
+    pub fn new(mut notes: Vec<N>) -> Self {
+        notes.sort_by(|a, b| a.start_beat().total_cmp(&b.start_beat()));
+        let mut latest = f64::NEG_INFINITY;
+        let max_end_beats = notes
+            .iter()
+            .map(|n| {
+                latest = latest.max(n.end_beat());
+                latest
+            })
+            .collect();
+        Self {
+            notes,
+            max_end_beats,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn notes(&self) -> &[N] {
+        &self.notes
+    }
+
+    /// A slice holding every note that can start in `[seg_start, seg_end)`
+    /// or still sound at `seg_start` (samples, at `tempo`/`sr`), plus some
+    /// that do neither, which the caller's own checks skip. Since
+    /// `beats_to_sample` is monotonic, a note before the slice ends before
+    /// `seg_start` (so it neither starts in the segment nor spans it), and
+    /// one after it starts at or past `seg_end`.
+    fn in_segment(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[N] {
+        let lo = self
+            .max_end_beats
+            .partition_point(|&end| beats_to_sample(end, tempo, sr) < seg_start);
+        let hi = self
+            .notes
+            .partition_point(|n| beats_to_sample(n.start_beat() as f64, tempo, sr) < seg_end);
+        self.notes.get(lo..hi).unwrap_or(&[])
+    }
+}
+
 /// The fixed note every sample clip triggers at: the Sampler's root
 /// note (C5/72), so its pitch shift is a no-op.
 const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 72;
@@ -359,10 +438,10 @@ pub struct TrackHandle {
     pub pan_control: crate::effects::EffectControl,
     muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
-    pub midi_notes: Published<Vec<PlacedMidiNote>>,
+    pub midi_notes: Published<SortedNotes<PlacedMidiNote>>,
     /// Placed sample clips (Sample and Recording tracks only; empty
     /// elsewhere).
-    pub sample_notes: Published<Vec<PlacedSampleNote>>,
+    pub sample_notes: Published<SortedNotes<PlacedSampleNote>>,
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
     /// `live_events`.
@@ -522,8 +601,8 @@ impl TrackHandle {
                 crate::DEFAULT_PAN,
             ),
             muted: AtomicBool::new(false),
-            midi_notes: Published::new(Vec::new()),
-            sample_notes: Published::new(Vec::new()),
+            midi_notes: Published::new(SortedNotes::new(Vec::new())),
+            sample_notes: Published::new(SortedNotes::new(Vec::new())),
             instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
@@ -707,11 +786,13 @@ impl TrackHandle {
 
     /// Called every GUI frame; publishes only when the list changed.
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
-        self.midi_notes.publish_if_changed(notes, |a, b| a == b);
+        self.midi_notes
+            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
     }
 
     pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
-        self.sample_notes.publish_if_changed(notes, |a, b| a == b);
+        self.sample_notes
+            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
     }
 
     /// The only place `instrument`/`native_gui` are replaced. The new
@@ -2441,7 +2522,7 @@ fn schedule_segment(
     note_ons.clear();
 
     if let Some(notes) = track.midi_notes.current() {
-        for note in notes.iter() {
+        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
             let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
             let end_sample = beats_to_sample(
                 note.start_beat as f64 + note.length_beats as f64,
@@ -2478,7 +2559,7 @@ fn schedule_segment(
     // note/velocity (see `PlacedSampleNote`) on the bundled Sampler — an
     // always-empty list on any other track kind.
     if let Some(notes) = track.sample_notes.current() {
-        for note in notes.iter() {
+        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
             let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
             let end_sample = beats_to_sample(
                 note.start_beat as f64 + note.length_beats as f64,
@@ -6234,7 +6315,10 @@ mod bus_routing_tests {
         // The publisher's last frame, then a block to install it.
         harness.collect_retired();
         harness.render_into(&mut scratch);
-        assert_eq!(**source.midi_notes.current().unwrap(), notes_for(last));
+        assert_eq!(
+            source.midi_notes.current().unwrap().notes(),
+            notes_for(last)
+        );
         let routes = source.route_targets.current().unwrap();
         assert_eq!(routes.len(), 1);
         assert!(Arc::ptr_eq(&routes[0].0, &bus));
@@ -6332,6 +6416,195 @@ mod bus_routing_tests {
             per_block[3],
             harness.dropouts.snapshot()
         );
+    }
+
+    /// `SortedNotes::in_segment` never drops a note the full scan would
+    /// act on: over random, unsorted, overlapping notes (long, zero-length,
+    /// negative-start) and random segments and tempos, every note that
+    /// starts in the segment or spans its start is in the slice.
+    #[test]
+    fn in_segment_keeps_every_note_the_full_scan_would_consider() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rand = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f32 / (1u64 << 31) as f32
+        };
+        for round in 0..200 {
+            let notes: Vec<PlacedMidiNote> = (0..(1 + round % 60))
+                .map(|_| PlacedMidiNote {
+                    note: 60,
+                    start_beat: rand() * 64.0 - 2.0,
+                    length_beats: match (rand() * 4.0) as u32 {
+                        0 => 0.0,
+                        1 => rand() * 40.0,
+                        _ => rand() * 0.5,
+                    },
+                    velocity: 100,
+                })
+                .collect();
+            let sorted = SortedNotes::new(notes.clone());
+            for _ in 0..50 {
+                let tempo = 40.0 + rand() as f64 * 200.0;
+                let sr = 48_000.0;
+                let seg_start = (rand() as f64 * 70.0 * 60.0 / tempo * sr) as i64 - 4_000;
+                let seg_end = seg_start + 1 + (rand() * 1024.0) as i64;
+                let slice = sorted.in_segment(seg_start, seg_end, tempo, sr);
+                for n in &notes {
+                    let start = beats_to_sample(n.start_beat as f64, tempo, sr);
+                    let end = beats_to_sample(n.end_beat(), tempo, sr);
+                    let onset = start >= seg_start && start < seg_end;
+                    let spans = start < seg_start && end > seg_start;
+                    if onset || spans {
+                        assert!(
+                            slice.contains(n),
+                            "{n:?} missing for [{seg_start}, {seg_end}) at {tempo} bpm"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Notes published out of order still play in time order.
+    #[test]
+    fn unsorted_notes_play_in_order() {
+        let (track, calls) = spy_track(1);
+        track.set_midi_notes(vec![
+            PlacedMidiNote {
+                note: 67,
+                start_beat: 1.0,
+                length_beats: 0.1,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 0.1,
+                velocity: 100,
+            },
+            PlacedMidiNote {
+                note: 64,
+                start_beat: 0.5,
+                length_beats: 0.1,
+                velocity: 100,
+            },
+        ]);
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..200 {
+            harness.render_block();
+        }
+        let ons: Vec<Spied> = notes_and_resets(&calls)
+            .into_iter()
+            .filter(|c| matches!(c, Spied::On(_)))
+            .collect();
+        assert_eq!(ons, vec![Spied::On(60), Spied::On(64), Spied::On(67)]);
+    }
+
+    /// Offline benchmark of the per-block note scan (`schedule_block`),
+    /// run by hand: `cargo test --release bench_note_scan -- --ignored
+    /// --nocapture --test-threads=1`. 20 tracks x 5 000 placed notes (four
+    /// per beat, so the song is 1 250 beats), a 128-frame block walking
+    /// forward through the song, and a do-nothing instrument, so only the
+    /// scan itself is timed. Prints µs per block for all 20 tracks.
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+    fn bench_note_scan() {
+        const TRACKS: u64 = 20;
+        const NOTES: usize = 5_000;
+        const FRAMES: usize = 128;
+        let notes: Vec<PlacedMidiNote> = (0..NOTES)
+            .map(|i| PlacedMidiNote {
+                note: 36 + (i % 48) as u8,
+                start_beat: i as f32 * 0.25,
+                length_beats: 0.2,
+                velocity: 100,
+            })
+            .collect();
+        let tracks: Vec<Arc<TrackHandle>> = (1..=TRACKS)
+            .map(|id| {
+                let track = TrackHandle::new(id);
+                track.set_midi_notes(notes.clone());
+                track
+            })
+            .collect();
+        crate::lock::as_audio_thread(|| {
+            for track in &tracks {
+                track.refresh_published();
+            }
+            let mut instrument = ConstantInstrument;
+            let mut note_offs = Vec::with_capacity(NOTES_RESERVED);
+            let mut note_ons = Vec::with_capacity(NOTES_RESERVED);
+            let mut base: i64 = 0;
+            let mut block = |base: &mut i64| {
+                for track in &tracks {
+                    schedule_block(
+                        track,
+                        &mut instrument,
+                        &mut note_offs,
+                        &mut note_ons,
+                        *base,
+                        FRAMES,
+                        None,
+                        120.0,
+                        48_000.0,
+                    );
+                }
+                *base += FRAMES as i64;
+            };
+            // The previous full scan's per-note work (both conversions, the
+            // onset/span tests, `is_note_active`), over every note, as the
+            // interleaved reference: the old code can't be built into the
+            // same process otherwise.
+            let mut full_base: i64 = 0;
+            let full_scan = |base: &mut i64| {
+                let mut hits = 0usize;
+                let seg_end = *base + FRAMES as i64;
+                for track in &tracks {
+                    let notes = track.midi_notes.current().expect("published");
+                    for n in notes.notes() {
+                        let start = beats_to_sample(n.start_beat as f64, 120.0, 48_000.0);
+                        let end = beats_to_sample(n.end_beat(), 120.0, 48_000.0);
+                        let onset = start >= *base && start < seg_end;
+                        let spans = start < *base && end > *base && !track.is_note_active(n.note);
+                        hits += (onset || spans) as usize;
+                    }
+                }
+                *base += FRAMES as i64;
+                std::hint::black_box(hits);
+            };
+            for _ in 0..200 {
+                block(&mut base);
+                full_scan(&mut full_base);
+            }
+            const BATCH: usize = 2_000;
+            let mut new_us = Vec::new();
+            let mut full_us = Vec::new();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                for _ in 0..BATCH {
+                    block(&mut base);
+                }
+                new_us.push(start.elapsed().as_secs_f64() * 1e6 / BATCH as f64);
+                let start = std::time::Instant::now();
+                for _ in 0..BATCH {
+                    full_scan(&mut full_base);
+                }
+                full_us.push(start.elapsed().as_secs_f64() * 1e6 / BATCH as f64);
+            }
+            new_us.sort_by(|a, b| a.total_cmp(b));
+            full_us.sort_by(|a, b| a.total_cmp(b));
+            let budget_us = FRAMES as f64 / 48_000.0 * 1e6;
+            println!(
+                "[bench] note scan, {TRACKS} tracks x {NOTES} notes, µs per {FRAMES}-frame block \
+                 (median of 7 x {BATCH}; {budget_us:.0} µs budget): schedule_block {:.2} \
+                 ({:.2} %) | full-scan reference {:.2} ({:.2} %)",
+                new_us[3],
+                new_us[3] / budget_us * 100.0,
+                full_us[3],
+                full_us[3] / budget_us * 100.0,
+            );
+        });
     }
 }
 
