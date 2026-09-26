@@ -100,9 +100,10 @@ impl Collision {
         };
         let stiffness = self.stiffness * scale;
         let (g, hc) = if eta > 0.0 && stiffness > 0.0 {
-            let g =
-                (stiffness * (self.alpha + 1.0) / 2.0).sqrt() * eta.powf((self.alpha - 1.0) / 2.0);
-            let hc = self.hunt_crossley * stiffness * eta.powf(self.alpha) / span;
+            // One powf (plan 26 item 11): eta^alpha = (eta^((a-1)/2))^2 eta.
+            let root = eta.powf((self.alpha - 1.0) / 2.0);
+            let g = (stiffness * (self.alpha + 1.0) / 2.0).sqrt() * root;
+            let hc = self.hunt_crossley * stiffness * root * root * eta / span;
             (g, hc)
         } else {
             (0.0, 0.0)

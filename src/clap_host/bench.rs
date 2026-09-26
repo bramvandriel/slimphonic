@@ -854,6 +854,8 @@ const LUTHIER_SCENARIOS: &[LuthierScenario] = &[
     ("one pluck + tail", &[], one_pluck),
     ("plucks", &[], plucks),
     ("arpeggio, Sustain on", &[("Sustain", 1.0)], arpeggio),
+    ("plucks High", &[("Tier", 1.0)], plucks),
+    ("hammers High", &[("Tier", 1.0), ("Exciter", 2.0)], plucks),
     ("16 held Eco", &[("Damping", 30.0)], chord16),
     ("16 held High", &[("Damping", 30.0), ("Tier", 1.0)], chord16),
     ("8 held Damping moving", &[], chord8_damping),

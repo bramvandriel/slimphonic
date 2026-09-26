@@ -54,6 +54,8 @@ pub struct Damper {
     goal: f64,
     contact: Collision,
     pressed: bool,
+    /// The holding spring's angular frequency sqrt(k / m), fixed per note.
+    omega: f64,
 }
 
 impl Damper {
@@ -69,6 +71,7 @@ impl Damper {
             goal: LIFT_GAP,
             contact,
             pressed: false,
+            omega: (HOLD_STIFFNESS / p.mass).sqrt(),
         }
     }
 
@@ -92,7 +95,7 @@ impl Damper {
         self.anchor += step;
         let anchor_velocity = step / k;
         let m = self.p.mass;
-        let omega = (HOLD_STIFFNESS / m).sqrt();
+        let omega = self.omega;
         let v = (self.y - self.y_prev) / k;
         // The pad follows the anchor through a critically damped spring.
         let spring =
