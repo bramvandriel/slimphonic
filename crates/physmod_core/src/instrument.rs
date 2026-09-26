@@ -104,6 +104,13 @@ const BOW_FORCE_CEILING: f64 = 3.0;
 const BOW_QUIET_BELOW: f64 = 0.2;
 const BOW_QUIET_HIGH: f64 = 0.5;
 
+/// The governor's time constant, and the range of its load factor: it
+/// tracks a 7x clock swing (plan 26) without one preempted block
+/// (a page fault, the OS) throwing it far.
+const GOVERNOR_S: f64 = 0.2;
+const LOAD_RANGE: (f64, f64) = (0.5, 8.0);
+/// Held voices are shed once the measured load passes the budget by this.
+const OVERLOAD_MARGIN: f64 = 1.25;
 /// A background pitch move retunes the bank over this many sub-blocks.
 const BG_RETUNE_SUB_BLOCKS: usize = 8;
 /// The pedal thump's peak force into the body (N) at the default
@@ -439,6 +446,8 @@ pub struct Readouts {
     /// Stolen voices cut short because every spare slot was still fading
     /// (a pile-up of more than POLYPHONY note-ons within 5 ms).
     pub hard_cuts: u32,
+    /// Held voices the governor faded out under a sustained overload.
+    pub overload_steals: u32,
 }
 
 /// Per-voice state the instrument keeps beside the engine's.
@@ -501,6 +510,13 @@ pub struct Instrument {
     asleep: bool,
     /// The output's peak since the instance woke.
     peak_since_wake: f64,
+    /// The measured-time governor (plan 26 item 8): on in the plugin,
+    /// off by default so offline renders stay reproducible. `load` is
+    /// the EMA of measured / priced time per sample; the budget stealing
+    /// and the cap judge by is divided by it.
+    governor: bool,
+    load: f64,
+    govern_skip: bool,
     /// Some bowed voice may be sounding (skips the hair-noise loop).
     bowing: bool,
     /// The Bow knobs as last handed to the held bows.
@@ -595,6 +611,9 @@ impl Instrument {
             bow_noise: [BowNoise::new(sample_rate); MAX_VOICES],
             asleep: false,
             peak_since_wake: 0.0,
+            governor: false,
+            load: 1.0,
+            govern_skip: true,
             bowing: false,
             bow_knobs: [params.get(params::BOW_FORCE), params.get(params::BOW_SPEED)],
             tuning: 0.0,
@@ -655,7 +674,9 @@ impl Instrument {
     /// (so a render from here is reproducible, test 8). `_max_block` is
     /// accepted for the plugin API: nothing here is sized by it.
     pub fn activate(&mut self, sample_rate: f64, _max_block: usize) {
+        let governor = self.governor;
         *self = Self::build(sample_rate.max(8_000.0), self.params);
+        self.governor = governor;
         self.snap_smoothing();
         self.readouts.voice_cap = self.voice_cap();
     }
@@ -669,6 +690,54 @@ impl Instrument {
 
     fn budget_ns(&self) -> f64 {
         cost::budget_ns(self.params.get(params::BUDGET), self.sample_rate)
+    }
+
+    /// The budget in cost.rs prices: the real one over the measured load
+    /// (1 without the governor).
+    fn effective_budget(&self) -> f64 {
+        self.budget_ns() / self.load
+    }
+
+    /// Turns the measured-time governor on or off (plan 26 item 8). On,
+    /// every block's `process` time per sample is compared with what its
+    /// voices are priced at, and a slow clock (or a dear patch cost.rs
+    /// underprices) shrinks the budget stealing judges by. Its steals
+    /// depend on the machine's timing, so a render is no longer
+    /// bit-reproducible: the plugin turns it on, offline tests leave it.
+    pub fn set_governor(&mut self, on: bool) {
+        self.governor = on;
+        if !on {
+            self.load = 1.0;
+        }
+    }
+
+    /// The governor's measured / priced load (1 when off).
+    pub fn load_factor(&self) -> f64 {
+        self.load
+    }
+
+    /// Folds one block's measured time (ns per sample over `frames`) into
+    /// the load: an EMA over `GOVERNOR_S`, each block's ratio clamped.
+    #[doc(hidden)]
+    pub fn govern(&mut self, measured_ns: f64, frames: usize) {
+        let priced = self.budget_used() + self.fading_ns();
+        if !measured_ns.is_finite() || priced <= 0.0 || frames == 0 {
+            return;
+        }
+        let ratio = (measured_ns / priced).clamp(LOAD_RANGE.0, LOAD_RANGE.1);
+        let a = 1.0 - (-(frames as f64) / (GOVERNOR_S * self.sample_rate)).exp();
+        self.load = (self.load + a * (ratio - self.load)).clamp(LOAD_RANGE.0, LOAD_RANGE.1);
+        // A sustained overload (held notes on a clock that dropped) sheds
+        // the oldest voice, one per block, released ones first; note-ons
+        // already steal to stay inside, so this only fires past a margin.
+        if self.budget_used() > OVERLOAD_MARGIN * self.effective_budget()
+            && self.live_voices().count() > 1
+        {
+            if let Some(v) = self.steal_candidate() {
+                self.engine.fade_voice(v);
+                self.readouts.overload_steals += 1;
+            }
+        }
     }
 
     /// What one note of the current patch costs (ns per host sample): at
@@ -881,7 +950,7 @@ impl Instrument {
     /// How many voices of the current patch the budget holds at this rate
     /// (at least the one that always plays, at most POLYPHONY).
     fn voice_cap(&self) -> usize {
-        let room = (self.budget_ns() - self.network_ns()) / self.patch_price();
+        let room = (self.effective_budget() - self.network_ns()) / self.patch_price();
         (room.floor().max(1.0) as usize).min(POLYPHONY)
     }
 
@@ -1799,7 +1868,7 @@ impl Instrument {
         }
         self.last_x = extras.bridge_x;
         let price = self.price_at(key);
-        let budget = self.budget_ns();
+        let budget = self.effective_budget();
         while self.live_voices().count() >= POLYPHONY
             || (self.live_voices().count() > 0 && self.budget_used() + price > budget)
         {
@@ -2090,6 +2159,7 @@ impl Instrument {
             }
             self.wake();
         }
+        let started = self.governor.then(std::time::Instant::now);
         let mut block_peak = 0.0f64;
         // Unstable sort never allocates; seq makes the order total.
         self.events.sort_unstable_by_key(|e| (e.frame, e.seq));
@@ -2124,10 +2194,18 @@ impl Instrument {
         self.background.flush_denormals();
         self.readouts.voices = self.live_voices().count();
         self.readouts.voice_cap = self.voice_cap();
-        // The bar shows the load, fading voices included; stealing
-        // judges live voices only (a fading one frees itself within 5 ms,
-        // and counting it there made each note-on steal one more).
-        self.readouts.budget_used_ns = self.budget_used() + self.fading_ns();
+        if let Some(started) = started {
+            // The first block after waking runs cold (caches): skip it.
+            if !std::mem::take(&mut self.govern_skip) && len > 0 {
+                let ns = started.elapsed().as_nanos() as f64 / len as f64;
+                self.govern(ns, len);
+            }
+        }
+        // The bar shows the load, fading voices included, as measured;
+        // stealing judges live voices only (a fading one frees itself
+        // within 5 ms, and counting it there made each note-on steal one
+        // more).
+        self.readouts.budget_used_ns = (self.budget_used() + self.fading_ns()) * self.load;
         self.readouts.budget_ns = self.budget_ns();
         self.readouts.engine = self.engine.stats();
         self.maybe_sleep(block_peak);
@@ -2154,6 +2232,7 @@ impl Instrument {
             self.mic.reset();
             self.asleep = true;
             self.peak_since_wake = 0.0;
+            self.govern_skip = true;
         }
     }
 

@@ -216,7 +216,10 @@ impl AudioState {
 type Plugin = Instance<Shared, AudioState>;
 
 fn new_instance(host: *const ClapHost) -> Plugin {
-    let instrument = Instrument::new();
+    let mut instrument = Instrument::new();
+    // Stealing judges measured time, not only cost.rs's prices (plan 26
+    // item 8): the laptop's clock swings 7x with power profile and heat.
+    instrument.set_governor(true);
     Instance::new(
         host,
         Shared {

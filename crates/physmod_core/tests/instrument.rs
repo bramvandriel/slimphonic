@@ -1049,3 +1049,87 @@ fn a_silent_instance_sleeps_and_wakes_like_new() {
         "woke differently: {diff}"
     );
 }
+
+/// Plan 26 item 8: the measured-time governor. Fed blocks measured at 3x
+/// what cost.rs prices, the load settles near 3, the voice cap shrinks
+/// about 3x and a note-on steals to stay inside the budget in real time;
+/// fed 1x, nothing changes. Off (the default), the cap is the prices'.
+#[test]
+fn the_governor_steals_by_measured_time() {
+    let setup = || {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::DAMPING, 30.0);
+        inst.activate(FS, 256);
+        inst.set_governor(true);
+        for key in 40u8..52 {
+            inst.note_on(key, V100, 0);
+        }
+        render(&mut inst, 256);
+        inst
+    };
+    let mut slow = setup();
+    let cap_before = slow.readouts().voice_cap;
+    let priced = slow.readouts().budget_used_ns / slow.load_factor();
+    for _ in 0..200 {
+        slow.govern(3.0 * priced, 256);
+    }
+    render(&mut slow, 256);
+    let r = slow.readouts();
+    println!(
+        "load {:.2}: cap {cap_before} -> {}, voices {}",
+        slow.load_factor(),
+        r.voice_cap,
+        r.voices
+    );
+    assert!((slow.load_factor() - 3.0).abs() < 0.1);
+    assert!(
+        r.voice_cap * 2 < cap_before,
+        "{} vs {cap_before}",
+        r.voice_cap
+    );
+    slow.note_on(80, V100, 0);
+    render(&mut slow, 256);
+    assert!(slow.readouts().voices <= slow.readouts().voice_cap.max(1));
+
+    let mut fine = setup();
+    for _ in 0..200 {
+        fine.govern(priced, 256);
+    }
+    assert!((fine.load_factor() - 1.0).abs() < 0.05);
+    assert_eq!(fine.readouts().voice_cap, cap_before);
+}
+
+/// Plan 26 item 8: under a sustained measured overload the governor
+/// sheds held voices (fading, oldest first) until the rest fit, one per
+/// block, and counts them.
+#[test]
+fn the_governor_sheds_voices_under_a_sustained_overload() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::DAMPING, 30.0);
+    inst.activate(FS, 256);
+    for key in 40u8..52 {
+        inst.note_on(key, V100, 0);
+    }
+    render(&mut inst, 256);
+    let priced = inst.readouts().budget_used_ns;
+    inst.set_governor(true);
+    for _ in 0..400 {
+        let now = inst.readouts().budget_used_ns / inst.load_factor();
+        // The clock is 4x slower than the table: whatever sounds costs 4x.
+        inst.govern(4.0 * now.max(1.0), 256);
+        render(&mut inst, 256);
+    }
+    let r = inst.readouts();
+    println!(
+        "priced {priced:.0} ns; load {:.2}: {} voices left, {} shed, used {:.0}/{:.0} ns",
+        inst.load_factor(),
+        r.voices,
+        r.overload_steals,
+        r.budget_used_ns,
+        r.budget_ns
+    );
+    assert!(r.overload_steals > 0 && r.voices < 12 && r.voices >= 1);
+    assert!(r.budget_used_ns <= 1.25 * r.budget_ns || r.voices == 1);
+}

@@ -128,7 +128,9 @@ pub const TIER_LABELS: &[&str] = &["Eco", "High"];
 /// First id of the global strip's Workshop tier.
 pub const GLOBAL_WORKSHOP: u32 = 20;
 /// The CPU budget: ns of audio-thread time per host sample at 48 kHz
-/// (plan 21.1), the same share of a core at any host rate.
+/// (plan 21.1), the same share of a core at any host rate. At most 4000
+/// (~19 % of a core; plan 26 item 8 lowered it from 6000, which never
+/// fired a steal under a real overload).
 pub const BUDGET: u32 = GLOBAL_WORKSHOP;
 
 /// How many excited strings a note plays (plan 19.11: a piano's unison,
@@ -855,7 +857,7 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(
         BUDGET,
         "Budget",
-        (300.0, 6_000.0),
+        (300.0, 4_000.0),
         crate::cost::DEFAULT_BUDGET_NS_AT_48K,
         "ns",
         true,

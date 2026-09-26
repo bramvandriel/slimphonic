@@ -47,6 +47,23 @@ fn bench_instrument_costs() {
     let pluck16 = ns_per_sample(&sustain, &chord);
     let idle = one - (pluck16 - one) / 15.0;
     println!("asleep {:.0} ns/sample", ns_per_sample(&sustain, &[]));
+    // What the measured-time governor makes of the table right now.
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::DAMPING, 30.0);
+    inst.set_param_now(params::TIER, 1.0);
+    inst.activate(FS, 256);
+    inst.set_governor(true);
+    for &k in &chord {
+        inst.note_on(k, 0.8, 0);
+    }
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    for _ in 0..(2.0 * FS / 256.0) as usize {
+        inst.process(&mut l, &mut r);
+    }
+    println!(
+        "governor on 16 High plucks: measured / priced {:.2}",
+        inst.load_factor()
+    );
     let low8 = ns_per_sample(&sustain, &[28, 29, 30, 31, 32, 33, 34, 35]);
     let high8 = ns_per_sample(&sustain, &[84, 85, 86, 87, 88, 89, 90, 91]);
     // Eco is the default tier (Bram #2); High adds the second
