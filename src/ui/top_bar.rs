@@ -592,27 +592,36 @@ impl SlimphonicApp {
         readings
     }
 
-    /// "⚠ N" next to the CPU light while any `DropoutCounters` counter is
-    /// non-zero (see `audio::dropout_total` for what N sums); hover for the
-    /// breakdown, click to reset.
-    fn draw_dropout_indicator(&self, ui: &mut egui::Ui) {
+    /// The CPU popup's dropout section: every `DropoutCounters` counter
+    /// since the last reset (see `audio::dropout_total` for what the total
+    /// sums), plus a Reset button.
+    fn draw_dropout_section(&self, ui: &mut egui::Ui) {
         let Some(audio) = &self.audio else { return };
         let snapshot = audio.dropouts().snapshot();
+        let total = audio::dropout_total(&snapshot);
+        ui.horizontal(|ui| {
+            ui.strong("Audio dropouts");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Reset").clicked() {
+                    audio.dropouts().reset();
+                }
+            });
+        });
         if snapshot.iter().all(|(_, n)| *n == 0) {
+            ui.weak("None since the last reset.");
             return;
         }
-        let text = egui::RichText::new(format!("⚠ {}", audio::dropout_total(&snapshot)))
-            .color(ui.visuals().warn_fg_color);
-        let mut hover = String::from("Audio dropouts since the last reset:");
+        ui.label(
+            egui::RichText::new(format!("{total} since the last reset"))
+                .color(ui.visuals().warn_fg_color),
+        );
         for (name, n) in snapshot {
-            hover.push_str(&format!("\n{name}: {n}"));
-        }
-        hover.push_str("\n\nClick to reset.");
-        let response = ui
-            .add(egui::Label::new(text).sense(egui::Sense::click()))
-            .on_hover_text(hover);
-        if response.clicked() {
-            audio.dropouts().reset();
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(n.to_string());
+                });
+            });
         }
     }
 
@@ -632,9 +641,23 @@ impl SlimphonicApp {
         let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
         let cpu_overloaded = held_cpu_load >= 100.0;
 
-        let button = ui
-            .button("CPU")
-            .on_hover_text("Click to break this down by plugin");
+        // With the dropout details inside the popup, the button itself is
+        // the only hint on the Top menu that something was lost.
+        let has_dropouts = self
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.dropouts().snapshot().iter().any(|(_, n)| *n > 0));
+        let label = if has_dropouts {
+            egui::RichText::new("CPU ⚠").color(ui.visuals().warn_fg_color)
+        } else {
+            egui::RichText::new("CPU")
+        };
+        let hover = if has_dropouts {
+            "Audio dropouts occurred; click for details and the load per plugin"
+        } else {
+            "Click to break this down by plugin"
+        };
+        let button = ui.button(label).on_hover_text(hover);
         if button.clicked() {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));
             ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -653,7 +676,6 @@ impl SlimphonicApp {
             cpu_overloaded,
         )
         .on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
-        self.draw_dropout_indicator(ui);
 
         let is_open = ui.memory(|m| m.is_popup_open(popup_id));
         egui::popup::popup_below_widget(
@@ -668,7 +690,6 @@ impl SlimphonicApp {
                 let readings = self.take_plugin_cpu_peaks();
                 if readings.is_empty() {
                     ui.weak("No plugins loaded.");
-                    return;
                 }
                 let mut rows: Vec<(String, f32)> = readings
                     .into_iter()
@@ -702,6 +723,8 @@ impl SlimphonicApp {
                             });
                         }
                     });
+                ui.separator();
+                self.draw_dropout_section(ui);
             },
         );
         // Keep each row's `PeakHold` decaying while the popup is open.
