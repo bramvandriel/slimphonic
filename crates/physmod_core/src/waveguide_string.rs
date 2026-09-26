@@ -45,6 +45,12 @@ fn chain_delay(a: f64, w: f64) -> f64 {
     DISPERSION_SECTIONS as f64 * FirstOrderAllpass::phase_delay(a, w)
 }
 
+/// `FirstOrderAllpass::phase_delay` from `w`'s sine and cosine, so the
+/// loop's filters share one `sin_cos`.
+fn allpass_delay(a: f64, w: f64, (s, c): (f64, f64)) -> f64 {
+    -(f64::atan2(-s, a + c) - f64::atan2(-a * s, 1.0 + a * c)) / w
+}
+
 /// The dispersion chain's coefficient: its extra delay at `w1` over `wm`
 /// is `needed`, and its delay at `w1` stays within `budget`. The delay
 /// difference rises monotonically as `a` falls from 0, so a safeguarded
@@ -233,6 +239,10 @@ pub struct WaveguideString {
     match_partial: f64,
     a_disp: f64,
     lines: f64,
+    /// Cached at design time for the per-sub-block retunes (plan 26
+    /// item 7): the dispersion chain's delay and `lines_needed` at w1.
+    chain_w1: f64,
+    lines_w1: f64,
     /// Gains on the writes into each segment's lines: rho^s for a
     /// per-sample fade factor rho (1 except while fading).
     damping: [f32; SEGMENTS],
@@ -276,6 +286,8 @@ impl WaveguideString {
             match_partial: MATCH_PARTIAL,
             a_disp: 0.0,
             lines: 4.0,
+            chain_w1: 0.0,
+            lines_w1: 4.0,
             damping: [1.0; SEGMENTS],
             nut_delta: 0.0,
             pitch_ratio: 1.0,
@@ -352,6 +364,8 @@ impl WaveguideString {
             needed - lines,
             w1,
         ) as f32);
+        self.chain_w1 = chain_delay(a_disp, w1);
+        self.lines_w1 = self.lines_needed(w1);
 
         // Place the contacts: each on its own sample of the half loop.
         let half = (lines / 2.0) as usize;
@@ -452,12 +466,11 @@ impl WaveguideString {
         self.loss.a = new.a;
         self.loss.storage = new.storage;
         let w1 = self.w1;
-        let needed = 2.0 * PI / w1
-            - chain_delay(self.a_disp, w1)
-            - LossFilter::phase_delay(new.a as f64, w1);
+        let needed = 2.0 * PI / w1 - self.chain_w1 - LossFilter::phase_delay(new.a as f64, w1);
         let fraction = (needed - self.lines).max(0.05);
         self.tuning
             .set_coefficient(FirstOrderAllpass::coefficient_for_phase_delay(fraction, w1) as f32);
+        self.lines_w1 = self.lines_needed(w1);
         // The nut-side delay for a held pitch change depends on the
         // filters just redesigned.
         if self.pitch_ratio != 1.0 {
@@ -487,10 +500,12 @@ impl WaveguideString {
     /// The loop's delay at `w` (rad/sample) that the lines must supply:
     /// one period minus the nut filters' phase delays there.
     fn lines_needed(&self, w: f64) -> f64 {
+        let sc = w.sin_cos();
+        let a_loss = self.loss.a as f64;
         2.0 * PI / w
-            - chain_delay(self.a_disp, w)
-            - LossFilter::phase_delay(self.loss.a as f64, w)
-            - FirstOrderAllpass::phase_delay(self.tuning.coefficient() as f64, w)
+            - DISPERSION_SECTIONS as f64 * allpass_delay(self.a_disp, w, sc)
+            - f64::atan2(-a_loss * sc.0, 1.0 + a_loss * sc.1) / w
+            - allpass_delay(self.tuning.coefficient() as f64, w, sc)
     }
 
     /// Retunes a held note to `ratio` times its note-on pitch (a bend,
@@ -503,7 +518,7 @@ impl WaveguideString {
     pub fn set_pitch_ratio(&mut self, ratio: f64) -> bool {
         let ratio = if ratio.is_finite() { ratio } else { 1.0 };
         let w = (self.w1 * ratio).clamp(1e-4, 0.9 * PI);
-        let wanted = self.lines_needed(w) - self.lines_needed(self.w1);
+        let wanted = self.lines_needed(w) - self.lines_w1;
         let nut_side = self.s[self.count];
         let lowest = 2.0 - nut_side as f64;
         let highest = (units::max_string_samples(1.0 / self.k) - 3 - nut_side) as f64;
