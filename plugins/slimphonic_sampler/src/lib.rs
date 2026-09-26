@@ -12,7 +12,10 @@
 //! block. A new sample is decoded on the main thread (`state_load`) and
 //! handed to `process` through an `rt_handoff::Mailbox`; the replaced one
 //! comes back to `on_main_thread` to be freed, so `process` never
-//! allocates or frees for it (see `PluginInstance`).
+//! allocates or frees for it (see `PluginInstance`). Whole-sample work
+//! (the edit toggles' rescan, the cubic path's band-limited copies) runs
+//! on a per-instance `sampler-derive` worker thread and reaches `process`
+//! through a second `Mailbox` (see `DeriveShared`).
 //! `clap.note-ports`/`clap.voice-info` are implemented honestly even
 //! though Slimphonic's host only partly exercises them.
 
@@ -26,8 +29,8 @@ use sample_asset::{
 };
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 
@@ -273,23 +276,82 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
 }
 
-// Cubic anti-aliasing pre-pass cache
+// Derived data: built off the audio thread by the `sampler-derive` worker
 
-/// Cutoff quantization before comparing against the cache, so a
-/// microscopic pitch wobble doesn't rebuild it.
-const CUTOFF_QUANTIZE_HZ: f32 = 10.0;
+/// The anti-aliasing cutoff is quantized to 1/6-octave steps above this
+/// floor, so the worker rebuilds about every two semitones of the highest
+/// playing note, not on every pitch wobble.
+const CUTOFF_FLOOR_HZ: f32 = 20.0;
+const CUTOFF_STEPS_PER_OCTAVE: f32 = 6.0;
 
-/// See `PluginInstance::band_limit_cache`. A filtered finite copy of
-/// each channel's edit-applied signal, built via `SampleAssetChannel`
-/// (never a looping source) and wrapped in an edit-free `SampleAsset`
-/// so `LoopedSampleSource` loops over the filtered data with the same
-/// frame indices.
-struct BandLimitCache {
-    asset_generation: u64,
-    edits: SampleEdits,
+/// `cutoff_hz` rounded *down* to the 1/6-octave grid: the filter never
+/// passes more than the exact cutoff would, so it never under-filters.
+fn quantize_cutoff_down(cutoff_hz: f32) -> f32 {
+    let cutoff_hz = cutoff_hz.max(CUTOFF_FLOOR_HZ);
+    let steps = ((cutoff_hz / CUTOFF_FLOOR_HZ).log2() * CUTOFF_STEPS_PER_OCTAVE).floor();
+    (CUTOFF_FLOOR_HZ * (steps / CUTOFF_STEPS_PER_OCTAVE).exp2()).min(cutoff_hz)
+}
+
+/// The edit toggles a derived asset is built for (the cached DC offset
+/// and normalize gain excluded: those follow from the toggles).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EditToggles {
+    reverse: bool,
+    swap_stereo: bool,
+    remove_dc_offset: bool,
+    normalize: Option<NormalizeMode>,
+}
+
+impl EditToggles {
+    fn of(edits: &SampleEdits) -> Self {
+        Self {
+            reverse: edits.reverse,
+            swap_stereo: edits.swap_stereo,
+            remove_dc_offset: edits.remove_dc_offset,
+            normalize: edits.normalize,
+        }
+    }
+
+    /// Sets `asset`'s edits to these toggles and recomputes its caches (a
+    /// whole-sample scan, so never on the audio thread); a no-op if they
+    /// already match.
+    fn apply(self, asset: &mut SampleAsset) {
+        if EditToggles::of(&asset.edits) == self {
+            return;
+        }
+        asset.edits.reverse = self.reverse;
+        asset.edits.swap_stereo = self.swap_stereo;
+        asset.edits.remove_dc_offset = self.remove_dc_offset;
+        asset.edits.normalize = self.normalize;
+        asset.recompute_caches();
+    }
+}
+
+/// What `process` asks the worker for: the asset `generation` to build
+/// from, the edit toggles, and the band-limit cutoff (`None`: no filtered
+/// copies). Never carries the asset itself: see `DeriveShared::source`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DeriveRequest {
+    generation: u64,
+    toggles: EditToggles,
+    cutoff_hz: Option<f32>,
+}
+
+/// Filtered finite copies of each channel of the edit-applied signal,
+/// each wrapped in an edit-free mono `SampleAsset` so `LoopedSampleSource`
+/// loops over the filtered data with the same frame indices.
+struct BandLimited {
     cutoff_hz: f32,
-    filtered_l: SampleAsset,
-    filtered_r: SampleAsset,
+    left: SampleAsset,
+    right: SampleAsset,
+}
+
+/// A finished build, handed to `process` through `DeriveShared::results`.
+struct Derived {
+    request: DeriveRequest,
+    /// The edit-applied asset, caches computed.
+    asset: SampleAsset,
+    band: Option<BandLimited>,
 }
 
 fn build_band_limited_asset(
@@ -303,40 +365,100 @@ fn build_band_limited_asset(
     SampleAsset::new(1, asset.sample_rate, filtered)
 }
 
-/// Rebuilds `*cache` if stale, then returns `(filtered_l, filtered_r)`.
-/// A free function over separate `cache`/`asset` parameters so a caller
-/// can hold a disjoint `&mut inst.voice_pool` borrow afterwards.
-fn ensure_band_limit_cache<'a>(
-    cache: &'a mut Option<BandLimitCache>,
-    asset: &SampleAsset,
-    asset_generation: u64,
-    cutoff_hz: f32,
-    right_channel: usize,
-) -> (&'a SampleAsset, &'a SampleAsset) {
-    let quantized_cutoff = (cutoff_hz / CUTOFF_QUANTIZE_HZ).round() * CUTOFF_QUANTIZE_HZ;
-    let stale = match cache.as_ref() {
-        Some(c) => {
-            c.asset_generation != asset_generation
-                || c.edits != asset.edits
-                || (c.cutoff_hz - quantized_cutoff).abs() > f32::EPSILON
+/// The worker's whole job for one request: O(sample length), off the
+/// audio thread.
+fn build_derived(request: DeriveRequest, source: &SampleAsset) -> Derived {
+    let mut asset = source.clone();
+    request.toggles.apply(&mut asset);
+    let band = request.cutoff_hz.map(|cutoff_hz| {
+        let right = if asset.channels >= 2 { 1 } else { 0 };
+        let rate = asset.sample_rate as f32;
+        BandLimited {
+            cutoff_hz,
+            left: build_band_limited_asset(&asset, 0, cutoff_hz, rate),
+            right: build_band_limited_asset(&asset, right, cutoff_hz, rate),
         }
-        None => true,
-    };
-    if stale {
-        let sample_rate = asset.sample_rate as f32;
-        let filtered_l = build_band_limited_asset(asset, 0, quantized_cutoff, sample_rate);
-        let filtered_r =
-            build_band_limited_asset(asset, right_channel, quantized_cutoff, sample_rate);
-        *cache = Some(BandLimitCache {
-            asset_generation,
-            edits: asset.edits,
-            cutoff_hz: quantized_cutoff,
-            filtered_l,
-            filtered_r,
-        });
+    });
+    Derived {
+        request,
+        asset,
+        band,
     }
-    let c = cache.as_ref().unwrap();
-    (&c.filtered_l, &c.filtered_r)
+}
+
+/// A mutex lock that shrugs off poisoning, as the host's `LockIgnorePoison`.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the audio thread, the worker and the main thread share for
+/// derived data.
+///
+/// Ownership of the raw asset (`Arc<SampleAsset>`), so the audio thread
+/// never runs its final drop:
+/// - `offer_asset` (main thread) creates it and makes two clones: one for
+///   `process`, inside the `SamplerSwap`; one for the worker, in `source`.
+/// - `process`'s clone leaves only by being swapped back into the
+///   `SamplerSwap` it retires, which the main thread frees.
+/// - `source` is replaced only by the main thread; the worker's own
+///   temporary clones drop on the worker.
+struct DeriveShared {
+    /// The latest request. `process` only `try_lock`s it (a miss retries
+    /// next block); the worker holds it only to copy the request out.
+    request: Mutex<Option<DeriveRequest>>,
+    /// The raw asset of the latest generation. Main thread and worker only.
+    source: Mutex<Option<(u64, Arc<SampleAsset>)>>,
+    /// Worker to `process`. The worker also frees what `process` retires
+    /// (`collect_retired` before each build and before parking).
+    results: Mailbox<Derived>,
+    shutdown: AtomicBool,
+}
+
+/// Builds `process` installed, so a test can prove they arrive.
+#[cfg(test)]
+static INSTALLED_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// Worker threads alive, so a test can prove `destroy` joins its own.
+#[cfg(test)]
+static LIVE_WORKERS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The `sampler-derive` thread: parks while idle; `process` unparks it
+/// after leaving a new request, `destroy` after setting `shutdown`.
+fn derive_worker(shared: Arc<DeriveShared>) {
+    #[cfg(test)]
+    LIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+    loop {
+        shared.results.collect_retired();
+        if shared.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(request) = lock(&shared.request).take() else {
+            std::thread::park();
+            continue;
+        };
+        let source = lock(&shared.source).clone();
+        match source {
+            Some((generation, asset)) if generation == request.generation => {
+                let derived = build_derived(request, &asset);
+                shared.results.offer(Box::new(derived));
+            }
+            // Stale: a newer asset is on its way, and `process` asks again
+            // once it has installed it.
+            Some((generation, _)) if generation > request.generation => {}
+            // The asset for this generation isn't published yet (it always
+            // is before its swap is offered, so this is only a safety net).
+            _ => {
+                let mut slot = lock(&shared.request);
+                if slot.is_none() {
+                    *slot = Some(request);
+                }
+                drop(slot);
+                std::thread::park_timeout(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    #[cfg(test)]
+    LIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
 }
 
 // Plugin state
@@ -467,26 +589,14 @@ impl Params {
         }
     }
 
-    /// Applies the edit-toggle params to `asset.edits` and recomputes its
-    /// caches; the rescan only runs when something changed. Used on a new
-    /// sample before it is handed to `process`, and by `process` itself.
-    fn apply_edits(&self, asset: &mut SampleAsset) {
-        let reverse = self.reverse.get() >= 0.5;
-        let swap_stereo = self.swap_stereo.get() >= 0.5;
-        let remove_dc_offset = self.remove_dc.get() >= 0.5;
-        let normalize = normalize_mode_from_param(self.normalize_mode.get());
-        let unchanged = asset.edits.reverse == reverse
-            && asset.edits.swap_stereo == swap_stereo
-            && asset.edits.remove_dc_offset == remove_dc_offset
-            && asset.edits.normalize == normalize;
-        if unchanged {
-            return;
+    /// The edit toggles as the params currently set them.
+    fn edit_toggles(&self) -> EditToggles {
+        EditToggles {
+            reverse: self.reverse.get() >= 0.5,
+            swap_stereo: self.swap_stereo.get() >= 0.5,
+            remove_dc_offset: self.remove_dc.get() >= 0.5,
+            normalize: normalize_mode_from_param(self.normalize_mode.get()),
         }
-        asset.edits.reverse = reverse;
-        asset.edits.swap_stereo = swap_stereo;
-        asset.edits.remove_dc_offset = remove_dc_offset;
-        asset.edits.normalize = normalize;
-        asset.recompute_caches();
     }
 
     /// The current value of param `id`.
@@ -559,10 +669,14 @@ impl Params {
 /// thread; after the swap the same box carries the replaced asset and
 /// pool back, to be freed on the main thread.
 struct SamplerSwap {
-    asset: SampleAsset,
+    /// See `DeriveShared` for this `Arc`'s ownership chain.
+    asset: Arc<SampleAsset>,
     voice_pool: VoicePool,
     /// The new `AudioState::asset_generation`.
     generation: u64,
+    /// `None` on the way in; on the way back, the derived data built for
+    /// the replaced asset, freed with it on the main thread.
+    derived: Option<Box<Derived>>,
 }
 
 /// Live `SamplerSwap`s, so a test can prove none leak.
@@ -590,6 +704,11 @@ struct Shared {
     next_generation: AtomicU64,
     /// `process` publishes the live voice count for `clap.voice-info`.
     active_voices: AtomicU32,
+    derive: Arc<DeriveShared>,
+    /// The worker, for `process` to unpark; set once in `init`.
+    worker_thread: OnceLock<std::thread::Thread>,
+    /// Main thread only: joined in `destroy`.
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Shared {
@@ -601,23 +720,40 @@ impl Shared {
 /// What only the audio-thread callbacks touch (see `audio_of`).
 struct AudioState {
     sample_rate: f64,
-    asset: SampleAsset,
+    /// The raw asset as loaded (edit toggles of the time applied). See
+    /// `DeriveShared` for this `Arc`'s ownership chain.
+    asset: Arc<SampleAsset>,
     voice_pool: VoicePool,
     /// The `PARAM_POLYPHONY` limit the pool is set to, checked once per
     /// block.
     voice_pool_capacity: usize,
-    /// Changes whenever `asset` is replaced; part of the cache's key.
+    /// Changes whenever `asset` is replaced; a derived build is only
+    /// installed for the generation it was built from.
     asset_generation: u64,
-    /// Cache for the cubic anti-aliasing pre-pass: rebuilding a filtered
-    /// copy of the whole sample every block is nowhere near real-time
-    /// safe. Rebuilt only when the asset, edits or rounded cutoff change.
-    band_limit_cache: Option<BandLimitCache>,
+    /// The latest build installed for this generation: the edit-applied
+    /// asset and, for the cubic path, the band-limited copies. Until the
+    /// first one arrives `process` renders `asset` directly (and the
+    /// cubic path unfiltered); after that, a newer build replaces it
+    /// only when it arrives, so a toggle or a higher note keeps the old
+    /// state for the few milliseconds a build takes.
+    derived: Option<Box<Derived>>,
+    /// The request last left for the worker and not yet satisfied; a build
+    /// is installed only if it matches.
+    requested: Option<DeriveRequest>,
     /// Per-block scratch for `plugin_process` -- persisted and fully
-    /// drained (never reallocated) each call, rather than a local `Vec::
-    /// new()` rebuilt every block. See `Pending`'s own doc comment.
-    segments: Vec<(u32, Pending)>,
+    /// drained (never reallocated) each call. `segments` holds
+    /// `(time, arrival order, event)`, so an unstable in-place sort keeps
+    /// same-time events in order.
+    segments: Vec<(u32, u32, Pending)>,
     finished_notes: Vec<(u32, u8, i64)>,
+    /// Voices that finished in one segment, before they get a time.
+    finished_voices: Vec<(u8, i64)>,
 }
+
+/// Starting capacities for `AudioState`'s scratch `Vec`s, so they don't
+/// grow on a first busy block.
+const SEGMENTS_CAPACITY: usize = 512;
+const FINISHED_CAPACITY: usize = MAX_POLYPHONY as usize * 2;
 
 /// A voice pool that never reallocates: storage for `MAX_POLYPHONY`
 /// voices, limited to `polyphony`. Built off the audio thread.
@@ -628,6 +764,14 @@ fn new_voice_pool(sample_rate: f64, polyphony: usize) -> VoicePool {
 }
 
 impl AudioState {
+    /// The edit toggles and band-limit cutoff `process` renders with now.
+    fn current_key(&self) -> (EditToggles, Option<f32>) {
+        match &self.derived {
+            Some(d) => (d.request.toggles, d.band.as_ref().map(|b| b.cutoff_hz)),
+            None => (EditToggles::of(&self.asset.edits), None),
+        }
+    }
+
     /// The tuning ratio combined with the ratio between the asset's native
     /// rate and the session rate, so a 44.1kHz sample in a 48kHz session
     /// isn't ~9% sharp. `resampling` is deliberately rate-agnostic.
@@ -675,6 +819,9 @@ impl AudioState {
         std::mem::swap(&mut self.asset, &mut swap.asset);
         std::mem::swap(&mut self.voice_pool, &mut swap.voice_pool);
         std::mem::swap(&mut self.asset_generation, &mut swap.generation);
+        // Built for the old asset: goes back with it.
+        std::mem::swap(&mut self.derived, &mut swap.derived);
+        self.requested = None;
         self.voice_pool.set_sample_rate(self.sample_rate as f32);
         self.voice_pool_capacity = params.polyphony_limit();
         self.voice_pool.set_active_limit(self.voice_pool_capacity);
@@ -710,6 +857,7 @@ unsafe impl Send for PluginInstance {}
 impl PluginInstance {
     fn new(host: *const ClapHost) -> Self {
         let sample_rate = DEFAULT_TONE_SAMPLE_RATE as f64;
+        let asset = Arc::new(build_default_tone_asset());
         Self {
             host,
             shared: Shared {
@@ -719,17 +867,116 @@ impl PluginInstance {
                 swap: Mailbox::new(),
                 next_generation: AtomicU64::new(0),
                 active_voices: AtomicU32::new(0),
+                derive: Arc::new(DeriveShared {
+                    request: Mutex::new(None),
+                    source: Mutex::new(Some((0, asset.clone()))),
+                    results: Mailbox::new(),
+                    shutdown: AtomicBool::new(false),
+                }),
+                worker_thread: OnceLock::new(),
+                worker: Mutex::new(None),
             },
             audio: UnsafeCell::new(AudioState {
                 sample_rate,
-                asset: build_default_tone_asset(),
+                asset,
                 voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize),
                 voice_pool_capacity: DEFAULT_POLYPHONY as usize,
                 asset_generation: 0,
-                band_limit_cache: None,
-                segments: Vec::new(),
-                finished_notes: Vec::new(),
+                derived: None,
+                requested: None,
+                segments: Vec::with_capacity(SEGMENTS_CAPACITY),
+                finished_notes: Vec::with_capacity(FINISHED_CAPACITY),
+                finished_voices: Vec::with_capacity(FINISHED_CAPACITY),
             }),
+        }
+    }
+
+    /// Starts the `sampler-derive` worker. Main thread, from `init`.
+    fn start_worker(&self) -> bool {
+        let derive = self.shared.derive.clone();
+        let Ok(handle) = std::thread::Builder::new()
+            .name("sampler-derive".to_string())
+            .spawn(move || derive_worker(derive))
+        else {
+            return false;
+        };
+        let _ = self.shared.worker_thread.set(handle.thread().clone());
+        *lock(&self.shared.worker) = Some(handle);
+        true
+    }
+
+    /// Stops and joins the worker. Main thread, from `destroy`.
+    fn stop_worker(&self) {
+        self.shared.derive.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = lock(&self.shared.worker).take() {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
+    }
+
+    /// Audio thread, at block start: installs a finished build if it is
+    /// the one last asked for, for the installed asset; otherwise hands it
+    /// straight back, unused. No allocation, no free.
+    fn install_derived(&self, audio: &mut AudioState) {
+        let results = &self.shared.derive.results;
+        let Some(new) = results.take() else {
+            return;
+        };
+        if new.request.generation == audio.asset_generation && Some(new.request) == audio.requested
+        {
+            audio.requested = None;
+            #[cfg(test)]
+            INSTALLED_BUILDS.fetch_add(1, Ordering::Relaxed);
+            if let Some(old) = audio.derived.replace(new) {
+                results.retire(old);
+            }
+        } else {
+            results.retire(new);
+        }
+    }
+
+    /// Audio thread, at block end: asks the worker for the edit toggles
+    /// the params now set and, on the cubic path above the root pitch, the
+    /// band-limit cutoff the fastest voice needs, unless that is already
+    /// installed or asked for. A cutoff no longer needed is kept, so notes
+    /// stopping don't trigger a rebuild. A busy request slot retries next
+    /// block.
+    fn request_derive(&self, audio: &mut AudioState, quality: InterpolationQuality) {
+        let (have_toggles, have_cutoff) = audio.current_key();
+        let needed_cutoff = if quality == InterpolationQuality::Cubic {
+            audio
+                .voice_pool
+                .max_active_playback_ratio()
+                .filter(|&ratio| ratio > 1.0)
+                .map(|ratio| {
+                    quantize_cutoff_down(anti_alias_cutoff_hz(ratio, audio.sample_rate as f32))
+                })
+        } else {
+            None
+        };
+        let want = DeriveRequest {
+            generation: audio.asset_generation,
+            toggles: self.shared.params.edit_toggles(),
+            cutoff_hz: needed_cutoff.or(have_cutoff),
+        };
+        if (want.toggles, want.cutoff_hz) == (have_toggles, have_cutoff) {
+            // Already rendering it; a build still in flight is now stale.
+            audio.requested = None;
+            return;
+        }
+        if audio.requested == Some(want) {
+            return;
+        }
+        let mut slot = match self.shared.derive.request.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        *slot = Some(want);
+        drop(slot);
+        audio.requested = Some(want);
+        if let Some(worker) = self.shared.worker_thread.get() {
+            worker.unpark();
         }
     }
 
@@ -755,8 +1002,12 @@ impl PluginInstance {
 
     /// Hands a newly decoded sample to `process`. Main thread.
     fn offer_asset(&self, mut asset: SampleAsset) {
-        self.shared.params.apply_edits(&mut asset);
+        self.shared.params.edit_toggles().apply(&mut asset);
+        let asset = Arc::new(asset);
         let generation = self.shared.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        // The worker's clone first, so a request for this generation always
+        // finds its asset.
+        *lock(&self.shared.derive.source) = Some((generation, asset.clone()));
         #[cfg(test)]
         LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
         self.shared.swap.offer(Box::new(SamplerSwap {
@@ -766,6 +1017,7 @@ impl PluginInstance {
                 self.shared.params.polyphony_limit(),
             ),
             generation,
+            derived: None,
         }));
     }
 }
@@ -785,12 +1037,13 @@ unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
     &mut *shared_of(plugin).audio.get()
 }
 
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    true
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    shared_of(plugin).start_worker()
 }
 
 unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
     let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
+    inst.stop_worker();
     drop(inst);
     drop(Box::from_raw(plugin as *mut ClapPlugin));
 }
@@ -864,6 +1117,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     if shared.install_pending_swap(inst) {
         shared.request_main_thread_callback();
     }
+    shared.install_derived(inst);
 
     // Polyphony: a limit on a pool built for `MAX_POLYPHONY`, so a change
     // never reallocates.
@@ -872,7 +1126,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         inst.voice_pool.set_active_limit(capacity);
         inst.voice_pool_capacity = capacity;
     }
-    params.apply_edits(&mut inst.asset);
 
     if proc.audio_outputs_count == 0 || frame_count == 0 {
         return CLAP_PROCESS_CONTINUE;
@@ -890,6 +1143,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // offset-aligned segments: a note starts or stops at its exact
     // sample. `inst.segments` is always fully drained below, so it's
     // already empty here on every call -- no separate clear needed.
+    let mut order = 0u32;
     if !proc.in_events.is_null() {
         let events = &*proc.in_events;
         let n = (events.size)(proc.in_events);
@@ -908,8 +1162,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     if ev.key >= 0 {
                         // Clamped defensively: FFI-sourced.
                         let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
+                        order += 1;
                         inst.segments.push((
                             (*header).time,
+                            order,
                             Pending::NoteOn {
                                 key: ev.key as u8,
                                 note_id: ev.note_id as i64,
@@ -921,18 +1177,25 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 CLAP_EVENT_NOTE_OFF => {
                     let ev = &*(header as *const ClapEventNote);
                     if ev.key >= 0 {
-                        inst.segments
-                            .push(((*header).time, Pending::NoteOff { key: ev.key as u8 }));
+                        order += 1;
+                        inst.segments.push((
+                            (*header).time,
+                            order,
+                            Pending::NoteOff { key: ev.key as u8 },
+                        ));
                     }
                 }
                 CLAP_EVENT_NOTE_CHOKE => {
-                    inst.segments.push(((*header).time, Pending::Choke));
+                    order += 1;
+                    inst.segments.push(((*header).time, order, Pending::Choke));
                 }
                 _ => {}
             }
         }
     }
-    inst.segments.sort_by_key(|(time, _)| *time);
+    // In place, no allocation (a stable sort may allocate a buffer).
+    inst.segments
+        .sort_unstable_by_key(|(time, order, _)| (*time, *order));
 
     // Every `PARAM_VALUE` event was applied in the scan above, so every
     // segment sees the block's final param state.
@@ -955,20 +1218,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     // property that actually matters for not reallocating next block.
     let mut segments = std::mem::take(&mut inst.segments);
     let mut finished_notes = std::mem::take(&mut inst.finished_notes);
-    for (time, pending) in segments.drain(..) {
+    for (time, _, pending) in segments.drain(..) {
         let time = time.min(frame_count as u32);
         if time > cursor {
-            // Deliberately left as a plain local, not a third `inst`-
-            // owned scratch field like `segments`/`finished_notes`
-            // above: `render_stereo_and_collect_finished` (`crates/
-            // resampling`) always returns a freshly allocated `Vec`
-            // regardless of what this caller does with it, so reusing
-            // this one wouldn't actually remove the real allocation,
-            // only add `mem::take`/put-back ceremony around it for no
-            // benefit. Usually empty (a voice finishing exactly this
-            // block is the exception, not the rule), so `Vec::new()`'s
-            // own zero-capacity start costs nothing on most calls.
-            let mut finished = Vec::new();
             render_segment(
                 inst,
                 interp_quality,
@@ -977,11 +1229,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 out_r,
                 cursor as usize,
                 time as usize,
-                &mut finished,
             );
             finished_notes.extend(
-                finished
-                    .into_iter()
+                inst.finished_voices
+                    .drain(..)
                     .map(|(note, note_id)| (time, note, note_id)),
             );
         }
@@ -1011,7 +1262,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         cursor = time;
     }
     if (cursor as usize) < frame_count {
-        let mut finished = Vec::new();
         render_segment(
             inst,
             interp_quality,
@@ -1020,11 +1270,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             out_r,
             cursor as usize,
             frame_count,
-            &mut finished,
         );
         finished_notes.extend(
-            finished
-                .into_iter()
+            inst.finished_voices
+                .drain(..)
                 .map(|(note, note_id)| (frame_count as u32, note, note_id)),
         );
     }
@@ -1054,17 +1303,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         inst.voice_pool.active_voice_count() as u32,
         Ordering::Relaxed,
     );
+    shared.request_derive(inst, interp_quality);
 
     CLAP_PROCESS_CONTINUE
 }
 
 /// Renders `[start, end)` for both channels from one shared playhead per
-/// voice (`render_stereo_and_collect_finished`), appending finished
-/// voices to `finished_notes`. The cubic path's anti-aliasing filters
-/// the raw finite signal via `band_limited_channels` (never a looping
-/// source) and caches it. The fastest active voice's ratio picks the
-/// shared cutoff; a slower voice gets a stricter cutoff than it needs.
-#[allow(clippy::too_many_arguments)]
+/// voice, appending finished voices to `finished_voices`. The cubic path
+/// above the root pitch reads the installed band-limited copies (filtered
+/// from the raw finite signal, never a looping source); until the worker
+/// has built them it renders unfiltered. The fastest active voice's ratio
+/// picks the shared cutoff; a slower voice gets a stricter cutoff than it
+/// needs.
 fn render_segment(
     inst: &mut AudioState,
     quality: InterpolationQuality,
@@ -1073,60 +1323,65 @@ fn render_segment(
     out_r: &mut [f32],
     start: usize,
     end: usize,
-    finished_notes: &mut Vec<(u8, i64)>,
 ) {
     if start >= end {
         return;
     }
-    let right_channel = if inst.asset.channels >= 2 { 1 } else { 0 };
-    let max_ratio = inst.voice_pool.max_active_playback_ratio().unwrap_or(1.0);
+    let AudioState {
+        asset,
+        derived,
+        voice_pool,
+        finished_voices,
+        ..
+    } = inst;
+    let render_asset = derived.as_ref().map_or(&**asset, |d| &d.asset);
+    let right_channel = if render_asset.channels >= 2 { 1 } else { 0 };
+    let max_ratio = voice_pool.max_active_playback_ratio().unwrap_or(1.0);
+    let band = derived.as_ref().and_then(|d| d.band.as_ref());
+    let out_l = &mut out_l[start..end];
+    let out_r = &mut out_r[start..end];
 
-    if quality == InterpolationQuality::Cubic && max_ratio > 1.0 {
-        let cutoff = anti_alias_cutoff_hz(max_ratio, inst.sample_rate as f32);
-        let (filtered_l_asset, filtered_r_asset) = ensure_band_limit_cache(
-            &mut inst.band_limit_cache,
-            &inst.asset,
-            inst.asset_generation,
-            cutoff,
-            right_channel,
-        );
-        let left = LoopedSampleSource {
-            asset: filtered_l_asset,
-            channel: 0,
-            loop_settings,
-        };
-        let right = LoopedSampleSource {
-            asset: filtered_r_asset,
-            channel: 0,
-            loop_settings,
-        };
-        let finished = inst.voice_pool.render_stereo_and_collect_finished(
-            &left,
-            &right,
-            InterpolationQuality::Cubic,
-            &mut out_l[start..end],
-            &mut out_r[start..end],
-        );
-        finished_notes.extend(finished);
-    } else {
-        let left = LoopedSampleSource {
-            asset: &inst.asset,
-            channel: 0,
-            loop_settings,
-        };
-        let right = LoopedSampleSource {
-            asset: &inst.asset,
-            channel: right_channel,
-            loop_settings,
-        };
-        let finished = inst.voice_pool.render_stereo_and_collect_finished(
-            &left,
-            &right,
-            quality,
-            &mut out_l[start..end],
-            &mut out_r[start..end],
-        );
-        finished_notes.extend(finished);
+    match band {
+        Some(band) if quality == InterpolationQuality::Cubic && max_ratio > 1.0 => {
+            let left = LoopedSampleSource {
+                asset: &band.left,
+                channel: 0,
+                loop_settings,
+            };
+            let right = LoopedSampleSource {
+                asset: &band.right,
+                channel: 0,
+                loop_settings,
+            };
+            voice_pool.render_stereo_and_collect_finished(
+                &left,
+                &right,
+                InterpolationQuality::Cubic,
+                out_l,
+                out_r,
+                finished_voices,
+            );
+        }
+        _ => {
+            let left = LoopedSampleSource {
+                asset: render_asset,
+                channel: 0,
+                loop_settings,
+            };
+            let right = LoopedSampleSource {
+                asset: render_asset,
+                channel: right_channel,
+                loop_settings,
+            };
+            voice_pool.render_stereo_and_collect_finished(
+                &left,
+                &right,
+                quality,
+                out_l,
+                out_r,
+                finished_voices,
+            );
+        }
     }
 }
 
@@ -1837,7 +2092,7 @@ mod scratch_alloc_tests {
 
         // Warm-up: each Vec grows once, deliberately excluded from the
         // count.
-        inst.segments.push((0, Pending::Choke));
+        inst.segments.push((0, 0, Pending::Choke));
         inst.finished_notes.push((0, 60, 0));
         let mut segments = std::mem::take(&mut inst.segments);
         let mut finished_notes = std::mem::take(&mut inst.finished_notes);
@@ -1850,7 +2105,7 @@ mod scratch_alloc_tests {
         for _ in 0..50 {
             let mut segments = std::mem::take(&mut inst.segments);
             let mut finished_notes = std::mem::take(&mut inst.finished_notes);
-            segments.push((0, Pending::Choke));
+            segments.push((0, 0, Pending::Choke));
             finished_notes.push((0, 60, 0));
             for _ in segments.drain(..) {}
             for _ in finished_notes.drain(..) {}
@@ -1930,25 +2185,18 @@ mod handoff_tests {
 
         /// `process` into caller-owned buffers (no allocation here).
         fn process_into(&self, l: &mut [f32], r: &mut [f32], keys: &[i16]) {
-            let note = |key: i16| ClapEventNote {
-                header: ClapEventHeader {
-                    size: std::mem::size_of::<ClapEventNote>() as u32,
-                    time: 0,
-                    space_id: CLAP_CORE_EVENT_SPACE_ID,
-                    event_type: CLAP_EVENT_NOTE_ON,
-                    flags: 0,
-                },
-                note_id: -1,
-                port_index: 0,
-                channel: 0,
-                key,
-                velocity: 1.0,
-            };
-            let mut notes = [note(0), note(0), note(0), note(0)];
+            let mut notes: [ClapEventNote; 4] =
+                std::array::from_fn(|_| note_event(CLAP_EVENT_NOTE_ON, 0));
             let count = keys.len().min(notes.len());
             for (note, &key) in notes.iter_mut().zip(keys) {
                 note.key = key;
             }
+            self.process_events(l, r, &notes[..count]);
+        }
+
+        /// `process` with the given note events (on, off, choke), all at
+        /// offset 0. No allocation here.
+        fn process_events(&self, l: &mut [f32], r: &mut [f32], notes: &[ClapEventNote]) {
             struct Events<'a>(&'a [ClapEventNote]);
             unsafe extern "C" fn size(list: *const ClapInputEvents) -> u32 {
                 let events = &*((*list).ctx as *const Events);
@@ -1961,7 +2209,7 @@ mod handoff_tests {
                 let events = &*((*list).ctx as *const Events);
                 &events.0[i as usize].header
             }
-            let events = Events(&notes[..count]);
+            let events = Events(notes);
             let in_events = ClapInputEvents {
                 ctx: &events as *const Events as *mut c_void,
                 size,
@@ -2011,6 +2259,14 @@ mod handoff_tests {
             unsafe { ((*self.ptr).on_main_thread)(self.ptr) };
         }
 
+        /// Sets a param as a param event would: an atomic store.
+        fn set_param(&self, id: u32, value: f64) {
+            unsafe { shared_of(self.ptr) }
+                .shared
+                .params
+                .apply_param_value(id, value);
+        }
+
         fn audio(&self) -> &AudioState {
             unsafe { &*shared_of(self.ptr).audio.get() }
         }
@@ -2024,6 +2280,52 @@ mod handoff_tests {
                 ((*self.ptr).destroy)(self.ptr);
             }
         }
+    }
+
+    /// A note event of `event_type` for `key`, at offset 0.
+    fn note_event(event_type: u16, key: i16) -> ClapEventNote {
+        ClapEventNote {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventNote>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity: 1.0,
+        }
+    }
+
+    /// Stereo white-ish noise as raw PCM, `frames` long.
+    fn noise_pcm(frames: u32) -> Vec<u8> {
+        let mut bytes = frames.to_le_bytes().to_vec();
+        let mut seed = 0x1234_5678u32;
+        for _ in 0..frames * 2 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = ((seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.5;
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Processes silent blocks (sleeping between them, so the worker
+    /// runs) until `done` holds or 2 s pass.
+    fn process_until(plugin: &Plugin, keys: &[i16], done: impl Fn(&AudioState) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_into(&mut l, &mut r, keys);
+        while std::time::Instant::now() < deadline {
+            if done(plugin.audio()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            plugin.process_into(&mut l, &mut r, &[]);
+        }
+        done(plugin.audio())
     }
 
     /// The raw-PCM `state_load` format: frame count, then stereo `value`s.
@@ -2199,5 +2501,211 @@ mod handoff_tests {
             "asked to collect"
         );
         plugin.on_main_thread();
+    }
+
+    /// Phase 3's main proof. 200 blocks with a new, rising note each block
+    /// (C4..C7, above the root key, so the cubic path keeps needing new
+    /// band-limited copies), Normalize toggled on and off, a Choke and a
+    /// polyphony change, while the worker builds in the background:
+    /// `process` neither allocates nor frees, and the worker's builds
+    /// really are installed along the way.
+    #[test]
+    fn rising_notes_toggles_choke_and_polyphony_neither_allocate_nor_free() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = Plugin::new();
+        assert!(plugin.load(&noise_pcm(48_000 * 4)));
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_into(&mut l, &mut r, &[60]); // installs the sample
+        plugin.on_main_thread();
+        let installed_before = INSTALLED_BUILDS.load(Ordering::Relaxed);
+
+        let allocs = crate::alloc_tracking::thread_alloc_count();
+        let frees = crate::alloc_tracking::thread_free_count();
+        for block in 0..200u32 {
+            match block {
+                50 => plugin.set_param(PARAM_NORMALIZE_MODE, 1.0),
+                100 => plugin.set_param(PARAM_NORMALIZE_MODE, 0.0),
+                150 => plugin.set_param(PARAM_POLYPHONY, 8.0),
+                _ => {}
+            }
+            let key = 60 + (block % 37) as i16;
+            if block == 120 {
+                let choke = note_event(CLAP_EVENT_NOTE_CHOKE, -1);
+                plugin.process_events(
+                    &mut l,
+                    &mut r,
+                    &[note_event(CLAP_EVENT_NOTE_ON, key), choke],
+                );
+            } else {
+                plugin.process_into(&mut l, &mut r, &[key]);
+            }
+            assert!(l.iter().chain(r.iter()).all(|s| s.is_finite()));
+            // Real time between blocks, so the worker's builds arrive.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let allocs = crate::alloc_tracking::thread_alloc_count() - allocs;
+        let frees = crate::alloc_tracking::thread_free_count() - frees;
+        assert_eq!((allocs, frees), (0, 0), "(allocations, frees) in process");
+        let installed = INSTALLED_BUILDS.load(Ordering::Relaxed) - installed_before;
+        assert!(
+            installed >= 3,
+            "the worker's builds were installed ({installed})"
+        );
+        assert_eq!(plugin.audio().voice_pool.active_limit(), 8);
+        plugin.on_main_thread();
+    }
+
+    /// The worker's band-limited copies are exactly what the old
+    /// synchronous path built (`band_limited_copy` over the edit-applied
+    /// asset), at the cutoff the fastest voice needs, rounded down to the
+    /// 1/6-octave grid.
+    #[test]
+    fn the_worker_builds_the_same_band_limited_copy_the_synchronous_path_did() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = Plugin::new();
+        assert!(plugin.load(&noise_pcm(24_000)));
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_into(&mut l, &mut r, &[]);
+        // An octave above the root key: ratio 2.
+        let key = DEFAULT_ROOT_KEY as i16 + 12;
+        assert!(
+            process_until(&plugin, &[key], |a| a
+                .derived
+                .as_ref()
+                .is_some_and(|d| d.band.is_some())),
+            "the worker delivered band-limited copies"
+        );
+        let audio = plugin.audio();
+        let derived = audio.derived.as_ref().unwrap();
+        let band = derived.band.as_ref().unwrap();
+        let exact = anti_alias_cutoff_hz(2.0, 48_000.0);
+        assert_eq!(band.cutoff_hz, quantize_cutoff_down(exact));
+        assert!(band.cutoff_hz <= exact);
+        let rate = derived.asset.sample_rate as f32;
+        for (channel, copy) in [(0, &band.left), (1, &band.right)] {
+            let reference = band_limited_copy(
+                &SampleAssetChannel {
+                    asset: &derived.asset,
+                    channel,
+                },
+                band.cutoff_hz,
+                rate,
+            );
+            let worker = copy.raw_data();
+            assert_eq!(worker.len(), reference.len());
+            let max_diff = worker
+                .iter()
+                .zip(&reference)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(max_diff <= 1e-6, "channel {channel}: max diff {max_diff}");
+        }
+        plugin.on_main_thread();
+    }
+
+    /// `destroy` stops and joins the instance's worker thread.
+    #[test]
+    fn destroying_the_plugin_joins_its_worker() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let before = LIVE_WORKERS.load(Ordering::Relaxed);
+        let plugin = Plugin::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while LIVE_WORKERS.load(Ordering::Relaxed) == before && std::time::Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            LIVE_WORKERS.load(Ordering::Relaxed),
+            before + 1,
+            "the worker started"
+        );
+        drop(plugin);
+        assert_eq!(
+            LIVE_WORKERS.load(Ordering::Relaxed),
+            before,
+            "destroy joined it"
+        );
+    }
+}
+
+/// `process`'s install rule for a finished build, without a worker.
+#[cfg(test)]
+mod derive_install_tests {
+    use super::*;
+
+    fn derived(request: DeriveRequest) -> Box<Derived> {
+        Box::new(Derived {
+            request,
+            asset: build_default_tone_asset(),
+            band: None,
+        })
+    }
+
+    fn request(generation: u64, normalize: bool) -> DeriveRequest {
+        DeriveRequest {
+            generation,
+            toggles: EditToggles {
+                reverse: false,
+                swap_stereo: false,
+                remove_dc_offset: false,
+                normalize: normalize.then_some(NormalizeMode::Peak { target_dbfs: -0.1 }),
+            },
+            cutoff_hz: None,
+        }
+    }
+
+    #[test]
+    fn only_the_build_last_asked_for_the_installed_asset_is_installed() {
+        let mut instance = PluginInstance::new(std::ptr::null());
+        let inst = &instance;
+        let audio = unsafe { &mut *inst.audio.get() };
+        audio.asset_generation = 3;
+
+        // Built for an older asset: handed back, not installed.
+        audio.requested = Some(request(3, true));
+        inst.shared.derive.results.offer(derived(request(2, true)));
+        inst.install_derived(audio);
+        assert!(
+            audio.derived.is_none(),
+            "a stale generation is not installed"
+        );
+        inst.shared.derive.results.collect_retired();
+
+        // For this asset, but no longer what was asked for: handed back.
+        inst.shared.derive.results.offer(derived(request(3, false)));
+        inst.install_derived(audio);
+        assert!(
+            audio.derived.is_none(),
+            "a superseded request is not installed"
+        );
+        inst.shared.derive.results.collect_retired();
+
+        // The one asked for: installed, and the request is satisfied.
+        inst.shared.derive.results.offer(derived(request(3, true)));
+        inst.install_derived(audio);
+        assert_eq!(
+            audio.derived.as_ref().map(|d| d.request),
+            Some(request(3, true))
+        );
+        assert_eq!(audio.requested, None);
+        let _ = instance.audio.get_mut();
+    }
+
+    #[test]
+    fn cutoffs_round_down_to_sixth_octave_steps() {
+        for exact in [20.0f32, 150.0, 1_000.0, 12_000.0, 23_999.0] {
+            let q = quantize_cutoff_down(exact);
+            assert!(q <= exact, "{exact} rounded up to {q}");
+            assert!(
+                q > exact / 2f32.powf(1.0 / 6.0) * 0.9999,
+                "{exact} fell a whole step: {q}"
+            );
+        }
+        // Two cutoffs within one step share the quantized value; a step
+        // apart they don't.
+        let step = 2f32.powf(1.0 / 6.0);
+        let base = quantize_cutoff_down(1_000.0);
+        assert_eq!(quantize_cutoff_down(base * 1.001), base);
+        assert!(quantize_cutoff_down(base * step * 1.001) > base);
     }
 }

@@ -4,8 +4,9 @@
 //! Times each bundled effect through a one-slot `EffectChain` and the
 //! TriadicSynth through `Instrument::render`, 256-frame blocks at 48 kHz,
 //! with every parameter still and with every parameter moving each block
-//! (the host's param-sync path at its busiest). Prints µs per block, the
-//! median of several batches, so old and new builds can be compared.
+//! (the host's param-sync path at its busiest), plus the Sampler playing a
+//! rising arpeggio over a long sample. Prints µs per block, the median of
+//! several batches, so old and new builds can be compared.
 
 use super::*;
 use crate::effects::{EffectChain, EffectSlot, EffectSource};
@@ -120,6 +121,62 @@ fn bench_synth(moving: bool) -> f64 {
     })
 }
 
+/// The Sampler with a 10 s stereo sample and a rising arpeggio (a new note
+/// every 4 blocks, C4..C7, most above the root key), so the cubic path's
+/// band-limit cutoff keeps changing. Returns the median µs per block and
+/// the slowest single block: whole-sample work on the audio thread shows
+/// up in the second, not the first.
+fn bench_sampler() -> (f64, f64) {
+    let info = bundled("slimphonic_sampler", "sampler.clap");
+    let (mut sampler, controls) =
+        instantiate_instrument(&info, 48_000, FRAMES, None).expect("sampler loads");
+    // Envelope on, so a note-off releases its voice (50 ms): about one
+    // voice at a time, and the timing shows the per-block overhead rather
+    // than dozens of overlapping voices.
+    controls
+        .iter()
+        .find(|c| c.name == "Envelope")
+        .expect("an Envelope switch")
+        .value
+        .set(1.0);
+    let frames = 48_000 * 10;
+    let mut seed = 7u32;
+    let samples: Vec<f32> = (0..frames * 2)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.5
+        })
+        .collect();
+    let buffer = crate::audio::AudioBuffer { samples, frames };
+    let loaded = sampler
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|s| s.main_thread_mut())
+        .map(|main| main.load_sample(&buffer));
+    assert_eq!(loaded, Some(true), "the sample loads");
+    let transport = transport();
+    let mut out = vec![0.0f32; FRAMES * 2];
+    let mut worst = 0.0f64;
+    let mut last_key = None;
+    let median = time_blocks(|block| {
+        let start = Instant::now();
+        if block % 4 == 0 {
+            if let Some(key) = last_key {
+                sampler.note_off(key);
+            }
+            let key = 60 + ((block / 4) % 37) as u8;
+            sampler.note_on_at(key, 100, 0);
+            last_key = Some(key);
+        }
+        out.fill(0.0);
+        sampler.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+        if block >= WARMUP_BLOCKS {
+            worst = worst.max(start.elapsed().as_secs_f64() * 1e6);
+        }
+    });
+    (median, worst)
+}
+
 #[test]
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_clap_host() {
@@ -145,4 +202,9 @@ fn bench_clap_host() {
     let still = bench_synth(false);
     let moving = bench_synth(true);
     println!("[bench] {:<16} {still:>9.2} {moving:>9.2}", "triadic_synth");
+    let (median, worst) = bench_sampler();
+    println!(
+        "[bench] {:<16} {median:>9.2} (worst block {worst:.0} µs), 10 s sample, rising arpeggio",
+        "sampler"
+    );
 }

@@ -670,21 +670,27 @@ impl VoicePool {
         quality: InterpolationQuality,
         out: &mut [f32],
     ) {
-        self.render_and_collect_finished(source, quality, out);
+        for voice in &mut self.voices {
+            voice.render(source, quality, out);
+        }
+        self.drop_finished(source.len(), None);
     }
 
-    /// [`Self::render`] that also returns `(note, note_id)` for every
-    /// voice that finished, for a host's `NOTE_END` events.
+    /// [`Self::render`] that also appends `(note, note_id)` for every
+    /// voice that finished to `finished`, for a host's `NOTE_END` events.
+    /// Allocation-free while `finished` has room (a caller-owned scratch,
+    /// cleared by the caller, capacity kept).
     pub fn render_and_collect_finished<S: PlaybackSource + ?Sized>(
         &mut self,
         source: &S,
         quality: InterpolationQuality,
         out: &mut [f32],
-    ) -> Vec<(u8, i64)> {
+        finished: &mut Vec<(u8, i64)>,
+    ) {
         for voice in &mut self.voices {
             voice.render(source, quality, out);
         }
-        self.drop_finished(source.len())
+        self.drop_finished(source.len(), Some(finished));
     }
 
     /// Stereo [`Self::render`]; see [`Voice::render_stereo`].
@@ -696,7 +702,10 @@ impl VoicePool {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
-        self.render_stereo_and_collect_finished(left, right, quality, out_l, out_r);
+        for voice in &mut self.voices {
+            voice.render_stereo(left, right, quality, out_l, out_r);
+        }
+        self.drop_finished(left.len(), None);
     }
 
     /// Stereo counterpart of [`Self::render_and_collect_finished`].
@@ -710,23 +719,27 @@ impl VoicePool {
         quality: InterpolationQuality,
         out_l: &mut [f32],
         out_r: &mut [f32],
-    ) -> Vec<(u8, i64)> {
+        finished: &mut Vec<(u8, i64)>,
+    ) {
         for voice in &mut self.voices {
             voice.render_stereo(left, right, quality, out_l, out_r);
         }
-        self.drop_finished(left.len())
+        self.drop_finished(left.len(), Some(finished));
     }
 
-    fn drop_finished(&mut self, source_len: usize) -> Vec<(u8, i64)> {
-        let mut finished = Vec::new();
+    /// Drops the voices that finished, appending each one's
+    /// `(note, note_id)` to `finished` if given. Never allocates for the
+    /// pool itself; `finished` grows only past its capacity.
+    fn drop_finished(&mut self, source_len: usize, mut finished: Option<&mut Vec<(u8, i64)>>) {
         self.voices.retain(|v| {
             let done = v.is_finished(source_len);
             if done {
-                finished.push((v.note, v.note_id));
+                if let Some(finished) = finished.as_mut() {
+                    finished.push((v.note, v.note_id));
+                }
             }
             !done
         });
-        finished
     }
 }
 
@@ -1252,11 +1265,12 @@ mod tests {
         let mut out = vec![0.0f32; 50];
         let mut all_finished = Vec::new();
         for _ in 0..10 {
-            all_finished.extend(pool.render_and_collect_finished(
+            pool.render_and_collect_finished(
                 &source[..],
                 InterpolationQuality::Cubic,
                 &mut out,
-            ));
+                &mut all_finished,
+            );
         }
         assert_eq!(all_finished, vec![(64u8, 42i64)]);
     }
