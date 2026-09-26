@@ -2264,6 +2264,9 @@ pub(crate) struct Vst3Core {
     component_obj: *mut c_void,
     processor_obj: *mut c_void,
     processor_vtbl: *const IAudioProcessorVtbl,
+    /// Whether the audio half hands the plugin a stereo input bus (an
+    /// effect with one); the warm-up block matches it.
+    stereo_in: bool,
     /// Kept alive for the instance's lifetime; never read after load.
     _lib: Arc<LeakedLibrary>,
 }
@@ -2321,8 +2324,74 @@ impl Vst3Core {
                 == K_RESULT_OK;
             let active = (component_vtbl.set_active)(self.component_obj, 1) == K_RESULT_OK;
             set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 1);
+            if set_up && active {
+                self.warm_up(sample_rate, max_block);
+            }
             set_up && active
         }
+    }
+
+    /// One silent `max_block` block through `process` on an audio-role
+    /// thread, right after every (re)activation and before the audio
+    /// thread can process the instance, so a plugin's lazy first-block
+    /// allocations happen here. The VST3 counterpart of `clap_host`'s
+    /// `ClapPluginCore::warm_up`, and harmless for the same reasons: no
+    /// events or param changes, silent input, a stopped `ProcessContext`
+    /// (`state` 0), which is what any host sends first after
+    /// `setProcessing(true)`. Output is discarded. VST3 has no `reset`;
+    /// the spec's reset point is `setProcessing(false)` ("could be used to
+    /// reset some buffers (like Delay line or Reverb)"), so the block is
+    /// followed by `setProcessing(false)` and `(true)` again.
+    fn warm_up(&self, sample_rate: u32, max_block: usize) {
+        let mut buffers = vec![vec![0.0f32; max_block]; 4];
+        let [in_l, in_r, out_l, out_r] = &mut buffers[..] else {
+            unreachable!()
+        };
+        let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let mut in_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: in_ptrs.as_mut_ptr(),
+        };
+        let mut out_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: out_ptrs.as_mut_ptr(),
+        };
+        let mut ctx = ProcessContext {
+            sample_rate: sample_rate as f64,
+            ..Default::default()
+        };
+        struct Data(ProcessData);
+        // Only the helper thread touches it, while this thread waits.
+        unsafe impl Send for Data {}
+        let mut data = Data(ProcessData {
+            process_mode: 0,
+            symbolic_sample_size: SAMPLE_SIZE_32,
+            num_samples: max_block as i32,
+            num_inputs: i32::from(self.stereo_in),
+            num_outputs: 1,
+            inputs: if self.stereo_in {
+                &mut in_bus
+            } else {
+                std::ptr::null_mut()
+            },
+            outputs: &mut out_bus,
+            input_parameter_changes: std::ptr::null_mut(),
+            output_parameter_changes: std::ptr::null_mut(),
+            input_events: std::ptr::null_mut(),
+            output_events: std::ptr::null_mut(),
+            process_context: &mut ctx,
+        });
+        crate::audio_role::run_as_audio_role(|| {
+            let data = &mut data;
+            unsafe {
+                self.process(&mut data.0);
+                ((*self.processor_vtbl).set_processing)(self.processor_obj, 0);
+                ((*self.processor_vtbl).set_processing)(self.processor_obj, 1);
+            }
+        });
     }
 }
 
@@ -2972,8 +3041,10 @@ pub fn instantiate(
             component_obj,
             processor_obj,
             processor_vtbl,
+            stereo_in,
             _lib: lib,
         });
+        core.warm_up(sample_rate, max_block);
         let last_sent = last_sent_for(&last_values);
         let gui = build_vst3_gui(
             core.clone(),
@@ -3470,8 +3541,10 @@ pub fn instantiate_instrument(
             component_obj,
             processor_obj,
             processor_vtbl,
+            stereo_in: false,
             _lib: lib,
         });
+        core.warm_up(sample_rate, max_block);
         let last_sent = last_sent_for(&last_values);
         let gui = build_vst3_gui(
             core.clone(),

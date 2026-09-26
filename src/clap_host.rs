@@ -1321,6 +1321,9 @@ pub(crate) struct ClapPluginCore {
     /// delivered everything pending when it read the request.
     flush_request: AtomicU64,
     flush_ack: AtomicU64,
+    /// `warm_up` calls, for the tests.
+    #[cfg(test)]
+    warm_ups: std::sync::atomic::AtomicU32,
 }
 
 // SAFETY: every pointer is fixed at construction. `[main-thread]` calls
@@ -1359,7 +1362,38 @@ impl ClapPluginCore {
             ((*self.plugin_ptr).start_processing)(self.plugin_ptr)
         });
         self.processing_started.store(started, Ordering::Release);
+        if started {
+            self.warm_up(max_block);
+        }
         started
+    }
+
+    /// Renders one silent `max_block`-frame block on an audio-role thread
+    /// right after every (re)activation, before the audio thread can
+    /// process the instance: a new one isn't published yet, and a
+    /// reactivation runs with no stream. Plugins that allocate lazily on
+    /// their first `process` (Vital: ≈8.4 MB in `setOversampleAmount` →
+    /// `Delay::setMaxSamples`) then do it here, not on the audio thread.
+    ///
+    /// Nothing audible changes: the block has no events, silent inputs, a
+    /// stopped transport and no steady time, which is what any host sends
+    /// first after `start_processing`. It still runs with the default
+    /// params, before the project's values arrive, so state it leaves
+    /// behind (an envelope follower, a gain smoother, an LFO's phase)
+    /// could colour the first real block; `reset` right after it (CLAP:
+    /// "clears all buffers, ... filters, oscillators, envelopes, lfo")
+    /// puts that back while keeping whatever the block allocated. The
+    /// output is discarded and the status ignored: a failing plugin shows
+    /// that on its first real block. The audio halves count steady time
+    /// on their own from 0, which "not available" (`-1`) here leaves
+    /// valid.
+    fn warm_up(&self, max_block: usize) {
+        crate::audio_role::run_as_audio_role(|| unsafe {
+            process_silent_block(self.plugin_ptr, max_block);
+            ((*self.plugin_ptr).reset)(self.plugin_ptr);
+        });
+        #[cfg(test)]
+        self.warm_ups.fetch_add(1, Ordering::Relaxed);
     }
 
     /// `stop_processing`, if processing, on an audio-role thread. The
@@ -1749,6 +1783,8 @@ unsafe fn load_and_activate(
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),
+        #[cfg(test)]
+        warm_ups: Default::default(),
     };
     // From here on, a failure drops `core`, which deactivates and destroys.
     let started = crate::audio_role::run_as_audio_role(|| {
@@ -1759,7 +1795,106 @@ unsafe fn load_and_activate(
         return Err(format!("{name} failed to start processing"));
     }
     core.processing_started.store(true, Ordering::Release);
+    core.warm_up(max_block);
     Ok(core)
+}
+
+/// One block of silence through `process`, with buffers shaped by the
+/// plugin's own audio ports, no input events, a stopped transport at beat
+/// 0 and no steady time. Output is discarded; returns the status. Call on
+/// an audio-role thread while nothing else processes the plugin. Allocates
+/// its buffers, so never on the real audio thread.
+unsafe fn process_silent_block(plugin_ptr: *const ClapPlugin, frames: usize) -> i32 {
+    let plugin = &*plugin_ptr;
+    let ports = query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS);
+    let port_channels = |is_input: bool| -> Vec<u32> {
+        let Some(ports) = ports else {
+            return Vec::new();
+        };
+        let ports = &*ports;
+        (0..(ports.count)(plugin_ptr, is_input))
+            .map(|i| {
+                let mut info: ClapAudioPortInfo = std::mem::zeroed();
+                if (ports.get)(plugin_ptr, i, is_input, &mut info) {
+                    info.channel_count
+                } else {
+                    0
+                }
+            })
+            .collect()
+    };
+    let make = |channels: &[u32]| -> Vec<Vec<Vec<f32>>> {
+        channels
+            .iter()
+            .map(|&n| vec![vec![0.0f32; frames]; n as usize])
+            .collect()
+    };
+    let mut in_data = make(&port_channels(true));
+    let mut out_data = make(&port_channels(false));
+    let pointers = |data: &mut Vec<Vec<Vec<f32>>>| -> Vec<Vec<*mut f32>> {
+        data.iter_mut()
+            .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
+            .collect()
+    };
+    let mut in_ptrs = pointers(&mut in_data);
+    let mut out_ptrs = pointers(&mut out_data);
+    let buffer = |ptrs: &mut Vec<*mut f32>| ClapAudioBuffer {
+        data32: ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let inputs: Vec<ClapAudioBuffer> = in_ptrs.iter_mut().map(buffer).collect();
+    let mut outputs: Vec<ClapAudioBuffer> = out_ptrs.iter_mut().map(buffer).collect();
+    let mut events = EventList::default();
+    let in_events = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let out_events = ClapOutputEvents {
+        ctx: std::ptr::null_mut(),
+        try_push: out_events_try_push,
+    };
+    let transport = ClapEventTransport {
+        header: ClapEventHeader {
+            size: std::mem::size_of::<ClapEventTransport>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type: CLAP_EVENT_TRANSPORT,
+            flags: 0,
+        },
+        // Stopped: no `CLAP_TRANSPORT_IS_PLAYING`.
+        flags: CLAP_TRANSPORT_HAS_TEMPO
+            | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE,
+        song_pos_beats: 0,
+        song_pos_seconds: 0,
+        tempo: 120.0,
+        tempo_inc: 0.0,
+        loop_start_beats: 0,
+        loop_end_beats: 0,
+        loop_start_seconds: 0,
+        loop_end_seconds: 0,
+        bar_start: 0,
+        bar_number: 0,
+        tsig_num: 4,
+        tsig_denom: 4,
+    };
+    let process = ClapProcess {
+        // "Not available", so the first real block's 0 is still valid.
+        steady_time: -1,
+        frames_count: frames as u32,
+        transport: &transport as *const ClapEventTransport as *const c_void,
+        audio_inputs: inputs.as_ptr(),
+        audio_outputs: outputs.as_mut_ptr(),
+        audio_inputs_count: inputs.len() as u32,
+        audio_outputs_count: outputs.len() as u32,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    (plugin.process)(plugin_ptr, &process)
 }
 
 /// A `clap.state` output stream into a `Vec`.
@@ -5273,5 +5408,79 @@ mod first_block_alloc_tests {
         let before = counts();
         synth.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
         assert_eq!(counts(), before, "(allocations, frees) in the first block");
+    }
+}
+
+#[cfg(test)]
+mod warm_up_tests {
+    use super::*;
+
+    /// The bundled Wummsgeber: stopped, its envelope free-runs by exactly
+    /// the frames it processes from where `reset` puts it (beat 0), and it
+    /// reports the phase and cycle length at the end of its last block.
+    fn wummsgeber() -> ClapPluginInfo {
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+        plugins_in_file(&file)
+            .into_iter()
+            .next()
+            .expect("the bundled Wummsgeber")
+    }
+
+    fn clap_effect(effect: &mut dyn Effect) -> &mut ClapEffect {
+        effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a CLAP effect")
+    }
+
+    /// (phase, cycle samples, warm-ups so far).
+    fn observe(effect: &mut dyn Effect) -> (f32, f32, u32) {
+        let core = &clap_effect(effect).core;
+        let ext = core.envelope_phase_ext.expect("envelope phase");
+        let mut reading = ClapEnvelopePhase::default();
+        assert!(unsafe { ((*ext).get)(core.plugin_ptr, &mut reading) });
+        let warm_ups = core.warm_ups.load(Ordering::Relaxed);
+        (reading.phase, reading.cycle_samples, warm_ups)
+    }
+
+    fn assert_phase(actual: f32, expected: f64, what: &str) {
+        let expected = expected.fract() as f32;
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{what}: phase {actual}, expected {expected}"
+        );
+    }
+
+    /// One silent block, then `reset`, on every (re)activation, before the
+    /// instance is handed out: `instantiate` returns a plugin that has
+    /// processed one `max_block` block from beat 0; a reactivation runs
+    /// one more at the new rate, again from beat 0; and the first real
+    /// block starts from beat 0 too, so neither warm-up moved it on.
+    #[test]
+    fn every_activation_warms_up_once_and_resets_before_publication() {
+        const BLOCK: usize = 256;
+        let (mut effect, _controls) =
+            instantiate(&wummsgeber(), 48_000, BLOCK, None).expect("loads");
+        let (phase, cycle_48k, warm_ups) = observe(effect.as_mut());
+        assert_eq!(warm_ups, 1, "one warm-up per activation");
+        assert!(cycle_48k > 0.0, "a block ran before instantiate returned");
+        assert_phase(phase, BLOCK as f64 / cycle_48k as f64, "after instantiate");
+
+        assert!(effect.reactivate(44_100));
+        let (phase, cycle_44k, warm_ups) = observe(effect.as_mut());
+        assert_eq!(warm_ups, 2, "one more for the reactivation");
+        assert!(
+            (cycle_44k / cycle_48k - 44_100.0 / 48_000.0).abs() < 1e-4,
+            "the warm-up ran at the new rate"
+        );
+        let one_block = BLOCK as f64 / cycle_44k as f64;
+        assert_phase(phase, one_block, "after reactivate (reset back to 0)");
+
+        let mut buffer = vec![0.0f32; BLOCK * 2];
+        crate::lock::as_audio_thread(|| effect.process(&mut buffer, 2, 44_100));
+        let (phase, _, warm_ups) = observe(effect.as_mut());
+        assert_eq!(warm_ups, 2);
+        assert_phase(phase, one_block, "the first real block starts at 0");
     }
 }

@@ -316,7 +316,7 @@ fn vital_audio_thread_allocations() {
             for _ in 0..9 {
                 block(&[], &mut first);
             }
-            first.print("first 10 blocks after activate, chord at 0");
+            first.print("test host, first 10 blocks (no warm-up)");
 
             let mut steady = Tally::default();
             let (mut peak, started) = (0.0f32, Instant::now());
@@ -404,7 +404,10 @@ fn vital_audio_thread_allocations() {
 
     // The host's real path: `ClapInstrument::render` with controls moving
     // (param events inside `process`), the bundled TriadicSynth first as
-    // the control, then Vital.
+    // the control, then Vital, once more after a reactivation. The host
+    // warms each (re)activated instance up off the audio thread
+    // (`ClapPluginCore::warm_up`), so the first real block must not
+    // allocate either: without it Vital's allocates ≈8.4 MB there.
     let triadic = plugins_in_file(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_triadic_synth/triadic_synth.clap"),
@@ -420,20 +423,30 @@ fn vital_audio_thread_allocations() {
         song_pos_beats: 0.0,
     };
     let mut results = Vec::new();
-    for (info, moving) in [(&triadic, 8), (&vital, 0), (&vital, 1), (&vital, 8)] {
+    for (info, moving, reactivate) in [
+        (&triadic, 8, false),
+        (&vital, 0, false),
+        (&vital, 0, true),
+        (&vital, 1, false),
+        (&vital, 8, false),
+    ] {
         // Instantiated here, rendered on another thread: the host's
         // `thread-check` calls the instantiating thread the main thread, and
         // Vital's CLAP helpers build an error string every block when asked
         // to process on it.
         let (mut instrument, controls) =
             instantiate_instrument(info, 48_000, 256, None).expect("loads");
+        if reactivate {
+            assert!(instrument.reactivate(44_100), "reactivates");
+        }
         let transport = &transport;
-        let (tally, instrument) = std::thread::scope(|scope| {
+        let (tally, first_block, instrument) = std::thread::scope(|scope| {
             scope
                 .spawn(move || {
                     let shim = Shim::find().unwrap();
                     let mut out = vec![0.0f32; 512];
                     let mut tally = Tally::default();
+                    let mut first_block = [0u64; 5];
                     for b in 0..2_000usize {
                         for (i, c) in controls.iter().take(moving).enumerate() {
                             let x = 0.5 + 0.1 * ((b as f32) * 0.05 + i as f32).sin();
@@ -449,19 +462,35 @@ fn vital_audio_thread_allocations() {
                             out.fill(0.0);
                             instrument.render(&mut out, 2, 48_000, 1.0, 1.0, transport);
                         });
+                        if b == 0 {
+                            first_block = c;
+                        }
                         tally.add_traced(&shim, c);
                     }
                     // Destroyed back on the main thread.
-                    (tally, instrument)
+                    (tally, first_block, instrument)
                 })
                 .join()
                 .expect("render thread")
         });
         drop(instrument);
-        tally.print(&format!(
-            "host render, {moving} params moving: {}",
+        let label = format!(
+            "host render, {moving} params moving{}: {}",
+            if reactivate { ", reactivated" } else { "" },
             info.name
-        ));
+        );
+        tally.print(&label);
+        println!(
+            "[alloc]     first real block: malloc {} free {} realloc {}, {} bytes",
+            first_block[0], first_block[1], first_block[2], first_block[3]
+        );
+        if moving == 0 {
+            assert_eq!(
+                first_block[0] + first_block[1] + first_block[2],
+                0,
+                "{label}: the first real block after (re)activation allocates nothing"
+            );
+        }
         results.push(tally.allocs + tally.frees + tally.reallocs);
     }
     assert_eq!(results[0], 0, "the host path itself allocates nothing");

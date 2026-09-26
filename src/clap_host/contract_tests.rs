@@ -199,74 +199,11 @@ fn hex_lines(out: &mut String, bytes: &[u8]) {
 }
 
 /// Runs one silent block through `process`, on an audio-role thread; see
-/// `process_silence_here`.
+/// `process_silent_block`.
 fn process_silence(core: &ClapPluginCore) -> i32 {
-    crate::audio_role::run_as_audio_role(move || unsafe { process_silence_here(core.plugin_ptr) })
-}
-
-/// One silent block through `process` with buffers shaped by the plugin's
-/// own audio ports, on the calling thread; returns the status.
-unsafe fn process_silence_here(plugin_ptr: *const ClapPlugin) -> i32 {
-    let ports = ext::<ClapPluginAudioPorts>(plugin_ptr, CLAP_EXT_AUDIO_PORTS);
-    let port_channels = |is_input: bool| -> Vec<u32> {
-        let Some(ports) = ports else {
-            return Vec::new();
-        };
-        (0..(ports.count)(plugin_ptr, is_input))
-            .map(|i| {
-                let mut info: ClapAudioPortInfo = std::mem::zeroed();
-                (ports.get)(plugin_ptr, i, is_input, &mut info);
-                info.channel_count
-            })
-            .collect()
-    };
-    let make = |channels: &[u32]| -> Vec<Vec<Vec<f32>>> {
-        channels
-            .iter()
-            .map(|&n| vec![vec![0.0f32; BLOCK]; n as usize])
-            .collect()
-    };
-    let mut in_data = make(&port_channels(true));
-    let mut out_data = make(&port_channels(false));
-    let mut in_ptrs: Vec<Vec<*mut f32>> = in_data
-        .iter_mut()
-        .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
-        .collect();
-    let mut out_ptrs: Vec<Vec<*mut f32>> = out_data
-        .iter_mut()
-        .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
-        .collect();
-    let buffer = |ptrs: &mut Vec<*mut f32>| ClapAudioBuffer {
-        data32: ptrs.as_mut_ptr(),
-        data64: std::ptr::null_mut(),
-        channel_count: ptrs.len() as u32,
-        latency: 0,
-        constant_mask: 0,
-    };
-    let inputs: Vec<ClapAudioBuffer> = in_ptrs.iter_mut().map(buffer).collect();
-    let mut outputs: Vec<ClapAudioBuffer> = out_ptrs.iter_mut().map(buffer).collect();
-    let mut events = EventList::default();
-    let in_events = ClapInputEvents {
-        ctx: &mut events as *mut EventList as *mut c_void,
-        size: events_size,
-        get: events_get,
-    };
-    let out_events = ClapOutputEvents {
-        ctx: std::ptr::null_mut(),
-        try_push: out_events_try_push,
-    };
-    let process = ClapProcess {
-        steady_time: 0,
-        frames_count: BLOCK as u32,
-        transport: std::ptr::null(),
-        audio_inputs: inputs.as_ptr(),
-        audio_outputs: outputs.as_mut_ptr(),
-        audio_inputs_count: inputs.len() as u32,
-        audio_outputs_count: outputs.len() as u32,
-        in_events: &in_events,
-        out_events: &out_events,
-    };
-    ((*plugin_ptr).process)(plugin_ptr, &process)
+    crate::audio_role::run_as_audio_role(move || unsafe {
+        process_silent_block(core.plugin_ptr, BLOCK)
+    })
 }
 
 /// Loaded, activated and processing; dropping it tears the plugin down.

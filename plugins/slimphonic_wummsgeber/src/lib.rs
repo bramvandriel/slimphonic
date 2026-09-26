@@ -305,6 +305,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         inst.engine.sync_free_running_to(0.0);
         inst.engine.trigger.reset();
         inst.was_playing = false;
+        // Back to unity, as on activate: a reset is a fresh start.
+        inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
     })
 }
 
