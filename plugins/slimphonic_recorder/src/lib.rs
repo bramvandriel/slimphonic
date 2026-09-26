@@ -15,7 +15,10 @@
 //! sample-aligned (see `AudioState::owed_silence`). A dedicated writer
 //! thread drains the ring into a hand-rolled 32-bit-float WAV, re-writing
 //! the header periodically so a crash mid-take still leaves a playable
-//! file. No WAV crate.
+//! file. No WAV crate. Known gap: a stop and the next start within one
+//! writer poll (`WRITER_POLL_INTERVAL`, e.g. punch-out at the loop end and
+//! punch-in at the loop start) put the new take's first samples into the
+//! old take's file.
 //!
 //! Main-thread callbacks (`params.*`, the recorder status/control
 //! extensions) touch only the param atomics and `CaptureShared`; the
