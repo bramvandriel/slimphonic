@@ -12,17 +12,20 @@
 //! decoded on the main thread (`load_pad`) and handed to `process`
 //! through that pad's `rt_handoff::Mailbox`; the replaced one comes back
 //! to `on_main_thread` to be freed, so `process` never allocates or frees
-//! for it (see `PluginInstance`).
+//! for it (see `Shared`).
 //!
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphonic_drumkit.so drumkit.clap.tmp && mv drumkit.clap.tmp drumkit.clap
 
 use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, stream_read_exact, stream_write_all, write_c_string, Instance,
+    ParamSpec, PluginInfo, PluginParams,
+};
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use rt_handoff::Mailbox;
 use sample_asset::SampleAsset;
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -80,15 +83,6 @@ fn db_to_linear(db: f32) -> f32 {
 fn pan_gains(pan: f32) -> (f32, f32) {
     let pan = pan.clamp(-1.0, 1.0);
     ((1.0 - pan.max(0.0)).min(1.0), (1.0 + pan.min(0.0)).min(1.0))
-}
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len().saturating_sub(1));
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
 }
 
 fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
@@ -184,6 +178,53 @@ fn sample_display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// Every parameter's description, by id: four per pad, Glue and Warmth,
+/// then each pad's Note-Off Stops Sample.
+fn param_spec(id: u32) -> Option<ParamSpec> {
+    if id == GLUE_PARAM_ID {
+        return Some(ParamSpec::new("Glue", 0.0, 100.0, 0.0));
+    }
+    if id == WARMTH_PARAM_ID {
+        return Some(ParamSpec::new("Warmth", 0.0, 100.0, 0.0));
+    }
+    if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+        let pad = id - CHOKE_ON_RELEASE_BASE_ID + 1;
+        // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
+        // a structural playback-mode choice, not a performance knob.
+        return Some(
+            ParamSpec::new("", 0.0, 1.0, 0.0)
+                .with_flags(CLAP_PARAM_IS_STEPPED)
+                .with_name(format!("Pad {pad} Note-Off Stops Sample"))
+                .with_module(format!("Pad {pad}")),
+        );
+    }
+    if id >= TOTAL_PARAM_COUNT {
+        return None;
+    }
+    let pad = id / SLOTS_PER_PAD + 1;
+    let (slot_name, spec) = match id % SLOTS_PER_PAD {
+        SLOT_VOLUME_DB => (
+            "Volume",
+            ParamSpec::new("", VOLUME_MIN_DB, VOLUME_MAX_DB, 0.0),
+        ),
+        SLOT_PAN => ("Pan", ParamSpec::new("", -1.0, 1.0, 0.0)),
+        SLOT_TUNE_SEMITONES => (
+            "Tune",
+            ParamSpec::new("", TUNE_MIN_SEMITONES, TUNE_MAX_SEMITONES, 0.0).stepped(),
+        ),
+        // Not automatable: a structural routing choice.
+        SLOT_CHOKE_GROUP => (
+            "Choke Group",
+            ParamSpec::new("", 0.0, MAX_CHOKE_GROUP, 0.0).with_flags(CLAP_PARAM_IS_STEPPED),
+        ),
+        _ => return None,
+    };
+    Some(
+        spec.with_name(format!("Pad {pad} {slot_name}"))
+            .with_module(format!("Pad {pad}")),
+    )
+}
+
 // Pad state
 
 /// One pad's parameters, as atomics: written by param events,
@@ -223,7 +264,7 @@ struct PadInfo {
     unloaded_path: Option<String>,
 }
 
-/// A pad's playing state; audio thread only (see `audio_of`).
+/// A pad's playing state; audio thread only (see `Instance::audio_of`).
 struct PadVoice {
     sample: Option<SampleAsset>,
     voice_pool: VoicePool,
@@ -314,66 +355,139 @@ struct AudioState {
     segments: Vec<(u32, PadEvent)>,
 }
 
-/// The instance behind `plugin_data`, split by who may touch what (see
-/// the `Sync` argument below). No `&mut PluginInstance` is ever formed.
-struct PluginInstance {
-    /// The host, for `request_callback`; null in unit tests.
-    host: *const ClapHost,
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`). The host is
+/// used only for `request_callback`, which is `[thread-safe]`.
+type Plugin = Instance<Shared, AudioState>;
+
+fn new_instance(host: *const ClapHost) -> Plugin {
+    let sample_rate = 48_000.0;
+    Instance::new(
+        host,
+        Shared {
+            pads: (0..PAD_COUNT).map(|_| PadParams::new()).collect(),
+            glue_amount: AtomicF32::new(0.0),
+            warmth_amount: AtomicF32::new(0.0),
+            sample_rate_bits: AtomicU64::new(f64::to_bits(sample_rate)),
+            swaps: (0..PAD_COUNT).map(|_| Mailbox::new()).collect(),
+            pad_info: Mutex::new((0..PAD_COUNT).map(|_| PadInfo::default()).collect()),
+        },
+        AudioState {
+            sample_rate,
+            pads: (0..PAD_COUNT)
+                .map(|_| PadVoice {
+                    sample: None,
+                    voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
+                })
+                .collect(),
+            compressor: compressor::Compressor::new(sample_rate as f32),
+            scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
+            scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
+            segments: Vec::new(),
+        },
+    )
 }
 
-// SAFETY: `host` is an immutable pointer the host keeps valid for the
-// plugin's lifetime, and `clap_host::request_callback` is `[thread-safe]`.
-// `shared` is atomics, `Mailbox`es and a `Mutex`, all `Sync`. `audio` is
-// only ever dereferenced through `audio_of`, and only from `process` and
-// `reset` (audio thread) or from `activate`/`deactivate`/`destroy` (main
-// thread, while no processing can happen). CLAP never runs two of those
-// at once, so at most one `&mut AudioState` exists at any time, and none
-// of the main-thread callbacks that may run alongside `process`
-// (`params.*`, `state.*`, `note-name.get`, the drumkit-pad extension,
-// `on_main_thread`) touches `audio`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
+/// Asks the host for `on_main_thread`, where retired pads are freed.
+fn request_main_thread_callback(host: *const ClapHost) {
+    if !host.is_null() {
+        // SAFETY: the host outlives the plugin; `request_callback` is
+        // `[thread-safe]`.
+        unsafe { ((*host).request_callback)(host) };
+    }
+}
 
-impl PluginInstance {
-    fn new(host: *const ClapHost) -> Self {
-        let sample_rate = 48_000.0;
-        Self {
-            host,
-            shared: Shared {
-                pads: (0..PAD_COUNT).map(|_| PadParams::new()).collect(),
-                glue_amount: AtomicF32::new(0.0),
-                warmth_amount: AtomicF32::new(0.0),
-                sample_rate_bits: AtomicU64::new(f64::to_bits(sample_rate)),
-                swaps: (0..PAD_COUNT).map(|_| Mailbox::new()).collect(),
-                pad_info: Mutex::new((0..PAD_COUNT).map(|_| PadInfo::default()).collect()),
-            },
-            audio: UnsafeCell::new(AudioState {
-                sample_rate,
-                pads: (0..PAD_COUNT)
-                    .map(|_| PadVoice {
-                        sample: None,
-                        voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
-                    })
-                    .collect(),
-                compressor: compressor::Compressor::new(sample_rate as f32),
-                scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
-                scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
-                segments: Vec::new(),
-            }),
+impl Shared {
+    fn pad_info(&self) -> std::sync::MutexGuard<'_, Vec<PadInfo>> {
+        self.pad_info.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Loads `path` onto `pad_index` (main thread only): decodes here and
+    /// hands the sample to `process` through the pad's mailbox; `false`
+    /// for a bad index or an undecodable file, leaving the pad untouched.
+    fn load_pad(&self, pad_index: usize, path: &str) -> bool {
+        if pad_index >= PAD_COUNT {
+            return false;
+        }
+        let Ok(asset) = load_audio_file(path) else {
+            return false;
+        };
+        self.offer_pad(pad_index, Some((asset, path)));
+        true
+    }
+
+    /// Empties `pad_index` if it holds a sample (main thread only), so a
+    /// loaded state with no sample on that pad really has none.
+    fn clear_pad(&self, pad_index: usize) {
+        if self.pad_info()[pad_index].sample_path.is_some() {
+            self.offer_pad(pad_index, None);
         }
     }
 
-    fn pad_info(&self) -> std::sync::MutexGuard<'_, Vec<PadInfo>> {
-        self.shared
-            .pad_info
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    /// Hands `pad_index` its new sample (or none) through its mailbox and
+    /// updates the main-thread mirror. `pad_index` must be in range.
+    fn offer_pad(&self, pad_index: usize, sample: Option<(SampleAsset, &str)>) {
+        let swap = &self.swaps[pad_index];
+        swap.collect_retired();
+        let sample_rate = f64::from_bits(self.sample_rate_bits.load(Ordering::Relaxed));
+        let (asset, path) = sample.unzip();
+        #[cfg(test)]
+        LIVE_PAD_SWAPS.fetch_add(1, Ordering::Relaxed);
+        swap.offer(Box::new(PadSwap {
+            sample: asset,
+            voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
+        }));
+        let mut info = self.pad_info();
+        info[pad_index].sample_name = path.map(sample_display_name).unwrap_or_default();
+        info[pad_index].sample_path = path.map(str::to_string);
+        info[pad_index].unloaded_path = None;
     }
 
-    fn param_value(&self, id: u32) -> Option<f64> {
-        let shared = &self.shared;
+    /// Overrides `pad_index`'s display name (see `set_pad_name` in
+    /// `crates/clap_abi`); `note_name_get` reads it fresh. Main thread.
+    fn set_pad_name(&self, pad_index: usize, name: &str) -> bool {
+        let mut info = self.pad_info();
+        let Some(pad) = info.get_mut(pad_index) else {
+            return false;
+        };
+        pad.sample_name = name.to_string();
+        true
+    }
+
+    /// Installs every pending pad sample by swapping, retiring the replaced
+    /// ones; returns whether any was installed. Audio-thread state.
+    fn install_pending_swaps(&self, audio: &mut AudioState) -> bool {
+        let mut installed = false;
+        for (mailbox, pad) in self.swaps.iter().zip(audio.pads.iter_mut()) {
+            let Some(mut swap) = mailbox.take() else {
+                continue;
+            };
+            std::mem::swap(&mut pad.sample, &mut swap.sample);
+            std::mem::swap(&mut pad.voice_pool, &mut swap.voice_pool);
+            pad.voice_pool.set_sample_rate(audio.sample_rate as f32);
+            mailbox.retire(swap);
+            installed = true;
+        }
+        installed
+    }
+
+    /// Frees whatever `process` retired. Main thread.
+    fn collect_retired(&self) {
+        for mailbox in &self.swaps {
+            mailbox.collect_retired();
+        }
+    }
+}
+
+impl PluginParams for Shared {
+    const COUNT: u32 = TOTAL_PARAM_COUNT;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        param_spec(id)
+    }
+
+    fn value(&self, id: u32) -> Option<f64> {
+        let shared = self;
         if id == GLUE_PARAM_ID {
             return Some(shared.glue_amount.get() as f64);
         }
@@ -394,8 +508,8 @@ impl PluginInstance {
         })
     }
 
-    fn apply_param_value(&self, id: u32, value: f64) {
-        let shared = &self.shared;
+    fn set_value(&self, id: u32, value: f64) {
+        let shared = self;
         let v = value as f32;
         if id == GLUE_PARAM_ID {
             shared.glue_amount.set(v.clamp(0.0, 100.0));
@@ -425,122 +539,34 @@ impl PluginInstance {
         }
     }
 
-    /// Loads `path` onto `pad_index` (main thread only): decodes here and
-    /// hands the sample to `process` through the pad's mailbox; `false`
-    /// for a bad index or an undecodable file, leaving the pad untouched.
-    fn load_pad(&self, pad_index: usize, path: &str) -> bool {
-        if pad_index >= PAD_COUNT {
-            return false;
-        }
-        let Ok(asset) = load_audio_file(path) else {
-            return false;
-        };
-        self.offer_pad(pad_index, Some((asset, path)));
-        true
-    }
-
-    /// Empties `pad_index` if it holds a sample (main thread only), so a
-    /// loaded state with no sample on that pad really has none.
-    fn clear_pad(&self, pad_index: usize) {
-        if self.pad_info()[pad_index].sample_path.is_some() {
-            self.offer_pad(pad_index, None);
-        }
-    }
-
-    /// Hands `pad_index` its new sample (or none) through its mailbox and
-    /// updates the main-thread mirror. `pad_index` must be in range.
-    fn offer_pad(&self, pad_index: usize, sample: Option<(SampleAsset, &str)>) {
-        let swap = &self.shared.swaps[pad_index];
-        swap.collect_retired();
-        let sample_rate = f64::from_bits(self.shared.sample_rate_bits.load(Ordering::Relaxed));
-        let (asset, path) = sample.unzip();
-        #[cfg(test)]
-        LIVE_PAD_SWAPS.fetch_add(1, Ordering::Relaxed);
-        swap.offer(Box::new(PadSwap {
-            sample: asset,
-            voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
-        }));
-        let mut info = self.pad_info();
-        info[pad_index].sample_name = path.map(sample_display_name).unwrap_or_default();
-        info[pad_index].sample_path = path.map(str::to_string);
-        info[pad_index].unloaded_path = None;
-    }
-
-    /// Overrides `pad_index`'s display name (see `set_pad_name` in
-    /// `crates/clap_abi`); `note_name_get` reads it fresh. Main thread.
-    fn set_pad_name(&self, pad_index: usize, name: &str) -> bool {
-        let mut info = self.pad_info();
-        let Some(pad) = info.get_mut(pad_index) else {
-            return false;
-        };
-        pad.sample_name = name.to_string();
-        true
-    }
-
-    /// Installs every pending pad sample by swapping, retiring the replaced
-    /// ones; returns whether any was installed. Audio-thread state.
-    fn install_pending_swaps(&self, audio: &mut AudioState) -> bool {
-        let mut installed = false;
-        for (mailbox, pad) in self.shared.swaps.iter().zip(audio.pads.iter_mut()) {
-            let Some(mut swap) = mailbox.take() else {
-                continue;
-            };
-            std::mem::swap(&mut pad.sample, &mut swap.sample);
-            std::mem::swap(&mut pad.voice_pool, &mut swap.voice_pool);
-            pad.voice_pool.set_sample_rate(audio.sample_rate as f32);
-            mailbox.retire(swap);
-            installed = true;
-        }
-        installed
-    }
-
-    /// Frees whatever `process` retired. Main thread.
-    fn collect_retired(&self) {
-        for mailbox in &self.shared.swaps {
-            mailbox.collect_retired();
-        }
-    }
-
-    /// Asks the host for `on_main_thread`, where retired pads are freed.
-    fn request_main_thread_callback(&self) {
-        if !self.host.is_null() {
-            // SAFETY: the host outlives the plugin; `request_callback` is
-            // `[thread-safe]`.
-            unsafe { ((*self.host).request_callback)(self.host) };
-        }
-    }
-
-    fn request_restart_if_needed(&self) {
-        // A named seam for a future param that needs a host callback.
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Some(if id == GLUE_PARAM_ID || id == WARMTH_PARAM_ID {
+            format!("{value:.0}%")
+        } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+            if value >= 0.5 {
+                "On".to_string()
+            } else {
+                "Off".to_string()
+            }
+        } else {
+            match id % SLOTS_PER_PAD {
+                SLOT_VOLUME_DB => format!("{value:+.1} dB"),
+                SLOT_PAN => format!("{value:+.2}"),
+                SLOT_TUNE_SEMITONES => format!("{value:+.0} st"),
+                SLOT_CHOKE_GROUP => {
+                    if value <= 0.0 {
+                        "None".to_string()
+                    } else {
+                        format!("Group {}", value.round() as i32)
+                    }
+                }
+                _ => return None,
+            }
+        })
     }
 }
 
 // process()
-
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
-/// and `process` (see `PluginInstance`'s `Sync` argument), and only once
-/// per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
-}
-
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-        drop(inst);
-        clap_abi::drop_guarded_plugin(plugin);
-    })
-}
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
@@ -549,11 +575,10 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let inst = shared_of(plugin);
-        let audio = audio_of(plugin);
+        let inst = Plugin::shared_of(plugin);
+        let audio = Plugin::audio_of(plugin);
         audio.sample_rate = sample_rate.max(1.0);
-        inst.shared
-            .sample_rate_bits
+        inst.sample_rate_bits
             .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
         for pad in &mut audio.pads {
             pad.voice_pool = VoicePool::new(PAD_VOICE_CAPACITY, audio.sample_rate as f32);
@@ -566,19 +591,9 @@ unsafe extern "C" fn plugin_activate(
     })
 }
 
-unsafe extern "C" fn plugin_deactivate(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        let audio = audio_of(plugin);
+        let audio = Plugin::audio_of(plugin);
         for pad in &mut audio.pads {
             pad.choke();
         }
@@ -589,16 +604,15 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
-        let shared_inst = shared_of(plugin);
-        let shared = &shared_inst.shared;
-        let inst = audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
         // Pad samples `load_pad` decoded on the main thread: installed by
         // swapping, the replaced ones handed back to be freed there.
-        if shared_inst.install_pending_swaps(inst) {
-            shared_inst.request_main_thread_callback();
+        if shared.install_pending_swaps(inst) {
+            request_main_thread_callback(Plugin::host_of(plugin));
         }
 
         if proc.audio_outputs_count == 0 || frame_count == 0 {
@@ -628,7 +642,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 match (*header).event_type {
                     CLAP_EVENT_PARAM_VALUE => {
                         let ev = &*(header as *const ClapEventParamValue);
-                        shared_inst.apply_param_value(ev.param_id, ev.value);
+                        shared.set_value(ev.param_id, ev.value);
                     }
                     CLAP_EVENT_NOTE_ON => {
                         let ev = &*(header as *const ClapEventNote);
@@ -669,7 +683,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let mut cursor = 0u32;
         // Moved out of `inst` for the rest of this function -- see the
         // Sampler's own identical `mem::take` reasoning (`render_pads_
-        // segment` below takes `&mut PluginInstance` as a whole, which the
+        // segment` below takes `&mut AudioState` as a whole, which the
         // borrow checker can't reconcile with also holding a live borrow
         // into `inst.segments` across that call).
         let mut segments = std::mem::take(&mut inst.segments);
@@ -870,7 +884,7 @@ unsafe extern "C" fn note_name_get(
     out: *mut ClapNoteName,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let info = shared_of(plugin).pad_info();
+        let info = Plugin::shared_of(plugin).pad_info();
         let Some(pad) = info.get(index as usize) else {
             return false;
         };
@@ -915,7 +929,7 @@ unsafe extern "C" fn drumkit_pad_load(
         let Ok(path) = std::str::from_utf8(bytes) else {
             return false;
         };
-        shared_of(plugin).load_pad(pad_index as usize, path)
+        Plugin::shared_of(plugin).load_pad(pad_index as usize, path)
     })
 }
 
@@ -933,7 +947,7 @@ unsafe extern "C" fn drumkit_pad_set_name(
         let Ok(name) = std::str::from_utf8(bytes) else {
             return false;
         };
-        shared_of(plugin).set_pad_name(pad_index as usize, name)
+        Plugin::shared_of(plugin).set_pad_name(pad_index as usize, name)
     })
 }
 
@@ -944,7 +958,7 @@ unsafe extern "C" fn drumkit_pad_get_unloaded_path(
     capacity: u32,
 ) -> u32 {
     clap_abi::ffi_guard(0, || {
-        let info = shared_of(plugin).pad_info();
+        let info = Plugin::shared_of(plugin).pad_info();
         let Some(path) = info
             .get(pad_index as usize)
             .and_then(|pad| pad.unloaded_path.as_deref())
@@ -967,212 +981,7 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
 
 // clap.params
 
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || TOTAL_PARAM_COUNT)
-}
-
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if index >= TOTAL_PARAM_COUNT || info.is_null() {
-            return false;
-        }
-        let id = index;
-        let info = &mut *info;
-        info.id = id;
-        info.cookie = std::ptr::null_mut();
-
-        if id == GLUE_PARAM_ID {
-            write_c_string(&mut info.name, "Glue");
-            write_c_string(&mut info.module, "");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = 0.0;
-            return true;
-        }
-        if id == WARMTH_PARAM_ID {
-            write_c_string(&mut info.name, "Warmth");
-            write_c_string(&mut info.module, "");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = 0.0;
-            info.max_value = 100.0;
-            info.default_value = 0.0;
-            return true;
-        }
-        if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
-            let pad = id - CHOKE_ON_RELEASE_BASE_ID;
-            write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
-            write_c_string(
-                &mut info.name,
-                &format!("Pad {} Note-Off Stops Sample", pad + 1),
-            );
-            // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
-            // a structural playback-mode choice, not a performance knob.
-            info.flags = CLAP_PARAM_IS_STEPPED;
-            info.min_value = 0.0;
-            info.max_value = 1.0;
-            info.default_value = 0.0;
-            return true;
-        }
-
-        let pad = id / SLOTS_PER_PAD;
-        write_c_string(&mut info.module, &format!("Pad {}", pad + 1));
-        match id % SLOTS_PER_PAD {
-            SLOT_VOLUME_DB => {
-                write_c_string(&mut info.name, &format!("Pad {} Volume", pad + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = VOLUME_MIN_DB;
-                info.max_value = VOLUME_MAX_DB;
-                info.default_value = 0.0;
-            }
-            SLOT_PAN => {
-                write_c_string(&mut info.name, &format!("Pad {} Pan", pad + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = -1.0;
-                info.max_value = 1.0;
-                info.default_value = 0.0;
-            }
-            SLOT_TUNE_SEMITONES => {
-                write_c_string(&mut info.name, &format!("Pad {} Tune", pad + 1));
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = TUNE_MIN_SEMITONES;
-                info.max_value = TUNE_MAX_SEMITONES;
-                info.default_value = 0.0;
-            }
-            SLOT_CHOKE_GROUP => {
-                write_c_string(&mut info.name, &format!("Pad {} Choke Group", pad + 1));
-                // Not automatable: a structural routing choice.
-                info.flags = CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = MAX_CHOKE_GROUP;
-                info.default_value = 0.0;
-            }
-            _ => return false,
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || match shared_of(plugin).param_value(param_id) {
-        Some(v) => {
-            *out_value = v;
-            true
-        }
-        None => false,
-    })
-}
-
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let text = if param_id == GLUE_PARAM_ID || param_id == WARMTH_PARAM_ID {
-            format!("{value:.0}%")
-        } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&param_id) {
-            if value >= 0.5 {
-                "On".to_string()
-            } else {
-                "Off".to_string()
-            }
-        } else {
-            match param_id % SLOTS_PER_PAD {
-                SLOT_VOLUME_DB => format!("{value:+.1} dB"),
-                SLOT_PAN => format!("{value:+.2}"),
-                SLOT_TUNE_SEMITONES => format!("{value:+.0} st"),
-                SLOT_CHOKE_GROUP => {
-                    if value <= 0.0 {
-                        "None".to_string()
-                    } else {
-                        format!("Group {}", value.round() as i32)
-                    }
-                }
-                _ => return false,
-            }
-        };
-        if out_buf.is_null() {
-            return false;
-        }
-        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-        let bytes = text.as_bytes();
-        let n = bytes.len().min(out.len().saturating_sub(1));
-        out[..n].copy_from_slice(&bytes[..n]);
-        if n < out.len() {
-            out[n] = 0;
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    _param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            return false;
-        };
-        let numeric: String = text
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-            .collect();
-        match numeric.parse::<f64>() {
-            Ok(v) => {
-                *out_value = v;
-                true
-            }
-            Err(_) => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        // Either thread; touches only the param atomics.
-        let inst = shared_of(plugin);
-        let events = &*in_events;
-        let n = (events.size)(in_events);
-        for i in 0..n {
-            let header = (events.get)(in_events, i);
-            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                continue;
-            }
-            let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
-        }
-        inst.request_restart_if_needed();
-    })
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // clap.state: magic + version + every param's f64 in id order + each
 // pad's sample path (empty = none).
@@ -1181,45 +990,16 @@ const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                       // recognizable, unlikely-to-collide tag
 const STATE_VERSION: u32 = 2;
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
-unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
-    let istream = &*stream;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = (istream.read)(
-            stream,
-            buf[filled..].as_mut_ptr() as *mut c_void,
-            (buf.len() - filled) as u64,
-        );
-        if n <= 0 {
-            return false;
-        }
-        filled += n as usize;
-    }
-    true
-}
-
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
-        let inst = shared_of(plugin);
+        let inst = Plugin::shared_of(plugin);
         if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
             || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
         {
             return false;
         }
         for id in 0..TOTAL_PARAM_COUNT {
-            let value = inst.param_value(id).unwrap_or(0.0);
+            let value = inst.value(id).unwrap_or(0.0);
             if !stream_write_all(stream, &value.to_le_bytes()) {
                 return false;
             }
@@ -1243,7 +1023,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
     clap_abi::ffi_guard(false, || {
         // Main thread, possibly while `process` runs: decodes here and hands
         // each pad over through its mailbox, never touching `audio`.
-        let inst = shared_of(plugin);
+        let inst = Plugin::shared_of(plugin);
         inst.collect_retired();
         let mut header = [0u8; 8];
         if !stream_read_exact(stream, &mut header) {
@@ -1259,7 +1039,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             if !stream_read_exact(stream, &mut buf) {
                 return false;
             }
-            inst.apply_param_value(id, f64::from_le_bytes(buf));
+            inst.set_value(id, f64::from_le_bytes(buf));
         }
         for pad_index in 0..PAD_COUNT {
             let mut len_buf = [0u8; 4];
@@ -1292,111 +1072,6 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// Descriptor, factory, entry point
-
-const PLUGIN_ID: &CStr = c"com.slimphonic.drumkit";
-const PLUGIN_NAME: &CStr = c"Slim Drum Kit";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr =
-    c"A 16-pad one-shot drum sampler with Glue compression and Warmth saturation";
-const FEATURE_INSTRUMENT: &CStr = c"instrument";
-const FEATURE_DRUM: &CStr = c"drum-machine";
-
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_INSTRUMENT.as_ptr(),
-            FEATURE_DRUM.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
-    }
-}
-
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if index != 0 {
-            return std::ptr::null();
-        }
-        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-    })
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-            return std::ptr::null();
-        };
-        if id != PLUGIN_ID.to_str().unwrap() {
-            return std::ptr::null();
-        }
-        let instance = Box::new(PluginInstance::new(host));
-        let plugin = ClapPlugin {
-            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-            plugin_data: Box::into_raw(instance) as *mut c_void,
-            init: plugin_init,
-            destroy: plugin_destroy,
-            activate: plugin_activate,
-            deactivate: plugin_deactivate,
-            start_processing: plugin_start_processing,
-            stop_processing: plugin_stop_processing,
-            reset: plugin_reset,
-            process: plugin_process,
-            get_extension: plugin_get_extension,
-            on_main_thread: plugin_on_main_thread,
-        };
-        clap_abi::into_guarded_plugin(plugin)
-    })
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn entry_deinit() {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-        if id == CLAP_PLUGIN_FACTORY_ID {
-            &FACTORY as *const ClapPluginFactory as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
-}
-
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
@@ -1421,23 +1096,44 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-/// Frees what `process` retired (see `PluginInstance::install_pending_swaps`).
+/// Frees what `process` retired (see `Shared::install_pending_swaps`).
 unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        shared_of(plugin).collect_retired();
+        Plugin::shared_of(plugin).collect_retired();
     })
 }
 
-/// The one symbol a CLAP host looks for by name (`b"clap_entry\0"`) in
-/// a `.clap` file — a `static`, not a function, per the CLAP spec.
-#[no_mangle]
-#[allow(non_upper_case_globals)]
-static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
+// Descriptor, factory, entry point
+
+const PLUGIN_ID: &CStr = c"com.slimphonic.drumkit";
+
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Drum Kit",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"A 16-pad one-shot drum sampler with Glue compression and Warmth saturation",
+    features: &[c"instrument", c"drum-machine"],
 };
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: does_nothing,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: plugin_on_main_thread,
+    }
+}
+
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
 mod scratch_alloc_tests {
@@ -1445,7 +1141,7 @@ mod scratch_alloc_tests {
 
     /// The bug this guards: `segments` used to be a local `Vec::new()`
     /// rebuilt every `plugin_process` call (found by an adversarial
-    /// performance review). Now it's a persisted `PluginInstance`
+    /// performance review). Now it's a persisted `AudioState`
     /// field, moved out via `mem::take` and back rather than
     /// reallocated. Exercises the same push/drain/mem::take cycle
     /// directly on the field, rather than through the full C-ABI
@@ -1453,8 +1149,8 @@ mod scratch_alloc_tests {
     /// this crate).
     #[test]
     fn segments_does_not_reallocate_once_warmed_up() {
-        let mut instance = PluginInstance::new(std::ptr::null());
-        let inst = instance.audio.get_mut();
+        let mut instance = new_instance(std::ptr::null());
+        let inst = instance.audio_mut();
 
         // Warm-up: the Vec grows once, deliberately excluded from the
         // count.
@@ -1519,7 +1215,9 @@ mod handoff_tests {
                 request_callback: host_request_callback,
             });
             unsafe {
-                let ptr = factory_create_plugin(std::ptr::null(), &*host, PLUGIN_ID.as_ptr());
+                let factory = (clap_entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr().cast())
+                    as *const ClapPluginFactory;
+                let ptr = ((*factory).create_plugin)(factory, &*host, PLUGIN_ID.as_ptr());
                 assert!(!ptr.is_null());
                 assert!(((*ptr).init)(ptr));
                 assert!(((*ptr).activate)(ptr, 48_000.0, 1, 512));
@@ -1610,11 +1308,11 @@ mod handoff_tests {
 
         /// A full `clap.state` blob with default params and `paths` per pad.
         fn state_blob(&self, paths: &[&str; PAD_COUNT]) -> Vec<u8> {
-            let defaults = PluginInstance::new(std::ptr::null());
+            let defaults = new_instance(std::ptr::null());
             let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
             bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
             for id in 0..TOTAL_PARAM_COUNT {
-                bytes.extend_from_slice(&defaults.param_value(id).unwrap().to_le_bytes());
+                bytes.extend_from_slice(&defaults.shared().value(id).unwrap().to_le_bytes());
             }
             for path in paths {
                 bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
@@ -1668,7 +1366,7 @@ mod handoff_tests {
         }
 
         fn pad_frames(&self, pad: usize) -> Option<usize> {
-            let audio = unsafe { &*shared_of(self.ptr).audio.get() };
+            let audio = unsafe { super::Plugin::audio_of(self.ptr) };
             audio.pads[pad].sample.as_ref().map(|s| s.frame_count())
         }
     }
@@ -1799,11 +1497,11 @@ mod handoff_tests {
 
         let plugin = Arc::new(Plugin::new());
         unsafe {
-            let inst = shared_of(plugin.ptr);
-            inst.apply_param_value(GLUE_PARAM_ID, 60.0);
-            inst.apply_param_value(WARMTH_PARAM_ID, 40.0);
-            inst.apply_param_value(SLOT_CHOKE_GROUP, 1.0); // pad 1
-            inst.apply_param_value(SLOTS_PER_PAD + SLOT_CHOKE_GROUP, 1.0); // pad 2
+            let inst = super::Plugin::shared_of(plugin.ptr);
+            inst.set_value(GLUE_PARAM_ID, 60.0);
+            inst.set_value(WARMTH_PARAM_ID, 40.0);
+            inst.set_value(SLOT_CHOKE_GROUP, 1.0); // pad 1
+            inst.set_value(SLOTS_PER_PAD + SLOT_CHOKE_GROUP, 1.0); // pad 2
         }
         let stop = Arc::new(AtomicBool::new(false));
         let audio = {
@@ -1846,7 +1544,7 @@ mod handoff_tests {
             }
             let mut out = 0.0;
             for id in 0..TOTAL_PARAM_COUNT {
-                unsafe { assert!(params_get_value(plugin.ptr, id, &mut out)) };
+                unsafe { assert!((PARAMS_EXT.get_value)(plugin.ptr, id, &mut out)) };
             }
             let _ = plugin.note_name(loads % PAD_COUNT as u32);
             plugin.on_main_thread();
