@@ -78,6 +78,13 @@ pub fn age_draw(key: i64, slot: usize, what: u64) -> f64 {
     (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
 }
 
+/// A sympathetic string whose excited string is being played (Strings
+/// voice mode) is held quiet: it rings this long.
+const MUTED_SYMPATHETIC_T60_S: f64 = 0.05;
+/// A sympathetic string never comes nearer the played note than one
+/// segment sample allows (plan 5: 8 cm at 48 kHz).
+const MIN_COUPLING_M: f64 = 0.08;
+
 /// The pedal thump's peak force into the body (N) at the default
 /// Mechanics: -30 dB re the Init note (measured, test
 /// `the_pedal_thumps_quietly`).
@@ -225,6 +232,12 @@ pub struct NoteExtras {
     /// knobs, so a held bow follows the knobs.
     pub bow_speed_factor: f64,
     pub bow_force_factor: f64,
+    /// The excited-string object the note plays on (Strings voice mode;
+    /// 0 in Poly, where it plays them all).
+    pub slot: usize,
+    /// Where the note sits along the bridge line, from the A4 spot (m,
+    /// *Key spread*).
+    pub bridge_x: f64,
 }
 
 /// One note's vibrato (plan 17F): the Error knob's per-note deviation of
@@ -446,6 +459,9 @@ pub struct Instrument {
     bg_tuned: Option<(usize, f64, [f64; 6])>,
     /// The pedal's thump (plan 19.12).
     thump: Thump,
+    /// Where the latest note sits along the bridge (m, *Key spread*): the
+    /// sympathetic strings' coupling distance follows it.
+    last_x: f64,
     /// Set by `reset`: the next sub-block snaps the smoothers first.
     snap_pending: bool,
     /// Note-ons since `activate` or the last transport start: seeds each
@@ -509,6 +525,7 @@ impl Instrument {
             bg_rate: 0.0,
             bg_tuned: None,
             thump: Thump::new(sample_rate),
+            last_x: 0.0,
             snap_pending: false,
             note_counter: 0,
             detached: [false; 2 * kv::COUNT],
@@ -581,6 +598,26 @@ impl Instrument {
         self.follow_retunes
     }
 
+    /// Sympathetic string `i`'s coupling run to the main node (m), as last
+    /// handed to the engine.
+    pub fn sympathetic_distance(&self, i: usize) -> Option<f64> {
+        self.sym_applied
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|s| s.distance_m)
+    }
+
+    /// Whether sympathetic string `i` is held quiet (Strings mode: its
+    /// excited string is being played).
+    pub fn sympathetic_muted(&self, i: usize) -> bool {
+        self.sym_applied
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|s| s.string.t60 == MUTED_SYMPATHETIC_T60_S)
+    }
+
     /// Sympathetic string `i`'s current pitch (Hz), if placed.
     pub fn sympathetic_pitch(&self, i: usize) -> Option<f64> {
         self.sym.get(i).filter(|g| g.active).map(|g| g.log_f.exp())
@@ -615,6 +652,9 @@ impl Instrument {
     fn sympathetic_spec(&self, i: usize, f0: f64) -> SympatheticSpec {
         let p = &self.params;
         let get = |offset: u32| p.get(params::sym_param(i, offset));
+        // Strings mode (plan 19.13): the sympathetic string matching an
+        // excited one is quiet while that one is played.
+        let muted = self.strings_mode() && i < self.string_count() && self.slot_played(i);
         SympatheticSpec {
             string: StringParams {
                 f0,
@@ -625,11 +665,18 @@ impl Instrument {
                     params::stiffness_from_knob(p.get(params::STIFFNESS)),
                     p.get(params::STIFFNESS_SLOPE),
                 ),
-                t60: get(sym::DAMPING) * self.age_t60(),
+                t60: if muted {
+                    MUTED_SYMPATHETIC_T60_S
+                } else {
+                    get(sym::DAMPING) * self.age_t60()
+                },
                 brightness: get(sym::BRIGHTNESS) * self.age_brightness(),
                 bend_range: defaults::BEND_RANGE_ST,
             },
-            distance_m: get(sym::DISTANCE),
+            // Placed along the bridge line on the treble side of the A4
+            // spot; the latest note's own place (Key spread) sets how far
+            // the coupling runs (plan 19.13).
+            distance_m: (get(sym::DISTANCE) - self.last_x).abs().max(MIN_COUPLING_M),
             coupling: get(sym::COUPLING),
         }
     }
@@ -1087,7 +1134,13 @@ impl Instrument {
         // Strings 2 and 3 (plan 19.11): their own String row, the default
         // unison micro-spread (0.7 cents, +-3 % strength) on top, and the
         // una corda pedal leaves a hammer's third string unstruck.
-        let n = self.string_count();
+        let strings_mode = self.strings_mode();
+        let slot = if strings_mode {
+            self.string_for(key)
+        } else {
+            0
+        };
+        let n = if strings_mode { 1 } else { self.string_count() };
         let (mut detune_cents, mut strength) = defaults::unison(n);
         // Age's unison drift (plan 4.6), fixed per key and string.
         let age = p.get(params::AGE);
@@ -1103,7 +1156,14 @@ impl Instrument {
         }
         let mut overrides = [None; MAX_STRINGS];
         for (s, o) in overrides.iter_mut().enumerate().take(n).skip(1) {
-            *o = Some(self.slot_string(s, key, damping_factor, brightness_factor));
+            let pitch = key as f64 + p.get(params::slot_param(params::TUNING, s));
+            *o = Some(self.slot_string(s, pitch, key, damping_factor, brightness_factor));
+        }
+        if slot > 0 {
+            // Stopped on that string: its own string, at the key's pitch.
+            let pitch = key as f64 + p.get(params::TUNING);
+            overrides[0] =
+                Some(self.slot_string(slot, pitch, key, damping_factor, brightness_factor));
         }
         let spec = NoteSpec {
             model: StringModel::Waveguide,
@@ -1128,6 +1188,8 @@ impl Instrument {
             mechanics_force,
             bow_speed_factor,
             bow_force_factor,
+            slot,
+            bridge_x: (key as f64 - 69.0) * p.get(params::KEY_SPREAD) * 0.01,
         };
         (spec, extras)
     }
@@ -1137,13 +1199,13 @@ impl Instrument {
     fn slot_string(
         &self,
         s: usize,
+        pitch: f64,
         key: u8,
         damping_factor: f64,
         brightness_factor: f64,
     ) -> StringParams {
         let p = &self.params;
         let get = |base: u32| p.get(params::slot_param(base, s));
-        let pitch = key as f64 + get(params::TUNING);
         let f0 = units::midi_to_hz(pitch + self.stretch(pitch)).max(units::MIN_F0_HZ);
         let (wound_b, _) = self.winding(key);
         StringParams {
@@ -1257,6 +1319,46 @@ impl Instrument {
             params::stiffness_from_knob(self.params.get(params::STIFFNESS)),
             self.params.get(params::STIFFNESS_SLOPE),
         )
+    }
+
+    /// Strings voice mode (plan 19.13).
+    pub fn strings_mode(&self) -> bool {
+        self.params.get(params::VOICE_MODE) >= 0.5
+    }
+
+    /// Which excited string plays `key` in Strings mode: the one with the
+    /// highest open pitch at or below it (the lowest when none is), open
+    /// at the Root for the first and the Root plus its Tuning for the rest.
+    pub fn string_for(&self, key: u8) -> usize {
+        let root = self.params.get(params::ROOT).round();
+        let open = |s: usize| {
+            if s == 0 {
+                root
+            } else {
+                root + self.params.get(params::slot_param(params::TUNING, s))
+            }
+        };
+        let n = self.string_count();
+        let k = key as f64;
+        (0..n)
+            .filter(|&s| open(s) <= k + 1e-9)
+            .max_by(|&a, &b| open(a).total_cmp(&open(b)).then(b.cmp(&a)))
+            .unwrap_or_else(|| {
+                (0..n)
+                    .min_by(|&a, &b| open(a).total_cmp(&open(b)))
+                    .unwrap_or(0)
+            })
+    }
+
+    /// Whether excited string `slot`'s note is being played (Strings mode).
+    fn slot_played(&self, slot: usize) -> bool {
+        (0..MAX_VOICES).any(|v| {
+            self.voices[v].key.is_some()
+                && self.voices[v].extras.slot == slot
+                && self.engine.voice_active(v)
+                && !self.engine.voice_fading(v)
+                && !self.engine.voice_released(v)
+        })
     }
 
     /// Age's dead strings (plan 4.6): T60 and Brightness factors.
@@ -1410,6 +1512,21 @@ impl Instrument {
             }
         }
         let (spec, extras) = self.note_spec(key, velocity);
+        if self.strings_mode() {
+            // A new note on a busy string: the old one is damped, as a
+            // re-fretted string is.
+            for v in 0..MAX_VOICES {
+                if self.voices[v].key.is_some()
+                    && self.voices[v].extras.slot == extras.slot
+                    && self.engine.voice_active(v)
+                    && !self.engine.voice_released(v)
+                {
+                    self.engine.note_off(v);
+                    self.engine.press_damper(v);
+                }
+            }
+        }
+        self.last_x = extras.bridge_x;
         let price = self.patch_price();
         let budget = self.budget_ns();
         while self.live_voices().count() >= POLYPHONY
@@ -1658,9 +1775,12 @@ impl Instrument {
             if loss_moved {
                 let voice = &self.voices[v];
                 let extras = voice.extras;
+                // In Strings mode the note's one string is its slot's.
+                let knob = |s: usize| if s == 0 { extras.slot } else { s };
                 let p: [StringParams; MAX_STRINGS] = std::array::from_fn(|s| StringParams {
-                    t60: t60[s] * extras.damping_factor,
-                    brightness: (self.brightness[s] * extras.brightness_factor).clamp(0.0, 1.0),
+                    t60: t60[knob(s)] * extras.damping_factor,
+                    brightness: (self.brightness[knob(s)] * extras.brightness_factor)
+                        .clamp(0.0, 1.0),
                     ..voice.string[s]
                 });
                 self.engine.set_voice_string(v, &p);

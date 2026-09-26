@@ -191,6 +191,16 @@ pub const STIFFNESS_SLOPE: u32 = STRING_0 + 33;
 /// 0 = none.
 pub const WOUND_BELOW: u32 = STRING_0 + 34;
 
+/// *Voice mode* (plan 19.13, global Workshop): Poly (every note plays
+/// every excited string, a unison) or Strings (each excited string is its
+/// own string of a guitar-like instrument, open at the Root plus its
+/// Tuning, owning the keys up to the next one's).
+pub const VOICE_MODE: u32 = GLOBAL_WORKSHOP + 1;
+pub const VOICE_MODE_LABELS: &[&str] = &["Poly", "Strings"];
+/// *Key spread* (plan 19.13, cabinet Workshop): each note sits this far
+/// along the bridge per semitone from A4 (cm): bass left, treble right.
+pub const KEY_SPREAD: u32 = CABINET + 4;
+
 /// *Age* (plan 4.6): old strings — unison drift, dull and short-lived
 /// strings, false beats. The string half; the body half is phase 4.
 pub const AGE: u32 = 8;
@@ -449,6 +459,8 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
     ParamSpec::choice(STRINGS, "Strings", STRINGS_LABELS, 0.0),
     ParamSpec::knob(AGE, "Age", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::choice(VOICE_MODE, "Voice mode", VOICE_MODE_LABELS, 0.0),
+    ParamSpec::knob(KEY_SPREAD, "Key spread", (0.0, 3.0), 1.0, "cm", false),
     ParamSpec::choice(TERMINATION, "Termination", TERMINATION_LABELS, 0.0),
     ParamSpec::knob(STOP_MASS, "Stop mass", (0.25, 4.0), 1.0, "x", true),
     ParamSpec::knob(
