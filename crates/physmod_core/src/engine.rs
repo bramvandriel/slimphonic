@@ -862,21 +862,21 @@ impl Engine {
             .filter(|(s, _)| s.active)
         {
             let loss = p.loss();
-            let before = slot.energy();
             match slot.model {
                 StringModel::Fdtd => {
+                    let before = slot.fdtd.energy();
                     let q = StringParams {
                         f0: p.f0 * slot.detune,
                         ..*p
                     };
                     clamps += u32::from(slot.fdtd.set_physical(&q));
+                    work += slot.fdtd.energy() - before;
                 }
-                StringModel::Waveguide => slot.wave.set_loss(&loss),
+                StringModel::Waveguide => work += slot.wave.set_loss_booked(&loss),
             }
             if slot.has_secondary {
-                slot.secondary.set_loss(&loss);
+                work += slot.secondary.set_loss_booked(&loss);
             }
-            work += slot.energy() - before;
         }
         self.guards[voice].add_work(work);
         self.stats.parameter_clamps += clamps;

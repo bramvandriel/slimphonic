@@ -465,6 +465,25 @@ impl WaveguideString {
         }
     }
 
+    /// [`WaveguideString::set_loss`], returning the change in stored
+    /// energy it implies: only the loss and tuning filters' storage and
+    /// the nut-side window move, so this is O(1) plus O(the window's
+    /// change), not the O(loop) energy sum twice (plan 26 item 3: +26-87 %
+    /// under Damping automation).
+    pub fn set_loss_booked(&mut self, loss: &LossRates) -> f64 {
+        let filters = |w: &Self| w.loss.energy() + w.tuning.storage();
+        let before = filters(self);
+        // With the ratio at 1, set_loss leaves the window alone; it is
+        // then re-derived here, its move booked.
+        let ratio = std::mem::replace(&mut self.pitch_ratio, 1.0);
+        self.set_loss(loss);
+        let mut work = self.impedance * self.k * (filters(self) - before);
+        if ratio != 1.0 {
+            work += self.set_pitch_ratio_booked(ratio).1;
+        }
+        work
+    }
+
     /// The loop's delay at `w` (rad/sample) that the lines must supply:
     /// one period minus the nut filters' phase delays there.
     fn lines_needed(&self, w: f64) -> f64 {
@@ -810,6 +829,38 @@ mod tests {
             assert!(
                 (booked - actual).abs() <= 1e-9 * before,
                 "{ratio}: {booked} vs {actual}"
+            );
+        }
+    }
+
+    /// The O(1) booking of a loss change (plan 26 item 3) equals the full
+    /// energy sum's change, held at a bent pitch and at rest pitch.
+    #[test]
+    fn a_booked_loss_change_matches_the_energy_change() {
+        let mut s = WaveguideString::new(48_000.0);
+        let p = params(220.0, 0.0005);
+        s.configure(&p, 0.2);
+        for i in 0..2_000 {
+            s.begin();
+            if i < 10 {
+                s.apply_force(0.1);
+            }
+            s.finish(0.0);
+        }
+        for (ratio, t60, brightness) in [(1.0, 1.0, 0.3), (1.1, 8.0, 0.9), (0.9, 0.3, 0.1)] {
+            s.set_pitch_ratio(ratio);
+            let before = s.energy();
+            let loss = StringParams {
+                t60,
+                brightness,
+                ..p
+            }
+            .loss();
+            let booked = s.set_loss_booked(&loss);
+            let actual = s.energy() - before;
+            assert!(
+                (booked - actual).abs() <= 1e-9 * before,
+                "{ratio} {t60}: {booked} vs {actual}"
             );
         }
     }

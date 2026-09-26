@@ -1926,7 +1926,9 @@ impl Instrument {
         let follow = |current: &mut f64, target: f64| {
             let before = *current;
             *current += (target - *current) * step;
-            if (*current - target).abs() < 1e-9 {
+            // 1e-4 (0.01 % of a T60, 0.01 cent): a knob touch settles in
+            // ~0.18 s, not ~0.4 s of per-sub-block retunes (plan 26).
+            if (*current - target).abs() < 1e-4 {
                 *current = target;
             }
             *current != before
