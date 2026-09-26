@@ -360,11 +360,6 @@ impl CutoffFade {
         }
     }
 
-    pub fn reset(&mut self) {
-        self.elapsed = 0.0;
-        self.releasing = false;
-    }
-
     pub fn current_hz(&self, s: &FadeSettings) -> f64 {
         let (to, ms) = if self.releasing {
             (fade_target_hz(s.cutoff, s.fade_out_amount), s.fade_out_ms)

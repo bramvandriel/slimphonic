@@ -191,3 +191,82 @@ fn a_panic_in_process_returns_error_silences_and_poisons_the_instance() {
     assert_eq!(status, CLAP_PROCESS_ERROR, "poisoned from now on");
     assert!(l.iter().all(|&s| s == 0.0));
 }
+
+/// A note at frame 100 is silent before it and sounds from there on.
+#[test]
+fn a_note_starts_on_its_own_frame() {
+    let synth = TestSynth::new();
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    synth.process(&mut l, &mut r, &EventList::timed(&[(100, Ev::On(60, 1.0))]));
+    assert!(
+        l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0),
+        "silent before frame 100"
+    );
+    assert!(
+        l[100..].iter().any(|s| s.abs() > 0.001),
+        "sounds from frame 100"
+    );
+}
+
+/// A release and a param change mid-block render exactly as if the block
+/// had been split at their frames: the same audio, bit for bit.
+#[test]
+fn mid_block_events_match_a_block_split_at_their_frames() {
+    let setup = EventList::new(&[Ev::Param(PARAM_LFO_PITCH_DEPTH, 40.0), Ev::On(57, 0.8)]);
+    let (off, level) = (Ev::Off(57), Ev::Param(osc_level(0), 0.3));
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+
+    let whole = TestSynth::new();
+    whole.process(&mut l, &mut r, &setup);
+    whole.process(
+        &mut l,
+        &mut r,
+        &EventList::timed(&[(70, off), (190, level)]),
+    );
+    let whole_out = (l.clone(), r.clone());
+
+    let split = TestSynth::new();
+    split.process(&mut l, &mut r, &setup);
+    let pieces = [
+        (0, 70, None),
+        (70, 190, Some(off)),
+        (190, FRAMES, Some(level)),
+    ];
+    for (from, to, event) in pieces {
+        let events: Vec<Ev> = event.into_iter().collect();
+        split.process(&mut l[from..to], &mut r[from..to], &EventList::new(&events));
+    }
+    assert_eq!(whole_out, (l, r));
+}
+
+/// After a reset (the host's Stop), a note sounds exactly as on a fresh
+/// instance: no leftover pitch bend, mod wheel, LFO position or voices.
+#[test]
+fn reset_returns_to_the_start_up_state() {
+    let play = |synth: &TestSynth| {
+        // Params are settings a reset keeps: set every one `busy_blocks`
+        // moves, so both instances start from the same patch.
+        let mut events = busy_patch();
+        events.push(Ev::Param(osc_wave(0), PARAM_SPECS[osc_wave(0)].default));
+        events.push(Ev::On(60, 0.9));
+        let mut blocks = vec![EventList::new(&events)];
+        blocks.extend((0..20).map(|_| EventList::new(&[])));
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        let mut out = Vec::new();
+        for events in &blocks {
+            synth.process(&mut l, &mut r, events);
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+        }
+        out
+    };
+    let fresh = play(&TestSynth::new());
+
+    let used = TestSynth::new();
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    for events in busy_blocks().iter().take(37) {
+        used.process(&mut l, &mut r, events);
+    }
+    used.plugin().reset();
+    assert_eq!(play(&used), fresh);
+}

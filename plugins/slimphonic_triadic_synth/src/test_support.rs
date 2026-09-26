@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// One input event, at offset 0.
+/// One input event; `EventList::new` puts it at frame 0, `timed` anywhere.
 #[derive(Clone, Copy)]
 pub enum Ev {
     On(i16, f64),
@@ -12,10 +12,10 @@ pub enum Ev {
     Midi([u8; 3]),
 }
 
-fn header(size: usize, event_type: u16) -> ClapEventHeader {
+fn header(size: usize, event_type: u16, time: u32) -> ClapEventHeader {
     ClapEventHeader {
         size: size as u32,
-        time: 0,
+        time,
         space_id: CLAP_CORE_EVENT_SPACE_ID,
         event_type,
         flags: 0,
@@ -35,13 +35,19 @@ pub struct EventList {
 
 impl EventList {
     pub fn new(events: &[Ev]) -> Self {
+        let timed: Vec<(u32, Ev)> = events.iter().map(|&ev| (0, ev)).collect();
+        Self::timed(&timed)
+    }
+
+    /// Events at their own frame in the block, in time order.
+    pub fn timed(events: &[(u32, Ev)]) -> Self {
         let mut list = Self {
             _notes: Vec::new(),
             _params: Vec::new(),
             _midi: Vec::new(),
             headers: Vec::new(),
         };
-        for &ev in events {
+        for &(time, ev) in events {
             let ptr = match ev {
                 Ev::On(..) | Ev::Off(_) => {
                     let (event_type, key, velocity) = match ev {
@@ -50,7 +56,7 @@ impl EventList {
                         _ => unreachable!(),
                     };
                     let note = Box::new(ClapEventNote {
-                        header: header(std::mem::size_of::<ClapEventNote>(), event_type),
+                        header: header(std::mem::size_of::<ClapEventNote>(), event_type, time),
                         note_id: -1,
                         port_index: 0,
                         channel: 0,
@@ -66,6 +72,7 @@ impl EventList {
                         header: header(
                             std::mem::size_of::<ClapEventParamValue>(),
                             CLAP_EVENT_PARAM_VALUE,
+                            time,
                         ),
                         param_id: id as u32,
                         cookie: std::ptr::null_mut(),
@@ -81,7 +88,7 @@ impl EventList {
                 }
                 Ev::Midi(data) => {
                     let midi = Box::new(ClapEventMidi {
-                        header: header(std::mem::size_of::<ClapEventMidi>(), CLAP_EVENT_MIDI),
+                        header: header(std::mem::size_of::<ClapEventMidi>(), CLAP_EVENT_MIDI, time),
                         port_index: 0,
                         data,
                     });

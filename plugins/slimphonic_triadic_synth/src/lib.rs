@@ -315,12 +315,14 @@ impl AudioState {
         }
     }
 
+    /// Back to the start-up state (StyleGuide section 11): the host resets
+    /// on Stop, and the next Play must sound the same every time, with no
+    /// leftover pitch bend, mod wheel or LFO position.
     fn reset(&mut self) {
-        for voice in &mut self.voices {
-            voice.env = Envelope::default();
-            voice.fade.reset();
-            voice.filter = Default::default();
-        }
+        self.voices = [Voice::default(); MAX_VOICES];
+        self.lfo_phase = 0.0;
+        self.pitch_bend = 0.0;
+        self.mod_wheel = 0.0;
     }
 
     /// Renders every sounding voice into `out_l`/`out_r` (overwritten).
@@ -566,12 +568,34 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for (value, param) in inst.p.iter_mut().zip(&shared.params) {
             *value = f64::from_bits(param.load(Ordering::Relaxed));
         }
+        let mut output = if proc.audio_outputs_count == 0 || proc.audio_outputs.is_null() {
+            None
+        } else {
+            let output = &*proc.audio_outputs;
+            (output.channel_count >= 2 && !output.data32.is_null()).then(|| {
+                let frames = proc.frames_count as usize;
+                (
+                    std::slice::from_raw_parts_mut(*output.data32, frames),
+                    std::slice::from_raw_parts_mut(*output.data32.add(1), frames),
+                )
+            })
+        };
+        // Events land on their own frame: the block is rendered up to each
+        // one's `time` before it applies (CLAP delivers them time-ordered).
+        let mut rendered = 0usize;
         if !proc.in_events.is_null() {
             let events = &*proc.in_events;
             for i in 0..(events.size)(proc.in_events) {
                 let header = (events.get)(proc.in_events, i);
                 if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
                     continue;
+                }
+                if let Some((out_l, out_r)) = output.as_mut() {
+                    let at = ((*header).time as usize).clamp(rendered, out_l.len());
+                    if at > rendered {
+                        inst.render(&mut out_l[rendered..at], &mut out_r[rendered..at]);
+                        rendered = at;
+                    }
                 }
                 match (*header).event_type {
                     CLAP_EVENT_PARAM_VALUE => {
@@ -598,17 +622,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        if proc.audio_outputs_count == 0 || proc.audio_outputs.is_null() {
-            return CLAP_PROCESS_CONTINUE;
+        if let Some((out_l, out_r)) = output {
+            let end = out_l.len();
+            if end > rendered {
+                inst.render(&mut out_l[rendered..end], &mut out_r[rendered..end]);
+            }
         }
-        let output = &*proc.audio_outputs;
-        if output.channel_count < 2 || output.data32.is_null() {
-            return CLAP_PROCESS_CONTINUE;
-        }
-        let frames = proc.frames_count as usize;
-        let out_l = std::slice::from_raw_parts_mut(*output.data32, frames);
-        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frames);
-        inst.render(out_l, out_r);
         CLAP_PROCESS_CONTINUE
     })
 }

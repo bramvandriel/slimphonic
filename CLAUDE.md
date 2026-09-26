@@ -622,7 +622,10 @@ Letters are chronological. **Done** (`plans/done/`):
   per-voice cutoff fade-in/fade-out (a time and a bipolar amount each,
   swept geometrically in Hz). Written in C at first; ported to Rust on
   `crates/clap_plugin_support` on 2026-09-26, bit-identical output
-  (`clap_host/bench.rs`'s `ab_triadic_synth`).
+  (`clap_host/bench.rs`'s `ab_triadic_synth`, which compares any old
+  build against the current one). Since then its events land on their
+  own frame (the block renders up to each one) and `reset` restores the
+  start-up state, like every other bundled instrument.
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
