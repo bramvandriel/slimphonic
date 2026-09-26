@@ -14,17 +14,19 @@
 //!
 //! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
 //! only atomics; the DSP state is the audio thread's alone (see
-//! `PluginInstance`).
+//! `Instance`).
 
 mod dsp;
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+};
 use dsp::{
     Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel,
     CUSTOM_CURVE_POINT_COUNT,
 };
-use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -46,24 +48,59 @@ const PARAM_CUSTOM_POINT_VALUE_BASE: u32 = 10;
 const PARAM_CUSTOM_POINT_KIND_BASE: u32 = 16;
 const TOTAL_PARAM_COUNT: u32 = 22;
 
-fn param_id_at_index(index: u32) -> Option<u32> {
-    if index < TOTAL_PARAM_COUNT {
-        Some(index)
-    } else {
-        None
+/// The fixed parameters in id order (everything before the Custom curve
+/// points): name, module, range and default.
+static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_POINT_VALUE_BASE as usize] = [
+    // Tape (index 1), a neutral default.
+    ParamSpec::in_module(
+        "Character",
+        "Character",
+        0.0,
+        (dsp::CHARACTER_COUNT - 1) as f64,
+        1.0,
+    )
+    .stepped(),
+    ParamSpec::in_module("Character", "Drive", DRIVE_MIN_DB, DRIVE_MAX_DB, 6.0),
+    ParamSpec::in_module("Output", "Tone", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("Output", "Mix", 0.0, 100.0, 100.0),
+    ParamSpec::in_module("Output", "Output", OUTPUT_MIN_DB, OUTPUT_MAX_DB, 0.0),
+    ParamSpec::in_module("Output", "Auto-Gain", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("Character", "Punish", 0.0, 1.0, 0.0).stepped(),
+    // Light (index 1): real anti-aliasing out of the box.
+    ParamSpec::in_module("Advanced", "Oversampling", 0.0, 2.0, 1.0).stepped(),
+    ParamSpec::in_module("Advanced", "Custom Curve", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("Custom Curve", "Curve Tension", -1.0, 1.0, 0.0),
+];
+
+/// Every parameter: the fixed table, then the Custom curve's per-point
+/// value and kind, named per point.
+fn param_spec(id: u32) -> Option<ParamSpec> {
+    let point_of = |base: u32| {
+        (base..base + CUSTOM_CURVE_POINT_COUNT as u32)
+            .contains(&id)
+            .then(|| (id - base) as usize)
+    };
+    if let Some(point) = point_of(PARAM_CUSTOM_POINT_VALUE_BASE) {
+        let default = dsp::CUSTOM_CURVE_POINT_TIMES[point] as f64;
+        return Some(
+            ParamSpec::in_module("Custom Curve", "", -1.0, 1.0, default)
+                .with_name(format!("Curve Point {} Value", point + 1)),
+        );
     }
+    if let Some(point) = point_of(PARAM_CUSTOM_POINT_KIND_BASE) {
+        return Some(
+            ParamSpec::in_module("Custom Curve", "", 0.0, 1.0, 0.0)
+                .stepped()
+                .with_name(format!("Curve Point {} Kind", point + 1)),
+        );
+    }
+    PARAM_SPECS.get(id as usize).cloned()
 }
 
 const DRIVE_MIN_DB: f64 = 0.0;
 const DRIVE_MAX_DB: f64 = 24.0;
-const DEFAULT_DRIVE_DB: f64 = 6.0;
 const OUTPUT_MIN_DB: f64 = -24.0;
 const OUTPUT_MAX_DB: f64 = 24.0;
-const DEFAULT_MIX_PCT: f64 = 100.0;
-/// Tape (index 1), a neutral default.
-const DEFAULT_CHARACTER: f64 = 1.0;
-/// Light (index 1): real anti-aliasing out of the box.
-const DEFAULT_OVERSAMPLING: f64 = 1.0;
 
 const DRIVE_SMOOTH_MS: f32 = 15.0;
 const OUTPUT_SMOOTH_MS: f32 = 15.0;
@@ -106,8 +143,16 @@ impl Shared {
     fn bump_custom_curve_generation(&self) {
         self.custom_curve_generation.fetch_add(1, Ordering::Release);
     }
+}
 
-    fn apply_param_value(&self, id: u32, value: f64) {
+impl PluginParams for Shared {
+    const COUNT: u32 = TOTAL_PARAM_COUNT;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        param_spec(id)
+    }
+
+    fn set_value(&self, id: u32, value: f64) {
         match id {
             PARAM_CHARACTER => self.character.set(value as f32),
             PARAM_DRIVE_DB => self.drive_db.set(value as f32),
@@ -142,7 +187,7 @@ impl Shared {
         }
     }
 
-    fn param_value(&self, id: u32) -> Option<f64> {
+    fn value(&self, id: u32) -> Option<f64> {
         Some(match id {
             PARAM_CHARACTER => self.character.get() as f64,
             PARAM_DRIVE_DB => self.drive_db.get() as f64,
@@ -169,9 +214,50 @@ impl Shared {
             _ => return None,
         })
     }
+
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Some(
+            if (PARAM_CUSTOM_POINT_VALUE_BASE
+                ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+                .contains(&id)
+            {
+                format!("{value:.2}")
+            } else if (PARAM_CUSTOM_POINT_KIND_BASE
+                ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
+                .contains(&id)
+            {
+                if value >= 0.5 {
+                    "Corner".to_string()
+                } else {
+                    "Smooth".to_string()
+                }
+            } else {
+                match id {
+                    PARAM_CHARACTER => Character::from_param(value as f32).name().to_string(),
+                    PARAM_DRIVE_DB | PARAM_OUTPUT_DB => format!("{value:+.1} dB"),
+                    PARAM_TONE => format!("{value:+.0}"),
+                    PARAM_MIX => format!("{value:.0}%"),
+                    PARAM_AUTO_GAIN | PARAM_PUNISH | PARAM_CUSTOM_ENABLED => {
+                        if value >= 0.5 {
+                            "On".to_string()
+                        } else {
+                            "Off".to_string()
+                        }
+                    }
+                    PARAM_OVERSAMPLING => match OversamplingMode::from_param(value as f32) {
+                        OversamplingMode::Off => "Off".to_string(),
+                        OversamplingMode::Light => "Light (2x)".to_string(),
+                        OversamplingMode::Heavy => "Heavy (4x)".to_string(),
+                    },
+                    PARAM_CUSTOM_TENSION => format!("{value:.2}"),
+                    _ => return None,
+                }
+            },
+        )
+    }
 }
 
-/// What only the audio-thread callbacks touch (see `audio_of`).
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f64,
 
@@ -377,132 +463,105 @@ impl AudioState {
     }
 }
 
-/// The instance behind `plugin_data`, split by who may touch what. No
-/// `&mut PluginInstance` is ever formed.
-struct PluginInstance {
-    shared: Shared,
-    audio: UnsafeCell<AudioState>,
-}
+/// The instance behind `plugin_data`: `Shared` for every callback,
+/// `AudioState` for the audio-thread ones (see `Instance`).
+type Plugin = Instance<Shared, AudioState>;
 
-// SAFETY: `shared` is atomics only. `audio` is only ever dereferenced through
-// `audio_of`, and only from `process` and `reset` (audio thread) or
-// `activate`/`deactivate`/`destroy` (main thread, while no processing can
-// happen); CLAP never runs two of those at once, so at most one
-// `&mut AudioState` exists. The main-thread callbacks that may run alongside
-// `process` (`params.*`, `state.*`, `latency.get`) read and write only
-// `shared`.
-unsafe impl Sync for PluginInstance {}
-unsafe impl Send for PluginInstance {}
-impl PluginInstance {
-    fn new() -> Self {
-        // A placeholder rate; real sizing happens in `activate()`.
-        let sample_rate = 48_000.0f32;
-        let default_kind =
-            CurveKind::resolve(Character::from_param(DEFAULT_CHARACTER as f32), false);
-        Self {
-            shared: Shared {
-                latency: AtomicU32::new(0),
-                character: AtomicF32::new(DEFAULT_CHARACTER as f32),
-                drive_db: AtomicF32::new(DEFAULT_DRIVE_DB as f32),
-                tone: AtomicF32::new(0.0),
-                mix_pct: AtomicF32::new(DEFAULT_MIX_PCT as f32),
-                output_db: AtomicF32::new(0.0),
-                auto_gain: AtomicF32::new(0.0),
-                punish: AtomicF32::new(0.0),
-                oversampling: AtomicF32::new(DEFAULT_OVERSAMPLING as f32),
-                custom_enabled: AtomicF32::new(0.0),
-                custom_tension: AtomicF32::new(0.0),
-                // Identity defaults: each point's value equals its time, so a
-                // fresh Custom curve is a pass-through line.
-                custom_point_value: std::array::from_fn(|i| {
-                    AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
-                }),
-                custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
-                custom_curve_generation: AtomicU32::new(0),
-            },
-            audio: UnsafeCell::new(AudioState {
-                sample_rate: sample_rate as f64,
-                left: SaturationChannel::new(sample_rate, default_kind),
-                right: SaturationChannel::new(sample_rate, default_kind),
-                current_curve_kind: default_kind,
-                built_custom_generation: None,
-                #[cfg(test)]
-                custom_rebuilds: 0,
-                drive_smoother: OnePoleSmoother::new(
-                    DEFAULT_DRIVE_DB as f32,
-                    DRIVE_SMOOTH_MS,
-                    sample_rate,
-                ),
-                output_smoother: OnePoleSmoother::new(0.0, OUTPUT_SMOOTH_MS, sample_rate),
-                mix_smoother: OnePoleSmoother::new(
-                    (DEFAULT_MIX_PCT / 100.0) as f32,
-                    MIX_SMOOTH_MS,
-                    sample_rate,
-                ),
-                auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
-                dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
-                wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
+fn new_instance(host: *const ClapHost) -> Plugin {
+    // A placeholder rate; real sizing happens in `activate()`.
+    let sample_rate = 48_000.0f32;
+    let default_kind = CurveKind::resolve(
+        Character::from_param(PARAM_SPECS[PARAM_CHARACTER as usize].default as f32),
+        false,
+    );
+    let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
+    Instance::new(
+        host,
+        Shared {
+            latency: AtomicU32::new(0),
+            character: default(PARAM_CHARACTER),
+            drive_db: default(PARAM_DRIVE_DB),
+            tone: default(PARAM_TONE),
+            mix_pct: default(PARAM_MIX),
+            output_db: default(PARAM_OUTPUT_DB),
+            auto_gain: default(PARAM_AUTO_GAIN),
+            punish: default(PARAM_PUNISH),
+            oversampling: default(PARAM_OVERSAMPLING),
+            custom_enabled: default(PARAM_CUSTOM_ENABLED),
+            custom_tension: default(PARAM_CUSTOM_TENSION),
+            // Identity defaults: each point's value equals its time, so a
+            // fresh Custom curve is a pass-through line.
+            custom_point_value: std::array::from_fn(|i| {
+                AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
             }),
-        }
-    }
+            custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
+            custom_curve_generation: AtomicU32::new(0),
+        },
+        AudioState {
+            sample_rate: sample_rate as f64,
+            left: SaturationChannel::new(sample_rate, default_kind),
+            right: SaturationChannel::new(sample_rate, default_kind),
+            current_curve_kind: default_kind,
+            built_custom_generation: None,
+            #[cfg(test)]
+            custom_rebuilds: 0,
+            drive_smoother: OnePoleSmoother::new(
+                PARAM_SPECS[PARAM_DRIVE_DB as usize].default as f32,
+                DRIVE_SMOOTH_MS,
+                sample_rate,
+            ),
+            output_smoother: OnePoleSmoother::new(0.0, OUTPUT_SMOOTH_MS, sample_rate),
+            mix_smoother: OnePoleSmoother::new(
+                (PARAM_SPECS[PARAM_MIX as usize].default / 100.0) as f32,
+                MIX_SMOOTH_MS,
+                sample_rate,
+            ),
+            auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
+            dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
+            wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
+        },
+    )
 }
 
 /// Test conveniences over the split state: the tests drive the DSP
 /// directly, without the C ABI.
 #[cfg(test)]
+struct PluginInstance(Plugin);
+
+#[cfg(test)]
 impl PluginInstance {
-    fn apply_param_value(&self, id: u32, value: f64) {
-        self.shared.apply_param_value(id, value)
+    fn new() -> Self {
+        Self(new_instance(std::ptr::null()))
     }
 
-    fn param_value(&self, id: u32) -> Option<f64> {
-        self.shared.param_value(id)
+    fn set_value(&self, id: u32, value: f64) {
+        self.0.shared().set_value(id, value)
+    }
+
+    fn value(&self, id: u32) -> Option<f64> {
+        self.0.shared().value(id)
     }
 
     fn custom_rebuilds(&mut self) -> u32 {
-        self.audio.get_mut().custom_rebuilds
+        self.0.audio_mut().custom_rebuilds
     }
 
     fn current_latency_samples(&self) -> u32 {
-        self.shared.latency.load(Ordering::Relaxed)
+        self.0.shared().latency.load(Ordering::Relaxed)
     }
 
     fn activate(&mut self, sample_rate: f64) {
-        self.audio.get_mut().activate(&self.shared, sample_rate)
+        let (shared, audio) = self.0.parts_mut();
+        audio.activate(shared, sample_rate)
     }
 
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
-        self.audio
-            .get_mut()
-            .process_block(&self.shared, in_l, in_r, out_l, out_r)
+        let (shared, audio) = self.0.parts_mut();
+        audio.process_block(shared, in_l, in_r, out_l, out_r)
     }
 }
 
 // clap_plugin vtable
-
-/// The instance, shared: for every callback. Never `&mut`.
-unsafe fn shared_of<'a>(plugin: *const ClapPlugin) -> &'a PluginInstance {
-    &*((*plugin).plugin_data as *const PluginInstance)
-}
-
-/// The audio-thread state. Only from `activate`, `deactivate`, `reset`
-/// and `process` (see `PluginInstance`'s `Sync` argument), once per call.
-#[allow(clippy::mut_from_ref)]
-unsafe fn audio_of<'a>(plugin: *const ClapPlugin) -> &'a mut AudioState {
-    &mut *shared_of(plugin).audio.get()
-}
-
-unsafe extern "C" fn plugin_init(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-
-unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        let inst = Box::from_raw((*plugin).plugin_data as *mut PluginInstance);
-        drop(inst);
-        clap_abi::drop_guarded_plugin(plugin);
-    })
-}
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
@@ -511,35 +570,28 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        audio_of(plugin).activate(&shared_of(plugin).shared, sample_rate);
+        Plugin::audio_of(plugin).activate(Plugin::shared_of(plugin), sample_rate);
         true
     })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        audio_of(plugin).deactivate();
+        Plugin::audio_of(plugin).deactivate();
     })
-}
-
-unsafe extern "C" fn plugin_start_processing(_plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn plugin_stop_processing(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
 }
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        audio_of(plugin).deactivate();
+        Plugin::audio_of(plugin).deactivate();
     })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
-        let shared = &shared_of(plugin).shared;
-        let inst = audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
@@ -555,7 +607,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     continue;
                 }
                 let ev = &*(header as *const ClapEventParamValue);
-                shared.apply_param_value(ev.param_id, ev.value);
+                shared.set_value(ev.param_id, ev.value);
             }
         }
 
@@ -601,20 +653,7 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-unsafe extern "C" fn plugin_on_main_thread(_plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {})
-}
-
 // clap.audio-ports: one stereo input, one stereo output
-
-fn write_c_string(dst: &mut [c_char], s: &str) {
-    let bytes = s.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (i, &b) in bytes[..n].iter().enumerate() {
-        dst[i] = b as c_char;
-    }
-    dst[n] = 0;
-}
 
 unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
     clap_abi::ffi_guard(0, || 1)
@@ -650,7 +689,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     clap_abi::ffi_guard(0, || {
-        shared_of(plugin).shared.latency.load(Ordering::Relaxed)
+        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
     })
 }
 
@@ -658,466 +697,47 @@ static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
 // clap.params
 
-unsafe extern "C" fn params_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || TOTAL_PARAM_COUNT)
-}
-
-unsafe extern "C" fn params_get_info(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    info: *mut ClapParamInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(id) = param_id_at_index(index) else {
-            return false;
-        };
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = id;
-        info.cookie = std::ptr::null_mut();
-
-        if (PARAM_CUSTOM_POINT_VALUE_BASE
-            ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-            .contains(&id)
-        {
-            let point = (id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize;
-            write_c_string(&mut info.name, &format!("Curve Point {} Value", point + 1));
-            write_c_string(&mut info.module, "Custom Curve");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-            info.min_value = -1.0;
-            info.max_value = 1.0;
-            info.default_value = dsp::CUSTOM_CURVE_POINT_TIMES[point] as f64;
-            return true;
-        }
-        if (PARAM_CUSTOM_POINT_KIND_BASE
-            ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-            .contains(&id)
-        {
-            let point = (id - PARAM_CUSTOM_POINT_KIND_BASE) as usize;
-            write_c_string(&mut info.name, &format!("Curve Point {} Kind", point + 1));
-            write_c_string(&mut info.module, "Custom Curve");
-            info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-            info.min_value = 0.0;
-            info.max_value = 1.0;
-            info.default_value = 0.0;
-            return true;
-        }
-
-        match id {
-            PARAM_CHARACTER => {
-                write_c_string(&mut info.name, "Character");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = (dsp::CHARACTER_COUNT - 1) as f64;
-                info.default_value = DEFAULT_CHARACTER;
-            }
-            PARAM_DRIVE_DB => {
-                write_c_string(&mut info.name, "Drive");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = DRIVE_MIN_DB;
-                info.max_value = DRIVE_MAX_DB;
-                info.default_value = DEFAULT_DRIVE_DB;
-            }
-            PARAM_TONE => {
-                write_c_string(&mut info.name, "Tone");
-                write_c_string(&mut info.module, "Output");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = -100.0;
-                info.max_value = 100.0;
-                info.default_value = 0.0;
-            }
-            PARAM_MIX => {
-                write_c_string(&mut info.name, "Mix");
-                write_c_string(&mut info.module, "Output");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = 0.0;
-                info.max_value = 100.0;
-                info.default_value = DEFAULT_MIX_PCT;
-            }
-            PARAM_OUTPUT_DB => {
-                write_c_string(&mut info.name, "Output");
-                write_c_string(&mut info.module, "Output");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = OUTPUT_MIN_DB;
-                info.max_value = OUTPUT_MAX_DB;
-                info.default_value = 0.0;
-            }
-            PARAM_AUTO_GAIN => {
-                write_c_string(&mut info.name, "Auto-Gain");
-                write_c_string(&mut info.module, "Output");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = 1.0;
-                info.default_value = 0.0;
-            }
-            PARAM_PUNISH => {
-                write_c_string(&mut info.name, "Punish");
-                write_c_string(&mut info.module, "Character");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = 1.0;
-                info.default_value = 0.0;
-            }
-            PARAM_OVERSAMPLING => {
-                write_c_string(&mut info.name, "Oversampling");
-                write_c_string(&mut info.module, "Advanced");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = 2.0;
-                info.default_value = DEFAULT_OVERSAMPLING;
-            }
-            PARAM_CUSTOM_ENABLED => {
-                write_c_string(&mut info.name, "Custom Curve");
-                write_c_string(&mut info.module, "Advanced");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
-                info.min_value = 0.0;
-                info.max_value = 1.0;
-                info.default_value = 0.0;
-            }
-            PARAM_CUSTOM_TENSION => {
-                write_c_string(&mut info.name, "Curve Tension");
-                write_c_string(&mut info.module, "Custom Curve");
-                info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-                info.min_value = -1.0;
-                info.max_value = 1.0;
-                info.default_value = 0.0;
-            }
-            _ => return false,
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_get_value(
-    plugin: *const ClapPlugin,
-    param_id: u32,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        match inst.param_value(param_id) {
-            Some(v) => {
-                *out_value = v;
-                true
-            }
-            None => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_value_to_text(
-    _plugin: *const ClapPlugin,
-    param_id: u32,
-    value: f64,
-    out_buf: *mut c_char,
-    out_size: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let text = if (PARAM_CUSTOM_POINT_VALUE_BASE
-            ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-            .contains(&param_id)
-        {
-            format!("{value:.2}")
-        } else if (PARAM_CUSTOM_POINT_KIND_BASE
-            ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-            .contains(&param_id)
-        {
-            if value >= 0.5 {
-                "Corner".to_string()
-            } else {
-                "Smooth".to_string()
-            }
-        } else {
-            match param_id {
-                PARAM_CHARACTER => Character::from_param(value as f32).name().to_string(),
-                PARAM_DRIVE_DB | PARAM_OUTPUT_DB => format!("{value:+.1} dB"),
-                PARAM_TONE => format!("{value:+.0}"),
-                PARAM_MIX => format!("{value:.0}%"),
-                PARAM_AUTO_GAIN | PARAM_PUNISH | PARAM_CUSTOM_ENABLED => {
-                    if value >= 0.5 {
-                        "On".to_string()
-                    } else {
-                        "Off".to_string()
-                    }
-                }
-                PARAM_OVERSAMPLING => match OversamplingMode::from_param(value as f32) {
-                    OversamplingMode::Off => "Off".to_string(),
-                    OversamplingMode::Light => "Light (2x)".to_string(),
-                    OversamplingMode::Heavy => "Heavy (4x)".to_string(),
-                },
-                PARAM_CUSTOM_TENSION => format!("{value:.2}"),
-                _ => return false,
-            }
-        };
-        let out = std::slice::from_raw_parts_mut(out_buf as *mut u8, out_size as usize);
-        let bytes = text.as_bytes();
-        let n = bytes.len().min(out.len().saturating_sub(1));
-        out[..n].copy_from_slice(&bytes[..n]);
-        if n < out.len() {
-            out[n] = 0;
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn params_text_to_value(
-    _plugin: *const ClapPlugin,
-    _param_id: u32,
-    text: *const c_char,
-    out_value: *mut f64,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            return false;
-        };
-        let numeric: String = text
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-            .collect();
-        match numeric.parse::<f64>() {
-            Ok(v) => {
-                *out_value = v;
-                true
-            }
-            Err(_) => false,
-        }
-    })
-}
-
-unsafe extern "C" fn params_flush(
-    plugin: *const ClapPlugin,
-    in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
-) {
-    clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        let inst = &shared_of(plugin).shared;
-        let events = &*in_events;
-        let n = (events.size)(in_events);
-        for i in 0..n {
-            let header = (events.get)(in_events, i);
-            if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                continue;
-            }
-            let ev = &*(header as *const ClapEventParamValue);
-            inst.apply_param_value(ev.param_id, ev.value);
-        }
-    })
-}
-
-static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
-    count: params_count,
-    get_info: params_get_info,
-    get_value: params_get_value,
-    value_to_text: params_value_to_text,
-    text_to_value: params_text_to_value,
-    flush: params_flush,
-};
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // clap.state: magic+version, then every param's f64 in
-// `param_id_at_index` order
+// id order
 
 const STATE_MAGIC: u32 = 0x5341_5455; // "SATU"
 const STATE_VERSION: u32 = 1;
 
-unsafe fn stream_write_all(stream: *const ClapOStream, mut bytes: &[u8]) -> bool {
-    let ostream = &*stream;
-    while !bytes.is_empty() {
-        let n = (ostream.write)(stream, bytes.as_ptr() as *const c_void, bytes.len() as u64);
-        if n <= 0 {
-            return false;
-        }
-        bytes = &bytes[n as usize..];
-    }
-    true
-}
-
-unsafe fn stream_read_exact(stream: *const ClapIStream, buf: &mut [u8]) -> bool {
-    let istream = &*stream;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = (istream.read)(
-            stream,
-            buf[filled..].as_mut_ptr() as *mut c_void,
-            (buf.len() - filled) as u64,
-        );
-        if n <= 0 {
-            return false;
-        }
-        filled += n as usize;
-    }
-    true
-}
-
-unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-        {
-            return false;
-        }
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = param_id_at_index(index).unwrap();
-            let value = inst.param_value(id).unwrap_or(0.0);
-            if !stream_write_all(stream, &value.to_le_bytes()) {
-                return false;
-            }
-        }
-        true
-    })
-}
-
-unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = &shared_of(plugin).shared;
-        let mut header = [0u8; 8];
-        if !stream_read_exact(stream, &mut header) {
-            return false;
-        }
-        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        if magic != STATE_MAGIC || version != STATE_VERSION {
-            return false;
-        }
-        for index in 0..TOTAL_PARAM_COUNT {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            let value = f64::from_le_bytes(buf);
-            let id = param_id_at_index(index).unwrap();
-            inst.apply_param_value(id, value);
-        }
-        true
-    })
-}
-
-static STATE_EXT: ClapPluginState = ClapPluginState {
-    save: state_save,
-    load: state_load,
-};
+static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
 // Descriptor, factory, entry point
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.saturation";
-const PLUGIN_NAME: &CStr = c"Slim Saturation";
-const PLUGIN_VENDOR: &CStr = c"Slimphonic";
-const PLUGIN_VERSION: &CStr = c"0.1.0";
-const PLUGIN_DESCRIPTION: &CStr = c"A character-driven saturation/distortion effect: six voiced models (Tube, Tape, Transistor, Diode, Digital Clip, Crush), ADAA + oversampling anti-aliasing, and an editable custom curve mode";
-const FEATURE_AUDIO_EFFECT: &CStr = c"audio-effect";
-const FEATURE_DISTORTION: &CStr = c"distortion";
 
-fn descriptor() -> ClapPluginDescriptor {
-    let features: &'static [*const c_char] = Box::leak(
-        vec![
-            FEATURE_AUDIO_EFFECT.as_ptr(),
-            FEATURE_DISTORTION.as_ptr(),
-            std::ptr::null(),
-        ]
-        .into_boxed_slice(),
-    );
-    ClapPluginDescriptor {
-        clap_version: CLAP_VERSION,
-        id: PLUGIN_ID.as_ptr(),
-        name: PLUGIN_NAME.as_ptr(),
-        vendor: PLUGIN_VENDOR.as_ptr(),
-        url: std::ptr::null(),
-        manual_url: std::ptr::null(),
-        support_url: std::ptr::null(),
-        version: PLUGIN_VERSION.as_ptr(),
-        description: PLUGIN_DESCRIPTION.as_ptr(),
-        features: features.as_ptr(),
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Saturation",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"A character-driven saturation/distortion effect: six voiced models (Tube, Tape, Transistor, Diode, Digital Clip, Crush), ADAA + oversampling anti-aliasing, and an editable custom curve mode",
+    features: &[c"audio-effect", c"distortion"],
+};
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: plugin_deactivate,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: does_nothing,
     }
 }
 
-unsafe extern "C" fn factory_get_plugin_count(_factory: *const ClapPluginFactory) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
-
-unsafe extern "C" fn factory_get_plugin_descriptor(
-    _factory: *const ClapPluginFactory,
-    index: u32,
-) -> *const ClapPluginDescriptor {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if index != 0 {
-            return std::ptr::null();
-        }
-        static DESC: std::sync::OnceLock<ClapPluginDescriptor> = std::sync::OnceLock::new();
-        DESC.get_or_init(descriptor) as *const ClapPluginDescriptor
-    })
-}
-
-unsafe extern "C" fn factory_create_plugin(
-    _factory: *const ClapPluginFactory,
-    _host: *const ClapHost,
-    plugin_id: *const c_char,
-) -> *const ClapPlugin {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let Ok(id) = CStr::from_ptr(plugin_id).to_str() else {
-            return std::ptr::null();
-        };
-        if id != PLUGIN_ID.to_str().unwrap() {
-            return std::ptr::null();
-        }
-        let instance = Box::new(PluginInstance::new());
-        let plugin = ClapPlugin {
-            desc: factory_get_plugin_descriptor(std::ptr::null(), 0),
-            plugin_data: Box::into_raw(instance) as *mut c_void,
-            init: plugin_init,
-            destroy: plugin_destroy,
-            activate: plugin_activate,
-            deactivate: plugin_deactivate,
-            start_processing: plugin_start_processing,
-            stop_processing: plugin_stop_processing,
-            reset: plugin_reset,
-            process: plugin_process,
-            get_extension: plugin_get_extension,
-            on_main_thread: plugin_on_main_thread,
-        };
-        clap_abi::into_guarded_plugin(plugin)
-    })
-}
-
-static FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_get_plugin_count,
-    get_plugin_descriptor: factory_get_plugin_descriptor,
-    create_plugin: factory_create_plugin,
-};
-
-unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    clap_abi::ffi_guard(false, || true)
-}
-unsafe extern "C" fn entry_deinit() {
-    clap_abi::ffi_guard((), || {})
-}
-unsafe extern "C" fn entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(factory_id).to_bytes_with_nul();
-        if id == CLAP_PLUGIN_FACTORY_ID {
-            &FACTORY as *const ClapPluginFactory as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
-}
-
-/// The one symbol a CLAP host looks for by name (`b"clap_entry\0"`) in a
-/// `.clap` file — a `static`, not a function, per the CLAP spec.
-#[no_mangle]
-#[allow(non_upper_case_globals)] // the CLAP spec's own required symbol name
-static clap_entry: ClapPluginEntry = ClapPluginEntry {
-    clap_version: CLAP_VERSION,
-    init: entry_init,
-    deinit: entry_deinit,
-    get_factory: entry_get_factory,
-};
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 // Plugin-level behavior tests, pure Rust, no CLAP FFI.
 
@@ -1128,7 +748,7 @@ mod tests {
     fn instance_with_params(sample_rate: f64, params: &[(u32, f64)]) -> PluginInstance {
         let mut inst = PluginInstance::new();
         for &(id, value) in params {
-            inst.apply_param_value(id, value);
+            inst.set_value(id, value);
         }
         inst.activate(sample_rate);
         inst
@@ -1164,15 +784,15 @@ mod tests {
         );
 
         // A non-curve param leaves the curve alone.
-        inst.apply_param_value(PARAM_DRIVE_DB, 12.0);
+        inst.set_value(PARAM_DRIVE_DB, 12.0);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 1);
 
-        inst.apply_param_value(PARAM_CUSTOM_TENSION, 0.5);
+        inst.set_value(PARAM_CUSTOM_TENSION, 0.5);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 2);
-        inst.apply_param_value(PARAM_CUSTOM_POINT_VALUE_BASE + 2, 0.9);
-        inst.apply_param_value(PARAM_CUSTOM_POINT_KIND_BASE + 3, 1.0);
+        inst.set_value(PARAM_CUSTOM_POINT_VALUE_BASE + 2, 0.9);
+        inst.set_value(PARAM_CUSTOM_POINT_KIND_BASE + 3, 1.0);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 3, "several changes, one rebuild");
         run_sine(&mut inst, 200.0, 48_000.0, 256);
@@ -1180,9 +800,9 @@ mod tests {
 
         // Leaving and re-entering Custom starts a fresh shaper, which must be
         // rebuilt even though no curve param changed.
-        inst.apply_param_value(PARAM_CUSTOM_ENABLED, 0.0);
+        inst.set_value(PARAM_CUSTOM_ENABLED, 0.0);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
-        inst.apply_param_value(PARAM_CUSTOM_ENABLED, 1.0);
+        inst.set_value(PARAM_CUSTOM_ENABLED, 1.0);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 4);
     }
@@ -1201,10 +821,10 @@ mod tests {
         let mut skipping = instance_with_params(48_000.0, &params);
         let mut reference = instance_with_params(48_000.0, &params);
         for block in 0..20 {
-            reference.apply_param_value(PARAM_CUSTOM_TENSION, -0.4);
+            reference.set_value(PARAM_CUSTOM_TENSION, -0.4);
             if block == 10 {
                 for inst in [&mut skipping, &mut reference] {
-                    inst.apply_param_value(PARAM_CUSTOM_POINT_VALUE_BASE + 4, 0.2);
+                    inst.set_value(PARAM_CUSTOM_POINT_VALUE_BASE + 4, 0.2);
                 }
             }
             let (a, _) = run_sine(&mut skipping, 200.0, 48_000.0, 512);
@@ -1432,7 +1052,7 @@ mod tests {
             .map(|i| (i, (i as f64 * 3.0) % 7.0 - 2.0))
             .collect();
         for &(id, value) in &test_values {
-            inst.apply_param_value(id, value);
+            inst.set_value(id, value);
         }
         // Round-trip through the real save/load logic with a `Vec<u8>`
         // stand-in for the CLAP stream.
@@ -1440,8 +1060,8 @@ mod tests {
         bytes.extend_from_slice(&STATE_MAGIC.to_le_bytes());
         bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
         for index in 0..TOTAL_PARAM_COUNT {
-            let id = param_id_at_index(index).unwrap();
-            bytes.extend_from_slice(&inst.param_value(id).unwrap().to_le_bytes());
+            let id = index;
+            bytes.extend_from_slice(&inst.value(id).unwrap().to_le_bytes());
         }
 
         let loaded = PluginInstance::new();
@@ -1451,17 +1071,17 @@ mod tests {
         assert_eq!(version, STATE_VERSION);
         let mut offset = 8;
         for index in 0..TOTAL_PARAM_COUNT {
-            let id = param_id_at_index(index).unwrap();
+            let id = index;
             let value = f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
-            loaded.apply_param_value(id, value);
+            loaded.set_value(id, value);
             offset += 8;
         }
 
         for &(id, expected) in &test_values {
             assert!(
-                (loaded.param_value(id).unwrap() - expected).abs() < 1e-9,
+                (loaded.value(id).unwrap() - expected).abs() < 1e-9,
                 "param {id} did not round-trip: expected {expected}, got {:?}",
-                loaded.param_value(id)
+                loaded.value(id)
             );
         }
     }

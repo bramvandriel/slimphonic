@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 biquad = { path = "../../crates/biquad" }
 clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 waveshaping = { path = "../../crates/waveshaping" }
 curve = { path = "../../crates/curve" }
 mix_law = { path = "../../crates/mix_law" }
