@@ -326,14 +326,15 @@ impl SlimphonicApp {
                         class_id: info.class_id,
                     },
                 };
-                let wants_spectrum_tap = source
-                    .bundled_kind()
-                    .is_some_and(effects::BundledEffectKind::wants_spectrum_tap);
-                let spectrum_tap = if wants_spectrum_tap {
-                    Some(effects::SpectrumTap::new())
-                } else {
-                    None
-                };
+                let kind = source.bundled_kind();
+                let spectrum_tap =
+                    if kind.is_some_and(effects::BundledEffectKind::wants_sidechain_tap) {
+                        Some(effects::SpectrumTap::with_sidechain())
+                    } else if kind.is_some_and(effects::BundledEffectKind::wants_spectrum_tap) {
+                        Some(effects::SpectrumTap::new())
+                    } else {
+                        None
+                    };
                 // Instantiated above, outside any lock; `edit` only swaps.
                 let slot = effects::EffectSlot::new(
                     Self::strip_slim_prefix(plugin.name()).to_string(),
