@@ -2569,6 +2569,66 @@ fn bench_mix_callback() {
     );
 }
 
+/// Offline CPU benchmark of `mix_callback`'s own work, run by hand like
+/// `bench_mix_callback`: 32 tracks with a trivial instrument (so the
+/// mixer, not a plugin, dominates), 24 routed through 8 buses with a
+/// fan-out to master, 8 of them volume-automated, playing a looping
+/// song. Prints µs per 256-frame block, the median of several batches.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_overhead() {
+    let buses: Vec<Arc<TrackHandle>> = (100..108)
+        .map(|id| {
+            let bus = TrackHandle::new(id);
+            bus.set_routes_to_master(true);
+            bus
+        })
+        .collect();
+    let mut tracks: Vec<Arc<TrackHandle>> = (0..32)
+        .map(|id| {
+            let track = TrackHandle::new(id);
+            track.set_instrument(Some(Box::new(ConstantInstrument)));
+            track.set_output_gain(10.0);
+            if id < 24 {
+                track.set_route_targets(vec![(buses[id as usize % 8].clone(), 100.0)]);
+                track.set_routes_to_master(id % 3 == 0);
+            } else {
+                track.set_routes_to_master(true);
+            }
+            track
+        })
+        .collect();
+    tracks.extend(buses);
+    let harness = MixHarness::new(tracks);
+    harness
+        .automation_tracks
+        .publish((0..8).map(|id| volume_automation(id, 50.0)).collect());
+    harness
+        .loop_length_beats_bits
+        .store(8.0f32.to_bits(), Ordering::Relaxed);
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(256);
+    for _ in 0..500 {
+        harness.render_into(&mut scratch);
+    }
+    const BATCH: usize = 500;
+    let mut per_block: Vec<f64> = (0..7)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            for _ in 0..BATCH {
+                harness.render_into(&mut scratch);
+            }
+            start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
+        })
+        .collect();
+    per_block.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "[bench] mix_callback overhead, 32 trivial tracks via 8 buses: {:.2} µs per 256-frame \
+         block (median of 7 x {BATCH})",
+        per_block[3]
+    );
+}
+
 /// `SortedNotes::in_segment` never drops a note the full scan would
 /// act on: over random, unsorted, overlapping notes (long, zero-length,
 /// negative-start) and random segments and tempos, every note that
