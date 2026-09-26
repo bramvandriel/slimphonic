@@ -20,3 +20,11 @@ fft = { path = "../fft" }
 # take minutes instead of seconds.
 [profile.test]
 opt-level = 3
+
+# The shipping plugin's profile (plugins/slimphonic_luthier), so
+# `cargo test --release --test bench` measures what the plugin runs
+# (plan 26 item 12).
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1

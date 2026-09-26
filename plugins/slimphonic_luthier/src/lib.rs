@@ -1140,7 +1140,8 @@ mod tests {
             r.voice_cap, r.budget_used_ns, r.budget_ns
         );
         assert!(peak > 0.05, "plays at 192 kHz: {peak}");
-        assert!(r.voice_cap >= 1 && r.voice_cap < 8);
+        // The default budget holds all 16 Eco plucks up to 96 kHz, 10 here.
+        assert!(r.voice_cap >= 1 && (r.voice_cap as usize) < physmod_core::instrument::POLYPHONY);
         assert_eq!(r.hard_cuts, 0);
     }
 

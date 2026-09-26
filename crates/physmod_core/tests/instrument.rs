@@ -343,14 +343,14 @@ fn sweep(name: &str, exciter: f64, mut automate: impl FnMut(&mut Instrument, f64
 }
 
 /// Stealing: with the budget out of the way a 17th held note fades the
-/// oldest out and never more than 16 sound; with a tight budget (1200
-/// ns) the budget binds first (6 plucked voices around E2..A3, each
+/// oldest out and never more than 16 sound; with a tight budget (600
+/// ns) the budget binds first (9 plucked Eco voices around E2..A3, each
 /// priced by its loop's length) and is never exceeded.
 #[test]
 fn a_seventeenth_note_steals_the_oldest() {
     for open_budget in [true, false] {
         let mut inst = Instrument::new();
-        inst.set_budget_ns_at_48k(if open_budget { 1e9 } else { 1_200.0 });
+        inst.set_budget_ns_at_48k(if open_budget { 1e9 } else { 600.0 });
         inst.activate(FS, 256);
         for (i, key) in (40u8..=57).enumerate() {
             inst.note_on(key, V100, (i * 10) as u32);
@@ -414,11 +414,13 @@ fn a_ten_note_chord_over_sounding_voices_never_hard_cuts() {
 
 /// The budget is a share of a core: at 4x the rate a voice costs 4x the
 /// share, so fewer fit, and the readout's cap says so. The Budget
-/// parameter moves it.
+/// parameter moves it. (Measured on High, whose plucks cost about twice
+/// Eco's: Eco holds all 16 up to 96 kHz.)
 #[test]
 fn the_voice_cap_follows_the_budget_and_the_rate() {
     let cap = |rate: f64, budget: Option<f64>| {
         let mut inst = Instrument::new();
+        inst.set_param_now(params::TIER, 1.0);
         if let Some(b) = budget {
             inst.set_param_now(params::BUDGET, b);
         }
@@ -460,7 +462,7 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
         bowed(48_000.0),
         bowed(96_000.0)
     );
-    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (3, 1), "High");
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (6, 3), "High");
 }
 
 /// CLAP note addressing (plan 22 queue item 5): with note ids, a

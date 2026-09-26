@@ -40,12 +40,21 @@ fn ns_per_sample(setup: &[(u32, f64)], keys: &[u8]) -> f64 {
 fn bench_instrument_costs() {
     let sustain = [(params::DAMPING, 30.0)];
     let chord: Vec<u8> = (0..16).map(|i| 40 + 3 * i).collect();
-    let idle = ns_per_sample(&sustain, &[]);
+    // An instance with nothing sounding sleeps (plan 26 item 2), so the
+    // network's own cost is read off one held voice: one A3 minus the
+    // 16-voice chord's per-voice slope.
+    let one = ns_per_sample(&sustain, &[57]);
     let pluck16 = ns_per_sample(&sustain, &chord);
+    let idle = one - (pluck16 - one) / 15.0;
+    println!("asleep {:.0} ns/sample", ns_per_sample(&sustain, &[]));
     let low8 = ns_per_sample(&sustain, &[28, 29, 30, 31, 32, 33, 34, 35]);
     let high8 = ns_per_sample(&sustain, &[84, 85, 86, 87, 88, 89, 90, 91]);
-    let eco16 = ns_per_sample(&[(params::DAMPING, 30.0), (params::TIER, 0.0)], &chord);
-    let bow4 = ns_per_sample(&[(params::EXCITER, 3.0)], &[48, 52, 55, 60]);
+    // Eco is the default tier (Bram #2); High adds the second
+    // polarisation and the elasto-plastic bow.
+    let high16 = ns_per_sample(&[(params::DAMPING, 30.0), (params::TIER, 1.0)], &chord);
+    let bows = [48, 52, 55, 60];
+    let bow4 = ns_per_sample(&[(params::EXCITER, 3.0)], &bows);
+    let bow4_high = ns_per_sample(&[(params::EXCITER, 3.0), (params::TIER, 1.0)], &bows);
     let strings3 = ns_per_sample(
         &[(params::DAMPING, 30.0), (params::STRINGS, 2.0)],
         &chord[..8],
@@ -57,14 +66,17 @@ fn bench_instrument_costs() {
         (params::VIB_DELAY, 0.0),
     ];
     let vib8 = ns_per_sample(&vib, &chord[..8]);
-    let sym4 = ns_per_sample(&[(params::SYMPATHETIC_COUNT, 4.0)], &[]);
-    let near = ns_per_sample(&[(params::BG_RANGE, 1.0)], &[]);
-    let wide = ns_per_sample(&[(params::BG_RANGE, 2.0)], &[]);
+    // Sympathetic strings and the background bank beside one held A3.
+    let with = |extra: (u32, f64)| ns_per_sample(&[(params::DAMPING, 30.0), extra], &[57]);
+    let sym4 = with((params::SYMPATHETIC_COUNT, 4.0)) - one + idle;
+    // The background on Eco: 3 resonators per string (25 / 97 strings).
+    let near = with((params::BG_RANGE, 1.0)) - one + idle;
+    let wide = with((params::BG_RANGE, 2.0)) - one + idle;
     let fretted = ns_per_sample(
         &[(params::DAMPING, 30.0), (params::TERMINATION, 2.0)],
         &chord[..8],
     );
-    println!("idle network {idle:.0} ns/sample");
+    println!("network (awake, derived) {idle:.0} ns/sample; one A3 {one:.0}");
     println!(
         "16 plucks {pluck16:.0} -> {:.0} ns per voice",
         (pluck16 - idle) / 16.0
@@ -75,12 +87,15 @@ fn bench_instrument_costs() {
         (high8 - idle) / 8.0
     );
     println!(
-        "16 Eco plucks {eco16:.0} -> {:.0} ns per voice",
-        (eco16 - idle) / 16.0
+        "16 High plucks {high16:.0} -> {:.0} ns per voice, {:.0} per second polarisation",
+        (high16 - idle) / 16.0,
+        (high16 - pluck16) / 16.0
     );
     println!(
-        "4 bows {bow4:.0} -> {:.0} ns per voice",
-        (bow4 - idle) / 4.0
+        "4 table bows (Eco) {bow4:.0} -> {:.0} ns per voice; 4 elasto-plastic (High) \
+         {bow4_high:.0} -> {:.0}",
+        (bow4 - idle) / 4.0,
+        (bow4_high - idle) / 4.0
     );
     println!(
         "8 voices x 3 strings {strings3:.0} vs x 1 {strings1:.0}: {:.0} ns per extra string",
@@ -95,9 +110,9 @@ fn bench_instrument_costs() {
         (sym4 - idle) / 4.0
     );
     println!(
-        "background Near {near:.0} ({:.2} ns per of 150 modes), Wide {wide:.0} ({:.2} ns per of 582)",
-        (near - idle) / 150.0,
-        (wide - idle) / 582.0
+        "background Near {near:.0} ({:.2} ns per of 75 modes), Wide {wide:.0} ({:.2} ns per of 291)",
+        (near - one) / 75.0,
+        (wide - one) / 291.0
     );
     println!(
         "8 fretted {fretted:.0} vs open {strings1:.0}: {:+.0} ns per voice",

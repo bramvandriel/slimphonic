@@ -3,20 +3,26 @@
 //! constants below. Re-measure when the hardware or the inner loops
 //! change, and update this table — nothing else holds these numbers.
 //!
-//! Measured 2026-09-26 by `tests/bench.rs` (`bench_instrument_costs`) on
-//! the target machine (Ryzen 7 6800HS, one core, release, SSE2 baseline)
-//! in the **power-saver** profile (`powerprofilesctl get`), the only one
-//! available that day; this laptop's clock swings up to 3x between
-//! profiles, so the table errs expensive. Raw figures: idle network 223
-//! ns; 16 plucks 153 ns per voice, 8 low (E1..B1) 207 vs 8 high (C6..G6)
-//! 128 (the loop length: the guard's energy sum runs over the whole loop
-//! once per 32 samples); Eco 80; a bowed voice 630; an extra unison
-//! string 163; vibrato +30 % on 8 voices; a sympathetic string 92; a
-//! background resonator 1.64; a fretted voice +43.
+//! Measured 2026-09-27 by `tests/bench.rs` (`bench_instrument_costs`,
+//! `cargo test --release`, whose profile is now the plugin's: opt-level
+//! 2, LTO, one codegen unit) on the target machine (Ryzen 7 6800HS, one
+//! core) in the **power-saver** profile, cpu0 at 1.4-2.0 GHz around the
+//! runs (the minimum of three runs). The 2026-09-26 table was taken at
+//! 0.62-0.72 GHz under thermal throttling and read 2-4x higher; this
+//! laptop's clock swings 7x with profile and heat, so no static table is
+//! right for long — the measured-time governor (plan 26 item 8) is what
+//! keeps real time. Raw figures: network 80-89 ns (read off one held
+//! voice: an idle instance sleeps); an Eco pluck 58-61 ns per voice, 8
+//! low (E1..B1) 61-64 vs 8 high (C6..G6) 52-56 (the guard's energy sum
+//! still walks the loop once per 32 samples); a High pluck 110-114 (its
+//! second polarisation 52-53); a table bow 72-76 and an elasto-plastic
+//! one 364-370 per voice; an extra unison string 59-61; vibrato +24-28 %
+//! on 8 voices (unpriced); a sympathetic string 58-61; a background
+//! resonator 1.33-1.39 (Wide, Eco); a fretted voice +25-26.
 //!
-//! The default budget rose from 2400 to 2600 ns with this table, so it
-//! still holds 16 plucked voices (the polyphony, priced at A3) at 48 kHz;
-//! bowed ones: 3 on the High tier (1 at 96 kHz).
+//! The default budget stays 2600 ns, so at these prices it holds the 16
+//! plucked voices of either tier (Eco ~970 ns, High ~1860) and 6 High
+//! bows (it held 3).
 //!
 //! The FDTD figures are the spike's (`examples/spike.rs cost`); FDTD is
 //! parked (plan 23) and only the spike uses them.
@@ -27,27 +33,27 @@ pub const DEFAULT_BUDGET_NS_AT_48K: f64 = 2600.0;
 pub const FDTD_POINT_NS: f64 = 1.3;
 /// One waveguide polarisation (lines, loss, dispersion and tuning filters,
 /// its junctions and port), per sample, before its loop's length ...
-pub const WAVEGUIDE_STRING_NS: f64 = 62.0;
+pub const WAVEGUIDE_STRING_NS: f64 = 54.0;
 /// ... plus this per sample of its loop (fs / f0).
-pub const LOOP_NS_PER_SAMPLE: f64 = 0.035;
+pub const LOOP_NS_PER_SAMPLE: f64 = 0.007;
 /// The second polarisation, per excited string: one more waveguide.
 pub const SECONDARY_NS: f64 = WAVEGUIDE_STRING_NS;
 /// The elasto-plastic bow solve, per bowed string.
-pub const BOW_NS: f64 = 485.0;
+pub const BOW_NS: f64 = 255.0;
 /// A hammer or pick collision solve, only while in contact (a few ms per
 /// note), so not part of a voice's price.
 pub const CONTACT_NS: f64 = 65.0;
 /// A termination node (Fingered, Fretted) on both polarisations and the
 /// fret's barrier, per string.
-pub const TERMINATION_NS: f64 = 43.0;
+pub const TERMINATION_NS: f64 = 26.0;
 /// The instance's fixed network with no voice sounding: main-node solve,
 /// body bank, mic, voice bookkeeping.
-pub const NETWORK_NS: f64 = 223.0;
+pub const NETWORK_NS: f64 = 85.0;
 /// A placed sympathetic string: its waveguide plus its node's solve and
 /// segment (plan 6.1), always running while placed.
-pub const SYMPATHETIC_NS: f64 = 92.0;
+pub const SYMPATHETIC_NS: f64 = 60.0;
 /// One background resonator (plan 6.2), per sample.
-pub const BACKGROUND_MODE_NS: f64 = 1.64;
+pub const BACKGROUND_MODE_NS: f64 = 1.36;
 
 /// A budget given at 48 kHz, per host sample at `sample_rate` (the same
 /// share of a core at any rate: fewer nanoseconds per sample as the rate
@@ -56,8 +62,8 @@ pub fn budget_ns(budget_at_48k: f64, sample_rate: f64) -> f64 {
     budget_at_48k * 48_000.0 / sample_rate.max(1.0)
 }
 
-/// The Eco tier's table bow, per bowed string (spike: 13 ns balanced).
-pub const TABLE_BOW_NS: f64 = 13.0;
+/// The Eco tier's table bow, per bowed string.
+pub const TABLE_BOW_NS: f64 = 18.0;
 
 /// Which bow, for pricing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
