@@ -38,6 +38,7 @@ pub struct PluginReadouts {
     luthier_budget_ns: AtomicF32,
     /// `LuthierReadout`'s counts, in `LuthierReadout::counts` order.
     luthier_counts: [AtomicU32; LUTHIER_COUNTS],
+    luthier_key_vel_share: [AtomicF32; LUTHIER_KEY_VEL_SLIDERS],
     /// Set by the audio thread when the plugin pushed a parameter event
     /// of its own (a knob dragged in its native GUI); the GUI's parameter
     /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
@@ -87,9 +88,15 @@ pub struct LuthierReadout {
     pub fdtd_fallbacks: u32,
     /// Stolen voices cut short instead of faded.
     pub hard_cuts: u32,
+    /// Key/Vel sliders detached from their macro, bit `k` for the `k`th.
+    pub key_vel_detached: u32,
+    /// Each Key/Vel slider's macro share (what it reads while attached;
+    /// setting it reattaches it).
+    pub key_vel_share: [f32; LUTHIER_KEY_VEL_SLIDERS],
 }
 
-const LUTHIER_COUNTS: usize = 7;
+pub const LUTHIER_KEY_VEL_SLIDERS: usize = clap_abi::CLAP_LUTHIER_KEY_VEL_SLIDERS;
+const LUTHIER_COUNTS: usize = 8;
 
 impl LuthierReadout {
     fn counts(&self) -> [u32; LUTHIER_COUNTS] {
@@ -101,6 +108,7 @@ impl LuthierReadout {
             self.network_resets,
             self.fdtd_fallbacks,
             self.hard_cuts,
+            self.key_vel_detached,
         ]
     }
 }
@@ -187,7 +195,7 @@ impl PluginReadouts {
         if !self.luthier_present.load(Ordering::Acquire) {
             return None;
         }
-        let [voices, voice_cap, events_dropped, runaway_voices, network_resets, fdtd_fallbacks, hard_cuts] =
+        let [voices, voice_cap, events_dropped, runaway_voices, network_resets, fdtd_fallbacks, hard_cuts, key_vel_detached] =
             std::array::from_fn(|i| self.luthier_counts[i].load(Ordering::Relaxed));
         Some(LuthierReadout {
             voices,
@@ -199,6 +207,8 @@ impl PluginReadouts {
             network_resets,
             fdtd_fallbacks,
             hard_cuts,
+            key_vel_detached,
+            key_vel_share: std::array::from_fn(|k| self.luthier_key_vel_share[k].get()),
         })
     }
 
@@ -210,6 +220,9 @@ impl PluginReadouts {
                 }
                 self.luthier_budget_used_ns.set(r.budget_used_ns);
                 self.luthier_budget_ns.set(r.budget_ns);
+                for (atomic, share) in self.luthier_key_vel_share.iter().zip(r.key_vel_share) {
+                    atomic.set(share);
+                }
                 self.luthier_present.store(true, Ordering::Release);
             }
             None => self.luthier_present.store(false, Ordering::Release),

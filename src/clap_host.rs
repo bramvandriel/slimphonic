@@ -2972,6 +2972,8 @@ impl crate::instrument::Instrument for ClapInstrument {
                     network_resets: r.network_resets,
                     fdtd_fallbacks: r.fdtd_fallbacks,
                     hard_cuts: r.hard_cuts,
+                    key_vel_detached: r.key_vel_detached,
+                    key_vel_share: r.key_vel_share,
                 }));
         }
 

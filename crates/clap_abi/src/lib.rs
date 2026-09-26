@@ -456,7 +456,16 @@ pub struct ClapLuthierReadouts {
     pub events_dropped: u32,
     /// Stolen voices cut short instead of faded (every spare slot busy).
     pub hard_cuts: u32,
+    /// The Key/Vel sliders detached from their macro: bit `k` for the
+    /// slider `k` places after the first (plugin param order).
+    pub key_vel_detached: u32,
+    /// Each Key/Vel slider's macro share: the value it reads while
+    /// attached, and the one that reattaches it when set.
+    pub key_vel_share: [f32; CLAP_LUTHIER_KEY_VEL_SLIDERS],
 }
+
+/// How many Key/Vel sliders Slim Luthier has (11 pairs).
+pub const CLAP_LUTHIER_KEY_VEL_SLIDERS: usize = 22;
 
 impl ClapLuthierReadouts {
     /// An empty reading with `size` set, ready for `get`.

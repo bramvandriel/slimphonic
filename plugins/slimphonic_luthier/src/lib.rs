@@ -38,6 +38,7 @@ static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
 
 const PARAM_COUNT: usize = PARAMS.len();
 const KEY_VEL_COUNT: usize = 2 * params::kv::COUNT;
+const _: () = assert!(KEY_VEL_COUNT == CLAP_LUTHIER_KEY_VEL_SLIDERS);
 /// How far from its macro's share a Key/Vel slider must be set to
 /// detach (a host round-tripping the shown value must not detach it).
 const DETACH_EPSILON: f64 = 1e-6;
@@ -565,6 +566,14 @@ unsafe extern "C" fn readouts_get(
         fdtd_fallbacks: shared.fdtd_fallbacks.load(Ordering::Relaxed),
         events_dropped: shared.events_dropped.load(Ordering::Relaxed),
         hard_cuts: shared.hard_cuts.load(Ordering::Relaxed),
+        key_vel_detached: (0..KEY_VEL_COUNT)
+            .filter(|&k| shared.detached[k].load(Ordering::Relaxed))
+            .fold(0, |mask, k| mask | 1 << k),
+        key_vel_share: std::array::from_fn(|k| {
+            shared
+                .macro_share(params::KEY_VEL + k as u32)
+                .unwrap_or(0.0) as f32
+        }),
     };
     true
 }

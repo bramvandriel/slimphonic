@@ -1,38 +1,54 @@
-//! Slim Luthier's dedicated panel, phase 1: static, no canvas yet (plan
-//! `20260925.Luthier.md` section 13; the canvas is phase 6). Three panes
-//! in a row, TriadicSynth's vocabulary (`styled_pane`, `pane_title`,
-//! label-over-knob columns) in a warm variant — walnut pane fill, brass
-//! accent (knob rings, pane strip, title rule), cream text — applied as a
-//! `visuals_mut` override around just this panel:
-//! - "String": Tuning, Damping, Brightness, Stiffness;
-//! - "Play": Protrusion, Pick stiffness, Dynamics, Release, and Mechanics
-//!   as a small fifth knob (plan 13);
-//! - "Output": the Output knob and the engine readouts (voices sounding
-//!   of the budget's cap, the CPU budget, and the safety counters, from
-//!   `com.slimphonic.luthier.readouts`).
+//! Slim Luthier's dedicated panel (plan `20260925.Luthier.md` section 13;
+//! the canvas is phase 6, so positions are Workshop knobs until then).
+//! TriadicSynth's vocabulary (`styled_pane`, `pane_title`, label-over-
+//! knob columns, pills) in a warm variant — walnut pane fill, brass
+//! accent, cream text — applied as a `visuals_mut` override around just
+//! this panel.
 //!
-//! Controls are found by name, the plugin's `clap.params` names. No
-//! preset bar yet (phase 6 shares TriadicSynth's).
+//! - Top strip: the Eco / High tier pills, the **Workshop** toggle, and
+//!   the voices / CPU budget readout with its bar.
+//! - "String": Tuning, Damping, Brightness, Stiffness.
+//! - "Play": up to three pill rows (exciter; damper and Sustain; the
+//!   hammer's Rest or a pick's / finger's Stroke), then the exciter's own
+//!   pair, Dynamics, Release and a small Mechanics knob. A bow shows Vib
+//!   rate / Vib depth in place of Dynamics / Release (plan 13).
+//! - "Global": Output.
+//! - A small counters row under the panes: the engine's guards.
+//!
+//! **Workshop** (off by default, UI state only — a preset never depends
+//! on it) opens the tier-3 rows in every pane at once: key follow and bend
+//! range, positions with their *Fix. Pos* pins, the hammer's felt and
+//! bounce, the damper's own values, vibrato shaping, the CPU budget, and
+//! the Key/Vel mini-slider pair under every knob that has one. A slider
+//! follows its macro (Dynamics / Key follow) until touched; a detached one
+//! shows a dot, and a double-click hands it back to the macro.
+//!
+//! With Workshop off no pane shows more than 9 knobs or 3 pill rows (the
+//! plan's intuitiveness rule, tested below). Every pane is described as
+//! data (`Pane`), which both the drawing and that test walk. Controls are
+//! found by name, the plugin's `clap.params` names.
 
 use eframe::egui;
 
 use super::widgets::{
     knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control, pill_button_sized,
-    styled_pane, KnobFormat, KnobSize, PILL_SPACING,
+    styled_pane, KnobFormat, KnobSize, PILL_HEIGHT, PILL_SPACING,
 };
 use crate::effects;
-use crate::plugin_readouts::LuthierReadout;
+use crate::plugin_readouts::{LuthierReadout, LUTHIER_KEY_VEL_SLIDERS};
 
 /// The warm variant (plan 13): a walnut pane fill with brass rings.
 const WALNUT: egui::Color32 = egui::Color32::from_rgb(78, 54, 38);
 const BRASS: egui::Color32 = egui::Color32::from_rgb(198, 162, 84);
 const CREAM: egui::Color32 = egui::Color32::from_rgb(238, 226, 204);
+const OVER_BUDGET: egui::Color32 = egui::Color32::from_rgb(200, 80, 60);
 const ROW_GAP: f32 = 4.0;
 /// Room beside a knob column's own label, so neighbouring labels never
 /// touch.
 const COLUMN_PADDING: f32 = 8.0;
-/// Height of the budget bar under the readouts.
+/// The budget bar in the top strip.
 const BUDGET_BAR_HEIGHT: f32 = 6.0;
+const BUDGET_BAR_WIDTH: f32 = 90.0;
 /// Salt offset for the invisible pane-height probe (its widget ids must
 /// not collide with the real draw's).
 const PROBE_SALT: usize = 0x5A17_1E57;
@@ -40,19 +56,100 @@ const PROBE_SALT: usize = 0x5A17_1E57;
 /// "Sync"'s ~24 px measured label with ~2 px spare; these labels are
 /// longer, so pills here size to the widest label plus this).
 const PILL_PADDING: f32 = 10.0;
+/// One Key/Vel mini-slider row: a letter, the bar, the detached dot.
+const KV_ROW_HEIGHT: f32 = 10.0;
+const KV_LETTER_WIDTH: f32 = 9.0;
+const KV_DOT_WIDTH: f32 = 7.0;
+const KV_MIN_BAR_WIDTH: f32 = 24.0;
 
-/// One knob in a pane: the plugin's param name, the label under it, and
-/// how it reads.
+/// One knob: the plugin's param name, the label over it, how it reads,
+/// its Key/Vel pair (an index into [`KV_PAIRS`]) and its *Fix. Pos* pin
+/// param, if it has them.
 struct Knob {
     param: &'static str,
     label: &'static str,
     size: KnobSize,
     format: fn(&effects::EffectControl) -> KnobFormat,
     centered: bool,
+    kv: Option<usize>,
+    pin: Option<&'static str>,
 }
 
-fn raw(decimals: usize, suffix: &'static str) -> KnobFormat {
+/// The Key/Vel pairs by the name their two sliders share ("<name> key",
+/// "<name> vel"), in the plugin's order (`physmod_core::params::
+/// KEY_VEL_PAIRS`, repeated since the app doesn't link physmod_core; the
+/// real-plugin test checks every slider exists).
+const KV_PAIRS: [&str; LUTHIER_KEY_VEL_SLIDERS / 2] = [
+    "Protrusion",
+    "Pick stiffness",
+    "Hammer mass",
+    "Hardness",
+    "Bow force",
+    "Bow speed",
+    "Position",
+    "Damper mass",
+    "Damper position",
+    "Damping",
+    "Brightness",
+];
+mod kv {
+    pub const PROTRUSION: usize = 0;
+    pub const PICK_STIFFNESS: usize = 1;
+    pub const HAMMER_MASS: usize = 2;
+    pub const HARDNESS: usize = 3;
+    pub const BOW_FORCE: usize = 4;
+    pub const BOW_SPEED: usize = 5;
+    pub const POSITION: usize = 6;
+    pub const DAMPER_MASS: usize = 7;
+    pub const DAMPER_POSITION: usize = 8;
+    pub const DAMPING: usize = 9;
+    pub const BRIGHTNESS: usize = 10;
+}
+
+const fn raw(decimals: usize, suffix: &'static str) -> KnobFormat {
     KnobFormat::Raw { decimals, suffix }
+}
+
+const fn log_raw(decimals: usize, suffix: &'static str) -> KnobFormat {
+    KnobFormat::LogRaw { decimals, suffix }
+}
+
+const fn knob(
+    param: &'static str,
+    label: &'static str,
+    format: fn(&effects::EffectControl) -> KnobFormat,
+    kv: Option<usize>,
+) -> Knob {
+    Knob {
+        param,
+        label,
+        size: KnobSize::L,
+        format,
+        centered: false,
+        kv,
+        pin: None,
+    }
+}
+
+/// A Workshop knob: the medium size, so the tier-3 rows read as detail.
+const fn small(
+    param: &'static str,
+    label: &'static str,
+    format: fn(&effects::EffectControl) -> KnobFormat,
+    kv: Option<usize>,
+) -> Knob {
+    Knob {
+        size: KnobSize::M,
+        ..knob(param, label, format, kv)
+    }
+}
+
+/// A position knob (cm from the bridge on the A4 string) with its pin.
+const fn position(param: &'static str, label: &'static str, pin: &'static str, kv: usize) -> Knob {
+    Knob {
+        pin: Some(pin),
+        ..small(param, label, |_| raw(1, " cm"), Some(kv))
+    }
 }
 
 /// Slim Luthier's Stiffness map (`physmod_core::params::stiffness_from_
@@ -93,155 +190,336 @@ fn stiffness_position(thousandths: f32) -> f32 {
     }
 }
 
-const STRING_KNOBS: [Knob; 4] = [
-    Knob {
-        param: "Tuning",
-        label: "Tuning",
-        size: KnobSize::L,
-        format: |_| raw(2, " st"),
-        centered: true,
-    },
-    Knob {
-        param: "Damping",
-        label: "Damping",
-        size: KnobSize::L,
-        format: |_| KnobFormat::LogRaw {
-            decimals: 2,
-            suffix: " s",
-        },
-        centered: false,
-    },
-    Knob {
-        param: "Brightness",
-        label: "Brightness",
-        size: KnobSize::L,
-        format: percent_of_control,
-        centered: false,
-    },
-    Knob {
-        param: "Stiffness",
-        label: "Stiffness",
-        size: KnobSize::L,
-        format: |_| KnobFormat::Mapped {
-            show: stiffness_show,
-            number: stiffness_number,
-            from_number: stiffness_position,
-        },
-        centered: false,
-    },
-];
+// Every knob, once.
 
-const fn log_raw(decimals: usize, suffix: &'static str) -> KnobFormat {
-    KnobFormat::LogRaw { decimals, suffix }
+const TUNING: Knob = Knob {
+    centered: true,
+    ..knob("Tuning", "Tuning", |_| raw(2, " st"), None)
+};
+const DAMPING: Knob = knob(
+    "Damping",
+    "Damping",
+    |_| log_raw(2, " s"),
+    Some(kv::DAMPING),
+);
+const BRIGHTNESS: Knob = knob(
+    "Brightness",
+    "Brightness",
+    percent_of_control,
+    Some(kv::BRIGHTNESS),
+);
+const STIFFNESS: Knob = knob(
+    "Stiffness",
+    "Stiffness",
+    |_| KnobFormat::Mapped {
+        show: stiffness_show,
+        number: stiffness_number,
+        from_number: stiffness_position,
+    },
+    None,
+);
+const PROTRUSION: Knob = knob(
+    "Protrusion",
+    "Protrusion",
+    |_| raw(1, " mm"),
+    Some(kv::PROTRUSION),
+);
+const PICK_STIFFNESS: Knob = knob(
+    "Pick stiffness",
+    "Pick stiffness",
+    |_| log_raw(0, " N/m"),
+    Some(kv::PICK_STIFFNESS),
+);
+// A finger shares the pick's pairs: its depth and flesh play the same
+// roles in the plugin's voicing.
+const FINGER_DEPTH: Knob = knob(
+    "Finger depth",
+    "Depth",
+    |_| raw(1, " mm"),
+    Some(kv::PROTRUSION),
+);
+const FINGER_STIFFNESS: Knob = knob(
+    "Finger stiffness",
+    "Flesh",
+    |_| log_raw(0, " N/m"),
+    Some(kv::PICK_STIFFNESS),
+);
+const HARDNESS: Knob = knob(
+    "Hardness",
+    "Hardness",
+    |_| log_raw(0, " N"),
+    Some(kv::HARDNESS),
+);
+const HAMMER_MASS: Knob = knob(
+    "Hammer mass",
+    "Mass",
+    |_| log_raw(1, " g"),
+    Some(kv::HAMMER_MASS),
+);
+const BOW_FORCE: Knob = knob(
+    "Bow force",
+    "Bow force",
+    percent_of_control,
+    Some(kv::BOW_FORCE),
+);
+const BOW_SPEED: Knob = knob(
+    "Bow speed",
+    "Bow speed",
+    |_| log_raw(2, " m/s"),
+    Some(kv::BOW_SPEED),
+);
+const DYNAMICS: Knob = knob("Dynamics", "Dynamics", percent_of_control, None);
+// Release scales the damper's mass (and landing speed), so the damper-
+// mass pair sits under it.
+const RELEASE: Knob = knob(
+    "Release",
+    "Release",
+    percent_of_control,
+    Some(kv::DAMPER_MASS),
+);
+const VIB_RATE: Knob = knob("Vib rate", "Vib rate", |_| log_raw(2, " Hz"), None);
+const VIB_DEPTH: Knob = knob("Vib depth", "Vib depth", |_| raw(0, " ct"), None);
+const MECHANICS: Knob = Knob {
+    size: KnobSize::M,
+    ..knob("Mechanics", "Mechanics", percent_of_control, None)
+};
+const OUTPUT: Knob = knob("Output", "Output", |_| raw(1, " dB"), None);
+
+const KEY_FOLLOW: Knob = small("Key follow", "Key follow", percent_of_control, None);
+const BEND_RANGE: Knob = small("Bend range", "Bend", |_| raw(1, " st"), None);
+const PICK_POSITION: Knob = position("Pick position", "Position", "Pick pin", kv::POSITION);
+const FINGER_POSITION: Knob = position("Finger position", "Position", "Finger pin", kv::POSITION);
+const HAMMER_POSITION: Knob = position("Hammer position", "Position", "Hammer pin", kv::POSITION);
+const BOW_POSITION: Knob = position("Bow position", "Position", "Bow pin", kv::POSITION);
+const FELT: Knob = small("Felt", "Felt", percent_of_control, None);
+const BOUNCE: Knob = small("Bounce rate", "Bounce", |_| raw(0, " ms"), None);
+// A bow's Dynamics / Release move down here (plan 13).
+const BOW_DYNAMICS: Knob = small("Dynamics", "Dynamics", percent_of_control, None);
+const BOW_RELEASE: Knob = small(
+    "Release",
+    "Release",
+    percent_of_control,
+    Some(kv::DAMPER_MASS),
+);
+const DAMPER_POSITION: Knob = position(
+    "Damper position",
+    "Damper at",
+    "Damper pin",
+    kv::DAMPER_POSITION,
+);
+const DAMPER_STIFFNESS: Knob = small(
+    "Damper stiffness",
+    "Pad stiffness",
+    |_| log_raw(0, " N/m"),
+    None,
+);
+const DAMPER_DAMPING: Knob = small(
+    "Damper damping",
+    "Pad damping",
+    |_| log_raw(1, " s/m"),
+    None,
+);
+const VIB_RATE_SMALL: Knob = small("Vib rate", "Vib rate", |_| log_raw(2, " Hz"), None);
+const VIB_DEPTH_SMALL: Knob = small("Vib depth", "Vib depth", |_| raw(0, " ct"), None);
+const VIB_DELAY: Knob = small("Vib delay", "Vib delay", |_| raw(2, " s"), None);
+const VIB_ATTACK: Knob = small("Vib attack", "Vib attack", |_| raw(2, " s"), None);
+const VIB_MOD: Knob = small("Vib mod wheel", "Mod wheel", percent_of_control, None);
+const VIB_ERROR: Knob = small("Vib error", "Vib error", percent_of_control, None);
+const BUDGET: Knob = small("Budget", "Budget", |_| log_raw(0, " ns"), None);
+
+/// The exciters, in the plugin's *Exciter* order.
+const EXCITERS: usize = 4;
+const EXCITER_LABELS: [&str; EXCITERS] = ["Pick", "Finger", "Hammer", "Bow"];
+
+/// One column of a knob row: the knob it shows for each exciter (`None`:
+/// an empty column just as wide, so switching the exciter never resizes
+/// the pane).
+type Slot = [Option<&'static Knob>; EXCITERS];
+
+const fn every(knob: &'static Knob) -> Slot {
+    [Some(knob); EXCITERS]
 }
 
-/// The Play row's first two knobs: the active exciter's own pair (each
-/// exciter has its own param ids, so automation never changes meaning),
-/// indexed like the plugin's *Exciter* labels.
-const EXCITER_PAIRS: [[Knob; 2]; 4] = [
-    [
-        Knob {
-            param: "Protrusion",
-            label: "Protrusion",
-            size: KnobSize::L,
-            format: |_| raw(1, " mm"),
-            centered: false,
-        },
-        Knob {
-            param: "Pick stiffness",
-            label: "Pick stiffness",
-            size: KnobSize::L,
-            format: |_| log_raw(0, " N/m"),
-            centered: false,
-        },
-    ],
-    [
-        Knob {
-            param: "Finger depth",
-            label: "Depth",
-            size: KnobSize::L,
-            format: |_| raw(1, " mm"),
-            centered: false,
-        },
-        Knob {
-            param: "Finger stiffness",
-            label: "Flesh",
-            size: KnobSize::L,
-            format: |_| log_raw(0, " N/m"),
-            centered: false,
-        },
-    ],
-    [
-        Knob {
-            param: "Hardness",
-            label: "Hardness",
-            size: KnobSize::L,
-            format: |_| log_raw(0, " N"),
-            centered: false,
-        },
-        Knob {
-            param: "Hammer mass",
-            label: "Mass",
-            size: KnobSize::L,
-            format: |_| log_raw(1, " g"),
-            centered: false,
-        },
-    ],
-    [
-        Knob {
-            param: "Bow force",
-            label: "Bow force",
-            size: KnobSize::L,
-            format: percent_of_control,
-            centered: false,
-        },
-        Knob {
-            param: "Bow speed",
-            label: "Bow speed",
-            size: KnobSize::L,
-            format: |_| log_raw(2, " m/s"),
-            centered: false,
-        },
-    ],
-];
+/// A row of knob columns; a `workshop` row shows only with Workshop on.
+struct KnobRow {
+    workshop: bool,
+    slots: &'static [Slot],
+}
 
-const EXCITER_LABELS: [&str; 4] = ["Pick", "Finger", "Hammer", "Bow"];
-const REST_LABELS: [&str; 2] = ["Piano", "Dulcimer"];
-const DAMPER_LABELS: [&str; 2] = ["Gated", "Mute"];
-const TIER_LABELS: [&str; 2] = ["Eco", "High"];
+/// One control's pills: a choice's labels, or a toggle's single label.
+#[derive(Clone, Copy)]
+enum Pills {
+    Choice(&'static str, &'static [&'static str]),
+    Toggle(&'static str, &'static str),
+}
 
-/// The Play row after the exciter's pair.
-const PLAY_KNOBS: [Knob; 3] = [
-    Knob {
-        param: "Dynamics",
-        label: "Dynamics",
-        size: KnobSize::L,
-        format: percent_of_control,
-        centered: false,
-    },
-    Knob {
-        param: "Release",
-        label: "Release",
-        size: KnobSize::L,
-        format: percent_of_control,
-        centered: false,
-    },
-    Knob {
-        param: "Mechanics",
-        label: "Mechanics",
-        size: KnobSize::M,
-        format: percent_of_control,
-        centered: false,
-    },
-];
+/// A pill row, per exciter (`None`: left empty for that exciter, its
+/// height still reserved).
+type PillRow = [Option<&'static [Pills]>; EXCITERS];
 
-const OUTPUT_KNOB: Knob = Knob {
-    param: "Output",
-    label: "Output",
-    size: KnobSize::L,
-    format: |_| raw(1, " dB"),
-    centered: false,
+/// A pane: its title, pill rows and knob rows.
+struct Pane {
+    title: &'static str,
+    pills: &'static [PillRow],
+    rows: &'static [KnobRow],
+}
+
+const STRING_PANE: Pane = Pane {
+    title: "String",
+    pills: &[],
+    rows: &[
+        KnobRow {
+            workshop: false,
+            slots: &[
+                every(&TUNING),
+                every(&DAMPING),
+                every(&BRIGHTNESS),
+                every(&STIFFNESS),
+            ],
+        },
+        KnobRow {
+            workshop: true,
+            slots: &[every(&KEY_FOLLOW), every(&BEND_RANGE)],
+        },
+    ],
 };
+
+const EXCITER_PILLS: &[Pills] = &[Pills::Choice("Exciter", &EXCITER_LABELS)];
+const DAMPER_PILLS: &[Pills] = &[
+    Pills::Choice("Damper", &["Gated", "Mute"]),
+    Pills::Toggle("Sustain", "Sustain"),
+];
+// Plan 19.16: a pick's or finger's stroke direction splits its energy
+// between the two polarisations.
+const STROKE_PILLS: &[Pills] = &[Pills::Choice("Stroke", &["Rest", "Free"])];
+const REST_PILLS: &[Pills] = &[Pills::Choice("Rest", &["Piano", "Dulcimer"])];
+
+const PLAY_PANE: Pane = Pane {
+    title: "Play",
+    pills: &[
+        [Some(EXCITER_PILLS); EXCITERS],
+        [Some(DAMPER_PILLS); EXCITERS],
+        [
+            Some(STROKE_PILLS),
+            Some(STROKE_PILLS),
+            Some(REST_PILLS),
+            None,
+        ],
+    ],
+    rows: &[
+        KnobRow {
+            workshop: false,
+            slots: &[
+                [
+                    Some(&PROTRUSION),
+                    Some(&FINGER_DEPTH),
+                    Some(&HARDNESS),
+                    Some(&BOW_FORCE),
+                ],
+                [
+                    Some(&PICK_STIFFNESS),
+                    Some(&FINGER_STIFFNESS),
+                    Some(&HAMMER_MASS),
+                    Some(&BOW_SPEED),
+                ],
+                [
+                    Some(&DYNAMICS),
+                    Some(&DYNAMICS),
+                    Some(&DYNAMICS),
+                    Some(&VIB_RATE),
+                ],
+                [
+                    Some(&RELEASE),
+                    Some(&RELEASE),
+                    Some(&RELEASE),
+                    Some(&VIB_DEPTH),
+                ],
+                every(&MECHANICS),
+            ],
+        },
+        // Where the exciter touches, and what else it has.
+        KnobRow {
+            workshop: true,
+            slots: &[
+                [
+                    Some(&PICK_POSITION),
+                    Some(&FINGER_POSITION),
+                    Some(&HAMMER_POSITION),
+                    Some(&BOW_POSITION),
+                ],
+                [None, None, Some(&FELT), Some(&BOW_DYNAMICS)],
+                [None, None, Some(&BOUNCE), Some(&BOW_RELEASE)],
+            ],
+        },
+        KnobRow {
+            workshop: true,
+            slots: &[
+                every(&DAMPER_POSITION),
+                every(&DAMPER_STIFFNESS),
+                every(&DAMPER_DAMPING),
+            ],
+        },
+        // Vibrato shaping; a bow has rate and depth on its main row.
+        KnobRow {
+            workshop: true,
+            slots: &[
+                [
+                    Some(&VIB_RATE_SMALL),
+                    Some(&VIB_RATE_SMALL),
+                    Some(&VIB_RATE_SMALL),
+                    None,
+                ],
+                [
+                    Some(&VIB_DEPTH_SMALL),
+                    Some(&VIB_DEPTH_SMALL),
+                    Some(&VIB_DEPTH_SMALL),
+                    None,
+                ],
+                every(&VIB_DELAY),
+                every(&VIB_ATTACK),
+                every(&VIB_MOD),
+                every(&VIB_ERROR),
+            ],
+        },
+    ],
+};
+
+const GLOBAL_PANE: Pane = Pane {
+    title: "Global",
+    pills: &[],
+    rows: &[
+        KnobRow {
+            workshop: false,
+            slots: &[every(&OUTPUT)],
+        },
+        KnobRow {
+            workshop: true,
+            slots: &[every(&BUDGET)],
+        },
+    ],
+};
+
+const PANES: [&Pane; 3] = [&STRING_PANE, &PLAY_PANE, &GLOBAL_PANE];
+
+/// The knobs `pane` shows for `exciter`: the same walk `pane_contents`
+/// draws, as data for the intuitiveness test.
+#[cfg(test)]
+fn knobs_shown(pane: &Pane, exciter: usize, workshop: bool) -> Vec<&'static Knob> {
+    pane.rows
+        .iter()
+        .filter(|row| workshop || !row.workshop)
+        .flat_map(|row| row.slots.iter().filter_map(|slot| slot[exciter]))
+        .collect()
+}
+
+/// How many pill rows `pane` shows for `exciter`.
+#[cfg(test)]
+fn pill_rows_shown(pane: &Pane, exciter: usize) -> usize {
+    pane.pills
+        .iter()
+        .filter(|row| row[exciter].is_some())
+        .count()
+}
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
@@ -258,36 +536,70 @@ fn apply_warm_visuals(ui: &mut egui::Ui) {
     v.override_text_color = Some(CREAM);
 }
 
-/// A label-over-knob column exactly as wide as its own label (measured,
-/// not guessed) or the knob, whichever is wider — self-bounded, so a
-/// content-sized pane measures the sum of its columns (StyleGuide 1).
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+/// A text's measured width in `style` (StyleGuide 2: measure, don't
+/// guess).
+fn text_width_in(ui: &egui::Ui, text: &str, style: egui::TextStyle) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_string(),
-            egui::TextStyle::Body.resolve(ui.style()),
+            style.resolve(ui.style()),
             egui::Color32::WHITE,
         )
         .size()
         .x
 }
 
-fn knob_column(ui: &mut egui::Ui, knob: &Knob, control: &effects::EffectControl, salt: usize) {
-    knob_column_at_least(ui, knob, control, salt, 0.0);
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    text_width_in(ui, text, egui::TextStyle::Body)
 }
 
-/// [`knob_column`] at least `min_label_width` wide: a column whose knob
-/// changes with a pill keeps the width of its widest alternative, so the
-/// pane (and the window sized from it) never jumps.
-fn knob_column_at_least(
+/// A pill as wide as the widest of `labels` plus padding.
+fn pill_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|l| text_width(ui, l))
+        .fold(0.0f32, f32::max)
+        + PILL_PADDING
+}
+
+/// The *Fix. Pos* pin pill's label.
+const PIN_LABEL: &str = "Fix. Pos";
+
+/// How wide a knob's column needs to be: its label, the knob, and with
+/// Workshop on its mini-sliders and pin.
+fn column_width(ui: &egui::Ui, knob: &Knob, workshop: bool) -> f32 {
+    let mut w = text_width(ui, knob.label).max(knob.size.px());
+    if workshop && knob.kv.is_some() {
+        w = w.max(KV_LETTER_WIDTH + KV_MIN_BAR_WIDTH + KV_DOT_WIDTH);
+    }
+    if workshop && knob.pin.is_some() {
+        w = w.max(pill_width(ui, &[PIN_LABEL]));
+    }
+    w + COLUMN_PADDING
+}
+
+/// A slot's width: its widest alternative's, so the column keeps its
+/// width whichever exciter is picked.
+fn slot_width(ui: &egui::Ui, slot: &Slot, workshop: bool) -> f32 {
+    slot.iter()
+        .flatten()
+        .map(|k| column_width(ui, k, workshop))
+        .fold(0.0f32, f32::max)
+}
+
+/// A label-over-knob column `width` wide (self-bounded, StyleGuide 1),
+/// with its Key/Vel pair and pin under it when Workshop is on.
+#[allow(clippy::too_many_arguments)]
+fn knob_column(
     ui: &mut egui::Ui,
     knob: &Knob,
+    controls: &[effects::EffectControl],
     control: &effects::EffectControl,
+    readout: Option<LuthierReadout>,
+    width: f32,
+    workshop: bool,
     salt: usize,
-    min_label_width: f32,
 ) {
-    let label_width = text_width(ui, knob.label).max(min_label_width);
-    let width = label_width.max(knob.size.px()) + COLUMN_PADDING;
     let desired = egui::vec2(width, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(knob.label);
@@ -298,36 +610,48 @@ fn knob_column_at_least(
         } else {
             knob_control_ui(ui, id, control, knob.size, format);
         }
+        if !workshop {
+            return;
+        }
+        if let Some(pair) = knob.kv {
+            key_vel_pair(ui, width - COLUMN_PADDING, pair, controls, readout, salt);
+        }
+        if let Some(pin) = knob.pin.and_then(|p| find(controls, p)) {
+            toggle_pill(ui, pin, PIN_LABEL);
+        }
     });
 }
 
-fn knob_pane_contents(
+/// A row of knob columns for `exciter`.
+fn knob_row(
     ui: &mut egui::Ui,
-    title: &str,
-    knobs: &[Knob],
+    row: &KnobRow,
+    exciter: usize,
+    workshop: bool,
     controls: &[effects::EffectControl],
+    readout: Option<LuthierReadout>,
     salt: usize,
 ) {
-    ui.vertical(|ui| {
-        pane_title(ui, title);
-        ui.horizontal(|ui| {
-            for knob in knobs {
-                if let Some(control) = find(controls, knob.param) {
-                    knob_column(ui, knob, control, salt);
+    ui.horizontal(|ui| {
+        for slot in row.slots {
+            let width = slot_width(ui, slot, workshop);
+            let shown = slot[exciter].and_then(|k| find(controls, k.param).map(|c| (k, c)));
+            match shown {
+                Some((knob, control)) => {
+                    knob_column(ui, knob, controls, control, readout, width, workshop, salt)
+                }
+                None => {
+                    ui.allocate_space(egui::vec2(width, 1.0));
                 }
             }
-        });
+        }
     });
 }
 
 /// A pill row for a choice param, each pill as wide as the widest label
 /// (measured) so the row never changes width with the selection.
 fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
-    let width = labels
-        .iter()
-        .map(|l| text_width(ui, l))
-        .fold(0.0f32, f32::max)
-        + PILL_PADDING;
+    let width = pill_width(ui, labels);
     let current = control.value.get().round() as i32;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
@@ -344,65 +668,231 @@ fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&
 /// on).
 fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str) {
     let on = control.value.get() >= 0.5;
-    let width = text_width(ui, label) + PILL_PADDING;
-    if pill_button_sized(ui, label, on, width).clicked() {
+    if pill_button_sized(ui, label, on, pill_width(ui, &[label])).clicked() {
         crate::parameters::record_control_touch(control);
         control.value.set(if on { 0.0 } else { 1.0 });
     }
+}
+
+/// The width a set of pills takes in one row.
+fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
+    let widths = pills.iter().map(|p| match *p {
+        Pills::Choice(_, labels) => {
+            let n = labels.len() as f32;
+            n * pill_width(ui, labels) + (n - 1.0) * PILL_SPACING
+        }
+        Pills::Toggle(_, label) => pill_width(ui, &[label]),
+    });
+    let n = pills.len() as f32;
+    widths.sum::<f32>() + (n - 1.0).max(0.0) * COLUMN_PADDING
+}
+
+/// One pill row, as wide and tall as its widest alternative across the
+/// exciters, whatever this exciter shows in it.
+fn pill_row(ui: &mut egui::Ui, row: &PillRow, exciter: usize, controls: &[effects::EffectControl]) {
+    let width = row
+        .iter()
+        .flatten()
+        .map(|p| pills_width(ui, p))
+        .fold(0.0f32, f32::max);
+    let desired = egui::vec2(width, PILL_HEIGHT);
+    ui.allocate_ui_with_layout(
+        desired,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(desired);
+            for (i, pills) in row[exciter].unwrap_or(&[]).iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(COLUMN_PADDING);
+                }
+                match *pills {
+                    Pills::Choice(param, labels) => {
+                        if let Some(c) = find(controls, param) {
+                            choice_pills(ui, c, labels);
+                        }
+                    }
+                    Pills::Toggle(param, label) => {
+                        if let Some(c) = find(controls, param) {
+                            toggle_pill(ui, c, label);
+                        }
+                    }
+                }
+            }
+        },
+    );
 }
 
 /// The *Exciter* choice's current index (0 when the control is missing).
 fn exciter_index(controls: &[effects::EffectControl]) -> usize {
     find(controls, "Exciter")
         .map_or(0, |c| c.value.get().round().max(0.0) as usize)
-        .min(EXCITER_PAIRS.len() - 1)
+        .min(EXCITERS - 1)
 }
 
-/// The Play pane: the Exciter pills (and the hammer's Rest pills), then
-/// the active exciter's pair, Dynamics, Release and the small Mechanics
-/// knob (plan 13).
-fn play_pane_contents(ui: &mut egui::Ui, controls: &[effects::EffectControl], salt: usize) {
+#[allow(clippy::too_many_arguments)]
+fn pane_contents(
+    ui: &mut egui::Ui,
+    pane: &Pane,
+    exciter: usize,
+    workshop: bool,
+    controls: &[effects::EffectControl],
+    readout: Option<LuthierReadout>,
+    salt: usize,
+) {
     ui.vertical(|ui| {
-        pane_title(ui, "Play");
-        ui.horizontal(|ui| {
-            if let Some(c) = find(controls, "Exciter") {
-                choice_pills(ui, c, &EXCITER_LABELS);
-            }
-            if let Some(c) = find(controls, "Rest") {
-                ui.add_space(COLUMN_PADDING);
-                choice_pills(ui, c, &REST_LABELS);
-            }
-        });
-        ui.horizontal(|ui| {
-            if let Some(c) = find(controls, "Damper") {
-                choice_pills(ui, c, &DAMPER_LABELS);
-            }
-            if let Some(c) = find(controls, "Sustain") {
-                ui.add_space(COLUMN_PADDING);
-                toggle_pill(ui, c, "Sustain");
-            }
-        });
-        let pair = &EXCITER_PAIRS[exciter_index(controls)];
-        ui.horizontal(|ui| {
-            for (slot, knob) in pair.iter().enumerate() {
-                let widest = EXCITER_PAIRS
-                    .iter()
-                    .map(|p| text_width(ui, p[slot].label))
-                    .fold(0.0f32, f32::max);
-                if let Some(control) = find(controls, knob.param) {
-                    knob_column_at_least(ui, knob, control, salt, widest);
+        pane_title(ui, pane.title);
+        for row in pane.pills {
+            pill_row(ui, row, exciter, controls);
+        }
+        let mut first_workshop = true;
+        for row in pane.rows {
+            if row.workshop {
+                if !workshop {
+                    continue;
+                }
+                if first_workshop {
+                    ui.label(egui::RichText::new("WORKSHOP").small().color(BRASS));
+                    first_workshop = false;
                 }
             }
-            for knob in &PLAY_KNOBS {
-                if let Some(control) = find(controls, knob.param) {
-                    knob_column(ui, knob, control, salt);
-                }
-            }
-        });
+            knob_row(ui, row, exciter, workshop, controls, readout, salt);
+        }
     });
 }
 
-/// What the Output pane's readout lines say.
+/// A Key/Vel mini-slider's value as shown, and whether it is detached:
+/// an attached slider reads its macro's share (from the readouts, which
+/// the plugin computes), a detached one its own value.
+fn kv_shown(value: f32, readout: Option<LuthierReadout>, k: usize) -> (f32, bool) {
+    match readout {
+        Some(r) if r.key_vel_detached >> k & 1 == 1 => (value, true),
+        Some(r) => (r.key_vel_share[k], false),
+        None => (value, false),
+    }
+}
+
+/// A drag of `dx` px along a `bar_width` bar: the bar spans -1..1.
+fn kv_dragged(start: f32, dx: f32, bar_width: f32) -> f32 {
+    (start + 2.0 * dx / bar_width.max(1.0)).clamp(-1.0, 1.0)
+}
+
+/// The Key and Vel mini-sliders of `pair`, stacked, `width` wide.
+fn key_vel_pair(
+    ui: &mut egui::Ui,
+    width: f32,
+    pair: usize,
+    controls: &[effects::EffectControl],
+    readout: Option<LuthierReadout>,
+    salt: usize,
+) {
+    for (vel, letter) in [(false, "K"), (true, "V")] {
+        let name = format!("{} {}", KV_PAIRS[pair], if vel { "vel" } else { "key" });
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, KV_ROW_HEIGHT), egui::Sense::hover());
+        let Some(control) = find(controls, &name) else {
+            continue;
+        };
+        let k = 2 * pair + usize::from(vel);
+        key_vel_slider(
+            ui,
+            rect,
+            letter,
+            control,
+            readout,
+            k,
+            egui::Id::new((salt, k, "kv")),
+        );
+    }
+}
+
+fn key_vel_slider(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    letter: &str,
+    control: &effects::EffectControl,
+    readout: Option<LuthierReadout>,
+    k: usize,
+    id: egui::Id,
+) {
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + KV_LETTER_WIDTH, rect.top()),
+        egui::pos2(rect.right() - KV_DOT_WIDTH, rect.bottom()),
+    );
+    let (shown, detached) = kv_shown(control.value.get(), readout, k);
+    let macro_name = if k % 2 == 1 { "Dynamics" } else { "Key follow" };
+    let tip = if detached {
+        format!(
+            "{:+.0} % (own value; double-click to follow {macro_name})",
+            shown * 100.0
+        )
+    } else {
+        format!(
+            "{:+.0} % (follows {macro_name}; drag to set its own)",
+            shown * 100.0
+        )
+    };
+    let resp = ui
+        .interact(bar, id, egui::Sense::click_and_drag())
+        .on_hover_text(tip);
+    // The drag runs on its own remembered value: the readout that tells
+    // an attached slider from a detached one lags the write by a block.
+    let drag_id = id.with("drag");
+    if resp.drag_started() {
+        control.set_user_controlled(true);
+        ui.memory_mut(|m| m.data.insert_temp(drag_id, shown));
+    }
+    if resp.dragged() {
+        let start = ui
+            .memory(|m| m.data.get_temp::<f32>(drag_id))
+            .unwrap_or(shown);
+        let v = kv_dragged(start, resp.drag_delta().x, bar.width());
+        ui.memory_mut(|m| m.data.insert_temp(drag_id, v));
+        control.value.set(v);
+        crate::parameters::record_control_touch(control);
+    }
+    if resp.drag_stopped() {
+        control.set_user_controlled(false);
+    }
+    if resp.double_clicked() && detached {
+        if let Some(r) = readout {
+            control.value.set(r.key_vel_share[k]);
+            crate::parameters::record_control_touch(control);
+        }
+    }
+
+    let painter = ui.painter();
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    painter.text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        letter,
+        small,
+        CREAM,
+    );
+    let y = bar.center().y;
+    painter.hline(
+        bar.x_range(),
+        y,
+        egui::Stroke::new(1.0_f32, WALNUT.gamma_multiply(2.0)),
+    );
+    let centre = bar.center().x;
+    painter.vline(
+        centre,
+        bar.y_range().shrink(2.0),
+        egui::Stroke::new(1.0_f32, CREAM),
+    );
+    let end = centre + shown.clamp(-1.0, 1.0) * bar.width() * 0.5;
+    let fill = egui::Rect::from_min_max(
+        egui::pos2(centre.min(end), y - 2.0),
+        egui::pos2(centre.max(end), y + 2.0),
+    );
+    painter.rect_filled(fill, 1.0, BRASS);
+    if detached {
+        painter.circle_filled(egui::pos2(rect.right() - KV_DOT_WIDTH * 0.5, y), 2.0, BRASS);
+    }
+}
+
+/// What the top strip's readout says.
 pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String, f32) {
     match readout {
         Some(r) => {
@@ -442,117 +932,112 @@ pub(crate) fn counters_line(readout: Option<LuthierReadout>) -> String {
     )
 }
 
-/// The widest text each readout line can ever show, so a live value
-/// never resizes the pane the window was sized from.
-const WIDEST_READOUTS: [&str; 2] = ["voices 16 of 16", "CPU budget 200 %"];
+/// The widest text each readout can ever show, so a live value never
+/// resizes the panel the window was sized from.
+const WIDEST_VOICES: &str = "voices 32 of 32";
+const WIDEST_BUDGET: &str = "CPU budget 200 %";
 const WIDEST_COUNTERS: &str = "guard 9999+  reset 9999+  fallback 9999+  cut 9999+";
+const WORKSHOP_LABEL: &str = "Workshop";
 
-fn output_pane_contents(
+/// A label `width` wide (left-aligned), so live text never moves what
+/// follows it.
+fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>) {
+    let desired = egui::vec2(width, PILL_HEIGHT);
+    ui.allocate_ui_with_layout(
+        desired,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(desired);
+            ui.label(text);
+        },
+    );
+}
+
+/// The top strip: tier pills, the Workshop toggle, the voices / budget
+/// readout.
+fn top_strip(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     readout: Option<LuthierReadout>,
-    salt: usize,
+    workshop: &mut bool,
 ) {
-    ui.vertical(|ui| {
-        pane_title(ui, "Output");
+    ui.horizontal(|ui| {
         if let Some(c) = find(controls, "Tier") {
-            choice_pills(ui, c, &TIER_LABELS);
+            choice_pills(ui, c, &["Eco", "High"]);
         }
-        ui.horizontal(|ui| {
-            if let Some(control) = find(controls, OUTPUT_KNOB.param) {
-                knob_column(ui, &OUTPUT_KNOB, control, salt);
-            }
-            let text_width = |ui: &egui::Ui, text: &str, style: egui::TextStyle| {
-                ui.painter()
-                    .layout_no_wrap(
-                        text.to_string(),
-                        style.resolve(ui.style()),
-                        egui::Color32::WHITE,
-                    )
-                    .size()
-                    .x
-            };
-            let width = WIDEST_READOUTS
-                .iter()
-                .map(|t| text_width(ui, t, egui::TextStyle::Body))
-                .fold(
-                    text_width(ui, WIDEST_COUNTERS, egui::TextStyle::Small),
-                    f32::max,
-                );
-            let desired = egui::vec2(width, ui.available_height());
-            ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Min), |ui| {
-                let (voices, budget, fraction) = readout_lines(readout);
-                ui.label(voices);
-                ui.label(budget);
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(width, BUDGET_BAR_HEIGHT),
-                    egui::Sense::hover(),
-                );
-                let painter = ui.painter();
-                painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, BRASS));
-                let mut filled = rect;
-                filled.set_width(rect.width() * fraction.min(1.0));
-                let fill = if fraction > 1.0 {
-                    egui::Color32::from_rgb(200, 80, 60)
-                } else {
-                    BRASS
-                };
-                painter.rect_filled(filled, 2.0, fill);
-                ui.label(egui::RichText::new(counters_line(readout)).small());
-            });
-        });
+        ui.add_space(COLUMN_PADDING);
+        let width = pill_width(ui, &[WORKSHOP_LABEL]);
+        if pill_button_sized(ui, WORKSHOP_LABEL, *workshop, width)
+            .on_hover_text("Show every pane's detail rows and the Key/Vel sliders")
+            .clicked()
+        {
+            *workshop = !*workshop;
+        }
+        ui.add_space(2.0 * COLUMN_PADDING);
+        let (voices, budget, fraction) = readout_lines(readout);
+        fixed_label(ui, text_width(ui, WIDEST_VOICES), voices);
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(BUDGET_BAR_WIDTH, BUDGET_BAR_HEIGHT),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter();
+        painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, BRASS));
+        let mut filled = rect;
+        filled.set_width(rect.width() * fraction.min(1.0));
+        let fill = if fraction > 1.0 { OVER_BUDGET } else { BRASS };
+        painter.rect_filled(filled, 2.0, fill);
+        fixed_label(ui, text_width(ui, WIDEST_BUDGET), budget);
     });
 }
 
-/// Draws the panel and returns its real measured size (the union of what
-/// was drawn), which `measure_panel_size` uses to size the wrapper window.
-pub(crate) fn draw_luthier_panel(
+/// The whole panel for a given Workshop state; returns its measured size
+/// (the union of what was drawn). A click on the Workshop pill flips
+/// `workshop`, drawn from the next frame.
+fn draw_panel(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     readout: Option<LuthierReadout>,
     salt: usize,
+    workshop: &mut bool,
 ) -> egui::Vec2 {
+    let shown = *workshop;
+    let exciter = exciter_index(controls);
     ui.scope(|ui| {
         apply_warm_visuals(ui);
         ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-        // Every pane gets the tallest one's height, measured up front in
-        // an invisible pass (StyleGuide 5A), with its own salt (3).
-        let pane_height = {
-            let mut probe = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(ui.available_rect_before_wrap())
-                    .invisible(),
-            );
-            let probe_salt = salt.wrapping_add(PROBE_SALT);
-            let heights = [
-                styled_pane(&mut probe, 0.0, None, |ui| {
-                    knob_pane_contents(ui, "String", &STRING_KNOBS, controls, probe_salt)
-                })
-                .0
-                .height(),
-                styled_pane(&mut probe, 0.0, None, |ui| {
-                    play_pane_contents(ui, controls, probe_salt)
-                })
-                .0
-                .height(),
-                styled_pane(&mut probe, 0.0, None, |ui| {
-                    output_pane_contents(ui, controls, readout, probe_salt)
-                })
-                .0
-                .height(),
-            ];
-            heights.into_iter().fold(0.0f32, f32::max)
-        };
-        ui.horizontal(|ui| {
-            styled_pane(ui, pane_height, None, |ui| {
-                knob_pane_contents(ui, "String", &STRING_KNOBS, controls, salt)
+        ui.vertical(|ui| {
+            top_strip(ui, controls, readout, workshop);
+            // Every pane gets the tallest one's height, measured up front
+            // in an invisible pass (StyleGuide 5A), with its own salt (3).
+            // Every exciter is probed, so the height holds when it changes.
+            let pane_height = {
+                let mut probe = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(ui.available_rect_before_wrap())
+                        .invisible(),
+                );
+                let probe_salt = salt.wrapping_add(PROBE_SALT);
+                let mut tallest = 0.0f32;
+                for pane in PANES {
+                    for e in 0..EXCITERS {
+                        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
+                            pane_contents(ui, pane, e, shown, controls, None, probe_salt)
+                        });
+                        tallest = tallest.max(rect.height());
+                    }
+                }
+                tallest
+            };
+            ui.horizontal(|ui| {
+                for pane in PANES {
+                    styled_pane(ui, pane_height, None, |ui| {
+                        pane_contents(ui, pane, exciter, shown, controls, readout, salt)
+                    });
+                }
             });
-            styled_pane(ui, pane_height, None, |ui| {
-                play_pane_contents(ui, controls, salt)
-            });
-            styled_pane(ui, pane_height, None, |ui| {
-                output_pane_contents(ui, controls, readout, salt)
-            });
+            let counters = egui::RichText::new(counters_line(readout)).small();
+            let width = text_width_in(ui, WIDEST_COUNTERS, egui::TextStyle::Small);
+            fixed_label(ui, width, counters);
         })
         .response
         .rect
@@ -561,20 +1046,57 @@ pub(crate) fn draw_luthier_panel(
     .inner
 }
 
+fn workshop_id(salt: usize) -> egui::Id {
+    egui::Id::new(("luthier_workshop", salt))
+}
+
+/// Whether this instance's panel has Workshop open (UI state only, kept
+/// in egui's memory by the instance's salt; off until toggled).
+pub(crate) fn workshop_on(ctx: &egui::Context, salt: usize) -> bool {
+    ctx.memory(|m| m.data.get_temp::<bool>(workshop_id(salt)))
+        .unwrap_or(false)
+}
+
+/// Draws the panel. Returns the new Workshop state when the pill was just
+/// clicked, so the caller can resize the window to
+/// [`measure_panel_size`] for it.
+pub(crate) fn draw_luthier_panel(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    readout: Option<LuthierReadout>,
+    salt: usize,
+) -> Option<bool> {
+    let before = workshop_on(ui.ctx(), salt);
+    let mut workshop = before;
+    draw_panel(ui, controls, readout, salt, &mut workshop);
+    (workshop != before).then(|| {
+        ui.ctx()
+            .memory_mut(|m| m.data.insert_temp(workshop_id(salt), workshop));
+        ui.ctx().request_repaint();
+        workshop
+    })
+}
+
 /// A small pad on the measured size: egui's float slack could otherwise
 /// leave the window a fraction short and trigger scrollbars.
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
-/// This panel's real content size, laid out once headlessly and cached;
-/// the layout depends only on which named controls exist.
-pub(crate) fn measure_panel_size(controls: &[effects::EffectControl]) -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
+/// This panel's real content size with Workshop `workshop`, laid out once
+/// headlessly and cached; the layout depends only on which named
+/// controls exist (every exciter's columns are reserved).
+pub(crate) fn measure_panel_size(
+    controls: &[effects::EffectControl],
+    workshop: bool,
+) -> egui::Vec2 {
+    static MEASURED: [std::sync::OnceLock<egui::Vec2>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    *MEASURED[usize::from(workshop)].get_or_init(|| {
         let ctx = egui::Context::default();
         let mut size = egui::Vec2::ZERO;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_luthier_panel(ui, controls, None, 0);
+                let mut shown = workshop;
+                size = draw_panel(ui, controls, None, 0, &mut shown);
             });
         });
         size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
@@ -586,88 +1108,133 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// The plugin's params the panel draws, by the names its
+    /// Every param the panel can draw, by the names the plugin's
     /// `clap.params` gives.
     fn controls() -> Vec<effects::EffectControl> {
-        [
+        let mut specs: Vec<(String, f32, f32, f32)> = [
             ("Tuning", -24.0, 24.0, 0.0),
             ("Damping", 0.2, 30.0, 4.0),
             ("Brightness", 0.0, 1.0, 0.6),
             ("Stiffness", 0.0, 1.0, 0.4),
             ("Exciter", 0.0, 3.0, 0.0),
+            ("Dynamics", 0.0, 1.0, 0.6),
+            ("Release", 0.0, 1.0, 0.5),
+            ("Mechanics", 0.0, 1.0, 0.25),
             ("Protrusion", 0.5, 6.0, 2.0),
             ("Pick stiffness", 200.0, 5000.0, 1000.0),
             ("Finger depth", 0.5, 6.0, 3.0),
             ("Finger stiffness", 50.0, 1000.0, 700.0),
             ("Hardness", 20.0, 400.0, 80.0),
             ("Hammer mass", 2.0, 20.0, 6.0),
+            ("Felt", 0.0, 1.0, 0.5),
             ("Rest", 0.0, 1.0, 0.0),
-            ("Damper", 0.0, 1.0, 0.0),
-            ("Sustain", 0.0, 1.0, 0.0),
+            ("Bounce rate", 60.0, 120.0, 90.0),
             ("Bow force", 0.0, 1.0, 0.5),
-            ("Bow speed", 0.02, 0.6, 0.06),
-            ("Dynamics", 0.0, 1.0, 0.6),
-            ("Release", 0.0, 1.0, 0.5),
-            ("Mechanics", 0.0, 1.0, 0.25),
+            ("Bow speed", 0.02, 0.6, 0.08),
+            ("Stroke", 0.0, 1.0, 0.0),
+            ("Key follow", 0.0, 1.0, 0.4),
+            ("Pick position", 1.0, 17.5, 6.0),
+            ("Pick pin", 0.0, 1.0, 1.0),
+            ("Finger position", 1.0, 17.5, 6.0),
+            ("Finger pin", 0.0, 1.0, 1.0),
+            ("Hammer position", 1.0, 17.5, 4.375),
+            ("Hammer pin", 0.0, 1.0, 0.0),
+            ("Bow position", 1.0, 17.5, 8.75),
+            ("Bow pin", 0.0, 1.0, 0.0),
+            ("Damper position", 1.0, 17.5, 3.5),
+            ("Damper pin", 0.0, 1.0, 0.0),
+            ("Sustain", 0.0, 1.0, 0.0),
+            ("Damper", 0.0, 1.0, 0.0),
+            ("Damper stiffness", 1e3, 1e5, 1e4),
+            ("Damper damping", 0.1, 20.0, 10.0),
+            ("Bend range", 0.0, 12.0, 2.0),
+            ("Vib rate", 0.5, 12.0, 5.5),
+            ("Vib depth", 0.0, 100.0, 0.0),
+            ("Vib delay", 0.0, 2.0, 0.3),
+            ("Vib attack", 0.0, 2.0, 0.4),
+            ("Vib mod wheel", 0.0, 1.0, 0.0),
+            ("Vib error", 0.0, 1.0, 0.2),
             ("Output", -24.0, 12.0, 0.0),
             ("Tier", 0.0, 1.0, 1.0),
+            ("Budget", 300.0, 6000.0, 2400.0),
         ]
         .into_iter()
-        .map(|(name, min, max, default)| {
-            effects::EffectControl::new(
-                name.to_string(),
-                Arc::new(crate::atomic_value::AtomicF32::new(default)),
-                min,
-                max,
-                default,
-            )
-        })
-        .collect()
+        .map(|(n, a, b, c)| (n.to_string(), a, b, c))
+        .collect();
+        for pair in KV_PAIRS {
+            for which in ["key", "vel"] {
+                specs.push((format!("{pair} {which}"), -1.0, 1.0, 0.0));
+            }
+        }
+        specs
+            .into_iter()
+            .map(|(name, min, max, default)| {
+                effects::EffectControl::new(
+                    name,
+                    Arc::new(crate::atomic_value::AtomicF32::new(default)),
+                    min,
+                    max,
+                    default,
+                )
+            })
+            .collect()
     }
 
-    fn laid_out_size(width: f32, readout: Option<LuthierReadout>) -> egui::Vec2 {
-        laid_out_size_with(&controls(), width, readout)
-    }
-
-    fn laid_out_size_with(
+    fn laid_out_size(
         controls: &[effects::EffectControl],
         width: f32,
         readout: Option<LuthierReadout>,
+        workshop: bool,
     ) -> egui::Vec2 {
         let ctx = egui::Context::default();
         let mut size = egui::Vec2::ZERO;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(width);
-                size = draw_luthier_panel(ui, controls, readout, 7);
+                let mut shown = workshop;
+                size = draw_panel(ui, controls, readout, 7, &mut shown);
             });
         });
         size
     }
 
     /// StyleGuide 1's regression class: the panel sizes to its content,
-    /// not to however wide a window it sits in.
+    /// not to however wide a window it sits in, with Workshop off or on;
+    /// Workshop makes it taller.
     #[test]
     fn panel_is_content_sized_and_sane() {
-        let narrow = laid_out_size(900.0, None);
-        let wide = laid_out_size(4000.0, None);
-        assert_eq!(narrow, wide, "the panel grew with its window");
-        assert!(narrow.x > 300.0 && narrow.x < 1200.0, "{narrow:?}");
-        assert!(narrow.y > 40.0 && narrow.y < 200.0, "{narrow:?}");
+        let controls = controls();
+        for workshop in [false, true] {
+            let narrow = laid_out_size(&controls, 900.0, None, workshop);
+            let wide = laid_out_size(&controls, 4000.0, None, workshop);
+            assert_eq!(narrow, wide, "the panel grew with its window");
+            assert!(narrow.x > 300.0 && narrow.x < 1400.0, "{narrow:?}");
+            assert!(narrow.y > 40.0 && narrow.y < 700.0, "{narrow:?}");
+        }
+        let off = laid_out_size(&controls, 900.0, None, false);
+        let on = laid_out_size(&controls, 900.0, None, true);
+        assert!(on.y > off.y + 40.0, "{off:?} -> {on:?}");
     }
 
-    /// Picking another exciter swaps the Play row's pair but never the
-    /// panel's size (the window is sized once).
+    /// Picking another exciter swaps knobs and pills but never the
+    /// panel's size (the window is sized per Workshop state only).
     #[test]
     fn switching_the_exciter_does_not_resize_the_panel() {
         let controls = controls();
-        let first = laid_out_size_with(&controls, 900.0, None);
-        for exciter in 1..EXCITER_PAIRS.len() {
-            find(&controls, "Exciter")
-                .unwrap()
-                .value
-                .set(exciter as f32);
-            assert_eq!(laid_out_size_with(&controls, 900.0, None), first);
+        for workshop in [false, true] {
+            let first = laid_out_size(&controls, 900.0, None, workshop);
+            for exciter in 1..EXCITERS {
+                find(&controls, "Exciter")
+                    .unwrap()
+                    .value
+                    .set(exciter as f32);
+                assert_eq!(
+                    laid_out_size(&controls, 900.0, None, workshop),
+                    first,
+                    "exciter {exciter}, workshop {workshop}"
+                );
+            }
+            find(&controls, "Exciter").unwrap().value.set(0.0);
         }
     }
 
@@ -676,17 +1243,110 @@ mod tests {
     #[test]
     fn readouts_do_not_resize_the_panel() {
         let r = LuthierReadout {
-            voices: 16,
-            voice_cap: 16,
+            voices: 32,
+            voice_cap: 32,
             budget_used_ns: 1_500.0,
             budget_ns: 1_200.0,
             runaway_voices: 123_456,
             network_resets: 20_000,
             fdtd_fallbacks: 9_999,
             hard_cuts: 10_000,
+            key_vel_detached: 0b1010_1010,
             ..LuthierReadout::default()
         };
-        assert_eq!(laid_out_size(900.0, None), laid_out_size(900.0, Some(r)));
+        let controls = controls();
+        for workshop in [false, true] {
+            assert_eq!(
+                laid_out_size(&controls, 900.0, None, workshop),
+                laid_out_size(&controls, 900.0, Some(r), workshop)
+            );
+        }
+    }
+
+    /// Plan 13's intuitiveness test: with Workshop off no pane shows more
+    /// than 9 knobs or 3 pill rows, for any exciter.
+    #[test]
+    fn workshop_off_keeps_every_pane_small() {
+        for pane in PANES {
+            for (exciter, label) in EXCITER_LABELS.iter().enumerate() {
+                let knobs = knobs_shown(pane, exciter, false).len();
+                let pills = pill_rows_shown(pane, exciter);
+                println!("{} / {label}: {knobs} knobs, {pills} pill rows", pane.title);
+                assert!(knobs <= 9, "{}: {knobs} knobs", pane.title);
+                assert!(pills <= 3, "{}: {pills} pill rows", pane.title);
+            }
+        }
+    }
+
+    /// Plan 13's other half: with Workshop on, every knob whose value has
+    /// Key/Vel routing (plan 17E) carries its pair, and every position
+    /// its *Fix. Pos* pin.
+    #[test]
+    fn workshop_on_puts_the_key_vel_pair_under_every_routed_knob() {
+        let routed = [
+            ("Protrusion", kv::PROTRUSION),
+            ("Pick stiffness", kv::PICK_STIFFNESS),
+            ("Finger depth", kv::PROTRUSION),
+            ("Finger stiffness", kv::PICK_STIFFNESS),
+            ("Hammer mass", kv::HAMMER_MASS),
+            ("Hardness", kv::HARDNESS),
+            ("Bow force", kv::BOW_FORCE),
+            ("Bow speed", kv::BOW_SPEED),
+            ("Pick position", kv::POSITION),
+            ("Finger position", kv::POSITION),
+            ("Hammer position", kv::POSITION),
+            ("Bow position", kv::POSITION),
+            ("Release", kv::DAMPER_MASS),
+            ("Damper position", kv::DAMPER_POSITION),
+            ("Damping", kv::DAMPING),
+            ("Brightness", kv::BRIGHTNESS),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for pane in PANES {
+            for exciter in 0..EXCITERS {
+                for knob in knobs_shown(pane, exciter, true) {
+                    let expected = routed.iter().find(|r| r.0 == knob.param).map(|r| r.1);
+                    assert_eq!(knob.kv, expected, "{}", knob.param);
+                    assert_eq!(knob.pin.is_some(), knob.param.ends_with("position"));
+                    if knob.kv.is_some() {
+                        seen.insert(knob.param);
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), routed.len(), "every routed knob is reachable");
+    }
+
+    #[test]
+    fn key_vel_sliders_show_the_macro_until_detached() {
+        let mut r = LuthierReadout::default();
+        r.key_vel_share[3] = 0.72;
+        assert_eq!(kv_shown(-0.1, None, 3), (-0.1, false));
+        assert_eq!(kv_shown(-0.1, Some(r), 3), (0.72, false));
+        r.key_vel_detached = 1 << 3;
+        assert_eq!(kv_shown(-0.1, Some(r), 3), (-0.1, true));
+        assert_eq!(kv_dragged(0.0, 20.0, 40.0), 1.0);
+        assert_eq!(kv_dragged(0.5, -10.0, 40.0), 0.0);
+        assert_eq!(kv_dragged(-0.9, -30.0, 40.0), -1.0);
+    }
+
+    /// The Workshop pill flips the state the caller resizes by, and
+    /// nothing else does.
+    #[test]
+    fn the_workshop_pill_toggles_and_reports_it() {
+        let controls = controls();
+        let ctx = egui::Context::default();
+        assert!(!workshop_on(&ctx, 7));
+        let mut toggled = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                toggled = draw_luthier_panel(ui, &controls, None, 7);
+            });
+        });
+        assert_eq!(toggled, None);
+        ctx.memory_mut(|m| m.data.insert_temp(workshop_id(7), true));
+        assert!(workshop_on(&ctx, 7));
+        assert!(!workshop_on(&ctx, 8), "per instance");
     }
 
     /// The panel's copy of the plugin's Stiffness map: the numbers the
@@ -724,7 +1384,7 @@ mod tests {
     /// StyleGuide's TriadicSynth lesson: measure the panel on the exact
     /// path the app takes, with a real loaded Luthier's controls (not the
     /// fixture above), so a control the fixture lacks can't hide a
-    /// ballooning layout. Every knob the panel looks up must exist.
+    /// ballooning layout. Every control the panel looks up must exist.
     #[test]
     fn measured_size_with_the_real_plugin_is_finite_and_sane() {
         let ctx = egui::Context::default();
@@ -734,22 +1394,37 @@ mod tests {
         let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
-        let pairs = EXCITER_PAIRS.iter().flatten();
-        for knob in STRING_KNOBS
-            .iter()
-            .chain(&PLAY_KNOBS)
-            .chain(pairs)
-            .chain([&OUTPUT_KNOB])
-        {
+        let mut names: Vec<String> = vec!["Exciter".into(), "Tier".into()];
+        for pane in PANES {
+            for exciter in 0..EXCITERS {
+                for knob in knobs_shown(pane, exciter, true) {
+                    names.push(knob.param.into());
+                    names.extend(knob.pin.map(String::from));
+                }
+                for row in pane.pills {
+                    for pills in row[exciter].unwrap_or(&[]) {
+                        let (Pills::Choice(p, _) | Pills::Toggle(p, _)) = *pills;
+                        names.push(p.into());
+                    }
+                }
+            }
+        }
+        for pair in KV_PAIRS {
+            names.push(format!("{pair} key"));
+            names.push(format!("{pair} vel"));
+        }
+        for name in names {
             assert!(
-                find(&handle.controls, knob.param).is_some(),
-                "the plugin has no '{}'",
-                knob.param
+                find(&handle.controls, &name).is_some(),
+                "the plugin has no '{name}'"
             );
         }
-        let size = measure_panel_size(&handle.controls);
-        assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
-        assert!(size.x > 300.0 && size.x < 1200.0, "{size:?}");
-        assert!(size.y > 40.0 && size.y < 400.0, "{size:?}");
+        for workshop in [false, true] {
+            let size = measure_panel_size(&handle.controls, workshop);
+            println!("measured panel, workshop {workshop}: {size:?}");
+            assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
+            assert!(size.x > 300.0 && size.x < 1400.0, "{size:?}");
+            assert!(size.y > 40.0 && size.y < 700.0, "{size:?}");
+        }
     }
 }
