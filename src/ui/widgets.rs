@@ -293,8 +293,9 @@ pub(crate) fn knob_control_ui(
     if resp.changed() {
         parameters::record_control_touch(control);
     }
-    // A manual drag wins over automation for its duration; only the
-    // start/stop frames matter.
+    // A manual edit wins over automation for the rest of the pass
+    // (`record_control_touch` latches it); both drag edges latch too, so a
+    // drag held across a loop wrap still owns the new pass.
     if resp.drag_started() {
         control.set_user_controlled(true);
     } else if resp.drag_stopped() {

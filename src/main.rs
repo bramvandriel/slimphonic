@@ -2,6 +2,7 @@ mod audio;
 mod audio_input;
 mod audio_role;
 mod automation;
+mod automation_override;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
 #[cfg(test)]

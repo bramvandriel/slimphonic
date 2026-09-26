@@ -168,10 +168,15 @@ pub struct EffectControl {
     pub max: f32,
     /// The plugin's declared default (double-click reset).
     pub default: f32,
-    /// Set while the user drags a widget bound to this control;
-    /// `mix_callback`'s automation pass skips the parameter while set, so a
-    /// manual edit wins for the duration of the drag.
+    /// Set while the user drags a widget bound to this control (or a
+    /// VST3 editor holds a begin/endEdit gesture); automation skips the
+    /// parameter while set.
     pub user_controlled: Arc<AtomicBool>,
+    /// The `automation_override` epoch the user last touched this control
+    /// in (`NOT_OVERRIDDEN` if never): automation also skips it for the
+    /// rest of that pass, so a value the user left stays put until the
+    /// song loops, stops or starts again.
+    pub override_epoch: Arc<AtomicU64>,
 }
 
 impl EffectControl {
@@ -183,21 +188,41 @@ impl EffectControl {
             max,
             default,
             user_controlled: Arc::new(AtomicBool::new(false)),
+            override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
         }
     }
 
     pub fn is_user_controlled(&self) -> bool {
-        self.user_controlled.load(Ordering::Relaxed)
+        self.user_controlled.load(Ordering::Acquire)
     }
 
+    /// Both edges latch the override: a drag held across a loop wrap
+    /// still owns the parameter for the new pass after release.
     pub fn set_user_controlled(&self, controlled: bool) {
-        self.user_controlled.store(controlled, Ordering::Relaxed);
+        self.latch_automation_override();
+        // Release, after the latch: an automation pass that sees the drag
+        // over also sees the release's latch, so it can't write one value
+        // over the user's in between.
+        self.user_controlled.store(controlled, Ordering::Release);
     }
 
-    /// Writes `value_percent` (0..100) scaled into `min..=max`, unless a
-    /// manual edit is in progress.
+    /// The user changed this control (a widget edit, a plugin's own GUI):
+    /// automation leaves it alone for the rest of the current pass.
+    pub fn latch_automation_override(&self) {
+        self.override_epoch
+            .store(crate::automation_override::current(), Ordering::Relaxed);
+    }
+
+    /// Whether automation currently leaves this control alone: a drag in
+    /// progress, or a touch earlier in this pass.
+    pub fn is_automation_overridden(&self) -> bool {
+        overridden(&self.user_controlled, &self.override_epoch)
+    }
+
+    /// Writes `value_percent` (0..100) scaled into `min..=max`, unless the
+    /// user has taken the parameter over (`is_automation_overridden`).
     pub fn apply_automated_percent(&self, value_percent: f32) {
-        if !self.is_user_controlled() {
+        if !self.is_automation_overridden() {
             self.value
                 .set(self.min + value_percent / 100.0 * (self.max - self.min));
         }
@@ -209,16 +234,24 @@ impl EffectControl {
         ParamCell {
             value: self.value.clone(),
             user_controlled: self.user_controlled.clone(),
+            override_epoch: self.override_epoch.clone(),
             min: self.min,
             max: self.max,
         }
     }
 }
 
+/// See `EffectControl::is_automation_overridden`.
+fn overridden(user_controlled: &AtomicBool, override_epoch: &AtomicU64) -> bool {
+    user_controlled.load(Ordering::Acquire)
+        || crate::automation_override::is_current(override_epoch.load(Ordering::Relaxed))
+}
+
 /// See `EffectControl::cell`.
 pub struct ParamCell {
     pub value: Arc<AtomicF32>,
     pub user_controlled: Arc<AtomicBool>,
+    pub override_epoch: Arc<AtomicU64>,
     pub min: f32,
     pub max: f32,
 }
@@ -226,7 +259,7 @@ pub struct ParamCell {
 impl ParamCell {
     /// See `EffectControl::apply_automated_percent`.
     pub fn apply_automated_percent(&self, value_percent: f32) {
-        if !self.user_controlled.load(Ordering::Relaxed) {
+        if !overridden(&self.user_controlled, &self.override_epoch) {
             self.value
                 .set(self.min + value_percent / 100.0 * (self.max - self.min));
         }

@@ -536,6 +536,11 @@ pub struct TrackHandle {
     /// evaluation must send. Audio thread only, besides `set_instrument`
     /// forgetting them under the instrument lock.
     sent_controllers: [AtomicU16; CONTROLLER_SLOTS],
+    /// Per controller slot (as `sent_controllers`), the
+    /// `automation_override` epoch a live CC/pitch bend last arrived in:
+    /// the clip-bound lane on that controller stays silent for the rest of
+    /// that pass, so a hardware knob the user turned keeps its value.
+    controller_override: [AtomicU64; CONTROLLER_SLOTS],
 }
 
 /// CC 0..127, then pitch bend.
@@ -635,6 +640,9 @@ impl TrackHandle {
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
             input: Published::new(None),
             sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
+            controller_override: std::array::from_fn(|_| {
+                AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)
+            }),
         })
     }
 
@@ -948,9 +956,9 @@ impl TrackHandle {
                     instrument.note_on_at(note, velocity, offset)
                 }
                 LiveEvent::NoteOff { note } => instrument.note_off_at(note, offset),
-                // A live controller overrides a clip-bound lane's value only
-                // until the next block: forgetting the lane's last send makes
-                // it re-assert, so automation keeps winning.
+                // The producer already latched `controller_override`, so the
+                // clip-bound lane stays quiet for the rest of the pass;
+                // forgetting its last send makes it re-assert once that ends.
                 LiveEvent::PitchBend(value) => {
                     instrument.pitch_bend_at(value, offset);
                     self.sent_controllers[CONTROLLER_SLOTS - 1]
@@ -965,14 +973,21 @@ impl TrackHandle {
         }
     }
 
-    /// A live pitch wheel from `midi::handle_midi_message`.
+    /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch
+    /// bend over from clip-bound automation for the rest of the pass.
     pub fn pitch_bend(&self, value_14bit: u16) {
+        self.controller_override[CONTROLLER_SLOTS - 1]
+            .store(crate::automation_override::current(), Ordering::Relaxed);
         self.live_events
             .push(crate::live_events::LiveEvent::PitchBend(value_14bit));
     }
 
     /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
+    /// Takes CC `cc` over from clip-bound automation for the rest of the
+    /// pass.
     pub fn control_change(&self, cc: u8, value: u8) {
+        self.controller_override[(cc & 0x7f) as usize]
+            .store(crate::automation_override::current(), Ordering::Relaxed);
         self.live_events
             .push(crate::live_events::LiveEvent::ControlChange { cc, value });
     }
@@ -2308,6 +2323,11 @@ struct RoutingScratch {
     /// The previous block wrapped the loop partway through, so this one is
     /// the first to evaluate clip-bound automation after the wrap.
     wrapped_mid_block: bool,
+    /// The `reset_generation` and `playing` the previous block saw: a
+    /// change to either (a Stop reset, a fresh Play) ends every
+    /// automation override, as a loop wrap does.
+    last_reset_generation: u64,
+    was_playing: bool,
 }
 
 impl RoutingScratch {
@@ -2342,6 +2362,8 @@ impl RoutingScratch {
             last_master_pan_r: f32::NAN,
             prev_block_start_ns: 0,
             wrapped_mid_block: false,
+            last_reset_generation: 0,
+            was_playing: false,
         }
     }
 
@@ -2806,6 +2828,17 @@ fn mix_callback(
         0
     };
     let wrap_at = loop_wrap_offset(base_sample, frame_count, loop_total_samples);
+    // A new pass through the song (a loop wrap, a Stop reset, a fresh Play)
+    // hands every parameter the user took over back to automation: one
+    // counter bump, no control visited.
+    let started = is_playing && !routing_scratch.was_playing;
+    let stop_reset = reset_generation != routing_scratch.last_reset_generation;
+    routing_scratch.was_playing = is_playing;
+    routing_scratch.last_reset_generation = reset_generation;
+    if wrap_at.is_some() || stop_reset || started {
+        crate::automation_override::advance();
+    }
+    let override_epoch = crate::automation_override::current();
     // Where this block's song time starts for everything block-level
     // (automation, transport, metronome, effect playheads): a block that
     // starts at or past the loop end plays from the loop start, so nothing
@@ -2922,7 +2955,7 @@ fn mix_callback(
                     let value_percent = value_percent.clamp(0.0, 100.0);
                     // `ParameterId` has one variant, so this destructure is
                     // irrefutable; `apply_automated_percent` honours the
-                    // manual-drag gate itself.
+                    // user's override itself.
                     let crate::parameters::ParameterId::PluginParam(owner, index) = target;
                     match owner {
                         // Built-in Volume (0) / Pan (1).
@@ -3007,7 +3040,10 @@ fn mix_callback(
                     let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else {
                         continue;
                     };
-                    if handle.sent_controllers[slot].load(Ordering::Relaxed) == value {
+                    // A live controller took this one over for the pass.
+                    if handle.controller_override[slot].load(Ordering::Relaxed) == override_epoch
+                        || handle.sent_controllers[slot].load(Ordering::Relaxed) == value
+                    {
                         continue;
                     }
                     if let Ok(mut instrument) = handle.instrument.try_lock_audio() {
@@ -4565,35 +4601,77 @@ mod bus_routing_tests {
         );
     }
 
-    /// A live CC on a lane's controller is overridden again on the next
-    /// block, as when every block re-sent: one lane re-send, then quiet.
+    /// A live CC 1 / pitch bend takes that controller over from the
+    /// clip's lane for the rest of the pass: the lane stays quiet on it,
+    /// other lanes and other live CCs carry on, and after the wrap the
+    /// lane sends its current value again.
     #[test]
-    fn a_live_cc_on_a_steady_lane_is_followed_by_one_lane_resend() {
+    fn a_live_controller_silences_its_clip_lane_until_the_wrap() {
         use crate::piano_roll::MidiAutomationTarget;
         let (track, calls) = spy_track(1);
         let harness = MixHarness::new(vec![track.clone()]);
-        harness.midi_automation.publish(vec![midi_lane(
-            MidiAutomationTarget::Cc(74),
-            &[(0.0, 100.0), (4.0, 100.0)],
-        )]);
+        harness
+            .loop_length_beats_bits
+            .store(4.0f32.to_bits(), Ordering::Relaxed);
+        harness.midi_automation.publish(vec![
+            midi_lane(
+                MidiAutomationTarget::ModWheel,
+                &[(0.0, 100.0), (4.0, 100.0)],
+            ),
+            midi_lane(MidiAutomationTarget::PitchBend, &[(0.0, 75.0), (4.0, 75.0)]),
+            // Moving, so it keeps sending while the others are overridden.
+            midi_lane(MidiAutomationTarget::Cc(74), &[(0.0, 0.0), (4.0, 100.0)]),
+        ]);
         harness.playing.store(true, Ordering::Relaxed);
-        for _ in 0..5 {
-            harness.render_block();
-        }
-        assert_eq!(controllers(&calls), vec![Spied::Cc(74, 127)]);
+        harness.render_block();
+        let bend = controller_slot(MidiAutomationTarget::PitchBend, 75.0).1;
+        let lane_sends = |calls: &Mutex<Vec<Spied>>| {
+            let all = controllers(calls);
+            (
+                all.iter().filter(|c| **c == Spied::Cc(1, 127)).count(),
+                all.iter().filter(|c| **c == Spied::Bend(bend)).count(),
+                all.iter().filter(|c| matches!(c, Spied::Cc(74, _))).count(),
+            )
+        };
+        assert_eq!(lane_sends(&calls), (1, 1, 1));
 
         calls.lock_ignore_poison().clear();
-        track.control_change(74, 10);
-        // A live CC on another controller leaves the lane alone.
+        track.control_change(1, 20);
+        track.pitch_bend(1000);
         track.control_change(7, 90);
+        for _ in 0..100 {
+            harness.render_block();
+        }
+        let seen = controllers(&calls);
+        let not_cc74: Vec<_> = seen
+            .iter()
+            .filter(|c| !matches!(c, Spied::Cc(74, _)))
+            .cloned()
+            .collect();
+        assert_eq!(
+            &not_cc74[..3],
+            &[Spied::Cc(1, 20), Spied::Bend(1000), Spied::Cc(7, 90)],
+            "the live values reach the instrument"
+        );
+        let (mod_wheel, pitch, cc74) = lane_sends(&calls);
+        assert_eq!((mod_wheel, pitch), (0, 0), "no lane re-send: {seen:?}");
+        assert!(cc74 > 10, "CC74's lane keeps sending, got {cc74}");
+
+        calls.lock_ignore_poison().clear();
+        harness
+            .playhead_samples
+            .store(FOUR_BEAT_LOOP_SAMPLES - 100, Ordering::Relaxed);
         for _ in 0..5 {
             harness.render_block();
         }
-        assert_eq!(
-            controllers(&calls),
-            vec![Spied::Cc(74, 10), Spied::Cc(7, 90), Spied::Cc(74, 127)],
-            "the live values, then one lane re-send on CC74 only"
-        );
+        // The wrap block itself may send too (the live CC left the lane's
+        // cache empty), then the first block of the new pass re-sends.
+        let (mod_wheel, pitch, _) = lane_sends(&calls);
+        assert!(mod_wheel >= 1 && pitch >= 1, "the wrap hands both back");
+        let last_mod_wheel = controllers(&calls)
+            .into_iter()
+            .rfind(|c| matches!(c, Spied::Cc(1, _)));
+        assert_eq!(last_mod_wheel, Some(Spied::Cc(1, 127)));
     }
 
     /// A moving lane still sends every change, and only changes: a ramp
@@ -5521,61 +5599,139 @@ mod bus_routing_tests {
         );
     }
 
-    /// A manual knob drag wins over automation until released.
-    #[test]
-    fn manual_volume_drag_wins_over_automation_until_released() {
+    /// An Automation track holding `track_id`'s Volume at `percent` for 100
+    /// beats.
+    fn volume_automation(track_id: u64, percent: f32) -> crate::automation::PlacedAutomationTrack {
+        let point = |id, time_beats| crate::automation::AutomationPoint {
+            id,
+            time_beats,
+            value: percent,
+            tension: 0.0,
+        };
+        crate::automation::PlacedAutomationTrack {
+            target: Some(crate::parameters::ParameterId::PluginParam(
+                crate::parameters::ParameterOwner::TrackStrip(track_id),
+                0,
+            )),
+            clips: vec![crate::automation::PlacedAutomationClip {
+                start_beats: 0.0,
+                length_beats: 100.0,
+                points: vec![point(1, 0.0), point(2, 100.0)],
+            }],
+        }
+    }
+
+    /// 4 beats at 120 bpm / 48 kHz: the harness's loop in the override
+    /// tests below.
+    const FOUR_BEAT_LOOP_SAMPLES: u64 = 96_000;
+
+    /// A harness playing a 4-beat loop from 0, with track 1's Volume held
+    /// at 80% by automation.
+    fn volume_automated_harness() -> (Arc<TrackHandle>, MixHarness) {
         let track = TrackHandle::new(1);
         let harness = MixHarness::new(vec![track.clone()]);
         harness
-            .tempo_bpm_bits
-            .store(120f32.to_bits(), Ordering::Relaxed);
-        harness.playing.store(true, Ordering::Relaxed);
-        harness.playhead_samples.store(0, Ordering::Relaxed);
+            .loop_length_beats_bits
+            .store(4.0f32.to_bits(), Ordering::Relaxed);
         harness
             .automation_tracks
-            .publish(vec![crate::automation::PlacedAutomationTrack {
-                target: Some(crate::parameters::ParameterId::PluginParam(
-                    crate::parameters::ParameterOwner::TrackStrip(1),
-                    0,
-                )),
-                clips: vec![crate::automation::PlacedAutomationClip {
-                    start_beats: 0.0,
-                    length_beats: 100.0,
-                    points: vec![
-                        crate::automation::AutomationPoint {
-                            id: 1,
-                            time_beats: 0.0,
-                            value: 80.0,
-                            tension: 0.0,
-                        },
-                        crate::automation::AutomationPoint {
-                            id: 2,
-                            time_beats: 100.0,
-                            value: 80.0,
-                            tension: 0.0,
-                        },
-                    ],
-                }],
-            }]);
+            .publish(vec![volume_automation(1, 80.0)]);
+        harness.playing.store(true, Ordering::Relaxed);
+        (track, harness)
+    }
 
+    fn automated_volume() -> f32 {
+        80.0 / 100.0 * crate::VOLUME_MAX
+    }
+
+    /// The user's value wins over automation from the first touch to the
+    /// end of the pass, not just while the knob is held; the loop, a Stop
+    /// and a fresh Play each hand the parameter back.
+    #[test]
+    fn a_user_override_lasts_the_rest_of_the_pass() {
+        let (track, harness) = volume_automated_harness();
         harness.render_block();
-        let automated_gain = track.output_gain();
-        assert!(
-            (automated_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01,
-            "expected automation to drive the volume to 80%, got {automated_gain}"
-        );
+        assert!((track.output_gain() - automated_volume()).abs() < 0.01);
 
-        // A drag in progress: automation must not overwrite the value.
+        // A drag: pressed, moved, released. Automation stays off it for
+        // the rest of the pass, well after the release.
         track.set_volume_user_controlled(true);
         track.set_output_gain(30.0);
         harness.render_block();
-        assert_eq!(track.output_gain(), 30.0, "a manual drag in progress must win over automation, not get overwritten on the very next block");
+        track.set_volume_user_controlled(false);
+        for _ in 0..50 {
+            harness.render_block();
+        }
+        assert_eq!(track.output_gain(), 30.0, "released, still the user's");
+        assert!(track.volume_control.is_automation_overridden());
 
-        // Released: automation resumes driving it on the next block.
+        // The loop wraps: automation drives it again from the wrap block.
+        harness
+            .playhead_samples
+            .store(FOUR_BEAT_LOOP_SAMPLES - 100, Ordering::Relaxed);
+        harness.render_block();
+        assert!(!track.volume_control.is_automation_overridden());
+        assert!((track.output_gain() - automated_volume()).abs() < 0.01);
+
+        // A scroll or typed value (a plain widget edit, no drag) latches
+        // too; Stop then Play hands it back.
+        track.set_output_gain(30.0);
+        crate::parameters::record_control_touch(&track.volume_control);
+        let _ = crate::parameters::take_pending_touch();
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(track.output_gain(), 30.0);
+        harness.playing.store(false, Ordering::Relaxed);
+        harness.pending_seek.store(0, Ordering::Relaxed);
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        harness.render_block();
+        assert!(!track.volume_control.is_automation_overridden(), "Stop");
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.render_block();
+        assert!((track.output_gain() - automated_volume()).abs() < 0.01);
+
+        // A tweak while stopped doesn't carry into the next Play.
+        harness.playing.store(false, Ordering::Relaxed);
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        harness.render_block();
+        track.set_volume_user_controlled(true);
+        track.set_output_gain(30.0);
         track.set_volume_user_controlled(false);
         harness.render_block();
-        let resumed_gain = track.output_gain();
-        assert!((resumed_gain - 80.0 / 100.0 * crate::VOLUME_MAX).abs() < 0.01, "expected automation to resume driving the volume once the drag ended, got {resumed_gain}");
+        assert_eq!(track.output_gain(), 30.0);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.render_block();
+        assert!((track.output_gain() - automated_volume()).abs() < 0.01);
+    }
+
+    /// A drag held across the loop wrap stays the user's through it, and
+    /// its release latches the new pass.
+    #[test]
+    fn a_drag_held_across_the_wrap_owns_the_new_pass_after_release() {
+        let (track, harness) = volume_automated_harness();
+        harness.render_block();
+        track.set_volume_user_controlled(true);
+        track.set_output_gain(30.0);
+        harness
+            .playhead_samples
+            .store(FOUR_BEAT_LOOP_SAMPLES - 100, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block(); // the wrap, then the new pass
+        }
+        assert_eq!(track.output_gain(), 30.0, "held through the wrap");
+
+        track.set_volume_user_controlled(false);
+        for _ in 0..50 {
+            harness.render_block();
+        }
+        assert_eq!(track.output_gain(), 30.0, "released in the new pass");
+
+        harness
+            .playhead_samples
+            .store(FOUR_BEAT_LOOP_SAMPLES - 100, Ordering::Relaxed);
+        harness.render_block();
+        assert!((track.output_gain() - automated_volume()).abs() < 0.01);
     }
 
     /// Proven with the `#[cfg(test)]` counting allocator, not by
@@ -5672,6 +5828,18 @@ mod bus_routing_tests {
         harness
             .loop_length_beats_bits
             .store(2.0f32.to_bits(), Ordering::Relaxed);
+        // Automation on the source's Volume and a clip-bound mod-wheel lane,
+        // both overridden by the user below, so the measured wrap ends
+        // live overrides.
+        harness
+            .automation_tracks
+            .publish(vec![volume_automation(0, 80.0)]);
+        let mut lane = midi_lane(
+            crate::piano_roll::MidiAutomationTarget::ModWheel,
+            &[(0.0, 100.0), (4.0, 100.0)],
+        );
+        lane.track_id = 0;
+        harness.midi_automation.publish(vec![lane]);
         // 2 beats at 120 BPM / 48 kHz: each block below starts 100 samples
         // before the loop end, so it wraps.
         let before_loop_end = 48_000 - 100;
@@ -5688,8 +5856,13 @@ mod bus_routing_tests {
             .playhead_samples
             .store(before_loop_end, Ordering::Relaxed);
 
+        source.set_volume_user_controlled(true);
+        source.set_volume_user_controlled(false);
+        source.control_change(1, 20);
+        assert!(source.volume_control.is_automation_overridden());
+
         let before = crate::alloc_tracking::thread_alloc_count();
-        run_one_block(); // a loop wrap
+        run_one_block(); // a loop wrap, ending both overrides
         let wrapped_to = harness.playhead_samples.load(Ordering::Relaxed);
         harness.reset_generation.fetch_add(1, Ordering::Release);
         run_one_block(); // a Stop's reset
@@ -5701,6 +5874,7 @@ mod bus_routing_tests {
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
         assert_eq!(wrapped_to, 256 - 100, "the measured block really wrapped");
+        assert!(!source.volume_control.is_automation_overridden());
         assert_eq!(
             source.reset_applied.load(Ordering::Relaxed),
             1,
@@ -5855,12 +6029,21 @@ mod bus_routing_tests {
         harness.render_block();
         assert_eq!(control.value.get(), 7.0, "a manual edit in progress should win over automation, not get immediately overwritten on the next block");
 
+        // Released: still the user's for the rest of the pass.
         control.set_user_controlled(false);
+        harness.render_block();
+        assert_eq!(control.value.get(), 7.0);
+
+        // Stop, then Play: automation drives it again.
+        harness.playing.store(false, Ordering::Relaxed);
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        harness.render_block();
+        harness.playing.store(true, Ordering::Relaxed);
         harness.render_block();
         assert_eq!(
             control.value.get(),
             100.0,
-            "automation should resume driving the control once the manual edit ends"
+            "automation should drive the control again in a new pass"
         );
     }
 

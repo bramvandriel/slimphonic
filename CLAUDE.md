@@ -324,12 +324,26 @@ mechanism (see `plans/D.Automation.md` for the full design):
   — discoverable via `parameters::list_parameters` and resolved on the
   audio thread by `audio::mix_callback`'s own automation-evaluation
   pass. Several automation tracks targeting the same parameter *sum*,
-  then hard-clip — never last-write-wins. A manual knob drag in
-  progress wins over automation for as long as the drag lasts
-  (`effects::EffectControl::user_controlled`, set from every knob/
-  slider widget's own drag-start/drag-release — uniformly for the DAW's
-  own controls and a hosted plugin's own parameter alike now), resuming
-  automation on release.
+  then hard-clip — never last-write-wins.
+- **The user's input wins over automation for the rest of the pass**
+  (`automation_override.rs`): once the user moves a parameter,
+  automation leaves it alone until the song loops, Stop is pressed or
+  playback starts again, even after they let go. Three input sources
+  latch it: (a) a DAW knob/slider edit — drag, scroll or typed value,
+  in the Mixer, a bundled plugin panel or the generic slider panel —
+  plus a VST3 editor's begin/performEdit (`EffectControl::
+  set_user_controlled` on both drag edges, `parameters::
+  record_control_touch` on every change); (b) a change in a plugin's
+  own native GUI, adopted by `poll_plugin_params`; (c) a live CC or
+  pitch bend from a hardware controller (`TrackHandle::control_change`/
+  `pitch_bend`), which silences that track's clip-bound lane on the same
+  CC number (or pitch bend) — only clip-bound automation can collide
+  with it. Each latch stores one process-wide epoch
+  (`EffectControl::override_epoch`, `TrackHandle::controller_override`)
+  that the audio callback alone advances at a loop wrap, a Stop reset
+  and a fresh Play, so every override ends in O(1) without the audio
+  thread visiting a control. The Mixer's automation ring dims while its
+  knob is overridden.
 - **Plugin-side changes are caught, not lost** (`plans/W`/`X`, extended
   to VST3 by `plans/20260920.Vst3Gui.md`): a parameter moved *inside* a
   hosted plugin's own native GUI — CLAP's `clap.gui` window, a
@@ -627,7 +641,8 @@ Letters are chronological. **Done** (`plans/done/`):
   scheduled at.
 - **D. Automation** — the design behind `parameters.rs`/`automation.rs`:
   one `ParameterId` for every automatable value, summed-then-clipped
-  targets, manual drag wins over automation, and two never-merged
+  targets, the user's input wins over automation (now for the rest of
+  the pass, not just the drag), and two never-merged
   binding mechanisms (track-bound vs clip-bound).
 - **P. Sidechain** — real sidechain routing for CLAP effects (a tap, not
   a route; the Routing tab; a deletion warning). Deferred: VST3 and
