@@ -7,12 +7,13 @@
 //! Re-measure when the hardware or the inner loops change, and update
 //! this table — nothing else holds these numbers.
 //!
-//! At the default budget that is 11 plucked waveguide voices, not 16;
-//! a bowed FDTD voice at A3 prices at ~550 ns, so about 2 (plan 21.2 said
-//! 4-6 at the old bow cost; phase 2 re-measures with real bowed voices).
+//! At the default budget that is 16 plucked voices (the polyphony) and 4
+//! bowed ones on the High tier: a bowed waveguide voice prices at ~540 ns
+//! (plan 21.2 expected 4-6 bowed voices; the phase-1 default of 1200 ns
+//! would hold one).
 
-/// Default budget at 48 kHz: ~5.8 % of one core.
-pub const DEFAULT_BUDGET_NS_AT_48K: f64 = 1200.0;
+/// Default budget at 48 kHz: ~11.5 % of one core at full load.
+pub const DEFAULT_BUDGET_NS_AT_48K: f64 = 2400.0;
 /// One FDTD grid point, per sample.
 pub const FDTD_POINT_NS: f64 = 1.3;
 /// One waveguide string (lines, loss, dispersion and tuning filters) plus
@@ -38,16 +39,38 @@ pub fn budget_ns(budget_at_48k: f64, sample_rate: f64) -> f64 {
     budget_at_48k * 48_000.0 / sample_rate.max(1.0)
 }
 
+/// The Eco tier's table bow, per bowed string (spike: 13 ns balanced).
+pub const TABLE_BOW_NS: f64 = 13.0;
+
+/// Which bow, for pricing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bowing {
+    None,
+    Table,
+    ElastoPlastic,
+}
+
 /// What one voice costs per host sample: `strings` excited strings on
-/// FDTD (`fdtd_points` grid points in total) or the waveguide, each with
-/// its second polarisation, plus a bow if bowed.
-pub fn voice_ns(strings: usize, fdtd_points: usize, bowed: bool) -> f64 {
+/// FDTD (`fdtd_points` grid points in total) or the waveguide, with
+/// their second polarisations if `secondary` (the High tier), plus its
+/// bow.
+pub fn voice_ns(strings: usize, fdtd_points: usize, bowing: Bowing, secondary: bool) -> f64 {
     let strings = strings as f64;
     let string_cost = if fdtd_points > 0 {
         fdtd_points as f64 * FDTD_POINT_NS
     } else {
         strings * WAVEGUIDE_STRING_NS
     };
-    let bow = if bowed { BOW_NS * strings } else { 0.0 };
-    string_cost + strings * SECONDARY_NS + bow
+    let bow = strings
+        * match bowing {
+            Bowing::None => 0.0,
+            Bowing::Table => TABLE_BOW_NS,
+            Bowing::ElastoPlastic => BOW_NS,
+        };
+    let second = if secondary {
+        strings * SECONDARY_NS
+    } else {
+        0.0
+    };
+    string_cost + second + bow
 }

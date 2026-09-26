@@ -596,7 +596,18 @@ fn draw_instrument_panel(
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
             let readout = track.luthier_readouts();
-            super::luthier_ui::draw_luthier_panel(ui, &handle.controls, readout, salt);
+            if let Some(workshop) =
+                super::luthier_ui::draw_luthier_panel(ui, &handle.controls, readout, salt)
+            {
+                // Workshop opens or closes rows: fit the window to the
+                // panel's measured size for the new state.
+                let content = super::luthier_ui::measure_panel_size(&handle.controls, workshop);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                    )));
+            }
             // Keep the readouts live while notes sound, even with the
             // transport stopped (live MIDI), as the Sampler's playhead does.
             if readout.is_some_and(|r| r.voices > 0) {
@@ -2280,7 +2291,10 @@ impl SlimphonicApp {
                     Some(BundledInstrumentKind::Luthier) => {
                         // Measured like TriadicSynth's, CentralPanel margin
                         // added back.
-                        let content = super::luthier_ui::measure_panel_size(&handle.controls);
+                        let workshop =
+                            super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
+                        let content =
+                            super::luthier_ui::measure_panel_size(&handle.controls, workshop);
                         [
                             content.x + 2.0 * CENTRAL_PANEL_MARGIN,
                             content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,

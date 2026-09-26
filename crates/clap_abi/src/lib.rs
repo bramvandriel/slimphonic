@@ -441,7 +441,9 @@ pub const CLAP_EXT_LUTHIER_READOUTS: &[u8] = b"com.slimphonic.luthier.readouts\0
 pub struct ClapLuthierReadouts {
     pub size: u32,
     pub voices: u32,
-    pub max_voices: u32,
+    /// How many voices of the current patch the CPU budget holds at the
+    /// host's rate (the "of n" the panel shows).
+    pub voice_cap: u32,
     pub budget_used_ns: f32,
     pub budget_ns: f32,
     /// Voices reset by the per-voice energy guard since activation.
@@ -452,7 +454,18 @@ pub struct ClapLuthierReadouts {
     pub fdtd_fallbacks: u32,
     /// Note/param events a block could not queue (more than its capacity).
     pub events_dropped: u32,
+    /// Stolen voices cut short instead of faded (every spare slot busy).
+    pub hard_cuts: u32,
+    /// The Key/Vel sliders detached from their macro: bit `k` for the
+    /// slider `k` places after the first (plugin param order).
+    pub key_vel_detached: u32,
+    /// Each Key/Vel slider's macro share: the value it reads while
+    /// attached, and the one that reattaches it when set.
+    pub key_vel_share: [f32; CLAP_LUTHIER_KEY_VEL_SLIDERS],
 }
+
+/// How many Key/Vel sliders Slim Luthier has (11 pairs).
+pub const CLAP_LUTHIER_KEY_VEL_SLIDERS: usize = 22;
 
 impl ClapLuthierReadouts {
     /// An empty reading with `size` set, ready for `get`.

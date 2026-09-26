@@ -14,6 +14,7 @@
 use crate::bridge::{self, ModalNode, PortSums, ScalarPorts, Segment, StringScale, Template};
 use crate::energy::RunawayGuard;
 use crate::exciters::bow::{BowStats, ElastoPlasticBow, FrictionParams, TableBow};
+use crate::exciters::damper::{Damper, DamperParams};
 use crate::exciters::hammer::{CommutedHammer, Hammer, HammerParams};
 use crate::exciters::plectrum::{Plectrum, PlectrumParams, RaisedCosinePluck};
 use crate::exciters::ContactPort;
@@ -21,12 +22,29 @@ use crate::fdtd_string::{FdtdString, StringParams};
 use crate::spread::Spread;
 use crate::waveguide_string::WaveguideString;
 
-/// Voice slots: the instrument's 16 voices plus 4 for stolen voices that
-/// are still fading out.
-pub const MAX_VOICES: usize = 20;
+/// Voice slots: the instrument's 16 voices plus as many again for stolen
+/// voices that are still fading out, so even a 16-note chord landing on
+/// 16 sounding voices in one block steals without cutting (32 still fits
+/// the `u32` onsets mask).
+pub const MAX_VOICES: usize = 32;
 pub const MAX_STRINGS: usize = 3;
 /// A released voice whose strings hold less than this is retired (J).
 const SILENCE_J: f64 = 1e-14;
+/// A damped voice has rung out once the ringing power its strings send
+/// into the bridge (their incoming waves, DC-blocked: a pad's static
+/// deflection holds a constant wave there) has stayed below this fraction
+/// of the note's loudest guard block for `SETTLED_BLOCKS` blocks in a row
+/// (~20 ms, a period of the lowest string). -80 dB, because a pluck's
+/// loudest block is its attack, far above its ring: at -60 dB a pick A3
+/// still sounded at -48 dB re its peak when freed.
+const RUNG_OUT_POWER: f64 = 1e-8;
+const SETTLED_BLOCKS: u16 = 30;
+/// A retired damped voice's static load on the bridge (its pad holds the
+/// string deflected) is handed to the node as a bias force that lets go
+/// over this time constant with zero initial slope: dropping it with the
+/// voice knocked the bridge (the phase-2a review's release knock), and
+/// lifting the pad inside a few hundred ms still radiated at -56 dB.
+const BIAS_RELEASE_S: f64 = 1.0;
 /// Runaway-guard check interval, samples.
 const GUARD_BLOCK: usize = 32;
 /// Longest sympathetic coupling segment allocated for (m).
@@ -91,6 +109,18 @@ pub struct NoteSpec {
     /// along it, so this is the split of the exciter's work between the
     /// two planes (exactly, for two identical strings).
     pub secondary_share: f64,
+    /// Whether each string has its second polarisation (plan 23: the High
+    /// tier does, Eco doesn't). Without it the share is ignored.
+    pub secondary: bool,
+    /// The damper object (plan 17B), waveguide strings only.
+    pub damper: Option<DamperSpec>,
+}
+
+/// A note's damper: its knobs and where it sits (scaled from the bridge).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamperSpec {
+    pub params: DamperParams,
+    pub position: f64,
 }
 
 impl NoteSpec {
@@ -111,6 +141,13 @@ impl NoteSpec {
         .chain(self.detune_cents.iter())
         .chain(self.strength.iter())
         .all(|v| v.is_finite())
+            && self.damper.is_none_or(|d| {
+                let p = d.params;
+                [p.mass, p.speed, p.stiffness, p.damping, d.position]
+                    .iter()
+                    .all(|v| v.is_finite() && *v >= 0.0)
+                    && p.mass > 0.0
+            })
     }
 }
 
@@ -209,6 +246,7 @@ fn stroke_port(c: f64, s: f64, p1: &ContactPort, p2: &ContactPort) -> ContactPor
         zeta_u: c * c * p1.zeta_u + s * s * p2.zeta_u,
         v_free: c * p1.v_free + s * p2.v_free,
         zeta_v: c * c * p1.zeta_v + s * s * p2.zeta_v,
+        centred: p1.centred,
     }
 }
 
@@ -219,6 +257,10 @@ struct StringSlot {
     model: StringModel,
     spread: Spread,
     exciter: Exciter,
+    /// The damper's pads on the (primary, secondary) polarisation: a
+    /// pressing felt grips the string in both planes, and one contact along
+    /// a single direction would leave the other combination ringing.
+    damper: [Option<Damper>; 2],
     /// Stroke direction (c, s): primary and secondary components.
     stroke: [f64; 2],
     /// This string's unison detune as a frequency ratio.
@@ -235,7 +277,31 @@ struct StringSlot {
     exciter_work: [f64; 2],
     /// The exciter pushed at the previous sample (for contact onsets).
     was_pushing: bool,
+    /// Whether the second polarisation runs for this note.
+    has_secondary: bool,
+    /// The exciter's force at the last step (N).
+    exciter_force: f64,
+    /// DC blockers on the (primary, secondary) waves reaching the bridge:
+    /// a pad's static deflection holds a constant wave there, which is
+    /// not ringing.
+    ring_dc: [DcBlock; 2],
     active: bool,
+}
+
+/// A one-pole DC blocker's state.
+#[derive(Clone, Copy, Default)]
+struct DcBlock {
+    x1: f64,
+    y1: f64,
+}
+
+impl DcBlock {
+    fn step(&mut self, x: f64, r: f64) -> f64 {
+        let y = x - self.x1 + r * self.y1;
+        self.x1 = x;
+        self.y1 = y;
+        y
+    }
 }
 
 impl StringSlot {
@@ -250,6 +316,7 @@ impl StringSlot {
                 weights: [0.0; 4],
             },
             exciter: Exciter::None,
+            damper: [None; 2],
             stroke: [1.0, 0.0],
             detune: 1.0,
             port_c: 0.0,
@@ -257,6 +324,9 @@ impl StringSlot {
             port_e: 1.0,
             exciter_work: [0.0; 2],
             was_pushing: false,
+            has_secondary: true,
+            exciter_force: 0.0,
+            ring_dc: [DcBlock::default(); 2],
             active: false,
         }
     }
@@ -268,8 +338,25 @@ impl StringSlot {
         }
     }
 
+    /// Drops the exciter, keeping a bow's solver counters in `into` so
+    /// the engine's statistics cover every note, not only sounding ones.
+    fn retire_exciter(&mut self, into: &mut BowStats) {
+        if let Exciter::Bow(b) = &self.exciter {
+            into.add(&b.stats());
+        }
+        self.exciter = Exciter::None;
+    }
+
+    fn secondary_energy(&self) -> f64 {
+        if self.has_secondary {
+            self.secondary.energy()
+        } else {
+            0.0
+        }
+    }
+
     fn energy(&self) -> f64 {
-        self.primary_energy() + self.secondary.energy()
+        self.primary_energy() + self.secondary_energy()
     }
 }
 
@@ -277,7 +364,8 @@ impl StringSlot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineStats {
     pub bow: BowStats,
-    /// Per-voice guard trips (the voice was reset).
+    /// Per-voice guard trips (the voice faded out over 5 ms, or was cut
+    /// if its energy was no longer finite).
     pub runaway_voices: u32,
     /// Per-instance guard trips: a non-finite value reached the shared
     /// bridge and the whole network was reset.
@@ -312,13 +400,30 @@ pub struct Engine {
     voice_age: [u64; MAX_VOICES],
     /// Samples of fade left (0 = not fading).
     voice_fade: [u32; MAX_VOICES],
+    /// Consecutive guard blocks a damped voice's ringing stayed below
+    /// `RUNG_OUT_POWER`.
+    quiet_blocks: [u16; MAX_VOICES],
+    /// The power (sum of R v^2 over a guard block) each voice's strings
+    /// sent into the bridge in the current block, and in its loudest one.
+    ring_power: [f64; MAX_VOICES],
+    ring_peak: [f64; MAX_VOICES],
+    /// Retired voices' static bridge load, per node direction: `bias_p`
+    /// decays exponentially, `bias_q` follows it (the force applied), so
+    /// the release starts with zero slope.
+    bias_p: [f64; 2],
+    bias_q: [f64; 2],
+    bias_a: f64,
     /// Bit per voice: an exciter started pushing this sample.
     onsets: u32,
     sympathetic: Option<(WaveguideString, ModalNode, Segment)>,
     dc_x1: f64,
     dc_y1: f64,
     dc_r: f64,
+    /// Note-on order (voice ages); only `reset` restarts it.
     note_counter: u64,
+    /// Seeds the per-note RNGs; restarts on `reset` and `reseed` (a
+    /// transport start), so a render from there is reproducible.
+    seed_counter: u64,
     guard_phase: usize,
     guards: [RunawayGuard; MAX_VOICES],
     stats: EngineStats,
@@ -369,12 +474,19 @@ impl Engine {
             voice_released: [false; MAX_VOICES],
             voice_age: [0; MAX_VOICES],
             voice_fade: [0; MAX_VOICES],
+            quiet_blocks: [0; MAX_VOICES],
+            ring_power: [0.0; MAX_VOICES],
+            ring_peak: [0.0; MAX_VOICES],
+            bias_p: [0.0; 2],
+            bias_q: [0.0; 2],
+            bias_a: (-1.0 / (BIAS_RELEASE_S * config.sample_rate)).exp(),
             onsets: 0,
             sympathetic,
             dc_x1: 0.0,
             dc_y1: 0.0,
             dc_r: (-2.0 * std::f64::consts::PI * DC_BLOCK_HZ / config.sample_rate).exp(),
             note_counter: 0,
+            seed_counter: 0,
             guard_phase: 0,
             guards: [RunawayGuard::default(); MAX_VOICES],
             stats: EngineStats::default(),
@@ -401,13 +513,23 @@ impl Engine {
         self.voice_active[voice] = true;
         self.voice_released[voice] = false;
         self.voice_fade[voice] = 0;
+        self.quiet_blocks[voice] = 0;
+        self.ring_power[voice] = 0.0;
+        self.ring_peak[voice] = 0.0;
         self.note_counter += 1;
+        self.seed_counter += 1;
         self.voice_age[voice] = self.note_counter;
         let k = self.k;
         let (u_v, _) = self.vertical.displacement();
         let (u_h, _) = self.horizontal.displacement();
         let d = self.d_primary;
-        let share = note.secondary_share.clamp(0.0, 1.0);
+        let damper = note.damper;
+        let second = damper.map(|d| d.position);
+        let share = if note.secondary {
+            note.secondary_share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         for s in 0..note.strings.clamp(1, MAX_STRINGS) {
             let slot = &mut self.strings[voice * MAX_STRINGS + s];
             let mut p = note.string;
@@ -427,11 +549,20 @@ impl Engine {
                 }
             }
             if slot.model == StringModel::Waveguide {
-                slot.wave.configure(&p, note.position);
+                slot.wave.configure_with_second(&p, note.position, second);
             }
-            slot.secondary.configure(&p, note.position);
+            slot.has_secondary = note.secondary;
+            if note.secondary {
+                slot.secondary
+                    .configure_with_second(&p, note.position, second);
+                // The second polarisation shares its exciter's stroke, so
+                // its junction steps the way the primary's point does.
+                slot.secondary
+                    .set_centred_contact(slot.model == StringModel::Fdtd);
+            }
             let strength = note.strength[s];
-            let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.note_counter;
+            let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.seed_counter;
+            slot.retire_exciter(&mut self.stats.bow);
             slot.exciter = match note.exciter {
                 ExciterSpec::Hammer(h) => Exciter::Hammer(Hammer::new(
                     &HammerParams {
@@ -476,8 +607,16 @@ impl Engine {
                 ExciterSpec::None => Exciter::None,
             };
             slot.stroke = [(1.0 - share).sqrt(), share.sqrt()];
+            // The damper (waveguide strings: FDTD is spike-only) grips both
+            // polarisations: a pad per plane, the same felt.
+            let pad = damper
+                .filter(|_| slot.model == StringModel::Waveguide)
+                .map(|d| Damper::new(&d.params));
+            slot.damper = [pad, pad.filter(|_| note.secondary)];
             slot.exciter_work = [0.0; 2];
             slot.was_pushing = false;
+            slot.exciter_force = 0.0;
+            slot.ring_dc = [DcBlock::default(); 2];
             slot.active = true;
         }
         // The strings start at rest: zero stored energy.
@@ -513,8 +652,9 @@ impl Engine {
     /// sub-block with interpolated values, plan 3). `p` is the voice's
     /// nominal string; each string keeps its own unison detune. FDTD
     /// strings take pitch, stiffness and loss (clamped to their grid);
-    /// waveguide strings take loss only — their loop length is fixed at
-    /// note-on. The change in stored energy the new coefficients imply
+    /// waveguide strings take loss here (their pitch moves through
+    /// [`Engine::set_voice_pitch`], a fractional read of their fixed
+    /// loop). The change in stored energy the new coefficients imply
     /// is booked as parameter work, so the guard stays exact.
     pub fn set_voice_string(&mut self, voice: usize, p: &StringParams) {
         let mut clamps = 0;
@@ -533,7 +673,35 @@ impl Engine {
                 }
                 StringModel::Waveguide => slot.wave.set_loss(&loss),
             }
-            slot.secondary.set_loss(&loss);
+            if slot.has_secondary {
+                slot.secondary.set_loss(&loss);
+            }
+            work += slot.energy() - before;
+        }
+        self.guards[voice].add_work(work);
+        self.stats.parameter_clamps += clamps;
+    }
+
+    /// Retunes a held voice to `ratio` times its note-on pitch (bend,
+    /// vibrato, Tuning; call per 32-sample sub-block, plan 3). Waveguide
+    /// strings, both polarisations, change their nut-side delay; each
+    /// string keeps its unison detune. The change in stored energy is
+    /// booked as parameter work. A ratio a string can't reach (an upward
+    /// bend past its nut side) clamps and counts in `parameter_clamps`.
+    /// FDTD strings (spike-only, plan 23) are left as they are.
+    pub fn set_voice_pitch(&mut self, voice: usize, ratio: f64) {
+        let range = voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS;
+        let mut work = 0.0;
+        let mut clamps = 0;
+        for slot in self.strings[range].iter_mut().filter(|s| s.active) {
+            if slot.model != StringModel::Waveguide {
+                continue;
+            }
+            let before = slot.energy();
+            clamps += u32::from(slot.wave.set_pitch_ratio(ratio));
+            if slot.has_secondary {
+                slot.secondary.set_pitch_ratio(ratio);
+            }
             work += slot.energy() - before;
         }
         self.guards[voice].add_work(work);
@@ -551,34 +719,62 @@ impl Engine {
         let rho = 1e-3f64.powf(1.0 / samples);
         self.voice_fade[voice] = samples as u32;
         self.voice_released[voice] = true;
-        for slot in self.voice_slots_mut(voice) {
-            slot.exciter = Exciter::None;
+        for slot in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            if !slot.active {
+                continue;
+            }
+            slot.retire_exciter(&mut self.stats.bow);
             slot.fdtd.set_fade(rho);
             slot.wave.set_fade(rho);
             slot.secondary.set_fade(rho);
         }
     }
 
-    /// The Gated damper on a released voice (phase 1's stand-in for the
-    /// damper object, plan 4.4): every wave loses `rho` per sample in
-    /// flight, on top of the string's own loss. Broadband, so it needs no
-    /// retune; passive, so the guard's balance still holds.
-    pub fn set_voice_damper(&mut self, voice: usize, rho: f64) {
-        if self.voice_fade[voice] > 0 {
-            return; // a steal fade is already faster
-        }
+    /// Drops the voice's dampers onto its strings (note-off, plan 17B).
+    pub fn press_damper(&mut self, voice: usize) {
         for slot in self.voice_slots_mut(voice) {
-            slot.fdtd.set_fade(rho);
-            slot.wave.set_fade(rho);
-            slot.secondary.set_fade(rho);
+            for d in slot.damper.iter_mut().flatten() {
+                d.press();
+            }
         }
     }
 
-    /// Frees a voice at once (no fade): a guard trip or a hard steal.
+    /// Frees a rung-out damped voice without a sound: its strings' force on
+    /// the bridge (2 R v of their incoming waves; with the ringing 80 dB
+    /// down that is the pad's static load) moves to the node's bias, which
+    /// lets go slowly. The incoming wave itself, not a low-passed estimate:
+    /// the estimate's lag left a step at -88 dB re the note's peak.
+    fn retire_damped(&mut self, voice: usize) {
+        let (dp, dq) = (self.d_primary, self.d_secondary);
+        for slot in &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            if !slot.active || slot.model != StringModel::Waveguide {
+                continue;
+            }
+            let mut add = |d: [f64; 2], f: f64| {
+                for (i, di) in d.into_iter().enumerate() {
+                    self.bias_p[i] += di * f;
+                    self.bias_q[i] += di * f;
+                }
+            };
+            add(dp, 2.0 * slot.wave.impedance() * slot.ring_dc[0].x1);
+            if slot.has_secondary {
+                add(dq, 2.0 * slot.secondary.impedance() * slot.ring_dc[1].x1);
+            }
+        }
+        self.kill_voice(voice);
+    }
+
+    /// Whether the voice's damper is down on its string.
+    pub fn damper_pressed(&self, voice: usize) -> bool {
+        self.strings[voice * MAX_STRINGS].damper[0].is_some_and(|d| d.is_pressed())
+    }
+
+    /// Frees a voice at once (no fade): a non-finite guard trip or a
+    /// hard steal.
     pub fn kill_voice(&mut self, voice: usize) {
         for s in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
             s.active = false;
-            s.exciter = Exciter::None;
+            s.retire_exciter(&mut self.stats.bow);
         }
         self.voice_active[voice] = false;
         self.voice_fade[voice] = 0;
@@ -620,6 +816,12 @@ impl Engine {
     /// per voice), for the Mechanics layer; cleared by every step.
     pub fn onsets(&self) -> u32 {
         self.onsets
+    }
+
+    /// The force the voice's first exciter put on its string at the last
+    /// step (N, along its stroke).
+    pub fn exciter_force(&self, voice: usize) -> f64 {
+        self.strings[voice * MAX_STRINGS].exciter_force
     }
 
     /// Exciter work since note-on into the voice's (primary, secondary)
@@ -692,7 +894,7 @@ impl Engine {
             .iter()
             .filter(|s| s.active)
             .fold((0.0, 0.0), |(a, b), s| {
-                (a + s.primary_energy(), b + s.secondary.energy())
+                (a + s.primary_energy(), b + s.secondary_energy())
             })
     }
 
@@ -730,12 +932,35 @@ impl Engine {
         }
     }
 
+    /// Test hook: a finite force no exciter accounts for, so the voice's
+    /// energy balance fails at the next guard check.
+    #[doc(hidden)]
+    pub fn kick_voice(&mut self, voice: usize, force: f64) {
+        if let Some(slot) = self.voice_slots_mut(voice).next() {
+            match slot.model {
+                StringModel::Fdtd => {
+                    let spread = slot.spread;
+                    slot.fdtd.apply_force(&spread, force);
+                }
+                StringModel::Waveguide => slot.wave.apply_force(force),
+            }
+        }
+    }
+
     /// Everything back to rest, as after `new` (a host's `reset`). Never
     /// allocates.
     pub fn reset(&mut self) {
         self.reset_state();
         self.note_counter = 0;
+        self.seed_counter = 0;
         self.guard_phase = 0;
+    }
+
+    /// Restarts the note seeds without touching the sound (a transport
+    /// start, plan 3): notes from here draw the same noise as they did
+    /// from the last start.
+    pub fn reseed(&mut self) {
+        self.seed_counter = 0;
     }
 
     /// The per-instance guard's action: every voice, node and the
@@ -761,6 +986,8 @@ impl Engine {
         }
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
+        self.bias_p = [0.0; 2];
+        self.bias_q = [0.0; 2];
         self.onsets = 0;
     }
 
@@ -791,10 +1018,14 @@ impl Engine {
                 }
                 StringModel::Waveguide => {
                     slot.wave.begin();
+                    guard.add_work(slot.wave.take_interp_work());
                     slot.wave.contact_port()
                 }
             };
-            slot.secondary.begin();
+            if slot.has_secondary {
+                slot.secondary.begin();
+                guard.add_work(slot.secondary.take_interp_work());
+            }
             let [c, s] = slot.stroke;
             let (f, v1, v2) = if s == 0.0 {
                 let f = slot.exciter.step(&p1, k);
@@ -813,6 +1044,7 @@ impl Engine {
                 self.onsets |= 1 << voice;
             }
             slot.was_pushing = pushing;
+            slot.exciter_force = f;
             if pushing {
                 let w = [k * c * f * v1, k * s * f * v2];
                 slot.exciter_work[0] += w[0];
@@ -820,6 +1052,23 @@ impl Engine {
                 guard.add_work(w[0] + w[1]);
                 if s != 0.0 {
                     slot.secondary.apply_force(s * f);
+                }
+            }
+            // The dampers, at their own junction: independent of the exciter
+            // within the sample (the waves between them take >= 1 sample).
+            // The pad presses down: the string feels -f.
+            if let (Some(damper), Some(q)) = (&mut slot.damper[0], slot.wave.second_port()) {
+                let f = damper.step(&q, k);
+                if f != 0.0 {
+                    guard.add_work(-k * f * (q.v_free - q.zeta_v * f));
+                    slot.wave.apply_second_force(-f);
+                }
+            }
+            if let (Some(damper), Some(q)) = (&mut slot.damper[1], slot.secondary.second_port()) {
+                let f = damper.step(&q, k);
+                if f != 0.0 {
+                    guard.add_work(-k * f * (q.v_free - q.zeta_v * f));
+                    slot.secondary.apply_second_force(-f);
                 }
             }
             match slot.model {
@@ -843,13 +1092,15 @@ impl Engine {
                     );
                 }
             }
-            ports.add_wave(
-                slot.secondary.bridge_incoming(),
-                slot.secondary.impedance(),
-                dq,
-                u_prev,
-                k,
-            );
+            if slot.has_secondary {
+                ports.add_wave(
+                    slot.secondary.bridge_incoming(),
+                    slot.secondary.impedance(),
+                    dq,
+                    u_prev,
+                    k,
+                );
+            }
         }
 
         let mut seg_in = (0.0, 0.0);
@@ -859,6 +1110,11 @@ impl Engine {
             ports.add_wave(seg_in.0, segment.impedance(), VERTICAL, u_prev, k);
         }
 
+        ports.add_force(self.bias_q);
+        for i in 0..2 {
+            self.bias_p[i] *= self.bias_a;
+            self.bias_q[i] = self.bias_a * self.bias_q[i] + (1.0 - self.bias_a) * self.bias_p[i];
+        }
         let (u, force) = ports.solve([a_v, a_h], [b_v, b_h]);
         if !(u[0].is_finite() && u[1].is_finite() && force[0].is_finite() && force[1].is_finite()) {
             // Per-instance guard (plan 5): a non-finite value would reach
@@ -889,13 +1145,19 @@ impl Engine {
                     let v_in = slot.wave.bridge_incoming();
                     let r = slot.wave.impedance();
                     guard.add_work(-k * r * (2.0 * v_in - v_primary) * v_primary);
+                    let ac = slot.ring_dc[0].step(v_in, self.dc_r);
+                    self.ring_power[i / MAX_STRINGS] += r * ac * ac;
                     slot.wave.finish(v_primary);
                 }
             }
-            let v_in = slot.secondary.bridge_incoming();
-            let r = slot.secondary.impedance();
-            guard.add_work(-k * r * (2.0 * v_in - v_secondary) * v_secondary);
-            slot.secondary.finish(v_secondary);
+            if slot.has_secondary {
+                let v_in = slot.secondary.bridge_incoming();
+                let r = slot.secondary.impedance();
+                guard.add_work(-k * r * (2.0 * v_in - v_secondary) * v_secondary);
+                let ac = slot.ring_dc[1].step(v_in, self.dc_r);
+                self.ring_power[i / MAX_STRINGS] += r * ac * ac;
+                slot.secondary.finish(v_secondary);
+            }
         }
 
         let mut sym_velocity = 0.0;
@@ -944,6 +1206,9 @@ impl Engine {
             let slots = &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS];
             let stored: f64 = slots.iter().filter(|s| s.active).map(|s| s.energy()).sum();
             let exciting = slots.iter().any(|s| s.active && s.exciter.is_active());
+            let damped = slots
+                .iter()
+                .any(|s| s.active && s.damper[0].is_some_and(|d| d.is_pressed()));
             // A fading voice is being scaled down on purpose (and ends in
             // a few ms): only non-finite energy counts there.
             let tripped = if self.voice_fade[voice] > 0 {
@@ -951,11 +1216,30 @@ impl Engine {
             } else {
                 self.guards[voice].check(stored)
             };
-            // A trip resets the voice; a released voice that has rung out
-            // retires.
-            let rung_out = self.voice_released[voice] && !exciting && stored < SILENCE_J;
-            if tripped || rung_out {
+            let ring = std::mem::take(&mut self.ring_power[voice]);
+            self.ring_peak[voice] = self.ring_peak[voice].max(ring);
+            let quiet = damped && ring <= RUNG_OUT_POWER * self.ring_peak[voice];
+            self.quiet_blocks[voice] = if quiet {
+                self.quiet_blocks[voice].saturating_add(1)
+            } else {
+                0
+            };
+            // A trip fades the voice out over the steal fade (plan 5); a
+            // non-finite one can't be faded and is cut, as is a released
+            // voice that has rung out. A damped one has rung out once its
+            // ringing is 80 dB down; its static load on the bridge then
+            // moves to the node's bias (`retire_damped`).
+            let released = self.voice_released[voice] && !exciting;
+            let rung_out = released && stored < SILENCE_J;
+            let damped_out = released
+                && self.voice_fade[voice] == 0
+                && self.quiet_blocks[voice] >= SETTLED_BLOCKS;
+            if tripped && stored.is_finite() {
+                self.fade_voice(voice);
+            } else if tripped || rung_out {
                 self.kill_voice(voice);
+            } else if damped_out {
+                self.retire_damped(voice);
             }
         }
     }

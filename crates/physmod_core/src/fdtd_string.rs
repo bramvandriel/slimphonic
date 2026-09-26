@@ -314,6 +314,7 @@ impl FdtdString {
             zeta_u,
             v_free: (u_free - u_prev) / (2.0 * self.k),
             zeta_v: zeta_u / (2.0 * self.k),
+            centred: true,
         }
     }
 

@@ -145,6 +145,8 @@ fn note(
             Excite::Hammer { .. } => 0.1,
             Excite::Pick { .. } => 0.2,
         },
+        secondary: true,
+        damper: None,
     }
 }
 
@@ -153,6 +155,7 @@ fn bow(kind: EngineKind, string: &StringParams, beta: f64, knob: f64) -> Excite 
     Excite::Bow {
         force: playability::schelleng_force(
             kind.bow_model(),
+            Template::Rounded,
             knob,
             beta,
             string.wave_impedance(),
@@ -173,6 +176,8 @@ fn hammer_string(f0: f64) -> StringParams {
     }
 }
 
+// A phrase holds a handful of these: the size difference is irrelevant.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug)]
 enum Event {
     /// Start a note at t (s); it becomes voice number `index` in the
@@ -327,9 +332,20 @@ impl Motion {
 /// Returns the class and the slip fraction (how much of the period the
 /// string slides; ideal Helmholtz slides for beta of it).
 fn classify(kind: EngineKind, f0: f64, beta: f64, force: f64, speed: f64) -> (Motion, f64) {
+    classify_on(Template::Rounded, kind, f0, beta, force, speed)
+}
+
+fn classify_on(
+    template: Template,
+    kind: EngineKind,
+    f0: f64,
+    beta: f64,
+    force: f64,
+    speed: f64,
+) -> (Motion, f64) {
     let string = defaults::init_string(f0);
     let n = note(kind, string, Excite::Bow { force, speed }, beta, 1);
-    let mut engine = Engine::new(config(Template::Rounded));
+    let mut engine = Engine::new(config(template));
     engine.note_on(&n).expect("one voice");
     let total = (0.1 * FS) as usize;
     let start = (0.06 * FS) as usize;
@@ -483,7 +499,7 @@ fn playability(out: &Path) {
         if !c_min.is_empty() {
             let cmin = c_min.iter().cloned().fold(f64::MIN, f64::max);
             let cmax = c_max.iter().cloned().fold(f64::MAX, f64::min);
-            let w = model.window();
+            let w = model.window(Template::Rounded, 0.12);
             let _ = writeln!(
                 txt,
                 "Conservative constants over the betas with a window (whole knob travel inside \
@@ -509,12 +525,18 @@ fn playability(out: &Path) {
         let model = kind.bow_model();
         let line: String = (0..9)
             .map(|i| {
-                let force =
-                    playability::schelleng_force(model, i as f64 / 8.0, beta, rs, BOW_SPEED);
+                let force = playability::schelleng_force(
+                    model,
+                    Template::Rounded,
+                    i as f64 / 8.0,
+                    beta,
+                    rs,
+                    BOW_SPEED,
+                );
                 classify(kind, f, beta, force, BOW_SPEED).0.symbol()
             })
             .collect();
-        let (lo, hi) = playability::force_window(model, beta, rs, BOW_SPEED);
+        let (lo, hi) = playability::force_window(model, Template::Rounded, beta, rs, BOW_SPEED);
         let _ = writeln!(
             txt,
             "engine {kind:?} {f:>5} Hz, beta {beta:.2}: {line}   ({lo:.2}..{hi:.2} N)"
@@ -565,7 +587,13 @@ fn phrase_1(kind: EngineKind) -> Vec<f32> {
 /// below, through and above the playable window.
 fn phrase_2(kind: EngineKind) -> Vec<f32> {
     let s = defaults::init_string(220.0);
-    let (lo, hi) = playability::force_window(kind.bow_model(), 0.12, s.wave_impedance(), BOW_SPEED);
+    let (lo, hi) = playability::force_window(
+        kind.bow_model(),
+        Template::Rounded,
+        0.12,
+        s.wave_impedance(),
+        BOW_SPEED,
+    );
     let (start, end) = (lo / 4.0, hi * 2.0);
     let mut events = vec![Event::On(
         0.0,
@@ -1045,7 +1073,7 @@ fn cost(out: &Path) {
         || {
             let mut acc = 0.0;
             for i in 0..reps {
-                acc += c.step(1e-4 + 1e-9 * (i & 7) as f64, 1e-8, 1.0, 1.0 / FS);
+                acc += c.step(1e-4 + 1e-9 * (i & 7) as f64, 1e-8, 1.0, 1.0 / FS, true);
             }
             std::hint::black_box(acc);
         },
@@ -1154,7 +1182,7 @@ fn cost(out: &Path) {
         "  -> network {idle:.0} ns, {:.0} ns per voice; cost.rs has network {} ns, voice {} ns",
         (full - idle) / n as f64,
         cost::NETWORK_NS,
-        cost::voice_ns(1, 0, false),
+        cost::voice_ns(1, 0, cost::Bowing::None, true),
     );
     let _ = writeln!(
         txt,
@@ -1165,11 +1193,171 @@ fn cost(out: &Path) {
     let _ = units::cents(1.0);
 }
 
+// ---------------------------------------------------------------------
+// Schelleng windows per template (plan 19.6, re-measured in phase 2 on
+// the instrument's engine C).
+
+fn windows(out: &Path) {
+    let mut txt = String::new();
+    let _ = writeln!(
+        txt,
+        "Force windows, engine C (waveguide + elasto-plastic bow), v_b = {BOW_SPEED} m/s,\n\
+         48 log steps 0.2..200 N, classified as in `playability` (H = Helmholtz).\n"
+    );
+    let fine = log_space(0.2, 200.0, 48);
+    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        let (mut c_min, mut c_max) = (f64::MIN, f64::MAX);
+        for f0 in [110.0, 220.0, 440.0] {
+            let r_s = defaults::init_string(f0).wave_impedance();
+            for beta in [0.06, 0.12, 0.25] {
+                let row: Vec<Motion> = fine
+                    .iter()
+                    .map(|f| classify_on(template, EngineKind::C, f0, beta, *f, BOW_SPEED).0)
+                    .collect();
+                let line: String = row.iter().map(|m| m.symbol()).collect();
+                let _ = write!(txt, "{template:?} {f0:>5} Hz beta {beta:.2}: {line}");
+                match helmholtz_run(&row) {
+                    Some((lo, hi, _)) => {
+                        let lo_c = fine[lo] * beta * beta / (r_s * BOW_SPEED);
+                        let hi_c = fine[hi] * beta / (r_s * BOW_SPEED);
+                        c_min = c_min.max(lo_c);
+                        c_max = c_max.min(hi_c);
+                        let _ = writeln!(txt, "  c_min {lo_c:.3} c_max {hi_c:.2}");
+                    }
+                    None => txt += "  no window\n",
+                }
+            }
+        }
+        let _ = writeln!(
+            txt,
+            "{template:?}: tightest c_min = {c_min:.3}, c_max = {c_max:.2}\n"
+        );
+        // The compiled tables: the whole knob (9 steps) at each point.
+        for f0 in [110.0, 220.0, 440.0] {
+            let r_s = defaults::init_string(f0).wave_impedance();
+            for beta in [0.06, 0.09, 0.12, 0.18, 0.25] {
+                let line: String = (0..9)
+                    .map(|i| {
+                        let force = playability::schelleng_force(
+                            BowModel::ElastoPlastic,
+                            template,
+                            i as f64 / 8.0,
+                            beta,
+                            r_s,
+                            BOW_SPEED,
+                        );
+                        classify_on(template, EngineKind::C, f0, beta, force, BOW_SPEED)
+                            .0
+                            .symbol()
+                    })
+                    .collect();
+                let _ = writeln!(txt, "  knob check {f0:>5} Hz beta {beta:.2}: {line}");
+            }
+        }
+        txt += "\n";
+    }
+    fs::write(out.join("windows.txt"), &txt).expect("write windows.txt");
+    print!("{txt}");
+}
+
+// ---------------------------------------------------------------------
+// Phrase 8 re-check (plan 23.2): the hammer's onset "tick".
+
+fn read_wav(path: &Path) -> Option<Vec<f32>> {
+    let bytes = fs::read(path).ok()?;
+    let data = bytes.get(44..)?;
+    Some(
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect(),
+    )
+}
+
+/// The tick: energy above 4 kHz in the first 5 ms of each strike (the
+/// phrase's two takes start at 0 and 6 s), relative to all of the first
+/// 200 ms, in dB, averaged over the strikes.
+fn tick_db(x: &[f32]) -> f64 {
+    let mut sum = 0.0;
+    for take in [0usize, (6.0 * FS) as usize] {
+        let seg = &x[take..take + (0.2 * FS) as usize];
+        let onset = seg.iter().position(|v| v.abs() > 1e-4).unwrap_or(0);
+        let n = 256; // 5.3 ms
+        let hann = |i: usize| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+        let mut re: Vec<f32> = (0..n)
+            .map(|i| (seg[onset + i] as f64 * hann(i)) as f32)
+            .collect();
+        let mut im = vec![0.0f32; n];
+        fft::fft_in_place(&mut re, &mut im);
+        let high: f64 = (1..n / 2)
+            .filter(|&k| k as f64 * FS / n as f64 >= 4_000.0)
+            .map(|k| (re[k] as f64).powi(2) + (im[k] as f64).powi(2))
+            .sum();
+        let total: f64 = seg.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() * n as f64 / 2.0;
+        sum += 10.0 * (high / total.max(1e-30)).log10();
+    }
+    sum / 2.0
+}
+
+/// The largest sample-to-sample step in the first 300 ms of each strike
+/// relative to the largest step in the +-5 ms around it (dB), and when
+/// (ms after the strike's onset): a click stands out of its own
+/// neighbourhood.
+fn worst_step(x: &[f32]) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    for take in [0usize, (6.0 * FS) as usize] {
+        let seg = &x[take..take + (0.3 * FS) as usize];
+        let onset = seg.iter().position(|v| v.abs() > 1e-4).unwrap_or(0);
+        let d: Vec<f64> = seg.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
+        let win = (0.005 * FS) as usize;
+        let mut worst = (f64::MIN, 0.0);
+        for n in onset + 2..d.len() - 2 {
+            let (lo, hi) = (n.saturating_sub(win), (n + win).min(d.len()));
+            let around = d[lo..n - 1]
+                .iter()
+                .chain(&d[n + 2..hi])
+                .fold(0.0f64, |m, v| m.max(*v));
+            if around > 1e-9 {
+                let db = 20.0 * (d[n] / around).log10();
+                if db > worst.0 {
+                    worst = (db, (n - onset) as f64 / FS * 1e3);
+                }
+            }
+        }
+        found.push(worst);
+    }
+    found
+}
+
+fn p8_check(out: &Path) {
+    let key = [
+        (EngineKind::A, "y"),
+        (EngineKind::B, "x"),
+        (EngineKind::C, "z"),
+    ];
+    for (kind, old) in key {
+        let new = normalise(phrase_8(kind));
+        write_wav(&out.join(format!("p8_check_{kind:?}.wav")), &new);
+        let before = read_wav(&out.join(format!("p8_{old}.wav")))
+            .map_or("no old file".to_string(), |x| {
+                format!("{:.1} dB", tick_db(&x))
+            });
+        println!(
+            "p8 engine {kind:?}: tick (>4 kHz in the first 5 ms, re the first 200 ms) \
+             before {before}, now {:.1} dB; worst step now {:?}, before {:?}",
+            tick_db(&new),
+            worst_step(&new),
+            read_wav(&out.join(format!("p8_{old}.wav"))).map(|x| worst_step(&x)),
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(
         args.get(1)
-            .expect("usage: spike <out-dir> [all|phrases|playability|cost]"),
+            .expect("usage: spike <out-dir> [all|phrases|playability|cost|p8check]"),
     );
     let what = args.get(2).map(|s| s.as_str()).unwrap_or("all");
     fs::create_dir_all(&out).expect("create output dir");
@@ -1181,5 +1369,11 @@ fn main() {
     }
     if what == "all" || what == "cost" {
         cost(&out);
+    }
+    if what == "windows" {
+        windows(&out);
+    }
+    if what == "p8check" {
+        p8_check(&out);
     }
 }

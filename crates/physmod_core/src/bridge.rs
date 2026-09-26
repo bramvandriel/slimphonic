@@ -288,6 +288,12 @@ impl PortSums {
         }
     }
 
+    /// A constant force on the node (N, per direction).
+    pub fn add_force(&mut self, f: [f64; 2]) {
+        self.f[0] += f[0];
+        self.f[1] += f[1];
+    }
+
     /// Solves `(I + diag(B) M) u = A + diag(B) f`; returns (u, force on
     /// each node direction).
     pub fn solve(&self, a: [f64; 2], b: [f64; 2]) -> ([f64; 2], [f64; 2]) {

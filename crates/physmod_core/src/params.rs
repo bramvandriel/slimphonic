@@ -2,12 +2,11 @@
 //!
 //! Ids are laid out per object slot, so automation bound by id survives
 //! adding and removing objects, and the blocks are reserved now even
-//! though phase 1 exposes only the first excited string's knobs and
-//! Output:
+//! though only the first excited string's knobs exist so far:
 //!
 //! | ids            | block                                          |
 //! |----------------|------------------------------------------------|
-//! | 0..=99         | global strip (Output, Root, Tempered/Just, ...) |
+//! | 0..=99         | global strip (Output, ...); 20.. its Workshop  |
 //! | 100..=199      | vibrato                                        |
 //! | 200..=299      | cabinet                                        |
 //! | 1000 + 100 s   | excited string slot s (0..3)                   |
@@ -15,9 +14,12 @@
 //! | 3000 + 100 s   | rattle slot s (0..8)                           |
 //! | 4000 + 100 s   | mic slot s (0..2)                              |
 //!
-//! Inside an excited-string block the offsets follow plan 13's pane: 0-3
-//! the String row, 4-5 the exciter knobs, 6 Dynamics, 7 Key follow, 8
-//! Release, 9 Mechanics, 10.. the Workshop tier, 40.. the Key/Vel pairs.
+//! Inside an excited-string block: 0-3 the String row, 4 the exciter
+//! type, 6 Dynamics, 7 Key follow, 8 Release, 9 Mechanics, 10.. the
+//! Workshop tier, 40.. the Key/Vel pairs. Every exciter type has its own
+//! pair of knob ids in the Workshop range (20-31), so automation bound to
+//! Protrusion never turns into Hardness when the exciter changes; the
+//! pane shows whichever pair is active.
 
 /// One parameter, in the unit the knob shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,9 +33,91 @@ pub struct ParamSpec {
     pub unit: &'static str,
     /// Knob travel is logarithmic in the value.
     pub log: bool,
+    /// A choice (a pill row): integer values `min..=max`, one label each.
+    pub labels: &'static [&'static str],
+}
+
+impl ParamSpec {
+    const fn knob(
+        id: u32,
+        name: &'static str,
+        range: (f64, f64),
+        default: f64,
+        unit: &'static str,
+        log: bool,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            min: range.0,
+            max: range.1,
+            default,
+            unit,
+            log,
+            labels: &[],
+        }
+    }
+
+    const fn choice(
+        id: u32,
+        name: &'static str,
+        labels: &'static [&'static str],
+        default: f64,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            min: 0.0,
+            max: labels.len() as f64 - 1.0,
+            default,
+            unit: "",
+            log: false,
+            labels,
+        }
+    }
+
+    /// A Key/Vel slider: -1..1, shown as a percentage. Its stored value
+    /// counts only once it is detached from its macro (see `key_vel`).
+    const fn slider(id: u32, name: &'static str) -> Self {
+        Self::knob(id, name, (-1.0, 1.0), 0.0, "%", false)
+    }
+
+    pub fn is_choice(&self) -> bool {
+        !self.labels.is_empty()
+    }
+
+    /// The label of a choice's value (rounded to its step).
+    pub fn label(&self, value: f64) -> Option<&'static str> {
+        if !value.is_finite() {
+            return None;
+        }
+        let i = value.round().clamp(self.min, self.max) as usize;
+        self.labels.get(i).copied()
+    }
 }
 
 pub const OUTPUT: u32 = 0;
+/// The engine tier (plan 23): Eco plays the cheap exciters (raised-cosine
+/// pluck, commuted hammer, table bow) on strings without their second
+/// polarisation; High the physical exciters on both polarisations.
+pub const TIER: u32 = 1;
+pub const TIER_LABELS: &[&str] = &["Eco", "High"];
+/// First id of the global strip's Workshop tier.
+pub const GLOBAL_WORKSHOP: u32 = 20;
+/// The CPU budget: ns of audio-thread time per host sample at 48 kHz
+/// (plan 21.1), the same share of a core at any host rate.
+pub const BUDGET: u32 = GLOBAL_WORKSHOP;
+
+/// Vibrato (plan 17F), instrument-wide: rate, peak depth, how long after
+/// note-on it starts and how long it takes to reach full depth, how much
+/// of the depth the mod wheel controls, and per-note random deviation.
+pub const VIB_RATE: u32 = 100;
+pub const VIB_DEPTH: u32 = 101;
+pub const VIB_DELAY: u32 = 102;
+pub const VIB_ATTACK: u32 = 103;
+pub const VIB_MOD: u32 = 104;
+pub const VIB_ERROR: u32 = 105;
+
 /// First excited string's block (slot 0).
 pub const STRING_0: u32 = 1000;
 pub const TUNING: u32 = STRING_0;
@@ -41,107 +125,233 @@ pub const DAMPING: u32 = STRING_0 + 1;
 pub const BRIGHTNESS: u32 = STRING_0 + 2;
 /// A knob position 0..1, not B itself: see [`stiffness_from_knob`].
 pub const STIFFNESS: u32 = STRING_0 + 3;
-pub const PROTRUSION: u32 = STRING_0 + 4;
-pub const PICK_STIFFNESS: u32 = STRING_0 + 5;
 pub const DYNAMICS: u32 = STRING_0 + 6;
-/// Reserved: Key follow is fixed at 0 in phase 1.
+/// *Key follow* (plan 13): the macro driving the Key sliders' bundle.
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
+/// Upward (and downward) range of the channel pitch bend, semitones.
+pub const BEND_RANGE: u32 = STRING_0 + 12;
+/// *Sustain* (a pill; the CC64 pedal does the same): released notes keep
+/// their dampers up.
+pub const SUSTAIN: u32 = STRING_0 + 5;
+pub const SUSTAIN_LABELS: &[&str] = &["Off", "On"];
+/// The damper (plan 17B): Gated (pressed on note-off) or Mute (always
+/// resting on the string); *Release* sets its mass and landing speed
+/// together; its felt's stiffness and loss are Workshop knobs.
+pub const DAMPER_MODE: u32 = STRING_0 + 15;
+pub const DAMPER_MODE_LABELS: &[&str] = &["Gated", "Mute"];
+pub const DAMPER_STIFFNESS: u32 = STRING_0 + 16;
+pub const DAMPER_DAMPING: u32 = STRING_0 + 17;
+/// The exciter type: see [`EXCITER_LABELS`].
+pub const EXCITER: u32 = STRING_0 + 4;
+pub const EXCITER_LABELS: &[&str] = &["Pick", "Finger", "Hammer", "Bow"];
+/// The pick's knob pair (Workshop range, see the module doc).
+pub const PROTRUSION: u32 = STRING_0 + 20;
+pub const PICK_STIFFNESS: u32 = STRING_0 + 21;
+/// The finger's pair: how far the fingertip pushes the string before it
+/// rolls off, and the flesh's spring.
+pub const FINGER_DEPTH: u32 = STRING_0 + 22;
+pub const FINGER_STIFFNESS: u32 = STRING_0 + 23;
+/// The hammer's pair, *Hardness* (force at 1 mm of felt) and the head's
+/// mass at A4 (the voicing law scales it across the keys), then its
+/// Workshop knobs.
+pub const HARDNESS: u32 = STRING_0 + 24;
+pub const HAMMER_MASS: u32 = STRING_0 + 25;
+pub const FELT: u32 = STRING_0 + 26;
+/// *Rest* (plan 17G): see [`REST_LABELS`].
+pub const REST: u32 = STRING_0 + 27;
+pub const REST_LABELS: &[&str] = &["Piano", "Dulcimer"];
+/// The dulcimer handle spring's period (plan 17G's *Bounce rate*).
+pub const BOUNCE: u32 = STRING_0 + 28;
+/// The bow's pair: *Bow force* is Schelleng-relative (plan 19.6: 0..1
+/// across the playable window at the bowing point), *Bow speed* in m/s
+/// at v100.
+pub const BOW_FORCE: u32 = STRING_0 + 30;
+pub const BOW_SPEED: u32 = STRING_0 + 31;
+/// *Stroke* (plan 19.16) for the pick and finger: Rest (toward the
+/// soundboard, 20 % into the second polarisation) or Free (55 %).
+pub const STROKE: u32 = STRING_0 + 32;
+pub const STROKE_LABELS: &[&str] = &["Rest", "Free"];
+
+/// The Key/Vel sliders (plan 17E, 19.8): `KEY_VEL + 2 i` is pair i's Key
+/// slider, `+ 2 i + 1` its Vel slider, each -1..1 (shown as +-100 %).
+pub const KEY_VEL: u32 = STRING_0 + 40;
+/// What each pair scales, and its decade span D (plan 17E: a slider s
+/// scales the value by 10^(s D x), x the key's or velocity's normalised
+/// distance from C4 / v100).
+pub const KEY_VEL_PAIRS: &[(&str, f64)] = &[
+    ("Protrusion", 0.5),
+    ("Pick stiffness", 0.5),
+    ("Hammer mass", 0.5),
+    ("Hardness", 1.5),
+    ("Bow force", 0.6),
+    ("Bow speed", 0.6),
+    ("Position", 0.3),
+    ("Damper mass", 0.5),
+    ("Damper position", 0.3),
+    ("Damping", 0.5),
+    ("Brightness", 0.3),
+];
+/// The pairs by role (indices into [`KEY_VEL_PAIRS`]).
+pub mod kv {
+    pub const PROTRUSION: usize = 0;
+    pub const PICK_STIFFNESS: usize = 1;
+    pub const HAMMER_MASS: usize = 2;
+    pub const HARDNESS: usize = 3;
+    pub const BOW_FORCE: usize = 4;
+    pub const BOW_SPEED: usize = 5;
+    pub const POSITION: usize = 6;
+    pub const DAMPER_MASS: usize = 7;
+    pub const DAMPER_POSITION: usize = 8;
+    pub const DAMPING: usize = 9;
+    pub const BRIGHTNESS: usize = 10;
+    pub const COUNT: usize = 11;
+}
+
+/// Where each exciter touches the string, and the damper: a distance from
+/// the bridge in cm on the A4 string (the drawn string), and a *Fix. Pos*
+/// pin (plan 17D): Absolute keeps that distance on every key (clamped to
+/// 0.05..0.45 of the string), Relative keeps its fraction of the string.
+/// Exciter e's pair is `POSITION + 2 e` (cm) and `+ 2 e + 1` (pin), the
+/// damper's `DAMPER_POSITION` and `+ 1`.
+pub const POSITION: u32 = STRING_0 + 62;
+pub const DAMPER_POSITION: u32 = STRING_0 + 70;
+pub const PIN_LABELS: &[&str] = &["Relative", "Absolute"];
 
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
 pub const PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        id: TUNING,
-        name: "Tuning",
-        min: -24.0,
-        max: 24.0,
-        default: 0.0,
-        unit: "st",
-        log: false,
-    },
-    ParamSpec {
-        id: DAMPING,
-        name: "Damping",
-        min: 0.2,
-        max: 30.0,
-        default: 4.0,
-        unit: "s",
-        log: true,
-    },
-    ParamSpec {
-        id: BRIGHTNESS,
-        name: "Brightness",
-        min: 0.0,
-        max: 1.0,
-        default: 0.6,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: STIFFNESS,
-        name: "Stiffness",
-        min: 0.0,
-        max: 1.0,
-        default: STIFFNESS_DEFAULT_KNOB,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: PROTRUSION,
-        name: "Protrusion",
-        min: 0.5,
-        max: 6.0,
-        default: 2.0,
-        unit: "mm",
-        log: false,
-    },
-    ParamSpec {
-        id: PICK_STIFFNESS,
-        name: "Pick stiffness",
-        min: 200.0,
-        max: 5_000.0,
-        default: 1_500.0,
-        unit: "N/m",
-        log: true,
-    },
-    ParamSpec {
-        id: DYNAMICS,
-        name: "Dynamics",
-        min: 0.0,
-        max: 1.0,
-        default: 0.6,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: RELEASE,
-        name: "Release",
-        min: 0.0,
-        max: 1.0,
-        default: 0.5,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: MECHANICS,
-        name: "Mechanics",
-        min: 0.0,
-        max: 1.0,
-        default: 0.25,
-        unit: "",
-        log: false,
-    },
-    ParamSpec {
-        id: OUTPUT,
-        name: "Output",
-        min: -24.0,
-        max: 12.0,
-        default: 0.0,
-        unit: "dB",
-        log: false,
-    },
+    ParamSpec::knob(TUNING, "Tuning", (-24.0, 24.0), 0.0, "st", false),
+    ParamSpec::knob(DAMPING, "Damping", (0.2, 30.0), 4.0, "s", true),
+    ParamSpec::knob(BRIGHTNESS, "Brightness", (0.0, 1.0), 0.6, "", false),
+    ParamSpec::knob(
+        STIFFNESS,
+        "Stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::choice(EXCITER, "Exciter", EXCITER_LABELS, 0.0),
+    ParamSpec::knob(DYNAMICS, "Dynamics", (0.0, 1.0), 0.6, "", false),
+    ParamSpec::knob(RELEASE, "Release", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::knob(MECHANICS, "Mechanics", (0.0, 1.0), 0.25, "", false),
+    ParamSpec::knob(PROTRUSION, "Protrusion", (0.5, 6.0), 2.0, "mm", false),
+    ParamSpec::knob(
+        PICK_STIFFNESS,
+        "Pick stiffness",
+        (200.0, 5_000.0),
+        crate::defaults::PICK_STIFFNESS_N_PER_M,
+        "N/m",
+        true,
+    ),
+    ParamSpec::knob(FINGER_DEPTH, "Finger depth", (0.5, 6.0), 3.0, "mm", false),
+    ParamSpec::knob(
+        FINGER_STIFFNESS,
+        "Finger stiffness",
+        (50.0, 1_000.0),
+        700.0,
+        "N/m",
+        true,
+    ),
+    ParamSpec::knob(HARDNESS, "Hardness", (20.0, 400.0), 80.0, "N", true),
+    ParamSpec::knob(HAMMER_MASS, "Hammer mass", (2.0, 20.0), 6.0, "g", true),
+    ParamSpec::knob(FELT, "Felt", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::choice(REST, "Rest", REST_LABELS, 0.0),
+    ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
+    ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
+    ParamSpec::choice(STROKE, "Stroke", STROKE_LABELS, 0.0),
+    ParamSpec::knob(KEY_FOLLOW, "Key follow", (0.0, 1.0), 0.4, "", false),
+    ParamSpec::knob(POSITION, "Pick position", (1.0, 17.5), 6.0, "cm", false),
+    ParamSpec::choice(POSITION + 1, "Pick pin", PIN_LABELS, 1.0),
+    ParamSpec::knob(
+        POSITION + 2,
+        "Finger position",
+        (1.0, 17.5),
+        6.0,
+        "cm",
+        false,
+    ),
+    ParamSpec::choice(POSITION + 3, "Finger pin", PIN_LABELS, 1.0),
+    ParamSpec::knob(
+        POSITION + 4,
+        "Hammer position",
+        (1.0, 17.5),
+        4.375,
+        "cm",
+        false,
+    ),
+    ParamSpec::choice(POSITION + 5, "Hammer pin", PIN_LABELS, 0.0),
+    ParamSpec::knob(POSITION + 6, "Bow position", (1.0, 17.5), 8.75, "cm", false),
+    ParamSpec::choice(POSITION + 7, "Bow pin", PIN_LABELS, 0.0),
+    ParamSpec::knob(
+        DAMPER_POSITION,
+        "Damper position",
+        (1.0, 17.5),
+        3.5,
+        "cm",
+        false,
+    ),
+    ParamSpec::choice(DAMPER_POSITION + 1, "Damper pin", PIN_LABELS, 0.0),
+    ParamSpec::slider(KEY_VEL, "Protrusion key"),
+    ParamSpec::slider(KEY_VEL + 1, "Protrusion vel"),
+    ParamSpec::slider(KEY_VEL + 2, "Pick stiffness key"),
+    ParamSpec::slider(KEY_VEL + 3, "Pick stiffness vel"),
+    ParamSpec::slider(KEY_VEL + 4, "Hammer mass key"),
+    ParamSpec::slider(KEY_VEL + 5, "Hammer mass vel"),
+    ParamSpec::slider(KEY_VEL + 6, "Hardness key"),
+    ParamSpec::slider(KEY_VEL + 7, "Hardness vel"),
+    ParamSpec::slider(KEY_VEL + 8, "Bow force key"),
+    ParamSpec::slider(KEY_VEL + 9, "Bow force vel"),
+    ParamSpec::slider(KEY_VEL + 10, "Bow speed key"),
+    ParamSpec::slider(KEY_VEL + 11, "Bow speed vel"),
+    ParamSpec::slider(KEY_VEL + 12, "Position key"),
+    ParamSpec::slider(KEY_VEL + 13, "Position vel"),
+    ParamSpec::slider(KEY_VEL + 14, "Damper mass key"),
+    ParamSpec::slider(KEY_VEL + 15, "Damper mass vel"),
+    ParamSpec::slider(KEY_VEL + 16, "Damper position key"),
+    ParamSpec::slider(KEY_VEL + 17, "Damper position vel"),
+    ParamSpec::slider(KEY_VEL + 18, "Damping key"),
+    ParamSpec::slider(KEY_VEL + 19, "Damping vel"),
+    ParamSpec::slider(KEY_VEL + 20, "Brightness key"),
+    ParamSpec::slider(KEY_VEL + 21, "Brightness vel"),
+    ParamSpec::choice(SUSTAIN, "Sustain", SUSTAIN_LABELS, 0.0),
+    ParamSpec::choice(DAMPER_MODE, "Damper", DAMPER_MODE_LABELS, 0.0),
+    ParamSpec::knob(
+        DAMPER_STIFFNESS,
+        "Damper stiffness",
+        (1e3, 1e5),
+        1e4,
+        "N/m",
+        true,
+    ),
+    ParamSpec::knob(
+        DAMPER_DAMPING,
+        "Damper damping",
+        (0.1, 20.0),
+        10.0,
+        "s/m",
+        true,
+    ),
+    ParamSpec::knob(BEND_RANGE, "Bend range", (0.0, 12.0), 2.0, "st", false),
+    ParamSpec::knob(VIB_RATE, "Vib rate", (0.5, 12.0), 5.5, "Hz", true),
+    ParamSpec::knob(VIB_DEPTH, "Vib depth", (0.0, 100.0), 0.0, "ct", false),
+    ParamSpec::knob(VIB_DELAY, "Vib delay", (0.0, 2.0), 0.3, "s", false),
+    ParamSpec::knob(VIB_ATTACK, "Vib attack", (0.0, 2.0), 0.4, "s", false),
+    ParamSpec::knob(VIB_MOD, "Vib mod wheel", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::knob(VIB_ERROR, "Vib error", (0.0, 1.0), 0.2, "", false),
+    ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
+    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
+    ParamSpec::knob(
+        BUDGET,
+        "Budget",
+        (300.0, 6_000.0),
+        crate::cost::DEFAULT_BUDGET_NS_AT_48K,
+        "ns",
+        true,
+    ),
 ];
 
 /// The Stiffness knob's (inharmonicity B at A4) default position and the
@@ -172,6 +382,12 @@ pub fn stiffness_to_knob(b: f64) -> f64 {
     ((b / STIFFNESS_DEFAULT_B).ln() / span + STIFFNESS_DEFAULT_KNOB).clamp(0.0, 1.0)
 }
 
+/// Which Key/Vel slider `id` is: (pair, is the Vel slider).
+pub fn key_vel(id: u32) -> Option<(usize, bool)> {
+    let offset = id.checked_sub(KEY_VEL)? as usize;
+    (offset < 2 * kv::COUNT).then_some((offset / 2, offset % 2 == 1))
+}
+
 /// Index of `id` in [`PARAMS`].
 pub fn index_of(id: u32) -> Option<usize> {
     PARAMS.iter().position(|p| p.id == id)
@@ -179,6 +395,16 @@ pub fn index_of(id: u32) -> Option<usize> {
 
 pub fn spec(id: u32) -> Option<&'static ParamSpec> {
     PARAMS.iter().find(|p| p.id == id)
+}
+
+/// Clamps `value` into `spec`'s range, rounding a choice to its step;
+/// `None` for a non-finite value.
+pub fn sanitize(spec: &ParamSpec, value: f64) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let v = value.clamp(spec.min, spec.max);
+    Some(if spec.is_choice() { v.round() } else { v })
 }
 
 /// Values for every parameter, indexed like [`PARAMS`].
@@ -196,11 +422,12 @@ impl ParamValues {
         index_of(id).map_or(0.0, |i| self.0[i])
     }
 
-    /// Sets `id`, clamped to its range; non-finite values are ignored.
+    /// Sets `id`, clamped to its range (a choice rounded to its step);
+    /// non-finite values are ignored.
     pub fn set(&mut self, id: u32, value: f64) {
         if let Some(i) = index_of(id) {
-            if value.is_finite() {
-                self.0[i] = value.clamp(PARAMS[i].min, PARAMS[i].max);
+            if let Some(v) = sanitize(&PARAMS[i], value) {
+                self.0[i] = v;
             }
         }
     }
@@ -215,6 +442,11 @@ mod tests {
         for (i, p) in PARAMS.iter().enumerate() {
             assert!(p.min <= p.default && p.default <= p.max, "{}", p.name);
             assert!(PARAMS[i + 1..].iter().all(|q| q.id != p.id), "{}", p.name);
+            assert!(
+                PARAMS[i + 1..].iter().all(|q| q.name != p.name),
+                "{}",
+                p.name
+            );
         }
         let mut v = ParamValues::default();
         v.set(DAMPING, 1e9);

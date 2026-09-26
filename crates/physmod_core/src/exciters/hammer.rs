@@ -15,7 +15,30 @@ pub struct HammerParams {
     /// *Felt* 0 (hard) .. 1 (soft): alpha 2..3.5 and the Hunt-Crossley
     /// damping 0.05..0.5 s/m (plan 19.10).
     pub felt: f64,
+    /// Where the head goes after the strike (plan 17G, the *Rest* pill).
+    pub rest: HammerRest,
 }
+
+/// *Rest* (plan 17G): what holds the hammer head after it strikes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HammerRest {
+    /// A piano action: the head flies free and falls away, one strike.
+    Piano,
+    /// A dulcimer hammer: the head hangs on the handle's spring, resting
+    /// [`DULCIMER_REST_GAP`] below the string, so a strike rebounds and
+    /// swings back — bounces that die away.
+    /// `period` is the spring's period (s), the *Bounce rate*.
+    Dulcimer { period: f64 },
+}
+
+/// Where a dulcimer head hangs, this far below the string (plan 17G),
+/// its sag under gravity included: close, as a player's loose wrist holds
+/// it, so an ordinary strike (0.35 m/s at v100) swings back to the string.
+/// At the old 10 mm (less the sag) only a 3 m/s strike ever returned, and
+/// at instrument speeds the Rest pill did nothing.
+pub const DULCIMER_REST_GAP: f64 = 0.0015;
+/// The handle spring's damping ratio: a few bounces, not a buzz.
+const HANDLE_DAMPING_RATIO: f64 = 0.04;
 
 impl HammerParams {
     pub fn alpha(&self) -> f64 {
@@ -40,6 +63,20 @@ impl HammerParams {
             .powf(1.0 / (a + 1.0));
         2.94 * eta_max / self.velocity.max(1e-6)
     }
+
+    /// The Eco pulse's length (s), clamped to what a sampled half-sine
+    /// can show.
+    fn pulse_duration(&self) -> f64 {
+        self.rigid_contact_time().clamp(2e-4, 8e-3)
+    }
+
+    /// Peak force of that half-sine pulse (N): the strike's momentum
+    /// change over its contact time. A size for things that follow the
+    /// strike (the Mechanics knock), not the physical hammer's force.
+    pub fn peak_force(&self) -> f64 {
+        let impulse = self.mass * self.velocity * (1.0 + RESTITUTION);
+        impulse * std::f64::consts::PI / (2.0 * self.pulse_duration())
+    }
 }
 
 /// A free mass thrown at the string from below, one-sided contact. After
@@ -51,26 +88,48 @@ pub struct Hammer {
     y: f64,
     y_prev: f64,
     contact: Collision,
+    /// Dulcimer handle spring: angular frequency (0 = a piano's free
+    /// head) and the head's equilibrium (its rest, sag included).
+    omega: f64,
+    equilibrium: f64,
     struck: bool,
+    impacts: u32,
+    was_touching: bool,
+    age: f64,
     active: bool,
 }
 
 /// How far below the string a hammer starts (m).
 const START_GAP: f64 = 2e-4;
-/// A hammer this far below the string after its strike is gone.
+/// A piano hammer this far below the string after its strike is gone.
 const RETIRE_GAP: f64 = 5e-3;
+/// A dulcimer head whose swing falls this far short of the string is
+/// done bouncing (m).
+const BOUNCE_MARGIN: f64 = 2e-4;
+/// A bouncing head is retired after this long whatever it does (s).
+const MAX_BOUNCE_S: f64 = 3.0;
 
 impl Hammer {
     pub fn new(p: &HammerParams, k: f64) -> Self {
         let y = -START_GAP;
         let mut contact = Collision::new(p.stiffness(), p.alpha(), p.hunt_crossley());
         contact.start(y, y - p.velocity * k);
+        let omega = match p.rest {
+            HammerRest::Piano => 0.0,
+            HammerRest::Dulcimer { period } => 2.0 * std::f64::consts::PI / period.max(0.01),
+        };
+        let equilibrium = if omega > 0.0 { -DULCIMER_REST_GAP } else { 0.0 };
         Self {
             mass: p.mass,
             y,
             y_prev: y - p.velocity * k,
             contact,
+            omega,
+            equilibrium,
             struck: false,
+            impacts: 0,
+            was_touching: false,
+            age: 0.0,
             active: true,
         }
     }
@@ -79,27 +138,60 @@ impl Hammer {
         self.active
     }
 
+    /// Separate contacts so far (one for a piano hammer; a dulcimer
+    /// head's bounces each count).
+    pub fn impacts(&self) -> u32 {
+        self.impacts
+    }
+
     /// One sample; returns the force on the string (N, upward).
     pub fn step(&mut self, port: &ContactPort, k: f64) -> f64 {
         if !self.active {
             return 0.0;
         }
-        let y_free = 2.0 * self.y - self.y_prev;
+        // The handle spring, its damping and gravity act on the head
+        // explicitly (omega k << 1): an external force, so the contact
+        // solve's energy balance with the string is untouched.
+        let v = (self.y - self.y_prev) / k;
+        let handle = if self.omega > 0.0 {
+            let w = self.omega;
+            -w * w * (self.y - self.equilibrium) - 2.0 * HANDLE_DAMPING_RATIO * w * v
+        } else {
+            0.0
+        };
+        let y_free = 2.0 * self.y - self.y_prev + k * k * handle;
         let hammer_compliance = k * k / self.mass;
         let f = self.contact.step(
             y_free - port.u_free,
             hammer_compliance + port.zeta_u,
             1.0,
             k,
+            port.centred,
         );
         let y_next = y_free - hammer_compliance * f;
         self.y_prev = self.y;
         self.y = y_next;
-        if f > 0.0 {
-            self.struck = true;
+        self.age += k;
+        let touching = f > 0.0;
+        if touching && !self.was_touching {
+            self.impacts += 1;
         }
-        if self.struck && self.y < port.u_now - RETIRE_GAP && self.y < self.y_prev {
-            self.active = false;
+        self.was_touching = touching;
+        self.struck |= touching;
+        if !self.struck || touching {
+            return f;
+        }
+        if self.omega == 0.0 {
+            if self.y < port.u_now - RETIRE_GAP && self.y < self.y_prev {
+                self.active = false;
+            }
+        } else {
+            // The swing about equilibrium no longer reaches the string.
+            let v = (self.y - self.y_prev) / k;
+            let swing = ((self.y - self.equilibrium).powi(2) + (v / self.omega).powi(2)).sqrt();
+            if self.equilibrium + swing < port.u_now - BOUNCE_MARGIN || self.age > MAX_BOUNCE_S {
+                self.active = false;
+            }
         }
         f
     }
@@ -127,11 +219,9 @@ const RESTITUTION: f64 = 0.5;
 
 impl CommutedHammer {
     pub fn new(p: &HammerParams) -> Self {
-        let duration = p.rigid_contact_time().clamp(2e-4, 8e-3);
-        let impulse = p.mass * p.velocity * (1.0 + RESTITUTION);
         Self {
-            duration,
-            peak: impulse * std::f64::consts::PI / (2.0 * duration),
+            duration: p.pulse_duration(),
+            peak: p.peak_force(),
             t: 0.0,
         }
     }
@@ -166,6 +256,7 @@ mod tests {
                 velocity: 2.0,
                 force_at_1mm: 60.0,
                 felt: 0.5,
+                rest: HammerRest::Piano,
             };
             let mut h = Hammer::new(&p, k);
             h.contact.hunt_crossley = felt_damping;
@@ -184,6 +275,7 @@ mod tests {
                     zeta_u: k * k / m,
                     v_free: 0.0,
                     zeta_v: 0.0,
+                    centred: true,
                 };
                 let f = h.step(&port, k);
                 let u_next = u_free + k * k / m * f;

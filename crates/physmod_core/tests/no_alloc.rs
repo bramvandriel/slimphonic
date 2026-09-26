@@ -55,6 +55,8 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
         exciter,
         position: 0.15,
         secondary_share: 0.1,
+        secondary: true,
+        damper: None,
     }
 }
 
@@ -179,6 +181,41 @@ fn test_13_instrument_path_does_not_allocate() {
         if block == 80 {
             inst.note_on(62, 0.9, 10);
             inst.note_off(62, 200);
+        }
+        // Every exciter on both tiers, a held bow following its knobs.
+        if block == 90 {
+            inst.set_param_at(params::EXCITER, 3.0, 0);
+            inst.note_on(55, 0.7, 5);
+        }
+        if (91..120).contains(&block) {
+            inst.set_param_at(params::BOW_FORCE, (block - 90) as f64 / 30.0, 7);
+            inst.set_param_at(params::VIB_DEPTH, 40.0, 0);
+            inst.set_param_at(params::TUNING, (block - 90) as f64 / 10.0, 30);
+            inst.pitch_bend((block as f64 - 105.0) / 15.0, 11);
+            inst.mod_wheel(0.5, 12);
+        }
+        if block == 120 {
+            inst.set_param_at(params::EXCITER, 2.0, 0);
+            inst.set_param_at(params::REST, 1.0, 0);
+            inst.note_on(48, 0.9, 0);
+        }
+        // Dampers: sustained releases, the pedal lifting, a Mute note.
+        if block == 130 {
+            inst.sustain_pedal(true, 0);
+            inst.note_off(48, 3);
+            inst.note_off(55, 4);
+        }
+        if block == 135 {
+            inst.sustain_pedal(false, 9);
+            inst.set_param_at(params::DAMPER_MODE, 1.0, 20);
+            inst.note_on(66, 0.6, 21);
+        }
+        if block == 140 {
+            inst.set_param_at(params::TIER, 0.0, 0);
+            for exciter in 0..4 {
+                inst.set_param_at(params::EXCITER, exciter as f64, 10 * exciter);
+                inst.note_on(70 + exciter as u8, 0.8, 10 * exciter + 1);
+            }
         }
         inst.process(&mut l, &mut r);
     }

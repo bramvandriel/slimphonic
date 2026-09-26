@@ -34,11 +34,11 @@ pub struct PluginReadouts {
     recorder_overrun_count: AtomicU32,
     recorder_pre_roll_seconds: AtomicF32,
     luthier_present: AtomicBool,
-    luthier_voices: AtomicU32,
-    luthier_max_voices: AtomicU32,
     luthier_budget_used_ns: AtomicF32,
     luthier_budget_ns: AtomicF32,
-    luthier_events_dropped: AtomicU32,
+    /// `LuthierReadout`'s counts, in `LuthierReadout::counts` order.
+    luthier_counts: [AtomicU32; LUTHIER_COUNTS],
+    luthier_key_vel_share: [AtomicF32; LUTHIER_KEY_VEL_SLIDERS],
     /// Set by the audio thread when the plugin pushed a parameter event
     /// of its own (a knob dragged in its native GUI); the GUI's parameter
     /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
@@ -74,15 +74,47 @@ impl AtomicF32Opt {
     }
 }
 
-/// Slim Luthier's engine readouts as its panel shows them — the subset
-/// of `clap_abi::ClapLuthierReadouts` the panel draws.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Slim Luthier's engine readouts as its panel shows them — mirrors
+/// `clap_abi::ClapLuthierReadouts`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LuthierReadout {
     pub voices: u32,
-    pub max_voices: u32,
+    /// How many voices of the current patch the CPU budget holds.
+    pub voice_cap: u32,
     pub budget_used_ns: f32,
     pub budget_ns: f32,
     pub events_dropped: u32,
+    /// Voices the energy guard faded out.
+    pub runaway_voices: u32,
+    /// Whole-network resets (a non-finite value reached the bridge).
+    pub network_resets: u32,
+    /// Notes the FDTD grid couldn't resolve, played on the waveguide.
+    pub fdtd_fallbacks: u32,
+    /// Stolen voices cut short instead of faded.
+    pub hard_cuts: u32,
+    /// Key/Vel sliders detached from their macro, bit `k` for the `k`th.
+    pub key_vel_detached: u32,
+    /// Each Key/Vel slider's macro share (what it reads while attached;
+    /// setting it reattaches it).
+    pub key_vel_share: [f32; LUTHIER_KEY_VEL_SLIDERS],
+}
+
+pub const LUTHIER_KEY_VEL_SLIDERS: usize = clap_abi::CLAP_LUTHIER_KEY_VEL_SLIDERS;
+const LUTHIER_COUNTS: usize = 8;
+
+impl LuthierReadout {
+    fn counts(&self) -> [u32; LUTHIER_COUNTS] {
+        [
+            self.voices,
+            self.voice_cap,
+            self.events_dropped,
+            self.runaway_voices,
+            self.network_resets,
+            self.fdtd_fallbacks,
+            self.hard_cuts,
+            self.key_vel_detached,
+        ]
+    }
 }
 
 /// The Recorder's status as the GUI reads it — mirrors
@@ -177,25 +209,34 @@ impl PluginReadouts {
         if !self.luthier_present.load(Ordering::Acquire) {
             return None;
         }
+        let [voices, voice_cap, events_dropped, runaway_voices, network_resets, fdtd_fallbacks, hard_cuts, key_vel_detached] =
+            std::array::from_fn(|i| self.luthier_counts[i].load(Ordering::Relaxed));
         Some(LuthierReadout {
-            voices: self.luthier_voices.load(Ordering::Relaxed),
-            max_voices: self.luthier_max_voices.load(Ordering::Relaxed),
+            voices,
+            voice_cap,
             budget_used_ns: self.luthier_budget_used_ns.get(),
             budget_ns: self.luthier_budget_ns.get(),
-            events_dropped: self.luthier_events_dropped.load(Ordering::Relaxed),
+            events_dropped,
+            runaway_voices,
+            network_resets,
+            fdtd_fallbacks,
+            hard_cuts,
+            key_vel_detached,
+            key_vel_share: std::array::from_fn(|k| self.luthier_key_vel_share[k].get()),
         })
     }
 
     pub fn set_luthier(&self, r: Option<LuthierReadout>) {
         match r {
             Some(r) => {
-                self.luthier_voices.store(r.voices, Ordering::Relaxed);
-                self.luthier_max_voices
-                    .store(r.max_voices, Ordering::Relaxed);
+                for (atomic, count) in self.luthier_counts.iter().zip(r.counts()) {
+                    atomic.store(count, Ordering::Relaxed);
+                }
                 self.luthier_budget_used_ns.set(r.budget_used_ns);
                 self.luthier_budget_ns.set(r.budget_ns);
-                self.luthier_events_dropped
-                    .store(r.events_dropped, Ordering::Relaxed);
+                for (atomic, share) in self.luthier_key_vel_share.iter().zip(r.key_vel_share) {
+                    atomic.set(share);
+                }
                 self.luthier_present.store(true, Ordering::Release);
             }
             None => self.luthier_present.store(false, Ordering::Release),

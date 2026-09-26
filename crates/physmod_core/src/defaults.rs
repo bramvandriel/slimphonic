@@ -3,7 +3,7 @@
 //! agree on what "default" means.
 
 use crate::engine::MAX_STRINGS;
-use crate::exciters::hammer::HammerParams;
+use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
 use crate::units;
@@ -15,8 +15,25 @@ pub const STIFFNESS_SLOPE: f64 = 0.9;
 pub const DAMPING_T60_S: f64 = 4.0;
 pub const BRIGHTNESS: f64 = 0.6;
 pub const BEND_RANGE_ST: f64 = 2.0;
-/// Hammer mass at A4 (kg); m_h(f0) = m_A4 (440 / f0)^0.3.
+/// Hammer mass at A4 (kg).
 pub const HAMMER_MASS_A4_KG: f64 = 0.006;
+/// The instrument's hammer across the keys, measured by test 3 (plan
+/// 4.2 proposed m_A4 (440 / f0)^0.3, which left the treble 8 dB under the
+/// middle): an almost constant mass (slope -0.1) and felt that hardens
+/// toward the treble, F_1mm (f0 / 440)^1, as a voicer hardens it, bring
+/// MIDI 36..96 to 4.4 dB. The rest is a one-octave dip (MIDI 71..79)
+/// that no hardness, felt or mass law moved but the strike position
+/// does: the contact against the reflection from the bridge, not the
+/// head; the Key follow macro is the knob for it.
+pub const HAMMER_MASS_SLOPE: f64 = -0.1;
+pub const HAMMER_HARDNESS_SLOPE: f64 = 1.0;
+/// The instrument's strike speed at v100 (m/s): sized so a hammered note
+/// sits near a plucked one's level rather than 12 dB above it.
+pub const HAMMER_SPEED_V100: f64 = 0.35;
+/// The bow's speed across the keys, (f0 / 440)^0.45 (test 3): the
+/// string impedance's f0^-0.3 in the bridge force, plus the node's
+/// low modes loading the bass notes.
+pub const BOW_SPEED_SLOPE: f64 = 0.45;
 /// *Hardness* default: force at 1 mm, N (log knob 20..400, mid ~90).
 pub const HAMMER_F1MM_N: f64 = 80.0;
 pub const HAMMER_FELT: f64 = 0.5;
@@ -24,9 +41,28 @@ pub const HAMMER_FELT: f64 = 0.5;
 pub const PROTRUSION_A4_M: f64 = 0.002;
 /// The pick's voicing law exponent (plan 4.2 proposed 0.5). Measured by
 /// test 3 on the waveguide pluck: 0.5 left the bass 7.5 dB louder than
-/// the treble in bridge-force RMS, 0.3 keeps MIDI 36..96 within 2.4 dB.
-pub const PROTRUSION_SLOPE: f64 = 0.3;
-pub const PICK_STIFFNESS_N_PER_M: f64 = 1500.0;
+/// the treble in bridge-force RMS; 0.18 with `release_compensation` keeps
+/// MIDI 36..96 within 2.4 dB.
+/// (Phase 1 had 0.3 while its pick contact chattered, which lifted the
+/// treble.)
+pub const PROTRUSION_SLOPE: f64 = 0.18;
+/// A voicer's compensation for how long a pick takes to let go, against
+/// the string's period: sqrt(1 + (1.25 f0 t_release)^2). A release lasting a
+/// good part of a short string's period throws less of its fundamental
+/// (the top octave fell ~5 dB at a 0.4 ms release, test 3), so the pick
+/// digs deeper there; below ~600 Hz it is within 1 dB of none.
+pub fn release_compensation(f0: f64, release_time: f64) -> f64 {
+    (1.0 + (1.25 * f0 * release_time).powi(2)).sqrt()
+}
+
+/// The finger's law runs the other way: with the pick's 0.3 the finger
+/// fell 1.9 dB per octave toward the treble (test 3), because its wide,
+/// soft pad rolls off a short string's fundamental; digging a little
+/// deeper up the neck (-0.25) evens it to 3.6 dB, the rest being the
+/// node's own key-to-key unevenness, which the soft pad feels more.
+pub const FINGER_DEPTH_SLOPE: f64 = -0.25;
+/// Init Pick stiffness (plan 18 said 1500; 1000 leans warmer, plan 23.1).
+pub const PICK_STIFFNESS_N_PER_M: f64 = 1000.0;
 /// Pick position (Init: 0.18 L).
 pub const PICK_POSITION: f64 = 0.18;
 /// Piano strike point ~1/8.
@@ -75,6 +111,7 @@ pub fn hammer(f0: f64, velocity: u8) -> HammerParams {
         velocity: hammer_velocity(velocity),
         force_at_1mm: HAMMER_F1MM_N,
         felt: HAMMER_FELT,
+        rest: HammerRest::Piano,
     }
 }
 
@@ -83,6 +120,7 @@ pub fn plectrum(f0: f64, velocity: u8) -> PlectrumParams {
         protrusion: PROTRUSION_A4_M * (440.0 / f0).powf(PROTRUSION_SLOPE),
         stiffness: PICK_STIFFNESS_N_PER_M,
         hand_velocity: pick_velocity(velocity),
+        finger: false,
     }
 }
 

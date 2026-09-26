@@ -25,6 +25,8 @@ pub fn single(
         exciter,
         position,
         secondary_share: 0.0,
+        secondary: true,
+        damper: None,
     }
 }
 

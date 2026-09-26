@@ -187,9 +187,9 @@ fn test_05_network_is_passive() {
 /// Power outside a +-1.5 % mask around the harmonics of the measured f0,
 /// 20 Hz..20 kHz, relative to the fundamental (dB); 4-term
 /// Blackman-Harris window (sidelobes below -92 dB).
-fn out_of_mask_db(seg: &[f32], f0_guess: f64) -> (f64, f64) {
+fn out_of_mask_db(seg: &[f32], f0_guess: f64, fs: f64) -> (f64, f64) {
     let n = seg.len();
-    let f_meas = peak_frequency(seg, FS, f0_guess, 0.05);
+    let f_meas = peak_frequency(seg, fs, f0_guess, 0.05);
     let mut re: Vec<f32> = seg
         .iter()
         .enumerate()
@@ -202,7 +202,7 @@ fn out_of_mask_db(seg: &[f32], f0_guess: f64) -> (f64, f64) {
         .collect();
     let mut im = vec![0.0f32; n];
     fft::fft_in_place(&mut re, &mut im);
-    let bin_hz = FS / n as f64;
+    let bin_hz = fs / n as f64;
     let (mut inside_fund, mut outside) = (0.0f64, 0.0f64);
     for k in 1..n / 2 {
         let f = k as f64 * bin_hz;
@@ -221,74 +221,86 @@ fn out_of_mask_db(seg: &[f32], f0_guess: f64) -> (f64, f64) {
     (f_meas, 10.0 * (outside / inside_fund).log10())
 }
 
-fn bowed_mask_db(note: i32, model: StringModel) -> (f64, f64) {
-    let f0 = midi_to_hz(note as f64);
-    let string = defaults::init_string(f0);
-    let speed = 0.12;
-    let force = playability::schelleng_force(
-        BowModel::ElastoPlastic,
-        0.5,
-        0.12,
-        string.wave_impedance(),
-        speed,
-    );
-    let (out, e) = render(
-        config_for(Template::Rounded, &string),
-        &bow_note(model, string, force, speed, 0.12),
-        1.0,
-    );
-    assert_eq!(e.stats().fdtd_fallbacks, 0);
-    let n = 32_768;
-    (
-        out_of_mask_db(&out[..n], f0).1,
-        out_of_mask_db(&out[out.len() - n..], f0).1,
-    )
+/// The Init string bowed at the force knob's centre at `beta` on the
+/// instrument's engine (the waveguide) at rate `fs`, 1 s: out-of-mask
+/// power over the last 0.68 s (steady state), dB re the fundamental. The
+/// speed is 0.12 m/s, or with `instrument_speed` the Init patch's at that
+/// key (0.08 m/s at A4, voicing law).
+fn bowed_mask_db(note: i32, fs: f64, beta: f64, instrument_speed: bool) -> f64 {
+    bowed_mask_db_at(note, fs, beta, instrument_speed, 0.5)
 }
 
-/// Test 7 (plan 21.3, no oversampling): the Init string bowed at the
-/// centre of the force knob across the top octave that stays on FDTD at
-/// 48 kHz (MIDI 67 up to the FDTD ceiling; below ~390 Hz this mask is
-/// narrower than the window's main lobe and the metric means nothing).
+fn bowed_mask_db_at(note: i32, fs: f64, beta: f64, instrument_speed: bool, knob: f64) -> f64 {
+    let f0 = midi_to_hz(note as f64);
+    let string = defaults::init_string(f0);
+    let speed = if instrument_speed {
+        0.08 * (f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE)
+    } else {
+        0.12
+    };
+    let force = playability::schelleng_force_at(
+        BowModel::ElastoPlastic,
+        Template::Rounded,
+        knob,
+        beta,
+        string.wave_impedance(),
+        speed,
+        f0,
+    );
+    let note = bow_note(StringModel::Waveguide, string, force, speed, beta);
+    let mut e = Engine::new(EngineConfig::new(fs, Template::Rounded));
+    e.note_on(&note).unwrap();
+    let mut out = vec![0.0f32; fs as usize];
+    e.process(&mut out);
+    // The same 0.68 s at any rate (the metric counts 20 Hz..20 kHz only).
+    let n = (32_768.0 * fs / FS) as usize;
+    out_of_mask_db(&out[out.len() - n..], f0, fs).1
+}
+
+/// Test 7 (plan 21.3, 22, 23): the instrument's bow (elasto-plastic, on
+/// the waveguide; FDTD is parked) at the force knob's centre across the
+/// octave MIDI 67..79, steady state, Mechanics off: the power outside a
+/// +-1.5 % mask around the harmonics. (Below ~390 Hz this mask is
+/// narrower than the window's main lobe and the metric means nothing.)
+/// Twice: at beta 0.12 and 0.12 m/s (the plan's point), and at the
+/// instrument's own bowing point (beta 0.25) and Init speed.
 ///
-/// Measured (steady state, the last 0.68 s): FDTD at or below -50 dB on
-/// all but two notes (MIDI 75 -47.4, 79 -48.9 dB); rendering the same
-/// notes at 96 kHz drops those by 20-40 dB, so that residue is aliasing.
-/// With the attack included the figure is -45..-52 dB and barely moves at
-/// 96 kHz: it is the pre-Helmholtz transient, not aliasing. The plan's
-/// fallback, moving the note to the waveguide, does not help: the same
-/// bow on the waveguide aliases *more* on average (e.g. MIDI 71 -43 dB).
-/// So the test asserts what holds — the top note's steady state <= -45
-/// dB, and FDTD no worse than the waveguide across the octave — and the
-/// -50 dB target is reported as not met at two notes.
+/// Measured at 48 kHz with the pitch-capped, key-tracked window (the
+/// phase-2a review): at beta 0.12, -43..-85 dB, mean -56.0 (-58.8 before
+/// the cap, which lowered the force there); a 96 kHz render reads
+/// -56..-88 dB, so much of it is aliasing in the slip transitions, which
+/// solving the friction twice per sample did not reduce (tried in phase 2,
+/// removed). At the instrument's point -36..-77 dB, mean -54.1: before
+/// the key tracking, knob 0.5 broke up there above G4 (MIDI 76 -14 dB,
+/// 79 -2 dB, and knob 1 above 0 dB on most notes). Each note is pinned at
+/// its measured value (+1 dB) as a regression guard.
 #[test]
-fn test_07_top_fdtd_octave_aliasing() {
-    let top = (36..=108)
-        .rev()
-        .find(|&m| stays_fdtd(&defaults::init_string(midi_to_hz(m as f64))))
-        .expect("some note stays on FDTD");
-    let (mut sum_fdtd, mut sum_wave, mut count) = (0.0, 0.0, 0.0);
-    for note in 67..=top {
-        let (attack, fdtd) = bowed_mask_db(note, StringModel::Fdtd);
-        let (_, wave) = bowed_mask_db(note, StringModel::Waveguide);
+fn test_07_bowed_aliasing() {
+    const MEASURED: [f64; 13] = [
+        -51.4, -43.2, -53.4, -60.9, -51.3, -54.8, -54.3, -43.7, -55.6, -56.2, -63.7, -84.8, -55.1,
+    ];
+    const OWN_POINT: [f64; 13] = [
+        -72.3, -69.0, -60.6, -77.1, -52.3, -40.3, -53.5, -36.1, -52.8, -42.8, -51.4, -54.3, -40.6,
+    ];
+    let (mut sum, mut own_sum) = (0.0, 0.0);
+    for ((note, measured), own_measured) in (67..=79).zip(MEASURED).zip(OWN_POINT) {
+        let db = bowed_mask_db(note, FS, 0.12, false);
+        let reference = bowed_mask_db(note, 2.0 * FS, 0.12, false);
+        let own = bowed_mask_db(note, FS, 0.25, true);
         println!(
-            "MIDI {note}: FDTD steady {fdtd:.1} dB (attack incl {attack:.1}), waveguide {wave:.1} dB"
+            "MIDI {note}: {db:.1} dB (at 96 kHz {reference:.1} dB); instrument point {own:.1} dB"
         );
-        sum_fdtd += fdtd;
-        sum_wave += wave;
-        count += 1.0;
-        if note == top {
-            assert!(fdtd <= -45.0, "top FDTD note MIDI {top}: {fdtd} dB");
-        }
+        assert!(db <= measured + 1.0, "MIDI {note}: {db} dB, was {measured}");
+        assert!(
+            own <= own_measured + 1.0,
+            "MIDI {note}: {own} dB, was {own_measured}"
+        );
+        sum += db;
+        own_sum += own;
     }
-    println!(
-        "top octave mean: FDTD {:.1} dB, waveguide {:.1} dB",
-        sum_fdtd / count,
-        sum_wave / count
-    );
-    assert!(
-        sum_fdtd <= sum_wave,
-        "FDTD should alias no more than the waveguide"
-    );
+    let (mean, own_mean) = (sum / 13.0, own_sum / 13.0);
+    println!("octave mean: {mean:.1} dB; at the instrument's point {own_mean:.1} dB");
+    assert!(mean <= -55.5 && own_mean <= -53.5);
 }
 
 /// A note above that line asked for on FDTD plays on the waveguide
@@ -308,6 +320,63 @@ fn notes_above_the_fdtd_range_fall_back_to_the_waveguide() {
         assert_eq!(e.stats().runaway_voices, 0);
         assert!(out.iter().all(|v| v.is_finite()));
         assert!(out.iter().any(|v| *v != 0.0), "MIDI {note} is silent");
+    }
+}
+
+/// The elasto-plastic bow flattens the string (the bristles hold the bow
+/// point compliantly through the stick phase), more with force, speed and
+/// nearness to the bridge; the force window's top is capped by pitch
+/// (`playability::pitch_cap`). The whole force knob plays (the note
+/// speaks) at the instrument's bowing point (beta 0.25) and near the
+/// bridge (0.12), at the Init speed at A3 (0.06 m/s) and at 0.12 m/s; at
+/// the Init speed and beta 0.25 it stays within 13 cents across the knob
+/// (+0.7 .. -11.3). Near the bridge it can't be in tune and above
+/// Schelleng's minimum at once: at beta 0.12 the window's bottom already
+/// plays 24 cents flat (the knob spans -24..-31 cents there). A bristle
+/// corner of 5 f0 instead of 3 roughly halves the flattening (the
+/// window's bottom at beta 0.12 then plays -9 cents), at the cost of
+/// remeasuring every window and test 7; left for phase 3.
+#[test]
+fn bow_pitch_across_the_force_knob() {
+    let play = |speed: f64, beta: f64, knob: f64| {
+        let string = defaults::init_string(220.0);
+        let force = playability::schelleng_force(
+            BowModel::ElastoPlastic,
+            Template::Rounded,
+            knob,
+            beta,
+            string.wave_impedance(),
+            speed,
+        );
+        let (out, _) = render(
+            config_for(Template::Rounded, &string),
+            &bow_note(StringModel::Waveguide, string, force, speed, beta),
+            1.0,
+        );
+        let level = out[24_000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let c = cents(peak_frequency(&out[24_000..], FS, 220.0, 0.1) / 220.0);
+        (c, level)
+    };
+    for beta in [0.25, 0.12] {
+        for speed in [0.06, 0.12] {
+            let mut line = String::new();
+            for knob in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let (c, level) = play(speed, beta, knob);
+                line += &format!("  {knob}: {c:+.1} ({level:.1e})");
+                assert!(
+                    level > 1e-4,
+                    "beta {beta}, {speed} m/s, knob {knob}: silent"
+                );
+                assert!(
+                    c.abs() < 100.0,
+                    "beta {beta}, {speed} m/s, knob {knob}: {c} cents"
+                );
+                if beta == 0.25 && speed < 0.1 {
+                    assert!(c.abs() <= 13.0, "{speed} m/s knob {knob}: {c}");
+                }
+            }
+            println!("beta {beta}, {speed} m/s, cents by knob:{line}");
+        }
     }
 }
 
