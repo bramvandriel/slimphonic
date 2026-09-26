@@ -58,14 +58,14 @@ impl ClapThreadCheckState {
     }
 }
 
-/// Host-callback state for `clap.gui`/`clap.timer-support`/`clap.undo`/
-/// `clap.preset-load`: all `[main-thread]`, never reached from the audio
-/// thread. Lives in `ClapPluginCore::gui_host`; see its SAFETY comment.
+/// Host-callback state for the `[main-thread]` callbacks of
+/// `clap.timer-support`/`clap.undo`/`clap.preset-load`/`clap.note-name`,
+/// never reached from another thread. `clap.gui`'s callbacks are
+/// `[thread-safe]`, so what they record lives in `ClapHostData`'s atomics
+/// instead. Lives in `ClapPluginCore::gui_host`; see its SAFETY comment.
 struct ClapGuiHostState {
     timers: Vec<ClapHostTimer>,
     next_timer_id: u32,
-    pending_resize: Option<(u32, u32)>,
-    gui_closed: bool,
     /// `clap.undo` callbacks since the last per-frame drain.
     pending_undo_events: Vec<PendingUndoEvent>,
     /// Stored so the call succeeds; nothing pushes can-undo/redo updates
@@ -83,8 +83,6 @@ impl ClapGuiHostState {
         Self {
             timers: Vec::new(),
             next_timer_id: 1,
-            pending_resize: None,
-            gui_closed: false,
             pending_undo_events: Vec::new(),
             wants_undo_context_updates: false,
             pending_preset_result: None,
@@ -107,6 +105,44 @@ struct ClapHostData {
     /// enough to be called from anywhere); `ClapMainThread::latency_if_due`
     /// re-queries right away instead of waiting for its next poll.
     latency_dirty: std::sync::atomic::AtomicBool,
+    /// `clap.gui`'s `request_resize` (`[thread-safe]`): the latest size
+    /// packed by `pack_size`, or `NO_PENDING_RESIZE`; taken by
+    /// `ClapMainThread::gui_take_pending_resize`.
+    pending_resize: AtomicU64,
+    /// `clap.gui`'s `closed` (`[thread-safe]`); taken by
+    /// `ClapMainThread::gui_was_closed`.
+    gui_closed: AtomicBool,
+}
+
+impl ClapHostData {
+    fn new(gui: *mut ClapGuiHostState) -> Self {
+        Self {
+            thread_check: ClapThreadCheckState::new(),
+            gui,
+            readouts: Arc::new(Default::default()),
+            latency_dirty: AtomicBool::new(false),
+            pending_resize: AtomicU64::new(NO_PENDING_RESIZE),
+            gui_closed: AtomicBool::new(false),
+        }
+    }
+
+    /// `[thread-safe]` callbacks may use only this shared part of the host
+    /// data, never `gui`.
+    unsafe fn of<'a>(host: *const ClapHost) -> &'a ClapHostData {
+        &*((*host).host_data as *const ClapHostData)
+    }
+}
+
+/// `ClapHostData::pending_resize` when no resize is pending; no plugin
+/// asks for a 4-billion-pixel square.
+const NO_PENDING_RESIZE: u64 = u64::MAX;
+
+fn pack_size(width: u32, height: u32) -> u64 {
+    (u64::from(width) << 32) | u64::from(height)
+}
+
+fn unpack_size(packed: u64) -> Option<(u32, u32)> {
+    (packed != NO_PENDING_RESIZE).then_some(((packed >> 32) as u32, packed as u32))
 }
 
 /// The GUI-side host state for `host`. `[main-thread]` callbacks only,
@@ -144,8 +180,9 @@ unsafe extern "C" fn host_gui_request_resize(
     width: u32,
     height: u32,
 ) -> bool {
-    let state = &mut *gui_state_ptr(host);
-    state.pending_resize = Some((width, height));
+    ClapHostData::of(host)
+        .pending_resize
+        .store(pack_size(width, height), Ordering::Release);
     true
 }
 unsafe extern "C" fn host_gui_request_show(_host: *const ClapHost) -> bool {
@@ -155,8 +192,9 @@ unsafe extern "C" fn host_gui_request_hide(_host: *const ClapHost) -> bool {
     true
 }
 unsafe extern "C" fn host_gui_closed(host: *const ClapHost, _was_destroyed: bool) {
-    let state = &mut *gui_state_ptr(host);
-    state.gui_closed = true;
+    ClapHostData::of(host)
+        .gui_closed
+        .store(true, Ordering::Release);
 }
 static HOST_GUI: ClapHostGui = ClapHostGui {
     resize_hints_changed: host_gui_resize_hints_changed,
@@ -1326,7 +1364,9 @@ pub(crate) struct ClapPluginCore {
 // behind the audio mutex, or through `run_as_audio_role` while nothing
 // processes the plugin. CLAP allows the two sets to overlap. `gui_host`
 // is touched only on the main thread, synchronously inside a main-thread
-// call or `Drop`. The atomics are the only state both halves write.
+// call or `Drop`. The atomics are the only state both halves write, and
+// the only state `[thread-safe]` host callbacks (`request_callback`,
+// `latency_changed`, `clap.gui`'s `request_resize`/`closed`, ...) touch.
 unsafe impl Send for ClapPluginCore {}
 unsafe impl Sync for ClapPluginCore {}
 
@@ -1380,8 +1420,11 @@ impl ClapPluginCore {
     /// on their own from 0, which "not available" (`-1`) here leaves
     /// valid.
     fn warm_up(&self, max_block: usize) {
+        // `clap.audio-ports` is `[main-thread]`: queried here, not inside
+        // the audio role.
+        let ports = unsafe { AudioPortChannels::query(self.plugin_ptr) };
         crate::audio_role::run_as_audio_role(|| unsafe {
-            process_silent_block(self.plugin_ptr, max_block);
+            process_silent_block(self.plugin_ptr, &ports, max_block);
             ((*self.plugin_ptr).reset)(self.plugin_ptr);
         });
         #[cfg(test)]
@@ -1702,12 +1745,7 @@ unsafe fn load_and_activate(
     // Both boxed so the plugin can hold pointers into them for its whole
     // lifetime, and both must exist before `create_plugin`.
     let gui_host = Box::new(std::cell::UnsafeCell::new(ClapGuiHostState::new()));
-    let mut host_data = Box::new(ClapHostData {
-        thread_check: ClapThreadCheckState::new(),
-        gui: gui_host.get(),
-        readouts: Arc::new(Default::default()),
-        latency_dirty: std::sync::atomic::AtomicBool::new(false),
-    });
+    let mut host_data = Box::new(ClapHostData::new(gui_host.get()));
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
     // Boxed for a stable address; the plugin keeps this pointer.
@@ -1789,38 +1827,61 @@ unsafe fn load_and_activate(
     Ok(core)
 }
 
-/// One block of silence through `process`, with buffers shaped by the
-/// plugin's own audio ports, no input events, a stopped transport at beat
-/// 0 and no steady time. Output is discarded; returns the status. Call on
-/// an audio-role thread while nothing else processes the plugin. Allocates
-/// its buffers, so never on the real audio thread.
-unsafe fn process_silent_block(plugin_ptr: *const ClapPlugin, frames: usize) -> i32 {
-    let plugin = &*plugin_ptr;
-    let ports = query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS);
-    let port_channels = |is_input: bool| -> Vec<u32> {
-        let Some(ports) = ports else {
-            return Vec::new();
+/// Channels per audio port, in port order, as `process_silent_block`
+/// shapes its buffers.
+struct AudioPortChannels {
+    inputs: Vec<u32>,
+    outputs: Vec<u32>,
+}
+
+impl AudioPortChannels {
+    /// `[main-thread]` (`clap.audio-ports`); no ports without the extension.
+    unsafe fn query(plugin_ptr: *const ClapPlugin) -> Self {
+        let plugin = &*plugin_ptr;
+        let ports = query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS);
+        let port_channels = |is_input: bool| -> Vec<u32> {
+            let Some(ports) = ports else {
+                return Vec::new();
+            };
+            let ports = &*ports;
+            (0..(ports.count)(plugin_ptr, is_input))
+                .map(|i| {
+                    let mut info: ClapAudioPortInfo = std::mem::zeroed();
+                    if (ports.get)(plugin_ptr, i, is_input, &mut info) {
+                        info.channel_count
+                    } else {
+                        0
+                    }
+                })
+                .collect()
         };
-        let ports = &*ports;
-        (0..(ports.count)(plugin_ptr, is_input))
-            .map(|i| {
-                let mut info: ClapAudioPortInfo = std::mem::zeroed();
-                if (ports.get)(plugin_ptr, i, is_input, &mut info) {
-                    info.channel_count
-                } else {
-                    0
-                }
-            })
-            .collect()
-    };
+        Self {
+            inputs: port_channels(true),
+            outputs: port_channels(false),
+        }
+    }
+}
+
+/// One block of silence through `process`, with buffers shaped by the
+/// plugin's audio ports (`ports`, queried on the main thread), no input
+/// events, a stopped transport at beat 0 and no steady time. Output is
+/// discarded; returns the status. Call on an audio-role thread while
+/// nothing else processes the plugin. Allocates its buffers, so never on
+/// the real audio thread.
+unsafe fn process_silent_block(
+    plugin_ptr: *const ClapPlugin,
+    ports: &AudioPortChannels,
+    frames: usize,
+) -> i32 {
+    let plugin = &*plugin_ptr;
     let make = |channels: &[u32]| -> Vec<Vec<Vec<f32>>> {
         channels
             .iter()
             .map(|&n| vec![vec![0.0f32; frames]; n as usize])
             .collect()
     };
-    let mut in_data = make(&port_channels(true));
-    let mut out_data = make(&port_channels(false));
+    let mut in_data = make(&ports.inputs);
+    let mut out_data = make(&ports.outputs);
     let pointers = |data: &mut Vec<Vec<Vec<f32>>>| -> Vec<Vec<*mut f32>> {
         data.iter_mut()
             .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
@@ -2473,21 +2534,28 @@ impl ClapMainThread {
     }
     /// A size the plugin requested via `request_resize`, once.
     pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
-        unsafe { self.core.gui_host() }.pending_resize.take()
+        unpack_size(
+            self.core
+                .host_data
+                .pending_resize
+                .swap(NO_PENDING_RESIZE, Ordering::AcqRel),
+        )
     }
     /// Whether the plugin reported its GUI closed (unusual for an embedded
     /// GUI, handled anyway).
     pub fn gui_was_closed(&mut self) -> bool {
-        std::mem::take(&mut unsafe { self.core.gui_host() }.gui_closed)
+        self.core.host_data.gui_closed.swap(false, Ordering::AcqRel)
     }
     pub fn gui_destroy(&mut self) {
         if !self.gui.created {
             return;
         }
         self.gui.destroy(self.core.plugin_ptr);
-        let host_state = unsafe { self.core.gui_host() };
-        host_state.timers.clear();
-        host_state.pending_resize = None;
+        unsafe { self.core.gui_host() }.timers.clear();
+        self.core
+            .host_data
+            .pending_resize
+            .store(NO_PENDING_RESIZE, Ordering::Release);
     }
 
     /// The result of the last `load_preset`, once.
@@ -5061,12 +5129,7 @@ mod request_callback_tests {
     /// allocates), and the callbacks touch only atomics.
     #[test]
     fn audio_thread_host_callbacks_only_set_flags() {
-        let host_data = ClapHostData {
-            thread_check: ClapThreadCheckState::new(),
-            gui: std::ptr::null_mut(),
-            readouts: Arc::new(Default::default()),
-            latency_dirty: std::sync::atomic::AtomicBool::new(false),
-        };
+        let host_data = ClapHostData::new(std::ptr::null_mut());
         let host = ClapHost {
             clap_version: CLAP_VERSION,
             host_data: &host_data as *const ClapHostData as *mut c_void,
@@ -5126,12 +5189,7 @@ mod request_callback_tests {
             get_extension: fake_extension,
             on_main_thread: fake_on_main_thread,
         };
-        let host_data = ClapHostData {
-            thread_check: ClapThreadCheckState::new(),
-            gui: std::ptr::null_mut(),
-            readouts: Arc::new(Default::default()),
-            latency_dirty: std::sync::atomic::AtomicBool::new(false),
-        };
+        let host_data = ClapHostData::new(std::ptr::null_mut());
         let host = ClapHost {
             clap_version: CLAP_VERSION,
             host_data: &host_data as *const ClapHostData as *mut c_void,
@@ -5172,6 +5230,62 @@ mod request_callback_tests {
         assert_eq!(calls.count.load(Ordering::Relaxed), 2);
         let me = std::thread::current().id();
         assert!(calls.threads.lock_ignore_poison().iter().all(|t| *t == me));
+    }
+}
+
+#[cfg(test)]
+mod gui_host_callback_tests {
+    use super::*;
+
+    /// `request_resize` and `closed` are `[thread-safe]`: called from
+    /// another thread, they land in the atomics the main thread takes.
+    #[test]
+    fn thread_safe_gui_callbacks_reach_the_main_thread() {
+        let host_data = ClapHostData::new(std::ptr::null_mut());
+        struct DataPtr(*const ClapHostData);
+        unsafe impl Send for DataPtr {}
+        let ptr = DataPtr(&host_data);
+        std::thread::spawn(move || {
+            let ptr = ptr;
+            let host = ClapHost {
+                clap_version: CLAP_VERSION,
+                host_data: ptr.0 as *mut c_void,
+                name: std::ptr::null(),
+                vendor: std::ptr::null(),
+                url: std::ptr::null(),
+                version: std::ptr::null(),
+                get_extension: clap_host_get_extension,
+                request_restart: host_request_restart,
+                request_process: clap_host_noop,
+                request_callback: host_request_callback,
+            };
+            unsafe {
+                (HOST_GUI.request_resize)(&host, 640, 480);
+                (HOST_GUI.request_resize)(&host, 800, 600);
+                (HOST_GUI.closed)(&host, false);
+            }
+        })
+        .join()
+        .unwrap();
+
+        let take_resize = || {
+            unpack_size(
+                host_data
+                    .pending_resize
+                    .swap(NO_PENDING_RESIZE, Ordering::AcqRel),
+            )
+        };
+        assert_eq!(take_resize(), Some((800, 600)), "the latest request wins");
+        assert_eq!(take_resize(), None, "taken once");
+        assert!(host_data.gui_closed.swap(false, Ordering::AcqRel));
+    }
+
+    #[test]
+    fn packed_sizes_round_trip() {
+        for (w, h) in [(0, 0), (1, u32::MAX), (u32::MAX, 0), (1920, 1080)] {
+            assert_eq!(unpack_size(pack_size(w, h)), Some((w, h)));
+        }
+        assert_eq!(unpack_size(NO_PENDING_RESIZE), None);
     }
 }
 
