@@ -6,6 +6,7 @@
 //! [`plectrum::RaisedCosinePluck`], [`bow::TableBow`]) are the plan's
 //! cheap waveguide exciters.
 
+pub mod barrier;
 pub mod bow;
 pub mod damper;
 pub mod hammer;

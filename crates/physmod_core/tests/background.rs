@@ -1,0 +1,145 @@
+//! The background strings, the pedal and the stiffness law through the
+//! instrument (plan 6.2, 19.5, 19.12, phase 3).
+
+use physmod_core::analysis::{band_envelope_db, fit_t60};
+use physmod_core::background;
+use physmod_core::instrument::Instrument;
+use physmod_core::params;
+use physmod_core::units::midi_to_hz;
+
+const FS: f64 = 48_000.0;
+const V100: f64 = 100.0 / 127.0;
+
+fn render(inst: &mut Instrument, samples: usize) -> Vec<f32> {
+    let (mut l, mut r) = (vec![0.0f32; samples], vec![0.0f32; samples]);
+    for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        inst.process(cl, cr);
+    }
+    l
+}
+
+fn peak_db(x: &[f32]) -> f64 {
+    20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
+}
+
+/// A muted A3 pick (its own string dies at once under the pad) with the
+/// background strings Wide at full amount, the pedal `down` or not: the
+/// tail's T60 at A3 is the background's.
+fn resonance_tail(pedal: bool) -> (f64, f64) {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::RESONANCE_RANGE, 2.0);
+    inst.set_param_now(params::RESONANCE, 1.0);
+    inst.set_param_now(params::ROOT, 57.0);
+    inst.set_param_now(params::DAMPER_MODE, 1.0);
+    inst.set_param_now(params::MECHANICS, 0.0);
+    inst.activate(FS, 256);
+    inst.sustain_pedal(pedal, 0);
+    render(&mut inst, 4_800);
+    inst.note_on(57, V100, 0);
+    let mut out = render(&mut inst, (0.3 * FS) as usize);
+    inst.note_off(57, 0);
+    out.extend(render(&mut inst, (2.0 * FS) as usize));
+    let env = band_envelope_db(&out, FS, 220.0, 0.02, 0.01);
+    (
+        fit_t60(&env, 0.6, 1.8),
+        peak_db(&out[(0.6 * FS) as usize..]),
+    )
+}
+
+/// Test 31 through the instrument (plan 19.12): with the pedal down the
+/// background strings ring on after a muted note (the "pedal halo"), with
+/// it up they are damped; their tail's T60 differs by >= 10x.
+#[test]
+fn test_31_the_pedal_halo() {
+    let (down, down_db) = resonance_tail(true);
+    let (_, up_db) = resonance_tail(false);
+    // Pedal up the damped strings (0.1 s) leave no measurable tail, so
+    // the ratio is the bank's own (its unit test: 40x); here the pedal-down
+    // tail rings for at least 10x the damped 0.1 s and stands far above.
+    println!(
+        "background tail at A3 after a muted note: pedal down T60 {down:.2} s \
+         ({down_db:.1} dBFS), up {up_db:.1} dBFS (no tail)"
+    );
+    assert!(down >= 10.0 * background::DAMPED_T60_S, "{down}");
+    assert!(down_db > up_db + 20.0);
+}
+
+/// Near and Wide add a tail the dry instrument doesn't have; Off adds
+/// nothing and costs nothing.
+#[test]
+fn resonance_blooms_near_and_wide() {
+    let tail = |range: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::RESONANCE_RANGE, range);
+        inst.set_param_now(params::ROOT, 48.0);
+        inst.activate(FS, 256);
+        inst.sustain_pedal(true, 0);
+        inst.note_on(55, V100, 0);
+        render(&mut inst, (0.4 * FS) as usize);
+        inst.choke(physmod_core::instrument::NoteMatch::all(), 0);
+        render(&mut inst, (0.3 * FS) as usize);
+        (
+            peak_db(&render(&mut inst, (0.5 * FS) as usize)),
+            inst.readouts().voice_cap,
+        )
+    };
+    let (off, off_cap) = tail(0.0);
+    let (near, near_cap) = tail(1.0);
+    let (wide, wide_cap) = tail(2.0);
+    println!(
+        "tail 0.3-0.8 s after a choked G3, pedal down: Off {off:.1}, Near {near:.1}, \
+         Wide {wide:.1} dBFS; voice cap {off_cap} / {near_cap} / {wide_cap}"
+    );
+    assert!(near > off + 20.0 && wide > off + 20.0);
+    assert!(wide_cap <= near_cap && near_cap <= off_cap);
+}
+
+/// The pedal thump (plan 19.12): a CC64 transition knocks low, about
+/// -30 dB re the Init note's -12 dBFS peak at the default Mechanics, and
+/// not at all with Mechanics off.
+#[test]
+fn the_pedal_thumps_quietly() {
+    let thump = |mechanics: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::MECHANICS, mechanics);
+        inst.activate(FS, 256);
+        render(&mut inst, 2_400);
+        inst.sustain_pedal(true, 0);
+        peak_db(&render(&mut inst, 4_800))
+    };
+    let level = thump(0.25);
+    println!("pedal thump at the default Mechanics: {level:.1} dBFS");
+    assert!((level + 42.0).abs() <= 3.0, "{level}");
+    assert!(thump(0.0) < -120.0);
+}
+
+/// Auto-stretch (plan 19.5) retunes the excited strings by the Railsback
+/// curve (0 at A4), and Wound below makes the low strings less stiff.
+#[test]
+fn auto_stretch_and_wound_strings() {
+    let mut inst = Instrument::new();
+    let off = inst.note_spec(96, V100).0.string.f0;
+    inst.set_param_now(params::AUTO_STRETCH, 1.0);
+    let on = inst.note_spec(96, V100).0.string.f0;
+    let b = params::stiffness_from_knob(params::STIFFNESS_DEFAULT_KNOB);
+    let expected = background::stretch_cents(96.0, b, Instrument::TEMPLATE.stiffness_slope());
+    let got = 1200.0 * (on / off).log2();
+    println!("Auto-stretch at C7: {got:+.2} cents (curve {expected:+.2})");
+    assert!((got - expected).abs() < 1e-6 && got > 2.0);
+    assert!((inst.note_spec(69, V100).0.string.f0 - midi_to_hz(69.0)).abs() < 1e-9);
+
+    // The Rounded template's strings are wound below A2 (Bram #9): G#2
+    // is 0.3x as stiff as the law gives it, and dies sooner, A2 is plain.
+    let (slope, b) = (Instrument::TEMPLATE.stiffness_slope(), b);
+    let law = |f0: f64| b * (f0 / 440.0).powf(slope);
+    let wound = inst.note_spec(44, V100).0.string;
+    let plain = inst.note_spec(45, V100).0.string;
+    assert!((wound.stiffness / law(wound.f0) - 0.3).abs() < 1e-9);
+    assert!((plain.stiffness / law(plain.f0) - 1.0).abs() < 1e-9);
+    assert!(wound.t60 < plain.t60);
+    assert_eq!(inst.note_spec(50, V100).0.string.stiffness, {
+        let mut i = Instrument::new();
+        i.set_param_now(params::AUTO_STRETCH, 1.0);
+        i.note_spec(50, V100).0.string.stiffness
+    });
+}

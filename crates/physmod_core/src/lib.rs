@@ -12,6 +12,7 @@
 //! (seeded xorshift, no global state).
 
 pub mod analysis;
+pub mod background;
 pub mod bridge;
 pub mod cost;
 pub mod defaults;
@@ -26,6 +27,7 @@ pub mod modal_bank;
 pub mod params;
 pub mod playability;
 pub mod spread;
+pub mod sympathetic;
 pub mod units;
 pub mod waveguide_string;
 mod xorshift;

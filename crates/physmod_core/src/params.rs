@@ -35,6 +35,8 @@ pub struct ParamSpec {
     pub log: bool,
     /// A choice (a pill row): integer values `min..=max`, one label each.
     pub labels: &'static [&'static str],
+    /// Whole numbers only (a stepped knob, *Step*).
+    pub integer: bool,
 }
 
 impl ParamSpec {
@@ -55,6 +57,21 @@ impl ParamSpec {
             unit,
             log,
             labels: &[],
+            integer: false,
+        }
+    }
+
+    /// A knob of whole numbers (the host sees a stepped param).
+    const fn steps(
+        id: u32,
+        name: &'static str,
+        range: (f64, f64),
+        default: f64,
+        unit: &'static str,
+    ) -> Self {
+        Self {
+            integer: true,
+            ..Self::knob(id, name, range, default, unit, false)
         }
     }
 
@@ -73,6 +90,7 @@ impl ParamSpec {
             unit: "",
             log: false,
             labels,
+            integer: true,
         }
     }
 
@@ -80,6 +98,11 @@ impl ParamSpec {
     /// counts only once it is detached from its macro (see `key_vel`).
     const fn slider(id: u32, name: &'static str) -> Self {
         Self::knob(id, name, (-1.0, 1.0), 0.0, "%", false)
+    }
+
+    /// Whole numbers only: a choice or a stepped knob.
+    pub fn is_stepped(&self) -> bool {
+        self.integer
     }
 
     pub fn is_choice(&self) -> bool {
@@ -108,6 +131,122 @@ pub const GLOBAL_WORKSHOP: u32 = 20;
 /// (plan 21.1), the same share of a core at any host rate.
 pub const BUDGET: u32 = GLOBAL_WORKSHOP;
 
+/// How many excited strings a note plays (plan 19.11: a piano's unison,
+/// or courses at other tunings): slot 0 plus slots 1 and 2, each with its
+/// own String row ([`slot_param`]); the exciter, damper and macros are
+/// slot 0's and drive every string.
+pub const STRINGS: u32 = 2;
+pub const STRINGS_LABELS: &[&str] = &["1", "2", "3"];
+/// Most excited strings per note.
+pub const MAX_EXCITED: usize = 3;
+
+/// Placed sympathetic strings (plan 6.1): how many (0..6), the Root they
+/// tune from and the *Tempered <-> Just* blend (0 tempered, 1 just).
+pub const SYMPATHETIC_COUNT: u32 = 3;
+pub const SYMPATHETIC_COUNT_LABELS: &[&str] = &["0", "1", "2", "3", "4", "5", "6"];
+pub const ROOT: u32 = 4;
+pub const BLEND: u32 = 5;
+/// Most placed sympathetic strings.
+pub const MAX_SYMPATHETIC: usize = 6;
+/// Sympathetic slot s's block starts at `SYM_0 + 100 s`; its parameters
+/// by offset ([`sym_param`]).
+pub const SYM_0: u32 = 2000;
+pub mod sym {
+    /// The 12-tone just ratio (a pill row, [`super::JUST_RATIO_LABELS`]).
+    pub const RATIO: u32 = 0;
+    /// Octave of the ratio: x1/2, x1, x2, x4.
+    pub const OCTAVE: u32 = 1;
+    /// Root (fixed) or the lowest held note.
+    pub const FOLLOW: u32 = 2;
+    pub const DAMPING: u32 = 3;
+    pub const BRIGHTNESS: u32 = 4;
+    /// The string's node mobility, 0.25..4x.
+    pub const COUPLING: u32 = 5;
+    /// How far from the main node on the soundboard (m); Workshop until
+    /// the canvas (phase 6).
+    pub const DISTANCE: u32 = 6;
+    /// A typed `p/q` ratio (Workshop): p = 0 uses the pill instead.
+    pub const P: u32 = 7;
+    pub const Q: u32 = 8;
+}
+/// Sympathetic slot `slot`'s parameter at `offset` ([`sym`]).
+pub const fn sym_param(slot: usize, offset: u32) -> u32 {
+    SYM_0 + 100 * slot as u32 + offset
+}
+/// The 12-tone just table (plan 6.1) and its pill labels.
+pub const JUST_RATIOS: [(u32, u32); 12] = [
+    (1, 1),
+    (16, 15),
+    (9, 8),
+    (6, 5),
+    (5, 4),
+    (4, 3),
+    (45, 32),
+    (3, 2),
+    (8, 5),
+    (5, 3),
+    (9, 5),
+    (15, 8),
+];
+pub const JUST_RATIO_LABELS: &[&str] = &[
+    "1/1", "16/15", "9/8", "6/5", "5/4", "4/3", "45/32", "3/2", "8/5", "5/3", "9/5", "15/8",
+];
+pub const OCTAVE_LABELS: &[&str] = &["x1/2", "x1", "x2", "x4"];
+pub const FOLLOW_LABELS: &[&str] = &["Root", "Lowest"];
+
+/// The background strings (plan 6.2): *Resonance* Off / Near / Wide
+/// (0 / 12 / 48 semitones around the Root) and its amount.
+pub const RESONANCE_RANGE: u32 = 6;
+pub const RESONANCE_RANGE_LABELS: &[&str] = &["Off", "Near", "Wide"];
+pub const RESONANCE: u32 = 7;
+/// The cabinet's block (plan 12); its Workshop row: *Auto-stretch*
+/// (plan 19.5) and the Background sub-row (Damping, Brightness, B).
+pub const CABINET: u32 = 200;
+pub const AUTO_STRETCH: u32 = CABINET;
+pub const OFF_ON_LABELS: &[&str] = &["Off", "On"];
+pub const BG_DAMPING: u32 = CABINET + 1;
+pub const BG_BRIGHTNESS: u32 = CABINET + 2;
+/// A knob position like *Stiffness*'s ([`stiffness_from_knob`]).
+pub const BG_STIFFNESS: u32 = CABINET + 3;
+
+/// *Voice mode* (plan 19.13, global Workshop): Poly (every note plays
+/// every excited string, a unison) or Strings (each excited string is its
+/// own string of a guitar-like instrument, open at the Root plus its
+/// Tuning, owning the keys up to the next one's).
+pub const VOICE_MODE: u32 = GLOBAL_WORKSHOP + 1;
+pub const VOICE_MODE_LABELS: &[&str] = &["Poly", "Strings"];
+/// *Key spread* (plan 19.13, cabinet Workshop): each note sits this far
+/// along the bridge per semitone from A4 (cm): bass left, treble right.
+pub const KEY_SPREAD: u32 = CABINET + 4;
+
+/// *Age* (plan 4.6): old strings — unison drift, dull and short-lived
+/// strings, false beats. The string half; the body half is phase 4.
+pub const AGE: u32 = 8;
+/// *Termination* (plan 17C): the nut end is Open (rigid), Fingered (a
+/// fingertip's flesh) or Fretted (a finger pressing onto a fret); the
+/// Workshop scales each preset's mass and stiffnesses.
+pub const TERMINATION: u32 = STRING_0 + 35;
+pub const TERMINATION_LABELS: &[&str] = &["Open", "Fingered", "Fretted"];
+pub const STOP_MASS: u32 = STRING_0 + 36;
+pub const STOP_STIFFNESS: u32 = STRING_0 + 37;
+pub const FRET_STIFFNESS: u32 = STRING_0 + 38;
+/// The fret-buzz barrier's gap below the string (Fretted only, plan
+/// 19.13).
+pub const BUZZ: u32 = STRING_0 + 39;
+
+/// Excited-string slot `slot`'s tuning in semitones: its Step plus its
+/// Fine.
+pub fn tuning(values: &ParamValues, slot: usize) -> f64 {
+    values.get(slot_param(STEP, slot)).round() + values.get(slot_param(FINE, slot)) / 100.0
+}
+
+/// Excited-string slot `slot`'s copy of a String-row parameter (`base` is
+/// slot 0's id: [`STEP`], [`FINE`], [`DAMPING`], [`BRIGHTNESS`],
+/// [`STIFFNESS`]).
+pub const fn slot_param(base: u32, slot: usize) -> u32 {
+    base + 100 * slot as u32
+}
+
 /// Vibrato (plan 17F), instrument-wide: rate, peak depth, how long after
 /// note-on it starts and how long it takes to reach full depth, how much
 /// of the depth the mod wheel controls, and per-note random deviation.
@@ -120,7 +259,11 @@ pub const VIB_ERROR: u32 = 105;
 
 /// First excited string's block (slot 0).
 pub const STRING_0: u32 = 1000;
-pub const TUNING: u32 = STRING_0;
+/// A string's tuning, as TriadicSynth's oscillators have it: *Step*
+/// (whole semitones) and *Fine* (cents); slot 0's pair is the
+/// instrument's tuning, which held notes follow live.
+pub const STEP: u32 = STRING_0;
+pub const FINE: u32 = STRING_0 + 10;
 pub const DAMPING: u32 = STRING_0 + 1;
 pub const BRIGHTNESS: u32 = STRING_0 + 2;
 /// A knob position 0..1, not B itself: see [`stiffness_from_knob`].
@@ -130,8 +273,11 @@ pub const DYNAMICS: u32 = STRING_0 + 6;
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
-/// Upward (and downward) range of the channel pitch bend, semitones.
-pub const BEND_RANGE: u32 = STRING_0 + 12;
+/// The channel pitch bend's range (global Workshop pills, Bram #9): the
+/// instrument's MIDI headroom, 2 / 7 / 12 semitones up and down.
+pub const BEND_RANGE: u32 = GLOBAL_WORKSHOP + 2;
+pub const BEND_RANGE_LABELS: &[&str] = &["2", "7", "12"];
+pub const BEND_RANGE_SEMITONES: [f64; 3] = [2.0, 7.0, 12.0];
 /// *Sustain* (a pill; the CC64 pedal does the same): released notes keep
 /// their dampers up.
 pub const SUSTAIN: u32 = STRING_0 + 5;
@@ -169,6 +315,9 @@ pub const BOUNCE: u32 = STRING_0 + 28;
 /// at v100.
 pub const BOW_FORCE: u32 = STRING_0 + 30;
 pub const BOW_SPEED: u32 = STRING_0 + 31;
+/// *Bow grip* (Workshop, phase-3 queue item 6): how much a harder stroke
+/// stiffens the bow's bristles (0 = the plan's fixed 3 f0 corner).
+pub const BOW_GRIP: u32 = STRING_0 + 29;
 /// *Stroke* (plan 19.16) for the pick and finger: Rest (toward the
 /// soundboard, 20 % into the second polarisation) or Free (55 %).
 pub const STROKE: u32 = STRING_0 + 32;
@@ -179,19 +328,22 @@ pub const STROKE_LABELS: &[&str] = &["Rest", "Free"];
 pub const KEY_VEL: u32 = STRING_0 + 40;
 /// What each pair scales, and its decade span D (plan 17E: a slider s
 /// scales the value by 10^(s D x), x the key's or velocity's normalised
-/// distance from C4 / v100).
+/// distance from C4 / v100). Pick stiffness, Hardness and Brightness are
+/// wider than the plan's 0.5 / 1.5 / 0.3 so the Dynamics bundle reaches
+/// its velocity-to-brightness push with shares <= 1 (the phase-2a review:
+/// shares above 1 clipped the slider at Dynamics 0.63-0.83).
 pub const KEY_VEL_PAIRS: &[(&str, f64)] = &[
     ("Protrusion", 0.5),
-    ("Pick stiffness", 0.5),
+    ("Pick stiffness", 0.7),
     ("Hammer mass", 0.5),
-    ("Hardness", 1.5),
+    ("Hardness", 1.8),
     ("Bow force", 0.6),
     ("Bow speed", 0.6),
     ("Position", 0.3),
     ("Damper mass", 0.5),
     ("Damper position", 0.3),
     ("Damping", 0.5),
-    ("Brightness", 0.3),
+    ("Brightness", 0.48),
 ];
 /// The pairs by role (indices into [`KEY_VEL_PAIRS`]).
 pub mod kv {
@@ -222,7 +374,8 @@ pub const PIN_LABELS: &[&str] = &["Relative", "Absolute"];
 /// Every exposed parameter, in display order. Defaults are the Init patch
 /// (plan 18).
 pub const PARAMS: &[ParamSpec] = &[
-    ParamSpec::knob(TUNING, "Tuning", (-24.0, 24.0), 0.0, "st", false),
+    ParamSpec::steps(STEP, "Step", (-24.0, 24.0), 0.0, "st"),
+    ParamSpec::knob(FINE, "Fine", (-100.0, 100.0), 0.0, "ct", false),
     ParamSpec::knob(DAMPING, "Damping", (0.2, 30.0), 4.0, "s", true),
     ParamSpec::knob(BRIGHTNESS, "Brightness", (0.0, 1.0), 0.6, "", false),
     ParamSpec::knob(
@@ -262,6 +415,7 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
     ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
     ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
+    ParamSpec::knob(BOW_GRIP, "Bow grip", (0.0, 1.0), 0.0, "", false),
     ParamSpec::choice(STROKE, "Stroke", STROKE_LABELS, 0.0),
     ParamSpec::knob(KEY_FOLLOW, "Key follow", (0.0, 1.0), 0.4, "", false),
     ParamSpec::knob(POSITION, "Pick position", (1.0, 17.5), 6.0, "cm", false),
@@ -284,7 +438,15 @@ pub const PARAMS: &[ParamSpec] = &[
         false,
     ),
     ParamSpec::choice(POSITION + 5, "Hammer pin", PIN_LABELS, 0.0),
-    ParamSpec::knob(POSITION + 6, "Bow position", (1.0, 17.5), 8.75, "cm", false),
+    // The bow never nearer the bridge than 5 % of the string (Bram #10).
+    ParamSpec::knob(
+        POSITION + 6,
+        "Bow position",
+        (1.75, 17.5),
+        8.75,
+        "cm",
+        false,
+    ),
     ParamSpec::choice(POSITION + 7, "Bow pin", PIN_LABELS, 0.0),
     ParamSpec::knob(
         DAMPER_POSITION,
@@ -335,7 +497,7 @@ pub const PARAMS: &[ParamSpec] = &[
         "s/m",
         true,
     ),
-    ParamSpec::knob(BEND_RANGE, "Bend range", (0.0, 12.0), 2.0, "st", false),
+    ParamSpec::choice(BEND_RANGE, "Bend range", BEND_RANGE_LABELS, 0.0),
     ParamSpec::knob(VIB_RATE, "Vib rate", (0.5, 12.0), 5.5, "Hz", true),
     ParamSpec::knob(VIB_DEPTH, "Vib depth", (0.0, 100.0), 0.0, "ct", false),
     ParamSpec::knob(VIB_DELAY, "Vib delay", (0.0, 2.0), 0.3, "s", false),
@@ -343,7 +505,460 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(VIB_MOD, "Vib mod wheel", (0.0, 1.0), 0.0, "", false),
     ParamSpec::knob(VIB_ERROR, "Vib error", (0.0, 1.0), 0.2, "", false),
     ParamSpec::knob(OUTPUT, "Output", (-24.0, 12.0), 0.0, "dB", false),
-    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
+    ParamSpec::choice(STRINGS, "Strings", STRINGS_LABELS, 0.0),
+    ParamSpec::knob(AGE, "Age", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::choice(VOICE_MODE, "Voice mode", VOICE_MODE_LABELS, 0.0),
+    ParamSpec::knob(KEY_SPREAD, "Key spread", (0.0, 3.0), 1.0, "cm", false),
+    ParamSpec::choice(TERMINATION, "Termination", TERMINATION_LABELS, 0.0),
+    ParamSpec::knob(STOP_MASS, "Stop mass", (0.25, 4.0), 1.0, "x", true),
+    ParamSpec::knob(
+        STOP_STIFFNESS,
+        "Stop stiffness",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        FRET_STIFFNESS,
+        "Fret stiffness",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(BUZZ, "Buzz gap", (0.1, 2.0), 0.3, "mm", false),
+    ParamSpec::choice(
+        RESONANCE_RANGE,
+        "Resonance range",
+        RESONANCE_RANGE_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(RESONANCE, "Resonance", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
+    ParamSpec::knob(
+        BG_DAMPING,
+        "Background damping",
+        (0.2, 30.0),
+        4.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        BG_BRIGHTNESS,
+        "Background brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        BG_STIFFNESS,
+        "Background stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::choice(
+        SYMPATHETIC_COUNT,
+        "Sympathetic strings",
+        SYMPATHETIC_COUNT_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(ROOT, "Root", (24.0, 96.0), 48.0, "note", false),
+    ParamSpec::knob(BLEND, "Tempered-Just", (0.0, 1.0), 1.0, "", false),
+    ParamSpec::choice(
+        sym_param(0, sym::RATIO),
+        "Sym 1 ratio",
+        JUST_RATIO_LABELS,
+        0.0,
+    ),
+    ParamSpec::choice(
+        sym_param(0, sym::OCTAVE),
+        "Sym 1 octave",
+        OCTAVE_LABELS,
+        1.0,
+    ),
+    ParamSpec::choice(
+        sym_param(0, sym::FOLLOW),
+        "Sym 1 follow",
+        FOLLOW_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(
+        sym_param(0, sym::DAMPING),
+        "Sym 1 damping",
+        (0.2, 30.0),
+        6.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(0, sym::BRIGHTNESS),
+        "Sym 1 brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        sym_param(0, sym::COUPLING),
+        "Sym 1 coupling",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(0, sym::DISTANCE),
+        "Sym 1 distance",
+        (0.08, 3.0),
+        0.2,
+        "m",
+        true,
+    ),
+    ParamSpec::knob(sym_param(0, sym::P), "Sym 1 p", (0.0, 64.0), 0.0, "", false),
+    ParamSpec::knob(sym_param(0, sym::Q), "Sym 1 q", (1.0, 64.0), 1.0, "", false),
+    ParamSpec::choice(
+        sym_param(1, sym::RATIO),
+        "Sym 2 ratio",
+        JUST_RATIO_LABELS,
+        7.0,
+    ),
+    ParamSpec::choice(
+        sym_param(1, sym::OCTAVE),
+        "Sym 2 octave",
+        OCTAVE_LABELS,
+        1.0,
+    ),
+    ParamSpec::choice(
+        sym_param(1, sym::FOLLOW),
+        "Sym 2 follow",
+        FOLLOW_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(
+        sym_param(1, sym::DAMPING),
+        "Sym 2 damping",
+        (0.2, 30.0),
+        6.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(1, sym::BRIGHTNESS),
+        "Sym 2 brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        sym_param(1, sym::COUPLING),
+        "Sym 2 coupling",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(1, sym::DISTANCE),
+        "Sym 2 distance",
+        (0.08, 3.0),
+        0.23,
+        "m",
+        true,
+    ),
+    ParamSpec::knob(sym_param(1, sym::P), "Sym 2 p", (0.0, 64.0), 0.0, "", false),
+    ParamSpec::knob(sym_param(1, sym::Q), "Sym 2 q", (1.0, 64.0), 1.0, "", false),
+    ParamSpec::choice(
+        sym_param(2, sym::RATIO),
+        "Sym 3 ratio",
+        JUST_RATIO_LABELS,
+        0.0,
+    ),
+    ParamSpec::choice(
+        sym_param(2, sym::OCTAVE),
+        "Sym 3 octave",
+        OCTAVE_LABELS,
+        2.0,
+    ),
+    ParamSpec::choice(
+        sym_param(2, sym::FOLLOW),
+        "Sym 3 follow",
+        FOLLOW_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(
+        sym_param(2, sym::DAMPING),
+        "Sym 3 damping",
+        (0.2, 30.0),
+        6.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(2, sym::BRIGHTNESS),
+        "Sym 3 brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        sym_param(2, sym::COUPLING),
+        "Sym 3 coupling",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(2, sym::DISTANCE),
+        "Sym 3 distance",
+        (0.08, 3.0),
+        0.26,
+        "m",
+        true,
+    ),
+    ParamSpec::knob(sym_param(2, sym::P), "Sym 3 p", (0.0, 64.0), 0.0, "", false),
+    ParamSpec::knob(sym_param(2, sym::Q), "Sym 3 q", (1.0, 64.0), 1.0, "", false),
+    ParamSpec::choice(
+        sym_param(3, sym::RATIO),
+        "Sym 4 ratio",
+        JUST_RATIO_LABELS,
+        7.0,
+    ),
+    ParamSpec::choice(
+        sym_param(3, sym::OCTAVE),
+        "Sym 4 octave",
+        OCTAVE_LABELS,
+        2.0,
+    ),
+    ParamSpec::choice(
+        sym_param(3, sym::FOLLOW),
+        "Sym 4 follow",
+        FOLLOW_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(
+        sym_param(3, sym::DAMPING),
+        "Sym 4 damping",
+        (0.2, 30.0),
+        6.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(3, sym::BRIGHTNESS),
+        "Sym 4 brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        sym_param(3, sym::COUPLING),
+        "Sym 4 coupling",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(3, sym::DISTANCE),
+        "Sym 4 distance",
+        (0.08, 3.0),
+        0.29,
+        "m",
+        true,
+    ),
+    ParamSpec::knob(sym_param(3, sym::P), "Sym 4 p", (0.0, 64.0), 0.0, "", false),
+    ParamSpec::knob(sym_param(3, sym::Q), "Sym 4 q", (1.0, 64.0), 1.0, "", false),
+    ParamSpec::choice(
+        sym_param(4, sym::RATIO),
+        "Sym 5 ratio",
+        JUST_RATIO_LABELS,
+        4.0,
+    ),
+    ParamSpec::choice(
+        sym_param(4, sym::OCTAVE),
+        "Sym 5 octave",
+        OCTAVE_LABELS,
+        1.0,
+    ),
+    ParamSpec::choice(
+        sym_param(4, sym::FOLLOW),
+        "Sym 5 follow",
+        FOLLOW_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(
+        sym_param(4, sym::DAMPING),
+        "Sym 5 damping",
+        (0.2, 30.0),
+        6.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(4, sym::BRIGHTNESS),
+        "Sym 5 brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        sym_param(4, sym::COUPLING),
+        "Sym 5 coupling",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(4, sym::DISTANCE),
+        "Sym 5 distance",
+        (0.08, 3.0),
+        0.32,
+        "m",
+        true,
+    ),
+    ParamSpec::knob(sym_param(4, sym::P), "Sym 5 p", (0.0, 64.0), 0.0, "", false),
+    ParamSpec::knob(sym_param(4, sym::Q), "Sym 5 q", (1.0, 64.0), 1.0, "", false),
+    ParamSpec::choice(
+        sym_param(5, sym::RATIO),
+        "Sym 6 ratio",
+        JUST_RATIO_LABELS,
+        5.0,
+    ),
+    ParamSpec::choice(
+        sym_param(5, sym::OCTAVE),
+        "Sym 6 octave",
+        OCTAVE_LABELS,
+        1.0,
+    ),
+    ParamSpec::choice(
+        sym_param(5, sym::FOLLOW),
+        "Sym 6 follow",
+        FOLLOW_LABELS,
+        0.0,
+    ),
+    ParamSpec::knob(
+        sym_param(5, sym::DAMPING),
+        "Sym 6 damping",
+        (0.2, 30.0),
+        6.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(5, sym::BRIGHTNESS),
+        "Sym 6 brightness",
+        (0.0, 1.0),
+        0.5,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        sym_param(5, sym::COUPLING),
+        "Sym 6 coupling",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
+    ParamSpec::knob(
+        sym_param(5, sym::DISTANCE),
+        "Sym 6 distance",
+        (0.08, 3.0),
+        0.35,
+        "m",
+        true,
+    ),
+    ParamSpec::knob(sym_param(5, sym::P), "Sym 6 p", (0.0, 64.0), 0.0, "", false),
+    ParamSpec::knob(sym_param(5, sym::Q), "Sym 6 q", (1.0, 64.0), 1.0, "", false),
+    ParamSpec::steps(
+        slot_param(STEP, 1),
+        "String 2 step",
+        (-24.0, 24.0),
+        0.0,
+        "st",
+    ),
+    ParamSpec::knob(
+        slot_param(FINE, 1),
+        "String 2 fine",
+        (-100.0, 100.0),
+        0.0,
+        "ct",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(DAMPING, 1),
+        "String 2 damping",
+        (0.2, 30.0),
+        4.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        slot_param(BRIGHTNESS, 1),
+        "String 2 brightness",
+        (0.0, 1.0),
+        0.6,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(STIFFNESS, 1),
+        "String 2 stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::steps(
+        slot_param(STEP, 2),
+        "String 3 step",
+        (-24.0, 24.0),
+        0.0,
+        "st",
+    ),
+    ParamSpec::knob(
+        slot_param(FINE, 2),
+        "String 3 fine",
+        (-100.0, 100.0),
+        0.0,
+        "ct",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(DAMPING, 2),
+        "String 3 damping",
+        (0.2, 30.0),
+        4.0,
+        "s",
+        true,
+    ),
+    ParamSpec::knob(
+        slot_param(BRIGHTNESS, 2),
+        "String 3 brightness",
+        (0.0, 1.0),
+        0.6,
+        "",
+        false,
+    ),
+    ParamSpec::knob(
+        slot_param(STIFFNESS, 2),
+        "String 3 stiffness",
+        (0.0, 1.0),
+        STIFFNESS_DEFAULT_KNOB,
+        "",
+        false,
+    ),
+    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 0.0),
     ParamSpec::knob(
         BUDGET,
         "Budget",
@@ -388,9 +1003,26 @@ pub fn key_vel(id: u32) -> Option<(usize, bool)> {
     (offset < 2 * kv::COUNT).then_some((offset / 2, offset % 2 == 1))
 }
 
+/// Ids stay below this (the mic block ends at 4199).
+const ID_LIMIT: usize = 5000;
+/// [`PARAMS`] index by id, built at compile time: `get` is called many
+/// times per sub-block, and a linear search over ~150 params was not free.
+const INDEX: [u16; ID_LIMIT] = {
+    let mut table = [u16::MAX; ID_LIMIT];
+    let mut i = 0;
+    while i < PARAMS.len() {
+        table[PARAMS[i].id as usize] = i as u16;
+        i += 1;
+    }
+    table
+};
+
 /// Index of `id` in [`PARAMS`].
 pub fn index_of(id: u32) -> Option<usize> {
-    PARAMS.iter().position(|p| p.id == id)
+    match INDEX.get(id as usize) {
+        Some(&i) if i != u16::MAX => Some(i as usize),
+        _ => None,
+    }
 }
 
 pub fn spec(id: u32) -> Option<&'static ParamSpec> {
@@ -404,7 +1036,7 @@ pub fn sanitize(spec: &ParamSpec, value: f64) -> Option<f64> {
         return None;
     }
     let v = value.clamp(spec.min, spec.max);
-    Some(if spec.is_choice() { v.round() } else { v })
+    Some(if spec.is_stepped() { v.round() } else { v })
 }
 
 /// Values for every parameter, indexed like [`PARAMS`].

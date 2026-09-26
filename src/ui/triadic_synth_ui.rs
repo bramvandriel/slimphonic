@@ -19,10 +19,10 @@ use eframe::egui;
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::widgets::{
-    daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui,
+    daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
     pan_knob_control_ui, pane_title, percent_of_control, push_to_floor, right_aligned_knob,
-    styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN, PANE_MARGIN,
-    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    step_fine_knobs, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN,
+    PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
 
@@ -1009,31 +1009,13 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
             // Bottom-up stacking flips add order: Step/Fine (lower)
             // is added first, Level/Pan (upper) after.
             ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, &format!("Osc {osc_num} Coarse")) {
-                    // Centered: -24..24 semitones around a 0 = "no
-                    // tuning" default, same reasoning as Pan.
-                    labeled_knob(
-                        ui,
-                        "step",
-                        (salt, "crs", osc_num),
-                        ctrl,
-                        KnobFormat::Steps { suffix: " st" },
-                        true,
-                    );
-                }
-                if let Some(ctrl) = find(c, &format!("Osc {osc_num} Fine")) {
-                    labeled_knob(
-                        ui,
-                        "fine",
-                        (salt, "fin", osc_num),
-                        ctrl,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "\u{a2}",
-                        },
-                        true,
-                    );
-                }
+                step_fine_knobs(
+                    ui,
+                    (salt, "tune", osc_num),
+                    find(c, &format!("Osc {osc_num} Coarse")),
+                    find(c, &format!("Osc {osc_num} Fine")),
+                    KnobSize::M,
+                );
             });
             ui.horizontal(|ui| {
                 if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
@@ -1068,42 +1050,6 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
             unison_contents(ui, c, osc_num, salt);
         }
     });
-}
-
-/// A bottom-aligned mid-sized labeled knob for a `Layout::bottom_up`
-/// `Ui`: the knob is added before its label so the label lands above
-/// it. Cross-axis `Align::Center` so a varying-width label sits centered,
-/// bounded via `allocate_ui_with_layout` since an unbounded centering
-/// frame ballooned to the full window (see `labeled_knob_control`).
-/// `centered`: `true` for the bipolar knobs (Pan, Step/Coarse, Fine) —
-/// the bipolar knob primitive (`pan_knob_control_ui`), empty exactly at
-/// their own default (each is symmetric around 0) and growing outward
-/// toward either extreme; Lvl alone keeps the ordinary sweep-from-one-
-/// end `knob_control_ui`, since its own range (0..1) isn't bipolar.
-fn labeled_knob(
-    ui: &mut egui::Ui,
-    label: &str,
-    salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    format: KnobFormat,
-    centered: bool,
-) {
-    // The knob's diameter alone wrapped "step"/"fine" onto two lines;
-    // widened from 1.5x to fit "level" spelled out rather than "lvl"
-    // (requested live), with the same headroom for every other label.
-    let desired = egui::vec2(KnobSize::M.px() * 1.8, ui.available_height());
-    ui.allocate_ui_with_layout(
-        desired,
-        egui::Layout::bottom_up(egui::Align::Center),
-        |ui| {
-            if centered {
-                pan_knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
-            } else {
-                knob_control_ui(ui, egui::Id::new(salt), control, KnobSize::M, format);
-            }
-            ui.label(label);
-        },
-    );
 }
 
 /// Measures "Mod -> Osc N"'s own natural single-line width, using

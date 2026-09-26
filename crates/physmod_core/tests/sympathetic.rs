@@ -1,0 +1,265 @@
+//! Placed sympathetic strings (plan 6.1, phase 3): passivity with six of
+//! them on their own nodes (test 5), the runaway guards on a stress patch
+//! (test 6), and Follow / blend / Root (test 16).
+
+mod common;
+
+use common::{hammer_note, FS};
+use physmod_core::analysis::peak_frequency;
+use physmod_core::bridge::Template;
+use physmod_core::defaults;
+use physmod_core::engine::{
+    Engine, EngineConfig, NoteSpec, StringModel, SympatheticSpec, MAX_SYMPATHETIC,
+};
+use physmod_core::instrument::Instrument;
+use physmod_core::params::{self, sym};
+use physmod_core::units::midi_to_hz;
+
+const V100: f64 = 100.0 / 127.0;
+
+fn cents(a: f64, b: f64) -> f64 {
+    1200.0 * (a / b).log2()
+}
+
+/// Six sympathetic strings at `f0`, `n / 12` m from the main node (an
+/// exact `n`-sample segment at 48 kHz, where a segment's energy is exact).
+fn six_at(e: &mut Engine, f0: f64) {
+    for i in 0..MAX_SYMPATHETIC {
+        e.set_sympathetic(
+            i,
+            Some(SympatheticSpec {
+                string: defaults::init_string(f0),
+                distance_m: (i + 1) as f64 / 12.0,
+                coupling: 1.0,
+            }),
+        );
+    }
+}
+
+/// Test 5 (plan 5, 11): with the exciters off and constant parameters, a
+/// 3-string unison hammered on the main node with six sympathetic strings
+/// at unison on their own nodes, second polarisations on, never gains
+/// energy from block to block over 10 s, on every template.
+#[test]
+fn test_05_six_sympathetic_strings_are_passive() {
+    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        let f0 = 220.0;
+        let string = defaults::init_string(f0);
+        let mut e = Engine::new(EngineConfig::new(FS, template));
+        six_at(&mut e, f0);
+        let (detune_cents, strength) = defaults::unison(3);
+        let note = NoteSpec {
+            strings: 3,
+            detune_cents,
+            strength,
+            secondary_share: 0.1,
+            ..hammer_note(StringModel::Waveguide, string, 100)
+        };
+        e.note_on(&note).unwrap();
+        let mut block = [0.0f32; 64];
+        for _ in 0..(0.1 * FS) as usize / 64 {
+            e.process(&mut block);
+        }
+        assert!(!e.exciters_active());
+        let mut last = e.total_energy();
+        let start = last;
+        for i in 0..(10.0 * FS) as usize / 64 {
+            e.process(&mut block);
+            let now = e.total_energy();
+            assert!(
+                now <= last * (1.0 + 1e-6) + 1e-18,
+                "{template:?} block {i}: {now:e} > {last:e}"
+            );
+            last = now;
+        }
+        println!("{template:?}: energy {start:e} -> {last:e} J over 10 s");
+        assert!(last < start);
+    }
+}
+
+/// Test 6 (plan 5): the stress patch — 16 voices at velocity 127 struck
+/// and re-struck for 30 s, each a 3-string unison, with six sympathetic
+/// strings at unison — trips neither guard, on every template.
+#[test]
+fn test_06_stress_patch_trips_no_guard() {
+    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        let mut e = Engine::new(EngineConfig::new(FS, template));
+        six_at(&mut e, midi_to_hz(45.0));
+        let (detune_cents, strength) = defaults::unison(3);
+        let mut held = std::collections::VecDeque::new();
+        let mut block = [0.0f32; 256];
+        let blocks = (30.0 * FS) as usize / 256;
+        for b in 0..blocks {
+            // A new note every ~43 ms, over two octaves, 16 held.
+            if b % 8 == 0 {
+                if held.len() >= 16 {
+                    e.fade_voice(held.pop_front().unwrap());
+                }
+                let key = 33.0 + ((b / 8) * 7 % 24) as f64;
+                let note = NoteSpec {
+                    strings: 3,
+                    detune_cents,
+                    strength,
+                    secondary_share: 0.1,
+                    ..hammer_note(
+                        StringModel::Waveguide,
+                        defaults::init_string(midi_to_hz(key)),
+                        127,
+                    )
+                };
+                if let Ok(v) = e.note_on(&note) {
+                    held.push_back(v);
+                }
+            }
+            e.process(&mut block);
+            assert!(block.iter().all(|x| x.is_finite()));
+        }
+        let st = e.stats();
+        println!(
+            "{template:?}: 30 s stress, runaway voices {}, network resets {}",
+            st.runaway_voices, st.network_resets
+        );
+        assert_eq!((st.runaway_voices, st.network_resets), (0, 0));
+    }
+}
+
+/// An instrument with `n` sympathetic strings following the lowest held
+/// note (slot 0 at 3/2, the rest at their defaults).
+fn following(n: usize) -> Instrument {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, n as f64);
+    for i in 0..n {
+        inst.set_param_now(params::sym_param(i, sym::FOLLOW), 1.0);
+    }
+    inst.set_param_now(params::sym_param(0, sym::RATIO), 7.0);
+    inst.set_param_now(params::sym_param(0, sym::OCTAVE), 1.0);
+    inst.activate(FS, 256);
+    inst
+}
+
+fn render(inst: &mut Instrument, samples: usize) -> Vec<f32> {
+    let (mut l, mut r) = (vec![0.0f32; samples], vec![0.0f32; samples]);
+    for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        inst.process(cl, cr);
+    }
+    l
+}
+
+/// Test 16 (plan 6.1): *Follow = Lowest* with a 4-note chord spread over
+/// 8 ms retunes once (to the lowest note, after the 10 ms settle), not
+/// once per note; the string then glides there within ~30 ms. Nothing
+/// held keeps the last target.
+#[test]
+fn test_16_follow_retunes_once_per_chord() {
+    let mut inst = following(2);
+    render(&mut inst, 4_800);
+    let before = inst.follow_retunes();
+    // Staggered note-ons: the lowest arrives last.
+    for (i, key) in [64u8, 60, 67, 52].iter().enumerate() {
+        inst.note_on(*key, V100, (i as u32) * 128);
+    }
+    render(&mut inst, (0.1 * FS) as usize);
+    assert_eq!(inst.follow_retunes() - before, 1, "one retune per chord");
+    let expected = midi_to_hz(52.0) * 1.5;
+    let now = inst.sympathetic_pitch(0).unwrap();
+    println!("Follow: sympathetic 1 at {now:.3} Hz, expected {expected:.3}");
+    assert!(cents(now, expected).abs() < 0.5);
+    for key in [64u8, 60, 67, 52] {
+        inst.note_off(key, 0);
+    }
+    render(&mut inst, (0.5 * FS) as usize);
+    let after = inst.sympathetic_pitch(0).unwrap();
+    assert!(cents(after, expected).abs() < 0.5, "keeps the last target");
+}
+
+/// Test 16: the blend's endpoints on the real string — a sympathetic
+/// string placed at 200 Hz and retuned by the ratio plays within 0.5 cents
+/// of it (measured after the note that excited it has gone): blend 0's
+/// tempered pitch and blend 1's ratio are both just ratios of the placed
+/// pitch, so this is what both endpoints rest on.
+#[test]
+fn test_16_a_retuned_sympathetic_string_plays_its_pitch() {
+    for ratio in [1.5, 2f64.powf(7.0 / 12.0), 0.75, 1.25] {
+        let mut e = Engine::new(EngineConfig::new(FS, Template::Rounded));
+        e.set_sympathetic(
+            0,
+            Some(SympatheticSpec {
+                string: defaults::init_string(200.0),
+                distance_m: 0.2,
+                coupling: 1.0,
+            }),
+        );
+        e.set_sympathetic_pitch(0, ratio);
+        let f = 200.0 * ratio;
+        let v = e
+            .note_on(&hammer_note(
+                StringModel::Waveguide,
+                defaults::init_string(f),
+                110,
+            ))
+            .unwrap();
+        let mut out = vec![0.0f32; (0.3 * FS) as usize];
+        e.process(&mut out);
+        e.kill_voice(v);
+        let mut ring = vec![0.0f32; (1.5 * FS) as usize];
+        e.process(&mut ring);
+        let measured = peak_frequency(&ring[4_800..], FS, f, 0.02);
+        let off = cents(measured, f);
+        println!("ratio {ratio:.4}: sympathetic rings at {measured:.3} Hz, {off:+.2} cents");
+        assert!(off.abs() < 0.5, "{ratio}: {off}");
+    }
+}
+
+/// Test 16: a Root change glides the sympathetic strings over 30 ms with
+/// no sample-to-sample step more than 6 dB above the local envelope.
+#[test]
+fn test_16_a_root_change_glides() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, 3.0);
+    inst.set_param_now(params::ROOT, 57.0);
+    inst.activate(FS, 256);
+    inst.note_on(57, V100, 0);
+    let mut out = render(&mut inst, (0.5 * FS) as usize);
+    let at = out.len();
+    let from = inst.sympathetic_pitch(0).unwrap();
+    inst.set_param(params::ROOT, 62.0);
+    out.extend(render(&mut inst, (0.5 * FS) as usize));
+    let to = inst.sympathetic_pitch(0).unwrap();
+    println!("Root 57 -> 62: sympathetic 1 {from:.2} -> {to:.2} Hz");
+    assert!(cents(to, from * 2f64.powf(5.0 / 12.0)).abs() < 1.0);
+    let d: Vec<f64> = out.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
+    let win = (0.01 * FS) as usize;
+    let mut worst = f64::MIN;
+    for n in at - 256..at + 4_800 {
+        let around = d[n - win..n - 1]
+            .iter()
+            .chain(d[n + 2..n + win].iter())
+            .fold(0.0f64, |m, v| m.max(*v));
+        if around > 1e-7 {
+            worst = worst.max(20.0 * (d[n] / around).log10());
+        }
+    }
+    println!("Root glide: worst step {worst:+.1} dB re local envelope");
+    assert!(worst <= 6.0);
+}
+
+/// A placed sympathetic string rings with the note it is tuned to, and
+/// adds a tail after the note is damped (its own node keeps it going).
+#[test]
+fn sympathetic_strings_ring_on_after_the_note() {
+    let tail = |count: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::SYMPATHETIC_COUNT, count);
+        inst.set_param_now(params::ROOT, 57.0);
+        inst.activate(FS, 256);
+        inst.note_on(57, V100, 0);
+        render(&mut inst, (1.0 * FS) as usize);
+        inst.note_off(57, 0);
+        render(&mut inst, (0.5 * FS) as usize);
+        let late = render(&mut inst, (0.5 * FS) as usize);
+        20.0 * (late.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
+    };
+    let (none, six) = (tail(0.0), tail(6.0));
+    println!("0.5-1 s after note-off: no sympathetic {none:.1} dBFS, six {six:.1} dBFS");
+    assert!(six > none + 20.0);
+}

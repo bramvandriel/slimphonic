@@ -526,7 +526,9 @@ vendored unmodified in `third_party/clap` — the *only* thing in the
 tree that uses those headers; the Rust host and plugins use
 `crates/clap_abi`), each building a `.clap` binary that's *committed to
 the repo*, not built as part of the main `cargo build` — see any one
-plugin's own `Cargo.toml` doc comment for that convention:
+plugin's own `Cargo.toml` doc comment for that convention (rebuild
+into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
+running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
 `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`, `_saturation`,
 `_wummsgeber` (all Rust, all effects except Sampler), `_triadic_synth`

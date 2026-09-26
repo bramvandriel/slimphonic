@@ -3625,3 +3625,90 @@ mod width_ballooning_regression_probe {
         );
     }
 }
+
+/// A bottom-aligned mid-sized labeled knob for a `Layout::bottom_up`
+/// `Ui`: the knob is added before its label so the label lands above
+/// it. Cross-axis `Align::Center` so a varying-width label sits centered,
+/// bounded via `allocate_ui_with_layout` since an unbounded centering
+/// frame ballooned to the full window (see `labeled_knob_control`).
+/// `centered`: `true` for the bipolar knobs (Pan, Step/Coarse, Fine) —
+/// the bipolar knob primitive (`pan_knob_control_ui`), empty exactly at
+/// their own default (each is symmetric around 0) and growing outward
+/// toward either extreme; Lvl alone keeps the ordinary sweep-from-one-
+/// end `knob_control_ui`, since its own range (0..1) isn't bipolar.
+pub(crate) fn labeled_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    format: KnobFormat,
+    centered: bool,
+) {
+    labeled_knob_sized(ui, label, salt, control, format, centered, KnobSize::M);
+}
+
+/// [`labeled_knob`] at `size`.
+pub(crate) fn labeled_knob_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    format: KnobFormat,
+    centered: bool,
+    size: KnobSize,
+) {
+    let desired = egui::vec2(labeled_knob_width(size), ui.available_height());
+    ui.allocate_ui_with_layout(
+        desired,
+        egui::Layout::bottom_up(egui::Align::Center),
+        |ui| {
+            if centered {
+                pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+            } else {
+                knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+            }
+            ui.label(label);
+        },
+    );
+}
+
+/// A [`labeled_knob_sized`] column's width. The mid knob's diameter alone
+/// wrapped "step"/"fine" onto two lines; widened from 1.5x to fit "level"
+/// spelled out rather than "lvl" (requested live), with the same headroom
+/// for every other label; a larger knob keeps at least that room.
+pub(crate) fn labeled_knob_width(size: KnobSize) -> f32 {
+    (KnobSize::M.px() * 1.8).max(size.px() + 8.0)
+}
+
+/// A tuning pair exactly as TriadicSynth's oscillators show it: *Step*
+/// (whole semitones, a stepped bipolar knob) and *Fine* (cents, bipolar),
+/// labelled above, side by side (TriadicSynth draws them mid-sized). Shared by every panel with a
+/// Step/Fine pair (TriadicSynth's oscillators, Slim Luthier's strings).
+pub(crate) fn step_fine_knobs(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + Copy,
+    step: Option<&effects::EffectControl>,
+    fine: Option<&effects::EffectControl>,
+    size: KnobSize,
+) {
+    if let Some(ctrl) = step {
+        // Centered: a 0 = "no tuning" default, same reasoning as Pan.
+        labeled_knob_sized(ui, "step", (salt, "step"), ctrl, STEP_FORMAT, true, size);
+    }
+    if let Some(ctrl) = fine {
+        labeled_knob_sized(ui, "fine", (salt, "fine"), ctrl, FINE_FORMAT, true, size);
+    }
+}
+
+/// *Step*: whole semitones.
+pub(crate) const STEP_FORMAT: KnobFormat = KnobFormat::Steps { suffix: " st" };
+/// *Fine*: cents.
+pub(crate) const FINE_FORMAT: KnobFormat = KnobFormat::Raw {
+    decimals: 0,
+    suffix: "\u{a2}",
+};
+
+/// How wide [`step_fine_knobs`] draws at `size`: two labelled columns.
+pub(crate) fn step_fine_width(size: KnobSize) -> f32 {
+    2.0 * labeled_knob_width(size)
+}

@@ -23,26 +23,91 @@
 //! the exciter are set at note-on, and so is the damper (plan 17B), a pad
 //! on each polarisation dropped on note-off unless Sustain holds it.
 
+use crate::background::{self, BackgroundBank, BankParams};
 use crate::bridge::Template;
 use crate::cost;
 use crate::defaults;
 use crate::engine::{
     DamperSpec, Engine, EngineConfig, EngineStats, ExciterSpec, NoteError, NoteSpec, StringModel,
-    MAX_STRINGS, MAX_VOICES,
+    SympatheticSpec, MAX_STRINGS, MAX_SYMPATHETIC, MAX_VOICES,
 };
 use crate::exciters::bow::FrictionParams;
 use crate::exciters::damper::DamperParams;
 use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
-use crate::mechanics::{self, BowNoise, Knock, Scrape};
+use crate::mechanics::{self, BowNoise, Knock, Scrape, Thump};
 use crate::mics::{self, CloseMic};
 use crate::modal_bank::{self, ModalBank};
-use crate::params::{self, kv, ParamValues};
+use crate::params::{self, kv, sym, ParamValues};
 use crate::playability::{self, BowModel};
+use crate::sympathetic::{self, Glide};
 use crate::units;
+use crate::waveguide_string::Termination;
 use crate::xorshift::XorShift64Star;
 
+/// The *Termination* presets (plan 17C): a fingertip (4 g of flesh, a
+/// soft spring, lossy) and, fretted, a fret's stiff spring under it.
+const STOP_MASS_KG: f64 = 0.004;
+const STOP_STIFFNESS_N_PER_M: f64 = 3e5;
+const FRET_STIFFNESS_N_PER_M: f64 = 3e6;
+const FLESH_RESISTANCE: f64 = 3.0;
+/// Where the fret that buzzes sits: one fret (5.6 % of the string) short
+/// of the stopping fret at the nut end.
+const BUZZ_POSITION: f64 = 0.85;
+/// *Age* (plan 4.6): the largest unison drift of an excited string and of
+/// a sympathetic or background one (cents), how much it dulls and
+/// shortens the strings, and the false beats' stiffness jitter (above Age
+/// 0.5).
+const AGE_DRIFT_CENTS: f64 = 15.0;
+const AGE_OTHER_DRIFT_CENTS: f64 = 8.0;
+const AGE_DULLING: f64 = 0.4;
+const AGE_SHORTENING: f64 = 0.25;
+const AGE_JITTER: f64 = 0.2;
+
+/// A fixed number in -1..1 for (key, slot, what): Age's per-key drift is
+/// the same on every render (plan 4.6: seeded from the note and string,
+/// not the note-on counter).
+pub fn age_draw(key: i64, slot: usize, what: u64) -> f64 {
+    let mut x = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (slot as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ what.wrapping_mul(0x1656_67B1_9E37_79F9);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 29;
+    (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+}
+
+/// A sympathetic string whose excited string is being played (Strings
+/// voice mode) is held quiet: it rings this long.
+const MUTED_SYMPATHETIC_T60_S: f64 = 0.05;
+/// A sympathetic string never comes nearer the played note than one
+/// segment sample allows (plan 5: 8 cm at 48 kHz).
+const MIN_COUPLING_M: f64 = 0.08;
+
+/// *Bow grip* at 1 raises the bristles' corner by this many f0 at the
+/// top of the force window.
+const BOW_GRIP_SPAN: f64 = 3.0;
+
+/// Eco's output trim (dB): the Init pick measured -10.0 dBFS on Eco
+/// against High's calibrated -12.0 (A3, v100).
+const ECO_OUTPUT_TRIM_DB: f64 = -2.0;
+
+/// The bow's nearest point to the bridge (a fraction of the string), its
+/// home (the Init bowing point) and how far above that point's force
+/// window a stroke may press anywhere (Bram #10).
+const BOW_MIN_BETA: f64 = 0.05;
+const BOW_HOME_BETA: f64 = 0.25;
+const BOW_FORCE_CEILING: f64 = 3.0;
+/// Below this bowing point the bow slows in proportion, on High by the
+/// square root of it (see `bow_force_speed`).
+const BOW_QUIET_BELOW: f64 = 0.2;
+const BOW_QUIET_HIGH: f64 = 0.5;
+
+/// The pedal thump's peak force into the body (N) at the default
+/// Mechanics: -30 dB re the Init note (measured, test
+/// `the_pedal_thumps_quietly`).
+const PEDAL_THUMP_N: f64 = 0.067;
 /// Most notes sounding at once (plan 4.1); the engine's other slots hold
 /// stolen voices while they fade.
 pub const POLYPHONY: usize = 16;
@@ -89,22 +154,22 @@ const HAMMER_SPEED_SPAN: f64 = 30.0;
 /// brighter (Bram's phase-1 note, plan 18: velocity should brighten, not
 /// only louden). The bow's lean on force stays inside the pitch-capped
 /// window (`bow_force_speed`).
-/// A share above 1 pushes that slider near its end at the default
-/// Dynamics (0.6) already; the slider clamps at +-100 %.
+/// Every share stays <= 1, so the sliders never clip below full Dynamics;
+/// the pairs' decade spans carry the strength (`params::KEY_VEL_PAIRS`).
 /// *Key follow* drives the Key sliders: higher notes die sooner and a
 /// little darker.
 const DYNAMICS_BUNDLE: [f64; kv::COUNT] = [
     1.0,  // protrusion
-    1.4,  // pick stiffness
+    1.0,  // pick stiffness
     0.0,  // hammer mass
-    1.2,  // hardness
+    1.0,  // hardness
     1.0,  // bow force
     0.6,  // bow speed
     -0.5, // position (toward the bridge)
     0.0,  // damper mass
     0.0,  // damper position
     0.0,  // damping
-    1.6,  // brightness
+    1.0,  // brightness
 ];
 const KEY_FOLLOW_BUNDLE: [f64; kv::COUNT] = [
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, // damping
@@ -186,6 +251,12 @@ pub struct NoteExtras {
     /// knobs, so a held bow follows the knobs.
     pub bow_speed_factor: f64,
     pub bow_force_factor: f64,
+    /// The excited-string object the note plays on (Strings voice mode;
+    /// 0 in Poly, where it plays them all).
+    pub slot: usize,
+    /// Where the note sits along the bridge line, from the A4 spot (m,
+    /// *Key spread*).
+    pub bridge_x: f64,
 }
 
 /// One note's vibrato (plan 17F): the Error knob's per-note deviation of
@@ -297,6 +368,8 @@ enum Event {
     ModWheel(f64),
     /// The sustain pedal, down or up.
     SustainPedal(bool),
+    /// The una corda pedal (CC67), down or up.
+    UnaCorda(bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -329,7 +402,8 @@ struct Voice {
     channel: i16,
     note_id: Option<i32>,
     cost_ns: f64,
-    string: StringParams,
+    /// Each excited string's nominal parameters at note-on (slot 0 first).
+    string: [StringParams; MAX_STRINGS],
     extras: NoteExtras,
     /// Where the exciter plays, as a fraction of the string (the bow's beta).
     position: f64,
@@ -349,7 +423,7 @@ impl Default for Voice {
             channel: 0,
             note_id: None,
             cost_ns: 0.0,
-            string: defaults::init_string(220.0),
+            string: [defaults::init_string(220.0); MAX_STRINGS],
             extras: NoteExtras::default(),
             position: 0.1,
             tuning_on: 0.0,
@@ -380,6 +454,35 @@ pub struct Instrument {
     wheel: f64,
     /// The sustain pedal is down.
     pedal: bool,
+    /// The una corda pedal is down: a hammer strikes two of three strings.
+    una_corda: bool,
+    /// Placed sympathetic strings (plan 6.1): each slot's pitch glide and
+    /// the spec last handed to the engine.
+    sym: [Glide; MAX_SYMPATHETIC],
+    sym_applied: [Option<SympatheticSpec>; MAX_SYMPATHETIC],
+    /// *Follow = Lowest*: the base pitch (Hz) from the lowest held note,
+    /// re-evaluated once `FOLLOW_SETTLE_S` after a note-on or -off.
+    follow_base: Option<f64>,
+    follow_pending: bool,
+    last_note_event: u64,
+    /// Samples since `activate`.
+    clock: u64,
+    /// Times the Follow base moved (test 16).
+    follow_retunes: u32,
+    /// The background strings (plan 6.2), the Root they glide to (in
+    /// semitones, smoothed) and what they were last tuned with.
+    background: BackgroundBank,
+    bg_root: f64,
+    bg_target: f64,
+    bg_rate: f64,
+    bg_tuned: Option<(usize, f64, [f64; 6])>,
+    /// The pedal's thump (plan 19.12).
+    thump: Thump,
+    /// Where the latest note sits along the bridge (m, *Key spread*): the
+    /// sympathetic strings' coupling distance follows it.
+    last_x: f64,
+    /// Set by `reset`: the next sub-block snaps the smoothers first.
+    snap_pending: bool,
     /// Note-ons since `activate` or the last transport start: seeds each
     /// note's vibrato error.
     note_counter: u64,
@@ -388,10 +491,10 @@ pub struct Instrument {
     detached: [bool; 2 * kv::COUNT],
     voices: [Voice; MAX_VOICES],
     params: ParamValues,
-    /// Smoothed physical values: log T60, Brightness, Release, output
-    /// gain (linear).
-    log_t60: f64,
-    brightness: f64,
+    /// Smoothed physical values per excited-string slot: log T60 and
+    /// Brightness; and the output gain (linear).
+    log_t60: [f64; MAX_STRINGS],
+    brightness: [f64; MAX_STRINGS],
     gain: f64,
     /// Output's linear gain, set once per sub-block; `gain` ramps to it.
     gain_target: f64,
@@ -427,12 +530,28 @@ impl Instrument {
             bend_target: 0.0,
             wheel: 0.0,
             pedal: false,
+            una_corda: false,
+            sym: [Glide::default(); MAX_SYMPATHETIC],
+            sym_applied: [None; MAX_SYMPATHETIC],
+            follow_base: None,
+            follow_pending: false,
+            last_note_event: 0,
+            clock: 0,
+            follow_retunes: 0,
+            background: BackgroundBank::new(sample_rate),
+            bg_root: params.get(params::ROOT).round(),
+            bg_target: params.get(params::ROOT).round(),
+            bg_rate: 0.0,
+            bg_tuned: None,
+            thump: Thump::new(sample_rate),
+            last_x: 0.0,
+            snap_pending: false,
             note_counter: 0,
             detached: [false; 2 * kv::COUNT],
             voices: [Voice::default(); MAX_VOICES],
             params,
-            log_t60: 0.0,
-            brightness: 0.0,
+            log_t60: [0.0; MAX_STRINGS],
+            brightness: [0.0; MAX_STRINGS],
             gain: 0.0,
             gain_target: 0.0,
             events: Vec::with_capacity(EVENT_CAPACITY),
@@ -475,15 +594,203 @@ impl Instrument {
         cost::budget_ns(self.params.get(params::BUDGET), self.sample_rate)
     }
 
-    /// What one note of the current patch costs (ns per host sample).
+    /// What one note of the current patch costs (ns per host sample): at
+    /// A3 for the readout's voice cap, at `key` for a note-on.
     fn patch_price(&self) -> f64 {
+        self.price_at(57)
+    }
+
+    fn price_at(&self, key: u8) -> f64 {
         let high = self.high_tier();
         let bowing = match (self.exciter_kind(), high) {
             (ExciterKind::Bow, true) => cost::Bowing::ElastoPlastic,
             (ExciterKind::Bow, false) => cost::Bowing::Table,
             _ => cost::Bowing::None,
         };
-        cost::voice_ns(1, 0, bowing, high)
+        let strings = if self.strings_mode() {
+            1
+        } else {
+            self.string_count()
+        };
+        cost::voice_ns(&cost::VoiceShape {
+            strings,
+            fdtd_points: 0,
+            loop_samples: self.sample_rate / units::midi_to_hz(key as f64),
+            bowing,
+            secondary: high,
+            terminated: self.termination().is_some(),
+        })
+    }
+
+    /// The output level (dB): the Output knob, and on Eco a trim that
+    /// keeps the Init note where High's is (its cheap pluck, with no second
+    /// polarisation to take a share, peaks 2 dB hotter).
+    fn output_db(&self) -> f64 {
+        let trim = if self.high_tier() {
+            0.0
+        } else {
+            ECO_OUTPUT_TRIM_DB
+        };
+        self.params.get(params::OUTPUT) + trim
+    }
+
+    /// How many sympathetic strings are placed.
+    pub fn sympathetic_count(&self) -> usize {
+        (self.params.get(params::SYMPATHETIC_COUNT).round() as usize).min(MAX_SYMPATHETIC)
+    }
+
+    /// Times the *Follow = Lowest* base has moved since `activate` (test
+    /// 16: a chord retunes once).
+    #[doc(hidden)]
+    pub fn follow_retunes(&self) -> u32 {
+        self.follow_retunes
+    }
+
+    /// Sympathetic string `i`'s coupling run to the main node (m), as last
+    /// handed to the engine.
+    pub fn sympathetic_distance(&self, i: usize) -> Option<f64> {
+        self.sym_applied
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|s| s.distance_m)
+    }
+
+    /// Whether sympathetic string `i` is held quiet (Strings mode: its
+    /// excited string is being played).
+    pub fn sympathetic_muted(&self, i: usize) -> bool {
+        self.sym_applied
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|s| s.string.t60 == MUTED_SYMPATHETIC_T60_S)
+    }
+
+    /// Sympathetic string `i`'s current pitch (Hz), if placed.
+    pub fn sympathetic_pitch(&self, i: usize) -> Option<f64> {
+        self.sym.get(i).filter(|g| g.active).map(|g| g.log_f.exp())
+    }
+
+    /// Where sympathetic string `i` should play now (Hz): its ratio over the
+    /// Root or the lowest held note, blended toward tempered.
+    fn sympathetic_target(&self, i: usize) -> f64 {
+        let p = &self.params;
+        let get = |offset: u32| p.get(params::sym_param(i, offset));
+        let tuning = params::tuning(p, 0);
+        let root = units::midi_to_hz(p.get(params::ROOT).round() + tuning);
+        let base = if get(sym::FOLLOW) >= 0.5 {
+            self.follow_base.unwrap_or(root)
+        } else {
+            root
+        };
+        let ratio = sympathetic::ratio(
+            get(sym::RATIO).round() as usize,
+            get(sym::OCTAVE).round() as usize,
+            get(sym::P),
+            get(sym::Q),
+        );
+        (sympathetic::blended(base, ratio, p.get(params::BLEND), tuning)
+            * self.age_other_drift(i as i64, 3))
+        .clamp(units::MIN_F0_HZ, 0.2 * self.sample_rate)
+    }
+
+    /// Sympathetic string `i`'s spec at pitch `f0`: its own Damping,
+    /// Brightness, Coupling and distance; the first excited string's scale
+    /// and Stiffness (plan 6.1).
+    fn sympathetic_spec(&self, i: usize, f0: f64) -> SympatheticSpec {
+        let p = &self.params;
+        let get = |offset: u32| p.get(params::sym_param(i, offset));
+        // Strings mode (plan 19.13): the sympathetic string matching an
+        // excited one is quiet while that one is played.
+        let muted = self.strings_mode() && i < self.string_count() && self.slot_played(i);
+        SympatheticSpec {
+            string: StringParams {
+                f0,
+                tension: defaults::TENSION_N,
+                length_a4: defaults::LENGTH_A4_M,
+                stiffness: units::stiffness_at(
+                    f0,
+                    params::stiffness_from_knob(p.get(params::STIFFNESS)),
+                    Self::TEMPLATE.stiffness_slope(),
+                ),
+                t60: if muted {
+                    MUTED_SYMPATHETIC_T60_S
+                } else {
+                    get(sym::DAMPING) * self.age_t60()
+                },
+                brightness: get(sym::BRIGHTNESS) * self.age_brightness(),
+                bend_range: defaults::BEND_RANGE_ST,
+            },
+            // Placed along the bridge line on the treble side of the A4
+            // spot; the latest note's own place (Key spread) sets how far
+            // the coupling runs (plan 19.13).
+            distance_m: (get(sym::DISTANCE) - self.last_x).abs().max(MIN_COUPLING_M),
+            coupling: get(sym::COUPLING),
+        }
+    }
+
+    /// The lowest note held (a sustained one counts), if any.
+    fn lowest_held(&self) -> Option<u8> {
+        let sustaining = self.sustaining();
+        (0..MAX_VOICES)
+            .filter(|&v| {
+                self.engine.voice_active(v)
+                    && !self.engine.voice_fading(v)
+                    && (!self.engine.voice_released(v) || sustaining)
+            })
+            .filter_map(|v| self.voices[v].key)
+            .min()
+    }
+
+    /// Places, removes, retunes and updates the sympathetic strings (per
+    /// sub-block).
+    fn update_sympathetic(&mut self) {
+        let settle = (sympathetic::FOLLOW_SETTLE_S * self.sample_rate) as u64;
+        if self.follow_pending && self.clock >= self.last_note_event + settle {
+            self.follow_pending = false;
+            if let Some(key) = self.lowest_held() {
+                let tuning = params::tuning(&self.params, 0);
+                let base = units::midi_to_hz(key as f64 + tuning);
+                if self.follow_base != Some(base) {
+                    self.follow_base = Some(base);
+                    self.follow_retunes += 1;
+                }
+            }
+        }
+        let count = self.sympathetic_count();
+        let glide = (sympathetic::GLIDE_S * self.sample_rate / SUB_BLOCK as f64).ceil() as u32;
+        for i in 0..MAX_SYMPATHETIC {
+            if i >= count {
+                if self.sym[i].active {
+                    self.engine.set_sympathetic(i, None);
+                    self.sym[i] = Glide::default();
+                    self.sym_applied[i] = None;
+                }
+                continue;
+            }
+            let target = self.sympathetic_target(i);
+            if !self.sym[i].active {
+                let spec = self.sympathetic_spec(i, target);
+                self.engine.set_sympathetic(i, Some(spec));
+                self.sym[i] = Glide::start(target);
+                self.sym_applied[i] = Some(spec);
+                continue;
+            }
+            self.sym[i].aim(target, glide);
+            if let Some(ratio) = self.sym[i].advance() {
+                self.engine.set_sympathetic_pitch(i, ratio);
+            }
+            let spec = self.sympathetic_spec(i, self.sym[i].base_f0);
+            if self.sym_applied[i] != Some(spec) {
+                self.engine.set_sympathetic(i, Some(spec));
+                self.sym_applied[i] = Some(spec);
+            }
+        }
+    }
+
+    /// How many excited strings a note plays (the *Strings* choice).
+    pub fn string_count(&self) -> usize {
+        (self.params.get(params::STRINGS).round() as usize + 1).clamp(1, MAX_STRINGS)
     }
 
     /// The *Tier* pill: High (physical exciters, both polarisations) or
@@ -495,13 +802,22 @@ impl Instrument {
     /// How many voices of the current patch the budget holds at this rate
     /// (at least the one that always plays, at most POLYPHONY).
     fn voice_cap(&self) -> usize {
-        let room = (self.budget_ns() - cost::NETWORK_NS) / self.patch_price();
+        let room = (self.budget_ns() - self.network_ns()) / self.patch_price();
         (room.floor().max(1.0) as usize).min(POLYPHONY)
     }
 
     /// Silences everything and restarts the note counter (a host's
     /// `reset`, a transport start), keeping parameters. Never allocates.
     pub fn reset(&mut self) {
+        // The sympathetic strings restart from rest at their current
+        // targets on the next sub-block.
+        for i in 0..MAX_SYMPATHETIC {
+            self.engine.set_sympathetic(i, None);
+        }
+        self.sym = [Glide::default(); MAX_SYMPATHETIC];
+        self.sym_applied = [None; MAX_SYMPATHETIC];
+        self.background.reset();
+        self.thump = Thump::new(self.sample_rate);
         self.engine.reset();
         self.body.reset();
         self.mic.reset();
@@ -513,15 +829,36 @@ impl Instrument {
         self.mechanics_counter = 0;
         self.note_counter = 0;
         self.sub_phase = 0;
+        self.bowing = false;
+        self.clock = 0;
+        self.last_note_event = 0;
+        self.follow_pending = false;
+        self.follow_base = None;
         self.snap_smoothing();
+        // The host's warm-up contract: a reset right after a block played
+        // with default params may be followed by the project's values as
+        // events in the next block; those land before its first sub-block,
+        // and the smoothers snap to them instead of gliding from the
+        // defaults.
+        self.snap_pending = true;
     }
 
     fn snap_smoothing(&mut self) {
-        self.log_t60 = self.params.get(params::DAMPING).ln();
-        self.brightness = self.params.get(params::BRIGHTNESS);
-        self.gain = db_to_gain(self.params.get(params::OUTPUT));
+        for s in 0..MAX_STRINGS {
+            self.log_t60[s] = self.params.get(params::slot_param(params::DAMPING, s)).ln();
+            self.brightness[s] = self.params.get(params::slot_param(params::BRIGHTNESS, s));
+        }
+        self.gain = db_to_gain(self.output_db());
         self.gain_target = self.gain;
-        self.tuning = self.params.get(params::TUNING);
+        self.bow_knobs = [
+            self.params.get(params::BOW_FORCE),
+            self.params.get(params::BOW_SPEED),
+        ];
+        self.bg_root = self.params.get(params::ROOT).round();
+        self.bg_target = self.bg_root;
+        self.bg_rate = 0.0;
+        self.bg_tuned = None;
+        self.tuning = params::tuning(&self.params, 0);
         self.bend = self.bend_target;
     }
 
@@ -692,12 +1029,18 @@ impl Instrument {
     pub fn note_spec(&self, key: u8, velocity: f64) -> (NoteSpec, NoteExtras) {
         let p = &self.params;
         let kind = self.exciter_kind();
-        let f0 = units::midi_to_hz(key as f64 + p.get(params::TUNING)).max(units::MIN_F0_HZ);
+        let f0 = units::midi_to_hz(key as f64 + params::tuning(p, 0) + self.stretch(key as f64))
+            .max(units::MIN_F0_HZ);
+        let (wound_b, _) = self.winding(key);
         let dynamics = p.get(params::DYNAMICS);
         let strength = velocity.clamp(0.0, 1.0);
         let lean = strength - REFERENCE_VELOCITY;
         let factor = |pair: usize| self.key_vel_factor(pair, key, strength);
-        let (damping_factor, brightness_factor) = (factor(kv::DAMPING), factor(kv::BRIGHTNESS));
+        // The note's own leans on Damping and Brightness: Key/Vel, a wound
+        // string, Age's dead strings. Held notes keep them (`NoteExtras`).
+        let (_, wound_t60) = self.winding(key);
+        let damping_factor = factor(kv::DAMPING) * wound_t60 * self.age_t60();
+        let brightness_factor = factor(kv::BRIGHTNESS) * self.age_brightness();
         let string = StringParams {
             f0,
             tension: defaults::TENSION_N,
@@ -705,17 +1048,23 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                defaults::STIFFNESS_SLOPE,
-            ),
+                Self::TEMPLATE.stiffness_slope(),
+            ) * wound_b,
             t60: p.get(params::DAMPING) * damping_factor,
             brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
             bend_range: defaults::BEND_RANGE_ST,
         };
-        let position = self.position_on(
+        let mut position = self.position_on(
             params::POSITION + 2 * kind as u32,
             factor(kv::POSITION),
             &string,
         );
+        if kind == ExciterKind::Bow {
+            // Near the bridge Schelleng's window runs away (F_min ~ 1 /
+            // beta^2): at 1 cm the table bow asked 700-950 N and a treble
+            // note peaked at -0.4 dBFS (Bram #10).
+            position = position.max(BOW_MIN_BETA);
+        }
         let (mut bow_speed_factor, mut bow_force_factor) = (1.0, 1.0);
         let (exciter, share, mechanics_force) = match kind {
             ExciterKind::Pick | ExciterKind::Finger => {
@@ -806,7 +1155,7 @@ impl Instrument {
                     ExciterSpec::Bow {
                         force,
                         speed,
-                        friction: FrictionParams::default(),
+                        friction: self.bow_friction(&string, position, speed, force),
                     },
                     0.0,
                     force,
@@ -836,17 +1185,55 @@ impl Instrument {
             factor(kv::DAMPER_MASS),
             factor(kv::DAMPER_POSITION),
         );
+        // Strings 2 and 3 (plan 19.11): their own String row, the default
+        // unison micro-spread (0.7 cents, +-3 % strength) on top, and the
+        // una corda pedal leaves a hammer's third string unstruck.
+        let strings_mode = self.strings_mode();
+        let slot = if strings_mode {
+            self.string_for(key)
+        } else {
+            0
+        };
+        let n = if strings_mode { 1 } else { self.string_count() };
+        let (mut detune_cents, mut strength) = defaults::unison(n);
+        // Age's unison drift (plan 4.6), fixed per key and string.
+        let age = p.get(params::AGE);
+        if age > 0.0 {
+            for (s, d) in detune_cents.iter_mut().enumerate().take(n) {
+                *d += AGE_DRIFT_CENTS * age * age_draw(key as i64, s, 1);
+            }
+        }
+        let secondary_stiffness =
+            1.0 + AGE_JITTER * ((age - 0.5) / 0.5).clamp(0.0, 1.0) * age_draw(key as i64, 0, 2);
+        if self.una_corda && kind == ExciterKind::Hammer && n == MAX_STRINGS {
+            strength[MAX_STRINGS - 1] = 0.0;
+        }
+        let mut overrides = [None; MAX_STRINGS];
+        for (s, o) in overrides.iter_mut().enumerate().take(n).skip(1) {
+            let pitch = key as f64 + params::tuning(p, s);
+            *o = Some(self.slot_string(s, pitch, key, damping_factor, brightness_factor));
+        }
+        if slot > 0 {
+            // Stopped on that string: its own string, at the key's pitch.
+            let pitch = key as f64 + params::tuning(p, 0);
+            overrides[0] =
+                Some(self.slot_string(slot, pitch, key, damping_factor, brightness_factor));
+        }
         let spec = NoteSpec {
             model: StringModel::Waveguide,
             string,
-            strings: 1,
-            detune_cents: [0.0; MAX_STRINGS],
-            strength: [1.0; MAX_STRINGS],
+            strings: n,
+            detune_cents,
+            strength,
+            overrides,
             exciter,
             position,
             secondary_share: share,
             secondary: high,
             damper: Some(damper),
+            termination: self.termination(),
+            buzz: self.buzz(),
+            secondary_stiffness,
         };
         let extras = NoteExtras {
             kind,
@@ -855,8 +1242,39 @@ impl Instrument {
             mechanics_force,
             bow_speed_factor,
             bow_force_factor,
+            slot,
+            bridge_x: (key as f64 - 69.0) * p.get(params::KEY_SPREAD) * 0.01,
         };
         (spec, extras)
+    }
+
+    /// Excited-string slot `s`'s string for `key`: its own Tuning,
+    /// Stiffness, Damping and Brightness, with the note's Key/Vel factors.
+    fn slot_string(
+        &self,
+        s: usize,
+        pitch: f64,
+        key: u8,
+        damping_factor: f64,
+        brightness_factor: f64,
+    ) -> StringParams {
+        let p = &self.params;
+        let get = |base: u32| p.get(params::slot_param(base, s));
+        let f0 = units::midi_to_hz(pitch + self.stretch(pitch)).max(units::MIN_F0_HZ);
+        let (wound_b, _) = self.winding(key);
+        StringParams {
+            f0,
+            tension: defaults::TENSION_N,
+            length_a4: defaults::LENGTH_A4_M,
+            stiffness: units::stiffness_at(
+                f0,
+                params::stiffness_from_knob(get(params::STIFFNESS)),
+                Self::TEMPLATE.stiffness_slope(),
+            ) * wound_b,
+            t60: get(params::DAMPING) * damping_factor,
+            brightness: (get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
+            bend_range: defaults::BEND_RANGE_ST,
+        }
     }
 
     /// A bow's normal force (N) and speed (m/s) on `string`, bowed at
@@ -880,7 +1298,21 @@ impl Instrument {
         // as R_s v_b / beta, and R_s = T / (2 L f0) falls as f0^-0.3 on
         // this scale, so the bow speeds up by the same law across the keys.
         let voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
-        let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing).clamp(0.02, 1.0);
+        // Helmholtz motion's amplitude goes as v_b / beta, so a player
+        // bowing near the bridge slows the bow down; this one does it for
+        // them, keeping sul ponticello at about the same level (Bram #10).
+        // The elasto-plastic bow slows by the square root only: below 4-5
+        // cm its bass leaves Helmholtz motion anyway (Schelleng's window
+        // closes), slowing it fully moved that edge further out on C3/A3,
+        // and not slowing it let C6 strokes rise +10 dB (+8 this way).
+        let quieting = if self.high_tier() {
+            BOW_QUIET_HIGH
+        } else {
+            1.0
+        };
+        let ponticello = (beta / BOW_QUIET_BELOW).min(1.0).powf(quieting);
+        let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing * ponticello)
+            .clamp(0.02, 1.0);
         let r_s = string.wave_impedance();
         let knob = self.params.get(params::BOW_FORCE);
         let f0 = string.f0;
@@ -889,7 +1321,56 @@ impl Instrument {
         // The Key/Vel lean moves the force inside the window, never out of
         // it: every velocity still plays, in tune.
         let (lo, hi) = playability::force_window_at(model, Self::TEMPLATE, beta, r_s, speed, f0);
-        ((force * force_factor).clamp(lo, hi), speed)
+        // And whatever the bowing point, never more than 3x the window's top
+        // at the instrument's own bowing point (Bram #10).
+        let (_, top) =
+            playability::force_window_at(model, Self::TEMPLATE, BOW_HOME_BETA, r_s, speed, f0);
+        (
+            (force * force_factor)
+                .clamp(lo, hi)
+                .min(BOW_FORCE_CEILING * top),
+            speed,
+        )
+    }
+
+    /// The bow's friction for a stroke at `force` and `speed` (phase-3
+    /// queue item 6): with *Bow grip* up the bristles' corner rises with
+    /// the force's place in its window, from 3 f0 at the bottom to up to
+    /// 6 f0 at the top, so a harder bow is less compliant — brighter and
+    /// less flat — while a soft one keeps the corner that plays in tune.
+    /// Measured at grip 1 (A3): the knob's whole travel within +2.6 /
+    /// -2.1 cents at the Init speed (-9.4 at grip 0), -12..-16 cents at
+    /// twice it (-14..-45), and v30 to v127 centroid x0.73 (x0.56). Off by
+    /// default: at the instrument's bowing point it moves test 7's
+    /// out-of-mask power by up to +12 dB on single notes (MIDI 69, 70, 75,
+    /// 78) though the octave's mean improves 1.5 dB.
+    fn bow_friction(
+        &self,
+        string: &StringParams,
+        beta: f64,
+        speed: f64,
+        force: f64,
+    ) -> FrictionParams {
+        let model = if self.high_tier() {
+            BowModel::ElastoPlastic
+        } else {
+            BowModel::Table
+        };
+        let (lo, hi) = playability::force_window_at(
+            model,
+            Self::TEMPLATE,
+            beta,
+            string.wave_impedance(),
+            speed,
+            string.f0,
+        );
+        let place = ((force / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
+        let base = FrictionParams::default();
+        FrictionParams {
+            bristle_corner: base.bristle_corner
+                + BOW_GRIP_SPAN * self.params.get(params::BOW_GRIP) * place,
+            ..base
+        }
     }
 
     /// The damper a new note gets (plan 17B, 13): *Release* scales the
@@ -931,8 +1412,211 @@ impl Instrument {
             .min_by_key(|&v| (!self.engine.voice_released(v), self.engine.voice_age(v)))
     }
 
-    fn budget_used(&self) -> f64 {
+    /// The instance's fixed cost: the network and its placed sympathetic
+    /// strings.
+    fn network_ns(&self) -> f64 {
+        let (strings, modes) = self.background_layout();
         cost::NETWORK_NS
+            + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
+            + (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
+    }
+
+    /// Background strings and resonators per string for the current
+    /// *Resonance* and tier (plan 6.2: M = 6 High, 3 Eco).
+    fn background_layout(&self) -> (usize, usize) {
+        let r = [0, 12, 48][(self.params.get(params::RESONANCE_RANGE).round() as usize).min(2)];
+        let strings = if r == 0 { 0 } else { 2 * r + 1 };
+        let modes = if self.high_tier() { 6 } else { 3 };
+        (strings, modes)
+    }
+
+    /// B at A4 (the Stiffness knob) and the slope across the compass.
+    fn stiffness_law(&self) -> (f64, f64) {
+        (
+            params::stiffness_from_knob(self.params.get(params::STIFFNESS)),
+            Self::TEMPLATE.stiffness_slope(),
+        )
+    }
+
+    /// Strings voice mode (plan 19.13).
+    pub fn strings_mode(&self) -> bool {
+        self.params.get(params::VOICE_MODE) >= 0.5
+    }
+
+    /// Which excited string plays `key` in Strings mode: the one with the
+    /// highest open pitch at or below it (the lowest when none is), open
+    /// at the Root for the first and the Root plus its Tuning for the rest.
+    pub fn string_for(&self, key: u8) -> usize {
+        let root = self.params.get(params::ROOT).round();
+        let open = |s: usize| {
+            if s == 0 {
+                root
+            } else {
+                root + params::tuning(&self.params, s)
+            }
+        };
+        let n = self.string_count();
+        let k = key as f64;
+        (0..n)
+            .filter(|&s| open(s) <= k + 1e-9)
+            .max_by(|&a, &b| open(a).total_cmp(&open(b)).then(b.cmp(&a)))
+            .unwrap_or_else(|| {
+                (0..n)
+                    .min_by(|&a, &b| open(a).total_cmp(&open(b)))
+                    .unwrap_or(0)
+            })
+    }
+
+    /// Whether excited string `slot`'s note is being played (Strings mode).
+    fn slot_played(&self, slot: usize) -> bool {
+        (0..MAX_VOICES).any(|v| {
+            self.voices[v].key.is_some()
+                && self.voices[v].extras.slot == slot
+                && self.engine.voice_active(v)
+                && !self.engine.voice_fading(v)
+                && !self.engine.voice_released(v)
+        })
+    }
+
+    /// Age's dead strings (plan 4.6): T60 and Brightness factors.
+    fn age_t60(&self) -> f64 {
+        1.0 - AGE_SHORTENING * self.params.get(params::AGE)
+    }
+
+    fn age_brightness(&self) -> f64 {
+        1.0 - AGE_DULLING * self.params.get(params::AGE)
+    }
+
+    /// Age's drift of sympathetic or background string `which` (a ratio).
+    fn age_other_drift(&self, which: i64, salt: u64) -> f64 {
+        let age = self.params.get(params::AGE);
+        if age <= 0.0 {
+            return 1.0;
+        }
+        let cents = AGE_OTHER_DRIFT_CENTS * age * age_draw(which, 0, salt);
+        2f64.powf(cents / 1200.0)
+    }
+
+    /// The nut's termination node for the *Termination* pill (plan 17C).
+    fn termination(&self) -> Option<Termination> {
+        let p = &self.params;
+        let fret = match p.get(params::TERMINATION).round() as i64 {
+            1 => 0.0,
+            2 => FRET_STIFFNESS_N_PER_M * p.get(params::FRET_STIFFNESS),
+            _ => return None,
+        };
+        Some(Termination {
+            mass: STOP_MASS_KG * p.get(params::STOP_MASS),
+            stiffness: STOP_STIFFNESS_N_PER_M * p.get(params::STOP_STIFFNESS) + fret,
+            resistance: FLESH_RESISTANCE,
+        })
+    }
+
+    /// The fret-buzz barrier (Fretted only): position and gap (m).
+    fn buzz(&self) -> Option<(f64, f64)> {
+        (self.params.get(params::TERMINATION).round() as i64 == 2)
+            .then(|| (BUZZ_POSITION, self.params.get(params::BUZZ) * 1e-3))
+    }
+
+    /// The Auto-stretch offset (semitones) at `key`, 0 when it is off.
+    fn stretch(&self, key: f64) -> f64 {
+        if self.params.get(params::AUTO_STRETCH) < 0.5 {
+            return 0.0;
+        }
+        let (b, slope) = self.stiffness_law();
+        background::stretch_cents(key, b, slope) / 100.0
+    }
+
+    /// A wound string's (plan 19.5) stiffness and T60 factors at `key`.
+    fn winding(&self, key: u8) -> (f64, f64) {
+        if Self::TEMPLATE
+            .wound_below()
+            .is_some_and(|below| (key as f64) < below)
+        {
+            (0.3, 1.0 / 1.3)
+        } else {
+            (1.0, 1.0)
+        }
+    }
+
+    /// Tunes, damps and glides the background strings (per sub-block).
+    fn update_background(&mut self) {
+        let (strings, modes) = self.background_layout();
+        let p = &self.params;
+        let target = p.get(params::ROOT).round();
+        let glide = sympathetic::GLIDE_S * self.sample_rate / SUB_BLOCK as f64;
+        if target != self.bg_target {
+            // A Root change glides the whole bank over 30 ms.
+            self.bg_target = target;
+            self.bg_rate = (target - self.bg_root).abs() / glide.max(1.0);
+        }
+        if self.bg_root != target {
+            let step = self.bg_rate.max(1e-6);
+            self.bg_root += (target - self.bg_root).clamp(-step, step);
+        }
+        let knobs = [
+            p.get(params::BLEND),
+            params::tuning(p, 0),
+            p.get(params::BG_DAMPING),
+            p.get(params::BG_BRIGHTNESS),
+            p.get(params::BG_STIFFNESS),
+            p.get(params::RESONANCE)
+                + 10.0 * p.get(params::AUTO_STRETCH)
+                + 100.0 * p.get(params::STIFFNESS),
+        ];
+        let tuned = (strings * 8 + modes, self.bg_root, knobs);
+        if self.bg_tuned != Some(tuned) {
+            self.bg_tuned = Some(tuned);
+            let r = (strings / 2) as f64;
+            let tuning = params::tuning(p, 0);
+            let root = self.bg_root;
+            let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
+            let blend = p.get(params::BLEND);
+            let mut pitches = [0.0; background::MAX_STRINGS];
+            for (j, f) in pitches.iter_mut().enumerate().take(strings) {
+                let i = j as f64 - r;
+                let key = root + i;
+                let tempered = units::midi_to_hz(key + tuning + self.stretch(key));
+                let steps = i.round() as i64;
+                let (n, d) = params::JUST_RATIOS[steps.rem_euclid(12) as usize];
+                let just = root_hz * n as f64 / d as f64 * 2f64.powi(steps.div_euclid(12) as i32);
+                *f = tempered
+                    * (just / tempered).powf(blend)
+                    * self.age_other_drift(key.round() as i64, 4);
+            }
+            let bank = BankParams {
+                t60: p.get(params::BG_DAMPING),
+                brightness: p.get(params::BG_BRIGHTNESS),
+                stiffness: params::stiffness_from_knob(p.get(params::BG_STIFFNESS)),
+                modes,
+            };
+            let amount = p.get(params::RESONANCE);
+            self.background
+                .configure(&pitches[..strings], &bank, amount);
+        }
+        // Pedal (plan 19.12): down, everything rings; up, a string rings
+        // only while its key is held, or above F6.
+        let mut held = [false; 128];
+        for v in 0..MAX_VOICES {
+            if let Some(key) = self.voices[v].key {
+                if self.engine.voice_active(v) && !self.engine.voice_released(v) {
+                    held[key as usize] = true;
+                }
+            }
+        }
+        let sustaining = self.sustaining();
+        let low = self.bg_root.round() as i64 - (strings / 2) as i64;
+        for j in 0..strings {
+            let key = low + j as i64;
+            let free = sustaining
+                || (0..128).contains(&key) && held[key as usize]
+                || key as f64 > background::UNDAMPED_ABOVE;
+            self.background.set_damped(j, !free);
+        }
+    }
+
+    fn budget_used(&self) -> f64 {
+        self.network_ns()
             + self
                 .live_voices()
                 .map(|v| self.voices[v].cost_ns)
@@ -947,7 +1631,22 @@ impl Instrument {
             }
         }
         let (spec, extras) = self.note_spec(key, velocity);
-        let price = self.patch_price();
+        if self.strings_mode() {
+            // A new note on a busy string: the old one is damped, as a
+            // re-fretted string is.
+            for v in 0..MAX_VOICES {
+                if self.voices[v].key.is_some()
+                    && self.voices[v].extras.slot == extras.slot
+                    && self.engine.voice_active(v)
+                    && !self.engine.voice_released(v)
+                {
+                    self.engine.note_off(v);
+                    self.engine.press_damper(v);
+                }
+            }
+        }
+        self.last_x = extras.bridge_x;
+        let price = self.price_at(key);
         let budget = self.budget_ns();
         while self.live_voices().count() >= POLYPHONY
             || (self.live_voices().count() > 0 && self.budget_used() + price > budget)
@@ -981,11 +1680,11 @@ impl Instrument {
             channel,
             note_id,
             cost_ns: price,
-            string: spec.string,
+            string: std::array::from_fn(|s| spec.overrides[s].unwrap_or(spec.string)),
             extras,
             position: spec.position,
             damper_pending: false,
-            tuning_on: self.params.get(params::TUNING),
+            tuning_on: params::tuning(&self.params, 0),
             vibrato: Vibrato::new(self.params.get(params::VIB_ERROR), seed),
             ratio: 1.0,
         };
@@ -1006,7 +1705,9 @@ impl Instrument {
             p.get(params::VIB_DELAY),
             p.get(params::VIB_ATTACK),
         );
-        let bend = self.bend * p.get(params::BEND_RANGE);
+        let range = params::BEND_RANGE_SEMITONES[(p.get(params::BEND_RANGE).round() as usize)
+            .min(params::BEND_RANGE_SEMITONES.len() - 1)];
+        let bend = self.bend * range;
         let voice = &mut self.voices[v];
         let vibrato = voice.vibrato.step(dt, rate, depth, delay, attack);
         let semitones = self.tuning - voice.tuning_on + bend + vibrato / 100.0;
@@ -1062,6 +1763,31 @@ impl Instrument {
         self.push(frame_offset, Event::SustainPedal(down));
     }
 
+    /// The pedal's thump (plan 19.12): -30 dB re the Init note at the
+    /// default Mechanics, scaled with the Mechanics knob.
+    fn pedal_thump(&mut self) {
+        let amount = self.params.get(params::MECHANICS) / 0.25;
+        if amount > 0.0 {
+            self.mechanics_counter += 1;
+            self.thump
+                .trigger(PEDAL_THUMP_N * amount, self.mechanics_counter);
+        }
+    }
+
+    /// A note started or stopped: *Follow = Lowest* looks again once the
+    /// chord has settled.
+    fn note_event(&mut self) {
+        self.follow_pending = true;
+        self.last_note_event = self.clock;
+    }
+
+    /// The una corda pedal (CC67): while down, a three-string hammer note
+    /// strikes strings 1 and 2 only (plan 19.12); the third rings through
+    /// the bridge.
+    pub fn una_corda(&mut self, down: bool, frame_offset: u32) {
+        self.push(frame_offset, Event::UnaCorda(down));
+    }
+
     fn choke_voices(&mut self, m: NoteMatch) {
         for v in 0..MAX_VOICES {
             if m.matches(&self.voices[v]) && self.engine.voice_active(v) {
@@ -1077,8 +1803,14 @@ impl Instrument {
                 channel,
                 note_id,
                 velocity,
-            } => self.start_note(key, channel, note_id, velocity),
-            Event::NoteOff(m) => self.release(m),
+            } => {
+                self.start_note(key, channel, note_id, velocity);
+                self.note_event();
+            }
+            Event::NoteOff(m) => {
+                self.release(m);
+                self.note_event();
+            }
             Event::Choke(m) => self.choke_voices(m),
             Event::Param { id, value } => self.params.set(id, value),
             Event::Reseed => {
@@ -1088,7 +1820,13 @@ impl Instrument {
             }
             Event::PitchBend(value) => self.bend_target = value,
             Event::ModWheel(value) => self.wheel = value,
-            Event::SustainPedal(down) => self.pedal = down,
+            Event::SustainPedal(down) => {
+                if down != self.pedal {
+                    self.pedal_thump();
+                }
+                self.pedal = down;
+            }
+            Event::UnaCorda(down) => self.una_corda = down,
         }
     }
 
@@ -1104,17 +1842,22 @@ impl Instrument {
             }
             *current != before
         };
-        let loss_moved = follow(&mut self.log_t60, self.params.get(params::DAMPING).ln())
-            | follow(&mut self.brightness, self.params.get(params::BRIGHTNESS));
-        follow(&mut self.tuning, self.params.get(params::TUNING));
+        let mut loss_moved = false;
+        for s in 0..MAX_STRINGS {
+            let damping = self.params.get(params::slot_param(params::DAMPING, s));
+            let brightness = self.params.get(params::slot_param(params::BRIGHTNESS, s));
+            loss_moved |= follow(&mut self.log_t60[s], damping.ln());
+            loss_moved |= follow(&mut self.brightness[s], brightness);
+        }
+        follow(&mut self.tuning, params::tuning(&self.params, 0));
         // A bend glides faster than a knob: a wheel is played.
         let bend_step = (SUB_BLOCK as f64 / (BEND_SMOOTHING_S * self.sample_rate)).min(1.0);
         self.bend += (self.bend_target - self.bend) * bend_step;
         if (self.bend - self.bend_target).abs() < 1e-9 {
             self.bend = self.bend_target;
         }
-        self.gain_target = db_to_gain(self.params.get(params::OUTPUT));
-        let t60 = self.log_t60.exp();
+        self.gain_target = db_to_gain(self.output_db());
+        let t60 = self.log_t60.map(f64::exp);
         // Held bows follow their knobs (the bow ramps each change over
         // 10 ms itself).
         let bow_knobs = [
@@ -1123,6 +1866,8 @@ impl Instrument {
         ];
         let bow_moved = bow_knobs != self.bow_knobs;
         self.bow_knobs = bow_knobs;
+        self.update_sympathetic();
+        self.update_background();
         self.bowing = false;
         let sustaining = self.sustaining();
         for v in 0..MAX_VOICES {
@@ -1139,7 +1884,7 @@ impl Instrument {
                 if bow_moved {
                     let voice = self.voices[v];
                     let (force, speed) = self.bow_force_speed(
-                        &voice.string,
+                        &voice.string[0],
                         voice.position,
                         voice.extras.bow_speed_factor,
                         voice.extras.bow_force_factor,
@@ -1150,11 +1895,15 @@ impl Instrument {
             }
             if loss_moved {
                 let voice = &self.voices[v];
-                let p = StringParams {
-                    t60: t60 * voice.extras.damping_factor,
-                    brightness: (self.brightness * voice.extras.brightness_factor).clamp(0.0, 1.0),
-                    ..voice.string
-                };
+                let extras = voice.extras;
+                // In Strings mode the note's one string is its slot's.
+                let knob = |s: usize| if s == 0 { extras.slot } else { s };
+                let p: [StringParams; MAX_STRINGS] = std::array::from_fn(|s| StringParams {
+                    t60: t60[knob(s)] * extras.damping_factor,
+                    brightness: (self.brightness[knob(s)] * extras.brightness_factor)
+                        .clamp(0.0, 1.0),
+                    ..voice.string[s]
+                });
                 self.engine.set_voice_string(v, &p);
             }
         }
@@ -1174,10 +1923,15 @@ impl Instrument {
                 next += 1;
             }
             if self.sub_phase == 0 {
+                if self.snap_pending {
+                    self.snap_pending = false;
+                    self.snap_smoothing();
+                }
                 self.sub_block();
             }
             self.sub_phase = (self.sub_phase + 1) % SUB_BLOCK;
             let y = self.tick();
+            self.clock += 1;
             out_l[i] = y as f32;
             out_r[i] = y as f32;
         }
@@ -1189,6 +1943,7 @@ impl Instrument {
         self.events.clear();
         self.engine.end_block();
         self.body.flush_denormals();
+        self.background.flush_denormals();
         self.readouts.voices = self.live_voices().count();
         self.readouts.voice_cap = self.voice_cap();
         self.readouts.budget_used_ns = self.budget_used();
@@ -1212,10 +1967,15 @@ impl Instrument {
         }
         let hair = self.bow_hair();
         let into_body = SCRAPE_TO_BODY * (scrape + hair) + KNOCK_TO_BODY * knock;
-        let body = BODY_TO_OUTPUT * self.body.tick(step.force + into_body);
+        // The sympathetic strings' nodes drive the soundboard where they
+        // sit, beside the main node.
+        let resonance = self.background.tick(step.force);
+        let thump = self.thump.tick();
+        let bridge_force = step.force + step.sympathetic_force + resonance;
+        let body = BODY_TO_OUTPUT * self.body.tick(bridge_force + into_body + thump);
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)
             * FORCE_TO_OUTPUT
-            * (step.force + MECHANICS_TO_MIC * (scrape + knock + hair));
+            * (bridge_force + MECHANICS_TO_MIC * (scrape + knock + hair));
         // Output follows its knob per sample (a gain, not a coefficient),
         // toward the target the sub-block set.
         self.gain += (self.gain_target - self.gain) / (SMOOTHING_S * self.sample_rate);

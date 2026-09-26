@@ -229,6 +229,50 @@ impl Knock {
     }
 }
 
+/// The pedal's thump (plan 19.12): a CC64 transition knocks low (40-120
+/// Hz band noise, 30 ms raised-cosine burst).
+#[derive(Clone, Copy, Debug)]
+pub struct Thump {
+    noise: BandNoise,
+    level: f64,
+    t: f64,
+    k: f64,
+}
+
+const THUMP_BAND_HZ: (f64, f64) = (40.0, 120.0);
+const THUMP_S: f64 = 0.03;
+
+impl Thump {
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            noise: BandNoise::new(THUMP_BAND_HZ, sample_rate),
+            level: 0.0,
+            t: f64::INFINITY,
+            k: 1.0 / sample_rate,
+        }
+    }
+
+    pub fn trigger(&mut self, peak: f64, seed: u64) {
+        self.noise.restart(seed);
+        self.level = peak;
+        self.t = 0.0;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.t < THUMP_S
+    }
+
+    #[inline]
+    pub fn tick(&mut self) -> f64 {
+        if !self.is_active() {
+            return 0.0;
+        }
+        let env = 0.5 * (1.0 - (2.0 * PI * self.t / THUMP_S).cos());
+        self.t += self.k;
+        self.level * env * self.noise.tick()
+    }
+}
+
 /// One voice's bow-hair noise: continuous band noise the caller scales
 /// every sample (plan 4.5: loud in slip, quiet in stick).
 #[derive(Clone, Copy, Debug)]

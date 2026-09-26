@@ -16,7 +16,7 @@
 //!
 //! Rebuild after editing:
 //!   cargo build --release
-//!   cp target/release/libslimphonic_drumkit.so drumkit.clap
+//!   cp target/release/libslimphonic_drumkit.so drumkit.clap.tmp && mv drumkit.clap.tmp drumkit.clap
 
 use clap_abi::*;
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};

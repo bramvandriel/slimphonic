@@ -1,6 +1,7 @@
 //! The string network: excited strings (FDTD or waveguide, each with a
-//! second polarisation) on the main bridge node, plus one optional
-//! sympathetic waveguide on its own node joined by a delay segment.
+//! second polarisation) on the main bridge node, plus up to six placed
+//! sympathetic waveguides (plan 6.1), each on its own node joined to the
+//! main node by a delay segment (plan 5).
 //! The playable instrument (voices, parameters, body, mic) builds on
 //! top of it; the spike and the physics tests drive this layer directly.
 //!
@@ -8,11 +9,12 @@
 //! the FDTD grid cannot resolve at this rate plays on the waveguide).
 //! [`Engine::process`] outputs the bridge's radiating velocity — the
 //! main node's vertical velocity, half its horizontal one, and the
-//! sympathetic node's — "listening at the bridge", for the spike and the
+//! sympathetic nodes' — "listening at the bridge", for the spike and the
 //! tests; the instrument reads [`Engine::step`] instead.
 
 use crate::bridge::{self, ModalNode, PortSums, ScalarPorts, Segment, StringScale, Template};
 use crate::energy::RunawayGuard;
+use crate::exciters::barrier::Barrier;
 use crate::exciters::bow::{BowStats, ElastoPlasticBow, FrictionParams, TableBow};
 use crate::exciters::damper::{Damper, DamperParams};
 use crate::exciters::hammer::{CommutedHammer, Hammer, HammerParams};
@@ -20,7 +22,7 @@ use crate::exciters::plectrum::{Plectrum, PlectrumParams, RaisedCosinePluck};
 use crate::exciters::ContactPort;
 use crate::fdtd_string::{FdtdString, StringParams};
 use crate::spread::Spread;
-use crate::waveguide_string::WaveguideString;
+use crate::waveguide_string::{Contact, Termination, WaveguideString};
 
 /// Voice slots: the instrument's 16 voices plus as many again for stolen
 /// voices that are still fading out, so even a 16-note chord landing on
@@ -48,7 +50,18 @@ const BIAS_RELEASE_S: f64 = 1.0;
 /// Runaway-guard check interval, samples.
 const GUARD_BLOCK: usize = 32;
 /// Longest sympathetic coupling segment allocated for (m).
-const MAX_SEGMENT_M: f64 = 3.0;
+pub const MAX_SEGMENT_M: f64 = 3.0;
+/// Placed sympathetic strings (plan 6.1).
+pub const MAX_SYMPATHETIC: usize = 6;
+/// Where a sympathetic string's (unused) junction sits: near the bridge,
+/// so almost the whole loop is on the nut side and a Follow or Root
+/// glide can shorten it by a lot (`WaveguideString::set_pitch_ratio`).
+const SYMPATHETIC_JUNCTION: f64 = 0.02;
+/// A removed sympathetic string fades out over this long, not in a step.
+const SYMPATHETIC_FADE_S: f64 = 0.02;
+/// A sympathetic segment's distance changes over this long (plan 5: a
+/// dragged string slews its coupling delay, never jumps).
+const SEGMENT_SLEW_S: f64 = 0.02;
 /// DC blocker corner on [`Engine::process`]'s output (plan 3).
 const DC_BLOCK_HZ: f64 = 15.0;
 /// How much of the horizontal bridge motion radiates (it moves the
@@ -97,8 +110,14 @@ pub struct NoteSpec {
     pub strings: usize,
     /// Per-string detune (cents), the unison micro-spread.
     pub detune_cents: [f64; MAX_STRINGS],
-    /// Per-string strength factor (hammer/pick velocity unevenness).
+    /// Per-string strength factor (hammer/pick velocity unevenness); 0
+    /// leaves that string unexcited (una corda), ringing only through the
+    /// node.
     pub strength: [f64; MAX_STRINGS],
+    /// A string's own parameters (an excited-string slot with its own
+    /// Tuning, Stiffness, Damping and Brightness), else `string`'s. The
+    /// unison detune applies on top either way.
+    pub overrides: [Option<StringParams>; MAX_STRINGS],
     pub exciter: ExciterSpec,
     /// Exciter position, scaled from the bridge.
     pub position: f64,
@@ -114,6 +133,15 @@ pub struct NoteSpec {
     pub secondary: bool,
     /// The damper object (plan 17B), waveguide strings only.
     pub damper: Option<DamperSpec>,
+    /// The nut's termination node (plan 17C; `None`: a rigid nut),
+    /// waveguide strings only, on both polarisations.
+    pub termination: Option<Termination>,
+    /// The fret-buzz barrier (plan 19.13): scaled position from the bridge
+    /// and gap (m), under the primary polarisation.
+    pub buzz: Option<(f64, f64)>,
+    /// The second polarisation's stiffness relative to the primary's (Age's
+    /// false beats, plan 4.6 / 19.16).
+    pub secondary_stiffness: f64,
 }
 
 /// A note's damper: its knobs and where it sits (scaled from the bridge).
@@ -136,11 +164,25 @@ impl NoteSpec {
             p.bend_range,
             self.position,
             self.secondary_share,
+            self.secondary_stiffness,
         ]
         .iter()
         .chain(self.detune_cents.iter())
         .chain(self.strength.iter())
         .all(|v| v.is_finite())
+            && self.overrides.iter().flatten().all(|p| {
+                [
+                    p.f0,
+                    p.tension,
+                    p.length_a4,
+                    p.stiffness,
+                    p.t60,
+                    p.brightness,
+                    p.bend_range,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+            })
             && self.damper.is_none_or(|d| {
                 let p = d.params;
                 [p.mass, p.speed, p.stiffness, p.damping, d.position]
@@ -257,6 +299,8 @@ struct StringSlot {
     model: StringModel,
     spread: Spread,
     exciter: Exciter,
+    /// The fret under the primary polarisation, when fretted and buzzing.
+    barrier: Option<Barrier>,
     /// The damper's pads on the (primary, secondary) polarisation: a
     /// pressing felt grips the string in both planes, and one contact along
     /// a single direction would leave the other combination ringing.
@@ -317,6 +361,7 @@ impl StringSlot {
             },
             exciter: Exciter::None,
             damper: [None; 2],
+            barrier: None,
             stroke: [1.0, 0.0],
             detune: 1.0,
             port_c: 0.0,
@@ -384,6 +429,21 @@ pub struct StepOut {
     /// Force the strings put on the main node, vertical (N): what drives
     /// the body.
     pub force: f64,
+    /// Force on the sympathetic strings' own nodes, summed (N): the other
+    /// places they drive the soundboard.
+    pub sympathetic_force: f64,
+}
+
+/// One placed sympathetic string: its waveguide, its node, the segment to
+/// the main node, and what it was placed with.
+struct Sympathetic {
+    string: WaveguideString,
+    node: ModalNode,
+    segment: Segment,
+    spec: SympatheticSpec,
+    active: bool,
+    /// Samples of fade left before it switches off (0 = not fading).
+    fade: u32,
 }
 
 pub struct Engine {
@@ -415,7 +475,7 @@ pub struct Engine {
     bias_a: f64,
     /// Bit per voice: an exciter started pushing this sample.
     onsets: u32,
-    sympathetic: Option<(WaveguideString, ModalNode, Segment)>,
+    sympathetic: Vec<Sympathetic>,
     dc_x1: f64,
     dc_y1: f64,
     dc_r: f64,
@@ -445,23 +505,22 @@ impl Engine {
             f_int,
         );
         let theta = config.polarisation_coupling.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_4;
-        let sympathetic = config.sympathetic.map(|s| {
-            let mut string = WaveguideString::new(f_int);
-            string.configure(&s.string, 0.5);
-            let node = ModalNode::from_spec(
-                &spec,
-                &config.scale,
-                config.bridge_mobility * s.coupling,
-                1.0,
-                f_int,
-            );
-            let mut segment = Segment::new(MAX_SEGMENT_M, f_int);
-            // Matched to the modal impedance scale (ratio x R_s at A4).
-            let r_seg = spec.ratio / config.bridge_mobility * config.scale.impedance_at(440.0);
-            segment.configure(s.distance_m, r_seg, f_int);
-            (string, node, segment)
-        });
-        Self {
+        let placeholder = SympatheticSpec {
+            string: crate::defaults::init_string(220.0),
+            distance_m: 0.3,
+            coupling: 1.0,
+        };
+        let sympathetic = (0..MAX_SYMPATHETIC)
+            .map(|_| Sympathetic {
+                string: WaveguideString::new(f_int),
+                node: ModalNode::default(),
+                segment: Segment::new(MAX_SEGMENT_M, f_int),
+                spec: placeholder,
+                active: false,
+                fade: 0,
+            })
+            .collect();
+        let mut engine = Self {
             k: 1.0 / f_int,
             vertical,
             horizontal,
@@ -491,7 +550,112 @@ impl Engine {
             guards: [RunawayGuard::default(); MAX_VOICES],
             stats: EngineStats::default(),
             config,
+        };
+        if let Some(s) = config.sympathetic {
+            engine.set_sympathetic(0, Some(s));
         }
+        engine
+    }
+
+    fn sympathetic_node(&self, coupling: f64) -> ModalNode {
+        let c = &self.config;
+        ModalNode::from_spec(
+            &c.template.node_spec(),
+            &c.scale,
+            c.bridge_mobility * coupling,
+            1.0,
+            c.sample_rate,
+        )
+    }
+
+    /// The segments' impedance, matched to the modal impedance scale
+    /// (ratio x R_s at A4).
+    fn segment_impedance(&self) -> f64 {
+        let c = &self.config;
+        c.template.node_spec().ratio / c.bridge_mobility * c.scale.impedance_at(440.0)
+    }
+
+    /// Places, updates or removes sympathetic string `i` (plan 6.1). A new
+    /// one starts at rest, tuned to `spec`; an existing one keeps ringing:
+    /// its loss follows `spec`'s Damping and Brightness, its node the
+    /// Coupling (state kept), its segment the distance (slewed over 20 ms).
+    /// Its pitch moves only through [`Engine::set_sympathetic_pitch`].
+    /// Removing one fades it out over 20 ms. Never allocates.
+    pub fn set_sympathetic(&mut self, i: usize, spec: Option<SympatheticSpec>) {
+        if i >= MAX_SYMPATHETIC {
+            return;
+        }
+        let f_int = self.config.sample_rate;
+        let r_seg = self.segment_impedance();
+        match spec {
+            Some(spec) if !self.sympathetic[i].active || self.sympathetic[i].fade > 0 => {
+                let node = self.sympathetic_node(spec.coupling);
+                let sym = &mut self.sympathetic[i];
+                sym.string.configure(&spec.string, SYMPATHETIC_JUNCTION);
+                sym.node = node;
+                sym.segment.configure(spec.distance_m, r_seg, f_int);
+                sym.spec = spec;
+                sym.active = true;
+                sym.fade = 0;
+            }
+            Some(spec) => {
+                let old = self.sympathetic[i].spec;
+                if spec.coupling != old.coupling {
+                    let node = self.sympathetic_node(spec.coupling);
+                    self.sympathetic[i].node.rebuild_keeping_state(node);
+                }
+                let sym = &mut self.sympathetic[i];
+                if spec.string.t60 != old.string.t60
+                    || spec.string.brightness != old.string.brightness
+                {
+                    sym.string.set_loss(&spec.string.loss());
+                }
+                if spec.distance_m != old.distance_m {
+                    sym.segment.slew_to(spec.distance_m, SEGMENT_SLEW_S, f_int);
+                }
+                sym.spec = SympatheticSpec {
+                    string: StringParams {
+                        f0: old.string.f0,
+                        stiffness: old.string.stiffness,
+                        ..spec.string
+                    },
+                    ..spec
+                };
+            }
+            None => {
+                let sym = &mut self.sympathetic[i];
+                if sym.active && sym.fade == 0 {
+                    let samples = (SYMPATHETIC_FADE_S * f_int).ceil().max(1.0);
+                    sym.string.set_fade(1e-3f64.powf(1.0 / samples));
+                    sym.fade = samples as u32;
+                }
+            }
+        }
+    }
+
+    /// Retunes sympathetic string `i` to `ratio` times the pitch it was
+    /// placed at (a Follow or Root glide, per sub-block). `true` if the
+    /// ratio had to be clamped.
+    pub fn set_sympathetic_pitch(&mut self, i: usize, ratio: f64) -> bool {
+        match self.sympathetic.get_mut(i) {
+            Some(sym) if sym.active => sym.string.set_pitch_ratio(ratio),
+            _ => false,
+        }
+    }
+
+    /// Whether sympathetic string `i` is placed (and not fading out).
+    pub fn sympathetic_active(&self, i: usize) -> bool {
+        self.sympathetic
+            .get(i)
+            .is_some_and(|s| s.active && s.fade == 0)
+    }
+
+    /// The pitch sympathetic string `i` was placed at (Hz).
+    pub fn sympathetic_base_f0(&self, i: usize) -> Option<f64> {
+        self.sympathetic
+            .get(i)
+            .filter(|s| s.active)
+            .map(|s| s.spec.string.f0)
     }
 
     pub fn config(&self) -> &EngineConfig {
@@ -532,7 +696,7 @@ impl Engine {
         };
         for s in 0..note.strings.clamp(1, MAX_STRINGS) {
             let slot = &mut self.strings[voice * MAX_STRINGS + s];
-            let mut p = note.string;
+            let mut p = note.overrides[s].unwrap_or(note.string);
             slot.detune = 2f64.powf(note.detune_cents[s] / 1200.0);
             p.f0 *= slot.detune;
             slot.model = note.model;
@@ -548,13 +712,30 @@ impl Engine {
                     }
                 }
             }
+            let buzz = note.buzz.filter(|_| slot.model == StringModel::Waveguide);
             if slot.model == StringModel::Waveguide {
-                slot.wave.configure_with_second(&p, note.position, second);
+                slot.wave.configure_contacts(
+                    &p,
+                    note.position,
+                    second,
+                    buzz.map(|b| b.0),
+                    note.termination,
+                );
             }
+            slot.barrier = buzz
+                .filter(|_| slot.wave.port(Contact::Third).is_some())
+                .map(|b| Barrier::new(b.1));
             slot.has_secondary = note.secondary;
             if note.secondary {
+                let q = StringParams {
+                    stiffness: p.stiffness * note.secondary_stiffness.max(0.0),
+                    ..p
+                };
+                let termination = note
+                    .termination
+                    .filter(|_| slot.model == StringModel::Waveguide);
                 slot.secondary
-                    .configure_with_second(&p, note.position, second);
+                    .configure_contacts(&q, note.position, second, None, termination);
                 // The second polarisation shares its exciter's stroke, so
                 // its junction steps the way the primary's point does.
                 slot.secondary
@@ -563,7 +744,12 @@ impl Engine {
             let strength = note.strength[s];
             let seed = ((voice * MAX_STRINGS + s) as u64) << 32 | self.seed_counter;
             slot.retire_exciter(&mut self.stats.bow);
-            slot.exciter = match note.exciter {
+            let exciter = if strength > 0.0 {
+                note.exciter
+            } else {
+                ExciterSpec::None
+            };
+            slot.exciter = match exciter {
                 ExciterSpec::Hammer(h) => Exciter::Hammer(Hammer::new(
                     &HammerParams {
                         velocity: h.velocity * strength,
@@ -649,19 +835,23 @@ impl Engine {
     }
 
     /// Runtime string parameters for a held voice (call once per 32-sample
-    /// sub-block with interpolated values, plan 3). `p` is the voice's
+    /// sub-block with interpolated values, plan 3). `p[s]` is string s's
     /// nominal string; each string keeps its own unison detune. FDTD
     /// strings take pitch, stiffness and loss (clamped to their grid);
     /// waveguide strings take loss here (their pitch moves through
     /// [`Engine::set_voice_pitch`], a fractional read of their fixed
     /// loop). The change in stored energy the new coefficients imply
     /// is booked as parameter work, so the guard stays exact.
-    pub fn set_voice_string(&mut self, voice: usize, p: &StringParams) {
+    pub fn set_voice_string(&mut self, voice: usize, p: &[StringParams; MAX_STRINGS]) {
         let mut clamps = 0;
         let range = voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS;
         let mut work = 0.0;
-        let loss = p.loss();
-        for slot in self.strings[range].iter_mut().filter(|s| s.active) {
+        for (slot, p) in self.strings[range]
+            .iter_mut()
+            .zip(p)
+            .filter(|(s, _)| s.active)
+        {
+            let loss = p.loss();
             let before = slot.energy();
             match slot.model {
                 StringModel::Fdtd => {
@@ -697,12 +887,12 @@ impl Engine {
             if slot.model != StringModel::Waveguide {
                 continue;
             }
-            let before = slot.energy();
-            clamps += u32::from(slot.wave.set_pitch_ratio(ratio));
+            let (clamped, delta) = slot.wave.set_pitch_ratio_booked(ratio);
+            clamps += u32::from(clamped);
+            work += delta;
             if slot.has_secondary {
-                slot.secondary.set_pitch_ratio(ratio);
+                work += slot.secondary.set_pitch_ratio_booked(ratio).1;
             }
-            work += slot.energy() - before;
         }
         self.guards[voice].add_work(work);
         self.stats.parameter_clamps += clamps;
@@ -762,6 +952,16 @@ impl Engine {
             }
         }
         self.kill_voice(voice);
+    }
+
+    /// Slaps against the fret so far, over the voice's strings (fret buzz,
+    /// plan 19.13).
+    pub fn buzz_contacts(&self, voice: usize) -> u32 {
+        self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS]
+            .iter()
+            .filter(|s| s.active)
+            .filter_map(|s| s.barrier.map(|b| b.contacts()))
+            .sum()
     }
 
     /// Whether the voice's damper is down on its string.
@@ -881,9 +1081,12 @@ impl Engine {
             .filter(|s| s.active)
             .map(|s| s.energy())
             .sum();
-        let sym = self.sympathetic.as_ref().map_or(0.0, |(s, n, seg)| {
-            s.energy() + n.energy() + seg.energy(self.k)
-        });
+        let sym: f64 = self
+            .sympathetic
+            .iter()
+            .filter(|s| s.active)
+            .map(|s| s.string.energy() + s.node.energy() + s.segment.energy(self.k))
+            .sum();
         strings + self.vertical.energy() + self.horizontal.energy() + sym
     }
 
@@ -916,8 +1119,8 @@ impl Engine {
     pub fn end_block(&mut self) {
         self.vertical.flush_denormals();
         self.horizontal.flush_denormals();
-        if let Some((_, node, _)) = self.sympathetic.as_mut() {
-            node.flush_denormals();
+        for sym in self.sympathetic.iter_mut().filter(|s| s.active) {
+            sym.node.flush_denormals();
         }
     }
 
@@ -951,6 +1154,15 @@ impl Engine {
     /// allocates.
     pub fn reset(&mut self) {
         self.reset_state();
+        // Nothing of what played before carries into the next render: the
+        // guards' balances and the retirement bookkeeping start over (the
+        // trip counters are readouts and stay).
+        for guard in &mut self.guards {
+            guard.reset(0.0);
+        }
+        self.quiet_blocks = [0; MAX_VOICES];
+        self.ring_power = [0.0; MAX_VOICES];
+        self.ring_peak = [0.0; MAX_VOICES];
         self.note_counter = 0;
         self.seed_counter = 0;
         self.guard_phase = 0;
@@ -976,13 +1188,18 @@ impl Engine {
         }
         self.vertical.reset();
         self.horizontal.reset();
-        if let (Some((string, node, segment)), Some(spec)) =
-            (self.sympathetic.as_mut(), self.config.sympathetic)
-        {
-            string.configure(&spec.string, 0.5);
-            node.reset();
-            let r = segment.impedance();
-            segment.configure(spec.distance_m, r, self.config.sample_rate);
+        let f_int = self.config.sample_rate;
+        for sym in self.sympathetic.iter_mut() {
+            if sym.fade > 0 {
+                sym.active = false;
+                sym.fade = 0;
+            }
+            if sym.active {
+                sym.string.configure(&sym.spec.string, SYMPATHETIC_JUNCTION);
+                sym.node.reset();
+                let r = sym.segment.impedance();
+                sym.segment.configure(sym.spec.distance_m, r, f_int);
+            }
         }
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
@@ -1064,6 +1281,14 @@ impl Engine {
                     slot.wave.apply_second_force(-f);
                 }
             }
+            if let (Some(barrier), Some(q)) = (&mut slot.barrier, slot.wave.port(Contact::Third)) {
+                // The fret pushes the string back up.
+                let f = barrier.step(&q, k);
+                if f != 0.0 {
+                    guard.add_work(k * f * (q.v_free + q.zeta_v * f));
+                    slot.wave.apply(Contact::Third, f);
+                }
+            }
             if let (Some(damper), Some(q)) = (&mut slot.damper[1], slot.secondary.second_port()) {
                 let f = damper.step(&q, k);
                 if f != 0.0 {
@@ -1103,11 +1328,13 @@ impl Engine {
             }
         }
 
-        let mut seg_in = (0.0, 0.0);
-        if let Some((string, _, segment)) = self.sympathetic.as_mut() {
-            seg_in = segment.begin();
-            string.begin();
-            ports.add_wave(seg_in.0, segment.impedance(), VERTICAL, u_prev, k);
+        let mut seg_in = [(0.0, 0.0); MAX_SYMPATHETIC];
+        for (sym, seg_in) in self.sympathetic.iter_mut().zip(&mut seg_in) {
+            if sym.active {
+                *seg_in = sym.segment.begin();
+                sym.string.begin();
+                ports.add_wave(seg_in.0, sym.segment.impedance(), VERTICAL, u_prev, k);
+            }
         }
 
         ports.add_force(self.bias_q);
@@ -1160,19 +1387,36 @@ impl Engine {
             }
         }
 
-        let mut sym_velocity = 0.0;
-        if let Some((string, node, segment)) = self.sympathetic.as_mut() {
-            let (a, b) = node.predict();
-            let (_, node_prev) = node.displacement();
+        let (mut sym_velocity, mut sym_force) = (0.0, 0.0);
+        let v_main = bridge::port_velocity(VERTICAL, u, u_prev, k);
+        for (sym, seg_in) in self.sympathetic.iter_mut().zip(seg_in) {
+            if !sym.active {
+                continue;
+            }
+            let (a, b) = sym.node.predict();
+            let (_, node_prev) = sym.node.displacement();
             let mut sp = ScalarPorts::default();
-            sp.add_wave(string.bridge_incoming(), string.impedance(), node_prev, k);
-            sp.add_wave(seg_in.1, segment.impedance(), node_prev, k);
+            sp.add_wave(
+                sym.string.bridge_incoming(),
+                sym.string.impedance(),
+                node_prev,
+                k,
+            );
+            sp.add_wave(seg_in.1, sym.segment.impedance(), node_prev, k);
             let (un, fn_) = sp.solve(a, b);
-            node.commit(fn_);
+            sym.node.commit(fn_);
             let v_far = (un - node_prev) / (2.0 * k);
-            string.finish(v_far);
-            segment.finish(bridge::port_velocity(VERTICAL, u, u_prev, k), v_far);
-            sym_velocity = v_far;
+            sym.string.finish(v_far);
+            sym.segment.finish(v_main, v_far);
+            sym_velocity += v_far;
+            sym_force += fn_;
+            if sym.fade > 0 {
+                sym.fade -= 1;
+                if sym.fade == 0 {
+                    // Faded out: the string and its node leave the network.
+                    sym.active = false;
+                }
+            }
         }
 
         for v in 0..MAX_VOICES {
@@ -1195,6 +1439,7 @@ impl Engine {
                 + HORIZONTAL_RADIATION * self.horizontal.velocity()
                 + sym_velocity,
             force: force[0],
+            sympathetic_force: sym_force,
         }
     }
 

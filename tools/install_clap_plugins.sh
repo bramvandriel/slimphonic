@@ -65,7 +65,8 @@ for entry in "${PLUGINS[@]}"; do
   if [[ "$so_name" == "gcc" ]]; then
     echo "==> Building $dir (C, against $CLAP_INCLUDE)"
     (cd "$plugin_dir" && gcc -shared -fPIC -O2 -I"$CLAP_INCLUDE" \
-      -o "$clap_name" "${clap_name%.clap}_clap.c" -lm)
+      -o "$clap_name.tmp" "${clap_name%.clap}_clap.c" -lm \
+      && mv "$clap_name.tmp" "$clap_name")
     ln -sf "$plugin_dir/$clap_name" "$CLAP_DIR/$clap_name"
     echo "   -> $CLAP_DIR/$clap_name"
     continue
@@ -77,7 +78,11 @@ for entry in "${PLUGINS[@]}"; do
     echo "!! Expected $so_file not found, skipping $dir" >&2
     continue
   fi
-  cp "$so_file" "$plugin_dir/$clap_name"
+  # Beside the old binary, then renamed over it: a running host has the
+  # old .clap mapped, and overwriting that file in place crashes it
+  # (SIGBUS); a rename leaves it the old inode.
+  cp "$so_file" "$plugin_dir/$clap_name.tmp"
+  mv "$plugin_dir/$clap_name.tmp" "$plugin_dir/$clap_name"
   ln -sf "$plugin_dir/$clap_name" "$CLAP_DIR/$clap_name"
   echo "   -> $CLAP_DIR/$clap_name"
 done

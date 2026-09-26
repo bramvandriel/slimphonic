@@ -52,11 +52,15 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
         strings: 2,
         detune_cents,
         strength,
+        overrides: [None; 3],
         exciter,
         position: 0.15,
         secondary_share: 0.1,
         secondary: true,
         damper: None,
+        termination: None,
+        buzz: None,
+        secondary_stiffness: 1.0,
     }
 }
 
@@ -164,6 +168,28 @@ fn test_13_instrument_path_does_not_allocate() {
     inst.process(&mut l, &mut r);
     let before = allocations();
     for block in 0..200u32 {
+        // Strings and sympathetic strings come and go; Follow glides.
+        if block == 1 {
+            inst.set_param_at(params::STRINGS, 2.0, 0);
+            inst.set_param_at(params::SYMPATHETIC_COUNT, 6.0, 0);
+            inst.set_param_at(params::sym_param(1, params::sym::FOLLOW), 1.0, 0);
+            inst.una_corda(true, 3);
+            inst.set_param_at(params::RESONANCE_RANGE, 2.0, 5);
+            inst.set_param_at(params::AUTO_STRETCH, 1.0, 6);
+            inst.set_param_at(params::TERMINATION, 2.0, 8);
+            inst.set_param_at(params::AGE, 0.8, 9);
+            inst.set_param_at(params::VOICE_MODE, 1.0, 10);
+        }
+        if block == 50 {
+            inst.set_param_at(params::ROOT, 40.0, 0);
+            inst.set_param_at(params::RESONANCE_RANGE, 1.0, 100);
+        }
+        if block == 100 {
+            inst.set_param_at(params::SYMPATHETIC_COUNT, 2.0, 0);
+            inst.set_param_at(params::ROOT, 60.0, 0);
+            inst.set_param_at(params::sym_param(0, params::sym::DISTANCE), 1.0, 0);
+            inst.set_param_at(params::sym_param(0, params::sym::COUPLING), 2.0, 0);
+        }
         if block < 30 {
             inst.note_on(30 + block as u8, 0.4 + 0.02 * block as f64, block * 7 % 256);
             inst.set_param_at(params::DAMPING, 1.0 + block as f64 * 0.1, 64);
@@ -190,7 +216,8 @@ fn test_13_instrument_path_does_not_allocate() {
         if (91..120).contains(&block) {
             inst.set_param_at(params::BOW_FORCE, (block - 90) as f64 / 30.0, 7);
             inst.set_param_at(params::VIB_DEPTH, 40.0, 0);
-            inst.set_param_at(params::TUNING, (block - 90) as f64 / 10.0, 30);
+            inst.set_param_at(params::STEP, ((block - 90) / 10) as f64, 30);
+            inst.set_param_at(params::FINE, (block - 90) as f64 * 3.0, 31);
             inst.pitch_bend((block as f64 - 105.0) / 15.0, 11);
             inst.mod_wheel(0.5, 12);
         }

@@ -22,11 +22,15 @@ pub fn single(
         strings: 1,
         detune_cents: [0.0; 3],
         strength: [1.0; 3],
+        overrides: [None; 3],
         exciter,
         position,
         secondary_share: 0.0,
         secondary: true,
         damper: None,
+        termination: None,
+        buzz: None,
+        secondary_stiffness: 1.0,
     }
 }
 

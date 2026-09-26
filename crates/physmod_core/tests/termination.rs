@@ -1,0 +1,167 @@
+//! The nut's termination node, fret buzz and Age's string half (plan 17C,
+//! 19.13, 4.6; phase 3 unit 4): tests 21, 32 and 16b.
+
+use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
+use physmod_core::defaults;
+use physmod_core::engine::{Engine, NoteSpec};
+use physmod_core::instrument::Instrument;
+use physmod_core::params;
+use physmod_core::waveguide_string::Termination;
+
+const FS: f64 = 48_000.0;
+const V100: f64 = 100.0 / 127.0;
+
+/// A3 from the instrument's `note_spec` with `set`, rendered for
+/// `seconds` on its engine (no damper press: the note rings).
+fn render_spec(spec: &NoteSpec, seconds: f64) -> (Vec<f32>, Engine) {
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    e.note_on(spec).unwrap();
+    let mut out = vec![0.0f32; (seconds * FS) as usize];
+    e.process(&mut out);
+    (out, e)
+}
+
+fn spec_with(set: &[(u32, f64)], key: u8, velocity: f64) -> NoteSpec {
+    let mut inst = Instrument::new();
+    for &(id, v) in set {
+        inst.set_param_now(id, v);
+    }
+    inst.note_spec(key, velocity).0
+}
+
+/// Test 21 (plan 17C): a massless termination is the rigid nut, sample
+/// for sample (it bypasses the node); a finger (Fingered) or a finger on a
+/// fret (Fretted) shortens the T60 and moves the pitch by less than 10
+/// cents.
+#[test]
+fn test_21_the_termination_node() {
+    let open = spec_with(&[], 57, V100);
+    let massless = NoteSpec {
+        termination: Some(Termination {
+            mass: 0.0,
+            stiffness: 1e5,
+            resistance: 3.0,
+        }),
+        ..open
+    };
+    let (a, _) = render_spec(&open, 0.5);
+    let (b, _) = render_spec(&massless, 0.5);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+
+    let measure = |spec: &NoteSpec| {
+        let (out, _) = render_spec(spec, 3.0);
+        let f = peak_frequency(&out[12_000..], FS, 220.0, 0.02);
+        let env = band_envelope_db(&out, FS, f, 0.1, 0.05);
+        (f, fit_t60(&env, 0.3, 2.5))
+    };
+    let (f_open, t_open) = measure(&open);
+    println!("Open: {f_open:.3} Hz, T60 {t_open:.2} s");
+    for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
+        let spec = spec_with(&[(params::TERMINATION, pill)], 57, V100);
+        assert!(spec.termination.is_some());
+        let (f, t) = measure(&spec);
+        let cents = 1200.0 * (f / f_open).log2();
+        println!("{name}: {f:.3} Hz ({cents:+.2} cents), T60 {t:.2} s");
+        assert!(t < t_open, "{name}: {t} vs {t_open}");
+        assert!(cents.abs() < 10.0, "{name}: {cents}");
+    }
+}
+
+/// With a termination node on both polarisations the string network stays
+/// passive once the pick has left (plan 5).
+#[test]
+fn a_terminated_string_is_passive() {
+    for pill in [1.0, 2.0] {
+        let spec = spec_with(&[(params::TERMINATION, pill)], 45, V100);
+        let mut e = Engine::new(Instrument::engine_config(FS));
+        e.note_on(&spec).unwrap();
+        let mut block = [0.0f32; 64];
+        for _ in 0..(0.2 * FS) as usize / 64 {
+            e.process(&mut block);
+        }
+        let mut last = e.total_energy();
+        for i in 0..(3.0 * FS) as usize / 64 {
+            e.process(&mut block);
+            let now = e.total_energy();
+            assert!(now <= last * (1.0 + 1e-6) + 1e-18, "{pill}: block {i}");
+            last = now;
+        }
+    }
+}
+
+/// Test 32 (plan 19.13): a Fretted string buzzes on loud low notes and
+/// not on soft ones; an Open or Fingered string never does.
+#[test]
+fn test_32_fret_buzz_on_loud_low_notes() {
+    let buzz = |set: &[(u32, f64)], key: u8, velocity: f64| {
+        let spec = spec_with(set, key, velocity);
+        let (out, e) = render_spec(&spec, 1.0);
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert_eq!(e.stats().runaway_voices, 0, "the fret must stay passive");
+        e.buzz_contacts(0)
+    };
+    let fretted = [(params::TERMINATION, 2.0)];
+    let (loud, soft) = (buzz(&fretted, 40, 1.0), buzz(&fretted, 40, 30.0 / 127.0));
+    let high = buzz(&fretted, 76, 1.0);
+    println!("Fretted E2: v127 {loud} slaps, v30 {soft}; E5 v127 {high}");
+    assert!(loud > 0);
+    assert_eq!(soft, 0);
+    assert_eq!(buzz(&[(params::TERMINATION, 1.0)], 40, 1.0), 0);
+    assert_eq!(buzz(&[], 40, 1.0), 0);
+    // A lower fret (a smaller gap) buzzes more readily.
+    let tight = buzz(&[(params::TERMINATION, 2.0), (params::BUZZ, 0.15)], 40, 0.6);
+    let wide = buzz(&[(params::TERMINATION, 2.0), (params::BUZZ, 2.0)], 40, 0.6);
+    println!("E2 v76: gap 0.15 mm {tight} slaps, 2 mm {wide}");
+    assert!(tight > wide);
+}
+
+/// Test 16b (plan 4.6): at Age 0 a unison plays exactly the default
+/// micro-spread (Age adds nothing); at Age 1 each excited string drifts
+/// within +-15 cents of it, the same on every render of that key (fixed
+/// per key and string, not per note-on), and differently on another key.
+#[test]
+fn test_16b_age_drifts_unisons_deterministically() {
+    let unison = [(params::STRINGS, 2.0), (params::EXCITER, 2.0)];
+    let young = spec_with(&unison, 60, V100);
+    let (spread, _) = defaults::unison(3);
+    assert_eq!(young.detune_cents, spread);
+    assert_eq!(young.secondary_stiffness, 1.0);
+    let (a, _) = render_spec(&young, 0.3);
+    let (b, _) = render_spec(&spec_with(&unison, 60, V100), 0.3);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+
+    let old = [
+        (params::STRINGS, 2.0),
+        (params::EXCITER, 2.0),
+        (params::AGE, 1.0),
+    ];
+    let mut inst = Instrument::new();
+    for (id, v) in old {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, 256);
+    let first = inst.note_spec(60, V100).0;
+    // Play a few notes: the counter moves, the drift doesn't.
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    for key in [60, 62, 64] {
+        inst.note_on(key, 0.7, 0);
+        inst.process(&mut l, &mut r);
+    }
+    let again = inst.note_spec(60, V100).0;
+    assert_eq!(first.detune_cents, again.detune_cents);
+    let drift: Vec<f64> = (0..3).map(|s| first.detune_cents[s] - spread[s]).collect();
+    println!(
+        "Age 1, C4: drift {drift:+.2?} cents; stiffness split {:.3}",
+        first.secondary_stiffness
+    );
+    assert!(drift.iter().all(|d| d.abs() <= 15.0));
+    assert!(drift.iter().any(|d| d.abs() > 1.0));
+    assert_ne!(first.detune_cents, inst.note_spec(61, V100).0.detune_cents);
+    assert!((first.secondary_stiffness - 1.0).abs() <= 0.2 + 1e-12);
+    let (x, _) = render_spec(&first, 0.3);
+    let (y, _) = render_spec(&again, 0.3);
+    assert!(x.iter().zip(&y).all(|(p, q)| p.to_bits() == q.to_bits()));
+    // Dead strings: duller and shorter.
+    assert!(first.string.brightness < young.string.brightness);
+    assert!(first.string.t60 < young.string.t60);
+}

@@ -11,7 +11,10 @@
  * header's own comment.
  *
  * Rebuild after editing (or run tools/install_clap_plugins.sh):
- *   gcc -shared -fPIC -O2 -I../../third_party/clap/include -o triadic_synth.clap triadic_synth_clap.c -lm
+ *   gcc -shared -fPIC -O2 -I../../third_party/clap/include -o triadic_synth.clap.tmp triadic_synth_clap.c -lm \
+ *     && mv triadic_synth.clap.tmp triadic_synth.clap
+ * (built beside it and renamed over it: a running host has the old one
+ * mapped, and writing into that file in place crashes it with SIGBUS)
  * (`../common/adsr.h` is picked up automatically via its relative
  * `#include`; the CLAP headers are vendored in third_party/clap).
  */

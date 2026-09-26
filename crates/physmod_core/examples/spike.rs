@@ -138,6 +138,7 @@ fn note(
         strings,
         detune_cents,
         strength,
+        overrides: [None; 3],
         exciter: exciter_for(kind, e, string.f0),
         position,
         secondary_share: match e {
@@ -147,6 +148,9 @@ fn note(
         },
         secondary: true,
         damper: None,
+        termination: None,
+        buzz: None,
+        secondary_stiffness: 1.0,
     }
 }
 
@@ -1182,7 +1186,14 @@ fn cost(out: &Path) {
         "  -> network {idle:.0} ns, {:.0} ns per voice; cost.rs has network {} ns, voice {} ns",
         (full - idle) / n as f64,
         cost::NETWORK_NS,
-        cost::voice_ns(1, 0, cost::Bowing::None, true),
+        cost::voice_ns(&cost::VoiceShape {
+            strings: 1,
+            fdtd_points: 0,
+            loop_samples: 48_000.0 / 220.0,
+            bowing: cost::Bowing::None,
+            secondary: true,
+            terminated: false,
+        }),
     );
     let _ = writeln!(
         txt,
