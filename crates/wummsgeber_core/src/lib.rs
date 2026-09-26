@@ -399,17 +399,20 @@ impl WummsgeberEngine {
     }
 
     /// Audio mode's reduction in dB: the curve over the cycle since the
-    /// last transient, then none once that cycle has played out. A drawn
-    /// curve needn't end at unity (the default drops right before the
-    /// next beat, which only makes sense in Sync mode), and between hits
-    /// the signal must pass untouched.
+    /// last transient, minus its last segment, then that segment's start
+    /// level held until the next hit. The last segment only exists to
+    /// lead back into the next beat in Sync mode (the ends are linked);
+    /// played after a hit it would dip and then jump back up, a tick. So a
+    /// duck that recovers to unity passes the signal untouched between
+    /// hits, and a curve that ends low (Decay) keeps trimming until the
+    /// next one.
     pub fn audio_triggered_reduction_db(&self) -> f32 {
-        let cycle = self.cycle_beats.max(0.001) as f64;
-        if self.audio_triggered_elapsed_beats >= cycle {
-            0.0
-        } else {
-            self.reduction_db_at_phase(self.audio_triggered_phase())
-        }
+        let points = self.points();
+        let body = &points[..points.len() - 1];
+        let level = curve::evaluate_curve(body, self.audio_triggered_phase())
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0);
+        -(1.0 - level / 100.0) * self.mix_db.max(0.0)
     }
 
     /// Audio mode's linear gain: `audio_triggered_reduction_db` as a
@@ -763,6 +766,41 @@ mod tests {
         assert!(
             !refired,
             "expected the retrigger guard to block a second hit within its own window"
+        );
+    }
+
+    /// Audio mode skips each preset's wrap-back segment: the level late in
+    /// the cycle equals the level held after it, so a hit never ends in a
+    /// dip-and-jump tick.
+    #[test]
+    fn audio_mode_holds_every_preset_without_a_jump_at_the_cycle_end() {
+        let level = |engine: &WummsgeberEngine| {
+            100.0 * (1.0 + engine.audio_triggered_reduction_db() / engine.mix_db)
+        };
+        for preset in PRESETS.iter() {
+            let mut engine = WummsgeberEngine::new();
+            engine.cycle_beats = 1.0;
+            engine.set_points(preset.points);
+            engine.audio_triggered_elapsed_beats = 0.999;
+            let late = level(&engine);
+            engine.audio_triggered_elapsed_beats = 5.0;
+            let held = level(&engine);
+            assert!(
+                (late - held).abs() < 0.01,
+                "{}: {late} late in the cycle, then {held} held",
+                preset.name
+            );
+        }
+        let held_by = |name: &str| {
+            let preset = PRESETS.iter().find(|p| p.name == name).unwrap();
+            let mut engine = WummsgeberEngine::new();
+            engine.set_points(preset.points);
+            engine.audio_triggered_reduction_db()
+        };
+        assert_eq!(held_by("Pump"), 0.0, "a recovering duck passes the signal");
+        assert!(
+            held_by("Decay") < -1.0,
+            "Decay keeps trimming until the next hit"
         );
     }
 
