@@ -44,6 +44,60 @@ pub struct BankParams {
     pub modes: usize,
 }
 
+/// Coupled-form resonators packed for `tick`: f32 structure-of-arrays,
+/// padded to a multiple of four so the loop runs whole lanes.
+struct Run {
+    x: Vec<f32>,
+    y: Vec<f32>,
+    c: Vec<f32>,
+    s: Vec<f32>,
+    r: Vec<f32>,
+    input: Vec<f32>,
+}
+
+impl Run {
+    fn new(n: usize) -> Self {
+        let n = n.next_multiple_of(4);
+        Self {
+            x: vec![0.0; n],
+            y: vec![0.0; n],
+            c: vec![1.0; n],
+            s: vec![0.0; n],
+            r: vec![0.0; n],
+            input: vec![0.0; n],
+        }
+    }
+
+    /// One sample of the first `count` resonators (rounded up to whole
+    /// lanes: the padding has r = input = 0) driven by `force`; four
+    /// partial sums, so the loop vectorises.
+    #[inline]
+    fn tick(&mut self, count: usize, force: f32) -> f32 {
+        let n = count.next_multiple_of(4).min(self.x.len());
+        let mut acc = [0.0f32; 4];
+        let lanes = self
+            .x
+            .chunks_exact_mut(4)
+            .zip(self.y.chunks_exact_mut(4))
+            .zip(self.c.chunks_exact(4))
+            .zip(self.s.chunks_exact(4))
+            .zip(self.r.chunks_exact(4))
+            .zip(self.input.chunks_exact(4))
+            .take(n / 4);
+        for (((((x, y), c), s), r), input) in lanes {
+            for l in 0..4 {
+                let u = x[l] + input[l] * force;
+                let xn = r[l] * (c[l] * u - s[l] * y[l]);
+                let yn = r[l] * (s[l] * u + c[l] * y[l]);
+                x[l] = xn;
+                y[l] = yn;
+                acc[l] += yn;
+            }
+        }
+        (acc[0] + acc[1]) + (acc[2] + acc[3])
+    }
+}
+
 pub struct BackgroundBank {
     fs: f64,
     strings: usize,
@@ -69,6 +123,11 @@ pub struct BackgroundBank {
     active: Vec<u16>,
     active_count: usize,
     active_dirty: bool,
+    /// What `tick` runs (plan 26 item 9): the active resonators packed
+    /// contiguously in f32 structure-of-arrays, four lanes at a time;
+    /// the f64 arrays above hold the design. `params_dirty`: re-gather.
+    run: Run,
+    params_dirty: bool,
     /// Sleeping (plan 26): `tick` returns 0 until the drive wakes it.
     asleep: bool,
     wake_force: f64,
@@ -102,6 +161,8 @@ impl BackgroundBank {
             active: vec![0; n],
             active_count: 0,
             active_dirty: false,
+            run: Run::new(n),
+            params_dirty: false,
             asleep: true,
             wake_force: WAKE_FLOOR,
             block_out: 0.0,
@@ -189,6 +250,7 @@ impl BackgroundBank {
                 }
             }
         }
+        self.params_dirty = true;
     }
 
     fn radius(&self, j: usize, m: usize) -> f64 {
@@ -238,6 +300,7 @@ impl BackgroundBank {
             self.r[i] = self.radius(j, m);
             self.input[i] = self.mode_input[m];
         }
+        self.params_dirty = true;
     }
 
     /// After a batch of `retune`s: rebuilds the list of running
@@ -246,18 +309,55 @@ impl BackgroundBank {
     pub fn finish_retune(&mut self) {
         if self.active_dirty {
             self.active_dirty = false;
+            // Park the running state by resonator, repack, reload it.
+            for (k, &i) in self.active[..self.active_count].iter().enumerate() {
+                self.x[i as usize] = self.run.x[k] as f64;
+                self.y[i as usize] = self.run.y[k] as f64;
+            }
             let mut count = 0;
             for i in 0..self.strings * self.modes {
-                if !self.culled[i] {
+                if self.culled[i] {
+                    self.x[i] = 0.0;
+                    self.y[i] = 0.0;
+                } else {
                     self.active[count] = i as u16;
                     count += 1;
                 }
             }
             self.active_count = count;
+            for (k, &i) in self.active[..count].iter().enumerate() {
+                self.run.x[k] = self.x[i as usize] as f32;
+                self.run.y[k] = self.y[i as usize] as f32;
+            }
+            self.run.x[count..].iter_mut().for_each(|v| *v = 0.0);
+            self.run.y[count..].iter_mut().for_each(|v| *v = 0.0);
+            self.params_dirty = true;
+        }
+        if self.params_dirty {
+            self.params_dirty = false;
+            self.gather();
         }
         if (self.gain == 0.0 || self.active_count == 0) && !self.asleep {
             // Nothing to hear: the state has nowhere to go.
             self.sleep(WAKE_FLOOR);
+        }
+    }
+
+    /// Copies the active resonators' design into the packed f32 run; the
+    /// lanes past the count (up to a multiple of four) stay silent.
+    fn gather(&mut self) {
+        let n = self.active_count;
+        for (k, &i) in self.active[..n].iter().enumerate() {
+            let i = i as usize;
+            self.run.c[k] = self.c[i] as f32;
+            self.run.s[k] = self.s[i] as f32;
+            self.run.r[k] = self.r[i] as f32;
+            self.run.input[k] = self.input[i] as f32;
+        }
+        let end = n.next_multiple_of(4).min(self.run.c.len());
+        for k in n..end {
+            self.run.r[k] = 0.0;
+            self.run.input[k] = 0.0;
         }
     }
 
@@ -282,6 +382,7 @@ impl BackgroundBank {
                     self.r[i] = self.radius(j, m);
                 }
             }
+            self.params_dirty = true;
         }
     }
 
@@ -293,6 +394,8 @@ impl BackgroundBank {
     pub fn reset(&mut self) {
         self.x.iter_mut().for_each(|v| *v = 0.0);
         self.y.iter_mut().for_each(|v| *v = 0.0);
+        self.run.x.iter_mut().for_each(|v| *v = 0.0);
+        self.run.y.iter_mut().for_each(|v| *v = 0.0);
     }
 
     /// One sample driven by `force` (N); returns the bank's force-like
@@ -307,17 +410,12 @@ impl BackgroundBank {
             self.peak_out = 0.0;
             self.peak_force = 0.0;
         }
-        let mut out = 0.0;
-        for &i in &self.active[..self.active_count] {
-            let i = i as usize;
-            let u = self.x[i] + self.input[i] * force;
-            let (c, s, r) = (self.c[i], self.s[i], self.r[i]);
-            let x = r * (c * u - s * self.y[i]);
-            let y = r * (s * u + c * self.y[i]);
-            self.x[i] = x;
-            self.y[i] = y;
-            out += y;
+        if self.params_dirty {
+            // A pedal change since the last retune batch.
+            self.params_dirty = false;
+            self.gather();
         }
+        let out = self.run.tick(self.active_count, force as f32) as f64;
         self.block_out = self.block_out.max(out.abs());
         self.block_force = self.block_force.max(force.abs());
         self.gain * out
@@ -340,8 +438,8 @@ impl BackgroundBank {
         if self.asleep {
             return;
         }
-        let n = self.strings * self.modes;
-        for v in self.x[..n].iter_mut().chain(self.y[..n].iter_mut()) {
+        let n = self.active_count;
+        for v in self.run.x[..n].iter_mut().chain(self.run.y[..n].iter_mut()) {
             if v.abs() < 1e-30 {
                 *v = 0.0;
             }

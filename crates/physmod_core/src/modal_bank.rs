@@ -1,5 +1,8 @@
-//! One-way modal banks (plan 7, 12): f64 coupled-form resonators driven
-//! by a force, read out as a weighted velocity sum. Phase 1 uses it for
+//! One-way modal banks (plan 7, 12): coupled-form resonators driven by a
+//! force, read out as a weighted velocity sum. Designed in f64, run in
+//! f32 four lanes at a time (plan 26 item 9): the bank is one-way and
+//! heard, not part of the passive network, and f32 keeps a 20 Hz mode
+//! at 192 kHz within a fraction of a cent and its decay within 1 %. Phase 1 uses it for
 //! the fixed body — the Rounded template's modes, driven by the main
 //! node's force; the background strings reuse it in phase 3.
 //!
@@ -36,13 +39,13 @@ pub struct ModeSpec {
 /// loop vectorises.
 pub struct ModalBank {
     count: usize,
-    re: [f64; MAX_MODES],
-    im: [f64; MAX_MODES],
-    cos: [f64; MAX_MODES],
-    sin: [f64; MAX_MODES],
-    radius: [f64; MAX_MODES],
-    drive: [f64; MAX_MODES],
-    listen: [f64; MAX_MODES],
+    re: [f32; MAX_MODES],
+    im: [f32; MAX_MODES],
+    cos: [f32; MAX_MODES],
+    sin: [f32; MAX_MODES],
+    radius: [f32; MAX_MODES],
+    drive: [f32; MAX_MODES],
+    listen: [f32; MAX_MODES],
     k: f64,
 }
 
@@ -65,12 +68,12 @@ impl ModalBank {
             }
             let i = bank.count;
             let w = 2.0 * PI * m.freq_hz / sample_rate;
-            bank.cos[i] = w.cos();
-            bank.sin[i] = w.sin();
+            bank.cos[i] = w.cos() as f32;
+            bank.sin[i] = w.sin() as f32;
             // Amplitude decay rate w0 / (2 Q) per second.
-            bank.radius[i] = (-PI * m.freq_hz / m.q.max(0.5) / sample_rate).exp();
-            bank.drive[i] = m.drive;
-            bank.listen[i] = m.listen;
+            bank.radius[i] = (-PI * m.freq_hz / m.q.max(0.5) / sample_rate).exp() as f32;
+            bank.drive[i] = m.drive as f32;
+            bank.listen[i] = m.listen as f32;
             bank.count += 1;
         }
         bank
@@ -83,18 +86,24 @@ impl ModalBank {
 
     /// One sample: `force` (N) in, weighted modal velocity (m/s) out. A
     /// force impulse F k adds F k drive to each mode's velocity phasor.
+    /// Whole lanes of four (the unused modes have zero radius, drive and
+    /// weight), four partial sums.
     #[inline]
     pub fn tick(&mut self, force: f64) -> f64 {
-        let impulse = force * self.k;
-        let mut out = 0.0;
-        for i in 0..self.count {
-            let re = self.re[i] + impulse * self.drive[i];
-            let im = self.im[i];
-            out += self.listen[i] * re;
-            self.re[i] = self.radius[i] * (self.cos[i] * re - self.sin[i] * im);
-            self.im[i] = self.radius[i] * (self.sin[i] * re + self.cos[i] * im);
+        let impulse = (force * self.k) as f32;
+        let lanes = self.count.div_ceil(4);
+        let mut acc = [0.0f32; 4];
+        for g in 0..lanes {
+            for l in 0..4 {
+                let i = 4 * g + l;
+                let re = self.re[i] + impulse * self.drive[i];
+                let im = self.im[i];
+                acc[l] += self.listen[i] * re;
+                self.re[i] = self.radius[i] * (self.cos[i] * re - self.sin[i] * im);
+                self.im[i] = self.radius[i] * (self.sin[i] * re + self.cos[i] * im);
+            }
         }
-        out
+        ((acc[0] + acc[1]) + (acc[2] + acc[3])) as f64
     }
 
     pub fn reset(&mut self) {
@@ -104,7 +113,7 @@ impl ModalBank {
 
     pub fn flush_denormals(&mut self) {
         for x in self.re.iter_mut().chain(self.im.iter_mut()) {
-            if x.abs() < DENORMAL_FLOOR {
+            if (x.abs() as f64) < DENORMAL_FLOOR {
                 *x = 0.0;
             }
         }
