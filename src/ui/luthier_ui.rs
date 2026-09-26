@@ -23,12 +23,11 @@
 //! - A small counters row under the panes: the engine's guards.
 //!
 //! **Workshop** (off by default, UI state only — a preset never depends
-//! on it) opens the tier-3 rows in every pane at once: key follow, bend
-//! range, stiffness slope and Wound below; positions with their *Fix.
+//! on it) opens the tier-3 rows in every pane at once: key follow; positions with their *Fix.
 //! Pos* pins, the hammer's felt and bounce, Bow grip, the termination's
 //! values and the buzz gap, the damper's own values, vibrato shaping; a
 //! sympathetic string's typed `p/q` and distance; the budget, Key spread,
-//! Auto-stretch, Voice mode and the Background row; and the Key/Vel
+//! Auto-stretch, Voice mode, the bend range and the Background row; and the Key/Vel
 //! mini-slider pair under every knob that has one. A slider follows its
 //! macro (Dynamics / Key follow) until touched; a detached one shows a
 //! dot, and a double-click hands it back to the macro.
@@ -274,15 +273,6 @@ fn identity(v: f32) -> f32 {
     v
 }
 
-/// *Wound below*: a key, or none at 0.
-fn wound_name(v: f32) -> String {
-    if v < 0.5 {
-        "none".to_string()
-    } else {
-        note_name(v)
-    }
-}
-
 const NOTE_FORMAT: fn(&effects::EffectControl) -> KnobFormat = |_| KnobFormat::Mapped {
     show: note_name,
     number: note_number,
@@ -401,18 +391,6 @@ const SYM_COUPLING: Knob = named(
 );
 
 const KEY_FOLLOW: Knob = small("Key follow", "Key follow", percent_of_control, None);
-const BEND_RANGE: Knob = small("Bend range", "Bend", |_| raw(1, " st"), None);
-const STIFFNESS_SLOPE: Knob = small("Stiffness slope", "B slope", |_| raw(2, ""), None);
-const WOUND_BELOW: Knob = small(
-    "Wound below",
-    "Wound below",
-    |_| KnobFormat::Mapped {
-        show: wound_name,
-        number: note_number,
-        from_number: identity,
-    },
-    None,
-);
 const PICK_POSITION: Knob = position("Pick position", "Position", "Pick pin", kv::POSITION);
 const FINGER_POSITION: Knob = position("Finger position", "Position", "Finger pin", kv::POSITION);
 const HAMMER_POSITION: Knob = position("Hammer position", "Position", "Hammer pin", kv::POSITION);
@@ -640,12 +618,7 @@ const STRING_PANE: Pane = Pane {
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[
-                every(&KEY_FOLLOW),
-                every(&BEND_RANGE),
-                every(&STIFFNESS_SLOPE),
-                every(&WOUND_BELOW),
-            ],
+            slots: &[every(&KEY_FOLLOW)],
         },
     ],
     greyed_unless: None,
@@ -830,6 +803,8 @@ const GLOBAL_WORKSHOP_PILLS: &[Pills] = &[
     Pills::Toggle(Name::Fixed("Auto-stretch"), "Auto-stretch"),
     Pills::Choice(Name::Fixed("Voice mode"), &["Poly", "Strings"]),
 ];
+// The instrument's MIDI bend headroom, semitones (Bram #9).
+const BEND_PILLS: &[Pills] = &[Pills::Choice(Name::Fixed("Bend range"), &["2", "7", "12"])];
 
 const GLOBAL_PANE: Pane = Pane {
     title: "Global",
@@ -838,6 +813,10 @@ const GLOBAL_PANE: Pane = Pane {
         PillRow {
             workshop: true,
             per_exciter: [Some(GLOBAL_WORKSHOP_PILLS); EXCITERS],
+        },
+        PillRow {
+            workshop: true,
+            per_exciter: [Some(BEND_PILLS); EXCITERS],
         },
     ],
     rows: &[
@@ -1890,7 +1869,6 @@ mod tests {
         assert_eq!(DAMPING.param.resolve(sel(2, 0)), "String 3 damping");
         assert_eq!(SYM_COUPLING.param.resolve(sel(0, 4)), "Sym 5 coupling");
         assert_eq!(note_name(48.0), "C3");
-        assert_eq!(wound_name(0.0), "none");
     }
 
     /// The selector's count params: the excited strings count from 1, the

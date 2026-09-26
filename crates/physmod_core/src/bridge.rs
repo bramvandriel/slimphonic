@@ -87,6 +87,28 @@ impl Template {
         }
     }
 
+    /// How the strings' inharmonicity rises across the compass, B(f0) =
+    /// B_A4 (f0 / 440)^slope (plan 19.5): an instrument-type property
+    /// (Bram #9) — a piano's B rises steeply into the treble, a guitar's
+    /// less, a violin's little.
+    pub fn stiffness_slope(self) -> f64 {
+        match self {
+            Template::Upright => 0.9,
+            Template::Rounded => 0.5,
+            Template::Violin => 0.3,
+        }
+    }
+
+    /// Strings below this key are wound (plan 19.5: B x 0.3, damping x
+    /// 1.3): an upright's below C3, a guitar's below A2, a violin none.
+    pub fn wound_below(self) -> Option<f64> {
+        match self {
+            Template::Upright => Some(48.0),
+            Template::Rounded => Some(45.0),
+            Template::Violin => None,
+        }
+    }
+
     /// The violin's B1- mode, where the wolf lives (phrase 9).
     pub const VIOLIN_B1_MINUS_HZ: f64 = 462.0;
 }

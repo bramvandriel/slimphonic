@@ -208,11 +208,6 @@ pub const BG_DAMPING: u32 = CABINET + 1;
 pub const BG_BRIGHTNESS: u32 = CABINET + 2;
 /// A knob position like *Stiffness*'s ([`stiffness_from_knob`]).
 pub const BG_STIFFNESS: u32 = CABINET + 3;
-/// B across the compass (plan 19.5): B(f0) = B_A4 (f0 / 440)^slope.
-pub const STIFFNESS_SLOPE: u32 = STRING_0 + 33;
-/// Strings below this key are wound (plan 19.5): B x 0.3, damping x 1.3.
-/// 0 = none.
-pub const WOUND_BELOW: u32 = STRING_0 + 34;
 
 /// *Voice mode* (plan 19.13, global Workshop): Poly (every note plays
 /// every excited string, a unison) or Strings (each excited string is its
@@ -278,8 +273,11 @@ pub const DYNAMICS: u32 = STRING_0 + 6;
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
-/// Upward (and downward) range of the channel pitch bend, semitones.
-pub const BEND_RANGE: u32 = STRING_0 + 12;
+/// The channel pitch bend's range (global Workshop pills, Bram #9): the
+/// instrument's MIDI headroom, 2 / 7 / 12 semitones up and down.
+pub const BEND_RANGE: u32 = GLOBAL_WORKSHOP + 2;
+pub const BEND_RANGE_LABELS: &[&str] = &["2", "7", "12"];
+pub const BEND_RANGE_SEMITONES: [f64; 3] = [2.0, 7.0, 12.0];
 /// *Sustain* (a pill; the CC64 pedal does the same): released notes keep
 /// their dampers up.
 pub const SUSTAIN: u32 = STRING_0 + 5;
@@ -491,7 +489,7 @@ pub const PARAMS: &[ParamSpec] = &[
         "s/m",
         true,
     ),
-    ParamSpec::knob(BEND_RANGE, "Bend range", (0.0, 12.0), 2.0, "st", false),
+    ParamSpec::choice(BEND_RANGE, "Bend range", BEND_RANGE_LABELS, 0.0),
     ParamSpec::knob(VIB_RATE, "Vib rate", (0.5, 12.0), 5.5, "Hz", true),
     ParamSpec::knob(VIB_DEPTH, "Vib depth", (0.0, 100.0), 0.0, "ct", false),
     ParamSpec::knob(VIB_DELAY, "Vib delay", (0.0, 2.0), 0.3, "s", false),
@@ -554,15 +552,6 @@ pub const PARAMS: &[ParamSpec] = &[
         "",
         false,
     ),
-    ParamSpec::knob(
-        STIFFNESS_SLOPE,
-        "Stiffness slope",
-        (0.0, 1.5),
-        0.9,
-        "",
-        false,
-    ),
-    ParamSpec::knob(WOUND_BELOW, "Wound below", (0.0, 127.0), 0.0, "note", false),
     ParamSpec::choice(
         SYMPATHETIC_COUNT,
         "Sympathetic strings",

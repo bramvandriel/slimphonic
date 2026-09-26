@@ -700,7 +700,7 @@ impl Instrument {
                 stiffness: units::stiffness_at(
                     f0,
                     params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                    p.get(params::STIFFNESS_SLOPE),
+                    Self::TEMPLATE.stiffness_slope(),
                 ),
                 t60: if muted {
                     MUTED_SYMPATHETIC_T60_S
@@ -1037,7 +1037,7 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                p.get(params::STIFFNESS_SLOPE),
+                Self::TEMPLATE.stiffness_slope(),
             ) * wound_b,
             t60: p.get(params::DAMPING) * damping_factor,
             brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
@@ -1252,7 +1252,7 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(get(params::STIFFNESS)),
-                p.get(params::STIFFNESS_SLOPE),
+                Self::TEMPLATE.stiffness_slope(),
             ) * wound_b,
             t60: get(params::DAMPING) * damping_factor,
             brightness: (get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
@@ -1394,7 +1394,7 @@ impl Instrument {
     fn stiffness_law(&self) -> (f64, f64) {
         (
             params::stiffness_from_knob(self.params.get(params::STIFFNESS)),
-            self.params.get(params::STIFFNESS_SLOPE),
+            Self::TEMPLATE.stiffness_slope(),
         )
     }
 
@@ -1489,7 +1489,10 @@ impl Instrument {
 
     /// A wound string's (plan 19.5) stiffness and T60 factors at `key`.
     fn winding(&self, key: u8) -> (f64, f64) {
-        if (key as f64) < self.params.get(params::WOUND_BELOW).round() {
+        if Self::TEMPLATE
+            .wound_below()
+            .is_some_and(|below| (key as f64) < below)
+        {
             (0.3, 1.0 / 1.3)
         } else {
             (1.0, 1.0)
@@ -1519,8 +1522,7 @@ impl Instrument {
             p.get(params::BG_STIFFNESS),
             p.get(params::RESONANCE)
                 + 10.0 * p.get(params::AUTO_STRETCH)
-                + 100.0 * p.get(params::STIFFNESS)
-                + 1000.0 * p.get(params::STIFFNESS_SLOPE),
+                + 100.0 * p.get(params::STIFFNESS),
         ];
         let tuned = (strings * 8 + modes, self.bg_root, knobs);
         if self.bg_tuned != Some(tuned) {
@@ -1663,7 +1665,9 @@ impl Instrument {
             p.get(params::VIB_DELAY),
             p.get(params::VIB_ATTACK),
         );
-        let bend = self.bend * p.get(params::BEND_RANGE);
+        let range = params::BEND_RANGE_SEMITONES[(p.get(params::BEND_RANGE).round() as usize)
+            .min(params::BEND_RANGE_SEMITONES.len() - 1)];
+        let bend = self.bend * range;
         let voice = &mut self.voices[v];
         let vibrato = voice.vibrato.step(dt, rate, depth, delay, attack);
         let semitones = self.tuning - voice.tuning_on + bend + vibrato / 100.0;

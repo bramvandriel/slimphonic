@@ -284,24 +284,33 @@ mod tests {
     }
 
     /// Test 28 (plan 19.5): the Railsback stretch is monotone over C1..C8
-    /// and totals 20-45 cents at B_A4 0.001 and the default slope 0.9; 0
-    /// at slope 0 and B 0.
+    /// for every template's slope (Bram #9: Upright 0.9, Rounded 0.5,
+    /// Violin 0.3) and, at B_A4 0.001 with the upright's slope, totals
+    /// 20-45 cents; 0 at slope 0 and B 0.
     #[test]
     fn test_28_stretch_is_monotone_and_railsback_sized() {
-        let mut last = f64::NEG_INFINITY;
-        for key in 24..=108 {
-            let s = stretch_cents(key as f64, 0.001, 0.9);
-            assert!(s >= last, "{key}");
-            last = s;
+        use crate::bridge::Template;
+        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+            let slope = template.stiffness_slope();
+            let mut last = f64::NEG_INFINITY;
+            for key in 24..=108 {
+                let s = stretch_cents(key as f64, 0.001, slope);
+                assert!(s >= last, "{template:?} {key}");
+                last = s;
+            }
+            let at = |key: f64| stretch_cents(key, 0.001, slope);
+            let total = at(108.0) - at(24.0);
+            println!(
+                "{template:?} (slope {slope}): stretch C1 {:+.1}, C4 {:+.1}, C8 {:+.1} cents, \
+                 total {total:.1}",
+                at(24.0),
+                at(60.0),
+                at(108.0)
+            );
+            if template == Template::Upright {
+                assert!((20.0..=45.0).contains(&total), "{total}");
+            }
         }
-        let total = stretch_cents(108.0, 0.001, 0.9) - stretch_cents(24.0, 0.001, 0.9);
-        println!(
-            "stretch C1 {:+.1}, C4 {:+.1}, C8 {:+.1} cents: total {total:.1}",
-            stretch_cents(24.0, 0.001, 0.9),
-            stretch_cents(60.0, 0.001, 0.9),
-            stretch_cents(108.0, 0.001, 0.9)
-        );
-        assert!((20.0..=45.0).contains(&total), "{total}");
         assert_eq!(stretch_cents(24.0, 0.0, 0.0), 0.0);
         assert_eq!(stretch_cents(108.0, 0.0, 0.0), 0.0);
     }

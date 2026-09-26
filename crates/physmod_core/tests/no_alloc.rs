@@ -176,7 +176,6 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.una_corda(true, 3);
             inst.set_param_at(params::RESONANCE_RANGE, 2.0, 5);
             inst.set_param_at(params::AUTO_STRETCH, 1.0, 6);
-            inst.set_param_at(params::WOUND_BELOW, 50.0, 7);
             inst.set_param_at(params::TERMINATION, 2.0, 8);
             inst.set_param_at(params::AGE, 0.8, 9);
             inst.set_param_at(params::VOICE_MODE, 1.0, 10);
