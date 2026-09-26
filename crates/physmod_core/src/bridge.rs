@@ -201,6 +201,20 @@ impl ModalNode {
         self.u = u_next;
     }
 
+    /// Takes `new`'s coefficients (a Coupling change) and keeps this node's
+    /// motion: a lumped oscillator's state stays meaningful under new
+    /// mass, spring and damping.
+    pub fn rebuild_keeping_state(&mut self, new: ModalNode) {
+        let old = *self;
+        *self = new;
+        self.q = old.q;
+        self.q_prev = old.q_prev;
+        self.u = old.u;
+        self.u_prev = old.u_prev;
+        self.velocity = old.velocity;
+        self.force = old.force;
+    }
+
     /// Zeroes the state (the per-instance guard's reset).
     pub fn reset(&mut self) {
         self.q = [0.0; NODE_SLOTS];
@@ -332,6 +346,10 @@ pub struct Segment {
     to_near: DelayLine,
     delay: f32,
     gain: f32,
+    /// A distance change in progress: target delay and gain, and the
+    /// steps per sample toward them.
+    target: (f32, f32),
+    step: (f32, f32),
     impedance: f64,
     in_near: f64,
     in_far: f64,
@@ -346,6 +364,8 @@ impl Segment {
             to_near: DelayLine::new(cap),
             delay: 1.0,
             gain: 1.0,
+            target: (1.0, 1.0),
+            step: (0.0, 0.0),
             impedance: 1.0,
             in_near: 0.0,
             in_far: 0.0,
@@ -353,12 +373,29 @@ impl Segment {
     }
 
     pub fn configure(&mut self, distance_m: f64, impedance: f64, f_int: f64) {
-        let max = (self.to_far.capacity() - 4) as f32;
-        self.delay = ((distance_m / WOOD_WAVE_SPEED * f_int) as f32).clamp(1.0, max);
-        self.gain = (1.0 / (1.0 + distance_m / 2.0)) as f32;
+        let (delay, gain) = self.delay_and_gain(distance_m, f_int);
+        self.delay = delay;
+        self.gain = gain;
+        self.target = (delay, gain);
+        self.step = (0.0, 0.0);
         self.impedance = impedance;
         self.to_far.reset();
         self.to_near.reset();
+    }
+
+    fn delay_and_gain(&self, distance_m: f64, f_int: f64) -> (f32, f32) {
+        let max = (self.to_far.capacity() - 4) as f32;
+        let delay = ((distance_m / WOOD_WAVE_SPEED * f_int) as f32).clamp(1.0, max);
+        (delay, (1.0 / (1.0 + distance_m.max(0.0) / 2.0)) as f32)
+    }
+
+    /// Moves to `distance_m` over `seconds` (a dragged string, plan 5),
+    /// keeping the waves in flight: the reads glide instead of jumping.
+    pub fn slew_to(&mut self, distance_m: f64, seconds: f64, f_int: f64) {
+        let target = self.delay_and_gain(distance_m, f_int);
+        let n = (seconds * f_int).max(1.0) as f32;
+        self.target = target;
+        self.step = ((target.0 - self.delay) / n, (target.1 - self.gain) / n);
     }
 
     pub fn delay_samples(&self) -> f32 {
@@ -371,6 +408,16 @@ impl Segment {
 
     /// Reads both arriving waves (call once per sample, before solves).
     pub fn begin(&mut self) -> (f64, f64) {
+        if self.step != (0.0, 0.0) {
+            self.delay += self.step.0;
+            self.gain += self.step.1;
+            let past = (self.target.0 - self.delay) * self.step.0.signum() <= 0.0
+                && (self.target.1 - self.gain) * self.step.1.signum() <= 0.0;
+            if past {
+                (self.delay, self.gain) = self.target;
+                self.step = (0.0, 0.0);
+            }
+        }
         self.in_near = (self.gain * self.to_near.read_lagrange3(self.delay)) as f64;
         self.in_far = (self.gain * self.to_far.read_lagrange3(self.delay)) as f64;
         (self.in_near, self.in_far)

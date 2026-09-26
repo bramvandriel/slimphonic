@@ -28,6 +28,9 @@ pub const BOW_NS: f64 = 450.0;
 /// A hammer or pick collision solve, only while in contact (a few ms per
 /// note), so not part of a voice's price.
 pub const CONTACT_NS: f64 = 65.0;
+/// A placed sympathetic string: its waveguide plus its node's solve and
+/// segment (plan 6.1), always running while placed.
+pub const SYMPATHETIC_NS: f64 = WAVEGUIDE_STRING_NS + 20.0;
 /// The instance's fixed network with no voice sounding: main-node solve,
 /// body bank, mic, voice bookkeeping.
 pub const NETWORK_NS: f64 = 160.0;

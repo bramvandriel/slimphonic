@@ -736,12 +736,46 @@ unsafe extern "C" fn params_get_value(
 }
 
 /// A value as its knob shows it.
+/// Every excited-string slot's copy of `base` (slot 0's id) maps to it,
+/// so each slot's knob reads like slot 0's.
+fn slot_base(id: u32) -> u32 {
+    for base in [params::TUNING, params::STIFFNESS] {
+        if (0..params::MAX_EXCITED).any(|s| params::slot_param(base, s) == id) {
+            return base;
+        }
+    }
+    id
+}
+
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+/// MIDI note `value` as a name, C4 = 60.
+fn note_name(value: f64) -> String {
+    let n = value.round() as i64;
+    format!(
+        "{}{}",
+        NOTE_NAMES[n.rem_euclid(12) as usize],
+        n.div_euclid(12) - 1
+    )
+}
+
+/// A note name ("C3", "f#4") back to its MIDI number.
+fn parse_note(text: &str) -> Option<f64> {
+    let t = text.trim().to_ascii_uppercase();
+    let (name, octave) = t.split_at(t.find(|c: char| c.is_ascii_digit() || c == '-')?);
+    let pc = NOTE_NAMES.iter().position(|n| *n == name)?;
+    let octave: i64 = octave.parse().ok()?;
+    Some(((octave + 1) * 12 + pc as i64) as f64)
+}
+
 fn format_value(id: u32, value: f64) -> Option<String> {
     let spec = params::spec(id)?;
     if spec.is_choice() {
         return spec.label(value).map(str::to_string);
     }
-    Some(match (id, spec.unit) {
+    Some(match (slot_base(id), spec.unit) {
         (params::TUNING, _) => format!("{value:+.2} st"),
         // B itself, in thousandths, not the knob position.
         (params::STIFFNESS, _) => {
@@ -752,7 +786,8 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         (_, "") => format!("{value:.3}"),
         // The Key/Vel sliders, -1..1 shown as -100..+100 %.
         (_, "%") => format!("{:+.0} %", value * 100.0),
-        (_, unit @ ("s" | "g" | "m/s" | "Hz")) => format!("{value:.2} {unit}"),
+        (_, "note") => note_name(value),
+        (_, unit @ ("s" | "g" | "m/s" | "Hz" | "x" | "m")) => format!("{value:.2} {unit}"),
         (_, unit @ ("mm" | "cm")) => format!("{value:.1} {unit}"),
         (_, unit) => format!("{value:.0} {unit}"),
     })
@@ -807,13 +842,14 @@ unsafe extern "C" fn params_text_to_value(
         .chars()
         .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
         .collect();
-    let Ok(mut v) = numeric.parse::<f64>() else {
+    let note = (spec.unit == "note").then(|| parse_note(text)).flatten();
+    let Some(mut v) = note.or_else(|| numeric.parse::<f64>().ok()) else {
         return false;
     };
     if text.trim_end().ends_with('%') {
         v /= 100.0;
     }
-    if param_id == params::STIFFNESS {
+    if slot_base(param_id) == params::STIFFNESS {
         // Typed in B's thousandths, as shown.
         v = params::stiffness_to_knob(v * 1e-3);
     }

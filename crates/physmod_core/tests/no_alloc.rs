@@ -165,6 +165,19 @@ fn test_13_instrument_path_does_not_allocate() {
     inst.process(&mut l, &mut r);
     let before = allocations();
     for block in 0..200u32 {
+        // Strings and sympathetic strings come and go; Follow glides.
+        if block == 1 {
+            inst.set_param_at(params::STRINGS, 2.0, 0);
+            inst.set_param_at(params::SYMPATHETIC_COUNT, 6.0, 0);
+            inst.set_param_at(params::sym_param(1, params::sym::FOLLOW), 1.0, 0);
+            inst.una_corda(true, 3);
+        }
+        if block == 100 {
+            inst.set_param_at(params::SYMPATHETIC_COUNT, 2.0, 0);
+            inst.set_param_at(params::ROOT, 60.0, 0);
+            inst.set_param_at(params::sym_param(0, params::sym::DISTANCE), 1.0, 0);
+            inst.set_param_at(params::sym_param(0, params::sym::COUPLING), 2.0, 0);
+        }
         if block < 30 {
             inst.note_on(30 + block as u8, 0.4 + 0.02 * block as f64, block * 7 % 256);
             inst.set_param_at(params::DAMPING, 1.0 + block as f64 * 0.1, 64);

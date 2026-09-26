@@ -26,6 +26,7 @@ pub mod modal_bank;
 pub mod params;
 pub mod playability;
 pub mod spread;
+pub mod sympathetic;
 pub mod units;
 pub mod waveguide_string;
 mod xorshift;
