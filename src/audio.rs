@@ -5,7 +5,7 @@ use crate::rt_priority::{
     current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
 };
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -452,6 +452,37 @@ pub struct TrackHandle {
     /// 20260919.AudioInput.md`), if connected. Published on
     /// connect/disconnect; `input_capture` reads the GUI's copy.
     input: Published<Option<Arc<dyn crate::audio_input::InputCapture>>>,
+    /// The last clip-bound automation value sent to the instrument per MIDI
+    /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
+    /// evaluation must send. Audio thread only, besides `set_instrument`
+    /// forgetting them under the instrument lock.
+    sent_controllers: [AtomicU16; CONTROLLER_SLOTS],
+}
+
+/// CC 0..127, then pitch bend.
+const CONTROLLER_SLOTS: usize = 129;
+/// Outside every CC (0..127) and pitch-bend (0..16383) value.
+const CONTROLLER_UNSENT: u16 = u16::MAX;
+
+/// `sent_controllers`'s index and the wire value for one clip-bound
+/// automation target at `value_percent` (0..100). 0..100% maps to CC
+/// 0..127; pitch bend centers 50% on 8192 so a fresh flat clip (0%) doesn't
+/// yank pitch to the floor.
+fn controller_slot(
+    target: crate::piano_roll::MidiAutomationTarget,
+    value_percent: f32,
+) -> (usize, u16) {
+    let cc_value = || (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u16;
+    match target {
+        crate::piano_roll::MidiAutomationTarget::Cc(cc) => ((cc & 0x7f) as usize, cc_value()),
+        crate::piano_roll::MidiAutomationTarget::ModWheel => (1, cc_value()),
+        crate::piano_roll::MidiAutomationTarget::PitchBend => (
+            CONTROLLER_SLOTS - 1,
+            (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
+                .round()
+                .clamp(0.0, 16383.0) as u16,
+        ),
+    }
 }
 
 /// Drops the main-thread half before `instrument`, as `set_instrument`
@@ -524,7 +555,17 @@ impl TrackHandle {
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
             input: Published::new(None),
+            sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
         })
+    }
+
+    /// Makes the next clip-bound automation evaluation re-send every
+    /// controller: after a seek, a loop wrap, a reset or a new instrument,
+    /// the instrument's controller state can no longer be assumed.
+    fn forget_sent_controllers(&self) {
+        for cell in &self.sent_controllers {
+            cell.store(CONTROLLER_UNSENT, Ordering::Relaxed);
+        }
     }
 
     /// GUI-side: binds (or clears, with `None`) this track's external
@@ -712,6 +753,9 @@ impl TrackHandle {
             // Holding `instrument`, this thread is the queue's consumer —
             // stale live events must not reach the new instrument.
             self.live_events.discard_all();
+            // Under the lock, so no block sends to the new instrument
+            // believing it already has the old one's controller values.
+            self.forget_sent_controllers();
             std::mem::replace(&mut *guard, instrument)
         };
         *self.readouts.lock_ignore_poison() = readouts;
@@ -816,9 +860,18 @@ impl TrackHandle {
                     instrument.note_on_at(note, velocity, offset)
                 }
                 LiveEvent::NoteOff { note } => instrument.note_off_at(note, offset),
-                LiveEvent::PitchBend(value) => instrument.pitch_bend_at(value, offset),
+                // A live controller overrides a clip-bound lane's value only
+                // until the next block: forgetting the lane's last send makes
+                // it re-assert, so automation keeps winning.
+                LiveEvent::PitchBend(value) => {
+                    instrument.pitch_bend_at(value, offset);
+                    self.sent_controllers[CONTROLLER_SLOTS - 1]
+                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
+                }
                 LiveEvent::ControlChange { cc, value } => {
-                    instrument.control_change_at(cc, value, offset)
+                    instrument.control_change_at(cc, value, offset);
+                    self.sent_controllers[(cc & 0x7f) as usize]
+                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
                 }
             }
         }
@@ -845,6 +898,7 @@ impl TrackHandle {
     fn apply_reset(&self, instrument: &mut dyn Instrument) {
         self.live_events.discard_all();
         instrument.reset();
+        self.forget_sent_controllers();
         for (note, cell) in self.active_notes.iter().enumerate() {
             if cell.load(Ordering::Relaxed) {
                 instrument.note_off(note as u8);
@@ -2163,6 +2217,9 @@ struct RoutingScratch {
     /// When the previous block started (`live_events::now_ns`), for
     /// placing live events; 0 before the first block.
     prev_block_start_ns: u64,
+    /// The previous block wrapped the loop partway through, so this one is
+    /// the first to evaluate clip-bound automation after the wrap.
+    wrapped_mid_block: bool,
 }
 
 impl RoutingScratch {
@@ -2196,6 +2253,7 @@ impl RoutingScratch {
             last_master_pan_l: f32::NAN,
             last_master_pan_r: f32::NAN,
             prev_block_start_ns: 0,
+            wrapped_mid_block: false,
         }
     }
 
@@ -2837,9 +2895,17 @@ fn mix_callback(
         }
 
         // Clip-bound automation: resolved to MIDI CC/pitch bend on the named
-        // track's instrument, never through `ParameterId`. 0..100% maps to
-        // CC 0..127; pitch bend centers 50% on 8192 so a fresh flat clip
-        // (0%) doesn't yank pitch to the floor.
+        // track's instrument, never through `ParameterId`, and sent only when
+        // the wire value changed (`sent_controllers`), plus once on the first
+        // block after a seek or a loop wrap.
+        let seeked = target != NO_SEEK;
+        let after_wrap = wrap_at == Some(0) || routing_scratch.wrapped_mid_block;
+        routing_scratch.wrapped_mid_block = matches!(wrap_at, Some(w) if w > 0);
+        if seeked || after_wrap {
+            for track in tracks.iter() {
+                track.forget_sent_controllers();
+            }
+        }
         if let Some(midi_automation) = midi_automation.current() {
             if is_playing {
                 for entry in midi_automation.iter() {
@@ -2848,35 +2914,22 @@ fn mix_callback(
                     else {
                         continue;
                     };
-                    let value_percent = value_percent.clamp(0.0, 100.0);
+                    let (slot, value) =
+                        controller_slot(entry.target, value_percent.clamp(0.0, 100.0));
                     let Some(handle) = tracks.iter().find(|t| t.id() == entry.track_id) else {
                         continue;
                     };
+                    if handle.sent_controllers[slot].load(Ordering::Relaxed) == value {
+                        continue;
+                    }
                     if let Ok(mut instrument) = handle.instrument.try_lock_audio() {
                         if let Some(instrument) = instrument.as_mut() {
-                            match entry.target {
-                                crate::piano_roll::MidiAutomationTarget::Cc(cc) => {
-                                    instrument.control_change(
-                                        cc,
-                                        (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0)
-                                            as u8,
-                                    );
-                                }
-                                crate::piano_roll::MidiAutomationTarget::ModWheel => {
-                                    instrument.control_change(
-                                        1,
-                                        (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0)
-                                            as u8,
-                                    );
-                                }
-                                crate::piano_roll::MidiAutomationTarget::PitchBend => {
-                                    let bend = (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
-                                        .round()
-                                        .clamp(0.0, 16383.0)
-                                        as u16;
-                                    instrument.pitch_bend(bend);
-                                }
+                            if slot == CONTROLLER_SLOTS - 1 {
+                                instrument.pitch_bend(value);
+                            } else {
+                                instrument.control_change(slot as u8, value as u8);
                             }
+                            handle.sent_controllers[slot].store(value, Ordering::Relaxed);
                         }
                     }
                 }
@@ -4177,6 +4230,8 @@ mod bus_routing_tests {
         Off(u8),
         Reset,
         Render(std::thread::ThreadId),
+        Cc(u8, u8),
+        Bend(u16),
     }
 
     /// Records every call; `note_on`/`note_off` also cover the `_at`
@@ -4206,6 +4261,14 @@ mod bus_routing_tests {
         }
         fn reset(&mut self) {
             self.calls.lock_ignore_poison().push(Spied::Reset);
+        }
+        fn control_change(&mut self, cc: u8, value: u8) {
+            self.calls.lock_ignore_poison().push(Spied::Cc(cc, value));
+        }
+        fn pitch_bend(&mut self, value_14bit: u16) {
+            self.calls
+                .lock_ignore_poison()
+                .push(Spied::Bend(value_14bit));
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
@@ -4291,6 +4354,198 @@ mod bus_routing_tests {
                 "exactly one attack of {pitch} after Stop: {calls:?}"
             );
         }
+    }
+
+    /// A clip-bound lane on track 1 from `(beat, percent)` points.
+    fn midi_lane(
+        target: crate::piano_roll::MidiAutomationTarget,
+        points: &[(f32, f32)],
+    ) -> crate::automation::PlacedMidiAutomation {
+        let last = points.last().expect("points").0;
+        crate::automation::PlacedMidiAutomation {
+            track_id: 1,
+            target,
+            track: crate::automation::PlacedAutomationTrack {
+                target: None,
+                clips: vec![crate::automation::PlacedAutomationClip {
+                    start_beats: 0.0,
+                    length_beats: last,
+                    points: points
+                        .iter()
+                        .enumerate()
+                        .map(
+                            |(i, &(time_beats, value))| crate::automation::AutomationPoint {
+                                id: i as u64 + 1,
+                                time_beats,
+                                value,
+                                tension: 0.0,
+                            },
+                        )
+                        .collect(),
+                }],
+            },
+        }
+    }
+
+    /// Just the controller traffic `SpyInstrument` saw.
+    fn controllers(calls: &Mutex<Vec<Spied>>) -> Vec<Spied> {
+        calls
+            .lock_ignore_poison()
+            .iter()
+            .filter(|c| matches!(c, Spied::Cc(..) | Spied::Bend(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// A flat clip-bound lane sends its value once, not every block; a
+    /// seek, a loop wrap, a Stop and a new instrument each re-send it once.
+    #[test]
+    fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument() {
+        use crate::piano_roll::MidiAutomationTarget;
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness
+            .loop_length_beats_bits
+            .store(4.0f32.to_bits(), Ordering::Relaxed);
+        harness.midi_automation.publish(vec![
+            midi_lane(MidiAutomationTarget::Cc(74), &[(0.0, 100.0), (4.0, 100.0)]),
+            midi_lane(MidiAutomationTarget::PitchBend, &[(0.0, 50.0), (4.0, 50.0)]),
+        ]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..20 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)]
+        );
+
+        calls.lock_ignore_poison().clear();
+        harness.pending_seek.store(1_000, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "one re-send after a seek"
+        );
+
+        // 4 beats at 120 bpm = 96 000 samples: a block wrapping at 100
+        // frames in, then the first block after it re-sends.
+        calls.lock_ignore_poison().clear();
+        harness
+            .playhead_samples
+            .store(96_000 - 100, Ordering::Relaxed);
+        harness.render_block();
+        assert_eq!(controllers(&calls), vec![], "the wrapping block itself");
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "one re-send after a loop wrap"
+        );
+
+        // Stop resets the instrument; playing again re-sends.
+        calls.lock_ignore_poison().clear();
+        harness.playing.store(false, Ordering::Relaxed);
+        harness.reset_generation.fetch_add(1, Ordering::Release);
+        harness.render_block();
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "one re-send after a Stop"
+        );
+
+        let fresh = Arc::new(Mutex::new(Vec::new()));
+        track.set_instrument(Some(Box::new(SpyInstrument {
+            calls: fresh.clone(),
+        })));
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&fresh),
+            vec![Spied::Cc(74, 127), Spied::Bend(8192)],
+            "a new instrument gets the current values"
+        );
+    }
+
+    /// A live CC on a lane's controller is overridden again on the next
+    /// block, as when every block re-sent: one lane re-send, then quiet.
+    #[test]
+    fn a_live_cc_on_a_steady_lane_is_followed_by_one_lane_resend() {
+        use crate::piano_roll::MidiAutomationTarget;
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.midi_automation.publish(vec![midi_lane(
+            MidiAutomationTarget::Cc(74),
+            &[(0.0, 100.0), (4.0, 100.0)],
+        )]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(controllers(&calls), vec![Spied::Cc(74, 127)]);
+
+        calls.lock_ignore_poison().clear();
+        track.control_change(74, 10);
+        // A live CC on another controller leaves the lane alone.
+        track.control_change(7, 90);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            controllers(&calls),
+            vec![Spied::Cc(74, 10), Spied::Cc(7, 90), Spied::Cc(74, 127)],
+            "the live values, then one lane re-send on CC74 only"
+        );
+    }
+
+    /// A moving lane still sends every change, and only changes: a ramp
+    /// from 0 to 100% over 4 beats (96 000 samples) crosses each of the 128
+    /// CC values once, so 375 blocks of 256 send at most 128 messages, each
+    /// different from the previous.
+    #[test]
+    fn clip_bound_automation_sends_every_change_of_a_ramp() {
+        use crate::piano_roll::MidiAutomationTarget;
+        let (track, calls) = spy_track(1);
+        let harness = MixHarness::new(vec![track]);
+        harness
+            .loop_length_beats_bits
+            .store(8.0f32.to_bits(), Ordering::Relaxed);
+        harness.midi_automation.publish(vec![midi_lane(
+            MidiAutomationTarget::ModWheel,
+            &[(0.0, 0.0), (4.0, 100.0)],
+        )]);
+        harness.playing.store(true, Ordering::Relaxed);
+        for _ in 0..(96_000 / 256) {
+            harness.render_block();
+        }
+        let values: Vec<u8> = controllers(&calls)
+            .into_iter()
+            .map(|c| match c {
+                Spied::Cc(1, v) => v,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert!(
+            values.len() > 100 && values.len() <= 128,
+            "{} sends",
+            values.len()
+        );
+        assert!(
+            values.windows(2).all(|w| w[1] > w[0]),
+            "strictly rising: {values:?}"
+        );
+        assert_eq!(values[0], 0);
+        assert!(*values.last().unwrap() >= 126);
     }
 
     #[test]
