@@ -1,0 +1,736 @@
+//! The bundled Triadic Synth, a CLAP instrument: three oscillators (Saw,
+//! Sine, Pyramid, Block, Saw-Block, Noise; PolyBLEP/BLAMP band-limited),
+//! each with coarse/fine tune, pan and up to 5 unison voices; a serial
+//! cross-mod chain (Osc 1 -> Osc 2 -> Osc 3, FM/AM/RM); one 2-pole SVF
+//! per voice (LP/HP/BP) with keytracking and a per-voice cutoff fade
+//! in/out; one free-running LFO (vibrato, filter, tremolo); an AHDSR
+//! with tension; 16 voices, stealing voice 0 when all are busy. Raw MIDI
+//! pitch bend (±2 semitones) and mod wheel (CC 1, optionally scaling each
+//! cross-mod Amount) arrive as `CLAP_EVENT_MIDI`. No `clap.state`: the
+//! host saves the params. No native GUI; `ui/triadic_synth_ui.rs` draws
+//! the panel.
+//!
+//! Events apply at the start of the block they arrive in, not at their
+//! sample offset.
+//!
+//! Rebuild after editing:
+//!   cargo build --release
+//!   cp target/release/libslimphonic_triadic_synth.so triadic_synth.clap.tmp && mv triadic_synth.clap.tmp triadic_synth.clap
+//!
+//! Real-time safety: every parameter is an atomic, copied into the audio
+//! state at the start of each block; `process` touches nothing else
+//! shared and never allocates (`alloc_tests`).
+
+mod dsp;
+
+use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+};
+use dsp::{
+    pan_gains, pow2, waveform_sample, AdsrValues, CutoffFade, Envelope, FadeSettings, Stage,
+};
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(test)]
+mod alloc_tracking;
+
+/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
+/// doc comment.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
+
+const MAX_VOICES: usize = 16;
+const NUM_OSC: usize = 3;
+/// Matches Unison Voices' max, so no param value can index past it.
+const MAX_UNISON: usize = 5;
+/// The host's `effects::MAX_BLOCK_FRAMES`: the LFO buffer's size. Frames
+/// past it (never requested) render with the LFO at 0.
+const MAX_BLOCK_FRAMES: usize = 8192;
+/// The MIDI default absent an RPN range message, which every keyboard
+/// assumes.
+const PITCH_BEND_RANGE_SEMITONES: f64 = 2.0;
+/// Cycles of extra phase an FM Amount of 100 % adds: picked to span
+/// barely-there to clangorous.
+const FM_MOD_INDEX: f64 = 4.0;
+/// -6 dB on the finished mix: several unison voices or oscillators at
+/// once otherwise clip the master bus far too easily.
+#[allow(clippy::excessive_precision)]
+const OUTPUT_TRIM: f32 = 0.501_187_233_627_272_2; // 10^(-6/20)
+
+const MOD_FM: i32 = 1;
+const MOD_AM: i32 = 2;
+const MOD_RM: i32 = 3;
+
+// Parameters. Ids are dense, in this order; a saved project stores them
+// by id, so never reorder.
+
+const PARAM_OSC1_WAVE: usize = 0;
+const PARAM_OSC1_LEVEL: usize = 1;
+const PARAM_ATTACK: usize = 6;
+const PARAM_ATTACK_TENSION: usize = 7;
+const PARAM_HOLD: usize = 8;
+const PARAM_DECAY: usize = 9;
+const PARAM_DECAY_TENSION: usize = 10;
+const PARAM_SUSTAIN: usize = 11;
+const PARAM_RELEASE: usize = 12;
+const PARAM_RELEASE_TENSION: usize = 13;
+/// Coarse, Fine, Pan per oscillator.
+const PARAM_OSC1_COARSE: usize = 14;
+/// Unison Voices, Detune, Width per oscillator.
+const PARAM_OSC1_UNISON_VOICES: usize = 23;
+/// Type, Amount, Mod Wheel per slot (1 -> 2, then 2 -> 3).
+const PARAM_MOD1_TYPE: usize = 32;
+const PARAM_FILTER_TYPE: usize = 38;
+const PARAM_FILTER_CUTOFF: usize = 39;
+const PARAM_FILTER_RESONANCE: usize = 40;
+const PARAM_FILTER_KEYTRACK: usize = 41;
+const PARAM_FILTER_FADE_IN_TIME: usize = 42;
+const PARAM_FILTER_FADE_IN_AMOUNT: usize = 43;
+const PARAM_FILTER_FADE_OUT_TIME: usize = 44;
+const PARAM_FILTER_FADE_OUT_AMOUNT: usize = 45;
+const PARAM_LFO_RATE: usize = 46;
+const PARAM_LFO_PITCH_DEPTH: usize = 47;
+const PARAM_LFO_FILTER_DEPTH: usize = 48;
+const PARAM_LFO_AMP_DEPTH: usize = 49;
+const PARAM_COUNT: usize = 50;
+
+const fn osc_wave(o: usize) -> usize {
+    PARAM_OSC1_WAVE + 2 * o
+}
+const fn osc_level(o: usize) -> usize {
+    PARAM_OSC1_LEVEL + 2 * o
+}
+const fn osc_coarse(o: usize) -> usize {
+    PARAM_OSC1_COARSE + 3 * o
+}
+const fn osc_fine(o: usize) -> usize {
+    PARAM_OSC1_COARSE + 3 * o + 1
+}
+const fn osc_pan(o: usize) -> usize {
+    PARAM_OSC1_COARSE + 3 * o + 2
+}
+const fn unison_voices(o: usize) -> usize {
+    PARAM_OSC1_UNISON_VOICES + 3 * o
+}
+const fn unison_detune(o: usize) -> usize {
+    PARAM_OSC1_UNISON_VOICES + 3 * o + 1
+}
+const fn unison_width(o: usize) -> usize {
+    PARAM_OSC1_UNISON_VOICES + 3 * o + 2
+}
+const fn mod_type(slot: usize) -> usize {
+    PARAM_MOD1_TYPE + 3 * slot
+}
+const fn mod_amount(slot: usize) -> usize {
+    PARAM_MOD1_TYPE + 3 * slot + 1
+}
+const fn mod_wheel_enabled(slot: usize) -> usize {
+    PARAM_MOD1_TYPE + 3 * slot + 2
+}
+
+/// Attack/Decay/Release (and the fades) top out at 32 s and Hold at 4 s:
+/// the host's AHDSR knob drag curve is tuned against these maxima.
+const MAX_STAGE_MS: f64 = 32_000.0;
+
+/// One entry per parameter in id order, the single table every
+/// `params_*` function and the initial values read.
+static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
+    ParamSpec::new("Osc 1 Waveform", 0.0, 5.0, 0.0).stepped(),
+    ParamSpec::new("Osc 1 Level", 0.0, 1.0, 1.0),
+    ParamSpec::new("Osc 2 Waveform", 0.0, 5.0, 0.0).stepped(),
+    ParamSpec::new("Osc 2 Level", 0.0, 1.0, 0.0),
+    ParamSpec::new("Osc 3 Waveform", 0.0, 5.0, 0.0).stepped(),
+    ParamSpec::new("Osc 3 Level", 0.0, 1.0, 0.0),
+    ParamSpec::new("Attack", 0.0, MAX_STAGE_MS, 5.0),
+    ParamSpec::new("Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Hold", 0.0, 4000.0, 0.0),
+    ParamSpec::new("Decay", 0.0, MAX_STAGE_MS, 150.0),
+    ParamSpec::new("Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Sustain", 0.0, 1.0, 0.7),
+    ParamSpec::new("Release", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::new("Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Osc 1 Coarse", -24.0, 24.0, 0.0).stepped(),
+    ParamSpec::new("Osc 1 Fine", -100.0, 100.0, 0.0),
+    ParamSpec::new("Osc 1 Pan", -1.0, 1.0, 0.0),
+    ParamSpec::new("Osc 2 Coarse", -24.0, 24.0, 0.0).stepped(),
+    ParamSpec::new("Osc 2 Fine", -100.0, 100.0, 0.0),
+    ParamSpec::new("Osc 2 Pan", -1.0, 1.0, 0.0),
+    ParamSpec::new("Osc 3 Coarse", -24.0, 24.0, 0.0).stepped(),
+    ParamSpec::new("Osc 3 Fine", -100.0, 100.0, 0.0),
+    ParamSpec::new("Osc 3 Pan", -1.0, 1.0, 0.0),
+    // Unison defaults to one voice (off), with a detune and width ready
+    // so turning voices up sounds right at once.
+    ParamSpec::new("Osc 1 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
+    ParamSpec::new("Osc 1 Unison Detune", 0.0, 50.0, 7.0),
+    ParamSpec::new("Osc 1 Unison Width", 0.0, 100.0, 70.0),
+    ParamSpec::new("Osc 2 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
+    ParamSpec::new("Osc 2 Unison Detune", 0.0, 50.0, 7.0),
+    ParamSpec::new("Osc 2 Unison Width", 0.0, 100.0, 70.0),
+    ParamSpec::new("Osc 3 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
+    ParamSpec::new("Osc 3 Unison Detune", 0.0, 50.0, 7.0),
+    ParamSpec::new("Osc 3 Unison Width", 0.0, 100.0, 70.0),
+    ParamSpec::new("Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0),
+    ParamSpec::new("Mod Osc 1 -> Osc 2 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Mod Osc 2 -> Osc 3 Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Mod Osc 2 -> Osc 3 Amount", 0.0, 1.0, 0.0),
+    ParamSpec::new("Mod Osc 2 -> Osc 3 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
+    // Off and fully open by default.
+    ParamSpec::new("Filter Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Filter Cutoff", 20.0, 20_000.0, 20_000.0),
+    ParamSpec::new("Filter Resonance", 0.0, 100.0, 0.0),
+    ParamSpec::new("Filter Keytrack", 0.0, 100.0, 0.0),
+    // Fade amounts of 0 are no sweep; the times are nonzero so turning an
+    // amount is audible without also dialing a time.
+    ParamSpec::new("Filter Fade In Time", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::new("Filter Fade In Amount", -1.0, 1.0, 0.0),
+    ParamSpec::new("Filter Fade Out Time", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::new("Filter Fade Out Amount", -1.0, 1.0, 0.0),
+    ParamSpec::new("LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::new("LFO Pitch Depth", 0.0, 100.0, 0.0),
+    ParamSpec::new("LFO Filter Depth", 0.0, 100.0, 0.0),
+    ParamSpec::new("LFO Amp Depth", 0.0, 100.0, 0.0),
+];
+
+/// What every thread touches: each param's `f64` bits.
+struct Shared {
+    params: [AtomicU64; PARAM_COUNT],
+}
+
+impl PluginParams for Shared {
+    const COUNT: u32 = PARAM_COUNT as u32;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        PARAM_SPECS.get(id as usize).cloned()
+    }
+
+    fn value(&self, id: u32) -> Option<f64> {
+        self.params
+            .get(id as usize)
+            .map(|p| f64::from_bits(p.load(Ordering::Relaxed)))
+    }
+
+    fn set_value(&self, id: u32, value: f64) {
+        if let Some(p) = self.params.get(id as usize) {
+            p.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    note: u8,
+    velocity: f32,
+    /// Per oscillator, per unison voice, in cycles (not wrapped).
+    phases: [[f64; MAX_UNISON]; NUM_OSC],
+    env: Envelope,
+    fade: CutoffFade,
+    /// Left, right.
+    filter: [dsp::Svf; 2],
+}
+
+/// What only the audio-thread callbacks touch (see `Instance::audio_of`).
+struct AudioState {
+    sample_rate: f64,
+    /// This block's param values, copied from `Shared` at its start and
+    /// updated by its own param events in order.
+    p: [f64; PARAM_COUNT],
+    voices: [Voice; MAX_VOICES],
+    /// The one LFO's phase (0..1): free-running, shared by every voice.
+    lfo_phase: f64,
+    /// The LFO's value per frame of the current block.
+    lfo_buf: Box<[f64]>,
+    /// -1..+1, from MIDI pitch bend; channel-wide, not a param.
+    pitch_bend: f64,
+    /// 0..1, from MIDI CC 1; channel-wide, not a param.
+    mod_wheel: f64,
+}
+
+impl AudioState {
+    fn new() -> Self {
+        Self {
+            sample_rate: 0.0,
+            p: std::array::from_fn(|i| PARAM_SPECS[i].default),
+            voices: [Voice::default(); MAX_VOICES],
+            lfo_phase: 0.0,
+            lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
+            pitch_bend: 0.0,
+            mod_wheel: 0.0,
+        }
+    }
+
+    fn fade_settings(&self) -> FadeSettings {
+        FadeSettings {
+            cutoff: self.p[PARAM_FILTER_CUTOFF],
+            fade_in_ms: self.p[PARAM_FILTER_FADE_IN_TIME],
+            fade_out_ms: self.p[PARAM_FILTER_FADE_OUT_TIME],
+            fade_out_amount: self.p[PARAM_FILTER_FADE_OUT_AMOUNT],
+        }
+    }
+
+    fn note_on(&mut self, key: i16, velocity: f64) {
+        let fade_from = dsp::fade_target_hz(
+            self.p[PARAM_FILTER_CUTOFF],
+            self.p[PARAM_FILTER_FADE_IN_AMOUNT],
+        );
+        let idx = self
+            .voices
+            .iter()
+            .position(|v| v.env.stage == Stage::Idle)
+            .unwrap_or(0);
+        let voice = &mut self.voices[idx];
+        voice.note = key as u8;
+        voice.velocity = velocity as f32;
+        voice.phases = [[0.0; MAX_UNISON]; NUM_OSC];
+        voice.filter = Default::default();
+        voice.env.trigger();
+        voice.fade.start(fade_from);
+    }
+
+    fn note_off(&mut self, key: i16) {
+        let fade = self.fade_settings();
+        for voice in &mut self.voices {
+            if voice.note == key as u8 && voice.env.stage != Stage::Idle {
+                voice.env.release();
+                // From wherever the cutoff is now, mid-fade-in or not.
+                voice.fade.release(&fade);
+            }
+        }
+    }
+
+    fn midi(&mut self, data: [u8; 3]) {
+        match data[0] & 0xF0 {
+            // 14-bit pitch bend, LSB then MSB, centred at 8192.
+            0xE0 => {
+                let raw14 = ((data[2] as i32) << 7) | data[1] as i32;
+                self.pitch_bend = (raw14 as f64 - 8192.0) / 8192.0;
+            }
+            // CC 1, the mod wheel; other CCs are ignored.
+            0xB0 if data[1] == 1 => self.mod_wheel = data[2] as f64 / 127.0,
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        for voice in &mut self.voices {
+            voice.env = Envelope::default();
+            voice.fade.reset();
+            voice.filter = Default::default();
+        }
+    }
+
+    /// Renders every sounding voice into `out_l`/`out_r` (overwritten).
+    fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let frame_count = out_l.len().min(out_r.len());
+        let (out_l, out_r) = (&mut out_l[..frame_count], &mut out_r[..frame_count]);
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        let p = &self.p;
+
+        let adsr = AdsrValues {
+            attack_ms: p[PARAM_ATTACK],
+            attack_tension: p[PARAM_ATTACK_TENSION],
+            hold_ms: p[PARAM_HOLD],
+            decay_ms: p[PARAM_DECAY],
+            decay_tension: p[PARAM_DECAY_TENSION],
+            sustain: p[PARAM_SUSTAIN],
+            release_ms: p[PARAM_RELEASE],
+            release_tension: p[PARAM_RELEASE_TENSION],
+        };
+        let fade = self.fade_settings();
+        let sr = if self.sample_rate > 0.0 {
+            self.sample_rate
+        } else {
+            44_100.0
+        };
+        let dt = 1.0f32 / sr as f32;
+
+        // Advanced once per output frame here, not per voice, or it would
+        // run faster with every voice sounding.
+        let lfo_frames = frame_count.min(MAX_BLOCK_FRAMES);
+        let lfo_rate = p[PARAM_LFO_RATE];
+        for value in &mut self.lfo_buf[..lfo_frames] {
+            *value = (self.lfo_phase * 2.0 * std::f64::consts::PI).sin();
+            self.lfo_phase += lfo_rate / sr;
+            if self.lfo_phase >= 1.0 {
+                self.lfo_phase -= 1.0;
+            }
+        }
+        let lfo_buf = &self.lfo_buf[..lfo_frames];
+
+        // Everything that only a param changes, once per block. Unison
+        // voice k of n spreads detune and pan symmetrically: spread =
+        // 2k/(n-1) - 1. One voice is exactly the oscillator's own tune and
+        // pan, with no loudness penalty.
+        let mut waveform = [0i32; NUM_OSC];
+        let mut osc_ratio = [0.0f64; NUM_OSC];
+        let mut unison_n = [0usize; NUM_OSC];
+        let mut unison_gain_scale = [0.0f64; NUM_OSC];
+        let mut unison_ratio = [[0.0f64; MAX_UNISON]; NUM_OSC];
+        let mut unison_gain_l = [[0.0f64; MAX_UNISON]; NUM_OSC];
+        let mut unison_gain_r = [[0.0f64; MAX_UNISON]; NUM_OSC];
+        for o in 0..NUM_OSC {
+            waveform[o] = p[osc_wave(o)] as i32;
+            osc_ratio[o] = pow2((p[osc_coarse(o)] + p[osc_fine(o)] / 100.0) / 12.0);
+            let n = (p[unison_voices(o)] as i32).clamp(1, MAX_UNISON as i32);
+            unison_n[o] = n as usize;
+            unison_gain_scale[o] = 1.0 / (n as f64).sqrt();
+            let detune = p[unison_detune(o)];
+            let width = p[unison_width(o)];
+            for k in 0..n {
+                let spread = if n > 1 {
+                    2.0 * k as f64 / (n - 1) as f64 - 1.0
+                } else {
+                    0.0
+                };
+                let voice_cents = detune * spread;
+                let voice_pan = if n > 1 {
+                    width / 100.0 * spread
+                } else {
+                    p[osc_pan(o)]
+                };
+                unison_ratio[o][k as usize] = pow2(voice_cents / 1200.0);
+                (unison_gain_l[o][k as usize], unison_gain_r[o][k as usize]) = pan_gains(voice_pan);
+            }
+        }
+
+        // Cross-mod into each oscillator: Osc 1 is never a target, Osc 3
+        // never a source. With its Mod Wheel switch on, a slot's Amount is
+        // scaled by the wheel (down mutes it).
+        let mod_type_into = [0, p[mod_type(0)] as i32, p[mod_type(1)] as i32];
+        let amount = |slot: usize| {
+            if p[mod_wheel_enabled(slot)] >= 0.5 {
+                p[mod_amount(slot)] * self.mod_wheel
+            } else {
+                p[mod_amount(slot)]
+            }
+        };
+        let mod_amount_into = [0.0, amount(0), amount(1)];
+        let osc_levels = [p[osc_level(0)], p[osc_level(1)], p[osc_level(2)]];
+
+        let filter_type = p[PARAM_FILTER_TYPE] as i32;
+        let filter_q = 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5);
+        let filter_keytrack_amt = p[PARAM_FILTER_KEYTRACK] / 100.0;
+        // 100 % is ±2 octaves of cutoff, ±50 cents of pitch.
+        let lfo_filter_octaves_at_full = (p[PARAM_LFO_FILTER_DEPTH] / 100.0) * 2.0;
+        let lfo_pitch_semitones_at_full = (p[PARAM_LFO_PITCH_DEPTH] / 100.0) * (50.0 / 100.0);
+        let lfo_amp_depth_frac = p[PARAM_LFO_AMP_DEPTH] / 100.0;
+        let bend_semitones = self.pitch_bend * PITCH_BEND_RANGE_SEMITONES;
+
+        for voice in &mut self.voices {
+            if voice.env.stage == Stage::Idle {
+                continue;
+            }
+            let freq = 440.0 * pow2((voice.note as i32 - 69) as f64 / 12.0);
+            let osc_dt: [f64; NUM_OSC] = std::array::from_fn(|o| freq * osc_ratio[o] / sr);
+            let keytrack_ratio = pow2((voice.note as f64 - 60.0) / 12.0 * filter_keytrack_amt);
+
+            for f in 0..frame_count {
+                if voice.env.stage == Stage::Idle {
+                    break;
+                }
+                let level = voice.env.advance(dt, &adsr);
+                let lfo_value = lfo_buf.get(f).copied().unwrap_or(0.0);
+
+                // Vibrato and pitch bend: one ratio for every oscillator
+                // and unison voice, summed in semitones before one pow.
+                let vibrato_ratio =
+                    pow2((lfo_value * lfo_pitch_semitones_at_full + bend_semitones) / 12.0);
+
+                let mut sample_l = 0.0f32;
+                let mut sample_r = 0.0f32;
+                // Each oscillator's mono, pre-Level, pre-pan unison sum:
+                // what the next oscillator's cross-mod reads, apart from
+                // the panned mix so unison width is untouched by it.
+                let mut osc_raw = [0.0f32; NUM_OSC];
+                for o in 0..NUM_OSC {
+                    let lvl = osc_levels[o];
+                    let mut phase_mod = 0.0;
+                    let mut am_rm_scale = 1.0;
+                    match mod_type_into[o] {
+                        MOD_FM => {
+                            phase_mod = FM_MOD_INDEX * mod_amount_into[o] * osc_raw[o - 1] as f64
+                        }
+                        MOD_AM => am_rm_scale = 1.0 + osc_raw[o - 1] as f64 * mod_amount_into[o],
+                        MOD_RM => am_rm_scale = osc_raw[o - 1] as f64 * mod_amount_into[o],
+                        _ => {}
+                    }
+
+                    let gain_scale = unison_gain_scale[o] as f32;
+                    let mut mono_sum = 0.0f32;
+                    for k in 0..unison_n[o] {
+                        let voice_dt = osc_dt[o] * unison_ratio[o][k] * vibrato_ratio;
+                        let raw =
+                            waveform_sample(waveform[o], voice.phases[o][k] + phase_mod, voice_dt)
+                                * am_rm_scale as f32;
+                        mono_sum += raw * gain_scale;
+                        if lvl > 0.0 {
+                            let g = lvl as f32 * gain_scale;
+                            sample_l += raw * g * unison_gain_l[o][k] as f32;
+                            sample_r += raw * g * unison_gain_r[o][k] as f32;
+                        }
+                        voice.phases[o][k] += voice_dt;
+                    }
+                    osc_raw[o] = mono_sum;
+                }
+
+                if filter_type != dsp::FILTER_OFF {
+                    let mut cutoff_hz = voice.fade.next_hz(&fade, dt)
+                        * keytrack_ratio
+                        * pow2(lfo_value * lfo_filter_octaves_at_full);
+                    if cutoff_hz < 20.0 {
+                        cutoff_hz = 20.0;
+                    }
+                    if cutoff_hz > sr * 0.49 {
+                        cutoff_hz = sr * 0.49;
+                    }
+                    let [filter_l, filter_r] = &mut voice.filter;
+                    sample_l = filter_l.process(filter_type, sample_l, cutoff_hz, filter_q, sr);
+                    sample_r = filter_r.process(filter_type, sample_r, cutoff_hz, filter_q, sr);
+                }
+
+                // Tremolo: 1 at the LFO's peak, 1 - depth at its trough.
+                let lfo_unipolar = lfo_value * 0.5 + 0.5;
+                let amp_mod = (1.0 - lfo_amp_depth_frac * (1.0 - lfo_unipolar)) as f32;
+
+                out_l[f] += sample_l * level * voice.velocity * amp_mod;
+                out_r[f] += sample_r * level * voice.velocity * amp_mod;
+            }
+        }
+
+        for s in out_l.iter_mut().chain(out_r.iter_mut()) {
+            *s *= OUTPUT_TRIM;
+        }
+    }
+}
+
+/// The instance behind `plugin_data`. The main-thread callbacks that may
+/// run alongside `process` (`params.*`) touch only `Shared`.
+type Plugin = Instance<Shared, AudioState>;
+
+fn new_instance(host: *const ClapHost) -> Plugin {
+    let params = std::array::from_fn(|i| AtomicU64::new(PARAM_SPECS[i].default.to_bits()));
+    Instance::new(host, Shared { params }, AudioState::new())
+}
+
+// clap_plugin
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    ClapPlugin {
+        desc,
+        plugin_data: new_instance(host).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: does_nothing,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: does_nothing,
+    }
+}
+
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        Plugin::audio_of(plugin).sample_rate = sample_rate;
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::audio_of(plugin).reset())
+}
+
+unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
+    clap_abi::guarded_process(plugin, process, || {
+        #[cfg(test)]
+        if panic_tests::PANIC_IN_PROCESS.with(|p| p.get()) {
+            panic!("test-triggered panic in process");
+        }
+        const CLAP_PROCESS_CONTINUE: i32 = 1;
+        let shared = Plugin::shared_of(plugin);
+        let inst = Plugin::audio_of(plugin);
+        let proc = &*process;
+
+        for (value, param) in inst.p.iter_mut().zip(&shared.params) {
+            *value = f64::from_bits(param.load(Ordering::Relaxed));
+        }
+        if !proc.in_events.is_null() {
+            let events = &*proc.in_events;
+            for i in 0..(events.size)(proc.in_events) {
+                let header = (events.get)(proc.in_events, i);
+                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
+                    continue;
+                }
+                match (*header).event_type {
+                    CLAP_EVENT_PARAM_VALUE => {
+                        let ev = &*(header as *const ClapEventParamValue);
+                        if let Some(value) = inst.p.get_mut(ev.param_id as usize) {
+                            *value = ev.value;
+                            shared.set_value(ev.param_id, ev.value);
+                        }
+                    }
+                    CLAP_EVENT_NOTE_ON => {
+                        let ev = &*(header as *const ClapEventNote);
+                        inst.note_on(ev.key, ev.velocity);
+                    }
+                    CLAP_EVENT_NOTE_OFF => {
+                        let ev = &*(header as *const ClapEventNote);
+                        inst.note_off(ev.key);
+                    }
+                    CLAP_EVENT_MIDI => {
+                        let ev = &*(header as *const ClapEventMidi);
+                        inst.midi(ev.data);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if proc.audio_outputs_count == 0 || proc.audio_outputs.is_null() {
+            return CLAP_PROCESS_CONTINUE;
+        }
+        let output = &*proc.audio_outputs;
+        if output.channel_count < 2 || output.data32.is_null() {
+            return CLAP_PROCESS_CONTINUE;
+        }
+        let frames = proc.frames_count as usize;
+        let out_l = std::slice::from_raw_parts_mut(*output.data32, frames);
+        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frames);
+        inst.render(out_l, out_r);
+        CLAP_PROCESS_CONTINUE
+    })
+}
+
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        if id.is_null() {
+            return std::ptr::null();
+        }
+        let id = CStr::from_ptr(id).to_bytes_with_nul();
+        if id == CLAP_EXT_AUDIO_PORTS {
+            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
+        } else if id == CLAP_EXT_NOTE_PORTS {
+            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
+        } else if id == CLAP_EXT_PARAMS {
+            &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    })
+}
+
+// clap.audio-ports: one stereo output
+
+unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    clap_abi::ffi_guard(0, || if is_input { 0 } else { 1 })
+}
+
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        write_c_string(&mut info.name, "Stereo Out");
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.channel_count = 2;
+        info.port_type = c"stereo".as_ptr();
+        info.in_place_pair = u32::MAX; // CLAP_INVALID_ID: no in-place pair
+        true
+    })
+}
+
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
+
+// clap.note-ports: one input port
+
+unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    clap_abi::ffi_guard(0, || if is_input { 1 } else { 0 })
+}
+
+unsafe extern "C" fn note_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapNotePortInfo,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if !is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        write_c_string(&mut info.name, "Notes In");
+        true
+    })
+}
+
+static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
+    count: note_ports_count,
+    get: note_ports_get,
+};
+
+// clap.params
+
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+
+// Descriptor, factory, entry point
+
+/// Still the old "TriWave" id: a saved project finds its instrument by
+/// this id, so a rename must never change it.
+const PLUGIN_ID: &CStr = c"com.slimphonic.triwave_synth";
+
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Triadic Synth",
+    vendor: c"Slimphonic",
+    version: c"1.0.0",
+    description: c"Slimphonic's built-in 3-oscillator additive synth",
+    features: &[c"instrument"],
+};
+
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
+
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+mod plugin_tests;
+
+/// A panic inside `process` is contained by `clap_abi::guarded_process`
+/// instead of aborting the host.
+#[cfg(test)]
+mod panic_tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Makes `process` panic, on this thread only.
+        pub(super) static PANIC_IN_PROCESS: Cell<bool> = const { Cell::new(false) };
+    }
+}

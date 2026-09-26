@@ -213,10 +213,52 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
     })
 }
 
+/// Sets the control named `name`.
+fn set_control(controls: &[EffectControl], name: &str, value: f32) {
+    controls
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no control {name}"))
+        .value
+        .set(value);
+}
+
+/// A TriadicSynth patch with every oscillator, 5/3/2 unison voices, FM
+/// then RM cross-mod, a resonant keytracked low-pass with both fades and
+/// the LFO on pitch, filter and amp: its most expensive settings.
+const SYNTH_FULL_PATCH: [(&str, f32); 22] = [
+    ("Osc 2 Level", 0.8),
+    ("Osc 3 Level", 0.6),
+    ("Osc 2 Waveform", 2.0),
+    ("Osc 3 Waveform", 4.0),
+    ("Osc 1 Unison Voices", 5.0),
+    ("Osc 2 Unison Voices", 3.0),
+    ("Osc 3 Unison Voices", 2.0),
+    ("Osc 3 Coarse", 7.0),
+    ("Mod Osc 1 -> Osc 2 Type", 1.0),
+    ("Mod Osc 1 -> Osc 2 Amount", 0.4),
+    ("Mod Osc 2 -> Osc 3 Type", 3.0),
+    ("Mod Osc 2 -> Osc 3 Amount", 0.7),
+    ("Filter Type", 1.0),
+    ("Filter Cutoff", 1200.0),
+    ("Filter Resonance", 60.0),
+    ("Filter Keytrack", 50.0),
+    ("Filter Fade In Amount", 0.8),
+    ("Filter Fade Out Amount", -0.6),
+    ("LFO Pitch Depth", 40.0),
+    ("LFO Filter Depth", 30.0),
+    ("LFO Amp Depth", 50.0),
+    ("Release", 50.0),
+];
+
 /// The TriadicSynth: a four-note chord retriggered every 64 blocks.
-fn synth_subject(path: &Path, moving: bool) -> Subject<'static> {
+/// `preset` sets named controls once, up front.
+fn synth_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
+    for &(name, value) in preset {
+        set_control(&controls, name, value);
+    }
     let transport = transport();
     Box::new(move |block, out| {
         if block % 64 == 0 {
@@ -446,9 +488,11 @@ fn bench_clap_host() {
     report("saturation", "custom", &m);
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     for (label, moving) in [("still", false), ("moving", true)] {
-        let m = pair(dir, file, &|p| synth_subject(p, moving));
+        let m = pair(dir, file, &|p| synth_subject(p, moving, &[]));
         report("triadic_synth", label, &m);
     }
+    let m = pair(dir, file, &|p| synth_subject(p, false, &SYNTH_FULL_PATCH));
+    report("triadic_synth", "full", &m);
     let m = pair("slimphonic_sampler", "sampler.clap", &sampler_subject);
     report("sampler", "arpegg", &m);
 
@@ -478,4 +522,232 @@ fn bench_clap_host() {
     } else {
         println!("[bench] vital: not installed in ~/.clap, skipped");
     }
+}
+
+/// One A/B scenario: controls set once, then a script run before each
+/// block (notes, MIDI, control moves).
+type SynthScript = fn(usize, &mut dyn crate::instrument::Instrument, &[EffectControl]);
+
+/// A scenario's name, the controls it sets up front and its script.
+type SynthScenario = (String, Vec<(&'static str, f32)>, SynthScript);
+
+/// Chords of four at varying velocities, changed every 24 blocks, each
+/// note released after 16 (at nonzero offsets, to show whether both
+/// builds treat event timing the same).
+fn chords(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    let root = 36 + ((block / 24) * 5 % 36) as u8;
+    let keys = [root, root + 7, root + 12, root + 16];
+    if block.is_multiple_of(24) {
+        for (i, &k) in keys.iter().enumerate() {
+            let velocity = 20 + ((block / 24 * 37 + i * 29) % 108) as u8;
+            synth.note_on_at(k, velocity, (i * 17) as u32);
+        }
+    }
+    if block % 24 == 16 {
+        for (i, &k) in keys.iter().enumerate() {
+            synth.note_off_at(k, (i * 31) as u32);
+        }
+    }
+}
+
+/// `chords`, plus a pitch bend sweeping the whole 14-bit range and the
+/// mod wheel (CC 1) going up and down.
+fn chords_bend_wheel(
+    block: usize,
+    synth: &mut dyn crate::instrument::Instrument,
+    controls: &[EffectControl],
+) {
+    chords(block, synth, controls);
+    let bend = ((block * 97) % 16384) as u16;
+    synth.pitch_bend(bend);
+    synth.control_change(1, (block % 256).abs_diff(128).min(127) as u8);
+}
+
+/// Twenty overlapping notes, never released until block 300: voices are
+/// stolen, then everything releases.
+fn steal(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    if block < 200 && block.is_multiple_of(10) {
+        synth.note_on(30 + (block / 10) as u8 * 3, 100);
+    }
+    if block == 300 {
+        for n in 0..20u8 {
+            synth.note_off(30 + n * 3);
+        }
+    }
+}
+
+/// `chords`, with every control moving each block (waveforms, filter and
+/// cross-mod types included), and a transport-stop reset at block 400.
+fn everything_moving(
+    block: usize,
+    synth: &mut dyn crate::instrument::Instrument,
+    controls: &[EffectControl],
+) {
+    chords_bend_wheel(block, synth, controls);
+    wiggle(controls, block);
+    if block == 400 {
+        synth.reset();
+    }
+}
+
+/// Renders `blocks` blocks of `script` on `path`'s synth.
+fn render_synth(
+    path: &Path,
+    preset: &[(&str, f32)],
+    script: SynthScript,
+    blocks: usize,
+) -> Vec<f32> {
+    let info = plugin_info(path);
+    let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
+    for &(name, value) in preset {
+        set_control(&controls, name, value);
+    }
+    let transport = transport();
+    let mut out = vec![0.0f32; blocks * FRAMES * 2];
+    for (block, chunk) in out.chunks_mut(FRAMES * 2).enumerate() {
+        script(block, synth.as_mut(), &controls);
+        synth.render(chunk, 2, 48_000, 1.0, 1.0, &transport);
+    }
+    out
+}
+
+/// Old vs new TriadicSynth, bit for bit, over scenarios covering every
+/// waveform, unison, each cross-mod and filter type, both fade
+/// directions, the LFO, envelope tension and hold, velocity, pitch bend,
+/// mod wheel, voice stealing, note-off and reset. Needs
+/// `SLIMPHONIC_BENCH_BASELINE=<dir holding the old triadic_synth.clap>`:
+/// `cargo test --release ab_triadic_synth -- --ignored --nocapture`.
+#[test]
+#[ignore = "A/B against a baseline build: run by hand with SLIMPHONIC_BENCH_BASELINE set"]
+fn ab_triadic_synth() {
+    let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE")
+        .map(PathBuf::from)
+        .expect("SLIMPHONIC_BENCH_BASELINE names the old build's folder");
+    let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
+    let current = plugin_path(dir, file, None).expect("the current .clap");
+    let old = plugin_path(dir, file, Some(&baseline_dir)).expect("the baseline .clap");
+
+    let unison = |wave: f32| -> Vec<(&'static str, f32)> {
+        vec![
+            ("Osc 1 Waveform", wave),
+            ("Osc 1 Unison Voices", 5.0),
+            ("Osc 1 Unison Detune", 20.0),
+            ("Osc 1 Unison Width", 100.0),
+            ("Osc 2 Waveform", wave),
+            ("Osc 2 Level", 0.5),
+            ("Osc 2 Coarse", -12.0),
+            ("Osc 2 Fine", 13.0),
+            ("Osc 2 Pan", -0.6),
+            ("Osc 3 Waveform", (wave + 1.0) % 6.0),
+            ("Osc 3 Level", 0.3),
+            ("Osc 3 Unison Voices", 2.0),
+            ("Osc 3 Pan", 0.8),
+        ]
+    };
+    let cross_mod = |kind: f32| -> Vec<(&'static str, f32)> {
+        vec![
+            ("Osc 2 Level", 0.7),
+            ("Osc 3 Level", 0.5),
+            ("Osc 2 Waveform", 1.0),
+            ("Osc 3 Waveform", 2.0),
+            ("Osc 3 Coarse", 12.0),
+            ("Mod Osc 1 -> Osc 2 Type", kind),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.6),
+            ("Mod Osc 2 -> Osc 3 Type", kind),
+            ("Mod Osc 2 -> Osc 3 Amount", 0.9),
+            ("Mod Osc 2 -> Osc 3 Mod Wheel", 1.0),
+        ]
+    };
+    let filter = |kind: f32| -> Vec<(&'static str, f32)> {
+        vec![
+            ("Osc 1 Unison Voices", 3.0),
+            ("Filter Type", kind),
+            ("Filter Cutoff", 900.0),
+            ("Filter Resonance", 80.0),
+            ("Filter Keytrack", 100.0),
+            ("LFO Filter Depth", 60.0),
+            ("LFO Rate", 3.0),
+        ]
+    };
+    let fade = |fade_in: f32, fade_out: f32| -> Vec<(&'static str, f32)> {
+        vec![
+            ("Filter Type", 1.0),
+            ("Filter Cutoff", 2000.0),
+            ("Filter Resonance", 40.0),
+            ("Filter Fade In Time", 700.0),
+            ("Filter Fade In Amount", fade_in),
+            ("Filter Fade Out Time", 300.0),
+            ("Filter Fade Out Amount", fade_out),
+            ("Release", 400.0),
+        ]
+    };
+    let envelope_lfo: Vec<(&'static str, f32)> = vec![
+        ("Attack", 30.0),
+        ("Attack Tension", 0.7),
+        ("Hold", 20.0),
+        ("Decay", 250.0),
+        ("Decay Tension", -0.5),
+        ("Sustain", 0.4),
+        ("Release", 150.0),
+        ("Release Tension", 0.4),
+        ("LFO Rate", 7.0),
+        ("LFO Pitch Depth", 100.0),
+        ("LFO Amp Depth", 80.0),
+    ];
+    let steal_patch: Vec<(&'static str, f32)> = vec![("Release", 2000.0), ("Sustain", 1.0)];
+
+    let mut scenarios: Vec<SynthScenario> = Vec::new();
+    scenarios.push(("default patch".into(), Vec::new(), chords));
+    for wave in 0..6 {
+        scenarios.push((
+            format!("waveform {wave} + unison"),
+            unison(wave as f32),
+            chords,
+        ));
+    }
+    for (name, kind) in [("FM", 1.0), ("AM", 2.0), ("RM", 3.0)] {
+        scenarios.push((
+            format!("cross-mod {name}"),
+            cross_mod(kind),
+            chords_bend_wheel,
+        ));
+    }
+    for (name, kind) in [("LP", 1.0), ("HP", 2.0), ("BP", 3.0)] {
+        scenarios.push((format!("filter {name}"), filter(kind), chords));
+    }
+    scenarios.push(("fade +in/-out".into(), fade(0.9, -0.8), chords));
+    scenarios.push(("fade -in/+out".into(), fade(-0.7, 0.6), chords));
+    scenarios.push(("envelope + LFO".into(), envelope_lfo, chords_bend_wheel));
+    scenarios.push(("pitch bend + wheel".into(), Vec::new(), chords_bend_wheel));
+    scenarios.push(("voice stealing".into(), steal_patch, steal));
+    scenarios.push((
+        "full patch, all moving".into(),
+        SYNTH_FULL_PATCH.to_vec(),
+        everything_moving,
+    ));
+
+    const BLOCKS: usize = 600;
+    let mut worst = 0.0f32;
+    for (name, preset, script) in &scenarios {
+        let a = render_synth(&current, preset, *script, BLOCKS);
+        let b = render_synth(&old, preset, *script, BLOCKS);
+        let differing = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| x.to_bits() != y.to_bits())
+            .count();
+        let max_diff = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        let peak = b.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        println!(
+            "[ab] {name:<26} {differing:>7} of {} samples differ, max |diff| {max_diff:e} (peak {peak:.3})",
+            a.len()
+        );
+        assert!(peak > 0.01, "{name}: the scenario makes sound");
+        worst = worst.max(max_diff);
+    }
+    assert!(worst < 1e-6, "max |diff| {worst:e} over every scenario");
 }
