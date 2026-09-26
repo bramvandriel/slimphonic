@@ -61,6 +61,11 @@ impl RunawayGuard {
         tripped
     }
 
+    /// The stored energy at the last check (J).
+    pub fn stored(&self) -> f64 {
+        self.last_stored
+    }
+
     pub fn trips(&self) -> u32 {
         self.trips
     }

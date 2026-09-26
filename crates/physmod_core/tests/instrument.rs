@@ -146,6 +146,127 @@ fn phrase(inst: &mut Instrument) -> Vec<f32> {
     out
 }
 
+/// Test 30 on the instrument's engine (plan 23: the waveguide): the Init
+/// pick at A4 v100, on the default node with both polarisations, rings
+/// with a T60 of at least 2.5 s and in tune within 3 cents (on the
+/// bridge's radiating velocity, before body and mic).
+#[test]
+fn test_30_init_note_sustains_and_is_in_tune() {
+    use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
+    let (spec, _) = Instrument::new().note_spec(69, V100);
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    e.note_on(&spec).unwrap();
+    let mut out = vec![0.0f32; (3.0 * FS) as usize];
+    e.process(&mut out);
+    let f = peak_frequency(&out[12_000..], FS, 440.0, 0.02);
+    let t60 = fit_t60(&band_envelope_db(&out, FS, f, 0.1, 0.05), 0.3, 2.5);
+    let cents = 1200.0 * (f / 440.0).log2();
+    println!("Init A4 on the waveguide: {cents:+.2} cents, T60 {t60:.2} s");
+    assert!(cents.abs() <= 3.0 && t60 >= 2.5);
+}
+
+/// The bridge force (N) of A3 at `velocity` with the knobs `set`, on the
+/// instrument's engine (the string's own drive, before the body rings on
+/// it), with its damper pressed at 0.5 s if `release`, for `seconds`.
+fn string_force(set: &[(u32, f64)], velocity: f64, release: bool, seconds: f64) -> Vec<f32> {
+    let mut inst = Instrument::new();
+    for &(id, v) in set {
+        inst.set_param_now(id, v);
+    }
+    let (spec, _) = inst.note_spec(57, velocity);
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    let voice = e.note_on(&spec).unwrap();
+    (0..(seconds * FS) as usize)
+        .map(|i| {
+            if release && i == (0.5 * FS) as usize {
+                e.note_off(voice);
+                e.press_damper(voice);
+            }
+            e.step().force as f32
+        })
+        .collect()
+}
+
+/// The T60 (s) of `x`'s A3 fundamental between `t0` and `t1`.
+fn t60_between(x: &[f32], t0: f64, t1: f64) -> f64 {
+    use physmod_core::analysis::{band_envelope_db, fit_t60};
+    fit_t60(&band_envelope_db(x, FS, 220.0, 0.02, 0.005), t0, t1)
+}
+
+/// Test 20 (plan 17B): the damper object, on the string's bridge force.
+/// - A Gated damper at the default Release shortens the T60 after
+///   note-off at least 20x against the same note left ringing.
+/// - A hard, fast damper makes a release transient: what the damper adds
+///   in the 20 ms after note-off stands above -40 dB re the note's peak.
+/// - A Mute damper (always resting) leaves a pp note audible (above -60 dB
+///   re its peak) for less than 0.3 s.
+#[test]
+fn test_20_the_damper() {
+    let open = string_force(&[], V100, false, 2.0);
+    let damped = string_force(&[], V100, true, 2.0);
+    let (t_open, t_damped) = (
+        t60_between(&open, 0.55, 1.9),
+        t60_between(&damped, 0.51, 0.6),
+    );
+    println!(
+        "string T60 after note-off: ringing {t_open:.2} s, damped {t_damped:.3} s ({:.0}x)",
+        t_open / t_damped
+    );
+    assert!(t_open / t_damped >= 20.0);
+
+    // The release transient: what the landing pad adds to the force's
+    // high end (its second difference) in the 10 ms after note-off, re the
+    // note's own peak there during the pluck. A hard, fast damper lands
+    // with a click; a soft, slow one far less.
+    let transient = |release: f64| {
+        let set = [(params::RELEASE, release)];
+        let damped = string_force(&set, V100, true, 0.6);
+        let open = string_force(&set, V100, false, 0.6);
+        let d2 = |x: &[f32]| -> Vec<f64> {
+            x.windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]) as f64)
+                .collect()
+        };
+        let (d, o) = (d2(&damped), d2(&open));
+        let off = (0.5 * FS) as usize;
+        let note_peak = o[..off].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let added = (off..off + (0.01 * FS) as usize)
+            .map(|i| (d[i] - o[i]).abs())
+            .fold(0.0f64, f64::max);
+        20.0 * (added / note_peak).log10()
+    };
+    let (hard, soft) = (transient(1.0), transient(0.0));
+    println!("release transient: hard damper {hard:.1} dB, soft {soft:.1} dB re the pluck's");
+    assert!(hard > -40.0 && hard > soft + 6.0);
+
+    // The resting pad loads the bridge statically: judge the note by its
+    // fundamental's envelope, not the raw force.
+    let muted = string_force(&[(params::DAMPER_MODE, 1.0)], 30.0 / 127.0, false, 1.0);
+    let open = string_force(&[], 30.0 / 127.0, false, 1.0);
+    let envelope = |x: &[f32]| {
+        // A 5 Hz DC blocker first: the window would leak the static load.
+        let (mut x1, mut y1) = (0.0f32, 0.0f32);
+        let r = (-2.0 * std::f32::consts::PI * 5.0 / FS as f32).exp();
+        let ac: Vec<f32> = x
+            .iter()
+            .map(|&v| {
+                y1 = v - x1 + r * y1;
+                x1 = v;
+                y1
+            })
+            .collect();
+        physmod_core::analysis::band_envelope_db(&ac, FS, 220.0, 0.02, 0.005)
+    };
+    let top = envelope(&open).iter().map(|e| e.1).fold(f64::MIN, f64::max);
+    let audible = envelope(&muted)
+        .iter()
+        .filter(|e| e.1 > top - 60.0)
+        .map(|e| e.0)
+        .fold(0.0, f64::max);
+    println!("muted pp note: audible for {audible:.3} s (-60 dB re the open note's peak)");
+    assert!(audible < 0.3);
+}
+
 /// Test 8: two renders of one event list from `activate` are
 /// bit-identical, Mechanics on (its noise is seeded per voice and note).
 /// Parameters survive `activate` by design, so each render starts from
@@ -182,17 +303,18 @@ fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
 }
 
 /// Test 14 (plan 3's smoothing): sweeping every parameter across a held
-/// (or, for Release, a releasing) note, as host automation in 64-sample
-/// steps from its minimum to its maximum over one second, and the channel
-/// bend over its full range, produces no sample-to-sample step more than
-/// 6 dB above the local envelope. Damping, Brightness, Release, Output,
-/// Tuning, the vibrato and the bend reach a held note; the rest apply
-/// from the next note, so their sweeps only prove they don't disturb one.
-/// (A Position sweep joins when Position reaches a held note.)
+/// note, as host automation in 64-sample steps from its minimum to its
+/// maximum over one second, and the channel bend over its full range,
+/// produces no sample-to-sample step more than 6 dB above the local
+/// envelope. Damping, Brightness, Output, Tuning, the vibrato, the bow
+/// knobs and the bend reach a held note; the rest (Release and the damper
+/// included: they shape the next note's damper) apply from the next note,
+/// so their sweeps only prove they don't disturb one. (A Position sweep
+/// joins when Position reaches a held note.)
 #[test]
 fn test_14_parameter_sweeps_do_not_zipper() {
     for p in PARAMS {
-        sweep(p.name, p.id == params::RELEASE, |inst, t| {
+        sweep(p.name, |inst, t| {
             let v = if p.log {
                 p.min * (p.max / p.min).powf(t)
             } else {
@@ -201,15 +323,12 @@ fn test_14_parameter_sweeps_do_not_zipper() {
             inst.set_param_at(p.id, v, 0);
         });
     }
-    sweep("Pitch bend", false, |inst, t| {
-        inst.pitch_bend(2.0 * t - 1.0, 0)
-    });
+    sweep("Pitch bend", |inst, t| inst.pitch_bend(2.0 * t - 1.0, 0));
 }
 
 /// Plays A3, runs `automate(t)` every 64 samples for t in 0..1 over one
-/// second (releasing the note at the start if `release`), and checks the
-/// output for zipper steps.
-fn sweep(name: &str, release: bool, mut automate: impl FnMut(&mut Instrument, f64)) {
+/// second, and checks the output for zipper steps.
+fn sweep(name: &str, mut automate: impl FnMut(&mut Instrument, f64)) {
     let mut inst = Instrument::new();
     inst.activate(FS, 64);
     inst.note_on(57, V100, 0);
@@ -219,16 +338,17 @@ fn sweep(name: &str, release: bool, mut automate: impl FnMut(&mut Instrument, f6
     let mut r = vec![0.0f32; 64];
     for (b, chunk) in out.chunks_mut(64).enumerate() {
         let at = b * 64;
-        if release && at == start {
-            inst.note_off(57, 0);
-        }
         if (start..stop).contains(&at) {
             automate(&mut inst, (at - start) as f64 / (stop - start) as f64);
         }
         inst.process(chunk, &mut r[..chunk.len()]);
     }
     assert!(out.iter().all(|v| v.is_finite()), "{name}");
-    assert_eq!(inst.readouts().engine.runaway_voices, 0, "{name}: the guard tripped");
+    assert_eq!(
+        inst.readouts().engine.runaway_voices,
+        0,
+        "{name}: the guard tripped"
+    );
     let worst = worst_step_db(&out, start..stop + 4_800);
     println!("{name:>16}: worst step {worst:+.1} dB re local envelope");
     assert!(worst <= 6.0, "{name} zippers: {worst} dB");
@@ -490,6 +610,33 @@ fn released_notes_retire() {
     inst.note_off(57, 0);
     render(&mut inst, 48_000);
     assert_eq!(inst.readouts().voices, 0);
+}
+
+/// The sustain pedal (and the Sustain pill) keeps released notes' dampers
+/// up; lifting it drops them, and the notes then die and retire.
+#[test]
+fn the_sustain_pedal_holds_the_dampers_up() {
+    for pill in [false, true] {
+        let mut inst = Instrument::new();
+        inst.activate(FS, 256);
+        if pill {
+            inst.set_param_at(params::SUSTAIN, 1.0, 0);
+        } else {
+            inst.sustain_pedal(true, 0);
+        }
+        inst.note_on(57, V100, 0);
+        render(&mut inst, 4_800);
+        inst.note_off(57, 0);
+        render(&mut inst, 48_000);
+        assert_eq!(inst.readouts().voices, 1, "sustained (pill {pill})");
+        if pill {
+            inst.set_param_at(params::SUSTAIN, 0.0, 0);
+        } else {
+            inst.sustain_pedal(false, 0);
+        }
+        render(&mut inst, 48_000);
+        assert_eq!(inst.readouts().voices, 0, "released (pill {pill})");
+    }
 }
 
 /// A host `reset` silences everything and restarts the render: the same

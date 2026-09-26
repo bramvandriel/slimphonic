@@ -26,6 +26,7 @@ pub fn single(
         position,
         secondary_share: 0.0,
         secondary: true,
+        damper: None,
     }
 }
 

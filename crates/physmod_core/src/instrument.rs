@@ -1,6 +1,6 @@
 //! The playable instrument: voices on the waveguide engine (plan 23: the
-//! spike's engine C; FDTD stays spike-only) played by a pick, a finger or
-//! a hammer — the physical exciters with both string polarisations on the
+//! spike's engine C; FDTD stays spike-only) played by a pick, a finger, a
+//! hammer or a bow — the physical exciters with both string polarisations on the
 //! High tier, the cheap ones without the second polarisation on Eco — all
 //! on the Rounded template's two-way main node, a fixed one-way modal body
 //! driven by the node's force, each exciter's Mechanics layer and one
@@ -15,21 +15,23 @@
 //! Parameters are targets; physical values follow them per 32-sample
 //! sub-block (plan 3), and the scheme coefficients are recomputed from
 //! those, never interpolated. What a held note takes live: Damping and
-//! Brightness (a loss-filter redesign, retuned so the pitch stays), the
-//! Release damper, Output, the bow knobs, and pitch: Tuning, the channel
+//! Brightness (a loss-filter redesign, retuned so the pitch stays),
+//! Output, the bow knobs, and pitch: Tuning, the channel
 //! bend and vibrato retune the loop through its nut-side fractional read
 //! (`WaveguideString::set_pitch_ratio`). Stiffness, the other exciter
 //! knobs and Dynamics apply from the next note: the dispersion chain and
-//! the exciter are set at note-on.
+//! the exciter are set at note-on, and so is the damper (plan 17B), a pad
+//! on each polarisation dropped on note-off unless Sustain holds it.
 
 use crate::bridge::Template;
 use crate::cost;
 use crate::defaults;
 use crate::engine::{
-    Engine, EngineConfig, EngineStats, ExciterSpec, NoteError, NoteSpec, StringModel, MAX_STRINGS,
-    MAX_VOICES,
+    DamperSpec, Engine, EngineConfig, EngineStats, ExciterSpec, NoteError, NoteSpec, StringModel,
+    MAX_STRINGS, MAX_VOICES,
 };
 use crate::exciters::bow::FrictionParams;
+use crate::exciters::damper::DamperParams;
 use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
@@ -86,6 +88,13 @@ const HAMMER_SPEED_SPAN: f64 = 30.0;
 const BOW_SPEED_SPAN: f64 = 12.0;
 /// The bowing point, a fraction of the string from the bridge.
 const BOW_POSITION: f64 = 0.25;
+/// The damper pad (plan 17B): where it presses, a fraction of the string
+/// from the bridge, and the Release knob's range, the soft end scaled by up
+/// to 20x in mass and speed.
+const DAMPER_POSITION: f64 = 0.1;
+const DAMPER_SOFT_MASS_KG: f64 = 0.002;
+const DAMPER_SOFT_SPEED: f64 = 0.05;
+const DAMPER_RELEASE_SPAN: f64 = 20.0;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_minus_12_dbfs`).
@@ -249,6 +258,8 @@ enum Event {
     PitchBend(f64),
     /// Mod wheel, 0..1.
     ModWheel(f64),
+    /// The sustain pedal, down or up.
+    SustainPedal(bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -288,7 +299,8 @@ struct Voice {
     vibrato: Vibrato,
     /// The pitch ratio last handed to the engine.
     ratio: f64,
-    damper: f64,
+    /// Released while sustained: its damper drops when the sustain ends.
+    damper_pending: bool,
 }
 
 impl Default for Voice {
@@ -303,7 +315,7 @@ impl Default for Voice {
             tuning_on: 0.0,
             vibrato: Vibrato::default(),
             ratio: 1.0,
-            damper: 1.0,
+            damper_pending: false,
         }
     }
 }
@@ -326,6 +338,8 @@ pub struct Instrument {
     bend: f64,
     bend_target: f64,
     wheel: f64,
+    /// The sustain pedal is down.
+    pedal: bool,
     /// Note-ons since `activate` or the last transport start: seeds each
     /// note's vibrato error.
     note_counter: u64,
@@ -335,7 +349,6 @@ pub struct Instrument {
     /// gain (linear).
     log_t60: f64,
     brightness: f64,
-    release: f64,
     gain: f64,
     /// Output's linear gain, set once per sub-block; `gain` ramps to it.
     gain_target: f64,
@@ -370,12 +383,12 @@ impl Instrument {
             bend: 0.0,
             bend_target: 0.0,
             wheel: 0.0,
+            pedal: false,
             note_counter: 0,
             voices: [Voice::default(); MAX_VOICES],
             params,
             log_t60: 0.0,
             brightness: 0.0,
-            release: 0.0,
             gain: 0.0,
             gain_target: 0.0,
             events: Vec::with_capacity(EVENT_CAPACITY),
@@ -462,7 +475,6 @@ impl Instrument {
     fn snap_smoothing(&mut self) {
         self.log_t60 = self.params.get(params::DAMPING).ln();
         self.brightness = self.params.get(params::BRIGHTNESS);
-        self.release = self.params.get(params::RELEASE);
         self.gain = db_to_gain(self.params.get(params::OUTPUT));
         self.gain_target = self.gain;
         self.tuning = self.params.get(params::TUNING);
@@ -717,6 +729,7 @@ impl Instrument {
             position,
             secondary_share: share,
             secondary: high,
+            damper: Some(self.damper_spec()),
         };
         let extras = NoteExtras {
             kind,
@@ -752,6 +765,24 @@ impl Instrument {
             speed,
         );
         (force, speed)
+    }
+
+    /// The damper a new note gets (plan 17B, 13): *Release* scales the
+    /// pad's mass and landing speed together, soft (2 g at 5 cm/s) to hard
+    /// (40 g at 1 m/s); the *Damper* pill picks Gated or Mute.
+    fn damper_spec(&self) -> DamperSpec {
+        let p = &self.params;
+        let hardness = DAMPER_RELEASE_SPAN.powf(p.get(params::RELEASE));
+        DamperSpec {
+            params: DamperParams {
+                mass: DAMPER_SOFT_MASS_KG * hardness,
+                speed: DAMPER_SOFT_SPEED * hardness,
+                stiffness: p.get(params::DAMPER_STIFFNESS),
+                damping: p.get(params::DAMPER_DAMPING),
+                resting: p.get(params::DAMPER_MODE) >= 0.5,
+            },
+            position: DAMPER_POSITION,
+        }
     }
 
     /// The *Exciter* pill's current choice.
@@ -821,7 +852,7 @@ impl Instrument {
             cost_ns: price,
             string: spec.string,
             extras,
-            damper: 1.0,
+            damper_pending: false,
             tuning_on: self.params.get(params::TUNING),
             vibrato: Vibrato::new(self.params.get(params::VIB_ERROR), seed),
             ratio: 1.0,
@@ -871,14 +902,32 @@ impl Instrument {
     }
 
     fn release(&mut self, m: NoteMatch) {
+        let sustaining = self.sustaining();
         for v in 0..MAX_VOICES {
             if m.matches(&self.voices[v])
                 && self.engine.voice_active(v)
                 && !self.engine.voice_released(v)
             {
                 self.engine.note_off(v);
+                if sustaining {
+                    self.voices[v].damper_pending = true;
+                } else {
+                    self.engine.press_damper(v);
+                }
             }
         }
+    }
+
+    /// The Sustain pill or the pedal holds the dampers up.
+    fn sustaining(&self) -> bool {
+        self.pedal || self.params.get(params::SUSTAIN) >= 0.5
+    }
+
+    /// The sustain pedal (CC64) `frame_offset` samples into the next
+    /// `process`: down, released notes keep ringing; up, their dampers
+    /// drop.
+    pub fn sustain_pedal(&mut self, down: bool, frame_offset: u32) {
+        self.push(frame_offset, Event::SustainPedal(down));
     }
 
     fn choke_voices(&mut self, m: NoteMatch) {
@@ -907,6 +956,7 @@ impl Instrument {
             }
             Event::PitchBend(value) => self.bend_target = value,
             Event::ModWheel(value) => self.wheel = value,
+            Event::SustainPedal(down) => self.pedal = down,
         }
     }
 
@@ -924,7 +974,6 @@ impl Instrument {
         };
         let loss_moved = follow(&mut self.log_t60, self.params.get(params::DAMPING).ln())
             | follow(&mut self.brightness, self.params.get(params::BRIGHTNESS));
-        follow(&mut self.release, self.params.get(params::RELEASE));
         follow(&mut self.tuning, self.params.get(params::TUNING));
         // A bend glides faster than a knob: a wheel is played.
         let bend_step = (SUB_BLOCK as f64 / (BEND_SMOOTHING_S * self.sample_rate)).min(1.0);
@@ -934,9 +983,6 @@ impl Instrument {
         }
         self.gain_target = db_to_gain(self.params.get(params::OUTPUT));
         let t60 = self.log_t60.exp();
-        // Gated damper: -60 dB in 3 s (soft) .. 30 ms (hard).
-        let damper_t60 = 3.0 * 10f64.powf(-2.0 * self.release);
-        let damper = 1e-3f64.powf(1.0 / (damper_t60 * self.sample_rate));
         // Held bows follow their knobs (the bow ramps each change over
         // 10 ms itself).
         let bow_knobs = [
@@ -946,11 +992,16 @@ impl Instrument {
         let bow_moved = bow_knobs != self.bow_knobs;
         self.bow_knobs = bow_knobs;
         self.bowing = false;
+        let sustaining = self.sustaining();
         for v in 0..MAX_VOICES {
             if !self.engine.voice_active(v) || self.engine.voice_fading(v) {
                 continue;
             }
             self.retune(v, SUB_BLOCK as f64 / self.sample_rate);
+            if self.voices[v].damper_pending && !sustaining {
+                self.voices[v].damper_pending = false;
+                self.engine.press_damper(v);
+            }
             if self.voices[v].extras.kind == ExciterKind::Bow {
                 self.bowing = true;
                 if bow_moved {
@@ -969,10 +1020,6 @@ impl Instrument {
                     ..voice.string
                 };
                 self.engine.set_voice_string(v, &p);
-            }
-            if self.engine.voice_released(v) && self.voices[v].damper != damper {
-                self.voices[v].damper = damper;
-                self.engine.set_voice_damper(v, damper);
             }
         }
     }

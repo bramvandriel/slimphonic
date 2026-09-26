@@ -7,6 +7,7 @@
 //! cheap waveguide exciters.
 
 pub mod bow;
+pub mod damper;
 pub mod hammer;
 pub mod plectrum;
 

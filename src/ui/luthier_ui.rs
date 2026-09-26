@@ -207,6 +207,7 @@ const EXCITER_PAIRS: [[Knob; 2]; 4] = [
 
 const EXCITER_LABELS: [&str; 4] = ["Pick", "Finger", "Hammer", "Bow"];
 const REST_LABELS: [&str; 2] = ["Piano", "Dulcimer"];
+const DAMPER_LABELS: [&str; 2] = ["Gated", "Mute"];
 const TIER_LABELS: [&str; 2] = ["Eco", "High"];
 
 /// The Play row after the exciter's pair.
@@ -339,6 +340,17 @@ fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&
     });
 }
 
+/// One pill for an on/off choice param (label shown either way; lit when
+/// on).
+fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str) {
+    let on = control.value.get() >= 0.5;
+    let width = text_width(ui, label) + PILL_PADDING;
+    if pill_button_sized(ui, label, on, width).clicked() {
+        crate::parameters::record_control_touch(control);
+        control.value.set(if on { 0.0 } else { 1.0 });
+    }
+}
+
 /// The *Exciter* choice's current index (0 when the control is missing).
 fn exciter_index(controls: &[effects::EffectControl]) -> usize {
     find(controls, "Exciter")
@@ -359,6 +371,15 @@ fn play_pane_contents(ui: &mut egui::Ui, controls: &[effects::EffectControl], sa
             if let Some(c) = find(controls, "Rest") {
                 ui.add_space(COLUMN_PADDING);
                 choice_pills(ui, c, &REST_LABELS);
+            }
+        });
+        ui.horizontal(|ui| {
+            if let Some(c) = find(controls, "Damper") {
+                choice_pills(ui, c, &DAMPER_LABELS);
+            }
+            if let Some(c) = find(controls, "Sustain") {
+                ui.add_space(COLUMN_PADDING);
+                toggle_pill(ui, c, "Sustain");
             }
         });
         let pair = &EXCITER_PAIRS[exciter_index(controls)];
@@ -581,6 +602,8 @@ mod tests {
             ("Hardness", 20.0, 400.0, 80.0),
             ("Hammer mass", 2.0, 20.0, 6.0),
             ("Rest", 0.0, 1.0, 0.0),
+            ("Damper", 0.0, 1.0, 0.0),
+            ("Sustain", 0.0, 1.0, 0.0),
             ("Bow force", 0.0, 1.0, 0.5),
             ("Bow speed", 0.02, 0.6, 0.06),
             ("Dynamics", 0.0, 1.0, 0.6),

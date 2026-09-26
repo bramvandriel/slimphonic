@@ -146,6 +146,7 @@ fn note(
             Excite::Pick { .. } => 0.2,
         },
         secondary: true,
+        damper: None,
     }
 }
 
@@ -175,6 +176,8 @@ fn hammer_string(f0: f64) -> StringParams {
     }
 }
 
+// A phrase holds a handful of these: the size difference is irrelevant.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug)]
 enum Event {
     /// Start a note at t (s); it becomes voice number `index` in the

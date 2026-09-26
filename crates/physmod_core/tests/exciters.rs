@@ -368,7 +368,11 @@ fn test_26_vibrato_during_a_full_bend() {
         "vibrato under a +2 st bend: centre {mean:+.1} cents re +2 st, rate {rate:.2} Hz, \
          depth {depth:.1} cents"
     );
-    assert_eq!(inst.readouts().engine.runaway_voices, 0, "the guard tripped");
+    assert_eq!(
+        inst.readouts().engine.runaway_voices,
+        0,
+        "the guard tripped"
+    );
     assert!(mean.abs() < 10.0, "the bend holds: {mean} cents");
     assert!((rate / 6.0 - 1.0).abs() <= 0.05, "rate {rate}");
     assert!((depth / 50.0 - 1.0).abs() <= 0.05, "depth {depth}");

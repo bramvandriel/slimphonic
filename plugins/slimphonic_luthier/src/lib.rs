@@ -316,8 +316,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
                 CLAP_EVENT_MIDI => {
                     // Raw MIDI: notes (for hosts that send them this way),
-                    // all-notes-off, pitch bend and the mod wheel (the host's
-                    // way for both).
+                    // all-notes-off, pitch bend, the mod wheel and the sustain
+                    // pedal (the host's way for the last three).
                     let ev = &*(header as *const ClapEventMidi);
                     let [status, key, velocity] = ev.data;
                     let (key, channel) = (key & 0x7f, (status & 0x0f) as i16);
@@ -339,6 +339,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             inst.pitch_bend((value - 8192.0) / 8192.0, time);
                         }
                         0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
+                        0xb0 if key == 64 => inst.sustain_pedal(velocity >= 64, time),
                         0xb0 if key == 123 => inst.note_off_matching(
                             NoteMatch {
                                 channel: Some(channel),

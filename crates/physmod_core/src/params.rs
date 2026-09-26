@@ -126,6 +126,17 @@ pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
 /// Upward (and downward) range of the channel pitch bend, semitones.
 pub const BEND_RANGE: u32 = STRING_0 + 12;
+/// *Sustain* (a pill; the CC64 pedal does the same): released notes keep
+/// their dampers up.
+pub const SUSTAIN: u32 = STRING_0 + 5;
+pub const SUSTAIN_LABELS: &[&str] = &["Off", "On"];
+/// The damper (plan 17B): Gated (pressed on note-off) or Mute (always
+/// resting on the string); *Release* sets its mass and landing speed
+/// together; its felt's stiffness and loss are Workshop knobs.
+pub const DAMPER_MODE: u32 = STRING_0 + 15;
+pub const DAMPER_MODE_LABELS: &[&str] = &["Gated", "Mute"];
+pub const DAMPER_STIFFNESS: u32 = STRING_0 + 16;
+pub const DAMPER_DAMPING: u32 = STRING_0 + 17;
 /// The exciter type: see [`EXCITER_LABELS`].
 pub const EXCITER: u32 = STRING_0 + 4;
 pub const EXCITER_LABELS: &[&str] = &["Pick", "Finger", "Hammer", "Bow"];
@@ -196,6 +207,24 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(BOUNCE, "Bounce rate", (60.0, 120.0), 90.0, "ms", false),
     ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
     ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
+    ParamSpec::choice(SUSTAIN, "Sustain", SUSTAIN_LABELS, 0.0),
+    ParamSpec::choice(DAMPER_MODE, "Damper", DAMPER_MODE_LABELS, 0.0),
+    ParamSpec::knob(
+        DAMPER_STIFFNESS,
+        "Damper stiffness",
+        (1e3, 1e5),
+        1e4,
+        "N/m",
+        true,
+    ),
+    ParamSpec::knob(
+        DAMPER_DAMPING,
+        "Damper damping",
+        (0.1, 20.0),
+        10.0,
+        "s/m",
+        true,
+    ),
     ParamSpec::knob(BEND_RANGE, "Bend range", (0.0, 12.0), 2.0, "st", false),
     ParamSpec::knob(VIB_RATE, "Vib rate", (0.5, 12.0), 5.5, "Hz", true),
     ParamSpec::knob(VIB_DEPTH, "Vib depth", (0.0, 100.0), 0.0, "ct", false),
