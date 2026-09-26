@@ -490,7 +490,15 @@ pub struct Instrument {
     mic: CloseMic,
     scrapes: [Scrape; MAX_VOICES],
     knocks: [Knock; MAX_VOICES],
+    /// Bit per voice: its scrape / knock is sounding.
+    scraping: u32,
+    knocking: u32,
     bow_noise: [BowNoise; MAX_VOICES],
+    /// Asleep (plan 26): nothing sounds, `process` writes silence and
+    /// skips everything until an event or a parameter wakes it.
+    asleep: bool,
+    /// The output's peak since the instance woke.
+    peak_since_wake: f64,
     /// Some bowed voice may be sounding (skips the hair-noise loop).
     bowing: bool,
     /// The Bow knobs as last handed to the held bows.
@@ -571,7 +579,11 @@ impl Instrument {
             mic: CloseMic::new(sample_rate),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
             knocks: [Knock::new(sample_rate); MAX_VOICES],
+            scraping: 0,
+            knocking: 0,
             bow_noise: [BowNoise::new(sample_rate); MAX_VOICES],
+            asleep: false,
+            peak_since_wake: 0.0,
             bowing: false,
             bow_knobs: [params.get(params::BOW_FORCE), params.get(params::BOW_SPEED)],
             tuning: 0.0,
@@ -874,6 +886,10 @@ impl Instrument {
         self.mic.reset();
         self.scrapes = [Scrape::new(self.sample_rate); MAX_VOICES];
         self.knocks = [Knock::new(self.sample_rate); MAX_VOICES];
+        self.scraping = 0;
+        self.knocking = 0;
+        self.asleep = false;
+        self.peak_since_wake = 0.0;
         self.bow_noise = [BowNoise::new(self.sample_rate); MAX_VOICES];
         self.voices = [Voice::default(); MAX_VOICES];
         self.events.clear();
@@ -1020,6 +1036,21 @@ impl Instrument {
     /// Sets a parameter now, outside `process` (state load, tests).
     pub fn set_param_now(&mut self, id: u32, value: f64) {
         self.params.set(id, value);
+        self.wake();
+    }
+
+    /// Leaves sleep: the smoothers jump to their targets (nothing was
+    /// sounding for them to glide under).
+    fn wake(&mut self) {
+        if self.asleep {
+            self.asleep = false;
+            self.snap_smoothing();
+        }
+    }
+
+    /// Whether the instance is asleep (plan 26).
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
     }
 
     /// A Key/Vel slider's effective value: its own when detached, its
@@ -1972,6 +2003,19 @@ impl Instrument {
     /// both channels get it.
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let len = out_l.len().min(out_r.len());
+        if self.asleep {
+            if self.events.is_empty() {
+                out_l[..len].fill(0.0);
+                out_r[..len].fill(0.0);
+                self.clock += len as u64;
+                self.sub_phase = (self.sub_phase + len) % SUB_BLOCK;
+                self.readouts.voice_cap = self.voice_cap();
+                self.readouts.budget_ns = self.budget_ns();
+                return;
+            }
+            self.wake();
+        }
+        let mut block_peak = 0.0f64;
         // Unstable sort never allocates; seq makes the order total.
         self.events.sort_unstable_by_key(|e| (e.frame, e.seq));
         let mut next = 0;
@@ -1989,6 +2033,7 @@ impl Instrument {
             }
             self.sub_phase = (self.sub_phase + 1) % SUB_BLOCK;
             let y = self.tick();
+            block_peak = block_peak.max(y.abs());
             self.clock += 1;
             out_l[i] = y as f32;
             out_r[i] = y as f32;
@@ -2007,6 +2052,31 @@ impl Instrument {
         self.readouts.budget_used_ns = self.budget_used();
         self.readouts.budget_ns = self.budget_ns();
         self.readouts.engine = self.engine.stats();
+        self.maybe_sleep(block_peak);
+    }
+
+    /// Plan 26: once no voice, fade, burst or background sounds, no
+    /// sympathetic string glides (its placement must not freeze halfway)
+    /// and the block sat 60 dB under the output's peak since waking
+    /// (Bram's amendment), the network's leftover ringing is zeroed and
+    /// the instance sleeps.
+    fn maybe_sleep(&mut self, block_peak: f64) {
+        self.peak_since_wake = self.peak_since_wake.max(block_peak);
+        let quiet = self.engine.is_idle()
+            && self.background.is_asleep()
+            && !self.thump.is_active()
+            && self.scraping == 0
+            && self.knocking == 0
+            && !self.follow_pending
+            && !self.sym.iter().any(|g| g.is_gliding())
+            && block_peak <= 1e-3 * self.peak_since_wake;
+        if quiet {
+            self.engine.silence();
+            self.body.reset();
+            self.mic.reset();
+            self.asleep = true;
+            self.peak_since_wake = 0.0;
+        }
     }
 
     fn tick(&mut self) -> f64 {
@@ -2016,12 +2086,24 @@ impl Instrument {
             self.trigger_mechanics(onsets);
         }
         let mut scrape = 0.0;
-        for s in self.scrapes.iter_mut().filter(|s| s.is_active()) {
-            scrape += s.tick();
+        let mut bits = self.scraping;
+        while bits != 0 {
+            let v = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            scrape += self.scrapes[v].tick();
+            if !self.scrapes[v].is_active() {
+                self.scraping &= !(1 << v);
+            }
         }
         let mut knock = 0.0;
-        for k in self.knocks.iter_mut().filter(|k| k.is_active()) {
-            knock += k.tick();
+        let mut bits = self.knocking;
+        while bits != 0 {
+            let v = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            knock += self.knocks[v].tick();
+            if !self.knocks[v].is_active() {
+                self.knocking &= !(1 << v);
+            }
         }
         let hair = self.bow_hair();
         let into_body = SCRAPE_TO_BODY * (scrape + hair) + KNOCK_TO_BODY * knock;
@@ -2095,9 +2177,16 @@ impl Instrument {
                 ExciterKind::Pick => {
                     let length = mechanics::scrape_length(self.params.get(params::PICK_STIFFNESS));
                     self.scrapes[v].trigger(peak, length, seed);
+                    self.scraping |= 1 << v;
                 }
-                ExciterKind::Finger => self.scrapes[v].trigger(peak, FINGER_SCRAPE_S, seed),
-                ExciterKind::Hammer => self.knocks[v].trigger(peak, seed),
+                ExciterKind::Finger => {
+                    self.scrapes[v].trigger(peak, FINGER_SCRAPE_S, seed);
+                    self.scraping |= 1 << v;
+                }
+                ExciterKind::Hammer => {
+                    self.knocks[v].trigger(peak, seed);
+                    self.knocking |= 1 << v;
+                }
                 ExciterKind::Bow => self.bow_noise[v].restart(seed),
             }
         }

@@ -1005,3 +1005,41 @@ fn extra_strings_cost_and_play_their_own_tuning() {
     let octave = spec.overrides[1].unwrap().f0 / spec.string.f0;
     assert!((octave - 2.0).abs() < 1e-9, "{octave}");
 }
+
+/// Plan 26 item 2: once a note has rung out (60 dB under its peak) the
+/// instance sleeps, writing silence; a new note wakes it and plays as on
+/// a fresh instance (Mechanics off: its seeds count notes).
+#[test]
+fn a_silent_instance_sleeps_and_wakes_like_new() {
+    let fresh = || {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::MECHANICS, 0.0);
+        inst.activate(FS, 256);
+        inst
+    };
+    let mut inst = fresh();
+    inst.note_on(57, V100, 0);
+    render(&mut inst, 24_000);
+    inst.note_off(57, 0);
+    let mut blocks = 0;
+    while !inst.is_asleep() {
+        render(&mut inst, 256);
+        blocks += 1;
+        assert!(blocks < 2_000, "never slept");
+    }
+    println!("asleep {:.2} s after note-off", blocks as f64 * 256.0 / FS);
+    assert!(render(&mut inst, 4_800).iter().all(|v| *v == 0.0));
+    inst.note_on(57, V100, 0);
+    let woken = render(&mut inst, 24_000);
+    let mut new = fresh();
+    new.note_on(57, V100, 0);
+    let expected = render(&mut new, 24_000);
+    let diff = woken
+        .iter()
+        .zip(&expected)
+        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(
+        diff <= 1e-6 * peak(&expected) as f32,
+        "woke differently: {diff}"
+    );
+}

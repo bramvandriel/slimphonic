@@ -61,6 +61,11 @@ impl Glide {
         }
     }
 
+    /// Still on its way to its target.
+    pub fn is_gliding(&self) -> bool {
+        self.steps_left > 0
+    }
+
     /// Aims at `f` (Hz) over `steps` calls of [`Glide::advance`]; `true` if
     /// that is a new target.
     pub fn aim(&mut self, f: f64, steps: u32) -> bool {

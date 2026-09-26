@@ -454,6 +454,12 @@ pub struct Engine {
     d_primary: [f64; 2],
     d_secondary: [f64; 2],
     strings: Vec<StringSlot>,
+    /// The active slots' indices, in order (plan 26: the per-sample loops
+    /// walk these, not all 96 slots of ~2.7 KB each).
+    active_slots: [u8; MAX_VOICES * MAX_STRINGS],
+    active_slot_count: usize,
+    /// Bit per voice: fading out (`voice_fade` > 0).
+    fading: u32,
     voice_active: [bool; MAX_VOICES],
     voice_released: [bool; MAX_VOICES],
     /// Note-on order, for stealing the oldest voice.
@@ -529,6 +535,9 @@ impl Engine {
             strings: (0..MAX_VOICES * MAX_STRINGS)
                 .map(|_| StringSlot::new(f_int))
                 .collect(),
+            active_slots: [0; MAX_VOICES * MAX_STRINGS],
+            active_slot_count: 0,
+            fading: 0,
             voice_active: [false; MAX_VOICES],
             voice_released: [false; MAX_VOICES],
             voice_age: [0; MAX_VOICES],
@@ -805,6 +814,7 @@ impl Engine {
             slot.ring_dc = [DcBlock::default(); 2];
             slot.active = true;
         }
+        self.refresh_active_slots();
         // The strings start at rest: zero stored energy.
         self.guards[voice].reset(0.0);
         Ok(voice)
@@ -908,6 +918,7 @@ impl Engine {
         let samples = (STEAL_FADE_S * self.config.sample_rate).ceil().max(1.0);
         let rho = 1e-3f64.powf(1.0 / samples);
         self.voice_fade[voice] = samples as u32;
+        self.fading |= 1 << voice;
         self.voice_released[voice] = true;
         for slot in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
             if !slot.active {
@@ -978,6 +989,32 @@ impl Engine {
         }
         self.voice_active[voice] = false;
         self.voice_fade[voice] = 0;
+        self.fading &= !(1 << voice);
+        self.refresh_active_slots();
+    }
+
+    fn refresh_active_slots(&mut self) {
+        let mut n = 0;
+        for (i, slot) in self.strings.iter().enumerate() {
+            if slot.active {
+                self.active_slots[n] = i as u8;
+                n += 1;
+            }
+        }
+        self.active_slot_count = n;
+    }
+
+    /// No voice sounds and no sympathetic string is fading out: what is
+    /// left is the network's own ringing (plan 26's instance sleep).
+    pub fn is_idle(&self) -> bool {
+        self.active_slot_count == 0 && self.sympathetic.iter().all(|s| s.fade == 0)
+    }
+
+    /// Zeroes the network's state — nodes, sympathetic strings, segments,
+    /// the retired voices' bias — keeping every voice and placement; for
+    /// an idle engine the instrument puts to sleep.
+    pub fn silence(&mut self) {
+        self.reset_state();
     }
 
     pub fn voice_active(&self, voice: usize) -> bool {
@@ -1222,10 +1259,10 @@ impl Engine {
         let mut ports = PortSums::default();
         let (dp, dq) = (self.d_primary, self.d_secondary);
 
-        for (i, slot) in self.strings.iter_mut().enumerate() {
-            if !slot.active {
-                continue;
-            }
+        let (active, count) = (self.active_slots, self.active_slot_count);
+        for &i in &active[..count] {
+            let i = i as usize;
+            let slot = &mut self.strings[i];
             let voice = i / MAX_STRINGS;
             let guard = &mut self.guards[voice];
             let p1 = match slot.model {
@@ -1354,10 +1391,9 @@ impl Engine {
         let v_primary = bridge::port_velocity(dp, u, u_prev, k);
         let v_secondary = bridge::port_velocity(dq, u, u_prev, k);
 
-        for (i, slot) in self.strings.iter_mut().enumerate() {
-            if !slot.active {
-                continue;
-            }
+        for &i in &active[..count] {
+            let i = i as usize;
+            let slot = &mut self.strings[i];
             let guard = &mut self.guards[i / MAX_STRINGS];
             match slot.model {
                 StringModel::Fdtd => {
@@ -1419,12 +1455,13 @@ impl Engine {
             }
         }
 
-        for v in 0..MAX_VOICES {
-            if self.voice_fade[v] > 0 {
-                self.voice_fade[v] -= 1;
-                if self.voice_fade[v] == 0 {
-                    self.kill_voice(v);
-                }
+        let mut fading = self.fading;
+        while fading != 0 {
+            let v = fading.trailing_zeros() as usize;
+            fading &= fading - 1;
+            self.voice_fade[v] -= 1;
+            if self.voice_fade[v] == 0 {
+                self.kill_voice(v);
             }
         }
 
