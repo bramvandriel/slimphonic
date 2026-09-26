@@ -413,7 +413,7 @@ fn a_stop_resets_every_instrument_on_the_next_block() {
 
 /// A clip-bound lane on track 1 from `(beat, percent)` points.
 fn midi_lane(
-    target: crate::piano_roll::MidiAutomationTarget,
+    target: crate::midi_clip::MidiAutomationTarget,
     points: &[(f32, f32)],
 ) -> crate::automation::PlacedMidiAutomation {
     let last = points.last().expect("points").0;
@@ -456,7 +456,7 @@ fn controllers(calls: &Mutex<Vec<Spied>>) -> Vec<Spied> {
 /// seek, a loop wrap, a Stop and a new instrument each re-send it once.
 #[test]
 fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument() {
-    use crate::piano_roll::MidiAutomationTarget;
+    use crate::midi_clip::MidiAutomationTarget;
     let (track, calls) = spy_track(1);
     let harness = MixHarness::new(vec![track.clone()]);
     harness
@@ -538,7 +538,7 @@ fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument(
 /// lane sends its current value again.
 #[test]
 fn a_live_controller_silences_its_clip_lane_until_the_wrap() {
-    use crate::piano_roll::MidiAutomationTarget;
+    use crate::midi_clip::MidiAutomationTarget;
     let (track, calls) = spy_track(1);
     let harness = MixHarness::new(vec![track.clone()]);
     harness
@@ -611,7 +611,7 @@ fn a_live_controller_silences_its_clip_lane_until_the_wrap() {
 /// different from the previous.
 #[test]
 fn clip_bound_automation_sends_every_change_of_a_ramp() {
-    use crate::piano_roll::MidiAutomationTarget;
+    use crate::midi_clip::MidiAutomationTarget;
     let (track, calls) = spy_track(1);
     let harness = MixHarness::new(vec![track]);
     harness
@@ -1799,7 +1799,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
         .automation_tracks
         .publish(vec![volume_automation(0, 80.0)]);
     let mut lane = midi_lane(
-        crate::piano_roll::MidiAutomationTarget::ModWheel,
+        crate::midi_clip::MidiAutomationTarget::ModWheel,
         &[(0.0, 100.0), (4.0, 100.0)],
     );
     lane.track_id = 0;

@@ -8,7 +8,7 @@
 //! (CLAUDE.md, "Before every commit") uses it:
 //! `SLIMPHONIC_SMOKE=1 timeout 20 cargo run --release --quiet > FILE 2>&1`.
 
-use crate::{clap_host, piano_roll, AnyPluginInfo, InstrumentKind, SlimphonicApp};
+use crate::{clap_host, midi_clip, AnyPluginInfo, InstrumentKind, SlimphonicApp};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,8 +61,8 @@ fn parse_secs(value: Option<&str>) -> f64 {
 
 /// The smoke song's clip: two bars at 4/4, a chord per bar (Am, F) under
 /// an eighth-note arpeggio, so voices start, overlap and release.
-pub(crate) fn smoke_clip(id: u64) -> piano_roll::MidiClip {
-    let mut clip = piano_roll::MidiClip::new(id, "Smoke".to_string());
+pub(crate) fn smoke_clip(id: u64) -> midi_clip::MidiClip {
+    let mut clip = midi_clip::MidiClip::new(id, "Smoke".to_string());
     clip.show_piano_roll = false;
     let chords: [[u8; 3]; 2] = [[57, 60, 64], [53, 57, 60]];
     let mut notes = Vec::new();
@@ -79,7 +79,7 @@ pub(crate) fn smoke_clip(id: u64) -> piano_roll::MidiClip {
     for (note, start_beat, length_beats, velocity) in notes {
         let id = clip.next_note_id;
         clip.next_note_id += 1;
-        clip.notes.push(piano_roll::MidiNote {
+        clip.notes.push(midi_clip::MidiNote {
             id,
             note,
             start_beat,

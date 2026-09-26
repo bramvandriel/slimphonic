@@ -623,14 +623,14 @@ const CONTROLLER_UNSENT: u16 = u16::MAX;
 /// 0..127; pitch bend centers 50% on 8192 so a fresh flat clip (0%) doesn't
 /// yank pitch to the floor.
 fn controller_slot(
-    target: crate::piano_roll::MidiAutomationTarget,
+    target: crate::midi_clip::MidiAutomationTarget,
     value_percent: f32,
 ) -> (usize, u16) {
     let cc_value = || (value_percent / 100.0 * 127.0).round().clamp(0.0, 127.0) as u16;
     match target {
-        crate::piano_roll::MidiAutomationTarget::Cc(cc) => ((cc & 0x7f) as usize, cc_value()),
-        crate::piano_roll::MidiAutomationTarget::ModWheel => (1, cc_value()),
-        crate::piano_roll::MidiAutomationTarget::PitchBend => (
+        crate::midi_clip::MidiAutomationTarget::Cc(cc) => ((cc & 0x7f) as usize, cc_value()),
+        crate::midi_clip::MidiAutomationTarget::ModWheel => (1, cc_value()),
+        crate::midi_clip::MidiAutomationTarget::PitchBend => (
             CONTROLLER_SLOTS - 1,
             (((value_percent - 50.0) / 50.0) * 8191.0 + 8192.0)
                 .round()

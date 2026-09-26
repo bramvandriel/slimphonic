@@ -12,7 +12,7 @@
 
 use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::PlacedClip;
-use crate::piano_roll::MidiClip;
+use crate::midi_clip::MidiClip;
 use crate::ui::tracks::hit_test_body;
 use crate::{
     snap_beat, AutomationClipInstance, ClipKind, ClipRef, MidiClipInstance, SampleClipInstance,

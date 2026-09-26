@@ -130,9 +130,9 @@ impl MidiManager {
                 .as_ref()
                 .map(|t| t.note_names_cached())
                 .unwrap_or_default();
-            let label = crate::piano_roll::note_name_override(note, &overrides)
+            let label = crate::midi_clip::note_name_override(note, &overrides)
                 .map(str::to_string)
-                .unwrap_or_else(|| crate::piano_roll::note_name(note));
+                .unwrap_or_else(|| crate::midi_clip::note_name(note));
             format!("{label} {}", if is_on { "↓" } else { "↑" })
         })
     }

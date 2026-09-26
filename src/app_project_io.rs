@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    audio_input, automation, effects, midi_file, parameters, piano_roll, project, ArmState,
+    audio_input, automation, effects, midi_clip, midi_file, parameters, project, ArmState,
     AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance, RouteEdge,
     RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
 };
@@ -267,14 +267,14 @@ impl SlimphonicApp {
             match midi_file::read_smf(&abs) {
                 Ok((contents, smf_warnings)) => {
                     warnings.extend_from(smf_warnings, &abs.display().to_string());
-                    let mut clip = piano_roll::MidiClip::new(mld.id, mld.name);
+                    let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
                     clip.loop_point = contents.loop_end_beat.unwrap_or(0.0);
                     clip.notes = contents
                         .notes
                         .into_iter()
                         .enumerate()
-                        .map(|(i, n)| piano_roll::MidiNote {
+                        .map(|(i, n)| midi_clip::MidiNote {
                             id: i as u64 + 1,
                             note: n.note,
                             start_beat: n.start_beat,
@@ -288,13 +288,13 @@ impl SlimphonicApp {
                         .map(|lane_data| {
                             let target = match lane_data.target {
                                 project::MidiAutomationTargetData::Cc { number } => {
-                                    piano_roll::MidiAutomationTarget::Cc(number)
+                                    midi_clip::MidiAutomationTarget::Cc(number)
                                 }
                                 project::MidiAutomationTargetData::PitchBend => {
-                                    piano_roll::MidiAutomationTarget::PitchBend
+                                    midi_clip::MidiAutomationTarget::PitchBend
                                 }
                                 project::MidiAutomationTargetData::ModWheel => {
-                                    piano_roll::MidiAutomationTarget::ModWheel
+                                    midi_clip::MidiAutomationTarget::ModWheel
                                 }
                             };
                             let instances = lane_data
@@ -310,7 +310,7 @@ impl SlimphonicApp {
                                     }
                                 })
                                 .collect();
-                            piano_roll::MidiAutomationLane { target, instances }
+                            midi_clip::MidiAutomationLane { target, instances }
                         })
                         .collect();
                     self.midi_library.push(clip);
@@ -701,13 +701,13 @@ impl SlimphonicApp {
                 .iter()
                 .map(|lane| project::MidiAutomationLaneData {
                     target: match lane.target {
-                        piano_roll::MidiAutomationTarget::Cc(number) => {
+                        midi_clip::MidiAutomationTarget::Cc(number) => {
                             project::MidiAutomationTargetData::Cc { number }
                         }
-                        piano_roll::MidiAutomationTarget::PitchBend => {
+                        midi_clip::MidiAutomationTarget::PitchBend => {
                             project::MidiAutomationTargetData::PitchBend
                         }
-                        piano_roll::MidiAutomationTarget::ModWheel => {
+                        midi_clip::MidiAutomationTarget::ModWheel => {
                             project::MidiAutomationTargetData::ModWheel
                         }
                     },

@@ -34,6 +34,7 @@ mod lock;
 mod lock_discipline_tests;
 mod metering;
 mod midi;
+mod midi_clip;
 mod midi_file;
 mod name_color;
 mod oversampling;
@@ -115,7 +116,7 @@ const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [
 /// Press-and-hold duration that triggers a rename, seconds.
 const LONG_PRESS_SECONDS: f64 = 0.5;
 /// How long a pop-out window keeps re-requesting focus after (re)opening
-/// — one request isn't reliable (see `piano_roll::MidiClip::focus_until`).
+/// — one request isn't reliable (see `crate::midi_clip::MidiClip::focus_until`).
 pub(crate) const VIEWPORT_FOCUS_RETRY_SECS: f64 = 0.5;
 
 pub(crate) fn grid_option_label(division: u32) -> String {
@@ -196,7 +197,11 @@ placed_clip!(AutomationClipInstance);
 
 impl MidiClipInstance {
     /// The pinned length, or the clip's current length minus the trim.
-    fn effective_length(&self, midi_library: &[piano_roll::MidiClip], beats_per_bar: f32) -> f32 {
+    fn effective_length(
+        &self,
+        midi_library: &[crate::midi_clip::MidiClip],
+        beats_per_bar: f32,
+    ) -> f32 {
         let natural = midi_library
             .iter()
             .find(|c| c.id == self.midi_id)
@@ -921,7 +926,7 @@ struct SlimphonicApp {
     /// share driver state (Vital's crash was inside the GPU driver).
     any_gui_destroyed_at: Option<f64>,
     /// The shared MIDI clip library.
-    midi_library: Vec<piano_roll::MidiClip>,
+    midi_library: Vec<crate::midi_clip::MidiClip>,
     next_midi_clip_id: u64,
     next_midi_instance_id: u64,
     /// The shared sample library.
@@ -1829,7 +1834,7 @@ impl eframe::App for SlimphonicApp {
 /// the window.
 fn instance_notes(
     instance: &MidiClipInstance,
-    midi_library: &[piano_roll::MidiClip],
+    midi_library: &[crate::midi_clip::MidiClip],
     beats_per_bar: f32,
 ) -> Vec<audio::PlacedMidiNote> {
     let Some(clip) = midi_library.iter().find(|c| c.id == instance.midi_id) else {
@@ -1840,7 +1845,7 @@ fn instance_notes(
 
     if clip.loop_point > 0.0 {
         let period = clip.loop_point;
-        let motif: Vec<&piano_roll::MidiNote> = clip
+        let motif: Vec<&crate::midi_clip::MidiNote> = clip
             .notes
             .iter()
             .filter(|n| n.start_beat < period)
@@ -1922,9 +1927,9 @@ mod instance_notes_tests {
 
     #[test]
     fn a_note_still_sounding_at_trim_start_is_cut_short_not_dropped() {
-        let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
+        let mut clip = crate::midi_clip::MidiClip::new(1, "Test".to_string());
         // Still sounding at beat 2, the trim point.
-        clip.notes.push(piano_roll::MidiNote {
+        clip.notes.push(crate::midi_clip::MidiNote {
             id: 1,
             note: 60,
             start_beat: 0.0,
@@ -1959,8 +1964,8 @@ mod instance_notes_tests {
 
     #[test]
     fn a_note_entirely_before_trim_start_is_still_dropped() {
-        let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
-        clip.notes.push(piano_roll::MidiNote {
+        let mut clip = crate::midi_clip::MidiClip::new(1, "Test".to_string());
+        clip.notes.push(crate::midi_clip::MidiNote {
             id: 1,
             note: 60,
             start_beat: 0.0,
@@ -1986,9 +1991,9 @@ mod instance_notes_tests {
 
     #[test]
     fn a_looped_note_still_sounding_at_trim_start_is_cut_short() {
-        let mut clip = piano_roll::MidiClip::new(1, "Test".to_string());
+        let mut clip = crate::midi_clip::MidiClip::new(1, "Test".to_string());
         clip.loop_point = 8.0;
-        clip.notes.push(piano_roll::MidiNote {
+        clip.notes.push(crate::midi_clip::MidiNote {
             id: 1,
             note: 60,
             start_beat: 0.0,

@@ -237,7 +237,7 @@ pub enum MidiAutomationTargetData {
     ModWheel,
 }
 
-/// One clip-bound automation lane — see `piano_roll::MidiAutomationLane`.
+/// One clip-bound automation lane — see `crate::midi_clip::MidiAutomationLane`.
 #[derive(Serialize, Deserialize)]
 pub struct MidiAutomationLaneData {
     pub target: MidiAutomationTargetData,

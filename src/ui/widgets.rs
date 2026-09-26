@@ -3439,8 +3439,8 @@ pub(crate) fn note_name_slider_ui(
     max: f32,
 ) -> egui::Response {
     let response = ui.add(egui::Slider::new(value, min..=max).show_value(false));
-    ui.label(crate::piano_roll::note_name(
-        value.round().clamp(0.0, 127.0) as u8,
+    ui.label(crate::midi_clip::note_name(
+        value.round().clamp(0.0, 127.0) as u8
     ));
     response
 }

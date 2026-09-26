@@ -1,0 +1,734 @@
+//! The piano roll's pure note operations (quantize, glue, legato, chop,
+//! paste, duplicate, pitch shift, resize), testable without a pointer.
+
+use std::collections::HashSet;
+
+use super::{HIGH_NOTE, LOW_NOTE};
+use crate::midi_clip::MidiNote;
+
+pub(super) fn snap(beat: f32, grid_division: u32) -> f32 {
+    let step = 1.0 / grid_division as f32;
+    (beat / step).round().max(0.0) * step
+}
+
+/// The shortest a note may shrink to with snapping disabled (Alt);
+/// snapped mode floors at one grid division.
+const MIN_NOTE_LENGTH_BEATS_UNSNAPPED: f32 = 1.0 / 128.0;
+
+/// Pure resize math for a note's left edge: the start moves, the end
+/// stays fixed. Floored at one grid division while snapped, else at
+/// `MIN_NOTE_LENGTH_BEATS_UNSNAPPED` ("Alt should let me drag without
+/// grid lock"). Returns `(start_beat, length_beats)`; testable without
+/// a pointer.
+pub(super) fn resize_note_left_result(
+    orig_start_beat: f32,
+    orig_length_beats: f32,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) -> (f32, f32) {
+    // Capped at `orig_length_beats`: a note already shorter than a grid
+    // division would hand `clamp` a max below its min, which panics.
+    let grid_floor = if snap_enabled {
+        1.0 / grid_division.max(1) as f32
+    } else {
+        MIN_NOTE_LENGTH_BEATS_UNSNAPPED
+    };
+    let min_len = grid_floor.min(orig_length_beats.max(0.0));
+    let end = orig_start_beat + orig_length_beats;
+    let raw_start = orig_start_beat + delta_beats;
+    let snapped_start = if snap_enabled {
+        snap(raw_start, grid_division)
+    } else {
+        raw_start
+    };
+    let clamped_start = snapped_start.clamp(0.0, (end - min_len).max(0.0));
+    (clamped_start, end - clamped_start)
+}
+
+/// Multi-note resize: the anchor's own snapped delta is applied to every
+/// note in `notes`, globally clamped so the shortest one never shrinks
+/// below the active floor. Returns `(id, start_beat, length_beats)` per
+/// note, in order.
+pub(super) fn resize_selection_result(
+    notes: &[(u64, f32, f32)],
+    anchor_id: u64,
+    edge: ResizeEdge,
+    delta_beats: f32,
+    grid_division: u32,
+    snap_enabled: bool,
+) -> Vec<(u64, f32, f32)> {
+    let Some(&(_, anchor_start, anchor_length)) = notes.iter().find(|&&(id, _, _)| id == anchor_id)
+    else {
+        return notes.to_vec();
+    };
+    let floor = if snap_enabled {
+        1.0 / grid_division.max(1) as f32
+    } else {
+        MIN_NOTE_LENGTH_BEATS_UNSNAPPED
+    };
+    let min_orig_length = notes
+        .iter()
+        .map(|&(_, _, len)| len)
+        .fold(f32::INFINITY, f32::min)
+        .max(0.0);
+
+    match edge {
+        ResizeEdge::Right => {
+            // Growing has no floor; shrinking is clamped by the shortest note.
+            let anchor_desired_length = if snap_enabled {
+                snap(anchor_length + delta_beats, grid_division)
+            } else {
+                anchor_length + delta_beats
+            };
+            let resolved_delta =
+                (anchor_desired_length - anchor_length).max(floor - min_orig_length);
+            notes
+                .iter()
+                .map(|&(id, start, length)| (id, start, (length + resolved_delta).max(floor)))
+                .collect()
+        }
+        ResizeEdge::Left => {
+            // `resize_note_left_result`'s convention: positive delta shrinks.
+            let (anchor_new_start, _) = resize_note_left_result(
+                anchor_start,
+                anchor_length,
+                delta_beats,
+                grid_division,
+                snap_enabled,
+            );
+            let resolved_delta = (anchor_new_start - anchor_start).min(min_orig_length - floor);
+            notes
+                .iter()
+                .map(|&(id, start, length)| {
+                    let end = start + length;
+                    let new_start = (start + resolved_delta).clamp(0.0, (end - floor).max(0.0));
+                    (id, new_start, end - new_start)
+                })
+                .collect()
+        }
+    }
+}
+
+/// Which edge a `Resize` trims: the right edge changes only the length;
+/// the left edge moves the start with the end fixed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ResizeEdge {
+    Left,
+    Right,
+}
+
+/// Alt+Q: snaps every selected note's start to the nearest grid line,
+/// leaving its length and pitch alone.
+pub(super) fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid_division: u32) {
+    for n in notes.iter_mut() {
+        if selected.contains(&n.id) {
+            n.start_beat = snap(n.start_beat, grid_division);
+        }
+    }
+}
+
+/// Ctrl+G: merges chains of touching/overlapping same-pitch notes within
+/// the selection; chords are untouched. Keeps the earliest note's id.
+pub(super) fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>) {
+    let mut by_pitch: std::collections::BTreeMap<u8, Vec<MidiNote>> =
+        std::collections::BTreeMap::new();
+    let mut kept: Vec<MidiNote> = Vec::new();
+    for n in notes.drain(..) {
+        if selected.contains(&n.id) {
+            by_pitch.entry(n.note).or_default().push(n);
+        } else {
+            kept.push(n);
+        }
+    }
+    let mut new_selected = HashSet::new();
+    for (_, mut group) in by_pitch {
+        group.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        let mut merged: Vec<MidiNote> = Vec::new();
+        for n in group.drain(..) {
+            if let Some(last) = merged.last_mut() {
+                if n.start_beat <= last.start_beat + last.length_beats + 1e-4 {
+                    let new_end =
+                        (last.start_beat + last.length_beats).max(n.start_beat + n.length_beats);
+                    last.length_beats = new_end - last.start_beat;
+                    continue;
+                }
+            }
+            merged.push(n);
+        }
+        new_selected.extend(merged.iter().map(|n| n.id));
+        kept.extend(merged);
+    }
+    *notes = kept;
+    *selected = new_selected;
+}
+
+/// Ctrl+L: stretches each selected note to the next distinct start time
+/// within the selection; the last ones are left alone.
+pub(super) fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
+    let mut starts: Vec<f32> = notes
+        .iter()
+        .filter(|n| selected.contains(&n.id))
+        .map(|n| n.start_beat)
+        .collect();
+    starts.sort_by(f32::total_cmp);
+    starts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    for n in notes.iter_mut() {
+        if !selected.contains(&n.id) {
+            continue;
+        }
+        if let Some(&next_start) = starts.iter().find(|&&s| s > n.start_beat + 1e-4) {
+            n.length_beats = (next_start - n.start_beat).max(1e-3);
+        }
+    }
+}
+
+/// Ctrl+U: splits each selected note into grid-length pieces, the last
+/// absorbing the remainder. New pieces become the selection.
+pub(super) fn chop_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    grid_division: u32,
+    next_note_id: &mut u64,
+) {
+    let step = 1.0 / grid_division as f32;
+    let mut kept: Vec<MidiNote> = Vec::new();
+    let mut new_selected = HashSet::new();
+    for n in notes.drain(..) {
+        if !selected.contains(&n.id) {
+            kept.push(n);
+            continue;
+        }
+        let pieces = ((n.length_beats / step).round() as i32).max(1);
+        if pieces <= 1 {
+            new_selected.insert(n.id);
+            kept.push(n);
+            continue;
+        }
+        let end = n.start_beat + n.length_beats;
+        let mut start = n.start_beat;
+        for i in 0..pieces {
+            let length = if i == pieces - 1 { end - start } else { step };
+            let id = *next_note_id;
+            *next_note_id += 1;
+            new_selected.insert(id);
+            kept.push(MidiNote {
+                id,
+                note: n.note,
+                start_beat: start,
+                length_beats: length.max(1e-3),
+                velocity: n.velocity,
+            });
+            start += step;
+        }
+    }
+    *notes = kept;
+    *selected = new_selected;
+}
+
+/// Ctrl+V: appends `clipboard` one grid step right of where it was
+/// copied (pasting on top of the originals looked like nothing
+/// happened) and selects only the pasted notes. No-op when empty.
+pub(super) fn paste_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    clipboard: &[MidiNote],
+    next_note_id: &mut u64,
+    grid_division: u32,
+) {
+    if clipboard.is_empty() {
+        return;
+    }
+    selected.clear();
+    let offset = 1.0 / grid_division.max(1) as f32;
+    for n in clipboard {
+        let id = *next_note_id;
+        *next_note_id += 1;
+        selected.insert(id);
+        notes.push(MidiNote {
+            id,
+            note: n.note,
+            start_beat: n.start_beat + offset,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        });
+    }
+}
+
+/// Whether shifting every selected note by `delta` semitones keeps all of
+/// them inside the keyboard. An empty selection never fits (nothing to do).
+pub(super) fn selection_fits_pitch_shift(
+    notes: &[MidiNote],
+    selected: &HashSet<u64>,
+    delta: i32,
+) -> bool {
+    let mut any = false;
+    let fits = notes.iter().filter(|n| selected.contains(&n.id)).all(|n| {
+        any = true;
+        let moved = n.note as i32 + delta;
+        moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+    });
+    any && fits
+}
+
+/// Shifts every selected note by `delta` semitones (the caller checked
+/// `selection_fits_pitch_shift`); returns the moved pitches, sorted and
+/// deduplicated, for previewing and scrolling to the leading edge.
+pub(super) fn shift_selected_pitches(
+    notes: &mut [MidiNote],
+    selected: &HashSet<u64>,
+    delta: i32,
+) -> Vec<u8> {
+    let mut pitches: Vec<u8> = notes
+        .iter_mut()
+        .filter(|n| selected.contains(&n.id))
+        .map(|n| {
+            n.note = (n.note as i32 + delta) as u8;
+            n.note
+        })
+        .collect();
+    pitches.sort_unstable();
+    pitches.dedup();
+    pitches
+}
+
+/// Ctrl+D: copies the selection to the next bar boundary after its end
+/// and selects the copies.
+pub(super) fn duplicate_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    next_note_id: &mut u64,
+    beats_per_bar: f32,
+) {
+    let sel: Vec<MidiNote> = notes
+        .iter()
+        .filter(|n| selected.contains(&n.id))
+        .cloned()
+        .collect();
+    if sel.is_empty() {
+        return;
+    }
+    let sel_start = sel
+        .iter()
+        .map(|n| n.start_beat)
+        .fold(f32::INFINITY, f32::min);
+    let sel_end = sel
+        .iter()
+        .map(|n| n.start_beat + n.length_beats)
+        .fold(0.0f32, f32::max);
+    let beats_per_bar = beats_per_bar.max(1.0);
+    let target = ((sel_end - 1e-4) / beats_per_bar).ceil() * beats_per_bar;
+    let offset = target - sel_start;
+    let mut new_selected = HashSet::new();
+    for n in sel {
+        let id = *next_note_id;
+        *next_note_id += 1;
+        new_selected.insert(id);
+        notes.push(MidiNote {
+            id,
+            note: n.note,
+            start_beat: n.start_beat + offset,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        });
+    }
+    *selected = new_selected;
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(in crate::piano_roll) fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
+        MidiNote {
+            id,
+            note,
+            start_beat: start,
+            length_beats: len,
+            velocity: 100,
+        }
+    }
+
+    #[test]
+    fn pitch_shift_moves_only_the_selection_and_reports_sorted_unique_pitches() {
+        let mut notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 0.0, 1.0),
+            note(3, 60, 1.0, 1.0),
+        ];
+        let selected: HashSet<u64> = [1, 3].into_iter().collect();
+        assert!(selection_fits_pitch_shift(&notes, &selected, 12));
+        let pitches = shift_selected_pitches(&mut notes, &selected, 12);
+        assert_eq!(
+            pitches,
+            vec![72],
+            "two notes landing on one pitch report it once"
+        );
+        assert_eq!(
+            notes.iter().map(|n| n.note).collect::<Vec<_>>(),
+            vec![72, 64, 72]
+        );
+    }
+
+    #[test]
+    fn pitch_shift_past_the_keyboard_or_with_nothing_selected_does_not_fit() {
+        let notes = vec![note(1, HIGH_NOTE, 0.0, 1.0), note(2, 60, 0.0, 1.0)];
+        let top: HashSet<u64> = [1].into_iter().collect();
+        assert!(!selection_fits_pitch_shift(&notes, &top, 1));
+        assert!(selection_fits_pitch_shift(&notes, &top, -12));
+        assert!(!selection_fits_pitch_shift(&notes, &HashSet::new(), 1));
+    }
+
+    // resize_note_left_result: the pure arithmetic.
+
+    #[test]
+    fn resize_left_moves_start_later_and_shrinks_length_keeping_the_end_fixed() {
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, 1.0, 2, true);
+        assert_eq!(new_start, 3.0, "dragging right should move the start later");
+        assert_eq!(
+            new_length, 3.0,
+            "the end (2.0 + 4.0 = 6.0) must stay put: length shrinks by exactly the start's delta"
+        );
+    }
+
+    #[test]
+    fn resize_left_dragging_left_extends_the_note_earlier() {
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -1.0, 2, true);
+        assert_eq!(new_start, 1.0);
+        assert_eq!(new_length, 5.0);
+    }
+
+    #[test]
+    fn resize_left_cannot_push_the_start_before_zero() {
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -10.0, 2, true);
+        assert_eq!(
+            new_start, 0.0,
+            "a note can't start before the clip's own beat 0"
+        );
+        assert_eq!(
+            new_length, 6.0,
+            "the end stays fixed even when the start clamps"
+        );
+    }
+
+    #[test]
+    fn resize_left_cannot_shrink_the_note_below_one_grid_division() {
+        // 1/2-beat grid (division 2) -> minimum length 0.5 beats.
+        let (new_start, new_length) = resize_note_left_result(0.0, 4.0, 100.0, 2, true);
+        assert_eq!(new_length, 0.5);
+        assert_eq!(new_start, 3.5);
+    }
+
+    #[test]
+    fn resize_left_does_not_panic_when_orig_length_is_already_below_a_grid_division() {
+        // `clamp` with max below min panics; a note has no ceiling on the
+        // grow side, so just confirm no panic and a fixed end.
+        let (new_start, new_length) = resize_note_left_result(2.0, 0.3, -5.0, 2, true);
+        assert_eq!(
+            new_start + new_length,
+            2.3,
+            "the end must stay fixed regardless"
+        );
+    }
+
+    #[test]
+    fn resize_left_ignores_snapping_when_disabled() {
+        let (new_start, _) = resize_note_left_result(2.0, 4.0, 1.13, 2, false);
+        assert_eq!(
+            new_start, 3.13,
+            "raw, unsnapped delta when snap_enabled is false (Alt held)"
+        );
+    }
+
+    /// Alt while shortening must mean no grid lock all the way down: the
+    /// floor used to stay at the grid division.
+    #[test]
+    fn resize_left_can_shrink_well_below_one_grid_division_when_snapping_is_disabled() {
+        let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
+        assert!(new_length < 0.02, "expected Alt-held resize to shrink far below the 0.5-beat grid floor, got length {new_length}");
+        assert!(
+            new_length >= MIN_NOTE_LENGTH_BEATS_UNSNAPPED,
+            "must never shrink below the absolute floor, got {new_length}"
+        );
+    }
+
+    // resize_selection_result: one edge drag resizes every selected note,
+    // clamped by the shortest.
+
+    #[test]
+    fn resize_selection_right_edge_shortens_every_selected_note_by_the_same_amount() {
+        // The anchor shortened by 1.0 shortens the other note by 1.0.
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 6.0)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, s, l)| (s, l))
+                .unwrap()
+        };
+        assert_eq!(
+            get(1),
+            (0.0, 3.0),
+            "the anchor itself shortens by the dragged amount"
+        );
+        assert_eq!(
+            get(2),
+            (10.0, 5.0),
+            "the other selected note shortens by the same amount, start untouched"
+        );
+    }
+
+    #[test]
+    fn resize_selection_right_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
+        // The shortest note (0.5) already sits at the floor, so nothing
+        // may shrink.
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -3.9, 2, true);
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, _, l)| l)
+                .unwrap()
+        };
+        assert!(
+            (get(2) - 0.5).abs() < 1e-4,
+            "the shortest note must not shrink below its own grid floor, got {}",
+            get(2)
+        );
+        assert!((get(1) - 4.0).abs() < 1e-4, "the shared delta was fully clamped to zero by the shortest note, so the anchor shouldn't shrink either, got {}", get(1));
+    }
+
+    #[test]
+    fn resize_selection_right_edge_lengthening_is_never_clamped() {
+        // Growing has no floor.
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, 2.0, 1, true);
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, _, l)| l)
+                .unwrap()
+        };
+        assert_eq!(get(1), 6.0);
+        assert_eq!(get(2), 2.5);
+    }
+
+    #[test]
+    fn resize_selection_left_edge_shifts_every_selected_notes_start_by_the_same_amount_keeping_each_ends_fixed(
+    ) {
+        let notes = [(1u64, 2.0f32, 4.0f32), (2u64, 10.0, 6.0)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 1.0, 1, true);
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, s, l)| (s, l))
+                .unwrap()
+        };
+        assert_eq!(
+            get(1),
+            (3.0, 3.0),
+            "anchor: start moves later by 1, end (6.0) stays fixed"
+        );
+        assert_eq!(
+            get(2),
+            (11.0, 5.0),
+            "other note: same 1-beat shift, its own end (16.0) stays fixed"
+        );
+    }
+
+    #[test]
+    fn resize_selection_left_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
+        let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 3.9, 2, true);
+        let get = |id: u64| {
+            result
+                .iter()
+                .find(|&&(i, _, _)| i == id)
+                .map(|&(_, _, l)| l)
+                .unwrap()
+        };
+        assert!(
+            (get(2) - 0.5).abs() < 1e-4,
+            "the shortest note must not shrink below its own grid floor, got {}",
+            get(2)
+        );
+    }
+
+    #[test]
+    fn resize_selection_a_lone_note_not_part_of_a_bigger_selection_behaves_exactly_as_before() {
+        // A single note must match plain single-note resize.
+        let notes = [(1u64, 0.0f32, 4.0f32)];
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
+        assert_eq!(result, vec![(1, 0.0, 3.0)]);
+    }
+
+    #[test]
+    fn quantize_snaps_only_selected_notes() {
+        let mut notes = vec![note(1, 60, 0.37, 1.0), note(2, 62, 1.4, 1.0)];
+        let selected: HashSet<u64> = [1].into_iter().collect();
+        quantize_notes(&mut notes, &selected, 2); // 1/2-beat grid
+        assert_eq!(notes[0].start_beat, 0.5);
+        assert_eq!(notes[1].start_beat, 1.4); // untouched — not selected
+    }
+
+    #[test]
+    fn glue_merges_touching_same_pitch_notes_but_not_a_chord() {
+        // Notes 1,2 touch at pitch 60 -> one note; note 3 is a chord
+        // member at 64 and must not merge.
+        let mut notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 60, 1.0, 1.0),
+            note(3, 64, 0.0, 1.0),
+        ];
+        let mut selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        glue_notes(&mut notes, &mut selected);
+        assert_eq!(notes.len(), 2);
+        let merged = notes.iter().find(|n| n.note == 60).unwrap();
+        assert_eq!(merged.id, 1); // keeps the earliest note's id
+        assert_eq!(merged.start_beat, 0.0);
+        assert_eq!(merged.length_beats, 2.0);
+        let chord = notes.iter().find(|n| n.note == 64).unwrap();
+        assert_eq!(chord.length_beats, 1.0); // untouched
+        assert_eq!(selected, notes.iter().map(|n| n.id).collect());
+    }
+
+    #[test]
+    fn glue_leaves_non_touching_notes_of_the_same_pitch_separate() {
+        let mut notes = vec![note(1, 60, 0.0, 1.0), note(2, 60, 5.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        glue_notes(&mut notes, &mut selected);
+        assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn legato_stretches_to_the_next_selected_start_and_leaves_the_last_alone() {
+        let mut notes = vec![
+            note(1, 60, 0.0, 0.25),
+            note(2, 62, 2.0, 0.25),
+            note(3, 64, 4.0, 0.25),
+        ];
+        let selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        legato_notes(&mut notes, &selected);
+        assert_eq!(notes[0].length_beats, 2.0);
+        assert_eq!(notes[1].length_beats, 2.0);
+        assert_eq!(notes[2].length_beats, 0.25); // last note: nothing after it
+    }
+
+    #[test]
+    fn legato_stretches_a_chord_together_to_the_same_target() {
+        let mut notes = vec![
+            note(1, 60, 0.0, 0.25),
+            note(2, 64, 0.0, 0.25),
+            note(3, 67, 2.0, 0.25),
+        ];
+        let selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        legato_notes(&mut notes, &selected);
+        assert_eq!(notes[0].length_beats, 2.0);
+        assert_eq!(notes[1].length_beats, 2.0);
+    }
+
+    #[test]
+    fn chop_splits_into_exact_grid_pieces_preserving_total_length() {
+        let mut notes = vec![note(1, 60, 1.0, 1.5)]; // 3 grid steps at 1/2 division
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        chop_notes(&mut notes, &mut selected, 2, &mut next_id);
+        assert_eq!(notes.len(), 3);
+        let mut starts: Vec<f32> = notes.iter().map(|n| n.start_beat).collect();
+        starts.sort_by(f32::total_cmp);
+        assert_eq!(starts, vec![1.0, 1.5, 2.0]);
+        let total: f32 = notes.iter().map(|n| n.length_beats).sum();
+        assert!((total - 1.5).abs() < 1e-4);
+        assert_eq!(selected, notes.iter().map(|n| n.id).collect());
+    }
+
+    #[test]
+    fn chop_leaves_a_note_at_or_under_one_grid_step_alone() {
+        let mut notes = vec![note(1, 60, 0.0, 0.5)];
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        chop_notes(&mut notes, &mut selected, 2, &mut next_id);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, 1); // id preserved — nothing was actually split
+    }
+
+    #[test]
+    fn duplicate_copies_selection_to_the_next_bar_after_it() {
+        // 4/4-style bar of 4 beats; selection ends at beat 5 (a chord at
+        // beats 4-5) -> next bar boundary at or after 5.0 is 8.0.
+        let mut notes = vec![note(1, 60, 3.0, 1.0), note(2, 64, 4.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        let mut next_id = 3;
+        duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0);
+        assert_eq!(notes.len(), 4);
+        // offset = 8.0 (target) - 3.0 (selection start) = 5.0
+        let mut new_starts: Vec<f32> = notes
+            .iter()
+            .filter(|n| n.id >= 3)
+            .map(|n| n.start_beat)
+            .collect();
+        new_starts.sort_by(f32::total_cmp);
+        assert_eq!(new_starts, vec![8.0, 9.0]);
+        assert_eq!(selected, [3, 4].into_iter().collect());
+    }
+
+    #[test]
+    fn duplicate_on_a_note_already_ending_exactly_on_a_bar_starts_right_there() {
+        let mut notes = vec![note(1, 60, 0.0, 4.0)]; // ends exactly at beat 4
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0);
+        assert_eq!(notes[1].start_beat, 4.0);
+    }
+
+    #[test]
+    fn paste_lands_one_grid_step_right_of_the_copied_notes_and_selects_only_the_pasted_copies() {
+        // Originals still in `notes` (Copy doesn't remove anything) and
+        // still selected, the way they'd be right after Ctrl+C.
+        let mut notes = vec![note(1, 60, 2.0, 1.0), note(2, 64, 2.0, 1.0)];
+        let mut selected: HashSet<u64> = [1, 2].into_iter().collect();
+        let clipboard = vec![note(1, 60, 2.0, 1.0), note(2, 64, 2.0, 1.0)];
+        let mut next_id = 3;
+        paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2); // 1/2-beat grid -> 0.5-beat step
+        assert_eq!(
+            notes.len(),
+            4,
+            "the originals stay; two pasted copies are appended"
+        );
+        let mut pasted_starts: Vec<f32> = notes
+            .iter()
+            .filter(|n| n.id >= 3)
+            .map(|n| n.start_beat)
+            .collect();
+        pasted_starts.sort_by(f32::total_cmp);
+        assert_eq!(
+            pasted_starts,
+            vec![2.5, 2.5],
+            "one grid step (0.5 beats) right of the originals' own 2.0, not on top of them"
+        );
+        assert_eq!(
+            selected,
+            [3, 4].into_iter().collect(),
+            "only the pasted copies end up selected — the originals (1, 2) are deselected"
+        );
+    }
+
+    #[test]
+    fn paste_on_an_empty_clipboard_is_a_no_op() {
+        let mut notes = vec![note(1, 60, 0.0, 1.0)];
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        paste_notes(&mut notes, &mut selected, &[], &mut next_id, 2);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            selected,
+            [1].into_iter().collect(),
+            "an empty paste must not clear an existing selection"
+        );
+        assert_eq!(next_id, 2);
+    }
+}

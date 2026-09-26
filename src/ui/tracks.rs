@@ -783,7 +783,7 @@ fn draw_lane(
     playhead_beats: f32,
     playing: bool,
     midi_instances: &[MidiClipInstance],
-    midi_library: &[piano_roll::MidiClip],
+    midi_library: &[crate::midi_clip::MidiClip],
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
     automation_instances: &[AutomationClipInstance],
@@ -1233,12 +1233,17 @@ impl SlimphonicApp {
         // Clip-bound automation's deferred actions: `piano_roll::draw_panel`
         // borrows one `MidiClip`, so anything needing id counters or other
         // fields is collected and applied after the loop.
-        let mut place_new_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget, f32)> =
-            Vec::new();
+        let mut place_new_midi_clip_automation: Vec<(
+            u64,
+            crate::midi_clip::MidiAutomationTarget,
+            f32,
+        )> = Vec::new();
         let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
         let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
-        let mut ensure_default_midi_clip_automation: Vec<(u64, piano_roll::MidiAutomationTarget)> =
-            Vec::new();
+        let mut ensure_default_midi_clip_automation: Vec<(
+            u64,
+            crate::midi_clip::MidiAutomationTarget,
+        )> = Vec::new();
         // Clips still in their focus-retry window; the focus command is
         // sent after the loop, once each viewport exists this frame. See
         // `MidiClip::focus_until`.
@@ -1960,7 +1965,7 @@ mod midi_instance_drag_tests {
 
     #[test]
     fn unpinned_instance_tracks_the_clips_current_length() {
-        let mut clip = piano_roll::MidiClip::new(100, "Test".to_string());
+        let mut clip = crate::midi_clip::MidiClip::new(100, "Test".to_string());
         let midi_library = vec![clip.clone()];
         let inst = instance_at(1, 100, 0.0, None);
         assert_eq!(
@@ -1969,7 +1974,7 @@ mod midi_instance_drag_tests {
             "empty clip should report one bar"
         );
 
-        clip.notes.push(piano_roll::MidiNote {
+        clip.notes.push(crate::midi_clip::MidiNote {
             id: 1,
             note: 60,
             start_beat: 0.0,
@@ -1986,8 +1991,8 @@ mod midi_instance_drag_tests {
 
     #[test]
     fn pinned_instance_ignores_further_clip_growth() {
-        let mut clip = piano_roll::MidiClip::new(100, "Test".to_string());
-        clip.notes.push(piano_roll::MidiNote {
+        let mut clip = crate::midi_clip::MidiClip::new(100, "Test".to_string());
+        clip.notes.push(crate::midi_clip::MidiNote {
             id: 1,
             note: 60,
             start_beat: 0.0,
@@ -2002,7 +2007,7 @@ mod midi_instance_drag_tests {
             "a pinned instance should report exactly the pinned length"
         );
 
-        clip.notes.push(piano_roll::MidiNote {
+        clip.notes.push(crate::midi_clip::MidiNote {
             id: 2,
             note: 60,
             start_beat: 0.0,

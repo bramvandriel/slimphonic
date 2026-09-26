@@ -1,12 +1,12 @@
 //! MIDI clip/instance lifecycle: create, import, rename, clone, delete,
-//! place, move and remove `piano_roll::MidiClip`/`MidiClipInstance`.
+//! place, move and remove `midi_clip::MidiClip`/`MidiClipInstance`.
 
 use std::path::Path;
 
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
 use crate::{
-    midi_file, piano_roll, DragPayload, MidiClipInstance, SlimphonicApp, Track,
+    midi_clip, midi_file, DragPayload, MidiClipInstance, SlimphonicApp, Track,
     VIEWPORT_FOCUS_RETRY_SECS,
 };
 #[cfg(test)]
@@ -44,7 +44,7 @@ fn first_alphanumeric_word(name: &str) -> Option<String> {
 /// track's first word ("Vital_1"), else plain "MIDI" naming.
 fn default_midi_clip_name(
     tracks: &[Track],
-    midi_library: &[piano_roll::MidiClip],
+    midi_library: &[midi_clip::MidiClip],
     source_track: Option<usize>,
 ) -> String {
     let Some(word) = source_track
@@ -160,7 +160,7 @@ impl SlimphonicApp {
         let name = default_midi_clip_name(&self.tracks, &self.midi_library, source_track);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
-        let mut clip = piano_roll::MidiClip::new(id, name);
+        let mut clip = midi_clip::MidiClip::new(id, name);
         clip.show_piano_roll = true;
         clip.discard_if_closed_empty = true;
         clip.name_needs_focus = true;
@@ -192,13 +192,13 @@ impl SlimphonicApp {
             .unwrap_or(desired);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
-        let mut clip = piano_roll::MidiClip::new(id, name);
+        let mut clip = midi_clip::MidiClip::new(id, name);
         clip.loop_point = contents.loop_end_beat.unwrap_or(0.0);
         clip.notes = contents
             .notes
             .into_iter()
             .enumerate()
-            .map(|(i, n)| piano_roll::MidiNote {
+            .map(|(i, n)| midi_clip::MidiNote {
                 id: i as u64 + 1,
                 note: n.note,
                 start_beat: n.start_beat,
@@ -348,7 +348,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
-        let mut clip = piano_roll::MidiClip::new(id, new_name);
+        let mut clip = midi_clip::MidiClip::new(id, new_name);
         clip.notes = notes;
         clip.default_length = default_length;
         clip.default_velocity = default_velocity;
@@ -686,7 +686,7 @@ mod midi_instance_placement_tests {
         // A note starting at beat 100 — well past the old fixed 8-bar
         // (32-beat, at this project's default 4/4) span.
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.notes.push(piano_roll::MidiNote {
+            clip.notes.push(midi_clip::MidiNote {
                 id: 1,
                 note: 60,
                 start_beat: 100.0,
@@ -716,7 +716,7 @@ mod midi_instance_placement_tests {
         // A one-beat note at bar 2; its bar ends at beat 8, short of the
         // 32-beat floor.
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.notes.push(piano_roll::MidiNote {
+            clip.notes.push(midi_clip::MidiNote {
                 id: 1,
                 note: 60,
                 start_beat: 4.0,
@@ -847,7 +847,7 @@ mod midi_default_naming_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.create_midi_clip(Some(idx));
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
-            clip.notes.push(piano_roll::MidiNote {
+            clip.notes.push(midi_clip::MidiNote {
                 id: 1,
                 note: 60,
                 start_beat: 0.0,

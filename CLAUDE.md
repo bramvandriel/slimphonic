@@ -207,7 +207,7 @@ Three layers, cleanly separated:
      GUI lifecycle (exclusive-open, long-hidden-editor teardown,
      latency-cache refresh).
    - `app_midi.rs` — the MIDI clip/instance lifecycle (create, import,
-     rename, clone, delete, place, move, remove) for `piano_roll::
+     rename, clone, delete, place, move, remove) for `midi_clip::
      MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
      `tracks_placing` (re-exported from `main.rs` so `ui/tracks.rs`'s
      existing imports keep working) and `make_unique_name`.
@@ -246,9 +246,10 @@ Three layers, cleanly separated:
    - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator
      (allocations and frees, per thread), so tests can prove a hot path
      neither allocates nor frees; never compiled into a real build.
-   - `piano_roll.rs`/`automation.rs` hold the underlying *data* these
-     lean on (`MidiClip`, `AutomationPoint`/curve evaluation, ...), as
-     before — unaffected by this split.
+   - `midi_clip.rs`/`automation.rs` hold the underlying *data* these
+     lean on (`MidiClip`/`MidiNote`, `AutomationPoint`/curve
+     evaluation, ...). `piano_roll.rs` is the MIDI clip editor, with its
+     pure note operations in `piano_roll/edit_ops.rs`.
    When a request only touches one of these domains (e.g. "fix MIDI
    clip renaming," "the Sample track loader," "undo isn't restoring
    X"), go straight to the matching `app_*.rs` file rather than
@@ -283,7 +284,7 @@ inventing a third way to shape new state.
   not a parallel reimplementation.
 - **Library clip / instance split**, the same shape for MIDI clips,
   sample clips, and automation clips: a *library* entry (the actual
-  content — `piano_roll::MidiClip`, `SampleLibraryClip`,
+  content — `midi_clip::MidiClip`, `SampleLibraryClip`,
   `automation::AutomationLibraryClip`) exists independent of where it's
   used, and a lightweight *instance* (`MidiClipInstance`,
   `SampleClipInstance`, `AutomationClipInstance` — just an id, a
@@ -379,7 +380,7 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `clap_host::adopt_plugin_param_value`). A VST3 read comes off the
   controller (`Vst3Gui::live_param_value`), whether or not a view is
   open. LADSPA has no GUI at all, so nothing to poll.
-- **Clip-bound** (`piano_roll::MidiAutomationLane`): a MIDI clip's own
+- **Clip-bound** (`midi_clip::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)
   travels *with the clip* — clip-relative, resolved to raw MIDI CC/

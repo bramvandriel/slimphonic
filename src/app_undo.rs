@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use crate::{
-    audio, automation, parameters, piano_roll, AudioInputBinding, AutomationClipInstance,
+    audio, automation, midi_clip, parameters, AudioInputBinding, AutomationClipInstance,
     InstrumentSlot, MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip,
     SlimphonicApp, Track, TrackKind,
 };
@@ -65,7 +65,7 @@ enum InstrumentSnapshot {
 // is keyed by the stable numeric id in the snapshot.
 pub(crate) struct AppSnapshot {
     tracks: Vec<TrackSnap>,
-    midi_library: Vec<piano_roll::MidiClip>,
+    midi_library: Vec<midi_clip::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
     automation_library: Vec<automation::AutomationLibraryClip>,
 }

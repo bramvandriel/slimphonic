@@ -4,9 +4,7 @@
 
 use crate::app_midi::make_unique_name;
 use crate::ui::automation_ui;
-use crate::{
-    automation, piano_roll, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind,
-};
+use crate::{automation, midi_clip, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind};
 #[cfg(test)]
 use crate::{
     clap_host, ladspa, parameters, vst3_host, AnyPluginInfo, InstrumentKind, InstrumentSlot,
@@ -93,7 +91,7 @@ impl SlimphonicApp {
     pub(crate) fn add_midi_clip_automation_at(
         &mut self,
         midi_id: u64,
-        target: piano_roll::MidiAutomationTarget,
+        target: midi_clip::MidiAutomationTarget,
         start_beat: f32,
         length_beats: f32,
     ) {
@@ -108,7 +106,7 @@ impl SlimphonicApp {
             {
                 Some(idx) => &mut clip.automation_lanes[idx],
                 None => {
-                    clip.automation_lanes.push(piano_roll::MidiAutomationLane {
+                    clip.automation_lanes.push(midi_clip::MidiAutomationLane {
                         target,
                         instances: Vec::new(),
                     });
@@ -129,7 +127,7 @@ impl SlimphonicApp {
     pub(crate) fn ensure_default_midi_clip_automation(
         &mut self,
         midi_id: u64,
-        target: piano_roll::MidiAutomationTarget,
+        target: midi_clip::MidiAutomationTarget,
     ) {
         let beats_per_bar = self.time_sig_num.max(1) as f32;
         let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else {
@@ -705,7 +703,7 @@ mod automation_persistence_tests {
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
             let midi_id = app.create_midi_clip(Some(synth_idx));
             if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-                clip.notes.push(piano_roll::MidiNote {
+                clip.notes.push(midi_clip::MidiNote {
                     id: 1,
                     note: 60,
                     start_beat: 0.0,
@@ -717,7 +715,7 @@ mod automation_persistence_tests {
             app.create_midi_instance(synth_idx, midi_id, 0.0);
             app.ensure_default_midi_clip_automation(
                 midi_id,
-                piano_roll::MidiAutomationTarget::ModWheel,
+                midi_clip::MidiAutomationTarget::ModWheel,
             );
             let clip_automation_id = app.automation_library.last().unwrap().id;
             if let Some(clip) = app
@@ -914,7 +912,7 @@ mod automation_persistence_tests {
             let r_lane = r_midi_clip
                 .automation_lanes
                 .iter()
-                .find(|l| l.target == piano_roll::MidiAutomationTarget::ModWheel)
+                .find(|l| l.target == midi_clip::MidiAutomationTarget::ModWheel)
                 .expect("the clip-bound Mod Wheel lane should survive reload");
             assert_eq!(r_lane.instances.len(), 1);
             let r_clip_auto = reloaded
@@ -1086,8 +1084,8 @@ mod clip_bound_automation_tests {
             lib.points[0].value = 60.0;
         }
         if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.automation_lanes.push(piano_roll::MidiAutomationLane {
-                target: piano_roll::MidiAutomationTarget::Cc(74),
+            clip.automation_lanes.push(midi_clip::MidiAutomationLane {
+                target: midi_clip::MidiAutomationTarget::Cc(74),
                 instances: vec![AutomationClipInstance {
                     id: 1,
                     clip_id: lib_id,
@@ -1099,7 +1097,7 @@ mod clip_bound_automation_tests {
         let resolved = app.resolve_midi_automation();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].track_id, track_id);
-        assert_eq!(resolved[0].target, piano_roll::MidiAutomationTarget::Cc(74));
+        assert_eq!(resolved[0].target, midi_clip::MidiAutomationTarget::Cc(74));
         // 8.0 + 2.0 + 0.0 = 10.0.
         assert_eq!(
             automation::evaluate_track(&resolved[0].track, 10.0),

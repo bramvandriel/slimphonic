@@ -165,7 +165,7 @@ pub(crate) struct PlacedAutomationTrack {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlacedMidiAutomation {
     pub track_id: u64,
-    pub target: crate::piano_roll::MidiAutomationTarget,
+    pub target: crate::midi_clip::MidiAutomationTarget,
     pub track: PlacedAutomationTrack,
 }
 
