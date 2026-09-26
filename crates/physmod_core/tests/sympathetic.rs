@@ -1,6 +1,7 @@
-//! Placed sympathetic strings (plan 6.1, phase 3): passivity with six of
-//! them on their own nodes (test 5), the runaway guards on a stress patch
-//! (test 6), and Follow / blend / Root (test 16).
+//! Placed sympathetic strings (plan 6.1, phase 3): passivity with four
+//! of them on their own nodes (test 5), the runaway guards on a stress
+//! patch (test 6), Tuned to / Pure-Tempered / Root (test 16), and the
+//! pane's count, ratio overrides and Resonance (Bram #11).
 
 mod common;
 
@@ -21,9 +22,9 @@ fn cents(a: f64, b: f64) -> f64 {
     1200.0 * (a / b).log2()
 }
 
-/// Six sympathetic strings at `f0`, `n / 12` m from the main node (an
+/// Four sympathetic strings (the most) at `f0`, `n / 12` m from the main node (an
 /// exact `n`-sample segment at 48 kHz, where a segment's energy is exact).
-fn six_at(e: &mut Engine, f0: f64) {
+fn all_at(e: &mut Engine, f0: f64) {
     for i in 0..MAX_SYMPATHETIC {
         e.set_sympathetic(
             i,
@@ -37,16 +38,16 @@ fn six_at(e: &mut Engine, f0: f64) {
 }
 
 /// Test 5 (plan 5, 11): with the exciters off and constant parameters, a
-/// 3-string unison hammered on the main node with six sympathetic strings
+/// 3-string unison hammered on the main node with four sympathetic strings
 /// at unison on their own nodes, second polarisations on, never gains
 /// energy from block to block over 10 s, on every template.
 #[test]
-fn test_05_six_sympathetic_strings_are_passive() {
+fn test_05_four_sympathetic_strings_are_passive() {
     for template in [Template::Upright, Template::Rounded, Template::Violin] {
         let f0 = 220.0;
         let string = defaults::init_string(f0);
         let mut e = Engine::new(EngineConfig::new(FS, template));
-        six_at(&mut e, f0);
+        all_at(&mut e, f0);
         let (detune_cents, strength) = defaults::unison(3);
         let note = NoteSpec {
             strings: 3,
@@ -84,7 +85,7 @@ fn test_05_six_sympathetic_strings_are_passive() {
 fn test_06_stress_patch_trips_no_guard() {
     for template in [Template::Upright, Template::Rounded, Template::Violin] {
         let mut e = Engine::new(EngineConfig::new(FS, template));
-        six_at(&mut e, midi_to_hz(45.0));
+        all_at(&mut e, midi_to_hz(45.0));
         let (detune_cents, strength) = defaults::unison(3);
         let mut held = std::collections::VecDeque::new();
         let mut block = [0.0f32; 256];
@@ -123,14 +124,12 @@ fn test_06_stress_patch_trips_no_guard() {
     }
 }
 
-/// An instrument with `n` sympathetic strings following the lowest held
+/// An instrument with `n` sympathetic strings tuned to the lowest played
 /// note (slot 0 at 3/2, the rest at their defaults).
 fn following(n: usize) -> Instrument {
     let mut inst = Instrument::new();
     inst.set_param_now(params::SYMPATHETIC_COUNT, n as f64);
-    for i in 0..n {
-        inst.set_param_now(params::sym_param(i, sym::FOLLOW), 1.0);
-    }
+    inst.set_param_now(params::TUNED_TO, 1.0);
     inst.set_param_now(params::sym_param(0, sym::RATIO), 7.0);
     inst.set_param_now(params::sym_param(0, sym::OCTAVE), 1.0);
     inst.activate(FS, 256);
@@ -145,7 +144,7 @@ fn render(inst: &mut Instrument, samples: usize) -> Vec<f32> {
     l
 }
 
-/// Test 16 (plan 6.1): *Follow = Lowest* with a 4-note chord spread over
+/// Test 16 (plan 6.1): *Tuned to = Played* with a 4-note chord spread over
 /// 8 ms retunes once (to the lowest note, after the 10 ms settle), not
 /// once per note; the string then glides there within ~30 ms. Nothing
 /// held keeps the last target.
@@ -259,7 +258,92 @@ fn sympathetic_strings_ring_on_after_the_note() {
         let late = render(&mut inst, (0.5 * FS) as usize);
         20.0 * (late.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
     };
-    let (none, six) = (tail(0.0), tail(6.0));
-    println!("0.5-1 s after note-off: no sympathetic {none:.1} dBFS, six {six:.1} dBFS");
-    assert!(six > none + 20.0);
+    let (none, four) = (tail(0.0), tail(4.0));
+    println!("0.5-1 s after note-off: no sympathetic {none:.1} dBFS, four {four:.1} dBFS");
+    // Of the count's intervals only the octave is a partial of the root
+    // note, so one string carries the tail (+15 dB measured).
+    assert!(four > none + 12.0);
+}
+
+/// Bram #11: the count pills add the intervals cumulatively — an octave,
+/// a fifth, a fourth, a major third over the Root, pure by default; *Pure
+/// - Tempered* at 1 moves each to its tempered neighbour.
+#[test]
+fn the_count_stacks_pure_intervals_over_the_root() {
+    let pitches = |tempered: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::SYMPATHETIC_COUNT, 4.0);
+        inst.set_param_now(params::ROOT, 48.0);
+        inst.set_param_now(params::TEMPERED, tempered);
+        inst.activate(FS, 256);
+        render(&mut inst, 4_800);
+        (0..4)
+            .map(|i| inst.sympathetic_pitch(i).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let root = midi_to_hz(48.0);
+    for (i, (f, ratio, steps)) in pitches(0.0)
+        .into_iter()
+        .zip([(2.0, 12.0), (1.5, 7.0), (4.0 / 3.0, 5.0), (1.25, 4.0)])
+        .map(|(f, (r, s))| (f, r, s))
+        .enumerate()
+    {
+        println!(
+            "slot {i}: {f:.3} Hz, {:+.2} cents off {ratio}",
+            cents(f, root * ratio)
+        );
+        assert!(cents(f, root * ratio).abs() < 0.01, "slot {i} pure");
+        let tempered = pitches(1.0)[i];
+        assert!(cents(tempered, root * 2f64.powf(steps / 12.0)).abs() < 0.01);
+    }
+}
+
+/// Bram #11: a Workshop ratio override moves only its slot, reads as not
+/// default, and setting its params back to their defaults restores the
+/// count's interval.
+#[test]
+fn a_ratio_override_moves_only_its_slot() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, 3.0);
+    inst.set_param_now(params::ROOT, 48.0);
+    inst.activate(FS, 256);
+    render(&mut inst, 4_800);
+    let before: Vec<f64> = (0..3).map(|i| inst.sympathetic_pitch(i).unwrap()).collect();
+    assert!((0..4).all(|i| params::sym_ratio_is_default(inst.params(), i)));
+    inst.set_param(params::sym_param(1, sym::RATIO), 9.0); // 5/3
+    render(&mut inst, 9_600);
+    assert!(!params::sym_ratio_is_default(inst.params(), 1));
+    assert!(params::sym_ratio_is_default(inst.params(), 0));
+    let now: Vec<f64> = (0..3).map(|i| inst.sympathetic_pitch(i).unwrap()).collect();
+    assert!(cents(now[1], midi_to_hz(48.0) * 5.0 / 3.0).abs() < 0.01);
+    assert_eq!((now[0], now[2]), (before[0], before[2]));
+    let default = params::spec(params::sym_param(1, sym::RATIO))
+        .unwrap()
+        .default;
+    inst.set_param(params::sym_param(1, sym::RATIO), default);
+    render(&mut inst, 9_600);
+    assert!(params::sym_ratio_is_default(inst.params(), 1));
+    assert!(cents(inst.sympathetic_pitch(1).unwrap(), before[1]).abs() < 0.01);
+}
+
+/// Bram #11: the pane's one Resonance knob couples every placed string
+/// harder or softer at once: the tail after a damped note grows with it.
+#[test]
+fn resonance_scales_every_strings_coupling() {
+    let tail = |resonance: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::SYMPATHETIC_COUNT, 4.0);
+        inst.set_param_now(params::ROOT, 45.0);
+        inst.set_param_now(params::SYM_RESONANCE, resonance);
+        inst.activate(FS, 256);
+        inst.note_on(57, V100, 0);
+        render(&mut inst, (1.0 * FS) as usize);
+        inst.note_off(57, 0);
+        render(&mut inst, (0.5 * FS) as usize);
+        let late = render(&mut inst, (0.5 * FS) as usize);
+        20.0 * (late.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
+    };
+    let (soft, init, hard) = (tail(0.25), tail(1.0), tail(4.0));
+    println!("tail at Resonance x0.25 {soft:.1}, x1 {init:.1}, x4 {hard:.1} dBFS");
+    assert!(soft < init && init < hard);
 }

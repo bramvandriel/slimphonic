@@ -15,19 +15,23 @@
 //!   a pick's or finger's Stroke); then the exciter's own pair, Dynamics,
 //!   Release and Mechanics. A bow shows Vib rate / Vib depth
 //!   in place of Dynamics / Release (plan 13).
-//! - "Sympathetic": the placed-string selector (1-6, with - / +), the
-//!   selected string's Ratio pills, octave and Follow, and its Damping,
-//!   Brightness and Coupling (greyed while that string isn't placed).
-//! - "Global": Resonance Off / Near / Wide, Root, Tempered-Just,
-//!   Resonance, Age, Output.
+//! - "Sympathetic strings (resonance)" (Bram #11): how many (0-4, each
+//!   adding the next interval over the Root: octave, fifth, fourth, major
+//!   third), what they tune to (Root / Played) and one Resonance knob
+//!   coupling them all.
+//! - "Global": Root, Age, Output.
 //! - A small counters row under the panes: the engine's guards.
 //!
 //! **Workshop** (off by default, UI state only — a preset never depends
 //! on it) opens the tier-3 rows in every pane at once: key follow; positions with their *Fix.
 //! Pos* pins, the hammer's felt and bounce, Bow grip, the termination's
-//! values and the buzz gap, the damper's own values, vibrato shaping; a
-//! sympathetic string's typed `p/q` and distance; the budget, Key spread,
-//! Auto-stretch, Voice mode, the bend range and the Background row; and the Key/Vel
+//! values and the buzz gap, the damper's own values, vibrato shaping; the
+//! sympathetic strings one by one (a selector, greyed past the count, a
+//! dot on a string whose ratio was overridden — double-click it to hand
+//! it back to the count — its ratio pills, octave, typed `p/q`, Damping,
+//! Brightness, Coupling and distance) and Pure-Tempered; the budget, Key
+//! spread, Auto-stretch, Voice mode, the bend range and the background
+//! strings (Off / Near / Wide, amount, their own values); and the Key/Vel
 //! mini-slider pair under every knob that has one. A slider follows its
 //! macro (Dynamics / Key follow) until touched; a detached one shows a
 //! dot, and a double-click hands it back to the macro.
@@ -75,7 +79,7 @@ const KV_MIN_BAR_WIDTH: f32 = 24.0;
 
 /// Most excited strings a note plays, and most placed sympathetic ones.
 const MAX_EXCITED: usize = 3;
-const MAX_SYMPATHETIC: usize = 6;
+const MAX_SYMPATHETIC: usize = 4;
 
 /// Which strings the panes show: the exciter, the selected excited
 /// string and the selected sympathetic one.
@@ -373,22 +377,24 @@ const VIB_DEPTH: Knob = knob("Vib depth", "Vib depth", |_| raw(0, " ct"), None);
 const MECHANICS: Knob = knob("Mechanics", "Mechanics", percent_of_control, None);
 const OUTPUT: Knob = knob("Output", "Output", |_| raw(1, " dB"), None);
 const ROOT: Knob = knob("Root", "Root", NOTE_FORMAT, None);
-const BLEND: Knob = knob("Tempered-Just", "Just", percent_of_control, None);
-const RESONANCE: Knob = knob("Resonance", "Resonance", percent_of_control, None);
+const SYM_RESONANCE: Knob = knob("Resonance", "Resonance", |_| log_raw(2, " x"), None);
 const AGE: Knob = knob("Age", "Age", percent_of_control, None);
-const SYM_DAMPING: Knob = named(Name::Sym("damping"), "Damping", |_| log_raw(2, " s"), None);
-const SYM_BRIGHTNESS: Knob = named(
-    Name::Sym("brightness"),
-    "Brightness",
-    percent_of_control,
-    None,
-);
-const SYM_COUPLING: Knob = named(
-    Name::Sym("coupling"),
-    "Coupling",
-    |_| log_raw(2, " x"),
-    None,
-);
+const PURE_TEMPERED: Knob = small("Pure-Tempered", "Pure-Tempered", percent_of_control, None);
+const BG_AMOUNT: Knob = small("Background amount", "Bg amount", percent_of_control, None);
+/// A Workshop knob of the selected sympathetic string.
+const fn sym_knob(
+    suffix: &'static str,
+    label: &'static str,
+    format: fn(&effects::EffectControl) -> KnobFormat,
+) -> Knob {
+    Knob {
+        size: KnobSize::M,
+        ..named(Name::Sym(suffix), label, format, None)
+    }
+}
+const SYM_DAMPING: Knob = sym_knob("damping", "Damping", |_| log_raw(2, " s"));
+const SYM_BRIGHTNESS: Knob = sym_knob("brightness", "Brightness", percent_of_control);
+const SYM_COUPLING: Knob = sym_knob("coupling", "Coupling", |_| log_raw(2, " x"));
 
 const KEY_FOLLOW: Knob = small("Key follow", "Key follow", percent_of_control, None);
 const PICK_POSITION: Knob = position("Pick position", "Position", "Pick pin", kv::POSITION);
@@ -444,33 +450,9 @@ const VIB_DELAY: Knob = small("Vib delay", "Vib delay", |_| raw(2, " s"), None);
 const VIB_ATTACK: Knob = small("Vib attack", "Vib attack", |_| raw(2, " s"), None);
 const VIB_MOD: Knob = small("Vib mod wheel", "Mod wheel", percent_of_control, None);
 const VIB_ERROR: Knob = small("Vib error", "Vib error", percent_of_control, None);
-const SYM_P: Knob = Knob {
-    size: KnobSize::M,
-    ..named(
-        Name::Sym("p"),
-        "p",
-        |_| KnobFormat::Steps { suffix: "" },
-        None,
-    )
-};
-const SYM_Q: Knob = Knob {
-    size: KnobSize::M,
-    ..named(
-        Name::Sym("q"),
-        "q",
-        |_| KnobFormat::Steps { suffix: "" },
-        None,
-    )
-};
-const SYM_DISTANCE: Knob = Knob {
-    size: KnobSize::M,
-    ..named(
-        Name::Sym("distance"),
-        "Distance",
-        |_| log_raw(2, " m"),
-        None,
-    )
-};
+const SYM_P: Knob = sym_knob("p", "p", |_| KnobFormat::Steps { suffix: "" });
+const SYM_Q: Knob = sym_knob("q", "q", |_| KnobFormat::Steps { suffix: "" });
+const SYM_DISTANCE: Knob = sym_knob("distance", "Distance", |_| log_raw(2, " m"));
 const BUDGET: Knob = small("Budget", "Budget", |_| log_raw(0, " ns"), None);
 const KEY_SPREAD: Knob = small("Key spread", "Key spread", |_| raw(1, " cm"), None);
 const BG_DAMPING: Knob = small(
@@ -562,6 +544,12 @@ impl Selector {
             Selector::Excited => 1,
             Selector::Sympathetic => 0,
         }
+    }
+
+    /// Whether the row ends in "-" / "+": the sympathetic count has its own
+    /// pills in the pane (Bram #11), so its Workshop selector only picks.
+    fn has_add_remove(self) -> bool {
+        self == Selector::Excited
     }
 }
 
@@ -762,81 +750,92 @@ const PLAY_PANE: Pane = Pane {
 const JUST_RATIO_LABELS: &[&str] = &[
     "1/1", "16/15", "9/8", "6/5", "5/4", "4/3", "45/32", "3/2", "8/5", "5/3", "9/5", "15/8",
 ];
-const SYM_SELECTOR: &[Pills] = &[Pills::Selector(Selector::Sympathetic)];
-const SYM_RATIO: &[Pills] = &[Pills::Choice(Name::Sym("ratio"), JUST_RATIO_LABELS)];
-const SYM_OCTAVE_FOLLOW: &[Pills] = &[
-    Pills::Choice(Name::Sym("octave"), &["x1/2", "x1", "x2", "x4"]),
-    Pills::Choice(Name::Sym("follow"), &["Root", "Lowest"]),
+// The count fixes each string's ratio (the plugin's per-slot defaults:
+// octave, fifth, fourth, major third); the Workshop overrides one.
+const SYM_COUNT_TUNED: &[Pills] = &[
+    Pills::Choice(
+        Name::Fixed("Sympathetic strings"),
+        &["0", "1", "2", "3", "4"],
+    ),
+    Pills::Choice(Name::Fixed("Tuned to"), &["Root", "Played"]),
 ];
+const SYM_SELECTOR_OCTAVE: &[Pills] = &[
+    Pills::Selector(Selector::Sympathetic),
+    Pills::Choice(Name::Sym("octave"), &["x1/2", "x1", "x2", "x4"]),
+];
+const SYM_RATIO: &[Pills] = &[Pills::Choice(Name::Sym("ratio"), JUST_RATIO_LABELS)];
+
+const fn workshop_pills(p: &'static [Pills]) -> PillRow {
+    PillRow {
+        workshop: true,
+        per_exciter: [Some(p); EXCITERS],
+    }
+}
 
 const SYMPATHETIC_PANE: Pane = Pane {
-    title: "Sympathetic",
+    title: "Sympathetic strings (resonance)",
     pills: &[
-        pills(SYM_SELECTOR),
-        pills(SYM_RATIO),
-        pills(SYM_OCTAVE_FOLLOW),
+        pills(SYM_COUNT_TUNED),
+        workshop_pills(SYM_SELECTOR_OCTAVE),
+        workshop_pills(SYM_RATIO),
     ],
     rows: &[
         KnobRow {
             tuning: false,
             workshop: false,
-            slots: &[
-                every(&SYM_DAMPING),
-                every(&SYM_BRIGHTNESS),
-                every(&SYM_COUPLING),
-            ],
+            slots: &[every(&SYM_RESONANCE)],
         },
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[every(&SYM_P), every(&SYM_Q), every(&SYM_DISTANCE)],
+            slots: &[
+                every(&SYM_DAMPING),
+                every(&SYM_BRIGHTNESS),
+                every(&SYM_COUPLING),
+                every(&SYM_DISTANCE),
+                every(&SYM_P),
+                every(&SYM_Q),
+                // Not the selected string's: it tunes every sympathetic
+                // and background string, so it stays live at count 0.
+                every(&PURE_TEMPERED),
+            ],
         },
     ],
     greyed_unless: Some(Selector::Sympathetic),
 };
 
-const RESONANCE_PILLS: &[Pills] = &[Pills::Choice(
-    Name::Fixed("Resonance range"),
-    &["Off", "Near", "Wide"],
-)];
 const GLOBAL_WORKSHOP_PILLS: &[Pills] = &[
     Pills::Toggle(Name::Fixed("Auto-stretch"), "Auto-stretch"),
     Pills::Choice(Name::Fixed("Voice mode"), &["Poly", "Strings"]),
 ];
-// The instrument's MIDI bend headroom, semitones (Bram #9).
-const BEND_PILLS: &[Pills] = &[Pills::Choice(Name::Fixed("Bend range"), &["2", "7", "12"])];
+// The instrument's MIDI bend headroom, semitones (Bram #9), and the
+// background strings' reach (plan 6.2, Workshop since Bram #11).
+const BEND_BG_PILLS: &[Pills] = &[
+    Pills::Choice(Name::Fixed("Bend range"), &["2", "7", "12"]),
+    Pills::Choice(Name::Fixed("Background range"), &["Off", "Near", "Wide"]),
+];
 
 const GLOBAL_PANE: Pane = Pane {
     title: "Global",
     pills: &[
-        pills(RESONANCE_PILLS),
-        PillRow {
-            workshop: true,
-            per_exciter: [Some(GLOBAL_WORKSHOP_PILLS); EXCITERS],
-        },
-        PillRow {
-            workshop: true,
-            per_exciter: [Some(BEND_PILLS); EXCITERS],
-        },
+        workshop_pills(GLOBAL_WORKSHOP_PILLS),
+        workshop_pills(BEND_BG_PILLS),
     ],
     rows: &[
         KnobRow {
             tuning: false,
             workshop: false,
-            slots: &[
-                every(&ROOT),
-                every(&BLEND),
-                every(&RESONANCE),
-                every(&AGE),
-                every(&OUTPUT),
-            ],
+            slots: &[every(&ROOT), every(&AGE), every(&OUTPUT)],
         },
+        // The background strings' own values (Workshop since Bram #11), on
+        // one row to keep the window within a 768-px screen.
         KnobRow {
             tuning: false,
             workshop: true,
             slots: &[
                 every(&BUDGET),
                 every(&KEY_SPREAD),
+                every(&BG_AMOUNT),
                 every(&BG_DAMPING),
                 every(&BG_BRIGHTNESS),
                 every(&BG_STIFFNESS),
@@ -952,6 +951,9 @@ struct Ctx<'a> {
     workshop: bool,
     sel: Selection,
     salt: usize,
+    /// Whether the pane's selected string exists; a knob of that string
+    /// greys out when it doesn't.
+    live: bool,
 }
 
 /// A label-over-knob column `width` wide (self-bounded, StyleGuide 1),
@@ -1019,7 +1021,10 @@ fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
             let shown = slot[cx.sel.exciter]
                 .and_then(|k| find(cx.controls, &k.param.resolve(cx.sel)).map(|c| (k, c)));
             match shown {
-                Some((knob, control)) => knob_column(ui, knob, control, width, cx),
+                Some((knob, control)) => {
+                    let enabled = cx.live || !matches!(knob.param, Name::Sym(_));
+                    ui.add_enabled_ui(enabled, |ui| knob_column(ui, knob, control, width, cx));
+                }
                 None => {
                     ui.allocate_space(egui::vec2(width, 1.0));
                 }
@@ -1054,13 +1059,44 @@ fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str)
     }
 }
 
-const SELECTOR_LABELS: [&str; MAX_SYMPATHETIC] = ["1", "2", "3", "4", "5", "6"];
+const SELECTOR_LABELS: [&str; MAX_SYMPATHETIC] = ["1", "2", "3", "4"];
 const REMOVE_LABEL: &str = "-";
 const ADD_LABEL: &str = "+";
 
+/// The params behind sympathetic string `slot`'s ratio: its pill, octave
+/// and typed p/q.
+fn sym_ratio_controls(
+    controls: &[effects::EffectControl],
+    slot: usize,
+) -> impl Iterator<Item = &effects::EffectControl> {
+    ["ratio", "octave", "p", "q"]
+        .into_iter()
+        .filter_map(move |suffix| find(controls, &format!("Sym {} {suffix}", slot + 1)))
+}
+
+/// Whether sympathetic string `slot`'s ratio was set in the Workshop
+/// rather than left to the count (the plugin's defaults are the count's
+/// intervals, `physmod_core::params::sym_ratio_is_default`).
+fn sym_overridden(controls: &[effects::EffectControl], slot: usize) -> bool {
+    sym_ratio_controls(controls, slot).any(|c| c.value.get() != c.default())
+}
+
+/// Hands sympathetic string `slot`'s ratio back to the count.
+fn sym_reset(controls: &[effects::EffectControl], slot: usize) {
+    for c in sym_ratio_controls(controls, slot) {
+        crate::parameters::record_control_touch(c);
+        c.value.set(c.default());
+    }
+}
+
+const SYM_OVERRIDE_TIP: &str =
+    "Its ratio is set here, not by the count; double-click to hand it back";
+
 /// A string selector: a numbered pill per string (lit: selected; greyed:
-/// not placed), then "-" and "+" to remove the last one or add one. The
-/// count is the selector's param; the selection is UI state.
+/// not placed). The excited strings' row ends in "-" and "+" to remove
+/// the last one or add one; a sympathetic string's pill shows a dot while
+/// its ratio is overridden, and a double-click hands it back to the
+/// count. The count is the selector's param; the selection is UI state.
 fn selector_pills(
     ui: &mut egui::Ui,
     selector: Selector,
@@ -1077,14 +1113,31 @@ fn selector_pills(
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         for (i, label) in labels.iter().enumerate() {
             let placed = i < count;
-            let clicked = ui
+            let overridden = selector == Selector::Sympathetic && sym_overridden(controls, i);
+            let resp = ui
                 .add_enabled_ui(placed, |ui| {
-                    pill_button_sized(ui, label, placed && *selected == i, width).clicked()
+                    let resp = pill_button_sized(ui, label, placed && *selected == i, width);
+                    if overridden {
+                        resp.on_hover_text(SYM_OVERRIDE_TIP)
+                    } else {
+                        resp
+                    }
                 })
                 .inner;
-            if clicked && placed {
+            if overridden {
+                let dot = resp.rect.right_top() + egui::vec2(-4.0, 4.0);
+                ui.painter()
+                    .circle(dot, 2.5, CREAM, egui::Stroke::new(1.0_f32, WALNUT));
+            }
+            if resp.clicked() && placed {
                 *selected = i;
             }
+            if resp.double_clicked() && placed && overridden {
+                sym_reset(controls, i);
+            }
+        }
+        if !selector.has_add_remove() {
+            return;
         }
         ui.add_space(COLUMN_PADDING);
         let small = pill_width(ui, &[REMOVE_LABEL, ADD_LABEL]);
@@ -1126,10 +1179,15 @@ fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
         Pills::EcoHint(text) => text_width_in(ui, text, egui::TextStyle::Small),
         Pills::Selector(s) => {
             let n = s.most() as f32;
-            n * pill_width(ui, &SELECTOR_LABELS[..s.most()])
-                + (n + 1.0) * PILL_SPACING
-                + COLUMN_PADDING
-                + 2.0 * pill_width(ui, &[REMOVE_LABEL, ADD_LABEL])
+            let numbers = n * pill_width(ui, &SELECTOR_LABELS[..s.most()]);
+            if s.has_add_remove() {
+                numbers
+                    + (n + 1.0) * PILL_SPACING
+                    + COLUMN_PADDING
+                    + 2.0 * pill_width(ui, &[REMOVE_LABEL, ADD_LABEL])
+            } else {
+                numbers + (n - 1.0) * PILL_SPACING
+            }
         }
     });
     let n = pills.len() as f32;
@@ -1214,38 +1272,49 @@ fn selected_exists(
     find(controls, selector.count_param()).is_some_and(|c| index < selector.count(c.value.get()))
 }
 
+/// Whether a pill row sets the selected string's own params (greyed with
+/// the pane when that string isn't placed); the selector itself never is.
+fn pills_per_string(row: &PillRow) -> bool {
+    row.per_exciter.iter().flatten().any(|p| {
+        p.iter().any(|p| {
+            matches!(
+                p,
+                Pills::Choice(Name::Sym(_), _) | Pills::Toggle(Name::Sym(_), _)
+            )
+        })
+    })
+}
+
 fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Selection) {
     ui.vertical(|ui| {
         pane_title(ui, pane.title);
         let live = pane
             .greyed_unless
             .is_none_or(|s| selected_exists(s, cx.controls, cx.sel));
+        let cx = Ctx { live, ..cx };
         for row in pane.pills.iter().filter(|r| !r.workshop) {
-            let selector_row = row
-                .per_exciter
-                .iter()
-                .flatten()
-                .any(|p| p.iter().any(|p| matches!(p, Pills::Selector(_))));
-            ui.add_enabled_ui(live || selector_row, |ui| pill_row(ui, row, cx, selection));
+            ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
+                pill_row(ui, row, cx, selection)
+            });
         }
-        ui.add_enabled_ui(live, |ui| {
-            for row in pane.rows.iter().filter(|r| !r.workshop) {
-                knob_row(ui, row, cx);
-            }
-            if !cx.workshop {
-                return;
-            }
-            let any = pane.rows.iter().any(|r| r.workshop) || pane.pills.iter().any(|r| r.workshop);
-            if any {
-                ui.label(egui::RichText::new("WORKSHOP").small().color(BRASS));
-            }
-            for row in pane.pills.iter().filter(|r| r.workshop) {
-                pill_row(ui, row, cx, selection);
-            }
-            for row in pane.rows.iter().filter(|r| r.workshop) {
-                knob_row(ui, row, cx);
-            }
-        });
+        for row in pane.rows.iter().filter(|r| !r.workshop) {
+            knob_row(ui, row, cx);
+        }
+        if !cx.workshop {
+            return;
+        }
+        let any = pane.rows.iter().any(|r| r.workshop) || pane.pills.iter().any(|r| r.workshop);
+        if any {
+            ui.label(egui::RichText::new("WORKSHOP").small().color(BRASS));
+        }
+        for row in pane.pills.iter().filter(|r| r.workshop) {
+            ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
+                pill_row(ui, row, cx, selection)
+            });
+        }
+        for row in pane.rows.iter().filter(|r| r.workshop) {
+            knob_row(ui, row, cx);
+        }
     });
 }
 
@@ -1500,6 +1569,7 @@ fn draw_panel(
         workshop: shown,
         sel,
         salt,
+        live: true,
     };
     ui.scope(|ui| {
         apply_warm_visuals(ui);
@@ -1690,7 +1760,7 @@ mod tests {
                 let (min, max, default) = match name.as_str() {
                     "Exciter" => (0.0, 3.0, 0.0),
                     "Strings" => (0.0, 2.0, 1.0),
-                    "Sympathetic strings" => (0.0, 6.0, 2.0),
+                    "Sympathetic strings" => (0.0, 4.0, 2.0),
                     n if n.ends_with("key") || n.ends_with("vel") => (-1.0, 1.0, 0.0),
                     _ => (0.0, 1.0, 0.5),
                 };
@@ -1758,7 +1828,7 @@ mod tests {
                     .unwrap()
                     .value
                     .set(exciter as f32);
-                for (string, sym) in [(0, 0), (1, 3), (2, 5)] {
+                for (string, sym) in [(0, 0), (1, 2), (2, 3)] {
                     let sel = Selection {
                         exciter,
                         string,
@@ -1867,7 +1937,7 @@ mod tests {
         };
         assert_eq!(DAMPING.param.resolve(sel(0, 0)), "Damping");
         assert_eq!(DAMPING.param.resolve(sel(2, 0)), "String 3 damping");
-        assert_eq!(SYM_COUPLING.param.resolve(sel(0, 4)), "Sym 5 coupling");
+        assert_eq!(SYM_COUPLING.param.resolve(sel(0, 3)), "Sym 4 coupling");
         assert_eq!(note_name(48.0), "C3");
     }
 
@@ -1879,7 +1949,25 @@ mod tests {
         assert_eq!(Selector::Excited.count(2.0), 3);
         assert_eq!(Selector::Excited.value_for(2), 1.0);
         assert_eq!(Selector::Sympathetic.count(0.0), 0);
-        assert_eq!(Selector::Sympathetic.value_for(6), 6.0);
+        assert_eq!(Selector::Sympathetic.value_for(4), 4.0);
+    }
+
+    /// Bram #11: a sympathetic string whose ratio was set in the Workshop
+    /// reads as overridden (its selector pill's dot), and handing it back
+    /// restores every ratio param's default, the count's interval.
+    #[test]
+    fn a_sympathetic_override_shows_and_hands_back() {
+        let controls = controls();
+        assert!(!(0..MAX_SYMPATHETIC).any(|i| sym_overridden(&controls, i)));
+        find(&controls, "Sym 2 ratio").unwrap().value.set(0.9);
+        find(&controls, "Sym 2 q").unwrap().value.set(0.2);
+        assert!(sym_overridden(&controls, 1));
+        assert!(!sym_overridden(&controls, 0));
+        sym_reset(&controls, 1);
+        assert!(!sym_overridden(&controls, 1));
+        assert_eq!(find(&controls, "Sym 2 q").unwrap().value.get(), 0.5);
+        assert!(!Selector::Sympathetic.has_add_remove());
+        assert!(Selector::Excited.has_add_remove());
     }
 
     #[test]

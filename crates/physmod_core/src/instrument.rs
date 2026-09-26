@@ -460,14 +460,14 @@ pub struct Instrument {
     /// the spec last handed to the engine.
     sym: [Glide; MAX_SYMPATHETIC],
     sym_applied: [Option<SympatheticSpec>; MAX_SYMPATHETIC],
-    /// *Follow = Lowest*: the base pitch (Hz) from the lowest held note,
+    /// *Tuned to = Played*: the base pitch (Hz) from the lowest held note,
     /// re-evaluated once `FOLLOW_SETTLE_S` after a note-on or -off.
     follow_base: Option<f64>,
     follow_pending: bool,
     last_note_event: u64,
     /// Samples since `activate`.
     clock: u64,
-    /// Times the Follow base moved (test 16).
+    /// Times the Played base moved (test 16).
     follow_retunes: u32,
     /// The background strings (plan 6.2), the Root they glide to (in
     /// semitones, smoothed) and what they were last tuned with.
@@ -639,7 +639,7 @@ impl Instrument {
         (self.params.get(params::SYMPATHETIC_COUNT).round() as usize).min(MAX_SYMPATHETIC)
     }
 
-    /// Times the *Follow = Lowest* base has moved since `activate` (test
+    /// Times the *Tuned to = Played* base has moved since `activate` (test
     /// 16: a chord retunes once).
     #[doc(hidden)]
     pub fn follow_retunes(&self) -> u32 {
@@ -678,7 +678,7 @@ impl Instrument {
         let get = |offset: u32| p.get(params::sym_param(i, offset));
         let tuning = params::tuning(p, 0);
         let root = units::midi_to_hz(p.get(params::ROOT).round() + tuning);
-        let base = if get(sym::FOLLOW) >= 0.5 {
+        let base = if p.get(params::TUNED_TO) >= 0.5 {
             self.follow_base.unwrap_or(root)
         } else {
             root
@@ -689,7 +689,7 @@ impl Instrument {
             get(sym::P),
             get(sym::Q),
         );
-        (sympathetic::blended(base, ratio, p.get(params::BLEND), tuning)
+        (sympathetic::blended(base, ratio, params::just_blend(p), tuning)
             * self.age_other_drift(i as i64, 3))
         .clamp(units::MIN_F0_HZ, 0.2 * self.sample_rate)
     }
@@ -725,7 +725,9 @@ impl Instrument {
             // spot; the latest note's own place (Key spread) sets how far
             // the coupling runs (plan 19.13).
             distance_m: (get(sym::DISTANCE) - self.last_x).abs().max(MIN_COUPLING_M),
-            coupling: get(sym::COUPLING),
+            // The pane's Resonance scales every string's own Coupling,
+            // inside the range the node was tuned and tested for.
+            coupling: (get(sym::COUPLING) * p.get(params::SYM_RESONANCE)).clamp(0.25, 4.0),
         }
     }
 
@@ -1424,7 +1426,7 @@ impl Instrument {
     /// Background strings and resonators per string for the current
     /// *Resonance* and tier (plan 6.2: M = 6 High, 3 Eco).
     fn background_layout(&self) -> (usize, usize) {
-        let r = [0, 12, 48][(self.params.get(params::RESONANCE_RANGE).round() as usize).min(2)];
+        let r = [0, 12, 48][(self.params.get(params::BG_RANGE).round() as usize).min(2)];
         let strings = if r == 0 { 0 } else { 2 * r + 1 };
         let modes = if self.high_tier() { 6 } else { 3 };
         (strings, modes)
@@ -1555,12 +1557,12 @@ impl Instrument {
             self.bg_root += (target - self.bg_root).clamp(-step, step);
         }
         let knobs = [
-            p.get(params::BLEND),
+            params::just_blend(p),
             params::tuning(p, 0),
             p.get(params::BG_DAMPING),
             p.get(params::BG_BRIGHTNESS),
             p.get(params::BG_STIFFNESS),
-            p.get(params::RESONANCE)
+            p.get(params::BG_AMOUNT)
                 + 10.0 * p.get(params::AUTO_STRETCH)
                 + 100.0 * p.get(params::STIFFNESS),
         ];
@@ -1571,7 +1573,7 @@ impl Instrument {
             let tuning = params::tuning(p, 0);
             let root = self.bg_root;
             let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
-            let blend = p.get(params::BLEND);
+            let blend = params::just_blend(p);
             let mut pitches = [0.0; background::MAX_STRINGS];
             for (j, f) in pitches.iter_mut().enumerate().take(strings) {
                 let i = j as f64 - r;
@@ -1590,7 +1592,7 @@ impl Instrument {
                 stiffness: params::stiffness_from_knob(p.get(params::BG_STIFFNESS)),
                 modes,
             };
-            let amount = p.get(params::RESONANCE);
+            let amount = p.get(params::BG_AMOUNT);
             self.background
                 .configure(&pitches[..strings], &bank, amount);
         }
@@ -1774,7 +1776,7 @@ impl Instrument {
         }
     }
 
-    /// A note started or stopped: *Follow = Lowest* looks again once the
+    /// A note started or stopped: *Tuned to = Played* looks again once the
     /// chord has settled.
     fn note_event(&mut self) {
         self.follow_pending = true;

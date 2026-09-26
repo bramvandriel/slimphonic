@@ -716,7 +716,7 @@ fn a_warm_up_block_and_reset_leave_nothing_behind() {
         (params::OUTPUT, -6.0),
         (params::FINE, 50.0),
         (params::SYMPATHETIC_COUNT, 2.0),
-        (params::RESONANCE_RANGE, 1.0),
+        (params::BG_RANGE, 1.0),
         (params::ROOT, 50.0),
         (params::EXCITER, 2.0),
     ];
