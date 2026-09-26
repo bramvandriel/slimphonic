@@ -986,7 +986,7 @@ state */ }`) so control always falls back out to the row's own
 remaining code.
 
 
-## Rebuilding a plugin the host may have loaded
+## 18. Rebuilding a plugin the host may have loaded
 
 Never write a new `.clap` over the old file in place (`cp new.so X.clap`,
 `gcc -o X.clap`): a running Slimphonic (or any host) has `X.clap`

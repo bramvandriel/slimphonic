@@ -184,13 +184,21 @@ fn centroid(x: &[f32]) -> f64 {
 }
 
 /// Bram's A/B note (plan 23.1): the Eco raised-cosine pluck sounded
-/// warmer than the physical plectrum on the raw bridge pickup. The Init
+/// warmer than the physical plectrum on the raw bridge pickup. The High
 /// pick's spectral centroid on that pickup (the bridge's radiating
 /// velocity, first 0.5 s of A3 at v100) must sit within 10 % of the Eco
 /// pluck's with the same knobs.
+/// These tests are about the physical exciters: the High tier (Eco is
+/// the Init patch's tier since Bram #2).
+fn high_tier() -> Instrument {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, 1.0);
+    inst
+}
+
 #[test]
 fn the_init_pick_is_as_warm_as_the_eco_pluck() {
-    let inst = Instrument::new();
+    let inst = high_tier();
     let (spec, _) = inst.note_spec(57, 100.0 / 127.0);
     let ExciterSpec::Plectrum(p) = spec.exciter else {
         panic!("Init plays a pick");
@@ -237,7 +245,7 @@ fn the_pick_contact_does_not_chatter() {
 /// Impacts in the first 400 ms of the instrument's own hammer note (A3,
 /// `note_spec`) with *Rest* `rest` and *Bounce rate* `bounce_ms`.
 fn impacts(rest: f64, bounce_ms: f64, velocity: f64) -> usize {
-    let mut inst = Instrument::new();
+    let mut inst = high_tier();
     inst.set_param_now(params::EXCITER, 2.0);
     inst.set_param_now(params::REST, rest);
     inst.set_param_now(params::BOUNCE, bounce_ms);
@@ -279,7 +287,7 @@ fn test_27_the_dulcimer_hammer_bounces() {
 #[test]
 fn each_exciter_sits_near_the_init_level() {
     for kind in 0..params::EXCITER_LABELS.len() {
-        let mut inst = Instrument::new();
+        let mut inst = high_tier();
         inst.set_param_now(params::EXCITER, kind as f64);
         inst.activate(FS, 256);
         inst.note_on(57, 100.0 / 127.0, 0);
@@ -325,7 +333,7 @@ fn autocorrelation_pitch(x: &[f32], guess: f64) -> f64 {
 /// a bowed A3 (sustained, so the pitch is measurable throughout).
 #[test]
 fn test_26_vibrato_during_a_full_bend() {
-    let mut inst = Instrument::new();
+    let mut inst = high_tier();
     for (id, value) in [
         (params::EXCITER, 3.0),
         (params::MECHANICS, 0.0),
@@ -382,7 +390,7 @@ fn test_26_vibrato_during_a_full_bend() {
 /// converges on > 99.9 % of its samples.
 #[test]
 fn test_10_bow_converges_in_the_instrument() {
-    let mut inst = Instrument::new();
+    let mut inst = high_tier();
     inst.set_param_now(params::EXCITER, 3.0);
     inst.set_param_now(params::MECHANICS, 0.0);
     inst.activate(FS, 256);
@@ -415,7 +423,7 @@ fn test_10_bow_converges_in_the_instrument() {
 /// default knobs and exciter `exciter`: (spectral centroid over the first
 /// 0.5 s in Hz, peak in dBFS).
 fn velocity_colour(exciter: f64, velocity: u8) -> (f64, f64) {
-    let mut inst = Instrument::new();
+    let mut inst = high_tier();
     inst.set_param_now(params::EXCITER, exciter);
     inst.set_param_now(params::MECHANICS, 0.0);
     inst.activate(FS, 256);
@@ -477,7 +485,7 @@ fn velocity_brightens_the_note() {
 fn bow_grip_keeps_the_bow_in_tune_and_brighter() {
     use physmod_core::analysis::peak_frequency;
     let cents_at = |grip: f64, knob: f64, speed: f64| {
-        let mut inst = Instrument::new();
+        let mut inst = high_tier();
         inst.set_param_now(params::EXCITER, 3.0);
         inst.set_param_now(params::BOW_GRIP, grip);
         inst.set_param_now(params::BOW_FORCE, knob);

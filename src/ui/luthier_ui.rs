@@ -599,6 +599,8 @@ enum Pills {
     Choice(Name, &'static [&'static str]),
     Toggle(Name, &'static str),
     Selector(Selector),
+    /// A small note shown on the Eco tier only (its room always kept).
+    EcoHint(&'static str),
 }
 
 /// A pill row, per exciter (`None`: left empty for that exciter, its
@@ -674,7 +676,10 @@ const REST_ROW: &[Pills] = &[
     SUSTAIN,
     Pills::Choice(Name::Fixed("Rest"), &["Piano", "Dulcimer"]),
 ];
-const BOW_ROW: &[Pills] = &[DAMPER, SUSTAIN];
+// Eco (the default, Bram #2) bows with the cheap table bow: say so, but
+// never switch the tier on the player.
+const BOW_ROW: &[Pills] = &[DAMPER, SUSTAIN, Pills::EcoHint(BOW_ECO_HINT)];
+const BOW_ECO_HINT: &str = "High bows better";
 
 const PLAY_PANE: Pane = Pane {
     title: "Play",
@@ -1138,6 +1143,7 @@ fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
             n * pill_width(ui, labels) + (n - 1.0) * PILL_SPACING
         }
         Pills::Toggle(_, label) => pill_width(ui, &[label]),
+        Pills::EcoHint(text) => text_width_in(ui, text, egui::TextStyle::Small),
         Pills::Selector(s) => {
             let n = s.most() as f32;
             n * pill_width(ui, &SELECTOR_LABELS[..s.most()])
@@ -1182,6 +1188,16 @@ fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selec
                     Pills::Toggle(name, label) => {
                         if let Some(c) = find(cx.controls, &name.resolve(cx.sel)) {
                             toggle_pill(ui, c, label);
+                        }
+                    }
+                    Pills::EcoHint(text) => {
+                        let eco = find(cx.controls, "Tier").is_some_and(|c| c.value.get() < 0.5);
+                        if eco {
+                            ui.label(egui::RichText::new(text).small().color(BRASS))
+                                .on_hover_text(
+                                    "Eco plays a table bow; the High tier's physical bow \
+                                     (elasto-plastic, both polarisations) sounds better",
+                                );
                         }
                     }
                     Pills::Selector(s) => {
@@ -1443,7 +1459,8 @@ fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>)
 /// What the voices readout's "of n" means, and where it gets tight.
 const VOICE_CAP_TIP: &str = "Voices sounding, of how many of this patch the CPU budget holds at \
      the host's rate. A bowed voice on High costs several plucked ones: at the default budget \
-     it holds 3 at 48 kHz but only 1 at 96 kHz. Raise Budget (Workshop) or pick Eco for more.";
+     on High it holds 3 at 48 kHz but only 1 at 96 kHz. Eco (the default) holds 16 plucked or \
+     bowed voices at 48 kHz, 13 plucked at 96 kHz.";
 
 /// The top strip: tier pills, the Workshop toggle, the voices / budget
 /// readout.
@@ -1669,6 +1686,7 @@ mod tests {
                         match *pills {
                             Pills::Choice(n, _) | Pills::Toggle(n, _) => names.push(n.resolve(sel)),
                             Pills::Selector(s) => names.push(s.count_param().into()),
+                            Pills::EcoHint(_) => {}
                         }
                     }
                 }

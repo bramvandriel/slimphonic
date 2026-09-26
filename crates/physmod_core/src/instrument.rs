@@ -89,6 +89,10 @@ const MIN_COUPLING_M: f64 = 0.08;
 /// top of the force window.
 const BOW_GRIP_SPAN: f64 = 3.0;
 
+/// Eco's output trim (dB): the Init pick measured -10.0 dBFS on Eco
+/// against High's calibrated -12.0 (A3, v100).
+const ECO_OUTPUT_TRIM_DB: f64 = -2.0;
+
 /// The pedal thump's peak force into the body (N) at the default
 /// Mechanics: -30 dB re the Init note (measured, test
 /// `the_pedal_thumps_quietly`).
@@ -607,6 +611,18 @@ impl Instrument {
         })
     }
 
+    /// The output level (dB): the Output knob, and on Eco a trim that
+    /// keeps the Init note where High's is (its cheap pluck, with no second
+    /// polarisation to take a share, peaks 2 dB hotter).
+    fn output_db(&self) -> f64 {
+        let trim = if self.high_tier() {
+            0.0
+        } else {
+            ECO_OUTPUT_TRIM_DB
+        };
+        self.params.get(params::OUTPUT) + trim
+    }
+
     /// How many sympathetic strings are placed.
     pub fn sympathetic_count(&self) -> usize {
         (self.params.get(params::SYMPATHETIC_COUNT).round() as usize).min(MAX_SYMPATHETIC)
@@ -821,7 +837,7 @@ impl Instrument {
             self.log_t60[s] = self.params.get(params::slot_param(params::DAMPING, s)).ln();
             self.brightness[s] = self.params.get(params::slot_param(params::BRIGHTNESS, s));
         }
-        self.gain = db_to_gain(self.params.get(params::OUTPUT));
+        self.gain = db_to_gain(self.output_db());
         self.gain_target = self.gain;
         self.bow_knobs = [
             self.params.get(params::BOW_FORCE),
@@ -1796,7 +1812,7 @@ impl Instrument {
         if (self.bend - self.bend_target).abs() < 1e-9 {
             self.bend = self.bend_target;
         }
-        self.gain_target = db_to_gain(self.params.get(params::OUTPUT));
+        self.gain_target = db_to_gain(self.output_db());
         let t60 = self.log_t60.map(f64::exp);
         // Held bows follow their knobs (the bow ramps each change over
         // 10 ms itself).

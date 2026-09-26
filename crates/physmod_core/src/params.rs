@@ -961,7 +961,7 @@ pub const PARAMS: &[ParamSpec] = &[
         "",
         false,
     ),
-    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 1.0),
+    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 0.0),
     ParamSpec::knob(
         BUDGET,
         "Budget",

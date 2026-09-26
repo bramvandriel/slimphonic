@@ -55,17 +55,21 @@ fn peak(x: &[f32]) -> f64 {
 }
 
 /// Plan 18: the Init patch sits at -12 dBFS peak at velocity 100 (A3,
-/// where it is calibrated; +-1.5 dB).
+/// where it is calibrated; +-1.5 dB), on both tiers.
 #[test]
 fn init_patch_sits_at_minus_12_dbfs() {
-    let mut inst = Instrument::new();
-    inst.activate(FS, 512);
-    inst.note_on(57, V100, 0);
-    let out = render(&mut inst, 48_000);
-    let db = 20.0 * peak(&out).log10();
-    println!("Init A3 v100: peak {db:.2} dBFS");
-    assert!((db + 12.0).abs() <= 1.5, "{db} dBFS");
-    assert!(out.iter().all(|v| v.is_finite()));
+    // Eco is the Init tier (Bram #2); High must sit at the same level.
+    for tier in [0.0, 1.0] {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::TIER, tier);
+        inst.activate(FS, 512);
+        inst.note_on(57, V100, 0);
+        let out = render(&mut inst, 48_000);
+        let db = 20.0 * peak(&out).log10();
+        println!("Init A3 v100, tier {tier}: peak {db:.2} dBFS");
+        assert!((db + 12.0).abs() <= 1.5, "{db} dBFS");
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
 }
 
 /// Bridge-force RMS (dB re 1 N) over a note's first 100 ms, per key.
@@ -94,6 +98,7 @@ fn test_03_voicing_across_the_compass() {
     // `HAMMER_MASS_SLOPE`): pinned there as regression guards.
     for (kind, limit) in [(0.0, 3.0), (1.0, 3.75), (2.0, 4.25), (3.0, 4.0)] {
         let mut inst = Instrument::new();
+        inst.set_param_now(params::TIER, 1.0);
         inst.set_param_now(params::KEY_FOLLOW, 0.0);
         inst.set_param_now(params::EXCITER, kind);
         let name = format!("{:?}", inst.exciter_kind());
@@ -456,10 +461,23 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
     assert!(c48 > c96 && c96 > c192 && c192 >= 1);
     assert!(cap(192_000.0, Some(6_000.0)) > c192);
     assert_eq!(cap(48_000.0, Some(6_000.0)), POLYPHONY);
+    // Eco (the default) bows with the table bow: cheap.
+    let eco_bowed = |rate: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, 3.0);
+        inst.activate(rate, 256);
+        inst.readouts().voice_cap
+    };
+    println!(
+        "Eco bowed voice cap: 48k {}, 96k {}",
+        eco_bowed(48_000.0),
+        eco_bowed(96_000.0)
+    );
     // A bowed High voice is the dear one: the panel's voices tooltip
     // quotes these two.
     let bowed = |rate: f64| {
         let mut inst = Instrument::new();
+        inst.set_param_now(params::TIER, 1.0);
         inst.set_param_now(params::EXCITER, 3.0);
         inst.activate(rate, 256);
         inst.readouts().voice_cap
@@ -469,7 +487,7 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
         bowed(48_000.0),
         bowed(96_000.0)
     );
-    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (3, 1));
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (3, 1), "High");
 }
 
 /// CLAP note addressing (plan 22 queue item 5): with note ids, a
@@ -512,6 +530,7 @@ fn note_offs_and_chokes_address_only_their_notes() {
     // Re-plucking a key stops its previous note (one string per key), and
     // the first note's own note-off then leaves the new one ringing.
     let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, 1.0);
     inst.activate(FS, 256);
     inst.note_on_with(60, 0, Some(1), V100, 0);
     inst.note_on_with(60, 0, Some(2), V100, 100);
@@ -771,6 +790,7 @@ fn test_24_vel_on_hardness_spans_one_and_a_half_decades() {
         other => panic!("{other:?}"),
     };
     let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, 1.0);
     inst.set_param_now(params::EXCITER, 2.0);
     let slider = params::KEY_VEL + 2 * params::kv::HARDNESS as u32 + 1;
     inst.set_key_vel_detached(slider, true);
@@ -796,6 +816,7 @@ fn polarisation_note(
     seconds: f64,
 ) -> (Vec<f32>, Engine) {
     let mut inst = Instrument::new();
+    inst.set_param_now(params::TIER, 1.0);
     inst.set_param_now(params::DAMPING, 12.0);
     inst.set_param_now(params::KEY_FOLLOW, 0.0);
     for &(id, v) in set {

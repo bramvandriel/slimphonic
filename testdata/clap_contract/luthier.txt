@@ -462,15 +462,15 @@ params 153
   #150 id=1203 name="String 3 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
      text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
      text_to_value(text(default)) = 0.4
-  #151 id=1 name="Tier" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Eco" / "High" / "High"
-     text_to_value(text(default)) = 1.0
+  #151 id=1 name="Tier" module="Global" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Eco" / "Eco" / "High"
+     text_to_value(text(default)) = 0.0
   #152 id=20 name="Budget" module="Global" min=300.0 max=6000.0 default=2600.0 flags=0x20 value=2600.0
      text min/default/max: "300 ns" / "2600 ns" / "6000 ns"
      text_to_value(text(default)) = 2600.0
 state_default 1729 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
-    6e223a322c22706172616d73223a7b2230223a302e302c2231223a312e302c22
+    6e223a322c22706172616d73223a7b2230223a302e302c2231223a302e302c22
     32223a302e302c2233223a302e302c2234223a34382e302c2235223a312e302c
     2236223a302e302c2237223a302e352c2238223a302e302c223230223a323630
     302e302c223231223a302e302c22313030223a352e352c22313031223a302e30
@@ -526,7 +526,7 @@ state_default 1729 bytes
     7d
 state_after_first_min_last_max 1731 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
-    6e223a322c22706172616d73223a7b2230223a302e302c2231223a312e302c22
+    6e223a322c22706172616d73223a7b2230223a302e302c2231223a302e302c22
     32223a302e302c2233223a302e302c2234223a34382e302c2235223a312e302c
     2236223a302e302c2237223a302e352c2238223a302e302c223230223a363030
     302e302c223231223a302e302c22313030223a352e352c22313031223a302e30
