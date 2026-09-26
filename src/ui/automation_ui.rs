@@ -301,6 +301,7 @@ fn handle_point_and_curve_interaction(
         max_points: None,
         snap_step,
         min_time_gap: 0.01,
+        linked_end_values: false,
         new_point_id: clip.next_point_id,
     };
     let history = &mut clip.history;
@@ -357,6 +358,9 @@ pub(crate) struct CurveEditRules {
     pub(crate) snap_step: Option<u32>,
     /// The closest a dragged point may come to a neighbor, in curve time.
     pub(crate) min_time_gap: f32,
+    /// Dragging either end point moves the other end's value with it: a
+    /// repeating cycle whose ends differ would jump at every wrap.
+    pub(crate) linked_end_values: bool,
     /// The id a point added this frame gets.
     pub(crate) new_point_id: u64,
 }
@@ -494,7 +498,13 @@ fn edit_curve_points_with(
                 let value = snap_value((mapping.y_to_value)(pos.y), rules.snap_step.is_some());
                 let pin_last = rules.end_times == EndPointTimes::Pinned;
                 move_curve_point(points, point_id, time, value, rules.min_time_gap, pin_last);
-                return index_of(points, point_id).map(|index| CurveEdit::Moved { index });
+                let index = index_of(points, point_id)?;
+                let last = points.len() - 1;
+                if rules.linked_end_values && last > 0 && (index == 0 || index == last) {
+                    let value = points[index].value;
+                    points[last - index].value = value;
+                }
+                return Some(CurveEdit::Moved { index });
             }
         }
         return None;

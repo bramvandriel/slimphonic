@@ -1025,7 +1025,7 @@ mod wummsgeber_hosting_tests {
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        let expected_count = 8 + 3 * wummsgeber_core::MAX_SHAPE_POINTS;
+        let expected_count = 7 + 3 * wummsgeber_core::MAX_SHAPE_POINTS;
         assert_eq!(
             controls.len(),
             expected_count,
@@ -1035,8 +1035,7 @@ mod wummsgeber_hosting_tests {
         );
         for name in [
             "Rate",
-            "Depth",
-            "Output Gain",
+            "Mix",
             "Trigger Mode",
             "Sensitivity",
             "Smooth",
@@ -1052,6 +1051,9 @@ mod wummsgeber_hosting_tests {
                 "expected a {name:?} parameter among {:?}",
                 names
             );
+        }
+        for gone in ["Depth", "Output Gain"] {
+            assert!(!controls.iter().any(|c| c.name == gone), "{gone} is gone");
         }
         // The shape's defaults are the core's own default shape.
         let value = |name: &str| {
@@ -1073,7 +1075,7 @@ mod wummsgeber_hosting_tests {
     }
 
     /// Instantiates the Wummsgeber at 48 kHz with Rate 1/4 (one beat per
-    /// cycle at 120 bpm) and Depth -12 dB, plus a setter for its controls.
+    /// cycle at 120 bpm) and Mix 12 dB, plus a setter for its controls.
     fn hosted() -> Option<(Box<dyn Effect>, Vec<crate::effects::EffectControl>)> {
         let Some(info) = find_wummsgeber() else {
             eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphonic_wummsgeber first)");
@@ -1082,8 +1084,7 @@ mod wummsgeber_hosting_tests {
         let (effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         set(&controls, "Rate", 2.0);
-        set(&controls, "Depth", -12.0);
-        set(&controls, "Output Gain", 0.0);
+        set(&controls, "Mix", 12.0);
         Some((effect, controls))
     }
 
@@ -1130,10 +1131,10 @@ mod wummsgeber_hosting_tests {
         (block[READ_FRAME * 2], read_beats.fract() as f32)
     }
 
-    /// What the core computes for `points` at `phase`, at the same depth.
+    /// What the core computes for `points` at `phase`, at the same Mix.
     fn expected_gain(points: &[(f32, f32, f32)], phase: f32) -> f32 {
         let mut engine = wummsgeber_core::WummsgeberEngine::new();
-        engine.depth_db = -12.0;
+        engine.mix_db = 12.0;
         engine.set_points(points);
         engine.gain_linear_at_phase(phase)
     }
@@ -1163,7 +1164,7 @@ mod wummsgeber_hosting_tests {
         let default = wummsgeber_core::DEFAULT_SHAPE;
         let mut read = |start: f64| {
             let (gain, phase) = gain_at(&mut effect, start);
-            let expected = expected_gain(&default, phase);
+            let expected = expected_gain(default, phase);
             assert!(
                 (gain - expected).abs() < 0.01,
                 "phase {phase}: gain {gain}, expected {expected}"
@@ -1178,6 +1179,22 @@ mod wummsgeber_hosting_tests {
         assert!((on_top - 1.0).abs() < 1e-3, "flat top: {on_top}");
     }
 
+    /// Mix is how deep a level of 0 ducks, as a positive amount: 24 is
+    /// -24 dB, 0 no ducking at all.
+    #[test]
+    fn mix_sets_how_deep_a_zero_level_ducks() {
+        let Some((mut effect, controls)) = hosted() else {
+            return;
+        };
+        set_shape(&controls, &[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
+        for mix in [24.0f32, 0.0] {
+            set(&controls, "Mix", mix);
+            let (gain, _) = gain_at(&mut effect, 1.5);
+            let expected = 10f32.powf(-mix / 20.0);
+            assert!((gain - expected).abs() < 1e-3, "Mix {mix}: gain {gain}");
+        }
+    }
+
     /// The ducking envelope must follow song position and repeat every
     /// cycle.
     #[test]
@@ -1185,8 +1202,14 @@ mod wummsgeber_hosting_tests {
         let Some((mut effect, controls)) = hosted() else {
             return;
         };
-        // Full depth at the cycle start, a straight rise to unity by 70 %.
-        let shape = [(0.0, 0.0, 0.0), (0.7, 100.0, 0.0), (1.0, 100.0, 0.0)];
+        // Full depth at the cycle start, a straight rise to unity by 70 %,
+        // back down at the very end (the ends share one level).
+        let shape = [
+            (0.0, 0.0, 0.0),
+            (0.7, 100.0, 0.0),
+            (0.99, 100.0, 0.0),
+            (1.0, 0.0, 0.0),
+        ];
         set_shape(&controls, &shape);
         let mut read = |start: f64| {
             let (gain, phase) = gain_at(&mut effect, start);

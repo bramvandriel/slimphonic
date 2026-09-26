@@ -22,12 +22,13 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, parse_leading_number, returns_true, write_c_string, Instance, ParamSpec,
+    PluginInfo, PluginParams,
 };
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{
-    cycle_beats_for_rate_index, default_shape_slot, WummsgeberEngine, DEFAULT_SHAPE,
-    MAX_SHAPE_POINTS, MIN_SHAPE_POINTS,
+    cycle_beats_for_rate_index, default_shape_slot, mix_text, WummsgeberEngine, DEFAULT_MIX_DB,
+    DEFAULT_SHAPE, MAX_MIX_DB, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS,
 };
 
 /// How fast `gain_smoother` chases the engine's stepped curve: short
@@ -38,27 +39,28 @@ const GAIN_SMOOTH_MS: f32 = 1.0;
 // Parameters
 
 const PARAM_RATE: u32 = 0;
-const PARAM_DEPTH: u32 = 1;
-const PARAM_OUTPUT_GAIN: u32 = 2;
+/// How deep a level of 0 ducks, stored as a positive dB amount (0 = no
+/// ducking, 40 = -40 dB) so the knob turns right for more.
+const PARAM_MIX: u32 = 1;
 /// 0 = Sync (locked to song position), 1 = Audio (retriggers off the
 /// sidechain input).
-const PARAM_TRIGGER_MODE: u32 = 3;
+const PARAM_TRIGGER_MODE: u32 = 2;
 /// Audio mode only — the level (dBFS) the detector's own smoothed
 /// envelope must cross to fire a new trigger.
-const PARAM_SENSITIVITY: u32 = 4;
+const PARAM_SENSITIVITY: u32 = 3;
 /// Audio mode only: the detector's level-follower smoothing, exposed as
 /// a knob since a fixed detector feels slow on fast material.
-const PARAM_SMOOTH: u32 = 5;
+const PARAM_SMOOTH: u32 = 4;
 /// Audio mode only — the minimum gap between two triggers, so one
 /// transient's own decay ripple can't double-fire.
-const PARAM_RETRIGGER_GUARD: u32 = 6;
+const PARAM_RETRIGGER_GUARD: u32 = 5;
 /// How many of the shape's point slots are live (`MIN_SHAPE_POINTS..=
 /// MAX_SHAPE_POINTS`).
-const PARAM_SHAPE_POINTS: u32 = 7;
+const PARAM_SHAPE_POINTS: u32 = 6;
 /// Point slot `i`'s Time is `PARAM_SHAPE_BASE + 3 * i`, its Level the
 /// next id and its Tension the one after. Slots at or past the live
 /// count are ignored.
-const PARAM_SHAPE_BASE: u32 = 8;
+const PARAM_SHAPE_BASE: u32 = 7;
 const PARAM_COUNT: u32 = PARAM_SHAPE_BASE + 3 * MAX_SHAPE_POINTS as u32;
 
 /// Which field of a point slot a shape param id addresses.
@@ -105,8 +107,7 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
     match id {
         // 0 = 1/1 ... 5 = 1/32 — see `RATE_LABELS` below for display text.
         PARAM_RATE => spec("Rate", 0.0, 5.0, 2.0, true),
-        PARAM_DEPTH => spec("Depth", -40.0, 0.0, -12.0, false),
-        PARAM_OUTPUT_GAIN => spec("Output Gain", -12.0, 12.0, 0.0, false),
+        PARAM_MIX => spec("Mix", 0.0, MAX_MIX_DB as f64, DEFAULT_MIX_DB as f64, false),
         PARAM_TRIGGER_MODE => spec("Trigger Mode", 0.0, 1.0, 0.0, true),
         PARAM_SENSITIVITY => spec("Sensitivity", -40.0, 0.0, -20.0, false),
         PARAM_SMOOTH => spec(
@@ -203,7 +204,8 @@ impl PluginParams for Shared {
                 .get(value.round().clamp(0.0, 5.0) as usize)
                 .map(|s| s.to_string())
                 .unwrap_or_default(),
-            PARAM_DEPTH | PARAM_OUTPUT_GAIN | PARAM_SENSITIVITY => format!("{value:.1} dB"),
+            PARAM_MIX => mix_text(value as f32),
+            PARAM_SENSITIVITY => format!("{value:.1} dB"),
             PARAM_SHAPE_POINTS => format!("{}", value.round()),
             PARAM_TRIGGER_MODE => {
                 if value >= 0.5 {
@@ -223,6 +225,13 @@ impl PluginParams for Shared {
             },
         })
     }
+
+    /// Mix reads "-12 dB" as the amount 12, so "-12", "12" and "-12 dB"
+    /// all land on the same value.
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        let value = parse_leading_number(text.trim())?;
+        Some(if id == PARAM_MIX { value.abs() } else { value })
+    }
 }
 
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
@@ -239,7 +248,7 @@ struct AudioState {
 }
 
 impl AudioState {
-    /// Recomputes the engine's shape/rate/depth/output gain from the
+    /// Recomputes the engine's shape/rate/mix from the
     /// atomics, once per block: the envelope is a pure function of song
     /// position, so per-sample timing isn't needed.
     fn apply_derived_state(&mut self, shared: &Shared) {
@@ -261,8 +270,7 @@ impl AudioState {
             );
         }
         self.engine.set_points(&raw[..count]);
-        self.engine.depth_db = shared.params[PARAM_DEPTH as usize].get();
-        self.engine.output_gain_db = shared.params[PARAM_OUTPUT_GAIN as usize].get();
+        self.engine.mix_db = shared.params[PARAM_MIX as usize].get();
         self.engine.trigger.set_params(
             shared.params[PARAM_SENSITIVITY as usize].get(),
             shared.params[PARAM_SMOOTH as usize].get(),
@@ -485,7 +493,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
 /// Bumped whenever the param list changes: a blob of another layout must
 /// fail cleanly rather than land its values on the wrong params.
-const STATE_VERSION: u32 = 3;
+const STATE_VERSION: u32 = 4;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -699,6 +707,67 @@ mod param_tests {
             .map(|p| (p.time, p.value, p.tension))
             .collect();
         assert_eq!(points, DEFAULT_SHAPE.to_vec());
+    }
+}
+
+#[cfg(test)]
+mod mix_and_state_tests {
+    use super::*;
+
+    /// No gain param any more; Mix is a positive 0..40 dB amount shown
+    /// as the reduction it gives.
+    #[test]
+    fn mix_replaces_depth_and_output_gain() {
+        let names: Vec<String> = (0..PARAM_COUNT)
+            .map(|id| param_spec(id).unwrap().name.to_string())
+            .collect();
+        assert!(!names.iter().any(|n| n == "Output Gain" || n == "Depth"));
+        let mix = param_spec(PARAM_MIX).unwrap();
+        assert_eq!(mix.name, "Mix");
+        assert_eq!((mix.min, mix.max, mix.default), (0.0, 40.0, 12.0));
+        assert_eq!(Shared::value_to_text(PARAM_MIX, 12.0).unwrap(), "-12.0 dB");
+        assert_eq!(Shared::value_to_text(PARAM_MIX, 0.0).unwrap(), "0.0 dB");
+        for text in ["-12", "12", "-12 dB", " -12.0 dB"] {
+            assert_eq!(Shared::text_to_value(PARAM_MIX, text), Some(12.0), "{text}");
+        }
+        assert_eq!(
+            Shared::text_to_value(PARAM_SENSITIVITY, "-20 dB"),
+            Some(-20.0)
+        );
+    }
+
+    /// The engine ducks by exactly `-Mix` dB at level 0.
+    #[test]
+    fn mix_param_reaches_the_engine() {
+        let mut instance = new_instance(std::ptr::null());
+        let (shared, audio) = instance.parts_mut();
+        shared.set_value(PARAM_MIX, 30.0);
+        shared.set_value(PARAM_SHAPE_POINTS, 2.0);
+        shared.set_value(shape_param_id(0, ShapeField::Level), 0.0);
+        audio.apply_derived_state(shared);
+        assert!((audio.engine.reduction_db_at_phase(0.5) + 30.0).abs() < 1e-4);
+    }
+
+    /// Every param survives `clap.state` through the real C ABI.
+    #[test]
+    fn state_round_trips_every_param() {
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let values: Vec<(u32, f64)> = plugin
+            .params()
+            .into_iter()
+            .map(|(id, min, max)| (id, min + (max - min) * ((id % 7) as f64 + 1.0) / 9.0))
+            .collect();
+        plugin.flush_values(&values);
+        let bytes = plugin.save().expect("save");
+        let other = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(other.load(&bytes));
+        for (id, value) in values {
+            let loaded = other.get_value(id).unwrap();
+            assert!(
+                (loaded - value).abs() < 1e-5,
+                "param {id}: {loaded} != {value}"
+            );
+        }
     }
 }
 

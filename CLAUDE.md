@@ -669,14 +669,18 @@ Letters are chronological. **Done** (`plans/done/`):
   a route; the Routing tab; a deletion warning). Deferred: VST3 and
   Master-chain sidechain.
 - **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
-  a free-drawn level curve (2-16 points, `wummsgeber_core::DEFAULT_
-  SHAPE` as the default and Reset), stored as plain params ("Shape
+  a free-drawn level curve (2-16 points), stored as plain params ("Shape
   Points" plus a Time/Level/Tension triple per slot) and edited on the
   cycle view with the automation clip editor's own gesture function
-  (`automation_ui::edit_curve_points`, both ends time-pinned); it
-  replaced the Attack/Hold/Release/Curve knobs. In Audio mode a played-
-  out cycle holds unity until the next hit, since a drawn curve needn't
-  end there. Deferred: multiband.
+  (`automation_ui::edit_curve_points`, both ends time-pinned and sharing
+  one level: `sanitize_shape` and the `linked_end_values` rule, so the
+  wrap never clicks); it replaced the Attack/Hold/Release/Curve knobs.
+  Ten curated shapes (`wummsgeber_core::PRESETS`, the first the default)
+  sit on a thumbnail strip above it, and one Mix knob (0 to -40 dB,
+  stored as a positive amount) sets how deep level 0 ducks. In Audio
+  mode a played-out cycle holds unity until the next hit, and the cycle
+  view draws the sidechain behind the output (`SpectrumTap::
+  with_sidechain`). Deferred: multiband.
 - **T./U. Threading review** — the checklist and the audit; every
   finding fixed except the process-wide VST3 library dedupe (harmless).
 - **Y. Mixer Volume/Pan as plugin parameters** — the addressing change
