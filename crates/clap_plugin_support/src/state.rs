@@ -1,0 +1,203 @@
+//! The params-only `clap.state` format most bundled effects use: a u32
+//! magic, a u32 version, then every parameter in id order as an f64, all
+//! little-endian. A host that tracks params itself never needs it; it is
+//! there for one that doesn't.
+
+use crate::{stream_read_exact, stream_write_all, Instance, PluginParams};
+use clap_abi::{ffi_guard, ClapIStream, ClapOStream, ClapPlugin, ClapPluginState};
+
+/// Writes `params` in the format above.
+///
+/// # Safety
+/// `stream` must be a valid host output stream for the call.
+pub unsafe fn save_f64_params<P: PluginParams>(
+    params: &P,
+    magic: u32,
+    version: u32,
+    stream: *const ClapOStream,
+) -> bool {
+    if !stream_write_all(stream, &magic.to_le_bytes())
+        || !stream_write_all(stream, &version.to_le_bytes())
+    {
+        return false;
+    }
+    for id in 0..P::COUNT {
+        let value = params.value(id).unwrap_or(0.0);
+        if !stream_write_all(stream, &value.to_le_bytes()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reads the format above into `params`. A wrong magic or version is
+/// rejected before anything is applied; a blob cut short keeps the values
+/// read so far and returns `false`.
+///
+/// # Safety
+/// `stream` must be a valid host input stream for the call.
+pub unsafe fn load_f64_params<P: PluginParams>(
+    params: &P,
+    magic: u32,
+    version: u32,
+    stream: *const ClapIStream,
+) -> bool {
+    let mut word = [0u8; 4];
+    if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != magic {
+        return false;
+    }
+    if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != version {
+        return false;
+    }
+    for id in 0..P::COUNT {
+        let mut buf = [0u8; 8];
+        if !stream_read_exact(stream, &mut buf) {
+            return false;
+        }
+        params.set_value(id, f64::from_le_bytes(buf));
+    }
+    true
+}
+
+impl<S: PluginParams, A> Instance<S, A> {
+    /// A `clap.state` in the f64 format above, for a plugin's
+    /// `static STATE_EXT`. Both callbacks touch only the shared state, so
+    /// they are safe alongside `process`.
+    pub const fn f64_state_ext<const MAGIC: u32, const VERSION: u32>() -> ClapPluginState {
+        ClapPluginState {
+            save: Self::f64_state_save::<MAGIC, VERSION>,
+            load: Self::f64_state_load::<MAGIC, VERSION>,
+        }
+    }
+
+    unsafe extern "C" fn f64_state_save<const MAGIC: u32, const VERSION: u32>(
+        plugin: *const ClapPlugin,
+        stream: *const ClapOStream,
+    ) -> bool {
+        ffi_guard(false, || {
+            save_f64_params(Self::shared_of(plugin), MAGIC, VERSION, stream)
+        })
+    }
+
+    unsafe extern "C" fn f64_state_load<const MAGIC: u32, const VERSION: u32>(
+        plugin: *const ClapPlugin,
+        stream: *const ClapIStream,
+    ) -> bool {
+        ffi_guard(false, || {
+            load_f64_params(Self::shared_of(plugin), MAGIC, VERSION, stream)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::test_streams::*;
+    use crate::ParamSpec;
+    use clap_abi::AtomicF32;
+
+    const MAGIC: u32 = 0x5445_5354; // "TEST"
+    const VERSION: u32 = 2;
+
+    struct Params([AtomicF32; 3]);
+
+    impl PluginParams for Params {
+        const COUNT: u32 = 3;
+        fn spec(id: u32) -> Option<ParamSpec> {
+            (id < 3).then(|| ParamSpec::new("P", -10.0, 10.0, 0.0))
+        }
+        fn value(&self, id: u32) -> Option<f64> {
+            self.0.get(id as usize).map(|p| p.get() as f64)
+        }
+        fn set_value(&self, id: u32, value: f64) {
+            if let Some(p) = self.0.get(id as usize) {
+                p.set(value as f32);
+            }
+        }
+    }
+
+    fn params(values: [f32; 3]) -> Params {
+        Params(values.map(AtomicF32::new))
+    }
+
+    fn values(p: &Params) -> [f64; 3] {
+        std::array::from_fn(|i| p.value(i as u32).unwrap())
+    }
+
+    fn save(p: &Params) -> Vec<u8> {
+        let mut sink = Sink {
+            bytes: Vec::new(),
+            chunk: 5,
+            fail_after: None,
+        };
+        let os = ostream(&mut sink);
+        assert!(unsafe { save_f64_params(p, MAGIC, VERSION, &os) });
+        sink.bytes
+    }
+
+    fn load(p: &Params, bytes: Vec<u8>) -> bool {
+        let mut src = Source {
+            bytes,
+            pos: 0,
+            chunk: 3,
+        };
+        let is = istream(&mut src);
+        unsafe { load_f64_params(p, MAGIC, VERSION, &is) }
+    }
+
+    #[test]
+    fn layout_is_magic_version_then_le_f64_per_param() {
+        let bytes = save(&params([1.5, -2.0, 0.25]));
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&MAGIC.to_le_bytes());
+        expected.extend_from_slice(&VERSION.to_le_bytes());
+        for v in [1.5f64, -2.0, 0.25] {
+            expected.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn round_trip_restores_every_value() {
+        let bytes = save(&params([1.5, -2.0, 0.25]));
+        let target = params([0.0; 3]);
+        assert!(load(&target, bytes));
+        assert_eq!(values(&target), [1.5, -2.0, 0.25]);
+    }
+
+    #[test]
+    fn bad_magic_or_version_is_rejected_untouched() {
+        let good = save(&params([1.0, 2.0, 3.0]));
+
+        let mut bad_magic = good.clone();
+        bad_magic[0] ^= 0xff;
+        let target = params([0.0; 3]);
+        assert!(!load(&target, bad_magic));
+        assert_eq!(values(&target), [0.0; 3]);
+
+        let mut bad_version = good;
+        bad_version[4] ^= 0xff;
+        assert!(!load(&target, bad_version));
+        assert_eq!(values(&target), [0.0; 3]);
+    }
+
+    #[test]
+    fn short_blob_fails() {
+        let mut bytes = save(&params([1.0, 2.0, 3.0]));
+        bytes.truncate(bytes.len() - 1);
+        assert!(!load(&params([0.0; 3]), bytes));
+        assert!(!load(&params([0.0; 3]), vec![0x54, 0x53]));
+        assert!(!load(&params([0.0; 3]), Vec::new()));
+    }
+
+    #[test]
+    fn a_failing_stream_fails_the_save() {
+        let mut sink = Sink {
+            bytes: Vec::new(),
+            chunk: 64,
+            fail_after: Some(12),
+        };
+        let os = ostream(&mut sink);
+        assert!(!unsafe { save_f64_params(&params([1.0; 3]), MAGIC, VERSION, &os) });
+    }
+}

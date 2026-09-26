@@ -1,0 +1,92 @@
+//! The plumbing every bundled Rust CLAP plugin used to carry its own copy
+//! of. `clap_abi` stays the raw ABI; this crate is the thin, plugin-side
+//! layer on top of it:
+//!
+//! - [`write_c_string`] and the stream helpers ([`stream_write_all`],
+//!   [`stream_read_exact`]);
+//! - [`Instance`]: the object behind `plugin_data`, split into shared
+//!   state (atomics, every callback) and audio state (one `&mut` at a
+//!   time, by CLAP's threading rules), with the `Sync` argument written
+//!   once;
+//! - [`ParamSpec`] and [`PluginParams`], from which [`Instance::params_ext`]
+//!   builds a whole `clap.params`;
+//! - [`save_f64_params`]/[`load_f64_params`] and
+//!   [`Instance::f64_state_ext`]: magic, version, then one f64 per
+//!   parameter;
+//! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`.
+//!
+//! Every callback here is wrapped in `clap_abi::ffi_guard`, as the
+//! plugins' own are, so a panic never unwinds into the host.
+
+mod entry;
+mod instance;
+mod params;
+mod state;
+mod stream;
+
+pub use clap_abi;
+pub use entry::{
+    descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,
+    returns_true, PluginInfo,
+};
+pub use instance::Instance;
+pub use params::{parse_leading_number, ParamSpec, PluginParams};
+pub use state::{load_f64_params, save_f64_params};
+pub use stream::{stream_read_exact, stream_write_all};
+
+use std::ffi::c_char;
+
+/// Copies `s` into a fixed C buffer, truncated to fit, always
+/// NUL-terminated. An empty buffer is left alone (there is no room even
+/// for the terminator).
+pub fn write_c_string(dst: &mut [c_char], s: &str) {
+    let Some(room) = dst.len().checked_sub(1) else {
+        return;
+    };
+    let bytes = s.as_bytes();
+    let n = bytes.len().min(room);
+    for (d, &b) in dst.iter_mut().zip(&bytes[..n]) {
+        *d = b as c_char;
+    }
+    dst[n] = 0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(buf: &[c_char]) -> String {
+        let end = buf.iter().position(|&c| c == 0).expect("NUL-terminated");
+        buf[..end].iter().map(|&c| c as u8 as char).collect()
+    }
+
+    #[test]
+    fn write_c_string_fits_and_terminates() {
+        let mut buf = [1 as c_char; 8];
+        write_c_string(&mut buf, "Gate");
+        assert_eq!(read(&buf), "Gate");
+        assert_eq!(buf[4], 0);
+    }
+
+    #[test]
+    fn write_c_string_truncates_to_leave_room_for_nul() {
+        let mut buf = [1 as c_char; 4];
+        write_c_string(&mut buf, "Threshold");
+        assert_eq!(read(&buf), "Thr");
+        assert_eq!(buf[3], 0);
+    }
+
+    #[test]
+    fn write_c_string_exact_fit_and_edge_sizes() {
+        let mut buf = [1 as c_char; 5];
+        write_c_string(&mut buf, "abcd");
+        assert_eq!(read(&buf), "abcd");
+
+        let mut one = [1 as c_char; 1];
+        write_c_string(&mut one, "abc");
+        assert_eq!(one[0], 0);
+
+        let mut empty: [c_char; 0] = [];
+        write_c_string(&mut empty, "abc"); // must not panic
+    }
+}

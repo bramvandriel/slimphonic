@@ -48,6 +48,7 @@ jobs:
           workspaces: |
             crates/biquad
             crates/clap_abi
+            crates/clap_plugin_support
             crates/clap_test_host
             crates/compressor
             crates/curve
