@@ -1606,10 +1606,17 @@ impl AudioEngine {
     }
 
     /// Rebuilds the stream at a new buffer size (`None` = device default);
-    /// tracks, effects and transport are `Arc`-shared and untouched.
+    /// tracks, effects and transport are `Arc`-shared and untouched. If
+    /// the new stream can't be built, falls back to one at the old size.
     pub fn set_buffer_size(&mut self, frames: Option<u32>) -> Result<(), String> {
         let rate = self.sample_rate;
-        self.rebuild_stream(rate, frames)?;
+        let old_frames = self.buffer_size_frames;
+        if let Err(e) = self.rebuild_stream(rate, frames) {
+            if frames != old_frames {
+                let _ = self.rebuild_stream(rate, old_frames);
+            }
+            return Err(e);
+        }
         self.buffer_size_frames = frames;
         Ok(())
     }
@@ -1649,7 +1656,11 @@ impl AudioEngine {
     }
 
     /// Re-queries the default device and recreates only the `cpal::Stream`.
+    /// The old stream is dropped first (which joins its callback thread):
+    /// two live streams would run two `mix_callback`s at once, breaking the
+    /// single-writer rule on `playhead_samples` and the dropout counts.
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
+        self.stream = None;
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -1992,6 +2003,12 @@ fn build_stream(
     );
 
     let mut scratch = CallbackScratch::new(out_channels, sample_rate);
+    // A rebuilt stream continues the transport; it isn't a fresh Play or a
+    // Stop reset, so it keeps every automation override.
+    scratch.routing.continue_transport(
+        playing.load(Ordering::Acquire),
+        reset_generation.load(Ordering::Acquire),
+    );
     let mut consecutive_panics = 0u32;
     let mut priority_tid_sent = false;
     // Priority escalation happens on the helper thread; here it's one
@@ -2365,6 +2382,14 @@ impl RoutingScratch {
             last_reset_generation: 0,
             was_playing: false,
         }
+    }
+
+    /// Seeds the transport state the previous block would have seen, so
+    /// the first block of a new stream doesn't read the current `playing`/
+    /// `reset_generation` as a fresh Play or a Stop reset.
+    fn continue_transport(&mut self, playing: bool, reset_generation: u64) {
+        self.was_playing = playing;
+        self.last_reset_generation = reset_generation;
     }
 
     /// Sizes every field to `n` tracks (a no-op while the count is
@@ -5703,6 +5728,43 @@ mod bus_routing_tests {
         harness.playing.store(true, Ordering::Relaxed);
         harness.render_block();
         assert!((track.output_gain() - automated_volume()).abs() < 0.01);
+    }
+
+    /// A stream rebuild (buffer size change, watchdog) hands the callback a
+    /// fresh `RoutingScratch`; seeded as `build_stream` does, it continues
+    /// the transport rather than reading as a fresh Play, so an override
+    /// survives. Unseeded, the same rebuild would end it.
+    #[test]
+    fn a_stream_rebuild_keeps_user_overrides() {
+        let (track, harness) = volume_automated_harness();
+        harness.reset_generation.fetch_add(1, Ordering::Release); // an earlier Stop
+        harness.render_block();
+        track.set_output_gain(30.0);
+        crate::parameters::record_control_touch(&track.volume_control);
+        let _ = crate::parameters::take_pending_touch();
+        harness.render_block();
+        assert_eq!(track.output_gain(), 30.0);
+
+        let rebuild = |seeded: bool| {
+            let mut fresh = RoutingScratch::new();
+            if seeded {
+                fresh.continue_transport(
+                    harness.playing.load(Ordering::Acquire),
+                    harness.reset_generation.load(Ordering::Acquire),
+                );
+            }
+            *harness.routing_scratch.lock_ignore_poison() = fresh;
+            harness.render_block();
+        };
+        rebuild(true);
+        assert_eq!(track.output_gain(), 30.0, "kept across a rebuild");
+        assert!(track.volume_control.is_automation_overridden());
+
+        rebuild(false);
+        assert!(
+            !track.volume_control.is_automation_overridden(),
+            "an unseeded scratch reads as a fresh Play"
+        );
     }
 
     /// A drag held across the loop wrap stays the user's through it, and
