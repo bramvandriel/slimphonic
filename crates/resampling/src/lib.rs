@@ -111,35 +111,121 @@ pub fn cubic_interpolate<S: PlaybackSource + ?Sized>(
     ((c3 * t + c2) * t + c1) * t + c0
 }
 
-/// `sin(pi*x) / (pi*x)`, with the removable singularity at `x == 0`
-/// handled explicitly (`sinc(0) == 1`).
-#[inline]
-fn sinc(x: f32) -> f32 {
-    if x.abs() < 1e-6 {
-        1.0
-    } else {
-        let px = std::f32::consts::PI * x;
-        px.sin() / px
-    }
+/// The widest `half_width` the sinc kernel supports (its taps live in a
+/// fixed array, so computing them never allocates).
+pub const MAX_SINC_HALF_WIDTH: usize = 16;
+
+/// Entries in the Blackman lookup table over `x = |d| / half_width` in
+/// `[0, 1]`, read with linear interpolation. The window's curvature is
+/// small, so the interpolation error stays below 1e-6.
+const BLACKMAN_TABLE_LEN: usize = 1024;
+
+/// A Blackman window at `x` in `[-1, 1]`.
+fn blackman_exact(x: f64) -> f64 {
+    0.42 + 0.5 * (std::f64::consts::PI * x).cos() + 0.08 * (2.0 * std::f64::consts::PI * x).cos()
+}
+
+fn blackman_table() -> &'static [f32; BLACKMAN_TABLE_LEN + 1] {
+    static TABLE: std::sync::OnceLock<[f32; BLACKMAN_TABLE_LEN + 1]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0.0f32; BLACKMAN_TABLE_LEN + 1];
+        for (i, entry) in table.iter_mut().enumerate() {
+            *entry = blackman_exact(i as f64 / BLACKMAN_TABLE_LEN as f64) as f32;
+        }
+        table
+    })
 }
 
 /// A continuous Blackman window at distance `d` from the kernel center
-/// over `[-half_width, half_width]`; `0.0` outside.
+/// over `[-half_width, half_width]`, from the lookup table; `0.0` outside.
 #[inline]
 fn blackman(d: f32, half_width: f32) -> f32 {
-    if d.abs() > half_width {
+    let x = d.abs() / half_width;
+    if x > 1.0 {
         return 0.0;
     }
-    let x = d / half_width; // -1..=1
-    0.42 + 0.5 * (std::f32::consts::PI * x).cos() + 0.08 * (2.0 * std::f32::consts::PI * x).cos()
+    let pos = x * BLACKMAN_TABLE_LEN as f32;
+    let i = (pos as usize).min(BLACKMAN_TABLE_LEN - 1);
+    let frac = pos - i as f32;
+    let table = blackman_table();
+    table[i] + (table[i + 1] - table[i]) * frac
+}
+
+/// One output sample's sinc kernel: the weights of the source samples
+/// `first..first + len`, already normalized to sum to 1 (unity DC gain
+/// despite the finite window and cutoff scaling). Computed once and
+/// applied to every channel.
+struct SincTaps {
+    first: i64,
+    len: usize,
+    weights: [f32; 2 * MAX_SINC_HALF_WIDTH],
+}
+
+impl SincTaps {
+    /// The kernel at `pos`. The taps sit at consecutive distances
+    /// `d = k - frac`, so `sin(pi * c * d)` steps by a fixed angle: one
+    /// `sin`/`cos` pair for the first tap and one for the step, then the
+    /// angle-addition recurrence (in `f64`, so 32 steps don't drift),
+    /// instead of a `sin` per tap.
+    #[inline]
+    fn new(pos: f64, cutoff_scale: f32, half_width: usize) -> Self {
+        let half_width = half_width.clamp(1, MAX_SINC_HALF_WIDTH);
+        let cutoff_scale = cutoff_scale.clamp(f32::EPSILON, 1.0);
+        let half_width_f = half_width as f32;
+        let i0 = pos.floor() as i64;
+        let center_frac = pos - i0 as f64;
+        let lo = -(half_width as i64) + 1;
+        let len = 2 * half_width;
+        let c = cutoff_scale as f64;
+        let pi_c = std::f64::consts::PI * c;
+        let first_d = lo as f64 - center_frac;
+        let (mut sin_a, mut cos_a) = (pi_c * first_d).sin_cos();
+        let (sin_step, cos_step) = pi_c.sin_cos();
+        let mut weights = [0.0f32; 2 * MAX_SINC_HALF_WIDTH];
+        let mut sum = 0.0f32;
+        for (k, weight) in weights.iter_mut().enumerate().take(len) {
+            let d = first_d + k as f64;
+            let x = c * d;
+            let sinc = if x.abs() < 1e-6 {
+                1.0
+            } else {
+                sin_a / (std::f64::consts::PI * x)
+            };
+            let w = cutoff_scale * sinc as f32 * blackman(d as f32, half_width_f);
+            *weight = w;
+            sum += w;
+            let next_sin = sin_a * cos_step + cos_a * sin_step;
+            cos_a = cos_a * cos_step - sin_a * sin_step;
+            sin_a = next_sin;
+        }
+        if sum.abs() > 1e-9 {
+            for weight in weights.iter_mut().take(len) {
+                *weight /= sum;
+            }
+        } else {
+            weights[..len].fill(0.0);
+        }
+        Self {
+            first: i0 + lo,
+            len,
+            weights,
+        }
+    }
+
+    #[inline]
+    fn apply<S: PlaybackSource + ?Sized>(&self, source: &S, release_anchor: Option<i64>) -> f32 {
+        let mut acc = 0.0f32;
+        for (k, &w) in self.weights[..self.len].iter().enumerate() {
+            acc += source.read(self.first + k as i64, release_anchor) * w;
+        }
+        acc
+    }
 }
 
 /// Band-limited windowed-sinc interpolation at `pos`. `cutoff_scale` is
 /// the cutoff relative to the source's Nyquist: `1.0` at or below the
 /// original rate, `1.0 / playback_ratio` when pitching up. `half_width`
-/// trades CPU for a sharper cutoff. Recomputes the kernel per output
-/// sample; a polyphase table would be the optimization for many live
-/// voices.
+/// (at most `MAX_SINC_HALF_WIDTH`) trades CPU for a sharper cutoff.
 pub fn sinc_interpolate<S: PlaybackSource + ?Sized>(
     source: &S,
     pos: f64,
@@ -147,23 +233,64 @@ pub fn sinc_interpolate<S: PlaybackSource + ?Sized>(
     half_width: usize,
     release_anchor: Option<i64>,
 ) -> f32 {
+    SincTaps::new(pos, cutoff_scale, half_width).apply(source, release_anchor)
+}
+
+/// [`sinc_interpolate`] for a stereo pair read at the same position: the
+/// kernel is computed once for both channels.
+pub fn sinc_interpolate_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+    left: &L,
+    right: &R,
+    pos: f64,
+    cutoff_scale: f32,
+    half_width: usize,
+    release_anchor: Option<i64>,
+) -> (f32, f32) {
+    let taps = SincTaps::new(pos, cutoff_scale, half_width);
+    (
+        taps.apply(left, release_anchor),
+        taps.apply(right, release_anchor),
+    )
+}
+
+/// The previous `sinc_interpolate` (a `sin` per tap, an exact Blackman
+/// window), kept as the reference the optimized kernel is tested against.
+#[cfg(test)]
+fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
+    source: &S,
+    pos: f64,
+    cutoff_scale: f32,
+    half_width: usize,
+    release_anchor: Option<i64>,
+) -> f32 {
+    fn sinc(x: f32) -> f32 {
+        if x.abs() < 1e-6 {
+            1.0
+        } else {
+            let px = std::f32::consts::PI * x;
+            px.sin() / px
+        }
+    }
+    fn blackman_ref(d: f32, half_width: f32) -> f32 {
+        if d.abs() > half_width {
+            return 0.0;
+        }
+        let x = d / half_width;
+        0.42 + 0.5 * (std::f32::consts::PI * x).cos()
+            + 0.08 * (2.0 * std::f32::consts::PI * x).cos()
+    }
     let cutoff_scale = cutoff_scale.clamp(f32::EPSILON, 1.0);
     let half_width_f = half_width as f32;
     let i0 = pos.floor() as i64;
     let center_frac = (pos - i0 as f64) as f32;
-
     let mut acc = 0.0f32;
     let mut weight_sum = 0.0f32;
-    let lo = -(half_width as i64) + 1;
-    let hi = half_width as i64;
-    for k in lo..=hi {
-        let d = k as f32 - center_frac; // distance from this tap to `pos`, in source samples
-        let w = cutoff_scale * sinc(cutoff_scale * d) * blackman(d, half_width_f);
+    for k in -(half_width as i64) + 1..=half_width as i64 {
+        let d = k as f32 - center_frac;
+        let w = cutoff_scale * sinc(cutoff_scale * d) * blackman_ref(d, half_width_f);
         acc += source.read(i0 + k, release_anchor) * w;
         weight_sum += w;
     }
-    // Normalize by the realized weight sum so DC gain stays at unity
-    // despite the finite window and cutoff scaling.
     if weight_sum.abs() > 1e-9 {
         acc / weight_sum
     } else {
@@ -486,20 +613,34 @@ impl Voice {
             if self.is_finished(left.len()) {
                 break;
             }
-            let raw_l = Self::read_at(
-                left,
-                self.playhead,
-                quality,
-                cutoff_scale,
-                self.release_started_at,
-            );
-            let raw_r = Self::read_at(
-                right,
-                self.playhead,
-                quality,
-                cutoff_scale,
-                self.release_started_at,
-            );
+            let (raw_l, raw_r) = if quality == InterpolationQuality::Sinc {
+                // One kernel for both channels.
+                sinc_interpolate_stereo(
+                    left,
+                    right,
+                    self.playhead,
+                    cutoff_scale,
+                    8,
+                    self.release_started_at,
+                )
+            } else {
+                (
+                    Self::read_at(
+                        left,
+                        self.playhead,
+                        quality,
+                        cutoff_scale,
+                        self.release_started_at,
+                    ),
+                    Self::read_at(
+                        right,
+                        self.playhead,
+                        quality,
+                        cutoff_scale,
+                        self.release_started_at,
+                    ),
+                )
+            };
             let env = self.envelope.advance();
             out_l[i] += raw_l * env * self.gain;
             out_r[i] += raw_r * env * self.gain;
@@ -836,6 +977,79 @@ mod tests {
                 src[i]
             );
         }
+    }
+
+    /// Step 5.4: the optimized kernel (recurrence, window table, shared
+    /// stereo weights) matches the old per-tap `sin` version within 1e-5
+    /// over random positions, cutoffs and half-widths.
+    #[test]
+    fn the_optimized_sinc_matches_the_reference_within_1e_5() {
+        let mut seed = 0x2545_F491u32;
+        let mut rand = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let left: Vec<f32> = (0..4096).map(|_| rand() * 2.0 - 1.0).collect();
+        let right: Vec<f32> = (0..4096).map(|_| rand() * 2.0 - 1.0).collect();
+        let mut max_diff = 0.0f32;
+        for _ in 0..20_000 {
+            let pos = 20.0 + rand() as f64 * 4000.0;
+            // Ratios from 1 (no pitch-up) to 8 octaves-ish of pitch-up.
+            let cutoff = if rand() < 0.2 {
+                1.0
+            } else {
+                0.05 + rand() * 0.95
+            };
+            let half_width = [4, 8, 12, 16][(rand() * 3.999) as usize];
+            let reference_l = sinc_interpolate_reference(&left[..], pos, cutoff, half_width, None);
+            let reference_r = sinc_interpolate_reference(&right[..], pos, cutoff, half_width, None);
+            let mono = sinc_interpolate(&left[..], pos, cutoff, half_width, None);
+            let (l, r) =
+                sinc_interpolate_stereo(&left[..], &right[..], pos, cutoff, half_width, None);
+            for diff in [mono - reference_l, l - reference_l, r - reference_r] {
+                max_diff = max_diff.max(diff.abs());
+            }
+        }
+        assert!(max_diff <= 1e-5, "max difference {max_diff}");
+    }
+
+    /// Step 5.4's before/after timing: one stereo voice's 512-frame block
+    /// at a pitch-up ratio, the old way (the reference, twice: once per
+    /// channel) and the new (`sinc_interpolate_stereo`). Run by hand:
+    /// `cargo test --release sinc_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture"]
+    fn sinc_timing() {
+        let left: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.01).sin()).collect();
+        let right: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.013).cos()).collect();
+        let ratio = 1.37f64;
+        let cutoff = (1.0 / ratio) as f32;
+        let blocks = 2000;
+        let time = |f: &mut dyn FnMut(f64) -> (f32, f32)| {
+            let start = std::time::Instant::now();
+            let mut sink = 0.0f32;
+            for block in 0..blocks {
+                let mut pos = 16.0 + (block % 50) as f64 * 512.0;
+                for _ in 0..512 {
+                    let (l, r) = f(pos);
+                    sink += l + r;
+                    pos += ratio;
+                }
+            }
+            std::hint::black_box(sink);
+            start.elapsed().as_secs_f64() * 1e6 / blocks as f64
+        };
+        let old = time(&mut |pos| {
+            (
+                sinc_interpolate_reference(&left[..], pos, cutoff, 8, None),
+                sinc_interpolate_reference(&right[..], pos, cutoff, 8, None),
+            )
+        });
+        let new =
+            time(&mut |pos| sinc_interpolate_stereo(&left[..], &right[..], pos, cutoff, 8, None));
+        println!("[bench] sinc, one stereo voice, 512 frames: old {old:.1} µs, new {new:.1} µs");
     }
 
     #[test]
