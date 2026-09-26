@@ -162,10 +162,17 @@ fn measure(mut current: Subject, mut baseline: Option<Subject>, compare: bool) -
 }
 
 /// An effect in a one-slot chain, fed `noise`; `moving` wiggles every
-/// control each block.
-fn effect_subject(path: &Path, moving: bool) -> Subject<'static> {
+/// control each block. `preset` sets named controls once, up front.
+fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
     let info = plugin_info(path);
     let (effect, controls) = instantiate(&info, 48_000, FRAMES, None).expect("effect loads");
+    for &(name, value) in preset {
+        let c = controls
+            .iter()
+            .find(|c| c.name == name)
+            .expect("preset control exists");
+        c.value.set(value);
+    }
     let source = EffectSource::Clap {
         path: info.path.clone(),
         plugin_id: info.plugin_id.clone(),
@@ -302,10 +309,15 @@ fn bench_clap_host() {
     for (dir, file) in effects {
         let name = file.trim_end_matches(".clap");
         for (label, moving) in [("still", false), ("moving", true)] {
-            let m = pair(dir, file, &|p| effect_subject(p, moving));
+            let m = pair(dir, file, &|p| effect_subject(p, moving, &[]));
             report(name, label, &m);
         }
     }
+    // Saturation's Custom curve has its own per-block cost, off by default.
+    let m = pair("slimphonic_saturation", "saturation.clap", &|p| {
+        effect_subject(p, false, &[("Custom Curve", 1.0)])
+    });
+    report("saturation", "custom", &m);
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     for (label, moving) in [("still", false), ("moving", true)] {
         let m = pair(dir, file, &|p| synth_subject(p, moving));

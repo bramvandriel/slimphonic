@@ -95,9 +95,18 @@ struct Shared {
     custom_tension: AtomicF32,
     custom_point_value: [AtomicF32; CUSTOM_CURVE_POINT_COUNT],
     custom_point_kind: [AtomicF32; CUSTOM_CURVE_POINT_COUNT],
+    /// Bumped (after the store) by every Custom tension/point change, so the
+    /// audio thread re-samples the curve only when it actually changed.
+    custom_curve_generation: AtomicU32,
 }
 
 impl Shared {
+    /// Release pairs with the audio thread's Acquire load: seeing the new
+    /// generation implies seeing the value stored just before it.
+    fn bump_custom_curve_generation(&self) {
+        self.custom_curve_generation.fetch_add(1, Ordering::Release);
+    }
+
     fn apply_param_value(&self, id: u32, value: f64) {
         match id {
             PARAM_CHARACTER => self.character.set(value as f32),
@@ -109,13 +118,17 @@ impl Shared {
             PARAM_PUNISH => self.punish.set(value as f32),
             PARAM_OVERSAMPLING => self.oversampling.set(value as f32),
             PARAM_CUSTOM_ENABLED => self.custom_enabled.set(value as f32),
-            PARAM_CUSTOM_TENSION => self.custom_tension.set(value as f32),
+            PARAM_CUSTOM_TENSION => {
+                self.custom_tension.set(value as f32);
+                self.bump_custom_curve_generation();
+            }
             _ if (PARAM_CUSTOM_POINT_VALUE_BASE
                 ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
                 .contains(&id) =>
             {
                 self.custom_point_value[(id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize]
                     .set(value as f32);
+                self.bump_custom_curve_generation();
             }
             _ if (PARAM_CUSTOM_POINT_KIND_BASE
                 ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
@@ -123,6 +136,7 @@ impl Shared {
             {
                 self.custom_point_kind[(id - PARAM_CUSTOM_POINT_KIND_BASE) as usize]
                     .set(value as f32);
+                self.bump_custom_curve_generation();
             }
             _ => {}
         }
@@ -166,6 +180,12 @@ struct AudioState {
     /// Which curve `left`/`right` wrap, so a switch (and its allocation)
     /// only happens on an actual change.
     current_curve_kind: CurveKind,
+    /// The `custom_curve_generation` the Custom shaper was last built from;
+    /// `None` while it holds its fresh default (after activate or a switch).
+    built_custom_generation: Option<u32>,
+    /// How many times `process_block` re-sampled the Custom curve.
+    #[cfg(test)]
+    custom_rebuilds: u32,
 
     drive_smoother: OnePoleSmoother,
     output_smoother: OnePoleSmoother,
@@ -186,6 +206,7 @@ impl AudioState {
         self.left = SaturationChannel::new(sr, kind);
         self.right = SaturationChannel::new(sr, kind);
         self.current_curve_kind = kind;
+        self.built_custom_generation = None;
         self.drive_smoother = OnePoleSmoother::new(shared.drive_db.get(), DRIVE_SMOOTH_MS, sr);
         self.output_smoother = OnePoleSmoother::new(shared.output_db.get(), OUTPUT_SMOOTH_MS, sr);
         self.mix_smoother = OnePoleSmoother::new(
@@ -226,10 +247,12 @@ impl AudioState {
             self.left.curve.switch_to(desired_kind);
             self.right.curve.switch_to(desired_kind);
             self.current_curve_kind = desired_kind;
+            self.built_custom_generation = None;
         }
         let is_crush = character == Character::Crush && !custom_enabled;
 
-        if custom_enabled {
+        let generation = shared.custom_curve_generation.load(Ordering::Acquire);
+        if custom_enabled && self.built_custom_generation != Some(generation) {
             let values: [f32; CUSTOM_CURVE_POINT_COUNT] =
                 std::array::from_fn(|i| shared.custom_point_value[i].get());
             let kinds: [bool; CUSTOM_CURVE_POINT_COUNT] =
@@ -238,6 +261,11 @@ impl AudioState {
             let points = dsp::build_custom_points(&values, &kinds, tension);
             self.left.curve.rebuild_custom(&points);
             self.right.curve.rebuild_custom(&points);
+            self.built_custom_generation = Some(generation);
+            #[cfg(test)]
+            {
+                self.custom_rebuilds += 1;
+            }
         }
 
         let punish = shared.punish.get() >= 0.5;
@@ -390,12 +418,16 @@ impl PluginInstance {
                     AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
                 }),
                 custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
+                custom_curve_generation: AtomicU32::new(0),
             },
             audio: UnsafeCell::new(AudioState {
                 sample_rate: sample_rate as f64,
                 left: SaturationChannel::new(sample_rate, default_kind),
                 right: SaturationChannel::new(sample_rate, default_kind),
                 current_curve_kind: default_kind,
+                built_custom_generation: None,
+                #[cfg(test)]
+                custom_rebuilds: 0,
                 drive_smoother: OnePoleSmoother::new(
                     DEFAULT_DRIVE_DB as f32,
                     DRIVE_SMOOTH_MS,
@@ -425,6 +457,10 @@ impl PluginInstance {
 
     fn param_value(&self, id: u32) -> Option<f64> {
         self.shared.param_value(id)
+    }
+
+    fn custom_rebuilds(&mut self) -> u32 {
+        self.audio.get_mut().custom_rebuilds
     }
 
     fn current_latency_samples(&self) -> u32 {
@@ -1111,6 +1147,72 @@ mod tests {
         let mut out_r = vec![0.0f32; n];
         inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
         (out_l, out_r)
+    }
+
+    #[test]
+    fn custom_curve_is_rebuilt_only_when_a_curve_param_changes() {
+        let mut inst = instance_with_params(48_000.0, &[(PARAM_CUSTOM_ENABLED, 1.0)]);
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        assert_eq!(inst.custom_rebuilds(), 1, "first block builds the curve");
+        for _ in 0..10 {
+            run_sine(&mut inst, 200.0, 48_000.0, 256);
+        }
+        assert_eq!(
+            inst.custom_rebuilds(),
+            1,
+            "unchanged blocks must not rebuild"
+        );
+
+        // A non-curve param leaves the curve alone.
+        inst.apply_param_value(PARAM_DRIVE_DB, 12.0);
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        assert_eq!(inst.custom_rebuilds(), 1);
+
+        inst.apply_param_value(PARAM_CUSTOM_TENSION, 0.5);
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        assert_eq!(inst.custom_rebuilds(), 2);
+        inst.apply_param_value(PARAM_CUSTOM_POINT_VALUE_BASE + 2, 0.9);
+        inst.apply_param_value(PARAM_CUSTOM_POINT_KIND_BASE + 3, 1.0);
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        assert_eq!(inst.custom_rebuilds(), 3, "several changes, one rebuild");
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        assert_eq!(inst.custom_rebuilds(), 3);
+
+        // Leaving and re-entering Custom starts a fresh shaper, which must be
+        // rebuilt even though no curve param changed.
+        inst.apply_param_value(PARAM_CUSTOM_ENABLED, 0.0);
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        inst.apply_param_value(PARAM_CUSTOM_ENABLED, 1.0);
+        run_sine(&mut inst, 200.0, 48_000.0, 256);
+        assert_eq!(inst.custom_rebuilds(), 4);
+    }
+
+    #[test]
+    fn custom_curve_output_matches_rebuilding_every_block() {
+        // Skipping unchanged rebuilds must not change the sound. The reference
+        // re-applies the same tension before every block, which forces the
+        // old rebuild-every-block behavior; both see identical input.
+        let params = [
+            (PARAM_CUSTOM_ENABLED, 1.0),
+            (PARAM_DRIVE_DB, 9.0),
+            (PARAM_CUSTOM_TENSION, -0.4),
+            (PARAM_CUSTOM_POINT_VALUE_BASE + 1, 0.6),
+        ];
+        let mut skipping = instance_with_params(48_000.0, &params);
+        let mut reference = instance_with_params(48_000.0, &params);
+        for block in 0..20 {
+            reference.apply_param_value(PARAM_CUSTOM_TENSION, -0.4);
+            if block == 10 {
+                for inst in [&mut skipping, &mut reference] {
+                    inst.apply_param_value(PARAM_CUSTOM_POINT_VALUE_BASE + 4, 0.2);
+                }
+            }
+            let (a, _) = run_sine(&mut skipping, 200.0, 48_000.0, 512);
+            let (b, _) = run_sine(&mut reference, 200.0, 48_000.0, 512);
+            assert_eq!(a, b, "block {block}");
+        }
+        assert_eq!(skipping.custom_rebuilds(), 2);
+        assert_eq!(reference.custom_rebuilds(), 20);
     }
 
     #[test]
