@@ -205,7 +205,8 @@ const PLUGIN_KNOB_FILL: Option<egui::Color32> = Some(egui::Color32::BLACK);
 /// raw position is re-seeded mid-step from the control whenever the two
 /// disagree (a project load, automation, the plugin's own GUI), which
 /// can't happen mid-drag since the control then holds this knob's own
-/// last write. `draw`'s only job is to paint the knob and update `raw`
+/// last write. Returns the response with the control's value before and
+/// its stepped value after the knob, for `commit_control_edit`. `draw`'s only job is to paint the knob and update `raw`
 /// (drag/scroll/double-click/typed entry) via whichever of `knob_ui`/
 /// `pan_knob_ui` the caller wants -- pulled out so every caller gets the
 /// floor-to-a-whole-step guarantee once, rather than needing its own
@@ -222,9 +223,10 @@ fn stepped_knob_control(
     id: egui::Id,
     control: &effects::EffectControl,
     draw: impl FnOnce(&mut egui::Ui, &mut f32, f32, f32) -> egui::Response,
-) -> egui::Response {
+) -> (egui::Response, f32, f32) {
     let raw_id = id.with("stepped_raw");
-    let value = stepped_value(control.value.get(), control.min(), control.max());
+    let current = control.value.get();
+    let value = stepped_value(current, control.min(), control.max());
     let mut raw: f32 = ui
         .memory(|m| m.data.get_temp(raw_id))
         .unwrap_or_else(|| stepped_raw_for(value));
@@ -235,10 +237,38 @@ fn stepped_knob_control(
     let resp = draw(ui, &mut raw, control.min(), top);
     raw = raw.clamp(control.min(), top);
     ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
-    control
-        .value
-        .set(stepped_value(raw, control.min(), control.max()));
-    resp
+    (
+        resp,
+        current,
+        stepped_value(raw, control.min(), control.max()),
+    )
+}
+
+/// Lands a widget's edit of `control` (`before` is the value the widget
+/// read, `after` what it holds now): a drag's start marks it
+/// user-controlled, an edit goes through `parameters::apply_user_edit`
+/// (latch, then write, then touch), and a drag's end releases it. Without
+/// an edit, a differing `after` (a stepped knob flooring a fractional
+/// value) is written plainly, with no latch; an equal one isn't written,
+/// so an idle widget can't put back a value automation replaced since
+/// the widget read it.
+pub(crate) fn commit_control_edit(
+    control: &effects::EffectControl,
+    resp: &egui::Response,
+    before: f32,
+    after: f32,
+) {
+    if resp.drag_started() {
+        control.set_user_controlled(true);
+    }
+    if resp.changed() {
+        parameters::apply_user_edit(control, after);
+    } else if after != before {
+        control.value.set(after);
+    }
+    if resp.drag_stopped() {
+        control.set_user_controlled(false);
+    }
 }
 
 /// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
@@ -258,7 +288,7 @@ pub(crate) fn knob_control_ui(
     // off `Visuals` rather than needing an extra parameter threaded
     // through every one of this function's own call sites.
     let ring_accent = Some(ui.visuals().selection.bg_fill);
-    let resp = if format.is_stepped() {
+    let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             knob_ui(
                 ui,
@@ -274,7 +304,8 @@ pub(crate) fn knob_control_ui(
             )
         })
     } else {
-        let mut v = control.value.get();
+        let before = control.value.get();
+        let mut v = before;
         let resp = knob_ui(
             ui,
             id,
@@ -287,20 +318,12 @@ pub(crate) fn knob_control_ui(
             PLUGIN_KNOB_FILL,
             ring_accent,
         );
-        control.value.set(v);
-        resp
+        (resp, before, v)
     };
-    if resp.changed() {
-        parameters::record_control_touch(control);
-    }
-    // A manual edit wins over automation for the rest of the pass
-    // (`record_control_touch` latches it); both drag edges latch too, so a
-    // drag held across a loop wrap still owns the new pass.
-    if resp.drag_started() {
-        control.set_user_controlled(true);
-    } else if resp.drag_stopped() {
-        control.set_user_controlled(false);
-    }
+    // A manual edit wins over automation for the rest of the pass; both
+    // drag edges latch too, so a drag held across a loop wrap still owns
+    // the new pass.
+    commit_control_edit(control, &resp, before, after);
     resp
 }
 
@@ -317,7 +340,7 @@ pub(crate) fn pan_knob_control_ui(
     format: KnobFormat,
 ) -> egui::Response {
     let ring_accent = ui.visuals().selection.bg_fill;
-    let resp = if format.is_stepped() {
+    let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             pan_knob_ui(
                 ui,
@@ -333,7 +356,8 @@ pub(crate) fn pan_knob_control_ui(
             )
         })
     } else {
-        let mut v = control.value.get();
+        let before = control.value.get();
+        let mut v = before;
         let resp = pan_knob_ui(
             ui,
             id,
@@ -346,17 +370,9 @@ pub(crate) fn pan_knob_control_ui(
             PLUGIN_KNOB_FILL,
             ring_accent,
         );
-        control.value.set(v);
-        resp
+        (resp, before, v)
     };
-    if resp.changed() {
-        parameters::record_control_touch(control);
-    }
-    if resp.drag_started() {
-        control.set_user_controlled(true);
-    } else if resp.drag_stopped() {
-        control.set_user_controlled(false);
-    }
+    commit_control_edit(control, &resp, before, after);
     resp
 }
 
@@ -384,6 +400,53 @@ mod stepped_knob_tests {
             stepped_value(0.2, min, max),
             1.0,
             "below the range clamps up"
+        );
+    }
+
+    /// An idle knob writes nothing and latches nothing: a smooth knob
+    /// leaves the control alone (so it can't put back a value automation
+    /// just replaced), and a stepped one only floors a fractional value.
+    #[test]
+    fn an_idle_knob_neither_writes_nor_latches() {
+        let control = |value: f32| {
+            effects::EffectControl::new(
+                "P".to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(value)),
+                1.0,
+                5.0,
+                1.0,
+            )
+        };
+        let smooth = control(2.25);
+        let stepped = control(3.2);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                knob_control_ui(
+                    ui,
+                    egui::Id::new("smooth"),
+                    &smooth,
+                    KnobSize::L,
+                    KnobFormat::Raw {
+                        decimals: 2,
+                        suffix: "",
+                    },
+                );
+                knob_control_ui(
+                    ui,
+                    egui::Id::new("stepped"),
+                    &stepped,
+                    KnobSize::L,
+                    KnobFormat::Steps { suffix: "" },
+                );
+            });
+        });
+        assert_eq!(smooth.value.get(), 2.25);
+        assert!(!smooth.is_automation_overridden());
+        assert_eq!(stepped.value.get(), 3.0, "floored to a whole step");
+        assert!(
+            !stepped.is_automation_overridden(),
+            "flooring isn't a user edit"
         );
     }
 
@@ -2535,8 +2598,7 @@ pub(crate) fn pill_row_ordered(
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         for &(value, label) in pills {
             if pill_button(ui, label, current == value as i32).clicked() {
-                parameters::record_control_touch(control);
-                control.value.set(value as f32);
+                parameters::apply_user_edit(control, value as f32);
             }
         }
     });
@@ -2640,11 +2702,18 @@ fn nested_knob_control(
     let desired = egui::vec2(KnobSize::L.px() * width_factor, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(outer_label);
-        let mut outer_v = outer_control.value.get();
-        let mut inner_v = inner_control.value.get();
-        if reverse_inner {
-            inner_v = inner_control.min() + inner_control.max() - inner_v;
-        }
+        let mirror = |v: f32| {
+            if reverse_inner {
+                inner_control.min() + inner_control.max() - v
+            } else {
+                v
+            }
+        };
+        let outer_before = outer_control.value.get();
+        let inner_before = inner_control.value.get();
+        let mut outer_v = outer_before;
+        let inner_start = mirror(inner_before);
+        let mut inner_v = inner_start;
         let (outer_resp, inner_resp) = nested_knob_ui(
             ui,
             egui::Id::new(outer_salt),
@@ -2663,32 +2732,18 @@ fn nested_knob_control(
             percent_of_control(inner_control),
             ui.visuals().selection.bg_fill,
         );
-        if outer_resp.changed() {
-            parameters::record_control_touch(outer_control);
-        }
-        if inner_resp.changed() {
-            parameters::record_control_touch(inner_control);
-        }
-        // See `labeled_knob_control_sized`; before `on_hover_text` consumes
-        // each response.
-        if outer_resp.drag_started() {
-            outer_control.set_user_controlled(true);
-        } else if outer_resp.drag_stopped() {
-            outer_control.set_user_controlled(false);
-        }
-        if inner_resp.drag_started() {
-            inner_control.set_user_controlled(true);
-        } else if inner_resp.drag_stopped() {
-            inner_control.set_user_controlled(false);
-        }
+        // Before `on_hover_text` consumes each response.
+        commit_control_edit(outer_control, &outer_resp, outer_before, outer_v);
+        // Untouched, the inner value isn't mirrored back: the round trip
+        // isn't exact in floating point.
+        let inner_after = if inner_v == inner_start {
+            inner_before
+        } else {
+            mirror(inner_v)
+        };
+        commit_control_edit(inner_control, &inner_resp, inner_before, inner_after);
         outer_resp.on_hover_text(outer_label);
         inner_resp.on_hover_text(inner_label);
-        outer_control.value.set(outer_v);
-        inner_control.value.set(if reverse_inner {
-            inner_control.min() + inner_control.max() - inner_v
-        } else {
-            inner_v
-        });
     });
 }
 

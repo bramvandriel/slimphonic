@@ -660,12 +660,14 @@ impl SlimphonicApp {
                                             None,
                                         );
                                         if pan_response.changed() {
+                                            // Latched before the write; see
+                                            // `parameters::apply_user_edit`.
+                                            track.track.pan_control.latch_automation_override();
+                                            pan_param.set(pan_value);
                                             parameters::record_resolved_touch(
                                                 pan_param.id,
                                                 pan_param.display_name.clone(),
                                             );
-                                            pan_param.set(pan_value);
-                                            track.track.pan_control.latch_automation_override();
                                         }
                                         // A manual edit wins over automation for the pass.
                                         if pan_response.drag_started() {
@@ -696,12 +698,14 @@ impl SlimphonicApp {
                                             None,
                                         );
                                         if volume_response.changed() {
+                                            // Latched before the write; see
+                                            // `parameters::apply_user_edit`.
+                                            track.track.volume_control.latch_automation_override();
+                                            volume_param.set(volume_value);
                                             parameters::record_resolved_touch(
                                                 volume_param.id,
                                                 volume_param.display_name.clone(),
                                             );
-                                            volume_param.set(volume_value);
-                                            track.track.volume_control.latch_automation_override();
                                         }
                                         if volume_response.drag_started() {
                                             track.track.set_volume_user_controlled(true);

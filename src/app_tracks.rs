@@ -1100,9 +1100,10 @@ impl SlimphonicApp {
                 match &track.slot {
                     InstrumentSlot::Clap(handle) => {
                         let eps = epsilon(&handle.controls);
-                        track
-                            .track
-                            .with_clap_main_thread(|main| main.adopt_plugin_param_value(index, eps))
+                        let control = &handle.controls[index];
+                        track.track.with_clap_main_thread(|main| {
+                            main.adopt_plugin_param_value(index, eps, control)
+                        })
                     }
                     InstrumentSlot::Vst3(handle) => {
                         let eps = epsilon(&handle.controls);
@@ -1122,7 +1123,10 @@ impl SlimphonicApp {
                             .and_then(|g| g.adopt_plugin_param_value(index, eps))
                     })
                 } else {
-                    slot.with_clap_main_thread(|main| main.adopt_plugin_param_value(index, eps))
+                    let control = &slot.controls[index];
+                    slot.with_clap_main_thread(|main| {
+                        main.adopt_plugin_param_value(index, eps, control)
+                    })
                 }
             }
         }
@@ -1145,8 +1149,7 @@ impl SlimphonicApp {
     }
 
     /// The plugin moved a control itself (its own GUI): surface it like a
-    /// knob drag, including the automation override for the rest of the
-    /// pass.
+    /// knob drag. The adoption already latched the automation override.
     fn record_plugin_param_touch(&self, target: &ParamPollTarget, index: usize) {
         let (id, name) = match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
@@ -1156,7 +1159,6 @@ impl SlimphonicApp {
                     InstrumentSlot::Vst3(handle) => &handle.controls[index],
                     InstrumentSlot::Empty => return,
                 };
-                control.latch_automation_override();
                 let control_name = &control.name;
                 (
                     parameters::ParameterId::PluginParam(
@@ -1168,7 +1170,6 @@ impl SlimphonicApp {
             }
             ParamPollOwner::TrackEffect { track_index, slot } => {
                 let track = &self.tracks[*track_index];
-                slot.controls[index].latch_automation_override();
                 (
                     parameters::ParameterId::PluginParam(
                         parameters::ParameterOwner::TrackEffect(track.id, slot.id),
@@ -1180,19 +1181,16 @@ impl SlimphonicApp {
                     ),
                 )
             }
-            ParamPollOwner::MasterEffect { slot } => {
-                slot.controls[index].latch_automation_override();
-                (
-                    parameters::ParameterId::PluginParam(
-                        parameters::ParameterOwner::MasterEffect(slot.id),
-                        index,
-                    ),
-                    format!(
-                        "Master — {} — {}",
-                        slot.display_name, slot.controls[index].name
-                    ),
-                )
-            }
+            ParamPollOwner::MasterEffect { slot } => (
+                parameters::ParameterId::PluginParam(
+                    parameters::ParameterOwner::MasterEffect(slot.id),
+                    index,
+                ),
+                format!(
+                    "Master — {} — {}",
+                    slot.display_name, slot.controls[index].name
+                ),
+            ),
         };
         parameters::record_resolved_touch(id, name);
     }

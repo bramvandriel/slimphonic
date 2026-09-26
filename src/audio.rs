@@ -5700,8 +5700,7 @@ mod bus_routing_tests {
 
         // A scroll or typed value (a plain widget edit, no drag) latches
         // too; Stop then Play hands it back.
-        track.set_output_gain(30.0);
-        crate::parameters::record_control_touch(&track.volume_control);
+        crate::parameters::apply_user_edit(&track.volume_control, 30.0);
         let _ = crate::parameters::take_pending_touch();
         for _ in 0..5 {
             harness.render_block();
@@ -5739,8 +5738,7 @@ mod bus_routing_tests {
         let (track, harness) = volume_automated_harness();
         harness.reset_generation.fetch_add(1, Ordering::Release); // an earlier Stop
         harness.render_block();
-        track.set_output_gain(30.0);
-        crate::parameters::record_control_touch(&track.volume_control);
+        crate::parameters::apply_user_edit(&track.volume_control, 30.0);
         let _ = crate::parameters::take_pending_touch();
         harness.render_block();
         assert_eq!(track.output_gain(), 30.0);

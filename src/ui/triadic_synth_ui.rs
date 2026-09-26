@@ -292,8 +292,7 @@ struct SaveDraft {
 /// longer the mechanism this button uses.
 fn reset_to_init(handle: &Arc<ClapInstrumentHandle>) {
     for control in &handle.controls {
-        control.value.set(control.default());
-        parameters::record_control_touch(control);
+        parameters::apply_user_edit(control, control.default());
     }
 }
 
@@ -1202,8 +1201,7 @@ fn mod_contents(
                         .on_hover_text("Connect to mod wheel of midi keyboard")
                         .clicked()
                         {
-                            parameters::record_control_touch(mod_wheel);
-                            mod_wheel.value.set(if on { 0.0 } else { 1.0 });
+                            parameters::apply_user_edit(mod_wheel, if on { 0.0 } else { 1.0 });
                         }
                     } else {
                         ui.add_space(PILL_HEIGHT + MOD_GRID_SPACING.y);
@@ -1246,8 +1244,7 @@ fn mod_type_grid(ui: &mut egui::Ui, control: &effects::EffectControl, salt: impl
                 for (col, label) in chunk.iter().enumerate() {
                     let i = row * 2 + col;
                     if neutral_pill(ui, label, current == i as i32, MOD_PILL_WIDTH).clicked() {
-                        parameters::record_control_touch(control);
-                        control.value.set(i as f32);
+                        parameters::apply_user_edit(control, i as f32);
                     }
                 }
                 ui.end_row();
@@ -1271,8 +1268,7 @@ fn wide_pill_row(
         ui.spacing_mut().item_spacing.x = spacing;
         for (i, label) in labels.iter().enumerate() {
             if neutral_pill(ui, label, current == i as i32, PILL_WIDTH).clicked() {
-                parameters::record_control_touch(control);
-                control.value.set(i as f32);
+                parameters::apply_user_edit(control, i as f32);
             }
         }
     });

@@ -2048,7 +2048,10 @@ unsafe fn flush_pending_param_changes(
 /// atomic still equals `last_sent`). The atomic takes `live` by
 /// compare-exchange from the value just checked, then `last_sent` does,
 /// so the next block doesn't send the old value back. Returns the adopted
-/// value.
+/// value. `control` is the host control holding the atomic; its
+/// automation override is latched before the exchange (see
+/// `EffectControl::latched_for`), so automation can't overwrite the
+/// adopted value before the latch lands.
 ///
 /// Races with the audio half, which reads the atomic and writes
 /// `last_sent` every block:
@@ -2063,17 +2066,17 @@ unsafe fn flush_pending_param_changes(
 ///   within a frame or two. Accepted rather than guarded against.
 fn adopt_plugin_param_value(
     live: f32,
-    param_atomics: &[Arc<AtomicF32>],
+    control: &EffectControl,
     last_sent: &[AtomicF32],
     index: usize,
     epsilon: f32,
 ) -> Option<f32> {
     let sent = last_sent.get(index)?.get();
-    let current = param_atomics[index].get();
+    let current = control.value.get();
     if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }
-    param_atomics[index].compare_exchange(current, live).ok()?;
+    control.latched_for(|| control.value.compare_exchange(current, live).ok())?;
     last_sent[index].set(live);
     Some(live)
 }
@@ -2601,11 +2604,17 @@ impl ClapMainThread {
         self.core.live_param_value(index)
     }
 
-    /// Reads param `index` from the plugin and adopts it if the plugin
-    /// changed it on its own; see the free function of the same name.
-    pub fn adopt_plugin_param_value(&self, index: usize, epsilon: f32) -> Option<f32> {
+    /// Reads param `index` from the plugin and adopts it into `control`
+    /// (the host control for that param) if the plugin changed it on its
+    /// own; see the free function of the same name.
+    pub fn adopt_plugin_param_value(
+        &self,
+        index: usize,
+        epsilon: f32,
+        control: &EffectControl,
+    ) -> Option<f32> {
         let live = self.live_param_value(index)?;
-        adopt_plugin_param_value(live, &self.param_atomics, &self.last_sent, index, epsilon)
+        adopt_plugin_param_value(live, control, &self.last_sent, index, epsilon)
     }
 
     /// The next param to read back for a plugin that reported its own
@@ -4988,7 +4997,7 @@ mod plugin_param_drift_tests {
         assert_eq!(
             clap.main_thread_mut()
                 .unwrap()
-                .adopt_plugin_param_value(1, 0.1),
+                .adopt_plugin_param_value(1, 0.1, &controls[1]),
             None,
             "nothing changed yet"
         );
@@ -5006,17 +5015,21 @@ mod plugin_param_drift_tests {
         let adopted = clap
             .main_thread_mut()
             .unwrap()
-            .adopt_plugin_param_value(1, 0.1)
+            .adopt_plugin_param_value(1, 0.1, &controls[1])
             .expect("the change should be adopted");
         assert!((adopted - target).abs() < 1.0);
         assert!(
             (controls[1].value.get() - target).abs() < 1.0,
             "the shared control follows"
         );
+        assert!(
+            controls[1].is_automation_overridden(),
+            "latched, like a knob edit"
+        );
         assert_eq!(
             clap.main_thread_mut()
                 .unwrap()
-                .adopt_plugin_param_value(1, 0.1),
+                .adopt_plugin_param_value(1, 0.1, &controls[1]),
             None,
             "adopted only once"
         );
@@ -5042,10 +5055,14 @@ mod plugin_param_drift_tests {
         assert_eq!(
             clap.main_thread_mut()
                 .unwrap()
-                .adopt_plugin_param_value(1, 0.1),
+                .adopt_plugin_param_value(1, 0.1, &controls[1]),
             None
         );
         assert_eq!(controls[1].value.get(), 3000.0);
+        assert!(
+            !controls[1].is_automation_overridden(),
+            "a declined adoption takes its latch back"
+        );
     }
 
     #[test]

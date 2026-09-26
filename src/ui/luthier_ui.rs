@@ -657,8 +657,7 @@ fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         for (i, label) in labels.iter().enumerate() {
             if pill_button_sized(ui, label, current == i as i32, width).clicked() {
-                crate::parameters::record_control_touch(control);
-                control.value.set(i as f32);
+                crate::parameters::apply_user_edit(control, i as f32);
             }
         }
     });
@@ -669,8 +668,7 @@ fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&
 fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str) {
     let on = control.value.get() >= 0.5;
     if pill_button_sized(ui, label, on, pill_width(ui, &[label])).clicked() {
-        crate::parameters::record_control_touch(control);
-        control.value.set(if on { 0.0 } else { 1.0 });
+        crate::parameters::apply_user_edit(control, if on { 0.0 } else { 1.0 });
     }
 }
 
@@ -847,16 +845,14 @@ fn key_vel_slider(
             .unwrap_or(shown);
         let v = kv_dragged(start, resp.drag_delta().x, bar.width());
         ui.memory_mut(|m| m.data.insert_temp(drag_id, v));
-        control.value.set(v);
-        crate::parameters::record_control_touch(control);
+        crate::parameters::apply_user_edit(control, v);
     }
     if resp.drag_stopped() {
         control.set_user_controlled(false);
     }
     if resp.double_clicked() && detached {
         if let Some(r) = readout {
-            control.value.set(r.key_vel_share[k]);
-            crate::parameters::record_control_touch(control);
+            crate::parameters::apply_user_edit(control, r.key_vel_share[k]);
         }
     }
 

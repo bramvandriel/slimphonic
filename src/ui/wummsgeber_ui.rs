@@ -302,8 +302,7 @@ fn draw_trigger_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
                     let sync = pill_button_sized(ui, TRIGGER_LABELS[0], !audio_mode, width)
                         .on_hover_text("Duck on every Rate period, locked to the song");
                     if sync.clicked() {
-                        parameters::record_control_touch(ctrl);
-                        ctrl.value.set(0.0);
+                        parameters::apply_user_edit(ctrl, 0.0);
                     }
                     let audio = pill_button_sized(ui, TRIGGER_LABELS[1], audio_mode, width)
                         .on_hover_text(
@@ -311,8 +310,7 @@ fn draw_trigger_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
                              track's own input, if none is set)",
                         );
                     if audio.clicked() {
-                        parameters::record_control_touch(ctrl);
-                        ctrl.value.set(1.0);
+                        parameters::apply_user_edit(ctrl, 1.0);
                     }
                 });
             }

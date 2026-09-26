@@ -262,6 +262,21 @@ impl EffectControl {
             .store(crate::automation_override::current(), Ordering::Relaxed);
     }
 
+    /// Latches the override for a user edit that `write` (a compare-
+    /// exchange) may still decline: latched first, so an automation pass
+    /// can't land between the write and the latch, and put back if `write`
+    /// declines. Main thread only, like every latch.
+    pub fn latched_for<T>(&self, write: impl FnOnce() -> Option<T>) -> Option<T> {
+        let previous = self
+            .override_epoch
+            .swap(crate::automation_override::current(), Ordering::Relaxed);
+        let written = write();
+        if written.is_none() {
+            self.override_epoch.store(previous, Ordering::Relaxed);
+        }
+        written
+    }
+
     /// Whether automation currently leaves this control alone: a drag in
     /// progress, or a touch earlier in this pass.
     pub fn is_automation_overridden(&self) -> bool {
@@ -1210,6 +1225,52 @@ mod sidechain_tests {
         }
         let after = crate::alloc_tracking::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated calls with a stable block size — the reused sidechain_scratch buffer should never need to grow again after the first call");
+    }
+}
+
+#[cfg(test)]
+mod user_edit_tests {
+    use super::*;
+
+    fn control() -> EffectControl {
+        EffectControl::new(
+            "Gain".to_string(),
+            Arc::new(AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.5,
+        )
+    }
+
+    #[test]
+    fn apply_user_edit_latches_writes_and_records_the_touch() {
+        let control = control();
+        let _ = crate::parameters::take_pending_touch();
+        crate::parameters::apply_user_edit(&control, 0.8);
+        assert_eq!(control.value.get(), 0.8);
+        assert!(control.is_automation_overridden());
+        assert!(crate::parameters::take_pending_touch().is_some());
+    }
+
+    #[test]
+    fn latched_for_keeps_the_latch_only_when_the_write_lands() {
+        let control = control();
+        assert_eq!(control.latched_for(|| None::<()>), None);
+        assert!(
+            !control.is_automation_overridden(),
+            "a declined write takes the latch back"
+        );
+        assert_eq!(
+            control.latched_for(|| {
+                assert!(
+                    control.is_automation_overridden(),
+                    "latched before the write"
+                );
+                Some(1)
+            }),
+            Some(1)
+        );
+        assert!(control.is_automation_overridden());
     }
 }
 

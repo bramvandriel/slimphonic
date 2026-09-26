@@ -2049,6 +2049,10 @@ mod host_object_tests {
         assert_eq!(adopted, Some(0.7));
         assert_eq!(controls[0].value.get(), 0.7);
         assert_eq!(last_sent[0].get(), 0.7);
+        assert!(
+            controls[0].is_automation_overridden(),
+            "an adopted plugin-side change is a user edit"
+        );
     }
 
     #[test]
@@ -2067,6 +2071,7 @@ mod host_object_tests {
             "the pending local value must survive untouched"
         );
         assert_eq!(last_sent[0].get(), 0.3);
+        assert!(!controls[0].is_automation_overridden());
     }
 
     #[test]
@@ -2506,9 +2511,8 @@ impl Vst3Gui {
                 }
                 PendingComponentEditKind::Perform(value) => {
                     let v = value as f32;
-                    self.controls[index].value.set(v);
+                    crate::parameters::apply_user_edit(&self.controls[index], v);
                     self.last_synced[index] = v;
-                    crate::parameters::record_control_touch(&self.controls[index]);
                 }
                 PendingComponentEditKind::Restart(_) => unreachable!(),
             }
@@ -3094,6 +3098,8 @@ fn last_sent_for(values: &[f32]) -> Arc<[AtomicF32]> {
 /// next block (the atomic still equals `last_sent`). The atomic takes
 /// `live` by compare-exchange from the value just checked, then
 /// `last_sent` does, so the next block doesn't send the old value back.
+/// The control's automation override is latched before the exchange (see
+/// `EffectControl::latched_for`).
 ///
 /// Races with the audio half, which reads the atomic and writes
 /// `last_sent` every block:
@@ -3113,12 +3119,12 @@ fn adopt_plugin_param_value(
     epsilon: f32,
 ) -> Option<f32> {
     let sent = last_sent.get(index)?.get();
-    let atomic = &controls.get(index)?.value;
-    let current = atomic.get();
+    let control = controls.get(index)?;
+    let current = control.value.get();
     if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }
-    atomic.compare_exchange(current, live).ok()?;
+    control.latched_for(|| control.value.compare_exchange(current, live).ok())?;
     last_sent[index].set(live);
     Some(live)
 }

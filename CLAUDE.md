@@ -333,8 +333,10 @@ mechanism (see `plans/D.Automation.md` for the full design):
   in the Mixer, a bundled plugin panel or the generic slider panel —
   plus a VST3 editor's begin/performEdit (`EffectControl::
   set_user_controlled` on both drag edges, `parameters::
-  record_control_touch` on every change); (b) a change in a plugin's
-  own native GUI, adopted by `poll_plugin_params`; (c) a live CC or
+  apply_user_edit` on every change, which latches *before* writing the
+  value so an automation pass in between can't win); (b) a change in a
+  plugin's own native GUI, adopted by `poll_plugin_params` (latched
+  before its compare-exchange, `EffectControl::latched_for`); (c) a live CC or
   pitch bend from a hardware controller (`TrackHandle::control_change`/
   `pitch_bend`), which silences that track's clip-bound lane on the same
   CC number (or pitch bend) — only clip-bound automation can collide

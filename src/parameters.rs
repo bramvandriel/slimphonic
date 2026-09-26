@@ -235,11 +235,21 @@ thread_local! {
     static PENDING_TOUCH: std::cell::RefCell<Option<PendingTouch>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Called by a widget the frame its control's value actually changed
-/// (a drag, a scroll, a typed value). Last write wins. Also latches the
-/// control's automation override: the user's value outlasts the gesture.
-pub(crate) fn record_control_touch(control: &effects::EffectControl) {
+/// A user edit of `control` (a widget drag, scroll, click or typed value;
+/// a VST3 editor's `performEdit`): latches the automation override, so the
+/// user's value outlasts the gesture, then writes `value`, then records
+/// the touch. Latched first: an automation pass landing between a write
+/// and a later latch would overwrite a one-shot edit.
+pub(crate) fn apply_user_edit(control: &effects::EffectControl, value: f32) {
     control.latch_automation_override();
+    control.value.set(value);
+    record_control_touch(control);
+}
+
+/// Records `control` as the last-touched parameter. Last write wins.
+/// Doesn't latch the override; a value write goes through
+/// `apply_user_edit`.
+pub(crate) fn record_control_touch(control: &effects::EffectControl) {
     PENDING_TOUCH.with(|cell| {
         *cell.borrow_mut() = Some(PendingTouch::Control(
             Arc::downgrade(&control.value),

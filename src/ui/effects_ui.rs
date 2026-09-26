@@ -12,8 +12,9 @@ use eframe::egui;
 
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup, right_aligned_knob,
-    wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
+    commit_control_edit, draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup,
+    right_aligned_knob, wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    PILL_HEIGHT,
 };
 use crate::clap_host::ClapMenuItem;
 use crate::{
@@ -649,19 +650,10 @@ fn draw_vst3_instrument_panel(
         for control in &handle.controls {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
-                let mut value = control.value.get();
+                let before = control.value.get();
+                let mut value = before;
                 let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-                if resp.changed() {
-                    parameters::record_control_touch(control);
-                    control.value.set(value);
-                }
-                // See `ui/widgets.rs`'s `labeled_knob_control_sized` for
-                // why this exists.
-                if resp.drag_started() {
-                    control.set_user_controlled(true);
-                } else if resp.drag_stopped() {
-                    control.set_user_controlled(false);
-                }
+                commit_control_edit(control, &resp, before, value);
             });
         }
     });
@@ -747,19 +739,10 @@ fn draw_generic_instrument_panel(
             }
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&control.name).truncate());
-                let mut value = control.value.get();
+                let before = control.value.get();
+                let mut value = before;
                 let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-                if resp.changed() {
-                    parameters::record_control_touch(control);
-                    control.value.set(value);
-                }
-                // See `ui/widgets.rs`'s `labeled_knob_control_sized` for
-                // why this exists.
-                if resp.drag_started() {
-                    control.set_user_controlled(true);
-                } else if resp.drag_stopped() {
-                    control.set_user_controlled(false);
-                }
+                commit_control_edit(control, &resp, before, value);
             });
         }
     });
@@ -907,12 +890,12 @@ fn draw_osc_control(
                     .on_hover_text(name)
                     .clicked()
                 {
-                    parameters::record_control_touch(waveform_control);
-                    waveform_control.value.set(val as f32);
+                    parameters::apply_user_edit(waveform_control, val as f32);
                 }
             }
         });
-        let mut lvl = level_control.value.get();
+        let level_before = level_control.value.get();
+        let mut lvl = level_before;
         let level_resp = knob_ui(
             ui,
             egui::Id::new((salt, "osclvl", osc_num)),
@@ -925,18 +908,9 @@ fn draw_osc_control(
             Some(egui::Color32::BLACK),
             Some(ui.visuals().selection.bg_fill),
         );
-        if level_resp.changed() {
-            parameters::record_control_touch(level_control);
-        }
-        // See `labeled_knob_control_sized`; before `on_hover_text` consumes
-        // the response.
-        if level_resp.drag_started() {
-            level_control.set_user_controlled(true);
-        } else if level_resp.drag_stopped() {
-            level_control.set_user_controlled(false);
-        }
+        // Before `on_hover_text` consumes the response.
+        commit_control_edit(level_control, &level_resp, level_before, lvl);
         level_resp.on_hover_text("Level");
-        level_control.value.set(lvl);
     });
 }
 
@@ -1157,18 +1131,10 @@ fn draw_effect_editor_window(
                             for (index, control) in slot.controls.iter().enumerate() {
                                 let row = ui.horizontal(|ui| {
                                     ui.add(egui::Label::new(&control.name).truncate());
-                                    let mut value = control.value.get();
+                                    let before = control.value.get();
+                                    let mut value = before;
                                     let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-                                    if resp.changed() {
-                                        parameters::record_control_touch(control);
-                                        control.value.set(value);
-                                    }
-                                // See `labeled_knob_control_sized`.
-                                    if resp.drag_started() {
-                                        control.set_user_controlled(true);
-                                    } else if resp.drag_stopped() {
-                                        control.set_user_controlled(false);
-                                    }
+                                    commit_control_edit(control, &resp, before, value);
                                 });
                                 // `clap.context-menu`: right-click for the
                                 // plugin's per-parameter actions. `index` maps
