@@ -80,6 +80,10 @@ const READOUT_ROW_HEIGHT: f32 = 50.0;
 /// (see `FREQ_ZONES`).
 const ZONE_PILL_HEIGHT: f32 = 14.0;
 const ZONE_PILL_GAP: f32 = 3.0;
+/// The zone names' size, and how far the faux-bold second pass is
+/// shifted (see `draw_graph`).
+const ZONE_FONT_SIZE: f32 = 10.0;
+const ZONE_FAUX_BOLD_OFFSET: f32 = 0.6;
 /// A band's token diameter, and the selected band's.
 const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
@@ -886,12 +890,16 @@ fn draw_graph(
     // Zone names as floating pills along the top edge, each spanning its
     // own range less a gap so neighbours never touch: indicative only, so
     // no boundary lines; the bottom axis keeps the frequency labels.
+    // Bright text on the dark pill (black on it was near invisible), and
+    // bold: egui's bundled fonts have no bold face, so each name is drawn
+    // twice, a fraction of a pixel apart.
+    let zone_text_color = visuals.strong_text_color();
     for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
         let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
         let galley = painter.layout_no_wrap(
             name.to_string(),
-            egui::FontId::proportional(9.0),
-            egui::Color32::BLACK,
+            egui::FontId::proportional(ZONE_FONT_SIZE),
+            zone_text_color,
         );
         let pill = egui::Rect::from_min_max(
             egui::pos2(freq_to_x(low, rect) + ZONE_PILL_GAP, rect.top() + 4.0),
@@ -910,10 +918,12 @@ fn draw_graph(
             ZONE_PILL_HEIGHT / 2.0,
             egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
         );
+        let text_pos = pill.center() - galley.size() / 2.0;
+        painter.galley(text_pos, galley.clone(), zone_text_color);
         painter.galley(
-            pill.center() - galley.size() / 2.0,
+            text_pos + egui::vec2(ZONE_FAUX_BOLD_OFFSET, 0.0),
             galley,
-            egui::Color32::BLACK,
+            zone_text_color,
         );
     }
     // The 0dB line reads as the graph's own horizon — every other gain
