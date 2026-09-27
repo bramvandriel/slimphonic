@@ -1751,8 +1751,9 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
 /// A tempo change mid-note used to leave the note stuck on: its end
 /// sample was recomputed each block from the live tempo, so a big
 /// tempo increase moved the end behind the playhead. The deadline is
-/// now frozen at onset time: the note must neither release early after
-/// the change nor stay stuck; it releases at its original deadline.
+/// now frozen at onset time and rescaled together with the playhead on a
+/// tempo change (`begin_block`): the note neither releases early nor
+/// stays stuck; it releases on its own end beat.
 #[test]
 fn tempo_change_mid_note_does_not_leave_it_stuck_on() {
     let on = Arc::new(Mutex::new(Vec::new()));
@@ -1792,21 +1793,84 @@ fn tempo_change_mid_note_does_not_leave_it_stuck_on() {
         "note should still be sounding at this point, under the original tempo"
     );
 
-    // 20 -> 300bpm: a live recompute would put the end at 9_600, behind
-    // the playhead.
+    // 20 -> 300bpm: the playhead (beat 0.69) is rescaled to 6_656 and
+    // the deadline (beat 1) to 9_600.
     harness.tempo_bpm.set(300f32);
 
-    // Still short of the frozen deadline: no release yet.
+    // Still short of the end beat: no release yet.
     for _ in 0..5 {
         harness.render_block();
     }
-    assert!(off.lock_ignore_poison().is_empty(), "note should not release early just because tempo changed -- its own due-at was frozen at trigger time, not re-derived from the new tempo");
+    assert!(
+        off.lock_ignore_poison().is_empty(),
+        "note should not release early just because tempo changed"
+    );
 
-    // Advance well past the original 144_000-sample deadline.
+    // Advance well past the end beat.
     for _ in 0..200 {
         harness.render_block();
     }
-    assert_eq!(*off.lock_ignore_poison(), vec![60], "note should still release once the playhead actually reaches its own original, frozen deadline -- not stay stuck on forever");
+    assert_eq!(
+        *off.lock_ignore_poison(),
+        vec![60],
+        "note should release once the playhead reaches its end beat -- not stay stuck on forever"
+    );
+}
+
+/// The playhead is kept in samples; a tempo change rescales it so the
+/// song stays on the same beat (it used to jump: 8 beats at bar 33 for
+/// 120 -> 128 BPM), and a note sounding across the change still ends on
+/// its own beat, not where its old-tempo sample deadline would be.
+#[test]
+fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
+    let on = Arc::new(Mutex::new(Vec::new()));
+    let off = Arc::new(Mutex::new(Vec::new()));
+    let track = TrackHandle::new(0);
+    track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(
+        on.clone(),
+        off.clone(),
+    ))));
+    track.set_routes_to_master(true);
+    track.set_midi_notes(vec![PlacedMidiNote {
+        note: 60,
+        velocity: 100,
+        start_beat: 0.0,
+        length_beats: 8.0,
+    }]);
+    let harness = MixHarness::new(vec![track]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let beats = |tempo: f64| {
+        harness.playhead_samples.load(Ordering::Relaxed) as f64 / 48_000.0 / 60.0 * tempo
+    };
+    for _ in 0..200 {
+        harness.render_block();
+    }
+    let before = beats(120.0);
+    assert!((before - 2.1333).abs() < 1e-3, "{before}");
+
+    harness.tempo_bpm.set(240f32);
+    harness.render_block();
+    let after = beats(240.0);
+    let one_block_at_240 = 256.0 / 48_000.0 * 4.0;
+    assert!(
+        (after - (before + one_block_at_240)).abs() < 1.0 / 48_000.0 * 4.0,
+        "beat position kept: {before} -> {after}"
+    );
+
+    // The note (beats 0..8) ends at beat 8 at the new tempo: song sample
+    // 96_000, not its old-tempo deadline 192_000.
+    let mut ended_at = None;
+    for _ in 0..800 {
+        harness.render_block();
+        if ended_at.is_none() && !off.lock_ignore_poison().is_empty() {
+            ended_at = Some(beats(240.0));
+        }
+    }
+    let ended_at = ended_at.expect("the note ended");
+    assert!(
+        (8.0..8.0 + one_block_at_240 + 1e-9).contains(&ended_at),
+        "ended in the block holding beat 8: {ended_at}"
+    );
 }
 
 /// A no-op `Effect` so an `EffectSlot` can be built.

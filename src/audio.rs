@@ -972,6 +972,9 @@ struct RoutingScratch {
     /// automation override, as a loop wrap does.
     last_reset_generation: u64,
     was_playing: bool,
+    /// The tempo the previous block ran at (NaN before the first), so a
+    /// change can rescale the playhead (see `begin_block`).
+    last_tempo: f32,
 }
 
 impl RoutingScratch {
@@ -1008,6 +1011,7 @@ impl RoutingScratch {
             wrapped_mid_block: false,
             last_reset_generation: 0,
             was_playing: false,
+            last_tempo: f32::NAN,
         }
     }
 
@@ -1146,6 +1150,9 @@ fn mix_callback(
     if let Some(tracks) = shared.tracks.current() {
         for track in tracks.iter() {
             track.refresh_published();
+            if let Some(ratio) = clock.tempo_rescale {
+                track.rescale_note_off_deadlines(ratio);
+            }
         }
         apply_track_automation(shared, &tracks, &mut scratch.routing, &clock);
         send_clip_automation(shared, &tracks, &mut scratch.routing, &clock);
@@ -1192,6 +1199,10 @@ struct BlockClock {
     live_timing: crate::live_events::LiveTiming,
     /// A GUI Stop/seek was applied at the start of this block.
     seeked: bool,
+    /// The tempo changed since the previous block: old tempo over new, by
+    /// which the playhead was just rescaled (and every frozen note-off
+    /// deadline still has to be).
+    tempo_rescale: Option<f64>,
     reset_generation: u64,
     is_playing: bool,
     /// The playhead as this block found it.
@@ -1251,8 +1262,18 @@ fn begin_block(
     // transport stopped and never schedules notes in the block it resets.
     let reset_generation = reset_generation.load(Ordering::Acquire);
     let is_playing = playing.load(Ordering::Relaxed);
-    let base_sample = playhead_samples.load(Ordering::Relaxed);
     let tempo = tempo_bpm.get().max(1.0);
+    // The playhead is kept in samples, so a tempo change alone would move
+    // its beat position (at bar 33 a 120 -> 128 BPM change jumped it
+    // eight beats ahead). Rescaling it keeps the song where it was. A
+    // seek applied this block was already converted at the new tempo.
+    let tempo_rescale = rescale_ratio(routing_scratch.last_tempo, tempo, target != NO_SEEK);
+    routing_scratch.last_tempo = tempo;
+    let mut base_sample = playhead_samples.load(Ordering::Relaxed);
+    if let Some(ratio) = tempo_rescale {
+        base_sample = (base_sample as f64 * ratio).round() as u64;
+        playhead_samples.store(base_sample, Ordering::Relaxed);
+    }
     let master = master_volume.get() / 100.0;
     let sr64 = sample_rate as f64;
     let tempo64 = tempo as f64;
@@ -1294,6 +1315,7 @@ fn begin_block(
         frame_count,
         live_timing,
         seeked: target != NO_SEEK,
+        tempo_rescale,
         reset_generation,
         is_playing,
         base_sample,
@@ -1306,6 +1328,13 @@ fn begin_block(
         override_epoch,
         transport,
     }
+}
+
+/// Old tempo over new when the tempo changed since the previous block
+/// (`last` is NaN before the first block) and no seek (already at the new
+/// tempo) was applied this block.
+fn rescale_ratio(last: f32, tempo: f32, seeked: bool) -> Option<f64> {
+    (!seeked && last.is_finite() && last != tempo).then(|| last as f64 / tempo as f64)
 }
 
 /// The metronome click, mixed onto `output`.

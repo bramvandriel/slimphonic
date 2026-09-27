@@ -292,6 +292,17 @@ impl TrackHandle {
             cell.store(i64::MAX, Ordering::Relaxed);
         }
     }
+    /// Scales every frozen note-off deadline by `ratio` (old tempo over
+    /// new): a tempo change rescales the playhead the same way, keeping
+    /// the beat position, so each sounding note still ends on its beat.
+    pub(super) fn rescale_note_off_deadlines(&self, ratio: f64) {
+        for cell in &self.scheduled_off_sample {
+            let due = cell.load(Ordering::Relaxed);
+            if due != i64::MAX {
+                cell.store((due as f64 * ratio).round() as i64, Ordering::Relaxed);
+            }
+        }
+    }
     pub(super) fn scheduled_note_off_sample(&self, note: u8) -> i64 {
         self.scheduled_off_sample
             .get(note as usize)
