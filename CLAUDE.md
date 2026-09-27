@@ -1089,16 +1089,17 @@ Letters are chronological. **Done** (`plans/done/`):
 
 **Open:**
 
-- **20260927. Recording robustness** — audit only, nothing built. The
-  monitor path is as safe as playback, but takes are not sample-aligned
-  across tracks, lost input shortens a take instead of silence-filling
-  it, losses and writer failures go unreported, a sample-rate change
-  breaks bound inputs, and every track opens its own full stream of the
-  interface. Decided (2026-09-27): one duplex `AudioBackend` (all inputs
-  and outputs in one callback on one clock), the JACK API via PipeWire
-  first on Linux, cpal ASIO/WASAPI and CoreAudio later for Windows/macOS,
-  platform code only behind that trait; quick wins (writer health,
-  rate-change reconnect, silence-fill and reporting) first.
+- **20260927. JACK and recording robustness** — decided, nothing built.
+  An audit found the recording monitor path as safe as playback, but
+  takes not sample-aligned across tracks, lost input shortening takes,
+  losses and writer failures unreported, and one full interface stream
+  per track. Decision (Bram): go all-in on the JACK API, served by
+  PipeWire (`pipewire-jack` required), for playback and recording: one
+  duplex callback behind an `AudioBackend` trait (all inputs and outputs
+  per block on one clock), replacing cpal and the libpulse capture;
+  the engine (`mix_callback` and below) stays. Steps: writer-health
+  quick wins, backend trait + JACK output, recording via JACK inputs,
+  clean-up. Windows/macOS later behind the same trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
