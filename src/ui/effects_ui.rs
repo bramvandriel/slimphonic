@@ -1488,11 +1488,17 @@ fn draw_effect_chain_ui(
                                     ui.separator();
                                     draw_plugin_error(ui, &slot.readouts);
                                     // The generic parameter list, scrolling rather than
-                                    // growing the box. Plain `ScrollArea`, bar on the
-                                    // right: a left-gutter variant wrapped this in a
-                                    // `horizontal`, which unbounded the rows' width and
-                                    // spread every label and knob across the pane.
+                                    // growing the box. Plain `ScrollArea`: a left-gutter
+                                    // variant wrapped this in a `horizontal`, which
+                                    // unbounded the rows' width and spread every label
+                                    // and knob across the pane. The bar is hidden (wheel
+                                    // and drag still scroll): shown, it covered the
+                                    // right-aligned knobs. A hovered knob claims the
+                                    // wheel itself (`knob_at_rect`).
                                     egui::ScrollArea::vertical()
+                                        .scroll_bar_visibility(
+                                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                        )
                                         .id_salt((
                                             "effect_slot_params",
                                             chain as *const effects::EffectChain as usize,

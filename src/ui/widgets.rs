@@ -1467,6 +1467,15 @@ mod arc_angles_tests {
     }
 }
 
+/// Takes this frame's smoothed wheel delta so an enclosing `ScrollArea`
+/// (which scrolls on `smooth_scroll_delta` in its `end`, after its
+/// content ran) doesn't also scroll while a hovered widget uses the
+/// wheel. Every frame while hovered, since the smoothed delta trails a
+/// wheel notch by several frames after `raw_scroll_delta` is spent.
+pub(crate) fn claim_wheel(ui: &egui::Ui) {
+    ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+}
+
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
 /// `nested_knob_ui` can place two around one center. Drag/scroll adjust
 /// with a live popup, double-click resets, right-click opens a text box
@@ -1501,6 +1510,7 @@ fn knob_at_rect(
             response.mark_changed();
             show_value_popup = true;
         }
+        claim_wheel(ui);
     }
 
     // Double-click resets; manual entry is on right-click.
@@ -3711,4 +3721,101 @@ pub(crate) const FINE_FORMAT: KnobFormat = KnobFormat::Raw {
 /// How wide [`step_fine_knobs`] draws at `size`: two labelled columns.
 pub(crate) fn step_fine_width(size: KnobSize) -> f32 {
     2.0 * labeled_knob_width(size)
+}
+
+#[cfg(test)]
+mod knob_wheel_tests {
+    use super::*;
+
+    type Rows = Option<(egui::Rect, egui::Rect)>;
+
+    /// One frame of a column of labelled knobs in a short, bar-hidden
+    /// `ScrollArea` (an effect slot's parameter list); records the first
+    /// row's label and knob rects and returns the area's scroll offset.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        values: &mut [f32],
+        rows: &mut Rows,
+    ) -> f32 {
+        let mut offset = 0.0;
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let out = egui::ScrollArea::vertical()
+                    .max_height(60.0)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        for (i, v) in values.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                let label = ui.label("Parameter name").rect;
+                                let knob = knob_ui(
+                                    ui,
+                                    egui::Id::new(("wheel_knob", i)),
+                                    v,
+                                    0.0,
+                                    1.0,
+                                    KnobSize::S,
+                                    0.5,
+                                    KnobFormat::Raw {
+                                        decimals: 2,
+                                        suffix: "",
+                                    },
+                                    None,
+                                    None,
+                                );
+                                if i == 0 && rows.is_none() {
+                                    *rows = Some((label, knob.rect));
+                                }
+                            });
+                        }
+                    });
+                offset = out.state.offset.y;
+            });
+        });
+        offset
+    }
+
+    /// Wheels once at the point `pick` chooses from the first row's
+    /// (label, knob) rects; returns (first knob's value, scroll offset).
+    fn wheel_at(pick: impl Fn(egui::Rect, egui::Rect) -> egui::Pos2) -> (f32, f32) {
+        let ctx = egui::Context::default();
+        let mut values = [0.5_f32; 10];
+        let mut rows: Rows = None;
+        frame(&ctx, vec![], &mut values, &mut rows);
+        let (label, knob) = rows.expect("first row drawn");
+        frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(pick(label, knob))],
+            &mut values,
+            &mut rows,
+        );
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -5.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut offset = frame(&ctx, vec![wheel], &mut values, &mut rows);
+        for _ in 0..5 {
+            offset = frame(&ctx, vec![], &mut values, &mut rows);
+        }
+        (values[0], offset)
+    }
+
+    #[test]
+    fn wheel_over_a_knob_adjusts_it_and_does_not_scroll() {
+        let (value, offset) = wheel_at(|_, knob| knob.center());
+        assert_ne!(value, 0.5, "the knob took the wheel");
+        assert_eq!(offset, 0.0, "the list stayed put");
+    }
+
+    #[test]
+    fn wheel_beside_the_knobs_scrolls_the_hidden_bar_list() {
+        let (value, offset) = wheel_at(|label, _| label.center());
+        assert_eq!(value, 0.5, "no knob touched");
+        assert!(offset > 0.0, "the list scrolled with its bar hidden");
+    }
 }
