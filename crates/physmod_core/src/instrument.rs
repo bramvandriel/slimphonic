@@ -46,12 +46,19 @@ use crate::units;
 use crate::waveguide_string::Termination;
 use crate::xorshift::XorShift64Star;
 
-/// The *Termination* presets (plan 17C): a fingertip (4 g of flesh, a
-/// soft spring, lossy) and, fretted, a fret's stiff spring under it.
-const STOP_MASS_KG: f64 = 0.004;
-const STOP_STIFFNESS_N_PER_M: f64 = 3e5;
-const FRET_STIFFNESS_N_PER_M: f64 = 3e6;
-const FLESH_RESISTANCE: f64 = 3.0;
+/// The *Termination* presets (plan 17C): a fingertip (flesh: a soft
+/// spring, some mass, lossy) and, fretted, a fret's stiff spring under
+/// it. Scaled with each note's string (review R2: one 4 g / 3e5 N/m node
+/// for every note put its resonance at 1.4 kHz, under the treble's
+/// notes: -60 cents at D6 and the T60 collapsed above A5): the springs in
+/// units of the string's own T / L, the node's resonance a fixed multiple
+/// of the note, the flesh's loss in units of the string's impedance, so
+/// every note sees the same termination relative to itself. Calibrated
+/// to the old values at A3 (4 g, 3e5 N/m, 3 kg/s).
+const STOP_STIFFNESS_TL: f64 = 285.0;
+const FRET_STIFFNESS_TL: f64 = 2_850.0;
+const STOP_RESONANCE_F0: f64 = 6.26;
+const FLESH_RESISTANCE_R: f64 = 1.25;
 /// Where the fret that buzzes sits: one fret (5.6 % of the string) short
 /// of the stopping fret at the nut end.
 const BUZZ_POSITION: f64 = 0.85;
@@ -770,7 +777,7 @@ impl Instrument {
             loop_samples: self.sample_rate / units::midi_to_hz(key as f64),
             bowing,
             secondary: high,
-            terminated: self.termination().is_some(),
+            terminated: self.params.get(params::TERMINATION).round() as i64 != 0,
         })
     }
 
@@ -1424,7 +1431,7 @@ impl Instrument {
             secondary_share: share,
             secondary: high,
             damper: Some(damper),
-            termination: self.termination(),
+            termination: self.termination(&string),
             buzz: self.buzz(),
             secondary_stiffness,
         };
@@ -1697,17 +1704,23 @@ impl Instrument {
     }
 
     /// The nut's termination node for the *Termination* pill (plan 17C).
-    fn termination(&self) -> Option<Termination> {
+    fn termination(&self, string: &StringParams) -> Option<Termination> {
         let p = &self.params;
         let fret = match p.get(params::TERMINATION).round() as i64 {
             1 => 0.0,
-            2 => FRET_STIFFNESS_N_PER_M * p.get(params::FRET_STIFFNESS),
+            2 => FRET_STIFFNESS_TL * p.get(params::FRET_STIFFNESS),
             _ => return None,
         };
+        let per_metre = string.tension / string.length();
+        let stiffness = (STOP_STIFFNESS_TL * p.get(params::STOP_STIFFNESS) + fret) * per_metre;
+        // The flesh's mass puts the finger's own resonance (on its spring)
+        // this many times above the note; the Stop mass knob scales it.
+        let flesh = STOP_STIFFNESS_TL * per_metre;
+        let omega = 2.0 * std::f64::consts::PI * STOP_RESONANCE_F0 * string.f0;
         Some(Termination {
-            mass: STOP_MASS_KG * p.get(params::STOP_MASS),
-            stiffness: STOP_STIFFNESS_N_PER_M * p.get(params::STOP_STIFFNESS) + fret,
-            resistance: FLESH_RESISTANCE,
+            mass: flesh / (omega * omega) * p.get(params::STOP_MASS),
+            stiffness,
+            resistance: FLESH_RESISTANCE_R * string.wave_impedance(),
         })
     }
 

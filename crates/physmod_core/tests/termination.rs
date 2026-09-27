@@ -220,3 +220,37 @@ fn a_fingered_note_seeks_its_pitch() {
         assert!(starts.iter().chain(&late).all(|c| *c == 0.0), "{fixed}");
     }
 }
+
+/// Review R2: the termination node scales with each note's string and its
+/// reflection delay is folded into the loop's tuning, so a Fingered or
+/// Fretted note plays in tune across the compass (it was -60 cents at D6)
+/// and keeps a real T60 in the treble (it collapsed above A5).
+#[test]
+fn test_21_the_termination_across_the_compass() {
+    let measure = |spec: &NoteSpec, f0: f64| {
+        let (out, _) = render_spec(spec, 2.0);
+        let f = peak_frequency(&out[12_000..], FS, f0, 0.03);
+        let env = band_envelope_db(&out, FS, f, 0.05, 0.02);
+        (f, fit_t60(&env, 0.3, 1.8))
+    };
+    let mut worst: f64 = 0.0;
+    for key in (36u8..=96).step_by(6) {
+        let f0 = physmod_core::units::midi_to_hz(key as f64);
+        let (f_open, t_open) = measure(&spec_with(&[], key, V100), f0);
+        for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
+            let (f, t) = measure(&spec_with(&[(params::TERMINATION, pill)], key, V100), f0);
+            let cents = 1200.0 * (f / f_open).log2();
+            println!(
+                "key {key} {name:<8}: {cents:+6.2} cents, T60 {t:.2} s (open {t_open:.2}, x{:.2})",
+                t / t_open
+            );
+            worst = worst.max(cents.abs());
+            assert!(cents.abs() <= 10.0, "{name} key {key}: {cents:+.2} cents");
+            assert!(
+                t >= 0.5 * t_open,
+                "{name} key {key}: T60 {t:.2} vs open {t_open:.2}"
+            );
+        }
+    }
+    println!("worst {worst:.2} cents");
+}

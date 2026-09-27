@@ -224,6 +224,8 @@ pub struct WaveguideString {
     tuning: FirstOrderAllpass,
     /// The nut's node, `None` for a rigid nut.
     termination: Option<ModalNode>,
+    /// Its design, for the loop's tuning (`node_delay`).
+    term: Option<Termination>,
     impedance: f64,
     k: f64,
     at_bridge: f32,
@@ -243,6 +245,8 @@ pub struct WaveguideString {
     /// item 7): the dispersion chain's delay and `lines_needed` at w1.
     chain_w1: f64,
     lines_w1: f64,
+    /// The termination node's reflection delay at w1 (0 when rigid).
+    node_w1: f64,
     /// Gains on the writes into each segment's lines: rho^s for a
     /// per-sample fade factor rho (1 except while fading).
     damping: [f32; SEGMENTS],
@@ -273,6 +277,7 @@ impl WaveguideString {
             dispersion: [FirstOrderAllpass::new(0.0); DISPERSION_SECTIONS],
             tuning: FirstOrderAllpass::new(0.0),
             termination: None,
+            term: None,
             impedance: 1.0,
             k: 1.0 / f_int,
             at_bridge: 0.0,
@@ -288,6 +293,7 @@ impl WaveguideString {
             lines: 4.0,
             chain_w1: 0.0,
             lines_w1: 4.0,
+            node_w1: 0.0,
             damping: [1.0; SEGMENTS],
             nut_delta: 0.0,
             pitch_ratio: 1.0,
@@ -335,13 +341,20 @@ impl WaveguideString {
         self.w1 = 2.0 * PI * partial(1.0) / fs;
         self.wm = 2.0 * PI * partial(m) / fs;
         self.match_partial = m;
+        // The nut node's reflection delays the loop like a filter does:
+        // the lines are tuned around it (review R2).
+        self.impedance = p.wave_impedance();
+        self.term = termination.filter(|t| t.mass > 0.0);
+        self.node_w1 = self.node_delay(self.w1);
         self.loss = self.loss_design(&p.loss());
         let (w1, wm) = (self.w1, self.wm);
         let a_loss = self.loss.a as f64;
         let loss_delay = |w: f64| LossFilter::phase_delay(a_loss, w);
 
-        let period = 2.0 * PI / w1;
-        let dispersion_needed = period - 2.0 * PI * m / wm - (loss_delay(w1) - loss_delay(wm));
+        // What the lines and nut filters supply at w1, and at partial m.
+        let period = 2.0 * PI / w1 - self.node_w1;
+        let period_m = 2.0 * PI * m / wm - self.node_delay(wm);
+        let dispersion_needed = period - period_m - (loss_delay(w1) - loss_delay(wm));
         // The chain may not eat the loop: keep >= 4 samples of line and
         // the tuning allpass's minimum fraction.
         let budget = period - loss_delay(w1) - 4.6;
@@ -420,10 +433,9 @@ impl WaveguideString {
             }
         }
 
-        self.termination = termination
-            .filter(|t| t.mass > 0.0)
+        self.termination = self
+            .term
             .map(|t| ModalNode::lumped(t.mass, t.stiffness.max(0.0), t.resistance.max(0.0), fs));
-        self.impedance = p.wave_impedance();
         self.tension = p.tension;
         self.length = p.length();
 
@@ -466,7 +478,10 @@ impl WaveguideString {
         self.loss.a = new.a;
         self.loss.storage = new.storage;
         let w1 = self.w1;
-        let needed = 2.0 * PI / w1 - self.chain_w1 - LossFilter::phase_delay(new.a as f64, w1);
+        let needed = 2.0 * PI / w1
+            - self.node_w1
+            - self.chain_w1
+            - LossFilter::phase_delay(new.a as f64, w1);
         let fraction = (needed - self.lines).max(0.05);
         self.tuning
             .set_coefficient(FirstOrderAllpass::coefficient_for_phase_delay(fraction, w1) as f32);
@@ -497,12 +512,35 @@ impl WaveguideString {
         work
     }
 
+    /// The termination node's reflection delay (samples) at `w`, relative
+    /// to a rigid nut's inversion: the phase of (D - R V) / (D + R V) for
+    /// the node's own discrete scheme (`ModalNode::lumped`: D = m (z - 2 +
+    /// 1/z) / k^2 + K (z + 1/z) / 2 + R_d (z - 1/z) / 2k, V = (z - 1/z) /
+    /// 2k), R the string's impedance. A spring alone lengthens the loop; a
+    /// mass above its resonance shortens it. 0 for a rigid nut.
+    fn node_delay(&self, w: f64) -> f64 {
+        self.node_delay_sc(w, w.sin_cos())
+    }
+
+    fn node_delay_sc(&self, w: f64, (s, c): (f64, f64)) -> f64 {
+        let Some(t) = self.term else { return 0.0 };
+        let k = self.k;
+        let dr = t.mass * (2.0 * c - 2.0) / (k * k) + t.stiffness * c;
+        let di = t.resistance * s / k;
+        let rv = self.impedance * s / k;
+        let (a, b) = (di - rv, di + rv);
+        // arg((dr + i a) / (dr + i b)), one atan2 so it never wraps.
+        let phase = f64::atan2(dr * (a - b), dr * dr + a * b);
+        -phase / w
+    }
+
     /// The loop's delay at `w` (rad/sample) that the lines must supply:
     /// one period minus the nut filters' phase delays there.
     fn lines_needed(&self, w: f64) -> f64 {
         let sc = w.sin_cos();
         let a_loss = self.loss.a as f64;
         2.0 * PI / w
+            - self.node_delay_sc(w, sc)
             - DISPERSION_SECTIONS as f64 * allpass_delay(self.a_disp, w, sc)
             - f64::atan2(-a_loss * sc.0, 1.0 + a_loss * sc.1) / w
             - allpass_delay(self.tuning.coefficient() as f64, w, sc)
