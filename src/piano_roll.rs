@@ -75,8 +75,9 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Playback",
         &[
-            ("Space", "Play/stop just this clip, through its own instrument"),
-            ("Ctrl + Space", "Play the song from this clip's first placement on its instrument"),
+            ("Space", "Play/stop the song, starting from this clip's first placement on its instrument"),
+            ("Ctrl + Space", "Play/stop just this clip, through its own instrument"),
+            ("Click a piano key", "Play that note (or drum pad); drag along the keys to glide"),
         ],
     ),
     ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
@@ -268,10 +269,29 @@ fn apply_preview(
     }
 }
 
+/// The key-column key the mouse holds: while the primary button, pressed
+/// on the visible key column, stays down, the key under the pointer. Off
+/// the column it is `None`, so sliding along the keys glides from key to
+/// key and sliding away releases.
+fn held_key_pitch(
+    pressed_on_keys: bool,
+    pointer: Option<egui::Pos2>,
+    keys_visible: egui::Rect,
+    keys_top: f32,
+) -> Option<u8> {
+    let pos = pointer.filter(|p| pressed_on_keys && keys_visible.contains(*p))?;
+    let row = ((pos.y - keys_top) / ROW_H).floor() as i32;
+    let note = HIGH_NOTE as i32 - row;
+    (LOW_NOTE as i32..=HIGH_NOTE as i32)
+        .contains(&note)
+        .then_some(note as u8)
+}
+
 #[derive(Clone)]
 enum DragState {
     /// Moving one or more notes; each carries its original position.
-    /// Only `anchor_id` (the grabbed note) rings while dragging.
+    /// `anchor_id` (the grabbed note) rings while dragging, only when it
+    /// is the one note moving.
     Move {
         notes: Vec<(u64, f32, u8)>,
         anchor_id: u64,
@@ -316,6 +336,10 @@ pub struct PanelResult {
     /// yet, the caller defaults one in at `0.0` spanning the clip (rounded
     /// up to bars). No-op if one exists.
     pub newly_selected_automation_target: Option<MidiAutomationTarget>,
+    /// The key-column key the mouse holds down this frame, if any. The
+    /// caller sounds it and releases whatever it held before, so a closed
+    /// window or a changed instrument can't strand a note.
+    pub held_piano_key: Option<u8>,
 }
 
 /// How long an edit's note preview rings before being released; a new
@@ -431,7 +455,11 @@ fn handle_edit_shortcuts(
         default_velocity,
         ..
     } = clip;
-    // The rest of the shortcut table; no text field here to guard.
+    // Typing in the name field must not edit notes: Backspace there would
+    // otherwise delete the selection, the arrows would nudge it.
+    if ui.ctx().wants_keyboard_input() {
+        return;
+    }
     let (
         select_all,
         copy_pressed,
@@ -747,7 +775,8 @@ struct NoteGridCtx<'a> {
 /// The scrolling note grid: key column, row backgrounds, beat grid, loop
 /// bar, ghost notes, the notes themselves, the playhead, and every mouse
 /// gesture on them (add, select, box-select, move, resize, delete).
-fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
+/// Returns the key-column key the mouse holds (`held_key_pitch`).
+fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let NoteGridCtx {
         notes,
         selected_notes,
@@ -972,6 +1001,35 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
     let select_box_id = ui.id().with("piano_roll_select_box");
     let shift_held = ui.input(|i| i.modifiers.shift);
 
+    // The key column plays its keys. Only its on-screen part counts: the
+    // scroll area clips the rest.
+    let keys_visible = keys_rect.intersect(ui.clip_rect());
+    let pressed_on_keys = response.is_pointer_button_down_on()
+        && ui.input(|i| {
+            i.focused
+                && i.pointer.button_down(egui::PointerButton::Primary)
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| keys_visible.contains(p))
+        });
+    let held_key = held_key_pitch(
+        pressed_on_keys,
+        ui.input(|i| i.pointer.interact_pos()),
+        keys_visible,
+        full_rect.top(),
+    );
+    if let Some(note) = held_key {
+        let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(full_rect.left(), row_top),
+                egui::vec2(KEY_COL_WIDTH, ROW_H),
+            ),
+            0.0,
+            crate::theme::palette().selected_note.gamma_multiply(0.8),
+        );
+    }
+
     // The loop-point bar across the grid; its handle is in the ruler.
     let loop_x = view.beat_to_x(grid_rect, *loop_point);
     if loop_x >= grid_rect.left() && loop_x <= grid_rect.right() {
@@ -1113,6 +1171,14 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
                         m.data.insert_temp(select_box_id, Some(pos));
                     });
                 }
+            } else {
+                // A drag on the key column plays keys; it must not replay
+                // the previous note drag's state against the new delta.
+                ui.memory_mut(|m| {
+                    m.data.insert_temp::<Option<DragState>>(drag_id, None);
+                    m.data
+                        .insert_temp::<Option<egui::Pos2>>(select_box_id, None);
+                });
             }
         }
     }
@@ -1190,9 +1256,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
                                     };
                                 }
                             }
-                            // Ring only the grabbed note, and only while the pitch
-                            // changes.
-                            if move_y {
+                            // Ring the grabbed note while its pitch changes, but
+                            // only when it moves alone: a group sweeping over the
+                            // grid stays silent.
+                            if move_y && move_set.len() == 1 {
                                 if let Some(anchor_pitch) =
                                     notes.iter().find(|n| n.id == anchor_id).map(|n| n.note)
                                 {
@@ -1353,6 +1420,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) {
             }
         }
     }
+    held_key
 }
 
 /// Everything the lower lane reads or writes; unpacks into the same names
@@ -2131,37 +2199,39 @@ pub fn draw_panel(
         }
     }
 
-    scroll_area.show(ui, |ui| {
-        draw_note_grid(
-            ui,
-            NoteGridCtx {
-                notes: &mut *notes,
-                selected_notes: &mut *selected_notes,
-                history: &mut *history,
-                default_length: &mut *default_length,
-                default_velocity: &mut *default_velocity,
-                grid_division: &mut *grid_division,
-                next_note_id: &mut *next_note_id,
-                show_ghost_notes: &mut *show_ghost_notes,
-                loop_point: &mut *loop_point,
-                snap_enabled: &mut *snap_enabled,
-                content_width,
-                view,
-                total_lines,
-                beats_per_bar,
-                loop_color,
-                ghost_clips,
-                playhead_beat,
-                note_name_overrides,
-                is_note_active: &is_note_active,
-                preview_note_on: &mut preview_note_on,
-                preview_note_off: &mut preview_note_off,
-                now,
-                sounding: &mut sounding,
-                release_at: &mut release_at,
-            },
-        )
-    });
+    result.held_piano_key = scroll_area
+        .show(ui, |ui| {
+            draw_note_grid(
+                ui,
+                NoteGridCtx {
+                    notes: &mut *notes,
+                    selected_notes: &mut *selected_notes,
+                    history: &mut *history,
+                    default_length: &mut *default_length,
+                    default_velocity: &mut *default_velocity,
+                    grid_division: &mut *grid_division,
+                    next_note_id: &mut *next_note_id,
+                    show_ghost_notes: &mut *show_ghost_notes,
+                    loop_point: &mut *loop_point,
+                    snap_enabled: &mut *snap_enabled,
+                    content_width,
+                    view,
+                    total_lines,
+                    beats_per_bar,
+                    loop_color,
+                    ghost_clips,
+                    playhead_beat,
+                    note_name_overrides,
+                    is_note_active: &is_note_active,
+                    preview_note_on: &mut preview_note_on,
+                    preview_note_off: &mut preview_note_off,
+                    now,
+                    sounding: &mut sounding,
+                    release_at: &mut release_at,
+                },
+            )
+        })
+        .inner;
 
     draw_lower_lane(
         ui,
@@ -2599,6 +2669,254 @@ mod tests {
             !clip.selected_notes.contains(&99),
             "the original note (id 99) must not end up selected by the paste"
         );
+    }
+}
+
+#[cfg(test)]
+mod pointer_and_key_tests {
+    use super::edit_ops::tests::note;
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Drives `draw_panel` through real `ctx.run` frames, recording every
+    /// preview note-on it sends.
+    struct Harness {
+        ctx: egui::Context,
+        time: f64,
+        snap_enabled: bool,
+        ons: RefCell<Vec<u8>>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                time: 0.0,
+                snap_enabled: true,
+                ons: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn frame(&mut self, clip: &mut MidiClip, events: Vec<egui::Event>) -> PanelResult {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut result = PanelResult::default();
+            let ons = &self.ons;
+            let snap_enabled = &mut self.snap_enabled;
+            let _ = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    result = draw_panel(
+                        ui,
+                        clip,
+                        4,
+                        &[],
+                        None,
+                        &[],
+                        &[],
+                        snap_enabled,
+                        |_note: u8| false,
+                        |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
+                        |_pitch: u8| {},
+                    );
+                });
+            });
+            result
+        }
+    }
+
+    fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A clip with two notes placed by real clicks, one above the other
+    /// at x = 500 (rows at y = 200 and y = 260).
+    fn two_clicked_notes(h: &mut Harness) -> MidiClip {
+        let mut clip = MidiClip::new(1, "Drag".to_string());
+        h.frame(&mut clip, Vec::new());
+        for y in [200.0, 260.0] {
+            let pos = egui::pos2(500.0, y);
+            h.frame(
+                &mut clip,
+                vec![egui::Event::PointerMoved(pos), button(true, pos)],
+            );
+            h.frame(&mut clip, vec![button(false, pos)]);
+        }
+        assert_eq!(clip.notes.len(), 2, "both clicks must place a note");
+        h.ons.borrow_mut().clear();
+        clip
+    }
+
+    /// Grabs the note at (540, 200) and drags it three rows down.
+    fn drag_down_from_upper_note(h: &mut Harness, clip: &mut MidiClip) {
+        let from = egui::pos2(540.0, 200.0);
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from), button(true, from)],
+        );
+        let mut to = from;
+        for _ in 0..6 {
+            to += egui::vec2(0.0, 7.0);
+            h.frame(clip, vec![egui::Event::PointerMoved(to)]);
+        }
+        h.frame(clip, vec![button(false, to)]);
+    }
+
+    fn pitches(clip: &MidiClip) -> Vec<u8> {
+        clip.notes.iter().map(|n| n.note).collect()
+    }
+
+    #[test]
+    fn dragging_one_note_auditions_it() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        let before = pitches(&clip);
+        drag_down_from_upper_note(&mut h, &mut clip);
+        let after = pitches(&clip);
+        assert_ne!(before[0], after[0], "the grabbed note must move");
+        assert_eq!(before[1], after[1], "the other note stays put");
+        assert!(!h.ons.borrow().is_empty(), "a lone moved note rings");
+    }
+
+    #[test]
+    fn dragging_a_selection_of_several_notes_stays_silent() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+        let before = pitches(&clip);
+        drag_down_from_upper_note(&mut h, &mut clip);
+        let after = pitches(&clip);
+        assert!(
+            before.iter().zip(&after).all(|(b, a)| b != a),
+            "both selected notes must move"
+        );
+        assert!(h.ons.borrow().is_empty(), "a moved group must not ring");
+    }
+
+    #[test]
+    fn held_key_pitch_follows_the_pointer_only_on_the_visible_keys() {
+        let keys = egui::Rect::from_min_max(egui::pos2(0.0, 100.0), egui::pos2(44.0, 300.0));
+        // The column's own top (scrolled away above) is at y = 0.
+        let at = |x: f32, y: f32| held_key_pitch(true, Some(egui::pos2(x, y)), keys, 0.0);
+        assert_eq!(at(10.0, 100.0), Some(HIGH_NOTE - 7));
+        assert_eq!(at(10.0, 100.0 + ROW_H), Some(HIGH_NOTE - 8));
+        assert_eq!(at(60.0, 150.0), None, "right of the keys: released");
+        assert_eq!(at(10.0, 50.0), None, "scrolled out of view");
+        assert_eq!(
+            held_key_pitch(false, Some(egui::pos2(10.0, 150.0)), keys, 0.0),
+            None,
+            "not pressed on the keys"
+        );
+        assert_eq!(held_key_pitch(true, None, keys, 0.0), None);
+    }
+
+    /// Press, glide down two keys, slide off, release: each frame reports
+    /// the key under the pointer, and no note is added or moved -- even
+    /// right after a note drag, whose state must not replay here.
+    #[test]
+    fn clicking_and_gliding_on_the_key_column_holds_the_key_under_the_pointer() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        drag_down_from_upper_note(&mut h, &mut clip);
+        let notes_before = clip.notes.clone();
+
+        let press = egui::pos2(20.0, 200.0);
+        let first = h
+            .frame(
+                &mut clip,
+                vec![egui::Event::PointerMoved(press), button(true, press)],
+            )
+            .held_piano_key
+            .expect("a pressed key is held");
+        let lower = press + egui::vec2(0.0, ROW_H);
+        let r = h.frame(&mut clip, vec![egui::Event::PointerMoved(lower)]);
+        assert_eq!(r.held_piano_key, Some(first - 1), "gliding down a row");
+        let lower2 = lower + egui::vec2(0.0, ROW_H);
+        let r = h.frame(&mut clip, vec![egui::Event::PointerMoved(lower2)]);
+        assert_eq!(r.held_piano_key, Some(first - 2));
+        let off = egui::pos2(600.0, lower2.y);
+        let r = h.frame(&mut clip, vec![egui::Event::PointerMoved(off)]);
+        assert_eq!(r.held_piano_key, None, "sliding off the keys releases");
+        let r = h.frame(&mut clip, vec![button(false, off)]);
+        assert_eq!(r.held_piano_key, None);
+
+        let back = egui::pos2(20.0, 300.0);
+        let r = h.frame(
+            &mut clip,
+            vec![egui::Event::PointerMoved(back), button(true, back)],
+        );
+        assert!(r.held_piano_key.is_some());
+        let r = h.frame(&mut clip, vec![button(false, back)]);
+        assert_eq!(r.held_piano_key, None, "releasing on the key releases it");
+
+        assert_eq!(clip.notes.len(), notes_before.len(), "keys add no notes");
+        for (a, b) in clip.notes.iter().zip(&notes_before) {
+            assert_eq!(
+                (a.note, a.start_beat),
+                (b.note, b.start_beat),
+                "nor move them"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
+        for k in [egui::Key::Delete, egui::Key::Backspace] {
+            let mut h = Harness::new();
+            let mut clip = MidiClip::new(1, "Del".to_string());
+            clip.notes = vec![
+                note(1, 60, 0.0, 1.0),
+                note(2, 64, 0.0, 1.0),
+                note(3, 67, 1.0, 1.0),
+            ];
+            clip.selected_notes = [1u64, 2].into_iter().collect();
+            h.frame(&mut clip, Vec::new());
+            h.frame(&mut clip, vec![key(k)]);
+            let left: Vec<u64> = clip.notes.iter().map(|n| n.id).collect();
+            assert_eq!(left, vec![3], "{k:?} deletes the selected notes");
+            let current = UndoSnapshot {
+                notes: clip.notes.clone(),
+                selected: clip.selected_notes.clone(),
+            };
+            let restored = clip.history.undo(current).expect("one undo step");
+            assert_eq!(restored.notes.len(), 3, "{k:?}: one undo restores both");
+            assert!(!clip.history.can_undo());
+        }
+    }
+
+    #[test]
+    fn backspace_while_typing_the_name_leaves_the_notes_alone() {
+        let mut h = Harness::new();
+        let mut clip = MidiClip::new(1, "Typing".to_string());
+        clip.notes = vec![note(1, 60, 0.0, 1.0)];
+        clip.selected_notes = [1u64].into_iter().collect();
+        clip.name_needs_focus = true;
+        h.frame(&mut clip, Vec::new());
+        h.frame(&mut clip, vec![key(egui::Key::Backspace)]);
+        h.frame(&mut clip, vec![key(egui::Key::Delete)]);
+        assert_eq!(clip.notes.len(), 1, "the keys edit the name, not the notes");
     }
 }
 

@@ -60,8 +60,9 @@ or removed there, update this file to match in the same change.
 
 | Shortcut | Function |
 | -------- | -------- |
-| Space | Play notes in this clip |
-| Ctrl + Space | Play the song from this clip's first placement |
+| Space | Play / stop the song from this clip's first placement |
+| Ctrl + Space | Play / stop just the notes in this clip |
+| Click a piano key | Play that note (or drum pad); drag to glide |
 
 ## Help
 

@@ -925,6 +925,10 @@ struct SlimphonicApp {
     /// The piano roll's standalone clip audition, if running (see
     /// `step_clip_preview`).
     clip_preview: Option<ClipPreview>,
+    /// Per open piano roll (by clip id), the key-column key the mouse
+    /// holds and the track that got its note-on, so the note-off reaches
+    /// the same instrument (see `app_clip_preview::step_held_piano_key`).
+    piano_keys_held: std::collections::HashMap<u64, (Arc<audio::TrackHandle>, u8)>,
     /// When any instrument GUI was last destroyed, for the recreate
     /// cooldown in `ui/effects_ui.rs`. Global, not per track: plugins
     /// share driver state (Vital's crash was inside the GPU driver).
@@ -1193,6 +1197,7 @@ impl SlimphonicApp {
             main_window_focused: true,
             main_window_rect: None,
             clip_preview: None,
+            piano_keys_held: std::collections::HashMap::new(),
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
             next_midi_clip_id: 0,

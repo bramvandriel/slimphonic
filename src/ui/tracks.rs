@@ -1254,11 +1254,14 @@ impl SlimphonicApp {
         // `MidiClip::focus_until`.
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
+        let piano_keys_held = &mut self.piano_keys_held;
+        let mut drawn_ids: Vec<u64> = Vec::new();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
             }
             let midi_id = clip.id;
+            drawn_ids.push(midi_id);
             let viewport_id = piano_roll_viewport_id(clip.id);
             if let Some(deadline) = clip.focus_until {
                 if now < deadline {
@@ -1362,6 +1365,22 @@ impl SlimphonicApp {
                             }
                         },
                     );
+                    // A key-column press plays through the same instrument
+                    // as the edit previews.
+                    let velocity = clip.default_velocity;
+                    let mut held = piano_keys_held.remove(&midi_id);
+                    crate::app_clip_preview::step_held_piano_key(
+                        &mut held,
+                        panel_result
+                            .held_piano_key
+                            .and_then(|pitch| preview_track.clone().map(|t| (t, pitch))),
+                        std::sync::Arc::ptr_eq,
+                        |t, pitch| t.note_on(pitch, velocity),
+                        |t, pitch| t.note_off(pitch),
+                    );
+                    if let Some(held) = held {
+                        piano_keys_held.insert(midi_id, held);
+                    }
                     if let Some(name) = panel_result.name_committed {
                         renames.push((midi_id, name));
                     }
@@ -1387,9 +1406,9 @@ impl SlimphonicApp {
                     close_requested = true;
                 }
                 // Its own OS window, so the main window's Space check never
-                // sees this. Space previews the clip alone; Ctrl+Space seeks
-                // the song transport to its placement. Neither toggles the
-                // main transport.
+                // sees this. Space plays the song from this clip's placement
+                // (or stops it), as Space does everywhere; Ctrl+Space
+                // previews the clip alone.
                 if !ctx.wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {
@@ -1407,6 +1426,15 @@ impl SlimphonicApp {
                 closed_ids.push(midi_id);
             }
         }
+        // A key held in a window that closed, or whose clip is gone, would
+        // otherwise ring forever.
+        self.piano_keys_held.retain(|id, (track, pitch)| {
+            let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
+            if !keep {
+                track.note_off(*pitch);
+            }
+            keep
+        });
         // Applied after the loop, via the no-undo-entry path.
         for (id, name) in renames {
             self.live_rename_midi_clip(id, &name);
@@ -1438,9 +1466,9 @@ impl SlimphonicApp {
             self.close_piano_roll(id);
         }
         if let Some(id) = ctrl_space_pressed_for {
-            self.ctrl_space_seek_to_clip(id);
-        } else if let Some(id) = space_pressed_for {
             self.toggle_clip_preview(id);
+        } else if let Some(id) = space_pressed_for {
+            self.toggle_song_from_clip(id);
         }
         for id in focus_retries {
             ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);

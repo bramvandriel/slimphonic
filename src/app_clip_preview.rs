@@ -70,7 +70,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Space in a piano roll: preview this clip alone, or stop.
+    /// Ctrl+Space in a piano roll: preview this clip alone, or stop.
     pub(crate) fn toggle_clip_preview(&mut self, clip_id: u64) {
         if self
             .clip_preview
@@ -83,10 +83,16 @@ impl SlimphonicApp {
         }
     }
 
-    /// Ctrl+Space in a piano roll: seek the song transport to this clip's
-    /// first placement on its resolved track and play; falls back to
-    /// `start_clip_preview` if that combination isn't placed.
-    pub(crate) fn ctrl_space_seek_to_clip(&mut self, clip_id: u64) {
+    /// Space in a piano roll: stop the song if it plays (or counts in),
+    /// else seek the song transport to this clip's first placement on its
+    /// resolved track and play; falls back to `start_clip_preview` if that
+    /// combination isn't placed.
+    pub(crate) fn toggle_song_from_clip(&mut self, clip_id: u64) {
+        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+        if self.playing || counting_in {
+            self.toggle_playback();
+            return;
+        }
         self.stop_clip_preview();
         let target = self
             .resolved_preview_track_id(clip_id)
@@ -193,6 +199,87 @@ impl SlimphonicApp {
         preview.cursor_beat = cur_beat;
         self.clip_preview = Some(preview);
         ctx.request_repaint();
+    }
+}
+
+/// Moves one piano roll's mouse-held key from `held` to `wanted` (a
+/// target and a pitch): nothing while both name the same key on the same
+/// target, else a note-off for the old key before the note-on for the new
+/// one. Generic over the target so tests can record the calls.
+pub(crate) fn step_held_piano_key<T>(
+    held: &mut Option<(T, u8)>,
+    wanted: Option<(T, u8)>,
+    same_target: impl Fn(&T, &T) -> bool,
+    mut note_on: impl FnMut(&T, u8),
+    mut note_off: impl FnMut(&T, u8),
+) {
+    let unchanged = match (held.as_ref(), wanted.as_ref()) {
+        (Some((a, p)), Some((b, q))) => p == q && same_target(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if unchanged {
+        return;
+    }
+    if let Some((target, pitch)) = held.take() {
+        note_off(&target, pitch);
+    }
+    if let Some((target, pitch)) = wanted {
+        note_on(&target, pitch);
+        *held = Some((target, pitch));
+    }
+}
+
+#[cfg(test)]
+mod held_piano_key_tests {
+    use super::step_held_piano_key;
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        On(u32, u8),
+        Off(u32, u8),
+    }
+
+    fn step(held: &mut Option<(u32, u8)>, wanted: Option<(u32, u8)>) -> Vec<Call> {
+        let calls = std::cell::RefCell::new(Vec::new());
+        step_held_piano_key(
+            held,
+            wanted,
+            |a, b| a == b,
+            |t, p| calls.borrow_mut().push(Call::On(*t, p)),
+            |t, p| calls.borrow_mut().push(Call::Off(*t, p)),
+        );
+        calls.into_inner()
+    }
+
+    #[test]
+    fn a_held_key_sounds_once_glides_and_releases() {
+        let mut held = None;
+        assert_eq!(step(&mut held, Some((1, 60))), vec![Call::On(1, 60)]);
+        assert_eq!(
+            step(&mut held, Some((1, 60))),
+            vec![],
+            "holding must not retrigger"
+        );
+        assert_eq!(
+            step(&mut held, Some((1, 62))),
+            vec![Call::Off(1, 60), Call::On(1, 62)],
+            "sliding to the next key releases the old one first"
+        );
+        assert_eq!(step(&mut held, None), vec![Call::Off(1, 62)]);
+        assert_eq!(held, None);
+        assert_eq!(step(&mut held, None), vec![]);
+    }
+
+    /// The note-off goes to the target that got the note-on, even when
+    /// the clip now previews through another track.
+    #[test]
+    fn a_changed_target_releases_on_the_old_one() {
+        let mut held = Some((1, 60));
+        assert_eq!(
+            step(&mut held, Some((2, 60))),
+            vec![Call::Off(1, 60), Call::On(2, 60)]
+        );
     }
 }
 
