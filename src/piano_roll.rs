@@ -10,6 +10,7 @@ use edit_ops::*;
 
 use eframe::egui;
 
+use crate::ui::tracks::{edge_grab_inside, EdgeGrab};
 use crate::ui::undo_redo_controls;
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
@@ -1061,7 +1062,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 let left_x = view.beat_to_x(grid_rect, notes[idx].start_beat);
                 let right_x =
                     view.beat_to_x(grid_rect, notes[idx].start_beat + notes[idx].length_beats);
-                (pos.x - left_x).abs() <= 6.0 || (pos.x - right_x).abs() <= 6.0
+                matches!(
+                    edge_grab_inside(left_x, right_x, pos.x),
+                    Some(EdgeGrab::Left | EdgeGrab::Right)
+                )
             })
             .unwrap_or(false)
     } else {
@@ -1082,7 +1086,6 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     let left_edge_x = view.beat_to_x(grid_rect, n.start_beat);
                     let right_edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
                     push_undo(notes, selected_notes, history);
-                    // Right edge first, as the tie-breaker for a short note.
                     let resize_ids: Vec<u64> =
                         if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
                             notes
@@ -1106,9 +1109,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                         anchor_id: n.id,
                         edge,
                     };
-                    let state = if (pos.x - right_edge_x).abs() <= 6.0 {
+                    // The same capped, proportional edge zones as a
+                    // placed clip, so a short note is mostly body.
+                    let grab = edge_grab_inside(left_edge_x, right_edge_x, pos.x);
+                    let state = if grab == Some(EdgeGrab::Right) {
                         resize_set(ResizeEdge::Right)
-                    } else if (pos.x - left_edge_x).abs() <= 6.0 {
+                    } else if grab == Some(EdgeGrab::Left) {
                         resize_set(ResizeEdge::Left)
                     } else {
                         let mut move_ids: Vec<u64> =

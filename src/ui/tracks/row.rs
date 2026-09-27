@@ -1006,7 +1006,7 @@ fn lane_drag_start(
         // Classify the drag from the press point, not
         // `interact_pointer_pos()`: by the time `drag_started`
         // fires the pointer has moved past the drag threshold,
-        // enough to push an edge grab outside `EDGE_PX`.
+        // enough to push an edge grab outside its zone.
         let press_pos = ui
             .input(|inp| inp.pointer.press_origin())
             .or_else(|| lane_response.interact_pointer_pos());

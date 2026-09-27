@@ -79,8 +79,66 @@ enum InstanceHit {
     RightEdge(u64),
 }
 
-/// Hit-tests `pos` against `instances` of any kind with a pixel
-/// tolerance around each edge so a resize drag is easy to grab.
+/// Which part of an item spanning `[left_x, right_x]` on screen a press
+/// grabs. Shared by the Tracks lanes and the piano roll's notes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EdgeGrab {
+    Left,
+    Right,
+    Body,
+}
+
+/// Widest an edge's grab zone inside an item gets, in pixels.
+const EDGE_GRAB_MAX_PX: f32 = 4.0;
+/// An edge zone's share of the item's width, so a short item stays
+/// mostly body: moving is the common gesture, trimming the rare one.
+const EDGE_GRAB_FRACTION: f32 = 0.2;
+/// Below this width an item only has a right edge (the length handle),
+/// so the few pixels it has are still mostly grabbable as a whole.
+const EDGE_GRAB_NARROW_PX: f32 = 12.0;
+/// How far outside an item its edge can still be grabbed; small, so it
+/// never reaches far into a neighbour's body.
+pub(crate) const EDGE_GRAB_OUTSIDE_PX: f32 = 2.0;
+
+/// Classifies a press at `x` on an item spanning `[left_x, right_x]`:
+/// `None` outside it, else its left or right edge zone (at most
+/// `EDGE_GRAB_MAX_PX`, at most `EDGE_GRAB_FRACTION` of the width, no left
+/// zone below `EDGE_GRAB_NARROW_PX`), else its body.
+pub(crate) fn edge_grab_inside(left_x: f32, right_x: f32, x: f32) -> Option<EdgeGrab> {
+    if x < left_x || x > right_x {
+        return None;
+    }
+    let width = right_x - left_x;
+    let zone = EDGE_GRAB_MAX_PX.min(width * EDGE_GRAB_FRACTION);
+    if right_x - x <= zone {
+        Some(EdgeGrab::Right)
+    } else if width >= EDGE_GRAB_NARROW_PX && x - left_x <= zone {
+        Some(EdgeGrab::Left)
+    } else {
+        Some(EdgeGrab::Body)
+    }
+}
+
+/// An edge grabbed from just outside the item (within
+/// `EDGE_GRAB_OUTSIDE_PX`), so a trim can start on a hairline-thin item
+/// or right at the end of one. Left edges only from `EDGE_GRAB_NARROW_PX`
+/// up, matching `edge_grab_inside`.
+pub(crate) fn edge_grab_outside(left_x: f32, right_x: f32, x: f32) -> Option<EdgeGrab> {
+    if x > right_x && x - right_x <= EDGE_GRAB_OUTSIDE_PX {
+        Some(EdgeGrab::Right)
+    } else if x < left_x
+        && left_x - x <= EDGE_GRAB_OUTSIDE_PX
+        && right_x - left_x >= EDGE_GRAB_NARROW_PX
+    {
+        Some(EdgeGrab::Left)
+    } else {
+        None
+    }
+}
+
+/// Hit-tests `pos` against `instances` of any kind: the topmost instance
+/// under the pointer decides (edge zone or body, `edge_grab_inside`);
+/// off every instance, an edge just outside one (`edge_grab_outside`).
 fn hit_test_edges<T: PlacedClip>(
     instances: &[T],
     natural_length: impl Fn(&T) -> f32,
@@ -88,7 +146,6 @@ fn hit_test_edges<T: PlacedClip>(
     rect: egui::Rect,
     pos: egui::Pos2,
 ) -> Option<InstanceHit> {
-    const EDGE_PX: f32 = 6.0;
     // Reversed for the same reason as `hit_test_body`: the instance drawn
     // on top (last in the list) wins an overlap.
     let items: Vec<(u64, f32, f32)> = instances
@@ -96,31 +153,28 @@ fn hit_test_edges<T: PlacedClip>(
         .rev()
         .map(|inst| {
             let p = inst.placement();
+            let start = p.start_beat;
+            let end = start + p.effective_length(natural_length(inst));
             (
                 inst.id(),
-                p.start_beat,
-                p.effective_length(natural_length(inst)),
+                view.beat_to_x(rect, start),
+                view.beat_to_x(rect, end),
             )
         })
         .collect();
-    // Edges first, in pixel space: the exact right edge is outside the
-    // half-open `[start, start+length)` range, so gating edges behind the
-    // containment check would make a resize impossible to start there.
-    for &(id, start, length) in &items {
-        let left_x = view.beat_to_x(rect, start);
-        let right_x = view.beat_to_x(rect, start + length);
-        if (pos.x - right_x).abs() <= EDGE_PX {
-            return Some(InstanceHit::RightEdge(id));
-        }
-        if (pos.x - left_x).abs() <= EDGE_PX {
-            return Some(InstanceHit::LeftEdge(id));
-        }
-    }
-    let beat = view.x_to_beat(rect, pos.x);
+    let to_hit = |id: u64, grab: EdgeGrab| match grab {
+        EdgeGrab::Left => InstanceHit::LeftEdge(id),
+        EdgeGrab::Right => InstanceHit::RightEdge(id),
+        EdgeGrab::Body => InstanceHit::Body(id),
+    };
     items
-        .into_iter()
-        .find(|&(_, start, length)| beat >= start && beat < start + length)
-        .map(|(id, _, _)| InstanceHit::Body(id))
+        .iter()
+        .find_map(|&(id, l, r)| edge_grab_inside(l, r, pos.x).map(|g| to_hit(id, g)))
+        .or_else(|| {
+            items
+                .iter()
+                .find_map(|&(id, l, r)| edge_grab_outside(l, r, pos.x).map(|g| to_hit(id, g)))
+        })
 }
 
 /// What a press on a lane starts: a body drag (with where inside the
@@ -1954,6 +2008,77 @@ mod midi_instance_drag_tests {
     }
 
     #[test]
+    fn edge_zones_are_capped_and_proportional() {
+        // A wide item: 4px zones at each end, the rest is body.
+        assert_eq!(edge_grab_inside(0.0, 100.0, 96.5), Some(EdgeGrab::Right));
+        assert_eq!(edge_grab_inside(0.0, 100.0, 95.0), Some(EdgeGrab::Body));
+        assert_eq!(edge_grab_inside(0.0, 100.0, 3.5), Some(EdgeGrab::Left));
+        assert_eq!(edge_grab_inside(0.0, 100.0, 5.0), Some(EdgeGrab::Body));
+        // 15px: zones shrink to 20 % (3px), leaving 9px of body.
+        assert_eq!(edge_grab_inside(0.0, 15.0, 11.5), Some(EdgeGrab::Body));
+        assert_eq!(edge_grab_inside(0.0, 15.0, 12.5), Some(EdgeGrab::Right));
+        assert_eq!(edge_grab_inside(0.0, 15.0, 2.5), Some(EdgeGrab::Left));
+        assert_eq!(edge_grab_inside(0.0, 15.0, 7.5), Some(EdgeGrab::Body));
+        // Outside the item: not the inside classifier's business.
+        assert_eq!(edge_grab_inside(0.0, 15.0, 15.5), None);
+        assert_eq!(edge_grab_inside(0.0, 15.0, -0.5), None);
+    }
+
+    #[test]
+    fn a_narrow_item_is_body_except_its_last_pixels() {
+        // 8px: no left zone at all, a 1.6px right zone.
+        assert_eq!(edge_grab_inside(0.0, 8.0, 0.0), Some(EdgeGrab::Body));
+        assert_eq!(edge_grab_inside(0.0, 8.0, 6.0), Some(EdgeGrab::Body));
+        assert_eq!(edge_grab_inside(0.0, 8.0, 7.0), Some(EdgeGrab::Right));
+        // Grabbable from just outside its end, never from before its start.
+        assert_eq!(edge_grab_outside(0.0, 8.0, 9.5), Some(EdgeGrab::Right));
+        assert_eq!(edge_grab_outside(0.0, 8.0, -1.0), None);
+        assert_eq!(edge_grab_outside(0.0, 8.0, 10.5), None);
+        // A normal item's left edge is reachable from just outside too.
+        assert_eq!(edge_grab_outside(20.0, 60.0, 18.5), Some(EdgeGrab::Left));
+    }
+
+    #[test]
+    fn a_short_clip_is_mostly_grabbable_as_a_whole() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        // Beats [2, 3) -> pixels [20, 30): only 10px wide.
+        let instances = vec![instance_at(1, 100, 2.0, Some(1.0))];
+        let natural = |inst: &MidiClipInstance| inst.effective_length(&midi_library, 4.0);
+        let body = (20..=27)
+            .filter(|x| {
+                matches!(
+                    hit_test_edges(&instances, natural, view, rect, egui::pos2(*x as f32, 20.0)),
+                    Some(InstanceHit::Body(1))
+                )
+            })
+            .count();
+        assert_eq!(body, 8, "every pixel but the last two moves the clip");
+        assert!(matches!(
+            hit_test_edges(&instances, natural, view, rect, egui::pos2(29.0, 20.0)),
+            Some(InstanceHit::RightEdge(1))
+        ));
+    }
+
+    /// A press on the neighbour's body just past a clip's end moves the
+    /// neighbour: the outside margin never beats a real body.
+    #[test]
+    fn a_body_under_the_pointer_beats_a_neighbours_outside_edge_margin() {
+        let (view, rect) = test_view_and_rect();
+        let midi_library = Vec::new();
+        // [0, 40) and [40, 80) abut at pixel 40; the later one is on top.
+        let instances = vec![
+            instance_at(1, 100, 0.0, Some(4.0)),
+            instance_at(2, 100, 4.0, Some(4.0)),
+        ];
+        let natural = |inst: &MidiClipInstance| inst.effective_length(&midi_library, 4.0);
+        let hit = hit_test_edges(&instances, natural, view, rect, egui::pos2(45.0, 20.0));
+        assert!(matches!(hit, Some(InstanceHit::Body(2))), "{hit:?}");
+        let hit = hit_test_edges(&instances, natural, view, rect, egui::pos2(37.0, 20.0));
+        assert!(matches!(hit, Some(InstanceHit::RightEdge(1))), "{hit:?}");
+    }
+
+    #[test]
     fn hit_test_finds_nothing_in_the_gap_between_instances() {
         let (view, rect) = test_view_and_rect();
         let midi_library = Vec::new();
@@ -2386,21 +2511,20 @@ mod automation_lane_tests {
     }
 
     /// An interior point mapped just outside `LANE_POINT_HIT_RADIUS` but
-    /// still within `EDGE_PX` of the clip's own right edge: the point
-    /// check (priority 1) must miss it, leaving the edge (priority 2) to
-    /// win, exactly as the plan's own hit-zone sizing intends (`LANE_
-    /// POINT_HIT_RADIUS` = 3.0 is deliberately narrower than `EDGE_PX` =
-    /// 6.0).
+    /// still within the clip's right edge zone: the point check
+    /// (priority 1) must miss it, leaving the edge (priority 2) to win
+    /// (`LANE_POINT_HIT_RADIUS` = 3.0 is narrower than `EDGE_GRAB_MAX_PX`
+    /// = 4.0).
     #[test]
-    fn an_interior_dot_just_shy_of_its_own_radius_loses_to_the_edge_within_edge_px() {
+    fn an_interior_dot_just_shy_of_its_own_radius_loses_to_the_edge_zone() {
         let view = TimelineView::new(100.0, 0.0, 1.0);
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0));
         // Instance spans beats [0, 10) -> pixels [0, 100); its own library
         // clip has an interior point 4 beats (40px) from the start, so the
         // right edge sits 60px away from it -- irrelevant here, what
-        // matters is the *press*, placed 5px from the right edge (inside
-        // EDGE_PX) and, by construction, more than LANE_POINT_HIT_RADIUS
-        // from every point.
+        // matters is the *press*, placed 3.5px from the right edge (inside
+        // the edge zone) and, by construction, more than
+        // LANE_POINT_HIT_RADIUS from every point.
         let clip = {
             let mut c = AutomationLibraryClip::new(1, "Test", 10.0);
             c.points = vec![
@@ -2420,7 +2544,7 @@ mod automation_lane_tests {
         let lane_map = AutomationLaneMap::new(clip_rect, inst.trim_start, 10.0);
         let beat_to_x = |t: f32| lane_map.beat_to_x(t);
         let value_to_y = |v: f32| lane_map.value_to_y(v);
-        let press = egui::pos2(95.0, 20.0); // 5px from the right edge at x=100
+        let press = egui::pos2(96.5, 20.0); // 3.5px from the right edge at x=100
 
         let point_hit = crate::ui::automation_ui::classify_automation_press(
             &clip.points,
@@ -2486,7 +2610,7 @@ mod automation_lane_tests {
     /// behind, so a press this close to an edge must resolve to a
     /// `Resize`, never fall through to a segment grab.
     #[test]
-    fn a_press_within_edge_px_of_the_edge_wins_over_the_curve_underneath_it() {
+    fn a_press_in_the_edge_zone_wins_over_the_curve_underneath_it() {
         let view = TimelineView::new(100.0, 0.0, 1.0);
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0));
         let clip = {
@@ -2508,9 +2632,9 @@ mod automation_lane_tests {
         let lane_map = AutomationLaneMap::new(clip_rect, inst.trim_start, 10.0);
         let beat_to_x = |t: f32| lane_map.beat_to_x(t);
         let value_to_y = |v: f32| lane_map.value_to_y(v);
-        // 5px from the right edge (within EDGE_PX = 6), sitting right on
-        // the curve itself (its value at beat 9.5 on the 5..10 segment).
-        let beat = 9.5;
+        // 3.5px from the right edge (inside its 4px zone), sitting right
+        // on the curve itself (its value at beat 9.65 on the 5..10 segment).
+        let beat = 9.65;
         let value = crate::automation::evaluate_curve(&clip.points, beat).unwrap();
         let press = egui::pos2(lane_map.beat_to_x(beat), lane_map.value_to_y(value));
 
@@ -2570,7 +2694,7 @@ mod automation_lane_tests {
         let lane_map = AutomationLaneMap::new(clip_rect, inst.trim_start, 10.0);
         let beat_to_x = |t: f32| lane_map.beat_to_x(t);
         let value_to_y = |v: f32| lane_map.value_to_y(v);
-        // Mid-segment on [5, 10]: 25px from the right edge (past EDGE_PX)
+        // Mid-segment on [5, 10]: 25px from the right edge (past its zone)
         // and 25px from the interior point at beat 5 (past LANE_POINT_
         // HIT_RADIUS).
         let beat = 7.5;
@@ -2616,13 +2740,12 @@ mod automation_lane_tests {
     }
 
     /// End-point gesture priority (Part C, the mirror image of `an_
-    /// interior_dot_just_shy_of_its_own_radius_loses_to_the_edge_within_
-    /// edge_px`): an end point coincides with the placement's own edge in
+    /// interior_dot_just_shy_of_its_own_radius_loses_to_the_edge_zone`): an end point coincides with the placement's own edge in
     /// the common untrimmed case, so it must win exactly the way an
     /// interior point already does -- inside its own `LANE_POINT_HIT_
     /// RADIUS`, the point wins even though the edge zone also covers that
-    /// pixel; just outside that radius (still within the wider `EDGE_PX`
-    /// band), the edge wins as it always did.
+    /// pixel; just outside that radius (still within the wider edge
+    /// zone), the edge wins as it always did.
     #[test]
     fn an_end_point_within_its_own_radius_wins_over_the_coincident_edge() {
         let view = TimelineView::new(100.0, 0.0, 1.0);
@@ -2649,7 +2772,7 @@ mod automation_lane_tests {
         let last_point = egui::pos2(beat_to_x(10.0), value_to_y(100.0)); // = the right edge, x = 100
 
         // 2px from the dot (within LANE_POINT_HIT_RADIUS = 3, and also
-        // within EDGE_PX = 6): the point must win.
+        // within the 4px edge zone): the point must win.
         let inside_radius = last_point + egui::vec2(-2.0, 0.0);
         assert_eq!(
             crate::ui::automation_ui::end_point_near(
@@ -2663,10 +2786,9 @@ mod automation_lane_tests {
             "a press this close to the dot must grab it"
         );
 
-        // 5px from the dot (outside LANE_POINT_HIT_RADIUS, still inside
-        // EDGE_PX): the point must decline, leaving the edge to win, same
-        // as before this change.
-        let outside_radius = last_point + egui::vec2(-5.0, 0.0);
+        // 3.5px from the dot (outside LANE_POINT_HIT_RADIUS, still inside
+        // the edge zone): the point must decline, leaving the edge to win.
+        let outside_radius = last_point + egui::vec2(-3.5, 0.0);
         assert_eq!(
             crate::ui::automation_ui::end_point_near(
                 &clip.points,
@@ -2676,7 +2798,7 @@ mod automation_lane_tests {
                 Some(outside_radius),
             ),
             None,
-            "5px is past the point's own radius"
+            "3.5px is past the point's own radius"
         );
         let edge_hit = hit_test_edges(
             std::slice::from_ref(&inst),
