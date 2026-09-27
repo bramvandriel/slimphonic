@@ -1072,6 +1072,8 @@ fn a_silent_instance_sleeps_and_wakes_like_new() {
 /// what cost.rs prices, the load settles near 3, the voice cap shrinks
 /// about 3x and a note-on steals to stay inside the budget in real time;
 /// fed 1x, nothing changes. Off (the default), the cap is the prices'.
+/// The governor runs on its manual clock: `render` feeds it no measured
+/// time, so the settled load is exactly what the test feeds.
 #[test]
 fn the_governor_steals_by_measured_time() {
     let setup = || {
@@ -1079,7 +1081,7 @@ fn the_governor_steals_by_measured_time() {
         inst.set_param_now(params::TIER, 1.0);
         inst.set_param_now(params::DAMPING, 30.0);
         inst.activate(FS, 256);
-        inst.set_governor(true);
+        inst.set_governor_manual();
         for key in 40u8..52 {
             inst.note_on(key, V100, 0);
         }
@@ -1132,7 +1134,7 @@ fn the_governor_sheds_voices_under_a_sustained_overload() {
     }
     render(&mut inst, 256);
     let priced = inst.readouts().budget_used_ns;
-    inst.set_governor(true);
+    inst.set_governor_manual();
     for _ in 0..400 {
         let now = inst.readouts().budget_used_ns / inst.load_factor();
         // The clock is 4x slower than the table: whatever sounds costs 4x.

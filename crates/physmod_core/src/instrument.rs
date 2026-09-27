@@ -555,6 +555,9 @@ pub struct Instrument {
     /// the EMA of measured / priced time per sample; the budget stealing
     /// and the cap judge by is divided by it.
     governor: bool,
+    /// The governor's clock is `govern` alone (tests), not `process`'s
+    /// measured time.
+    manual_clock: bool,
     load: f64,
     govern_skip: bool,
     /// Some bowed voice may be sounding (skips the hair-noise loop).
@@ -656,6 +659,7 @@ impl Instrument {
             asleep: false,
             peak_since_wake: 0.0,
             governor: false,
+            manual_clock: false,
             load: 1.0,
             govern_skip: true,
             bowing: false,
@@ -720,9 +724,10 @@ impl Instrument {
     /// (so a render from here is reproducible, test 8). `_max_block` is
     /// accepted for the plugin API: nothing here is sized by it.
     pub fn activate(&mut self, sample_rate: f64, _max_block: usize) {
-        let governor = self.governor;
+        let (governor, manual_clock) = (self.governor, self.manual_clock);
         *self = Self::build(sample_rate.max(8_000.0), self.params);
         self.governor = governor;
+        self.manual_clock = manual_clock;
         self.snap_smoothing();
         self.readouts.voice_cap = self.voice_cap();
     }
@@ -755,6 +760,15 @@ impl Instrument {
         if !on {
             self.load = 1.0;
         }
+    }
+
+    /// Test hook: the governor on, fed only by [`Instrument::govern`] —
+    /// `process` measures no real time, so a test's load is exactly what
+    /// it feeds, whatever else the machine is doing.
+    #[doc(hidden)]
+    pub fn set_governor_manual(&mut self) {
+        self.governor = true;
+        self.manual_clock = true;
     }
 
     /// The governor's measured / priced load (1 when off).
@@ -2265,7 +2279,7 @@ impl Instrument {
             }
             self.wake();
         }
-        let started = self.governor.then(std::time::Instant::now);
+        let started = (self.governor && !self.manual_clock).then(std::time::Instant::now);
         let mut block_peak = 0.0f64;
         // Unstable sort never allocates; seq makes the order total.
         self.events.sort_unstable_by_key(|e| (e.frame, e.seq));
