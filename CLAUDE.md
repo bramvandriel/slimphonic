@@ -1089,6 +1089,10 @@ Letters are chronological. **Done** (`plans/done/`):
 
 **Open:**
 
+- **20260927. External sync** — MIDI clock follow and send shipped (the
+  BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
+  test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
+  Ableton's C++ Link library, so decide on that dependency first.
 - **20260922. Preset management** — phases 0-3 built for the Triadic
   Synth (`presets.rs`, one JSON file per preset, the Load dialog that
   loads on selection). Open: phase 4, presets for the other bundled
