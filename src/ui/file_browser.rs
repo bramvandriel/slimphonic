@@ -5,10 +5,22 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
+use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::{
-    clap_host, ladspa, name_color, settings, AnyPluginInfo, DragPayload, SlimphonicApp,
+    clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
     LONG_PRESS_SECONDS,
 };
+
+/// A library clip's "Change color" entry, or `None` for a kind drawn in
+/// its track's colour (MIDI) and so without one.
+fn clip_color_menu(libs: &ClipLibraries<'_>, clip: ClipRef) -> Option<ColorMenu> {
+    libs.own_color(clip).map(|(current, overridden)| ColorMenu {
+        current,
+        overridden,
+        reset_label: RESET_TO_NAME_COLOR,
+    })
+}
 
 /// One row of a folder-plus-items browser's flattened keyboard-nav
 /// `order`: a folder or an actionable item. Generic so the Insts and
@@ -2201,8 +2213,8 @@ impl SlimphonicApp {
                     }
 
                     LeftTab::Clips => {
-                    // Grouped: MIDI, Automation, then "Browse for more" (MIDI
-                    // only).
+                    // Grouped: MIDI, Automation, the project's samples, then
+                    // "Browse for more" (MIDI only).
                         ui.strong("MIDI");
 
                     // No "+ New MIDI" here: MIDI is created in the context of
@@ -2349,6 +2361,9 @@ impl SlimphonicApp {
                         }
 
                         let mut open_automation_id: Option<u64> = None;
+                        // A "Change color" pick on a sample or automation
+                        // clip, applied once the rows are drawn.
+                        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
 
                         for clip_id in sorted_automation_ids {
                             order.push(ClipsNavItem::Automation(clip_id));
@@ -2385,14 +2400,14 @@ impl SlimphonicApp {
                                     .automation_library
                                     .iter()
                                     .find(|c| c.id == clip_id)
-                                    .map(crate::app_clips::ClipColor::color)
+                                    .map(ClipColor::color)
                                     .unwrap_or_else(|| name_color::color_for_name(&name));
                                 ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
                                 let is_selected = self.browser_selected_automation_clip == Some(clip_id);
                                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                                 let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Long-press, shift-click, or right-click: rename.");
+                                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename. Long-press or shift-click: rename.");
                                 if is_selected {
                                     ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
                                 }
@@ -2413,7 +2428,14 @@ impl SlimphonicApp {
                                     self.automation_rename_buffer = name.clone();
                                     self.automation_rename_needs_focus = true;
                                 }
+                                let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
                                 response.context_menu(|ui| {
+                                    if let Some(menu) = color_menu {
+                                        if let Some(pick) = change_color_menu(ui, menu) {
+                                            color_pick = Some((ClipRef::Automation(clip_id), pick));
+                                        }
+                                        ui.separator();
+                                    }
                                     if ui.button("Rename").clicked() {
                                         self.renaming_automation = Some(clip_id);
                                         self.automation_rename_buffer = name.clone();
@@ -2439,6 +2461,14 @@ impl SlimphonicApp {
                                     self.automation_long_press = None;
                                 }
                             });
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.strong("Samples");
+                        self.draw_sample_clip_rows(ui, &mut color_pick);
+                        if let Some((clip, pick)) = color_pick {
+                            self.set_clip_color(clip, pick.as_override());
                         }
 
                         ui.add_space(8.0);
@@ -2546,6 +2576,73 @@ impl SlimphonicApp {
         // this fixes.
         if ctx.input(|i| i.pointer.any_click()) {
             self.browser_active = browser_panel_response.response.contains_pointer();
+        }
+    }
+
+    /// The Clips tab's "Samples" group: every sample clip in the project's
+    /// library, in its own colour. The one place a sample clip's own menu
+    /// lives (a right-click on a placement removes that placement), so
+    /// "Change color" and "Rename" act on the library clip and every
+    /// placement follows. Dragging a row places it like a Samples-tab file.
+    fn draw_sample_clip_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        color_pick: &mut Option<(ClipRef, ColorPick)>,
+    ) {
+        let mut entries: Vec<(u64, String)> = self
+            .sample_library
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        entries.sort_by_key(|(_, name)| name.to_lowercase());
+        let sorted: Vec<u64> = filter_and_rank(
+            &entries,
+            self.browser_filters.get(self.left_tab),
+            |(_, name)| name.as_str(),
+        )
+        .into_iter()
+        .map(|(id, _)| *id)
+        .collect();
+        if entries.is_empty() {
+            ui.weak("No samples placed yet.");
+        } else if sorted.is_empty() {
+            ui.weak("No matches.");
+        }
+        for sample_id in sorted {
+            let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
+                continue;
+            };
+            let (name, path, dot_color) = (clip.name.clone(), clip.path.clone(), clip.color());
+            let clip_ref = ClipRef::Sample(sample_id);
+            let color_menu = clip_color_menu(&self.clip_libraries(), clip_ref);
+            ui.horizontal(|ui| {
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+                let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
+                    .on_hover_text(
+                        "Drag onto a track: place it. Right-click: change color, rename.",
+                    );
+                if response.drag_started() {
+                    self.dragging = Some(DragPayload::Wav(path));
+                }
+                response.context_menu(|ui| {
+                    if let Some(menu) = color_menu {
+                        if let Some(pick) = change_color_menu(ui, menu) {
+                            *color_pick = Some((clip_ref, pick));
+                        }
+                        ui.separator();
+                    }
+                    if ui.button("Rename").clicked() {
+                        // The same floating dialog as a shift-click on a
+                        // placement.
+                        self.renaming_clip = Some(clip_ref);
+                        self.clip_rename_buffer = name.clone();
+                        self.clip_rename_needs_focus = true;
+                        ui.close_menu();
+                    }
+                });
+            });
         }
     }
 
@@ -2889,5 +2986,119 @@ mod folder_browser_pick_tests {
             "a double-click on the project row opens it, got {second:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod clip_context_menu_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::InstrumentKind;
+
+    /// Every piece of text drawn this frame, with where it was drawn.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    fn frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+        texts(&output.shapes)
+    }
+
+    /// Right-clicks the Clips-tab row labelled `name`; returns every
+    /// text the next frame draws (the open menu's entries among them).
+    fn right_click_row(app: &mut SlimphonicApp, name: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let drawn = frame(app, &ctx, Vec::new());
+        let (_, rect) = drawn
+            .iter()
+            .find(|(text, _)| text == name)
+            .unwrap_or_else(|| panic!("{name} is listed"))
+            .clone();
+        let pos = rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, &ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+        frame(app, &ctx, vec![press(false)]);
+        frame(app, &ctx, Vec::new())
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    /// The Clips tab lists the project's sample clips too; right-clicking
+    /// a sample or automation clip offers "Change color" then "Rename", a
+    /// MIDI clip (drawn in its track's colour) keeps Clone/Rename/Delete.
+    #[test]
+    fn library_clips_offer_change_color_in_the_browser() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.left_tab = LeftTab::Clips;
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_midi_clip(Some(synth));
+        app.midi_library[0].name = "Keys".into();
+        let samples = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("browser_clip_menu", 44100, 4410);
+        app.create_sample_instance(samples, &path, 0.0);
+        app.sample_library[0].name = "Kick".into();
+        let automation = app.add_automation_track();
+        let clip_id = app.create_automation_clip(4.0);
+        app.create_automation_instance(automation, clip_id, 0.0);
+        app.automation_library[0].name = "Sweep".into();
+
+        for name in ["Kick", "Sweep"] {
+            let shown = right_click_row(&mut app, name);
+            let at = |entry: &str| shown.iter().position(|t| t == entry);
+            let (color, rename) = (at("Change color"), at("Rename"));
+            assert!(color.is_some(), "{name}: {shown:?}");
+            assert!(color < rename, "{name}: Change color comes first");
+        }
+        let shown = right_click_row(&mut app, "Keys");
+        assert!(!shown.iter().any(|t| t == "Change color"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Clone"), "{shown:?}");
+        assert!(app.midi_library.iter().any(|c| c.id == midi_id));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_clips_color_menu_reflects_its_pick() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let automation = app.add_automation_track();
+        let clip_id = app.create_automation_clip(4.0);
+        app.create_automation_instance(automation, clip_id, 0.0);
+        let clip = ClipRef::Automation(clip_id);
+        let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
+        assert!(!menu.overridden);
+        assert_eq!(menu.reset_label, RESET_TO_NAME_COLOR);
+        let pick = name_color::swatch_color(1, 6);
+        app.set_clip_color(clip, Some(pick));
+        let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
+        assert_eq!((menu.current, menu.overridden), (pick, true));
+        assert_eq!(app.automation_library[0].color(), pick);
     }
 }

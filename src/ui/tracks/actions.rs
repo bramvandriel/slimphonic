@@ -33,8 +33,6 @@ pub(super) struct TracksPaneActions {
     pub remove_instance: Option<(usize, ClipKind, u64)>,
     /// "Change color" on a track's name button.
     pub set_track_color: Option<(usize, ColorPick)>,
-    /// "Change color" on a placed clip: its library entry changes.
-    pub set_clip_color: Option<(ClipRef, ColorPick)>,
     pub open_automation_editor_for: Option<u64>,
     /// A lane edit to a library automation clip's points; applying it
     /// needs `push_app_undo`.
@@ -88,7 +86,6 @@ impl SlimphonicApp {
             place_new_automation_at,
             remove_instance,
             set_track_color,
-            set_clip_color,
             open_automation_editor_for,
             automation_point_edit,
             open_sampler_for,
@@ -430,9 +427,6 @@ impl SlimphonicApp {
         }
         if let Some((track_idx, pick)) = set_track_color {
             self.set_track_color(track_idx, pick.as_override());
-        }
-        if let Some((clip, pick)) = set_clip_color {
-            self.set_clip_color(clip, pick.as_override());
         }
         if let Some(edit) = automation_point_edit {
             match edit {

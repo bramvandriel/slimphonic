@@ -941,14 +941,11 @@ fn lane_clicks(
             (true, None) => row.actions.select_track_idx = Some(i),
         }
     }
-    // Right-click a placement: its context menu ("Change color" where
-    // the kind has its own colour, Rename, Remove). On an automation lane
-    // an interior point under the click wins, deleting only that point.
-    // The menu's target is remembered from the click, so the menu keeps
-    // acting on that placement while it stays open.
-    let menu_target_id = lane_response.id.with("clip_context_menu");
+    // Right-click a placement: remove just it; the library clip and
+    // other placements are untouched (its colour and name live in the
+    // Browser's context menu). On an automation lane an interior point
+    // under the click wins, deleting only that point.
     if lane_response.secondary_clicked() {
-        let mut menu_target: Option<(u64, ClipRef)> = None;
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let point_hit = if lane_kind == ClipKind::Automation {
                 automation_instance_at(
@@ -976,40 +973,12 @@ fn lane_clicks(
             if let Some((clip_id, point_id)) = point_hit {
                 row.actions.automation_point_edit =
                     Some(AutomationPointEdit::Delete { clip_id, point_id });
-            } else {
-                menu_target = row
-                    .libs
-                    .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x));
-            }
-        }
-        ui.memory_mut(|m| m.data.insert_temp(menu_target_id, menu_target));
-    }
-    // Only drawn while a placement was right-clicked, so a right-click on
-    // empty lane space or on a point never flashes an empty menu.
-    let menu_target: Option<(u64, ClipRef)> =
-        ui.memory(|m| m.data.get_temp(menu_target_id)).flatten();
-    if let Some((instance_id, clip)) = menu_target {
-        let own_color = row.libs.own_color(clip);
-        let shown = lane_response.context_menu(|ui| {
-            ui.set_min_width(140.0);
-            if let Some((current, overridden)) = own_color {
-                if let Some(pick) = change_color_menu(ui, current, overridden) {
-                    row.actions.set_clip_color = Some((clip, pick));
-                }
-                ui.separator();
-            }
-            if ui.button("Rename").clicked() {
-                row.actions.start_rename_clip =
-                    Some((clip, row.libs.name(clip).unwrap_or_default()));
-                ui.close_menu();
-            }
-            if ui.button("Remove").clicked() {
+            } else if let Some((instance_id, _)) =
+                row.libs
+                    .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
+            {
                 row.actions.remove_instance = Some((i, lane_kind, instance_id));
-                ui.close_menu();
             }
-        });
-        if shown.is_none() {
-            ui.memory_mut(|m| m.data.insert_temp(menu_target_id, None::<(u64, ClipRef)>));
         }
     }
 }

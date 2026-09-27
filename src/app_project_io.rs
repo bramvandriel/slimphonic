@@ -1344,6 +1344,36 @@ mod save_as_tests {
         });
     }
 
+    /// A pick on a Bus, an Automation and a Samples track (normally
+    /// neutral) comes back after a reload too.
+    #[test]
+    fn neutral_track_colour_picks_survive_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let tracks = [
+                app.add_track(InstrumentKind::Bus),
+                app.add_automation_track(),
+                app.add_track(InstrumentKind::Sample),
+            ];
+            for (n, &idx) in tracks.iter().enumerate() {
+                app.set_track_color(idx, Some(name_color::swatch_color(n, 2 * n)));
+            }
+
+            let dir = empty_dir("neutral_colour_picks");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            for (n, &idx) in tracks.iter().enumerate() {
+                assert_eq!(reopened.tracks[idx].kind, app.tracks[idx].kind);
+                assert_eq!(
+                    crate::ui::tracks::track_color(&reopened.tracks[idx]),
+                    name_color::swatch_color(n, 2 * n)
+                );
+            }
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
     /// A MIDI clip's loop travels in the clip's own .mid, as loopStart/
     /// loopEnd markers.
     #[test]

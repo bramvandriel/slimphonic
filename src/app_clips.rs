@@ -602,6 +602,30 @@ mod clip_color_tests {
         assert_eq!(app.app_undo_stack.len(), depth, "nothing to change");
     }
 
+    /// A pick on a normally neutral track (Bus, Automation, Samples, an
+    /// empty Instrument) shows in its colour and undoes back to neutral.
+    #[test]
+    fn a_neutral_track_colour_pick_shows_and_undoes() {
+        let mut app = app();
+        let tracks = [
+            app.add_track(InstrumentKind::Bus),
+            app.add_automation_track(),
+            app.add_track(InstrumentKind::Sample),
+            app.add_empty_instrument_track(),
+        ];
+        for (n, idx) in tracks.into_iter().enumerate() {
+            let neutral = crate::ui::tracks::track_color(&app.tracks[idx]);
+            let pick = name_color::swatch_color(n, n + 1);
+            assert_ne!(neutral, pick);
+            let depth = app.app_undo_stack.len();
+            app.set_track_color(idx, Some(pick));
+            assert_eq!(crate::ui::tracks::track_color(&app.tracks[idx]), pick);
+            assert_eq!(app.app_undo_stack.len(), depth + 1);
+            app.undo();
+            assert_eq!(crate::ui::tracks::track_color(&app.tracks[idx]), neutral);
+        }
+    }
+
     #[test]
     fn a_track_colour_pick_shows_and_undoes() {
         let mut app = app();
