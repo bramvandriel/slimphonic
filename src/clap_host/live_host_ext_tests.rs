@@ -1,0 +1,99 @@
+//! Live checks of the host's `clap.track-info`, `clap.voice-info` and
+//! `clap.param-indication` support against installed third-party CLAP
+//! plugins: Surge XT (`/usr/lib/clap/Surge XT.clap`, `Surge XT
+//! Effects.clap`) and Vital (`~/.clap/Vital.clap`). `#[ignore]`d (heavy
+//! loads); run with `cargo test live_host_ext -- --ignored --nocapture
+//! --test-threads=1`. Each test skips itself if its plugin is missing.
+//!
+//! As of Surge XT 1.3 and Vital 1.5 (probed by `live_host_ext_probe`):
+//! both query the host's `clap.log`, `clap.track-info/1` and
+//! `clap.voice-info`; plugin-side, Vital answers `clap.track-info`,
+//! Surge XT answers `clap.voice-info`, and neither answers
+//! `clap.param-indication`.
+
+use super::*;
+
+fn installed_surge(file: &str) -> Option<ClapPluginInfo> {
+    let path = PathBuf::from("/usr/lib/clap").join(file);
+    if !path.exists() {
+        eprintln!("skipping: {} not installed", path.display());
+        return None;
+    }
+    plugins_in_file(&path).into_iter().next()
+}
+
+fn installed_vital() -> Option<ClapPluginInfo> {
+    let vital = super::contract_tests::installed_vital();
+    if vital.is_none() {
+        eprintln!("skipping: Vital not installed in ~/.clap");
+    }
+    vital
+}
+
+fn load(info: &ClapPluginInfo) -> Box<dyn crate::instrument::Instrument> {
+    instantiate_instrument(info, 48_000, 512).expect("loads").0
+}
+
+fn main_half(instrument: &mut Box<dyn crate::instrument::Instrument>) -> &mut ClapMainThread {
+    instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .expect("a CLAP instrument")
+        .main_thread_mut()
+        .expect("main-thread half")
+}
+
+/// Which plugin-side extensions each installed plugin answers, printed.
+#[test]
+#[ignore]
+fn live_host_ext_probe() {
+    let plugins = [
+        installed_surge("Surge XT.clap"),
+        installed_surge("Surge XT Effects.clap"),
+        installed_vital(),
+    ];
+    for info in plugins.into_iter().flatten() {
+        let mut instrument = load(&info);
+        let main = main_half(&mut instrument);
+        let plugin = unsafe { &*main.core.plugin_ptr };
+        let answers: Vec<&str> = [
+            CLAP_EXT_TRACK_INFO,
+            CLAP_EXT_TRACK_INFO_COMPAT,
+            CLAP_EXT_VOICE_INFO,
+        ]
+        .into_iter()
+        .filter(|id| unsafe { query_ext::<c_void>(plugin, main.core.plugin_ptr, id) }.is_some())
+        .map(|id| std::str::from_utf8(&id[..id.len() - 1]).unwrap())
+        .collect();
+        eprintln!("{} ({}): {answers:?}", info.name, info.plugin_id);
+    }
+}
+
+/// Vital implements `clap.track-info`: it is told its track through
+/// `changed` (and may ask `get` back) without trouble, repeatedly.
+#[test]
+#[ignore]
+fn live_host_ext_vital_is_told_its_track() {
+    use crate::plugin_gui::{NativeGui, PluginTrackInfo, TrackRole};
+    let Some(info) = installed_vital() else {
+        return;
+    };
+    let mut instrument = load(&info);
+    let main = main_half(&mut instrument);
+    assert!(
+        main.core.track_info_ext.is_some(),
+        "Vital answers clap.track-info"
+    );
+    for (name, color, role) in [
+        (
+            "Lead",
+            Some(egui::Color32::from_rgb(200, 60, 40)),
+            TrackRole::Track,
+        ),
+        ("Pad", None, TrackRole::Track),
+        ("Bus 1", None, TrackRole::Bus),
+    ] {
+        main.set_track_info(&PluginTrackInfo { name, color, role });
+        assert_eq!(main.track_info_for_test().unwrap().name, name);
+    }
+}

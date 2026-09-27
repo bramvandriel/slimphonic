@@ -28,6 +28,8 @@ mod concurrency_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
+mod live_host_ext_tests;
+#[cfg(test)]
 mod vital_tests;
 
 /// Host-callback state reachable from inside `process()`
@@ -76,6 +78,10 @@ struct ClapGuiHostState {
     pending_preset_result: Option<Result<(), String>>,
     /// `clap.note-name`'s `changed`: `ClapMainThread::note_names` re-reads.
     note_names_changed: bool,
+    /// What `clap.track-info`'s `get` answers; `None` (and `get` fails)
+    /// until the GUI's first per-frame sync, right after load
+    /// (`ClapMainThread::set_track_info`).
+    track_info: Option<crate::plugin_gui::OwnedTrackInfo>,
 }
 
 impl ClapGuiHostState {
@@ -87,6 +93,7 @@ impl ClapGuiHostState {
             wants_undo_context_updates: false,
             pending_preset_result: None,
             note_names_changed: false,
+            track_info: None,
         }
     }
 }
@@ -273,6 +280,78 @@ unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
     changed: host_latency_changed,
 };
+
+// clap.track-info: `get` is `[main-thread]` and answers from the snapshot
+// the GUI keeps in `ClapGuiHostState::track_info`.
+
+unsafe extern "C" fn host_track_info_get(host: *const ClapHost, info: *mut ClapTrackInfo) -> bool {
+    let state = gui_state_ptr(host);
+    if state.is_null() || info.is_null() {
+        return false;
+    }
+    match &(*state).track_info {
+        Some(track) => {
+            *info = clap_track_info(track);
+            true
+        }
+        None => false,
+    }
+}
+static HOST_TRACK_INFO: ClapHostTrackInfo = ClapHostTrackInfo {
+    get: host_track_info_get,
+};
+
+/// Stores `info` as what `get` answers; `true` if it differs from before
+/// (the plugin is then told through its `changed`).
+fn store_track_info(
+    stored: &mut Option<crate::plugin_gui::OwnedTrackInfo>,
+    info: &crate::plugin_gui::PluginTrackInfo,
+) -> bool {
+    if stored.as_ref().is_some_and(|t| t.matches(info)) {
+        return false;
+    }
+    *stored = Some(info.into());
+    true
+}
+
+/// `track` as `clap_track_info`: its name, its color if it has one, one
+/// stereo channel (the only layout this host routes), and the Bus/Master
+/// flag.
+fn clap_track_info(track: &crate::plugin_gui::OwnedTrackInfo) -> ClapTrackInfo {
+    use crate::plugin_gui::TrackRole;
+    let mut name = [0 as c_char; CLAP_NAME_SIZE];
+    let mut len = track.name.len().min(CLAP_NAME_SIZE - 1);
+    while !track.name.is_char_boundary(len) {
+        len -= 1;
+    }
+    for (dst, &src) in name.iter_mut().zip(&track.name.as_bytes()[..len]) {
+        *dst = src as c_char;
+    }
+    let mut flags = CLAP_TRACK_INFO_HAS_TRACK_NAME | CLAP_TRACK_INFO_HAS_AUDIO_CHANNEL;
+    let mut color = ClapColor::default();
+    if let Some(c) = track.color {
+        let [red, green, blue, alpha] = c.to_srgba_unmultiplied();
+        color = ClapColor {
+            alpha,
+            red,
+            green,
+            blue,
+        };
+        flags |= CLAP_TRACK_INFO_HAS_TRACK_COLOR;
+    }
+    flags |= match track.role {
+        TrackRole::Track => 0,
+        TrackRole::Bus => CLAP_TRACK_INFO_IS_FOR_BUS,
+        TrackRole::Master => CLAP_TRACK_INFO_IS_FOR_MASTER,
+    };
+    ClapTrackInfo {
+        flags,
+        name,
+        color,
+        audio_channel_count: 2,
+        audio_port_type: CLAP_PORT_STEREO.as_ptr() as *const c_char,
+    }
+}
 
 // clap.log: `[thread-safe]` and called from `process()`, so the message
 // is only copied into the preallocated queue (`plugin_log`), never
@@ -677,6 +756,9 @@ unsafe extern "C" fn clap_host_get_extension(
         b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
         b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
         b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
+        b"clap.track-info/1" | b"clap.track-info.draft/1" => {
+            &HOST_TRACK_INFO as *const ClapHostTrackInfo as *const c_void
+        }
         _ => std::ptr::null(),
     }
 }
@@ -1365,6 +1447,8 @@ pub(crate) struct ClapPluginCore {
     dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,
     luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
+    /// `clap.track-info` (or its draft id): told when the track changes.
+    track_info_ext: Option<*const ClapPluginTrackInfo>,
     /// Between a successful `start_processing` and its `stop_processing`.
     processing_started: AtomicBool,
     /// A save's request that every host-side param change reach the
@@ -1831,6 +1915,8 @@ unsafe fn load_and_activate(
         dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),
         envelope_phase_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE),
         luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
+        track_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO)
+            .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO_COMPAT)),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),
@@ -2529,6 +2615,12 @@ impl ClapMainThread {
         }
     }
 
+    /// What `clap.track-info`'s `get` currently answers.
+    #[cfg(test)]
+    pub(crate) fn track_info_for_test(&self) -> Option<crate::plugin_gui::OwnedTrackInfo> {
+        unsafe { self.core.gui_host() }.track_info.clone()
+    }
+
     // `clap.gui`/`clap.timer-support` delegations.
     pub fn gui_supported(&self) -> bool {
         self.gui.supported(self.core.plugin_ptr)
@@ -2925,6 +3017,17 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn query_latency(&mut self) -> u32 {
         self.last_latency_query = Some(std::time::Instant::now());
         self.core.latency()
+    }
+    fn set_track_info(&mut self, info: &crate::plugin_gui::PluginTrackInfo) {
+        // SAFETY: main thread (this half's own contract); the reference
+        // ends before the call into the plugin.
+        let state = unsafe { self.core.gui_host() };
+        if !store_track_info(&mut state.track_info, info) {
+            return;
+        }
+        if let Some(ext) = self.core.track_info_ext {
+            unsafe { ((*ext).changed)(self.core.plugin_ptr) };
+        }
     }
     fn latency_if_due(&mut self) -> Option<u32> {
         let dirty = self
@@ -3947,6 +4050,118 @@ mod gui_host_callback_tests {
         assert_eq!(take_resize(), Some((800, 600)), "the latest request wins");
         assert_eq!(take_resize(), None, "taken once");
         assert!(host_data.gui_closed.swap(false, Ordering::AcqRel));
+    }
+
+    /// `clap.track-info`'s `get` fails until the GUI's first sync, then
+    /// answers the track's name, color, stereo channel and kind.
+    #[test]
+    fn track_info_get_answers_the_synced_track() {
+        use crate::plugin_gui::{PluginTrackInfo, TrackRole};
+        let mut gui_state = ClapGuiHostState::new();
+        let host_data = ClapHostData::new(&mut gui_state);
+        let host = ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: &host_data as *const ClapHostData as *mut c_void,
+            name: std::ptr::null(),
+            vendor: std::ptr::null(),
+            url: std::ptr::null(),
+            version: std::ptr::null(),
+            get_extension: clap_host_get_extension,
+            request_restart: host_request_restart,
+            request_process: clap_host_noop,
+            request_callback: host_request_callback,
+        };
+        let ext = |id: &std::ffi::CStr| unsafe {
+            clap_host_get_extension(&host, id.as_ptr()) as *const ClapHostTrackInfo
+        };
+        let track_info = ext(c"clap.track-info/1");
+        assert_eq!(track_info, ext(c"clap.track-info.draft/1"), "draft id too");
+        let get = |out: &mut ClapTrackInfo| unsafe { ((*track_info).get)(&host, out) };
+        let mut out: ClapTrackInfo = unsafe { std::mem::zeroed() };
+        assert!(!get(&mut out), "nothing synced yet");
+
+        let lead = PluginTrackInfo {
+            name: "Lead",
+            color: Some(egui::Color32::from_rgb(200, 100, 50)),
+            role: TrackRole::Track,
+        };
+        assert!(store_track_info(
+            unsafe { &mut (*gui_state_ptr(&host)).track_info },
+            &lead
+        ));
+        assert!(get(&mut out));
+        assert_eq!(
+            out.flags,
+            CLAP_TRACK_INFO_HAS_TRACK_NAME
+                | CLAP_TRACK_INFO_HAS_TRACK_COLOR
+                | CLAP_TRACK_INFO_HAS_AUDIO_CHANNEL
+        );
+        assert_eq!(c_char_array_to_string(&out.name), "Lead");
+        assert_eq!(
+            out.color,
+            ClapColor {
+                alpha: 255,
+                red: 200,
+                green: 100,
+                blue: 50
+            }
+        );
+        assert_eq!(out.audio_channel_count, 2);
+        assert_eq!(unsafe { c_str_to_string(out.audio_port_type) }, "stereo");
+    }
+
+    /// The plugin is told (`changed`) only when something differs.
+    #[test]
+    fn track_info_changes_are_detected_once() {
+        use crate::plugin_gui::{PluginTrackInfo, TrackRole};
+        let mut stored = None;
+        let info = |name, color, role| PluginTrackInfo { name, color, role };
+        let red = Some(egui::Color32::RED);
+        assert!(store_track_info(
+            &mut stored,
+            &info("A", red, TrackRole::Track)
+        ));
+        assert!(!store_track_info(
+            &mut stored,
+            &info("A", red, TrackRole::Track)
+        ));
+        assert!(store_track_info(
+            &mut stored,
+            &info("B", red, TrackRole::Track)
+        ));
+        assert!(store_track_info(
+            &mut stored,
+            &info("B", None, TrackRole::Track)
+        ));
+        assert!(store_track_info(
+            &mut stored,
+            &info("B", None, TrackRole::Bus)
+        ));
+        assert!(!store_track_info(
+            &mut stored,
+            &info("B", None, TrackRole::Bus)
+        ));
+    }
+
+    #[test]
+    fn bus_master_and_colorless_tracks_set_the_right_flags() {
+        use crate::plugin_gui::{OwnedTrackInfo, TrackRole};
+        let info = |role| {
+            clap_track_info(&OwnedTrackInfo {
+                name: "é".repeat(200), // 400 bytes: cut to fit, on a char boundary
+                color: None,
+                role,
+            })
+        };
+        let bus = info(TrackRole::Bus);
+        assert_eq!(bus.flags & CLAP_TRACK_INFO_HAS_TRACK_COLOR, 0);
+        assert_ne!(bus.flags & CLAP_TRACK_INFO_IS_FOR_BUS, 0);
+        assert_eq!(bus.flags & CLAP_TRACK_INFO_IS_FOR_MASTER, 0);
+        let name = c_char_array_to_string(&bus.name);
+        assert_eq!(name, "é".repeat(127), "254 bytes, NUL-terminated");
+        let master = info(TrackRole::Master);
+        assert_ne!(master.flags & CLAP_TRACK_INFO_IS_FOR_MASTER, 0);
+        assert_eq!(master.flags & CLAP_TRACK_INFO_IS_FOR_BUS, 0);
     }
 
     #[test]

@@ -182,7 +182,7 @@ impl SlimphonicApp {
     }
 
     /// Starts connecting `track_idx` to `source`/`channels`. The track's
-    /// name, color (via the name, see `ui::tracks::track_has_own_color`)
+    /// name, color (via the name, see `Track::has_own_color`)
     /// and binding update immediately -- the dialog closes onto a track
     /// that already looks connected -- while the actual `Simple::new`
     /// call runs on a worker and `poll_pending_input_connects` picks up

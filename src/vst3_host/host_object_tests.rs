@@ -285,13 +285,20 @@ struct FakeEditController {
     vtbl: *const IEditControllerVtbl,
     ref_count: AtomicU32,
     set_calls: RefCell<Vec<(u32, f64)>>,
+    /// A `FakeInfoListener` handed out for `IID_IINFO_LISTENER`, or null.
+    info_listener: *mut c_void,
 }
 
 fn new_fake_edit_controller() -> *mut c_void {
+    new_fake_edit_controller_with_listener(std::ptr::null_mut())
+}
+
+fn new_fake_edit_controller_with_listener(info_listener: *mut c_void) -> *mut c_void {
     let obj = Box::new(FakeEditController {
         vtbl: &FAKE_EDIT_CONTROLLER_VTBL,
         ref_count: AtomicU32::new(1),
         set_calls: RefCell::new(Vec::new()),
+        info_listener,
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -305,6 +312,12 @@ unsafe extern "C" fn fec_query_interface(
     if want == IID_FUNKNOWN || want == IID_IEDIT_CONTROLLER {
         fec_add_ref(this);
         *obj = this;
+        return K_RESULT_OK;
+    }
+    let listener = (*(this as *mut FakeEditController)).info_listener;
+    if want == IID_IINFO_LISTENER && !listener.is_null() {
+        fil_add_ref(listener);
+        *obj = listener;
         return K_RESULT_OK;
     }
     *obj = std::ptr::null_mut();
@@ -427,7 +440,10 @@ fn synthetic_gui(
 ) -> Box<Vst3Gui> {
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let last_sent = last_sent_for(&last_synced);
+    let info_listener = controller_obj.and_then(|c| unsafe { qi(c, &IID_IINFO_LISTENER) });
     Box::new(Vst3Gui {
+        info_listener,
+        last_track_info: None,
         controller_obj,
         controller_is_separate_object: false,
         component_connection: None,
@@ -450,6 +466,139 @@ fn synthetic_gui(
         last_sent,
         core: None,
     })
+}
+
+// ---- ChannelContext::IInfoListener -----------------------------------
+
+/// What one `setChannelContextInfos` call carried: name, name length,
+/// color.
+type ChannelInfoCall = (String, Option<i64>, Option<i64>);
+
+/// A plugin-side `IInfoListener` that reads back every attribute list
+/// the host hands it.
+#[repr(C)]
+struct FakeInfoListener {
+    vtbl: *const IInfoListenerVtbl,
+    ref_count: AtomicU32,
+    calls: RefCell<Vec<ChannelInfoCall>>,
+}
+
+fn new_fake_info_listener() -> *mut c_void {
+    Box::into_raw(Box::new(FakeInfoListener {
+        vtbl: &FAKE_INFO_LISTENER_VTBL,
+        ref_count: AtomicU32::new(1),
+        calls: RefCell::new(Vec::new()),
+    })) as *mut c_void
+}
+
+unsafe extern "C" fn fil_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    if *iid == IID_FUNKNOWN || *iid == IID_IINFO_LISTENER {
+        fil_add_ref(this);
+        *obj = this;
+        return K_RESULT_OK;
+    }
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn fil_add_ref(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut FakeInfoListener);
+    s.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+}
+unsafe extern "C" fn fil_release(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut FakeInfoListener);
+    let prev = s.ref_count.fetch_sub(1, Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(this as *mut FakeInfoListener));
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn fil_set_channel_context_infos(
+    this: *mut c_void,
+    list: *mut c_void,
+) -> TResult {
+    let s = &*(this as *mut FakeInfoListener);
+    let vtbl = &*(*(list as *const *const IAttributeListVtbl));
+    let mut name = [0u16; 128];
+    let got_name = (vtbl.get_string)(
+        list,
+        CHANNEL_NAME_KEY.as_ptr(),
+        name.as_mut_ptr(),
+        std::mem::size_of_val(&name) as u32,
+    );
+    let int = |key: &[u8]| {
+        let mut v = 0i64;
+        ((vtbl.get_int)(list, key.as_ptr(), &mut v) == K_RESULT_OK).then_some(v)
+    };
+    assert_eq!(got_name, K_RESULT_OK);
+    s.calls.borrow_mut().push((
+        char16_to_string(&name),
+        int(CHANNEL_NAME_LENGTH_KEY),
+        int(CHANNEL_COLOR_KEY),
+    ));
+    K_RESULT_OK
+}
+
+static FAKE_INFO_LISTENER_VTBL: IInfoListenerVtbl = IInfoListenerVtbl {
+    query_interface: fil_query_interface,
+    add_ref: fil_add_ref,
+    release: fil_release,
+    set_channel_context_infos: fil_set_channel_context_infos,
+};
+
+#[test]
+fn the_track_name_and_color_reach_a_vst3_info_listener_only_on_change() {
+    use crate::plugin_gui::{PluginTrackInfo, TrackRole};
+    let listener = new_fake_info_listener();
+    let controller = new_fake_edit_controller_with_listener(listener);
+    let mut gui = synthetic_gui(Vec::new(), Vec::new(), Some(controller));
+    let calls = || unsafe {
+        (*(listener as *mut FakeInfoListener))
+            .calls
+            .borrow()
+            .clone()
+    };
+
+    let bass = PluginTrackInfo {
+        name: "Bäss",
+        color: Some(egui::Color32::from_rgb(0x12, 0x34, 0x56)),
+        role: TrackRole::Track,
+    };
+    gui.set_track_info(&bass);
+    gui.set_track_info(&bass);
+    assert_eq!(
+        calls(),
+        vec![("Bäss".to_string(), Some(4), Some(0xFF12_3456))],
+        "sent once, color as ARGB"
+    );
+
+    gui.set_track_info(&PluginTrackInfo {
+        name: "Bus 1",
+        color: None,
+        role: TrackRole::Bus,
+    });
+    assert_eq!(
+        calls()[1],
+        ("Bus 1".to_string(), Some(5), None),
+        "no color key for a track without one"
+    );
+
+    drop(gui);
+    unsafe {
+        assert_eq!(
+            (*(listener as *mut FakeInfoListener))
+                .ref_count
+                .load(Ordering::Relaxed),
+            1,
+            "the host released its own reference"
+        );
+        release(listener);
+    }
 }
 
 #[test]

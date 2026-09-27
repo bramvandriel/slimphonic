@@ -859,6 +859,52 @@ pub struct ClapHostLog {
     pub log: unsafe extern "C" fn(*const ClapHost, i32, *const c_char),
 }
 
+// clap.track-info (`ext/track-info.h`, `color.h`): the plugin asks which
+// track it is on (`get`, `[main-thread]`); the host calls the plugin's
+// `changed` (`[main-thread]`) when that changes. The draft id is still
+// answered by some plugins built against older headers.
+
+pub const CLAP_EXT_TRACK_INFO: &[u8] = b"clap.track-info/1\0";
+pub const CLAP_EXT_TRACK_INFO_COMPAT: &[u8] = b"clap.track-info.draft/1\0";
+pub const CLAP_TRACK_INFO_HAS_TRACK_NAME: u64 = 1 << 0;
+pub const CLAP_TRACK_INFO_HAS_TRACK_COLOR: u64 = 1 << 1;
+pub const CLAP_TRACK_INFO_HAS_AUDIO_CHANNEL: u64 = 1 << 2;
+pub const CLAP_TRACK_INFO_IS_FOR_RETURN_TRACK: u64 = 1 << 3;
+pub const CLAP_TRACK_INFO_IS_FOR_BUS: u64 = 1 << 4;
+pub const CLAP_TRACK_INFO_IS_FOR_MASTER: u64 = 1 << 5;
+/// `CLAP_NAME_SIZE` (`string-sizes.h`).
+pub const CLAP_NAME_SIZE: usize = 256;
+/// `CLAP_PORT_STEREO` (`ext/audio-ports.h`).
+pub const CLAP_PORT_STEREO: &[u8] = b"stereo\0";
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClapColor {
+    pub alpha: u8,
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+}
+
+#[repr(C)]
+pub struct ClapTrackInfo {
+    pub flags: u64,
+    pub name: [c_char; CLAP_NAME_SIZE],
+    pub color: ClapColor,
+    pub audio_channel_count: i32,
+    pub audio_port_type: *const c_char,
+}
+
+#[repr(C)]
+pub struct ClapPluginTrackInfo {
+    pub changed: unsafe extern "C" fn(*const ClapPlugin),
+}
+
+#[repr(C)]
+pub struct ClapHostTrackInfo {
+    pub get: unsafe extern "C" fn(*const ClapHost, *mut ClapTrackInfo) -> bool,
+}
+
 // A tiny lock-free f32 cell (GUI writes, audio reads). Deliberately a
 // separate type from the host's `src/atomic_value.rs::AtomicF32`, which
 // is not part of the wire format.
@@ -998,5 +1044,35 @@ mod layout_tests {
             ],
             [0, 1, 2, 3, 4, 5, 6]
         );
+    }
+
+    #[test]
+    fn track_info_matches_the_header() {
+        use std::mem::{align_of, offset_of};
+        assert_eq!(size_of::<ClapColor>(), 4);
+        assert_eq!(offset_of!(ClapColor, alpha), 0);
+        assert_eq!(offset_of!(ClapColor, red), 1);
+        assert_eq!(offset_of!(ClapColor, green), 2);
+        assert_eq!(offset_of!(ClapColor, blue), 3);
+        assert_eq!(offset_of!(ClapTrackInfo, flags), 0);
+        assert_eq!(offset_of!(ClapTrackInfo, name), 8);
+        assert_eq!(offset_of!(ClapTrackInfo, color), 8 + 256);
+        assert_eq!(offset_of!(ClapTrackInfo, audio_channel_count), 268);
+        assert_eq!(offset_of!(ClapTrackInfo, audio_port_type), 272);
+        assert_eq!(size_of::<ClapTrackInfo>(), 280);
+        assert_eq!(align_of::<ClapTrackInfo>(), 8);
+        assert_eq!(size_of::<ClapPluginTrackInfo>(), 8);
+        assert_eq!(size_of::<ClapHostTrackInfo>(), 8);
+        let flags = [
+            CLAP_TRACK_INFO_HAS_TRACK_NAME,
+            CLAP_TRACK_INFO_HAS_TRACK_COLOR,
+            CLAP_TRACK_INFO_HAS_AUDIO_CHANNEL,
+            CLAP_TRACK_INFO_IS_FOR_RETURN_TRACK,
+            CLAP_TRACK_INFO_IS_FOR_BUS,
+            CLAP_TRACK_INFO_IS_FOR_MASTER,
+        ];
+        assert_eq!(flags, [1, 2, 4, 8, 16, 32]);
+        assert_eq!(CLAP_EXT_TRACK_INFO, b"clap.track-info/1\0");
+        assert_eq!(CLAP_EXT_TRACK_INFO_COMPAT, b"clap.track-info.draft/1\0");
     }
 }

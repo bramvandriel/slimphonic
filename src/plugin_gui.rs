@@ -50,6 +50,12 @@ pub(crate) trait NativeGui: Send {
     /// (about 4 times a second); `None` otherwise. Once per GUI frame.
     fn latency_if_due(&mut self) -> Option<u32>;
 
+    /// Tells the plugin which track it sits on (CLAP `clap.track-info`,
+    /// VST3 `ChannelContext::IInfoListener`). Called every frame; an
+    /// implementation notifies the plugin only when `info` differs from
+    /// what it last passed on. A plugin without the extension ignores it.
+    fn set_track_info(&mut self, _info: &PluginTrackInfo) {}
+
     /// Downcast to the CLAP main-thread half, for what this trait
     /// deliberately doesn't generalize: CLAP's `clap.undo`/
     /// `clap.preset-load` queues and state saves. VST3 has no equivalent
@@ -66,5 +72,50 @@ pub(crate) trait NativeGui: Send {
     /// object at all). Only `Vst3Gui` overrides it.
     fn as_vst3_gui_mut(&mut self) -> Option<&mut crate::vst3_host::Vst3Gui> {
         None
+    }
+}
+
+/// What kind of channel a plugin is on, for `NativeGui::set_track_info`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrackRole {
+    /// An Instrument, Sample, Recording or Automation track.
+    Track,
+    Bus,
+    Master,
+}
+
+/// The track a plugin sits on, as told to it through `NativeGui::
+/// set_track_info`. Borrowed, so the per-frame sync allocates nothing
+/// while nothing changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PluginTrackInfo<'a> {
+    pub name: &'a str,
+    /// The track's own color (`Track::color`); `None` when it has none.
+    pub color: Option<egui::Color32>,
+    pub role: TrackRole,
+}
+
+/// An owned `PluginTrackInfo`, what an implementation remembers to tell
+/// a change from a repeat.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OwnedTrackInfo {
+    pub name: String,
+    pub color: Option<egui::Color32>,
+    pub role: TrackRole,
+}
+
+impl OwnedTrackInfo {
+    pub(crate) fn matches(&self, info: &PluginTrackInfo) -> bool {
+        self.name == info.name && self.color == info.color && self.role == info.role
+    }
+}
+
+impl From<&PluginTrackInfo<'_>> for OwnedTrackInfo {
+    fn from(info: &PluginTrackInfo) -> Self {
+        Self {
+            name: info.name.to_string(),
+            color: info.color,
+            role: info.role,
+        }
     }
 }

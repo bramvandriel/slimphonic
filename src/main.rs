@@ -740,6 +740,26 @@ struct Track {
 }
 
 impl Track {
+    /// Whether this track gets a real name-derived color: an Instrument
+    /// track with an instrument loaded, or a Recording track with a
+    /// connected input (its name carries the input's own name, so the
+    /// color follows it the same way).
+    pub(crate) fn has_own_color(&self) -> bool {
+        (self.kind == TrackKind::Instrument && !matches!(self.slot, InstrumentSlot::Empty))
+            || (self.kind == TrackKind::Recording && self.audio_input.is_some())
+    }
+
+    /// The track's own color: the user's "Change color" pick on any kind,
+    /// else name-derived once `has_own_color`; `None` for a track drawn in
+    /// the neutral color. What the Tracks pane draws and what hosted
+    /// plugins are told (`clap.track-info`, VST3 channel context).
+    pub(crate) fn color(&self) -> Option<egui::Color32> {
+        self.color_override.or_else(|| {
+            self.has_own_color()
+                .then(|| name_color::color_for_name(&self.name))
+        })
+    }
+
     fn new(name: &str, track: Arc<audio::TrackHandle>, id: u64) -> Self {
         Self {
             id,
@@ -1500,6 +1520,7 @@ impl eframe::App for SlimphonicApp {
         self.service_plugin_callbacks();
         self.poll_plugin_params();
         self.drain_plugin_log();
+        self.sync_plugin_track_info();
         if self.hosts_any_plugin() {
             ctx.request_repaint_after(app_tracks::PLUGIN_SERVICE_INTERVAL);
         }

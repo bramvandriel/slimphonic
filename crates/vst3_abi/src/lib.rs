@@ -770,6 +770,41 @@ pub struct IConnectionPoint {
     pub vtbl: *const IConnectionPointVtbl,
 }
 
+// ChannelContext::IInfoListener (`pluginterfaces/vst/
+// ivstchannelcontextinfo.h`): implemented by the plugin's controller;
+// the host calls `setChannelContextInfos` (UI thread) with an
+// `IAttributeList` of the channel's name, color, ... on load and on every
+// change. Keys are `AttrID`s (`const char*`); the color is a `ColorSpec`,
+// a `uint32` ARGB read with `getInt`.
+
+pub const IID_IINFO_LISTENER: TUid = tuid(0x0F194781, 0x8D984ADA, 0xBBA0C1EF, 0xC011D8D0);
+/// String (`TChar`): the channel's name as displayed in the mixer.
+pub const CHANNEL_NAME_KEY: &[u8] = b"channel name\0";
+/// Integer: the number of characters in `CHANNEL_NAME_KEY`.
+pub const CHANNEL_NAME_LENGTH_KEY: &[u8] = b"channel name length\0";
+/// Color (`ColorSpec`, ARGB in a `uint32`), passed as an integer.
+pub const CHANNEL_COLOR_KEY: &[u8] = b"channel color\0";
+
+/// `ColorSpec` from its components (`GetAlpha`/`GetRed`/... inverted).
+pub const fn color_spec(alpha: u8, red: u8, green: u8, blue: u8) -> u32 {
+    ((alpha as u32) << 24) | ((red as u32) << 16) | ((green as u32) << 8) | blue as u32
+}
+
+#[repr(C)]
+pub struct IInfoListenerVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// Spec'd `IAttributeList*`.
+    pub set_channel_context_infos: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
+}
+
+#[repr(C)]
+pub struct IInfoListener {
+    pub vtbl: *const IInfoListenerVtbl,
+}
+
 // Module entry points (Linux-specific): a `.vst3` bundle's `.so` must
 // export these beside `GetPluginFactory`; the host calls `ModuleEntry`
 // right after `dlopen` and `ModuleExit` before `dlclose`, since Linux has
@@ -778,3 +813,24 @@ pub struct IConnectionPoint {
 pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void) -> bool;
 pub type ModuleExitFn = unsafe extern "C" fn() -> bool;
 pub type GetPluginFactoryFn = unsafe extern "C" fn() -> *mut IPluginFactory;
+
+#[cfg(test)]
+mod channel_context_tests {
+    use super::*;
+
+    #[test]
+    fn info_listener_matches_the_header() {
+        assert_eq!(
+            IID_IINFO_LISTENER,
+            [
+                0x0F, 0x19, 0x47, 0x81, 0x8D, 0x98, 0x4A, 0xDA, 0xBB, 0xA0, 0xC1, 0xEF, 0xC0, 0x11,
+                0xD8, 0xD0
+            ]
+        );
+        // FUnknown's three slots, then `setChannelContextInfos`.
+        assert_eq!(std::mem::size_of::<IInfoListenerVtbl>(), 4 * 8);
+        assert_eq!(color_spec(0xFF, 0x12, 0x34, 0x56), 0xFF12_3456);
+        assert_eq!(CHANNEL_NAME_KEY, b"channel name\0");
+        assert_eq!(CHANNEL_COLOR_KEY, b"channel color\0");
+    }
+}

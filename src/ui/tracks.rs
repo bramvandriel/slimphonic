@@ -295,26 +295,10 @@ fn instrument_picker_ui(
 /// "Change color" pick; matches egui's dark-theme `widgets.inactive.bg_fill`.
 const NEUTRAL_TRACK_COLOR: egui::Color32 = egui::Color32::from_gray(60);
 
-/// Whether `track` gets a real name-derived color: an Instrument track
-/// with an instrument loaded, or a Recording track with a connected
-/// input (its name carries the input's own name, so the color follows
-/// it the same way).
-fn track_has_own_color(track: &Track) -> bool {
-    (track.kind == crate::TrackKind::Instrument && !matches!(track.slot, InstrumentSlot::Empty))
-        || (track.kind == crate::TrackKind::Recording && track.audio_input.is_some())
-}
-
-/// The track's color: the user's "Change color" pick on any kind, else
-/// name-derived via `color_for_name` once `track_has_own_color`, else
+/// The track's color as drawn: `Track::color`, else
 /// `NEUTRAL_TRACK_COLOR`. Independent of which clips are placed on it.
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
-    track.color_override.unwrap_or_else(|| {
-        if track_has_own_color(track) {
-            name_color::color_for_name(&track.name)
-        } else {
-            NEUTRAL_TRACK_COLOR
-        }
-    })
+    track.color().unwrap_or(NEUTRAL_TRACK_COLOR)
 }
 
 /// What a track's "Change color" entry shows. Every kind offers it; a
@@ -323,7 +307,7 @@ fn track_color_menu(track: &Track) -> ColorMenu {
     ColorMenu {
         current: track_color(track),
         overridden: track.color_override.is_some(),
-        reset_label: if track_has_own_color(track) {
+        reset_label: if track.has_own_color() {
             RESET_TO_NAME_COLOR
         } else {
             "Reset to default color"
@@ -2412,12 +2396,12 @@ mod track_color_coding_tests {
         let sample_idx = app.add_track(InstrumentKind::Sample);
         let automation_idx = app.add_automation_track();
 
-        assert!(track_has_own_color(&app.tracks[loaded_idx]));
+        assert!(app.tracks[loaded_idx].has_own_color());
         assert_ne!(track_color(&app.tracks[loaded_idx]), NEUTRAL_TRACK_COLOR);
 
         for idx in [empty_idx, bus_idx, sample_idx, automation_idx] {
             assert!(
-                !track_has_own_color(&app.tracks[idx]),
+                !app.tracks[idx].has_own_color(),
                 "track {idx} (kind {:?}) should not have its own color",
                 app.tracks[idx].kind
             );
@@ -3204,7 +3188,7 @@ mod central_panel_smoke_tests {
             assert!(!menu.overridden, "{}", track.name);
             assert_eq!(
                 menu.reset_label == RESET_TO_NAME_COLOR,
-                track_has_own_color(track),
+                track.has_own_color(),
                 "{}",
                 track.name
             );

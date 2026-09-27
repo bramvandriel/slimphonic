@@ -1500,6 +1500,11 @@ pub(crate) struct Vst3Gui {
     /// What the audio half last delivered for each control, shared with it;
     /// see `adopt_plugin_param_value`.
     last_sent: Arc<[AtomicF32]>,
+    /// The controller's `ChannelContext::IInfoListener`, if it has one
+    /// (our own reference, released in `Drop`), and the track info last
+    /// passed to it; see `set_track_info`.
+    info_listener: Option<*mut c_void>,
+    last_track_info: Option<crate::plugin_gui::OwnedTrackInfo>,
     /// The plugin itself, shared with the audio half. Last, so it drops
     /// after `Drop::drop` has released the controller: the SDK tears the
     /// controller down before the component. `None` only in a synthetic
@@ -1530,6 +1535,9 @@ impl Drop for Vst3Gui {
             }
             if let Some(comp_c) = self.component_connection {
                 release(comp_c);
+            }
+            if let Some(listener) = self.info_listener.take() {
+                release(listener);
             }
             if let Some(controller) = self.controller_obj {
                 let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
@@ -1998,6 +2006,43 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         unsafe { self.destroy_view() }
     }
 
+    /// `ChannelContext::IInfoListener::setChannelContextInfos` with the
+    /// track's name (and its length) and, when it has one, its color as an
+    /// ARGB `ColorSpec`; only on a change. VST3 has no bus/master flag here.
+    fn set_track_info(&mut self, info: &crate::plugin_gui::PluginTrackInfo) {
+        if self
+            .last_track_info
+            .as_ref()
+            .is_some_and(|t| t.matches(info))
+        {
+            return;
+        }
+        self.last_track_info = Some(info.into());
+        let Some(listener) = self.info_listener else {
+            return;
+        };
+        unsafe {
+            let list = HostAttributeListObj::new_raw();
+            let list_vtbl = &*(*(list as *const *const IAttributeListVtbl));
+            let name: Vec<Char16> = info.name.encode_utf16().chain(std::iter::once(0)).collect();
+            (list_vtbl.set_string)(list, CHANNEL_NAME_KEY.as_ptr(), name.as_ptr());
+            (list_vtbl.set_int)(
+                list,
+                CHANNEL_NAME_LENGTH_KEY.as_ptr(),
+                (name.len() - 1) as i64,
+            );
+            if let Some(color) = info.color {
+                let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
+                let spec = color_spec(alpha, red, green, blue);
+                (list_vtbl.set_int)(list, CHANNEL_COLOR_KEY.as_ptr(), i64::from(spec));
+            }
+            let listener_vtbl = &*(*(listener as *const *const IInfoListenerVtbl));
+            (listener_vtbl.set_channel_context_infos)(listener, list);
+            // The plugin `addRef`s the list if it keeps it.
+            release(list);
+        }
+    }
+
     fn as_vst3_gui_mut(&mut self) -> Option<&mut Vst3Gui> {
         Some(self)
     }
@@ -2045,7 +2090,10 @@ unsafe fn build_vst3_gui(
     }
     let host_frame_ptr = new_host_frame_raw();
     let last_synced = controls.iter().map(|c| c.value.get()).collect();
+    let info_listener = controller.and_then(|c| qi(c, &IID_IINFO_LISTENER));
     Box::new(Vst3Gui {
+        info_listener,
+        last_track_info: None,
         controller_obj: controller,
         controller_is_separate_object,
         component_connection,
@@ -3113,6 +3161,42 @@ mod surge_xt_hosting_tests {
         scan_plugins()
             .into_iter()
             .find(|p| p.name.to_lowercase().contains("surge"))
+    }
+
+    /// Surge XT's controller (a JUCE build) implements `ChannelContext::
+    /// IInfoListener`; it takes a name/color update and a second one
+    /// without trouble. `#[ignore]`d with the other live host-extension
+    /// checks (`cargo test live_host_ext -- --ignored`).
+    #[test]
+    #[ignore]
+    fn live_host_ext_surge_xt_vst3_is_told_its_track() {
+        use crate::plugin_gui::{NativeGui, PluginTrackInfo, TrackRole};
+        let Some(info) = find_surge_effects() else {
+            eprintln!("skipping: no Surge XT VST3 found");
+            return;
+        };
+        let (mut effect, _) = instantiate(&info, 48_000, 512, None).expect("loads");
+        let mut gui = effect
+            .as_any_mut()
+            .downcast_mut::<Vst3Effect>()
+            .and_then(|e| e.take_gui_state())
+            .expect("a VST3 GUI half");
+        assert!(
+            gui.info_listener.is_some(),
+            "Surge XT answers IInfoListener"
+        );
+        for (name, color) in [
+            ("Lead", Some(egui::Color32::from_rgb(200, 60, 40))),
+            ("Pad", None),
+        ] {
+            gui.set_track_info(&PluginTrackInfo {
+                name,
+                color,
+                role: TrackRole::Track,
+            });
+        }
+        drop(gui);
+        drop(effect);
     }
 
     #[test]
