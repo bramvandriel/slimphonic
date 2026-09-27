@@ -504,11 +504,62 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
     pick
 }
 
-/// The shared right-click menu on a track's name button: "Change color"
-/// first, then Rename and Remove Track, plus whatever `extra` adds
-/// (drawing its own leading separator).
+/// The polyphony line an Instrument track's name-button menu opens with,
+/// `(label, tooltip)`, for a plugin's `clap.voice-info`. That extension reports the
+/// patch's voice count (how many it can use; 1 = mono) and the allocated
+/// capacity, never how many voices are sounding now, so the readout is a
+/// static "voices N/M", or "N voices" when the two agree. A count outside
+/// the spec's `1..=capacity` shows the capacity alone.
+fn voice_info_readout(info: &clap_abi::ClapVoiceInfo) -> Option<(String, String)> {
+    let (count, capacity) = (info.voice_count, info.voice_capacity);
+    let plural = |n: u32| if n == 1 { "voice" } else { "voices" };
+    let live_note = "Reported by the plugin (clap.voice-info); not a live count of sounding notes.";
+    if (1..=capacity).contains(&count) {
+        let label = if count == capacity {
+            format!("{count} {}", plural(count))
+        } else {
+            format!("voices {count}/{capacity}")
+        };
+        let tooltip = format!(
+            "Polyphony: the patch uses up to {count} of {capacity} allocated {}.\n{live_note}",
+            plural(capacity)
+        );
+        Some((label, tooltip))
+    } else if capacity > 0 {
+        Some((
+            format!("{capacity} {}", plural(capacity)),
+            format!(
+                "Polyphony: {capacity} allocated {}.\n{live_note}",
+                plural(capacity)
+            ),
+        ))
+    } else {
+        None
+    }
+}
+
+/// The voices line an Instrument track's name-button menu opens with:
+/// its plugin's `clap.voice-info`, `None` for a plugin without it (or any
+/// other kind of track). Asks the plugin's main-thread half, never the
+/// audio lock.
+fn track_voices_line(track: &Track) -> Option<(String, String)> {
+    if track.kind != crate::TrackKind::Instrument {
+        return None;
+    }
+    track
+        .track
+        .with_clap_main_thread(|main| main.voice_info())
+        .flatten()
+        .and_then(|info| voice_info_readout(&info))
+}
+
+/// The shared right-click menu on a track's name button: an optional
+/// dimmed info line (`info_line`, asked only while the menu is open) and a
+/// separator, then "Change color", Rename and Remove Track, plus whatever
+/// `extra` adds (drawing its own leading separator).
 fn draw_track_context_menu(
     response: &egui::Response,
+    info_line: impl FnOnce() -> Option<(String, String)>,
     color: ColorMenu,
     on_color: impl FnOnce(ColorPick),
     on_rename: impl FnOnce(),
@@ -516,6 +567,11 @@ fn draw_track_context_menu(
     extra: impl FnOnce(&mut egui::Ui),
 ) {
     response.context_menu(|ui| {
+        if let Some((label, tooltip)) = info_line() {
+            ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
+                .on_hover_text(tooltip);
+            ui.separator();
+        }
         if let Some(pick) = change_color_menu(ui, color) {
             on_color(pick);
         }
@@ -3177,6 +3233,103 @@ mod central_panel_smoke_tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Every piece of text one frame paints, in paint order, with where.
+    fn painted_texts(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_string(), text.pos)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    /// What the name-button menu of the track named `name` paints first:
+    /// right-clicks the name, then returns the texts from the menu's
+    /// first line up to and including "Change color".
+    fn name_menu_head(app: &mut SlimphonicApp, name: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let texts = painted_texts(app, &ctx, Vec::new());
+        let pos = texts
+            .iter()
+            .find(|(text, _)| text == name)
+            .map(|(_, pos)| *pos + egui::vec2(4.0, 4.0))
+            .unwrap_or_else(|| panic!("{name}'s name button is drawn"));
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        painted_texts(app, &ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+        painted_texts(app, &ctx, vec![press(false)]);
+        let texts: Vec<String> = painted_texts(app, &ctx, Vec::new())
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        let change_color = texts
+            .iter()
+            .position(|text| text == "Change color")
+            .expect("the name-button menu is open");
+        // The menu is the top layer, painted last: its first line is the
+        // voices line if there is one, else "Change color" itself.
+        let first = change_color.saturating_sub(1);
+        if texts[first].contains("voice") {
+            texts[first..=change_color].to_vec()
+        } else {
+            texts[change_color..=change_color].to_vec()
+        }
+    }
+
+    /// An Instrument track whose plugin implements `clap.voice-info` (the
+    /// Sampler: Polyphony 64 of 128 allocated) opens its name-button menu
+    /// with the voices line; one without it (the Triadic Synth) doesn't.
+    #[test]
+    fn instrument_menu_opens_with_the_voices_line_only_with_voice_info() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let sampler = app.add_track(InstrumentKind::Sampler);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        if app.tracks[sampler]
+            .track
+            .with_clap_main_thread(|_| ())
+            .is_none()
+        {
+            eprintln!("skipping: bundled Sampler not loaded");
+            return;
+        }
+        assert_eq!(
+            track_voices_line(&app.tracks[sampler]).map(|(label, _)| label),
+            Some("voices 64/128".to_string())
+        );
+        assert_eq!(track_voices_line(&app.tracks[synth]), None);
+
+        let sampler_name = truncate_label(&app.tracks[sampler].name, NAME_MAX_CHARS);
+        assert_eq!(
+            name_menu_head(&mut app, &sampler_name),
+            ["voices 64/128", "Change color"]
+        );
+        let synth_name = truncate_label(&app.tracks[synth].name, NAME_MAX_CHARS);
+        assert_eq!(name_menu_head(&mut app, &synth_name), ["Change color"]);
+    }
+
     /// Every track kind offers "Change color"; a track whose colour isn't
     /// from its name resets to the neutral default instead.
     #[test]
@@ -3256,5 +3409,35 @@ mod central_panel_smoke_tests {
         assert!(app.selected_track.is_some(), "no click selected a track");
         assert!(app.loaded_clip.is_some(), "no click landed on a clip");
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod voice_info_readout_tests {
+    use super::*;
+
+    fn readout(count: u32, capacity: u32) -> Option<String> {
+        voice_info_readout(&clap_abi::ClapVoiceInfo {
+            voice_count: count,
+            voice_capacity: capacity,
+            flags: 0,
+        })
+        .map(|(label, _)| label)
+    }
+
+    #[test]
+    fn shows_the_patch_voices_of_the_capacity() {
+        assert_eq!(readout(4, 8).as_deref(), Some("voices 4/8"));
+        assert_eq!(readout(16, 16).as_deref(), Some("16 voices"));
+        assert_eq!(readout(1, 1).as_deref(), Some("1 voice"));
+        assert_eq!(readout(1, 64).as_deref(), Some("voices 1/64"));
+    }
+
+    #[test]
+    fn a_count_outside_the_spec_shows_the_capacity_alone() {
+        // A plugin breaking the spec's `1 <= count <= capacity`.
+        assert_eq!(readout(0, 16).as_deref(), Some("16 voices"));
+        assert_eq!(readout(9, 8).as_deref(), Some("8 voices"));
+        assert_eq!(readout(0, 0), None);
     }
 }

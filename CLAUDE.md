@@ -1054,8 +1054,8 @@ Letters are chronological. **Done** (`plans/done/`):
   note-ports, preset-load, undo, context-menu, thread-pool, state-
   context, thread-check, log (errors/warnings to the status bar,
   `plugin_log.rs`, lock-free from the audio thread), track-info (plus
-  VST3's `IInfoListener`: name and colour), voice-info (a "voices" readout
-  in the instrument wrapper bar) and param-indication (automation state
+  VST3's `IInfoListener`: name and colour), voice-info (a "voices" line
+  heading an Instrument track's name-button right-click menu) and param-indication (automation state
   and colour, no `set_mapping`); `clap_host/live_host_ext_tests.rs` checks
   them against Surge XT and Vital. Deliberately not built: `render` (no
   offline export yet), multi-I/O `audio-ports-config` (one stereo in/out

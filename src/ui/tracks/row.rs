@@ -323,6 +323,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         draw_track_context_menu(
             &name_response,
+            || None,
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
@@ -402,6 +403,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         draw_track_context_menu(
             &name_response,
+            || None,
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
@@ -521,6 +523,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         draw_track_context_menu(
             &name_response,
+            || track_voices_line(track),
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
