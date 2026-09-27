@@ -30,9 +30,10 @@ fn spec_with(set: &[(u32, f64)], key: u8, velocity: f64) -> NoteSpec {
 }
 
 /// Test 21 (plan 17C): a massless termination is the rigid nut, sample
-/// for sample (it bypasses the node); a finger (Fingered) or a finger on a
-/// fret (Fretted) shortens the T60 and moves the pitch by less than 10
-/// cents.
+/// for sample (it bypasses the node); a finger (Fingered) shortens the
+/// T60, a finger on a fret (Fretted: the metal holds the string) leaves it
+/// within 5 % of the open string's (review R6: `t < t_open` let 3.49 vs
+/// 3.50 s pass as "shorter"); neither moves the pitch 10 cents.
 #[test]
 fn test_21_the_termination_node() {
     let open = spec_with(&[], 57, V100);
@@ -62,7 +63,11 @@ fn test_21_the_termination_node() {
         let (f, t) = measure(&spec);
         let cents = 1200.0 * (f / f_open).log2();
         println!("{name}: {f:.3} Hz ({cents:+.2} cents), T60 {t:.2} s");
-        assert!(t < t_open, "{name}: {t} vs {t_open}");
+        if pill == 1.0 {
+            assert!(t < 0.99 * t_open, "{name}: {t} vs {t_open}");
+        } else {
+            assert!((t / t_open - 1.0).abs() < 0.05, "{name}: {t} vs {t_open}");
+        }
         assert!(cents.abs() < 10.0, "{name}: {cents}");
     }
 }
@@ -250,6 +255,12 @@ fn test_21_the_termination_across_the_compass() {
                 t >= 0.5 * t_open,
                 "{name} key {key}: T60 {t:.2} vs open {t_open:.2}"
             );
+            if pill == 2.0 {
+                assert!(
+                    (t / t_open - 1.0).abs() < 0.05,
+                    "{name} key {key}: T60 {t:.2}"
+                );
+            }
         }
     }
     println!("worst {worst:.2} cents");

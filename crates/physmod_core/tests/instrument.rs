@@ -1133,3 +1133,51 @@ fn the_governor_sheds_voices_under_a_sustained_overload() {
     assert!(r.overload_steals > 0 && r.voices < 12 && r.voices >= 1);
     assert!(r.budget_used_ns <= 1.25 * r.budget_ns || r.voices == 1);
 }
+
+/// Review R9 (StyleGuide 11's warm-up rule): `reset` after playing —
+/// held notes, the sustain and una corda pedals down, a bend, the mod
+/// wheel, Key spread moving the sympathetic couplings — leaves the
+/// instance exactly as a fresh one: the same phrase renders bit for bit.
+#[test]
+fn reset_after_playing_is_a_fresh_instance() {
+    let setup = |inst: &mut Instrument| {
+        inst.set_param_now(params::SYMPATHETIC_COUNT, 2.0);
+        inst.set_param_now(params::KEY_SPREAD, 1.0);
+        inst.set_param_now(params::VIB_DEPTH, 20.0);
+        inst.set_param_now(params::BG_RANGE, 1.0);
+        inst.activate(FS, 256);
+    };
+    let phrase = |inst: &mut Instrument| {
+        inst.note_on(52, V100, 0);
+        inst.note_on(59, 0.6, 100);
+        let mut out = render(inst, 12_000);
+        inst.note_off(52, 0);
+        out.extend(render(inst, 12_000));
+        out
+    };
+    let mut fresh = Instrument::new();
+    setup(&mut fresh);
+    let expected = phrase(&mut fresh);
+
+    let mut played = Instrument::new();
+    setup(&mut played);
+    played.sustain_pedal(true, 0);
+    played.una_corda(true, 0);
+    played.pitch_bend(0.7, 0);
+    played.mod_wheel(0.9, 0);
+    played.note_on(40, 1.0, 0);
+    played.note_on(84, 0.8, 10);
+    render(&mut played, 24_000);
+    played.note_off(40, 0);
+    render(&mut played, 4_800);
+    played.reset();
+    let got = phrase(&mut played);
+    let first = got
+        .iter()
+        .zip(&expected)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(
+        first, None,
+        "differs from a fresh instance at sample {first:?}"
+    );
+}

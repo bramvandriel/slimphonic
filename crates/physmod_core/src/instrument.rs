@@ -59,9 +59,12 @@ const STOP_STIFFNESS_TL: f64 = 285.0;
 const FRET_STIFFNESS_TL: f64 = 2_850.0;
 const STOP_RESONANCE_F0: f64 = 6.26;
 const FLESH_RESISTANCE_R: f64 = 1.25;
-/// Where the fret that buzzes sits: one fret (5.6 % of the string) short
-/// of the stopping fret at the nut end.
-const BUZZ_POSITION: f64 = 0.85;
+/// Where the fret that buzzes sits (a fraction of the string from the
+/// bridge): one fret short of the stopping fret at the nut end, 1 -
+/// 2^(-1/12) = 5.6 % of the string toward the bridge (review R9: it sat at
+/// 0.85, ~2.8 frets). At the default 0.3 mm gap E2 still slaps once at
+/// v127 and never at v30 (test 32), as at 0.85.
+const BUZZ_POSITION: f64 = 0.944;
 /// *Age* (plan 4.6): the largest unison drift of an excited string and of
 /// a sympathetic or background one (cents), how much it dulls and
 /// shortens the strings, and the false beats' stiffness jitter (above Age
@@ -1018,6 +1021,12 @@ impl Instrument {
         self.last_note_event = 0;
         self.follow_pending = false;
         self.follow_base = None;
+        // Played state a fresh instance starts without (review R9).
+        self.last_x = 0.0;
+        self.pedal = false;
+        self.una_corda = false;
+        self.bend_target = 0.0;
+        self.wheel = 0.0;
         self.snap_smoothing();
         // The host's warm-up contract: a reset right after a block played
         // with default params may be followed by the project's values as
@@ -2092,6 +2101,9 @@ impl Instrument {
             Event::SustainPedal(down) => {
                 if down != self.pedal {
                     self.pedal_thump();
+                    // Released notes count as held while it is down: the
+                    // Played base may move (review R9).
+                    self.note_event();
                 }
                 self.pedal = down;
             }
