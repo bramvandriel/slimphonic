@@ -5,24 +5,17 @@
 //!
 //! Character mapping: Tube = `AsymmetricTube`, Tape = `TanhSaturate`,
 //! Transistor = `SoftClipCubic`, Diode = `DiodeClip`, Digital Clip =
-//! `HardClip`, Crush = `Bitcrusher` (no ADAA, oversampling or DC block).
-//!
-//! Custom curve mode overrides the Character selection with
-//! [`CUSTOM_CURVE_POINT_COUNT`] fixed-position points, each with a value
-//! param and a Smooth/Corner toggle, plus one shared tension: a
-//! deliberate reduction from a freehand editor, since every bundled
-//! panel talks to its plugin through scalar params only.
+//! `HardClip`, Crush = `Bitcrusher` (no ADAA, oversampling or DC block),
+//! Custom = `CustomCurveWaveshaper`: a free-drawn curve of up to
+//! `waveshaping::CUSTOM_CURVE_MAX_POINTS` points with a tension per
+//! segment, stored as plain params (a count plus an In/Out/Tension
+//! triple per point slot, `waveshaping::sanitize_custom_curve`).
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use waveshaping::{
     Adaa, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DcBlocker, DiodeClip, HardClip,
     Oversampler2x, Oversampler4x, SoftClipCubic, TanhSaturate,
 };
-
-/// Fixed input positions for the custom curve's points.
-pub(crate) const CUSTOM_CURVE_POINT_COUNT: usize = 6;
-pub(crate) const CUSTOM_CURVE_POINT_TIMES: [f32; CUSTOM_CURVE_POINT_COUNT] =
-    [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Character {
@@ -32,6 +25,7 @@ pub(crate) enum Character {
     Diode,
     DigitalClip,
     Crush,
+    Custom,
 }
 
 impl Character {
@@ -42,7 +36,8 @@ impl Character {
             2 => Character::Transistor,
             3 => Character::Diode,
             4 => Character::DigitalClip,
-            _ => Character::Crush,
+            5 => Character::Crush,
+            _ => Character::Custom,
         }
     }
 
@@ -56,6 +51,7 @@ impl Character {
             Character::Diode => 3.0,
             Character::DigitalClip => 4.0,
             Character::Crush => 5.0,
+            Character::Custom => 6.0,
         }
     }
 
@@ -67,16 +63,18 @@ impl Character {
             Character::Diode => "Diode",
             Character::DigitalClip => "Digital Clip",
             Character::Crush => "Crush",
+            Character::Custom => "Custom",
         }
     }
 
-    /// Whether this curve is asymmetric and needs [`DcBlocker`] downstream.
+    /// Whether this curve can be asymmetric and needs [`DcBlocker`]
+    /// downstream (a free-drawn curve may be anything).
     pub(crate) fn needs_dc_block(self) -> bool {
-        matches!(self, Character::Tube | Character::Diode)
+        matches!(self, Character::Tube | Character::Diode | Character::Custom)
     }
 }
 
-pub(crate) const CHARACTER_COUNT: usize = 6;
+pub(crate) const CHARACTER_COUNT: usize = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum OversamplingMode {
@@ -127,16 +125,14 @@ pub(crate) enum CurveKind {
 }
 
 impl CurveKind {
-    pub(crate) fn resolve(character: Character, custom_enabled: bool) -> Self {
-        if custom_enabled {
-            return CurveKind::Custom;
-        }
+    pub(crate) fn resolve(character: Character) -> Self {
         match character {
             Character::Tube => CurveKind::Tube,
             Character::Tape => CurveKind::Tape,
             Character::Transistor => CurveKind::Transistor,
             Character::Diode => CurveKind::Diode,
             Character::DigitalClip => CurveKind::DigitalClip,
+            Character::Custom => CurveKind::Custom,
             // Crush never reaches `ActiveCurve`; Tape is a harmless
             // placeholder so `resolve` stays total.
             Character::Crush => CurveKind::Tape,
@@ -300,27 +296,6 @@ pub(crate) fn process_waveshaped(
     }
 }
 
-/// This block's custom curve points from the atomics: fixed times,
-/// user-set value/kind, and one shared tension on every point (a
-/// Corner's tension is ignored anyway).
-pub(crate) fn build_custom_points(
-    values: &[f32; CUSTOM_CURVE_POINT_COUNT],
-    kinds: &[bool; CUSTOM_CURVE_POINT_COUNT],
-    tension: f32,
-) -> [curve::CurvePoint; CUSTOM_CURVE_POINT_COUNT] {
-    std::array::from_fn(|i| curve::CurvePoint {
-        id: i as u64,
-        time: CUSTOM_CURVE_POINT_TIMES[i],
-        value: values[i].clamp(-1.0, 1.0),
-        tension,
-        kind: if kinds[i] {
-            curve::PointKind::Corner
-        } else {
-            curve::PointKind::Smooth
-        },
-    })
-}
-
 pub(crate) fn tone_shelf_coeffs(tone: f32, sample_rate: f32) -> (BiquadCoeffs, BiquadCoeffs) {
     const PIVOT_HZ: f32 = 1000.0;
     const MAX_TILT_DB: f32 = 6.0;
@@ -379,16 +354,11 @@ mod tests {
     }
 
     #[test]
-    fn curve_kind_resolves_custom_regardless_of_character_when_enabled() {
-        for character in [
-            Character::Tube,
-            Character::Tape,
-            Character::Transistor,
-            Character::Diode,
-            Character::DigitalClip,
-        ] {
-            assert_eq!(CurveKind::resolve(character, true), CurveKind::Custom);
-        }
+    fn custom_is_the_last_character_and_resolves_to_the_custom_curve() {
+        let last = Character::from_param((CHARACTER_COUNT - 1) as f32);
+        assert_eq!(last, Character::Custom);
+        assert_eq!(CurveKind::resolve(last), CurveKind::Custom);
+        assert!(last.needs_dc_block());
     }
 
     #[test]
@@ -442,18 +412,6 @@ mod tests {
     fn db_to_linear_is_unity_at_zero_db() {
         assert!((db_to_linear(0.0) - 1.0).abs() < 1e-6);
         assert!(db_to_linear(20.0) > 9.9 && db_to_linear(20.0) < 10.1);
-    }
-
-    #[test]
-    fn build_custom_points_applies_fixed_times_and_maps_kind_correctly() {
-        let values = [-1.0, -0.5, 0.0, 0.5, 0.8, 1.0];
-        let kinds = [false, true, false, false, true, false];
-        let points = build_custom_points(&values, &kinds, 0.2);
-        for i in 0..CUSTOM_CURVE_POINT_COUNT {
-            assert_eq!(points[i].time, CUSTOM_CURVE_POINT_TIMES[i]);
-            assert_eq!(points[i].value, values[i]);
-            assert_eq!(points[i].kind == curve::PointKind::Corner, kinds[i]);
-        }
     }
 
     #[test]

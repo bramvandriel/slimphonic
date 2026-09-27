@@ -495,7 +495,7 @@ fn bench_clap_host() {
     }
     // Saturation's Custom curve has its own per-block cost, off by default.
     let m = pair("slimphonic_saturation", "saturation.clap", &|p| {
-        effect_subject(p, false, &[("Custom Curve", 1.0)])
+        effect_subject(p, false, &[("Character", 6.0)])
     });
     report("saturation", "custom", &m);
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");

@@ -1,16 +1,17 @@
 //! The bundled saturation/distortion effect, a CLAP effect in Rust built
-//! on `crates/waveshaping`/`biquad`/`curve`/`mix_law`. Six character
-//! models (`dsp::Character`), each ADAA-antialiased and optionally
-//! 2x/4x oversampled (except Crush), plus a fixed-point custom curve
-//! mode. No `clap.gui`; `src/ui/saturation_ui.rs` is the panel.
+//! on `crates/waveshaping`/`biquad`/`curve`/`mix_law`. Seven character
+//! models (`dsp::Character`), the last a free-drawn Custom curve with a
+//! tension per segment, each ADAA-antialiased and optionally 2x/4x
+//! oversampled (except Crush). No `clap.gui`; `src/ui/saturation_ui.rs`
+//! is the panel.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
 //!   cp target/release/libslimphonic_saturation.so saturation.clap.tmp && mv saturation.clap.tmp saturation.clap
 //!
 //! Every parameter is a plain atomic read fresh each block; the one
-//! allocation is switching Character or Custom Curve mode
-//! (`dsp::ActiveCurve::switch_to`), a rare user-initiated event.
+//! allocation is switching Character (`dsp::ActiveCurve::switch_to`), a
+//! rare user-initiated event.
 //!
 //! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
 //! only atomics; the DSP state is the audio thread's alone (see
@@ -23,12 +24,13 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dsp::{
-    Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel,
-    CUSTOM_CURVE_POINT_COUNT,
-};
+use dsp::{Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
+use waveshaping::{
+    default_custom_curve_slot, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS,
+    DEFAULT_CUSTOM_CURVE,
+};
 
 // Parameter identity
 
@@ -40,17 +42,43 @@ const PARAM_OUTPUT_DB: u32 = 4;
 const PARAM_AUTO_GAIN: u32 = 5;
 const PARAM_PUNISH: u32 = 6;
 const PARAM_OVERSAMPLING: u32 = 7;
-const PARAM_CUSTOM_ENABLED: u32 = 8;
-const PARAM_CUSTOM_TENSION: u32 = 9;
-/// `PARAM_CUSTOM_POINT_VALUE_BASE + i` for `i in 0..CUSTOM_CURVE_POINT_COUNT`.
-const PARAM_CUSTOM_POINT_VALUE_BASE: u32 = 10;
-/// `PARAM_CUSTOM_POINT_KIND_BASE + i` for `i in 0..CUSTOM_CURVE_POINT_COUNT`.
-const PARAM_CUSTOM_POINT_KIND_BASE: u32 = 16;
-const TOTAL_PARAM_COUNT: u32 = 22;
+/// How many of the Custom curve's point slots are live
+/// (`CUSTOM_CURVE_MIN_POINTS..=CUSTOM_CURVE_MAX_POINTS`).
+const PARAM_CUSTOM_POINTS: u32 = 8;
+/// Point slot `i`'s In (input level) is `PARAM_CUSTOM_SLOT_BASE + 3 * i`,
+/// its Out the next id and its Tension (the bend of the segment to the
+/// next point) the one after. Slots at or past the live count are
+/// ignored.
+const PARAM_CUSTOM_SLOT_BASE: u32 = 9;
+const TOTAL_PARAM_COUNT: u32 = PARAM_CUSTOM_SLOT_BASE + 3 * CUSTOM_CURVE_MAX_POINTS as u32;
+
+/// Which field of a Custom curve point slot a param id addresses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlotField {
+    In,
+    Out,
+    Tension,
+}
+
+/// `(slot, field)` for a Custom curve point param id, `None` for any
+/// other id.
+fn custom_slot_param(id: u32) -> Option<(usize, SlotField)> {
+    let offset = id.checked_sub(PARAM_CUSTOM_SLOT_BASE)?;
+    let slot = (offset / 3) as usize;
+    if slot >= CUSTOM_CURVE_MAX_POINTS {
+        return None;
+    }
+    let field = match offset % 3 {
+        0 => SlotField::In,
+        1 => SlotField::Out,
+        _ => SlotField::Tension,
+    };
+    Some((slot, field))
+}
 
 /// The fixed parameters in id order (everything before the Custom curve
-/// points): name, module, range and default.
-static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_POINT_VALUE_BASE as usize] = [
+/// point slots): name, module, range and default.
+static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_SLOT_BASE as usize] = [
     // Tape (index 1), a neutral default.
     ParamSpec::in_module(
         "Character",
@@ -68,33 +96,30 @@ static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_POINT_VALUE_BASE as usize] = [
     ParamSpec::in_module("Character", "Punish", 0.0, 1.0, 0.0).stepped(),
     // Light (index 1): real anti-aliasing out of the box.
     ParamSpec::in_module("Advanced", "Oversampling", 0.0, 2.0, 1.0).stepped(),
-    ParamSpec::in_module("Advanced", "Custom Curve", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::in_module("Custom Curve", "Curve Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module(
+        "Custom Curve",
+        "Curve Points",
+        CUSTOM_CURVE_MIN_POINTS as f64,
+        CUSTOM_CURVE_MAX_POINTS as f64,
+        DEFAULT_CUSTOM_CURVE.len() as f64,
+    )
+    .stepped(),
 ];
 
-/// Every parameter: the fixed table, then the Custom curve's per-point
-/// value and kind, named per point.
+/// Every parameter: the fixed table, then the Custom curve's point
+/// slots, named per slot.
 fn param_spec(id: u32) -> Option<ParamSpec> {
-    let point_of = |base: u32| {
-        (base..base + CUSTOM_CURVE_POINT_COUNT as u32)
-            .contains(&id)
-            .then(|| (id - base) as usize)
+    let Some((slot, field)) = custom_slot_param(id) else {
+        return PARAM_SPECS.get(id as usize).cloned();
     };
-    if let Some(point) = point_of(PARAM_CUSTOM_POINT_VALUE_BASE) {
-        let default = dsp::CUSTOM_CURVE_POINT_TIMES[point] as f64;
-        return Some(
-            ParamSpec::in_module("Custom Curve", "", -1.0, 1.0, default)
-                .with_name(format!("Curve Point {} Value", point + 1)),
-        );
-    }
-    if let Some(point) = point_of(PARAM_CUSTOM_POINT_KIND_BASE) {
-        return Some(
-            ParamSpec::in_module("Custom Curve", "", 0.0, 1.0, 0.0)
-                .stepped()
-                .with_name(format!("Curve Point {} Kind", point + 1)),
-        );
-    }
-    PARAM_SPECS.get(id as usize).cloned()
+    let (input, output, tension) = default_custom_curve_slot(slot);
+    let n = slot + 1;
+    let (name, default) = match field {
+        SlotField::In => (format!("Curve Point {n} In"), input),
+        SlotField::Out => (format!("Curve Point {n} Out"), output),
+        SlotField::Tension => (format!("Curve Point {n} Tension"), tension),
+    };
+    Some(ParamSpec::in_module("Custom Curve", "", -1.0, 1.0, default as f64).with_name(name))
 }
 
 const DRIVE_MIN_DB: f64 = 0.0;
@@ -128,11 +153,10 @@ struct Shared {
     auto_gain: AtomicF32,
     punish: AtomicF32,
     oversampling: AtomicF32,
-    custom_enabled: AtomicF32,
-    custom_tension: AtomicF32,
-    custom_point_value: [AtomicF32; CUSTOM_CURVE_POINT_COUNT],
-    custom_point_kind: [AtomicF32; CUSTOM_CURVE_POINT_COUNT],
-    /// Bumped (after the store) by every Custom tension/point change, so the
+    custom_point_count: AtomicF32,
+    /// Per point slot: In, Out, Tension.
+    custom_slots: [[AtomicF32; 3]; CUSTOM_CURVE_MAX_POINTS],
+    /// Bumped (after the store) by every Custom curve param change, so the
     /// audio thread re-samples the curve only when it actually changed.
     custom_curve_generation: AtomicU32,
 }
@@ -142,6 +166,23 @@ impl Shared {
     /// generation implies seeing the value stored just before it.
     fn bump_custom_curve_generation(&self) {
         self.custom_curve_generation.fetch_add(1, Ordering::Release);
+    }
+
+    fn custom_slot(&self, slot: usize, field: SlotField) -> &AtomicF32 {
+        &self.custom_slots[slot][field as usize]
+    }
+
+    /// The Custom curve as the params hold it, sanitized into `out`
+    /// (`waveshaping::sanitize_custom_curve`); returns the point count.
+    /// Allocation-free, for the audio thread.
+    fn custom_points(&self, out: &mut [curve::CurvePoint; CUSTOM_CURVE_MAX_POINTS]) -> usize {
+        let count = (self.custom_point_count.get().round() as usize)
+            .clamp(CUSTOM_CURVE_MIN_POINTS, CUSTOM_CURVE_MAX_POINTS);
+        let raw: [(f32, f32, f32); CUSTOM_CURVE_MAX_POINTS] = std::array::from_fn(|i| {
+            let [input, output, tension] = &self.custom_slots[i];
+            (input.get(), output.get(), tension.get())
+        });
+        waveshaping::sanitize_custom_curve(&raw[..count], out)
     }
 }
 
@@ -162,28 +203,16 @@ impl PluginParams for Shared {
             PARAM_AUTO_GAIN => self.auto_gain.set(value as f32),
             PARAM_PUNISH => self.punish.set(value as f32),
             PARAM_OVERSAMPLING => self.oversampling.set(value as f32),
-            PARAM_CUSTOM_ENABLED => self.custom_enabled.set(value as f32),
-            PARAM_CUSTOM_TENSION => {
-                self.custom_tension.set(value as f32);
+            PARAM_CUSTOM_POINTS => {
+                self.custom_point_count.set(value as f32);
                 self.bump_custom_curve_generation();
             }
-            _ if (PARAM_CUSTOM_POINT_VALUE_BASE
-                ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-                .contains(&id) =>
-            {
-                self.custom_point_value[(id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize]
-                    .set(value as f32);
-                self.bump_custom_curve_generation();
+            _ => {
+                if let Some((slot, field)) = custom_slot_param(id) {
+                    self.custom_slot(slot, field).set(value as f32);
+                    self.bump_custom_curve_generation();
+                }
             }
-            _ if (PARAM_CUSTOM_POINT_KIND_BASE
-                ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-                .contains(&id) =>
-            {
-                self.custom_point_kind[(id - PARAM_CUSTOM_POINT_KIND_BASE) as usize]
-                    .set(value as f32);
-                self.bump_custom_curve_generation();
-            }
-            _ => {}
         }
     }
 
@@ -197,63 +226,38 @@ impl PluginParams for Shared {
             PARAM_AUTO_GAIN => self.auto_gain.get() as f64,
             PARAM_PUNISH => self.punish.get() as f64,
             PARAM_OVERSAMPLING => self.oversampling.get() as f64,
-            PARAM_CUSTOM_ENABLED => self.custom_enabled.get() as f64,
-            PARAM_CUSTOM_TENSION => self.custom_tension.get() as f64,
-            _ if (PARAM_CUSTOM_POINT_VALUE_BASE
-                ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-                .contains(&id) =>
-            {
-                self.custom_point_value[(id - PARAM_CUSTOM_POINT_VALUE_BASE) as usize].get() as f64
+            PARAM_CUSTOM_POINTS => self.custom_point_count.get() as f64,
+            _ => {
+                let (slot, field) = custom_slot_param(id)?;
+                self.custom_slot(slot, field).get() as f64
             }
-            _ if (PARAM_CUSTOM_POINT_KIND_BASE
-                ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-                .contains(&id) =>
-            {
-                self.custom_point_kind[(id - PARAM_CUSTOM_POINT_KIND_BASE) as usize].get() as f64
-            }
-            _ => return None,
         })
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
-        Some(
-            if (PARAM_CUSTOM_POINT_VALUE_BASE
-                ..PARAM_CUSTOM_POINT_VALUE_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-                .contains(&id)
-            {
-                format!("{value:.2}")
-            } else if (PARAM_CUSTOM_POINT_KIND_BASE
-                ..PARAM_CUSTOM_POINT_KIND_BASE + CUSTOM_CURVE_POINT_COUNT as u32)
-                .contains(&id)
-            {
+        if custom_slot_param(id).is_some() {
+            return Some(format!("{value:.2}"));
+        }
+        Some(match id {
+            PARAM_CHARACTER => Character::from_param(value as f32).name().to_string(),
+            PARAM_DRIVE_DB | PARAM_OUTPUT_DB => format!("{value:+.1} dB"),
+            PARAM_TONE => format!("{value:+.0}"),
+            PARAM_MIX => format!("{value:.0}%"),
+            PARAM_AUTO_GAIN | PARAM_PUNISH => {
                 if value >= 0.5 {
-                    "Corner".to_string()
+                    "On".to_string()
                 } else {
-                    "Smooth".to_string()
+                    "Off".to_string()
                 }
-            } else {
-                match id {
-                    PARAM_CHARACTER => Character::from_param(value as f32).name().to_string(),
-                    PARAM_DRIVE_DB | PARAM_OUTPUT_DB => format!("{value:+.1} dB"),
-                    PARAM_TONE => format!("{value:+.0}"),
-                    PARAM_MIX => format!("{value:.0}%"),
-                    PARAM_AUTO_GAIN | PARAM_PUNISH | PARAM_CUSTOM_ENABLED => {
-                        if value >= 0.5 {
-                            "On".to_string()
-                        } else {
-                            "Off".to_string()
-                        }
-                    }
-                    PARAM_OVERSAMPLING => match OversamplingMode::from_param(value as f32) {
-                        OversamplingMode::Off => "Off".to_string(),
-                        OversamplingMode::Light => "Light (2x)".to_string(),
-                        OversamplingMode::Heavy => "Heavy (4x)".to_string(),
-                    },
-                    PARAM_CUSTOM_TENSION => format!("{value:.2}"),
-                    _ => return None,
-                }
+            }
+            PARAM_OVERSAMPLING => match OversamplingMode::from_param(value as f32) {
+                OversamplingMode::Off => "Off".to_string(),
+                OversamplingMode::Light => "Light (2x)".to_string(),
+                OversamplingMode::Heavy => "Heavy (4x)".to_string(),
             },
-        )
+            PARAM_CUSTOM_POINTS => format!("{}", value.round() as i64),
+            _ => return None,
+        })
     }
 }
 
@@ -285,10 +289,7 @@ impl AudioState {
     fn activate(&mut self, shared: &Shared, sample_rate: f64) {
         self.sample_rate = sample_rate.max(1.0);
         let sr = self.sample_rate as f32;
-        let kind = CurveKind::resolve(
-            Character::from_param(shared.character.get()),
-            shared.custom_enabled.get() >= 0.5,
-        );
+        let kind = CurveKind::resolve(Character::from_param(shared.character.get()));
         self.left = SaturationChannel::new(sr, kind);
         self.right = SaturationChannel::new(sr, kind);
         self.current_curve_kind = kind;
@@ -327,26 +328,27 @@ impl AudioState {
     ) {
         let sr = self.sample_rate as f32;
         let character = Character::from_param(shared.character.get());
-        let custom_enabled = shared.custom_enabled.get() >= 0.5;
-        let desired_kind = CurveKind::resolve(character, custom_enabled);
+        let desired_kind = CurveKind::resolve(character);
         if desired_kind != self.current_curve_kind {
             self.left.curve.switch_to(desired_kind);
             self.right.curve.switch_to(desired_kind);
             self.current_curve_kind = desired_kind;
             self.built_custom_generation = None;
         }
-        let is_crush = character == Character::Crush && !custom_enabled;
+        let is_crush = character == Character::Crush;
 
         let generation = shared.custom_curve_generation.load(Ordering::Acquire);
-        if custom_enabled && self.built_custom_generation != Some(generation) {
-            let values: [f32; CUSTOM_CURVE_POINT_COUNT] =
-                std::array::from_fn(|i| shared.custom_point_value[i].get());
-            let kinds: [bool; CUSTOM_CURVE_POINT_COUNT] =
-                std::array::from_fn(|i| shared.custom_point_kind[i].get() >= 0.5);
-            let tension = shared.custom_tension.get().clamp(-1.0, 1.0);
-            let points = dsp::build_custom_points(&values, &kinds, tension);
-            self.left.curve.rebuild_custom(&points);
-            self.right.curve.rebuild_custom(&points);
+        if character == Character::Custom && self.built_custom_generation != Some(generation) {
+            let mut points = [curve::CurvePoint {
+                id: 0,
+                time: 0.0,
+                value: 0.0,
+                tension: 0.0,
+                kind: curve::PointKind::Smooth,
+            }; CUSTOM_CURVE_MAX_POINTS];
+            let count = shared.custom_points(&mut points);
+            self.left.curve.rebuild_custom(&points[..count]);
+            self.right.curve.rebuild_custom(&points[..count]);
             self.built_custom_generation = Some(generation);
             #[cfg(test)]
             {
@@ -379,11 +381,7 @@ impl AudioState {
         shared
             .latency
             .store(oversampling.latency_samples(), Ordering::Relaxed);
-        let needs_dc_block = if custom_enabled {
-            true
-        } else {
-            character.needs_dc_block()
-        };
+        let needs_dc_block = character.needs_dc_block();
         let auto_gain_on = shared.auto_gain.get() >= 0.5;
 
         // Tone coefficients once per block, a shape control.
@@ -470,10 +468,9 @@ type Plugin = Instance<Shared, AudioState>;
 fn new_instance(host: *const ClapHost) -> Plugin {
     // A placeholder rate; real sizing happens in `activate()`.
     let sample_rate = 48_000.0f32;
-    let default_kind = CurveKind::resolve(
-        Character::from_param(PARAM_SPECS[PARAM_CHARACTER as usize].default as f32),
-        false,
-    );
+    let default_kind = CurveKind::resolve(Character::from_param(
+        PARAM_SPECS[PARAM_CHARACTER as usize].default as f32,
+    ));
     let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
     Instance::new(
         host,
@@ -487,14 +484,11 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             auto_gain: default(PARAM_AUTO_GAIN),
             punish: default(PARAM_PUNISH),
             oversampling: default(PARAM_OVERSAMPLING),
-            custom_enabled: default(PARAM_CUSTOM_ENABLED),
-            custom_tension: default(PARAM_CUSTOM_TENSION),
-            // Identity defaults: each point's value equals its time, so a
-            // fresh Custom curve is a pass-through line.
-            custom_point_value: std::array::from_fn(|i| {
-                AtomicF32::new(dsp::CUSTOM_CURVE_POINT_TIMES[i])
+            custom_point_count: default(PARAM_CUSTOM_POINTS),
+            custom_slots: std::array::from_fn(|slot| {
+                let (input, output, tension) = default_custom_curve_slot(slot);
+                [input, output, tension].map(AtomicF32::new)
             }),
-            custom_point_kind: std::array::from_fn(|_| AtomicF32::new(0.0)),
             custom_curve_generation: AtomicU32::new(0),
         },
         AudioState {
@@ -703,7 +697,8 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // id order
 
 const STATE_MAGIC: u32 = 0x5341_5455; // "SATU"
-const STATE_VERSION: u32 = 1;
+/// 2: Custom became a Character and its curve free-drawn point slots.
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -716,7 +711,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Saturation",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"A character-driven saturation/distortion effect: six voiced models (Tube, Tape, Transistor, Diode, Digital Clip, Crush), ADAA + oversampling anti-aliasing, and an editable custom curve mode",
+    description: c"A character-driven saturation/distortion effect: six voiced models (Tube, Tape, Transistor, Diode, Digital Clip, Crush) plus a free-drawn Custom curve, with ADAA + oversampling anti-aliasing",
     features: &[c"audio-effect", c"distortion"],
 };
 
@@ -745,6 +740,28 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 mod tests {
     use super::*;
 
+    const CUSTOM: f64 = 6.0;
+
+    fn slot_id(slot: usize, field: SlotField) -> u32 {
+        PARAM_CUSTOM_SLOT_BASE + 3 * slot as u32 + field as u32
+    }
+
+    #[test]
+    fn slot_ids_round_trip_through_custom_slot_param() {
+        assert_eq!(Character::Custom.to_param() as f64, CUSTOM);
+        for slot in 0..CUSTOM_CURVE_MAX_POINTS {
+            for field in [SlotField::In, SlotField::Out, SlotField::Tension] {
+                assert_eq!(custom_slot_param(slot_id(slot, field)), Some((slot, field)));
+            }
+        }
+        assert_eq!(custom_slot_param(TOTAL_PARAM_COUNT), None);
+        assert_eq!(custom_slot_param(PARAM_CUSTOM_POINTS), None);
+        assert_eq!(
+            param_spec(TOTAL_PARAM_COUNT - 1).unwrap().name,
+            "Curve Point 16 Tension"
+        );
+    }
+
     fn instance_with_params(sample_rate: f64, params: &[(u32, f64)]) -> PluginInstance {
         let mut inst = PluginInstance::new();
         for &(id, value) in params {
@@ -771,7 +788,7 @@ mod tests {
 
     #[test]
     fn custom_curve_is_rebuilt_only_when_a_curve_param_changes() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_CUSTOM_ENABLED, 1.0)]);
+        let mut inst = instance_with_params(48_000.0, &[(PARAM_CHARACTER, CUSTOM)]);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 1, "first block builds the curve");
         for _ in 0..10 {
@@ -788,11 +805,11 @@ mod tests {
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 1);
 
-        inst.set_value(PARAM_CUSTOM_TENSION, 0.5);
+        inst.set_value(slot_id(0, SlotField::Tension), 0.5);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 2);
-        inst.set_value(PARAM_CUSTOM_POINT_VALUE_BASE + 2, 0.9);
-        inst.set_value(PARAM_CUSTOM_POINT_KIND_BASE + 3, 1.0);
+        inst.set_value(slot_id(1, SlotField::Out), 0.4);
+        inst.set_value(slot_id(1, SlotField::In), 0.1);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 3, "several changes, one rebuild");
         run_sine(&mut inst, 200.0, 48_000.0, 256);
@@ -800,9 +817,9 @@ mod tests {
 
         // Leaving and re-entering Custom starts a fresh shaper, which must be
         // rebuilt even though no curve param changed.
-        inst.set_value(PARAM_CUSTOM_ENABLED, 0.0);
+        inst.set_value(PARAM_CHARACTER, 1.0);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
-        inst.set_value(PARAM_CUSTOM_ENABLED, 1.0);
+        inst.set_value(PARAM_CHARACTER, CUSTOM);
         run_sine(&mut inst, 200.0, 48_000.0, 256);
         assert_eq!(inst.custom_rebuilds(), 4);
     }
@@ -813,18 +830,18 @@ mod tests {
         // re-applies the same tension before every block, which forces the
         // old rebuild-every-block behavior; both see identical input.
         let params = [
-            (PARAM_CUSTOM_ENABLED, 1.0),
+            (PARAM_CHARACTER, CUSTOM),
             (PARAM_DRIVE_DB, 9.0),
-            (PARAM_CUSTOM_TENSION, -0.4),
-            (PARAM_CUSTOM_POINT_VALUE_BASE + 1, 0.6),
+            (slot_id(0, SlotField::Tension), -0.4),
+            (slot_id(1, SlotField::Out), 0.6),
         ];
         let mut skipping = instance_with_params(48_000.0, &params);
         let mut reference = instance_with_params(48_000.0, &params);
         for block in 0..20 {
-            reference.set_value(PARAM_CUSTOM_TENSION, -0.4);
+            reference.set_value(slot_id(0, SlotField::Tension), -0.4);
             if block == 10 {
                 for inst in [&mut skipping, &mut reference] {
-                    inst.set_value(PARAM_CUSTOM_POINT_VALUE_BASE + 4, 0.2);
+                    inst.set_value(slot_id(1, SlotField::Tension), 0.2);
                 }
             }
             let (a, _) = run_sine(&mut skipping, 200.0, 48_000.0, 512);
@@ -1024,25 +1041,128 @@ mod tests {
         assert!((with_rms - dry_rms_equiv).abs() < (without_rms - dry_rms_equiv).abs(), "Auto-Gain should pull the driven signal's RMS closer to the dry input's own RMS than leaving it off, got without={without_rms} with={with_rms} dry_equiv={dry_rms_equiv}");
     }
 
+    /// A straight identity curve through three points: point 2 at the
+    /// origin, both segments at `tension`.
+    fn identity_custom_curve(tension: f64) -> Vec<(u32, f64)> {
+        vec![
+            (PARAM_CHARACTER, CUSTOM),
+            (PARAM_CUSTOM_POINTS, 3.0),
+            (slot_id(0, SlotField::In), -1.0),
+            (slot_id(0, SlotField::Out), -1.0),
+            (slot_id(0, SlotField::Tension), tension),
+            (slot_id(1, SlotField::In), 0.0),
+            (slot_id(1, SlotField::Out), 0.0),
+            (slot_id(1, SlotField::Tension), -tension),
+            (slot_id(2, SlotField::In), 1.0),
+            (slot_id(2, SlotField::Out), 1.0),
+            (PARAM_DRIVE_DB, 0.0),
+            (PARAM_MIX, 100.0),
+            (PARAM_OVERSAMPLING, 0.0),
+        ]
+    }
+
+    fn peak_after_settling(out: &[f32]) -> f32 {
+        out[1000..].iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    fn peak_to_peak(out: &[f32]) -> f32 {
+        let max = out[1000..].iter().cloned().fold(f32::MIN, f32::max);
+        let min = out[1000..].iter().cloned().fold(f32::MAX, f32::min);
+        max - min
+    }
+
     #[test]
-    fn custom_curve_mode_overrides_character_selection() {
-        // An identity custom curve at 100% mix and unity drive leaves a
-        // quiet signal nearly unchanged whatever Character is underneath.
+    fn a_straight_custom_curve_passes_a_quiet_signal_through() {
+        let mut inst = instance_with_params(48_000.0, &identity_custom_curve(0.0));
+        let (out_l, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
+        let peak = peak_after_settling(&out_l);
+        assert!((peak - 0.5).abs() < 0.02, "identity curve, peak {peak}");
+    }
+
+    #[test]
+    fn per_segment_tension_is_applied_to_the_signal() {
+        // The same three points, both segments bowed away from the origin,
+        // so small signals gain like a soft clip...
+        let mut soft = instance_with_params(48_000.0, &identity_custom_curve(0.5));
+        let (out, _) = run_sine(&mut soft, 200.0, 48_000.0, 4096);
+        let soft_peak = peak_after_settling(&out);
+        // ...and the opposite bend squashes them.
+        let mut hard = instance_with_params(48_000.0, &identity_custom_curve(-0.5));
+        let (out, _) = run_sine(&mut hard, 200.0, 48_000.0, 4096);
+        let squashed_peak = peak_after_settling(&out);
+        // The curve maps 0.5 to 1 - 0.5^k (k = 2^1.5) and 0.5^k.
+        let k = 2f32.powf(1.5);
+        let lifted = 1.0 - 0.5f32.powf(k);
+        let lowered = 0.5f32.powf(k);
+        assert!((soft_peak - lifted).abs() < 0.03, "{soft_peak} vs {lifted}");
+        assert!(
+            (squashed_peak - lowered).abs() < 0.03,
+            "{squashed_peak} vs {lowered}"
+        );
+
+        // Only one segment bent: the positive half-wave follows it, the
+        // negative stays straight. Peak to peak, since the DC blocker
+        // recentres the now asymmetric output.
+        let mut params = identity_custom_curve(0.0);
+        params.push((slot_id(1, SlotField::Tension), -0.5));
+        let mut one = instance_with_params(48_000.0, &params);
+        let (out, _) = run_sine(&mut one, 200.0, 48_000.0, 4096);
+        let span = peak_to_peak(&out);
+        assert!((span - (lifted + 0.5)).abs() < 0.04, "{span}");
+    }
+
+    #[test]
+    fn custom_curve_points_move_along_the_input_axis() {
+        // The middle point moved to input 0.25, output 1.
+        let mut params = identity_custom_curve(0.0);
+        params.push((slot_id(1, SlotField::In), 0.25));
+        params.push((slot_id(1, SlotField::Out), 1.0));
+        let mut inst = instance_with_params(48_000.0, &params);
+        let mut points = [curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 0.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        }; CUSTOM_CURVE_MAX_POINTS];
+        assert_eq!(inst.0.shared().custom_points(&mut points), 3);
+        let played: Vec<(f32, f32)> = points[..3].iter().map(|p| (p.time, p.value)).collect();
+        assert_eq!(played, [(-1.0, -1.0), (0.25, 1.0), (1.0, 1.0)]);
+        // A 0.5 sine's positive peak now holds at 1 and its negative one
+        // reads the line from (-1, -1) to (0.25, 1) at -0.5, i.e. -0.2: 1.2
+        // peak to peak before the DC blocker, whose tilt on the flat top
+        // only adds to it. The identity curve gives 1.0.
+        let (out, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
+        let span = peak_to_peak(&out);
+        assert!(span > 1.15, "{span}");
+    }
+
+    #[test]
+    fn a_driven_custom_curve_holds_its_end_value_instead_of_dropping_out() {
+        // 24 dB of drive pushes a 0.5 sine far past ±1 for many samples in a
+        // row; the output must sit at the curve's end, not fall to zero.
+        let mut params = identity_custom_curve(0.0);
+        params.push((PARAM_DRIVE_DB, 24.0));
+        let mut inst = instance_with_params(48_000.0, &params);
+        let (out, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
+        // The DC blocker's high-pass lets the flat top sag a little.
+        let near_top = out[1000..].iter().filter(|s| s.abs() > 0.9).count();
+        assert!(near_top > 1500, "only {near_top} samples near the rail");
+    }
+
+    #[test]
+    fn a_fresh_custom_curve_is_the_default_soft_clip() {
         let mut inst = instance_with_params(
             48_000.0,
             &[
-                (PARAM_CHARACTER, 4.0),
-                (PARAM_CUSTOM_ENABLED, 1.0),
+                (PARAM_CHARACTER, CUSTOM),
                 (PARAM_DRIVE_DB, 0.0),
                 (PARAM_MIX, 100.0),
             ],
         );
         let (out_l, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
-        let peak = out_l[1000..]
-            .iter()
-            .cloned()
-            .fold(0.0f32, |m, s| m.max(s.abs()));
-        assert!((peak - 0.5).abs() < 0.05, "expected the default identity custom curve to leave a quiet signal near its own 0.5 peak, got {peak}");
+        let peak = peak_after_settling(&out_l);
+        assert!(peak > 0.6 && peak < 1.0, "soft clip lifts 0.5, got {peak}");
     }
 
     #[test]

@@ -1367,8 +1367,8 @@ mod saturation_hosting_tests {
         let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
         assert_eq!(
             controls.len(),
-            22,
-            "expected 22 parameters, got {}: {:?}",
+            57,
+            "expected 57 parameters, got {}: {:?}",
             controls.len(),
             names
         );
@@ -1381,8 +1381,7 @@ mod saturation_hosting_tests {
             "Auto-Gain",
             "Punish",
             "Oversampling",
-            "Custom Curve",
-            "Curve Tension",
+            "Curve Points",
         ] {
             assert!(
                 controls.iter().any(|c| c.name == name),
@@ -1390,19 +1389,15 @@ mod saturation_hosting_tests {
                 names
             );
         }
-        for point in 1..=6 {
-            let value_name = format!("Curve Point {point} Value");
-            let kind_name = format!("Curve Point {point} Kind");
-            assert!(
-                controls.iter().any(|c| c.name == value_name),
-                "expected a {value_name:?} parameter among {:?}",
-                names
-            );
-            assert!(
-                controls.iter().any(|c| c.name == kind_name),
-                "expected a {kind_name:?} parameter among {:?}",
-                names
-            );
+        for point in 1..=16 {
+            for field in ["In", "Out", "Tension"] {
+                let name = format!("Curve Point {point} {field}");
+                assert!(
+                    controls.iter().any(|c| c.name == name),
+                    "expected a {name:?} parameter among {:?}",
+                    names
+                );
+            }
         }
     }
 

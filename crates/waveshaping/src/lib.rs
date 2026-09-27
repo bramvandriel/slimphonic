@@ -374,6 +374,68 @@ impl CustomCurveWaveshaper {
     }
 }
 
+/// Most points a custom curve holds.
+pub const CUSTOM_CURVE_MAX_POINTS: usize = 16;
+/// Fewest points a custom curve holds: its two pinned ends.
+pub const CUSTOM_CURVE_MIN_POINTS: usize = 2;
+
+/// A fresh custom curve as `(input, output, tension)` points: a gentle
+/// odd-symmetric soft clip (about 2x gain around zero, flattening into
+/// ±1), so switching to Custom already saturates and shows off bent
+/// segments.
+pub const DEFAULT_CUSTOM_CURVE: &[(f32, f32, f32)] =
+    &[(-1.0, -1.0, 0.35), (0.0, 0.0, -0.35), (1.0, 1.0, 0.0)];
+
+/// Point slot `slot`'s default `(input, output, tension)`:
+/// `DEFAULT_CUSTOM_CURVE`, then the top-right corner for the slots it
+/// doesn't fill.
+pub fn default_custom_curve_slot(slot: usize) -> (f32, f32, f32) {
+    DEFAULT_CUSTOM_CURVE
+        .get(slot)
+        .copied()
+        .unwrap_or((1.0, 1.0, 0.0))
+}
+
+/// Writes `raw` `(input, output, tension)` points into `out` as a valid
+/// custom curve and returns how many it holds. Never allocates: the
+/// plugin runs it on the audio thread. The count is clamped to
+/// `CUSTOM_CURVE_MIN_POINTS..=CUSTOM_CURVE_MAX_POINTS` (a missing point
+/// pads as the top-right corner); the first point's input is pinned to
+/// `-1`, the last's to `1`, every other input is kept between the
+/// previous one and `1`; outputs are clamped to `-1..=1` and tensions to
+/// `-1..=1`. A non-finite input reads as the previous one, output as
+/// `-1`, tension as straight. The UI reads the params through this too,
+/// so it edits exactly what plays.
+pub fn sanitize_custom_curve(
+    raw: &[(f32, f32, f32)],
+    out: &mut [curve::CurvePoint; CUSTOM_CURVE_MAX_POINTS],
+) -> usize {
+    let count = raw
+        .len()
+        .clamp(CUSTOM_CURVE_MIN_POINTS, CUSTOM_CURVE_MAX_POINTS);
+    let finite_or = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+    let mut previous_input = -1.0;
+    for (i, point) in out.iter_mut().enumerate().take(count) {
+        let (input, output, tension) = raw.get(i).copied().unwrap_or((1.0, 1.0, 0.0));
+        let input = if i == 0 {
+            -1.0
+        } else if i == count - 1 {
+            1.0
+        } else {
+            finite_or(input, previous_input).clamp(previous_input, 1.0)
+        };
+        previous_input = input;
+        *point = curve::CurvePoint {
+            id: i as u64,
+            time: input,
+            value: finite_or(output, -1.0).clamp(-1.0, 1.0),
+            tension: finite_or(tension, 0.0).clamp(-1.0, 1.0),
+            kind: curve::PointKind::Smooth,
+        };
+    }
+    count
+}
+
 impl Default for CustomCurveWaveshaper {
     fn default() -> Self {
         Self::new()
@@ -384,8 +446,19 @@ impl Waveshaper for CustomCurveWaveshaper {
     fn eval(&self, x: f32) -> f32 {
         Self::lookup(&self.eval_table, x)
     }
+    /// Past `±1` the curve holds its end value, so the antiderivative
+    /// keeps rising linearly there; clamping it too would make ADAA's
+    /// difference quotient read silence for any driven signal that stays
+    /// beyond the range for two samples.
     fn antiderivative(&self, x: f32) -> f32 {
-        Self::lookup(&self.antideriv_table, x)
+        let last = CUSTOM_CURVE_TABLE_LEN - 1;
+        if x > 1.0 {
+            self.antideriv_table[last] + self.eval_table[last] * (x - 1.0)
+        } else if x < -1.0 {
+            self.antideriv_table[0] + self.eval_table[0] * (x + 1.0)
+        } else {
+            Self::lookup(&self.antideriv_table, x)
+        }
     }
 }
 
@@ -1086,6 +1159,100 @@ mod custom_curve_tests {
             assert!(y.is_finite(), "non-finite ADAA output at x={x}: {y}");
             x += 0.001;
         }
+    }
+
+    fn sanitized(raw: &[(f32, f32, f32)]) -> Vec<curve::CurvePoint> {
+        let mut out = [curve::CurvePoint {
+            id: 0,
+            time: 0.0,
+            value: 0.0,
+            tension: 0.0,
+            kind: curve::PointKind::Smooth,
+        }; CUSTOM_CURVE_MAX_POINTS];
+        let n = sanitize_custom_curve(raw, &mut out);
+        out[..n].to_vec()
+    }
+
+    #[test]
+    fn a_segments_tension_bends_the_shaped_output() {
+        // Same points, only the first segment's tension differs: positive
+        // holds low then rises late, so the midpoint sits below the line.
+        let straight = sanitized(&[(-1.0, -1.0, 0.0), (1.0, 1.0, 0.0)]);
+        let bent = sanitized(&[(-1.0, -1.0, 0.8), (1.0, 1.0, 0.0)]);
+        let mut a = CustomCurveWaveshaper::new();
+        let mut b = CustomCurveWaveshaper::new();
+        a.rebuild(&straight);
+        b.rebuild(&bent);
+        assert!((a.eval(0.0) - 0.0).abs() < 0.01);
+        let expected = -1.0 + 2.0 * 0.5f32.powf(2f32.powf(0.8 * 3.0));
+        assert!(
+            (b.eval(0.0) - expected).abs() < 0.01,
+            "bent midpoint {} vs the eased formula's {expected}",
+            b.eval(0.0)
+        );
+        assert!(b.eval(0.0) < a.eval(0.0) - 0.5);
+        // Through ADAA too: a slow ramp's output follows the bent curve.
+        let mut adaa = Adaa::new(b);
+        let mut y = 0.0;
+        for i in 0..=1000 {
+            y = adaa.process(-1.0 + i as f32 * 0.001);
+        }
+        assert!((y - expected).abs() < 0.01, "ADAA at 0: {y}");
+    }
+
+    #[test]
+    fn the_default_curve_is_an_odd_symmetric_soft_clip() {
+        let mut shaper = CustomCurveWaveshaper::new();
+        shaper.rebuild(&sanitized(DEFAULT_CUSTOM_CURVE));
+        for x in [0.1f32, 0.3, 0.6, 0.9] {
+            let (pos, neg) = (shaper.eval(x), shaper.eval(-x));
+            assert!((pos + neg).abs() < 1e-3, "odd at {x}: {pos} / {neg}");
+            assert!(pos > x, "saturates (above the identity) at {x}: {pos}");
+        }
+        assert!((shaper.eval(1.0) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn adaa_holds_the_end_value_for_input_beyond_the_range() {
+        // Driven input far past ±1 must read as the curve's end value, not
+        // collapse to silence through a clamped antiderivative.
+        let mut shaper = CustomCurveWaveshaper::new();
+        shaper.rebuild(&sanitized(&[(-1.0, -0.5, 0.0), (1.0, 0.8, 0.0)]));
+        let mut adaa = Adaa::new(shaper);
+        for x in [1.5f32, 2.0, 3.0, 2.5] {
+            let y = adaa.process(x);
+            assert!((y - 0.8).abs() < 1e-3, "x={x}: {y}");
+        }
+        for x in [-1.5f32, -2.0, -3.0] {
+            let y = adaa.process(x);
+            assert!(y.is_finite());
+        }
+        let y = adaa.process(-2.5);
+        assert!((y + 0.5).abs() < 1e-3, "{y}");
+    }
+
+    #[test]
+    fn sanitize_pins_the_ends_and_keeps_inputs_in_order() {
+        let points = sanitized(&[
+            (0.3, 2.0, 5.0),
+            (0.5, 0.2, -0.4),
+            (0.1, 0.4, 0.0),
+            (f32::NAN, f32::NAN, f32::NAN),
+            (-0.7, -0.9, 0.2),
+        ]);
+        let times: Vec<f32> = points.iter().map(|p| p.time).collect();
+        assert_eq!(times, [-1.0, 0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(points[0].value, 1.0);
+        assert_eq!(points[0].tension, 1.0);
+        assert_eq!(points[3].value, -1.0);
+        assert_eq!(points[3].tension, 0.0);
+        assert_eq!(points.len(), 5);
+        // Too few pads to the two ends; too many keeps the first sixteen.
+        assert_eq!(sanitized(&[]).len(), CUSTOM_CURVE_MIN_POINTS);
+        let many = vec![(0.0, 0.0, 0.0); 40];
+        let points = sanitized(&many);
+        assert_eq!(points.len(), CUSTOM_CURVE_MAX_POINTS);
+        assert_eq!(points.last().unwrap().time, 1.0);
     }
 
     #[test]
