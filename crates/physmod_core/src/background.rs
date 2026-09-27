@@ -19,6 +19,16 @@ use crate::units::{self, LossRates};
 
 /// Most background strings (Wide: 2 x 48 + 1).
 pub const MAX_STRINGS: usize = 97;
+/// The Root's slot: string slot j always stands for the key j - CENTRE
+/// semitones from the Root, whatever the range (review R3: Near and Wide
+/// used to number their strings from their lowest, so switching handed
+/// every ringing resonator to another key, a chirp).
+pub const CENTRE: usize = MAX_STRINGS / 2;
+/// A string the range drops fades out over this long, not in a step.
+const DROP_FADE_S: f64 = 0.02;
+/// The output gain follows the amount (and the range's 1/sqrt(strings))
+/// over about this long.
+const GAIN_SMOOTHING_S: f64 = 0.02;
 /// Most resonators per string (the High tier's).
 pub const MAX_MODES: usize = 6;
 /// A damped background string (pedal up) rings this long.
@@ -102,6 +112,8 @@ impl Run {
 
 pub struct BackgroundBank {
     fs: f64,
+    /// The range's slots: `lo .. lo + strings`.
+    lo: usize,
     strings: usize,
     modes: usize,
     x: Vec<f64>,
@@ -119,8 +131,14 @@ pub struct BackgroundBank {
     mode_damped: [f64; MAX_MODES],
     mode_input: [f64; MAX_MODES],
     damped: [bool; MAX_STRINGS],
-    /// Output gain: *Resonance* amount / sqrt(strings).
+    /// Samples left of a dropped string's fade (0: not fading).
+    fade_left: [u32; MAX_STRINGS],
+    fade_r: f64,
+    /// Output gain: *Resonance* amount / sqrt(strings), smoothed per
+    /// sample toward its target.
     gain: f64,
+    gain_target: f64,
+    gain_coef: f64,
     /// The resonators not culled, in order: the only ones `tick` runs.
     active: Vec<u16>,
     active_count: usize,
@@ -146,6 +164,7 @@ impl BackgroundBank {
         let n = MAX_STRINGS * MAX_MODES;
         Self {
             fs,
+            lo: CENTRE,
             strings: 0,
             modes: MAX_MODES,
             x: vec![0.0; n],
@@ -159,7 +178,11 @@ impl BackgroundBank {
             mode_damped: [0.0; MAX_MODES],
             mode_input: [0.0; MAX_MODES],
             damped: [false; MAX_STRINGS],
+            fade_left: [0; MAX_STRINGS],
+            fade_r: (-crate::units::LN_1000 / (DROP_FADE_S * fs)).exp(),
             gain: 0.0,
+            gain_target: 0.0,
+            gain_coef: 1.0 - (-1.0 / (GAIN_SMOOTHING_S * fs)).exp(),
             active: vec![0; n],
             active_count: 0,
             active_dirty: false,
@@ -187,46 +210,86 @@ impl BackgroundBank {
         self.strings
     }
 
-    /// Tunes string j to `pitches[j]` (Hz) for every j, with `p`'s decay
-    /// and stiffness, and sets the output gain from `amount`: the whole
-    /// of [`BackgroundBank::set_layout`], `set_decay`, `retune` per
-    /// string, `set_amount` and `finish_retune`. Keeps every resonator's
-    /// state; strings past the new count fall silent at once.
+    /// Tunes `pitches` (Hz) into the slots centred on `CENTRE`, with
+    /// `p`'s decay and stiffness, and sets the output gain from `amount`:
+    /// [`BackgroundBank::set_layout`], `set_decay`, `retune` per string,
+    /// `set_amount` and `finish_retune` in one (tests, probes).
     pub fn configure(&mut self, pitches: &[f64], p: &BankParams, amount: f64) {
-        self.set_layout(pitches.len(), p.modes);
+        let lo = CENTRE.saturating_sub(pitches.len() / 2);
+        self.set_layout(lo, pitches.len(), p.modes);
         self.set_decay(p.t60, p.brightness);
-        for (j, &f0) in pitches.iter().take(self.strings).enumerate() {
-            self.retune(j, f0, p.stiffness);
+        for (n, &f0) in pitches.iter().take(self.strings).enumerate() {
+            self.retune(lo + n, f0, p.stiffness);
         }
         self.set_amount(amount);
         self.finish_retune();
     }
 
-    /// `strings` strings of `modes` resonators; `true` if that is a new
-    /// layout (every string then waits for its `retune`: until then it is
-    /// culled). What the old layout held has nowhere to go.
-    pub fn set_layout(&mut self, strings: usize, modes: usize) -> bool {
+    fn in_range(&self, j: usize) -> bool {
+        (self.lo..self.lo + self.strings).contains(&j)
+    }
+
+    /// The range: `strings` slots from `lo`, `modes` resonators each;
+    /// `true` if it changed. A slot joining the range waits for its
+    /// `retune` (culled until then); one leaving it fades out over 20 ms
+    /// (review R3); slots in both keep ringing, on the same key. A new
+    /// resonator count (the tier) starts over.
+    pub fn set_layout(&mut self, lo: usize, strings: usize, modes: usize) -> bool {
         let strings = strings.min(MAX_STRINGS);
+        let lo = lo.min(MAX_STRINGS - strings);
         let modes = modes.clamp(1, MAX_MODES);
-        if strings == self.strings && modes == self.modes {
+        if lo == self.lo && strings == self.strings && modes == self.modes {
             return false;
         }
-        if modes != self.modes || strings < self.strings {
-            self.reset();
-        }
         if modes != self.modes {
+            self.reset();
             self.culled.iter_mut().for_each(|c| *c = true);
             self.input.iter_mut().for_each(|v| *v = 0.0);
             self.r.iter_mut().for_each(|v| *v = 0.0);
+            self.fade_left = [0; MAX_STRINGS];
+            self.modes = modes;
+        } else {
+            let fade = (DROP_FADE_S * self.fs).ceil() as u32;
+            for j in 0..MAX_STRINGS {
+                let was = self.in_range(j);
+                let now = (lo..lo + strings).contains(&j);
+                if was && !now {
+                    self.fade_left[j] = fade;
+                    for m in 0..modes {
+                        let i = j * modes + m;
+                        self.input[i] = 0.0;
+                        self.r[i] = if self.culled[i] { 0.0 } else { self.fade_r };
+                    }
+                } else if now {
+                    self.fade_left[j] = 0;
+                }
+            }
+            self.params_dirty = true;
         }
-        for i in strings * modes..MAX_STRINGS * MAX_MODES {
-            self.culled[i] = true;
-            self.input[i] = 0.0;
-        }
+        self.lo = lo;
         self.strings = strings;
-        self.modes = modes;
         self.active_dirty = true;
         true
+    }
+
+    /// Counts the dropped strings' fades down by `samples`, culling those
+    /// that have faded.
+    pub fn advance_fades(&mut self, samples: usize) {
+        for j in 0..MAX_STRINGS {
+            if self.fade_left[j] == 0 {
+                continue;
+            }
+            self.fade_left[j] = self.fade_left[j].saturating_sub(samples as u32);
+            if self.fade_left[j] == 0 {
+                for m in 0..self.modes {
+                    let i = j * self.modes + m;
+                    self.culled[i] = true;
+                    self.input[i] = 0.0;
+                    self.r[i] = 0.0;
+                }
+                self.active_dirty = true;
+            }
+        }
     }
 
     /// The Background Damping and Brightness: every partial's decay,
@@ -243,7 +306,7 @@ impl BackgroundBank {
             // gain at resonance.
             self.mode_input[m] = 2.0 * (1.0 - self.mode_full[m]) / n;
         }
-        for j in 0..self.strings {
+        for j in self.lo..self.lo + self.strings {
             for m in 0..self.modes {
                 let i = j * self.modes + m;
                 if !self.culled[i] {
@@ -263,13 +326,17 @@ impl BackgroundBank {
         }
     }
 
-    /// The *Resonance* amount: output gain amount / sqrt(strings).
+    /// The *Resonance* amount: output gain amount / sqrt(strings), which
+    /// the output follows per sample (a range switch changes it too).
     pub fn set_amount(&mut self, amount: f64) {
-        self.gain = if self.strings > 0 {
+        self.gain_target = if self.strings > 0 {
             amount.max(0.0) / (self.strings as f64).sqrt()
         } else {
             0.0
         };
+        if self.asleep {
+            self.gain = self.gain_target;
+        }
     }
 
     /// Tunes string j to `f0` (Hz) with inharmonicity `stiffness`,
@@ -277,7 +344,7 @@ impl BackgroundBank {
     /// per sub-block, plan 26 item 6); partials outside [20 Hz, 0.45 fs]
     /// are culled.
     pub fn retune(&mut self, j: usize, f0: f64, stiffness: f64) {
-        if j >= self.strings {
+        if !self.in_range(j) {
             return;
         }
         let b = stiffness.max(0.0);
@@ -317,7 +384,7 @@ impl BackgroundBank {
                 self.y[i as usize] = self.run.y[k] as f64;
             }
             let mut count = 0;
-            for i in 0..self.strings * self.modes {
+            for i in 0..MAX_STRINGS * self.modes {
                 if self.culled[i] {
                     self.x[i] = 0.0;
                     self.y[i] = 0.0;
@@ -339,7 +406,10 @@ impl BackgroundBank {
             self.params_dirty = false;
             self.gather();
         }
-        if (self.gain == 0.0 || self.active_count == 0) && !self.asleep {
+        // At amount 0 (or Off) only once the gain has faded: the dropped
+        // strings' 20 ms fade and the gain's glide must not be cut.
+        let silent = self.gain_target == 0.0 && self.gain.abs() < 1e-6;
+        if (silent || self.active_count == 0) && !self.asleep {
             // Nothing to hear: the state has nowhere to go.
             self.sleep(WAKE_FLOOR);
         }
@@ -377,7 +447,7 @@ impl BackgroundBank {
             return;
         }
         self.damped[j] = damped;
-        if j < self.strings {
+        if self.in_range(j) && self.fade_left[j] == 0 {
             for m in 0..self.modes {
                 let i = j * self.modes + m;
                 if !self.culled[i] {
@@ -405,7 +475,7 @@ impl BackgroundBank {
     #[inline]
     pub fn tick(&mut self, force: f64) -> f64 {
         if self.asleep {
-            if force.abs() <= self.wake_force || self.gain == 0.0 || self.active_count == 0 {
+            if force.abs() <= self.wake_force || self.gain_target == 0.0 || self.active_count == 0 {
                 return 0.0;
             }
             self.asleep = false;
@@ -420,6 +490,7 @@ impl BackgroundBank {
         let out = self.run.tick(self.active_count, force as f32) as f64;
         self.block_out = self.block_out.max(out.abs());
         self.block_force = self.block_force.max(force.abs());
+        self.gain += (self.gain_target - self.gain) * self.gain_coef;
         self.gain * out
     }
 
@@ -429,8 +500,10 @@ impl BackgroundBank {
         if !self.asleep {
             self.peak_out = self.peak_out.max(self.block_out);
             self.peak_force = self.peak_force.max(self.block_force);
-            if self.block_out <= SLEEP_RATIO * self.peak_out
-                && self.block_force <= SLEEP_RATIO * self.peak_force
+            let faded = self.gain_target == 0.0 && self.gain.abs() < 1e-6;
+            if faded
+                || self.block_out <= SLEEP_RATIO * self.peak_out
+                    && self.block_force <= SLEEP_RATIO * self.peak_force
             {
                 self.sleep(WAKE_RATIO * self.block_force);
             }
@@ -531,7 +604,7 @@ mod tests {
         bank.configure(&[220.0], &p, 1.0);
         let down = decay_t60(&mut bank, fs);
         bank.reset();
-        bank.set_damped(0, true);
+        bank.set_damped(CENTRE, true);
         let up = decay_t60(&mut bank, fs);
         println!(
             "background T60: pedal down {down:.2} s, up {up:.3} s ({:.0}x)",
@@ -561,7 +634,7 @@ mod tests {
         }
         assert!((0.8..1.2).contains(&peak), "{peak}");
         // Partials 5 and 6 of 5 kHz sit above 0.45 fs: culled.
-        assert_eq!(bank.input[4], 0.0);
+        assert_eq!(bank.input[CENTRE * MAX_MODES + 4], 0.0);
     }
 
     /// Plan 26 item 1: the bank runs only its unculled resonators, falls
@@ -602,8 +675,14 @@ mod tests {
         assert!((0.4..0.8).contains(&t), "{t}");
         assert_eq!(block(&mut bank, 0.0), 0.0);
         assert!(block(&mut bank, 1.0) > 0.0 && !bank.is_asleep());
+        // Amount 0: the gain glides out, then the bank sleeps for good.
         bank.configure(&[220.0], &p, 0.0);
-        assert!(bank.is_asleep());
+        let mut blocks = 0;
+        while !bank.is_asleep() {
+            block(&mut bank, 1.0);
+            blocks += 1;
+            assert!(blocks < 200, "never slept at amount 0");
+        }
         assert_eq!(block(&mut bank, 1.0), 0.0);
     }
 

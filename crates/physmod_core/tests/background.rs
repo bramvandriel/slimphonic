@@ -143,3 +143,64 @@ fn auto_stretch_and_wound_strings() {
         i.note_spec(50, V100).0.string.stiffness
     });
 }
+
+/// Largest sample-to-sample step within `n - 128 .. n + 2400`, relative
+/// to the largest step in the 10 ms around it (dB).
+fn worst_step_db(out: &[f32], n: usize) -> f64 {
+    let d: Vec<f64> = out.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
+    let win = (0.01 * FS) as usize;
+    let mut worst = f64::MIN;
+    for i in n - 128..n + 2_400 {
+        let around = d[i - win..i - 1]
+            .iter()
+            .chain(d[i + 2..i + win].iter())
+            .fold(0.0f64, |m, v| m.max(*v));
+        if around > 1e-9 {
+            worst = worst.max(20.0 * (d[i] / around).log10());
+        }
+    }
+    worst
+}
+
+/// Review R3: switching the background range mid-tail (pedal down, the
+/// played string dead at once, so the tail is the bank's) neither chirps
+/// nor cuts. Near -> Wide keeps every ringing string on its key, Wide ->
+/// Near keeps the Near ones ringing and fades the rest, and Off fades
+/// the whole bank out over ~20 ms: no step over 6 dB above the local
+/// envelope at any switch, and the tail is still there 2 ms after it.
+#[test]
+fn switching_the_range_mid_tail_is_click_free() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::BG_RANGE, 1.0);
+    inst.set_param_now(params::BG_AMOUNT, 1.0);
+    inst.set_param_now(params::ROOT, 57.0);
+    inst.set_param_now(params::DAMPING, 0.2);
+    inst.set_param_now(params::MECHANICS, 0.0);
+    inst.activate(FS, 256);
+    inst.sustain_pedal(true, 0);
+    inst.note_on(57, V100, 0);
+    let mut out = render(&mut inst, (0.4 * FS) as usize);
+    for (name, range) in [
+        ("Near -> Wide", 2.0),
+        ("Wide -> Near", 1.0),
+        ("Near -> Off", 0.0),
+    ] {
+        let at = out.len();
+        inst.set_param(params::BG_RANGE, range);
+        out.extend(render(&mut inst, (0.3 * FS) as usize));
+        let before = peak_db(&out[at - 480..at]);
+        let after = peak_db(&out[at + 48..at + 96]);
+        let step = worst_step_db(&out, at);
+        println!("{name}: worst step {step:+.1} dB; level {before:.1} -> {after:.1} dBFS");
+        assert!(step <= 6.0, "{name}: {step:+.1} dB");
+        assert!(
+            after > before - 12.0,
+            "{name}: cut {before:.1} -> {after:.1}"
+        );
+    }
+    let end = peak_db(&out[out.len() - 480..]);
+    assert!(
+        end < -100.0 || end.is_infinite(),
+        "Off leaves {end:.1} dBFS"
+    );
+}

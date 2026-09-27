@@ -1768,16 +1768,15 @@ impl Instrument {
     }
 
     /// Tunes, damps and glides the background strings (per sub-block).
-    /// Background string j's pitch (Hz) of `strings` around the gliding
-    /// Root: tempered (stretched) blended toward its just ratio, with
-    /// Age's drift.
-    fn bg_pitch(&self, j: usize, strings: usize) -> f64 {
+    /// Background slot j's pitch (Hz): the key j - CENTRE semitones from
+    /// the gliding Root, tempered (stretched) blended toward its just
+    /// ratio, with Age's drift.
+    fn bg_pitch(&self, j: usize) -> f64 {
         let p = &self.params;
-        let r = (strings / 2) as f64;
         let tuning = params::tuning(p, 0);
         let root = self.bg_root;
         let root_hz = units::midi_to_hz(root + tuning + self.stretch(root));
-        let i = j as f64 - r;
+        let i = j as f64 - background::CENTRE as f64;
         let key = root + i;
         let tempered = units::midi_to_hz(key + tuning + self.stretch(key));
         let steps = i.round() as i64;
@@ -1815,7 +1814,8 @@ impl Instrument {
             p.get(params::AGE),
         ];
         let tuned = (strings * 8 + modes, self.bg_root, knobs);
-        let new_layout = self.background.set_layout(strings, modes);
+        let lo = background::CENTRE - strings / 2;
+        let new_layout = self.background.set_layout(lo, strings, modes);
         if new_layout || self.bg_decay != Some(decay) {
             self.bg_decay = Some(decay);
             self.background.set_decay(decay[0], decay[1]);
@@ -1837,13 +1837,14 @@ impl Instrument {
             };
             let b = params::stiffness_from_knob(self.params.get(params::BG_STIFFNESS));
             for _ in 0..batch.min(self.bg_retune_left) {
-                let j = self.bg_cursor;
-                let f = self.bg_pitch(j, strings);
+                let j = lo + self.bg_cursor;
+                let f = self.bg_pitch(j);
                 self.background.retune(j, f, b);
-                self.bg_cursor = (j + 1) % strings;
+                self.bg_cursor = (self.bg_cursor + 1) % strings;
                 self.bg_retune_left -= 1;
             }
         }
+        self.background.advance_fades(SUB_BLOCK);
         self.background.finish_retune();
         // Pedal (plan 19.12): down, everything rings; up, a string rings
         // only while its key is held, or above F6.
@@ -1862,7 +1863,7 @@ impl Instrument {
             let free = sustaining
                 || (0..128).contains(&key) && held[key as usize]
                 || key as f64 > background::UNDAMPED_ABOVE;
-            self.background.set_damped(j, !free);
+            self.background.set_damped(lo + j, !free);
         }
     }
 
