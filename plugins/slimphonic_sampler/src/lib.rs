@@ -17,7 +17,10 @@
 //! on a per-instance `sampler-derive` worker thread and reaches `process`
 //! through a second `Mailbox` (see `DeriveShared`).
 //! `clap.note-ports`/`clap.voice-info` are implemented honestly even
-//! though Slimphonic's host only partly exercises them.
+//! though Slimphonic's host only partly exercises them: voice-info reports
+//! the Polyphony setting against the pool's fixed capacity, and a change
+//! reaches the host's `changed` on the main thread (see
+//! `Shared::report_voice_info`).
 
 use resampling::{
     anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool,
@@ -28,7 +31,7 @@ use sample_asset::{
     SampleEdits,
 };
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
@@ -710,8 +713,16 @@ struct Shared {
     swap: Mailbox<SamplerSwap>,
     /// Main thread only: the last generation handed out.
     next_generation: AtomicU64,
-    /// `process` publishes the live voice count for `clap.voice-info`.
-    active_voices: AtomicU32,
+    /// The host, for `request_callback` and its `clap.voice-info`.
+    host: AtomicPtr<ClapHost>,
+    /// The host's `clap.voice-info`, looked up in `init`; null if it has
+    /// none.
+    host_voice_info: AtomicPtr<ClapHostVoiceInfo>,
+    /// The voice count the host last got, from `get` or `changed`.
+    reported_voice_count: AtomicU32,
+    /// A callback is requested to report a voice-count change, so
+    /// `process` doesn't ask again every block until it runs.
+    voice_info_callback_pending: AtomicBool,
     derive: Arc<DeriveShared>,
     /// The worker, for `process` to unpark; set once in `init`.
     worker_thread: OnceLock<std::thread::Thread>,
@@ -732,6 +743,12 @@ impl PluginParams for Shared {
 
     fn set_value(&self, id: u32, value: f64) {
         self.params.set_value(id, value)
+    }
+
+    /// `flush` may run on the audio thread, so a Polyphony change is
+    /// reported from `on_main_thread`.
+    fn after_flush_or_load(&self) {
+        self.request_voice_info_report();
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
@@ -914,7 +931,10 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             sample_path: Mutex::new(None),
             swap: Mailbox::new(),
             next_generation: AtomicU64::new(0),
-            active_voices: AtomicU32::new(0),
+            host: AtomicPtr::new(host as *mut ClapHost),
+            host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
+            reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
+            voice_info_callback_pending: AtomicBool::new(false),
             derive: Arc::new(DeriveShared {
                 request: Mutex::new(None),
                 source: Mutex::new(Some((0, asset.clone()))),
@@ -949,6 +969,61 @@ fn request_main_thread_callback(host: *const ClapHost) {
 }
 
 impl Shared {
+    /// Looks up the host's `clap.voice-info`. Main thread, from `init`.
+    fn query_host_voice_info(&self) {
+        let host = self.host.load(Ordering::Relaxed);
+        if host.is_null() {
+            return;
+        }
+        // SAFETY: the host outlives the plugin; `get_extension` may be
+        // called from `init` on.
+        let ext = unsafe { ((*host).get_extension)(host, CLAP_EXT_VOICE_INFO.as_ptr().cast()) };
+        self.host_voice_info
+            .store(ext as *mut ClapHostVoiceInfo, Ordering::Relaxed);
+    }
+
+    /// What `clap.voice-info.get` answers: the Polyphony setting out of a
+    /// pool built for `MAX_POLYPHONY`. Voices are matched by key, not
+    /// note id, so overlapping notes on one key aren't supported.
+    fn voice_info(&self) -> ClapVoiceInfo {
+        ClapVoiceInfo {
+            voice_count: self.params.polyphony_limit() as u32,
+            voice_capacity: MAX_POLYPHONY as u32,
+            flags: 0,
+        }
+    }
+
+    /// Any thread: if Polyphony no longer matches what the host was told,
+    /// asks for `on_main_thread` (once) to tell it. `changed` itself is
+    /// `[main-thread]`.
+    fn request_voice_info_report(&self) {
+        let count = self.params.polyphony_limit() as u32;
+        if count != self.reported_voice_count.load(Ordering::Relaxed)
+            && !self
+                .voice_info_callback_pending
+                .swap(true, Ordering::AcqRel)
+        {
+            request_main_thread_callback(self.host.load(Ordering::Relaxed));
+        }
+    }
+
+    /// Main thread: calls the host's `changed` if Polyphony moved since
+    /// the host last heard.
+    fn report_voice_info(&self) {
+        self.voice_info_callback_pending
+            .store(false, Ordering::Release);
+        let count = self.params.polyphony_limit() as u32;
+        if self.reported_voice_count.swap(count, Ordering::Relaxed) == count {
+            return;
+        }
+        let ext = self.host_voice_info.load(Ordering::Relaxed);
+        if !ext.is_null() {
+            // SAFETY: from the host's `get_extension`, alive as long as
+            // the host; this is the main thread.
+            unsafe { ((*ext).changed)(self.host.load(Ordering::Relaxed)) };
+        }
+    }
+
     /// Starts the `sampler-derive` worker. Main thread, from `init`.
     fn start_worker(&self) -> bool {
         let derive = self.derive.clone();
@@ -1071,7 +1146,11 @@ impl Shared {
 // clap_plugin vtable
 
 unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || Plugin::shared_of(plugin).start_worker())
+    clap_abi::ffi_guard(false, || {
+        let shared = Plugin::shared_of(plugin);
+        shared.query_host_voice_info();
+        shared.start_worker()
+    })
 }
 
 unsafe extern "C" fn plugin_activate(
@@ -1149,6 +1228,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.voice_pool.set_active_limit(capacity);
             inst.voice_pool_capacity = capacity;
         }
+        shared.request_voice_info_report();
 
         if proc.audio_outputs_count == 0 || frame_count == 0 {
             return CLAP_PROCESS_CONTINUE;
@@ -1328,10 +1408,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // any) builds on today's capacity instead of starting from zero.
         inst.segments = segments;
         inst.finished_notes = finished_notes;
-        shared.active_voices.store(
-            inst.voice_pool.active_voice_count() as u32,
-            Ordering::Relaxed,
-        );
         shared.request_derive(inst, interp_quality);
 
         CLAP_PROCESS_CONTINUE
@@ -1485,10 +1561,12 @@ unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVo
             return false;
         }
         let shared = Plugin::shared_of(plugin);
-        let info = &mut *info;
-        info.voice_count = shared.active_voices.load(Ordering::Relaxed);
-        info.voice_capacity = shared.params.polyphony_limit() as u32;
-        info.flags = 0;
+        let answer = shared.voice_info();
+        // The host now knows this count; a `changed` for it would be noise.
+        shared
+            .reported_voice_count
+            .store(answer.voice_count, Ordering::Relaxed);
+        *info = answer;
         true
     })
 }
@@ -1644,6 +1722,8 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             }
             *inst.sample_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
         }
+        // Main thread, so a loaded Polyphony is reported at once.
+        inst.report_voice_info();
         true
     })
 }
@@ -1677,10 +1757,13 @@ unsafe extern "C" fn plugin_get_extension(
     })
 }
 
-/// Frees what `process` retired (see `Shared::install_pending_swap`).
+/// Frees what `process` retired (see `Shared::install_pending_swap`) and
+/// reports a voice-count change (see `Shared::request_voice_info_report`).
 unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        Plugin::shared_of(plugin).swap.collect_retired();
+        let shared = Plugin::shared_of(plugin);
+        shared.swap.collect_retired();
+        shared.report_voice_info();
     })
 }
 
@@ -2375,5 +2458,101 @@ mod derive_install_tests {
         let base = quantize_cutoff_down(1_000.0);
         assert_eq!(quantize_cutoff_down(base * 1.001), base);
         assert!(quantize_cutoff_down(base * step * 1.001) > base);
+    }
+}
+
+/// `clap.voice-info` through the real C ABI, against `clap_test_host`'s
+/// host, which offers `clap.voice-info` and logs its `changed` calls.
+#[cfg(test)]
+mod voice_info_tests {
+    use super::*;
+    use clap_test_host::TestPlugin;
+
+    fn sampler() -> TestPlugin {
+        TestPlugin::new(&clap_entry, PLUGIN_ID)
+    }
+
+    /// Sets Polyphony as a param event in `process` would: an atomic store.
+    fn set_polyphony(plugin: &TestPlugin, value: f64) {
+        unsafe { super::Plugin::shared_of(plugin.ptr()) }
+            .params
+            .set_value(PARAM_POLYPHONY, value);
+    }
+
+    fn process_block(plugin: &TestPlugin, keys: &[i16]) {
+        let mut l = [0.0f32; 64];
+        let mut r = [0.0f32; 64];
+        plugin.process(None, &mut l, &mut r, keys);
+    }
+
+    #[test]
+    fn get_reports_polyphony_out_of_the_allocated_capacity() {
+        let plugin = sampler();
+        assert_eq!(
+            plugin.voice_info(),
+            Some(ClapVoiceInfo {
+                voice_count: DEFAULT_POLYPHONY as u32,
+                voice_capacity: MAX_POLYPHONY as u32,
+                flags: 0,
+            })
+        );
+        set_polyphony(&plugin, 1.0);
+        let mono = plugin.voice_info().unwrap();
+        assert_eq!((mono.voice_count, mono.voice_capacity), (1, 128));
+        // Not a count of sounding voices: playing notes doesn't move it.
+        set_polyphony(&plugin, 8.0);
+        process_block(&plugin, &[60, 64, 67]);
+        assert_eq!(plugin.voice_info().unwrap().voice_count, 8);
+    }
+
+    /// A Polyphony change on the audio thread asks for `on_main_thread`,
+    /// which calls the host's `changed`, once, on the main thread.
+    #[test]
+    fn a_polyphony_change_in_process_reaches_changed_on_the_main_thread() {
+        let plugin = sampler();
+        process_block(&plugin, &[]);
+        plugin.on_main_thread();
+        assert_eq!(plugin.voice_info_changed(), (0, 0), "nothing changed yet");
+
+        set_polyphony(&plugin, 8.0);
+        let requests = plugin.callback_requests();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                process_block(&plugin, &[]);
+                process_block(&plugin, &[]);
+            });
+        });
+        assert_eq!(plugin.callback_requests(), requests + 1, "one request");
+        assert_eq!(plugin.voice_info_changed(), (0, 0), "not from process");
+
+        plugin.on_main_thread();
+        assert_eq!(plugin.voice_info_changed(), (1, 0));
+        assert_eq!(plugin.voice_info().unwrap().voice_count, 8);
+        plugin.on_main_thread();
+        process_block(&plugin, &[]);
+        plugin.on_main_thread();
+        assert_eq!(plugin.voice_info_changed(), (1, 0), "reported once");
+    }
+
+    /// `params.flush` may run on the audio thread, so it defers too;
+    /// `state_load` is main-thread only and reports at once.
+    #[test]
+    fn flush_defers_and_state_load_reports_directly() {
+        let plugin = sampler();
+        plugin.flush_values(&[(PARAM_POLYPHONY, 4.0)]);
+        assert_eq!(plugin.voice_info_changed(), (0, 0));
+        plugin.on_main_thread();
+        assert_eq!(plugin.voice_info_changed(), (1, 0));
+
+        let four = plugin.save().expect("state saves");
+        plugin.flush_values(&[(PARAM_POLYPHONY, 16.0)]);
+        plugin.on_main_thread();
+        assert_eq!(plugin.voice_info_changed(), (2, 0));
+        assert!(plugin.load(&four));
+        assert_eq!(plugin.voice_info_changed(), (3, 0));
+        assert_eq!(plugin.voice_info().unwrap().voice_count, 4);
+        // Loading the same Polyphony again is no change.
+        assert!(plugin.load(&four));
+        assert_eq!(plugin.voice_info_changed(), (3, 0));
     }
 }

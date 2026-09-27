@@ -2,6 +2,8 @@
 //! drives a plugin through its real C ABI (`clap_entry`, factory,
 //! `process`, `clap.params`, `clap.state`, `clap.latency`) from one or
 //! more threads, the way the app's host does. A dev-dependency only.
+//! The host also offers `clap.voice-info`, whose `changed` calls it
+//! counts per instance, noting any made off the main thread.
 //!
 //! [`process_while_loading_states`] is the shared concurrency test every
 //! bundled plugin runs: `process` on one thread while another thread keeps
@@ -12,17 +14,52 @@ use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 /// How often any test plugin called `host.request_callback`.
 pub static CALLBACK_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
-unsafe extern "C" fn host_get_extension(_: *const ClapHost, _: *const c_char) -> *const c_void {
+/// What one instance's host saw, reached through `host_data`.
+struct HostLog {
+    /// The thread that created the instance: the main thread.
+    main_thread: ThreadId,
+    callback_requests: AtomicUsize,
+    voice_info_changed: AtomicUsize,
+    voice_info_changed_off_main: AtomicUsize,
+}
+
+/// # Safety
+/// `host` must be a `TestPlugin`'s host.
+unsafe fn host_log<'a>(host: *const ClapHost) -> &'a HostLog {
+    &*((*host).host_data as *const HostLog)
+}
+
+unsafe extern "C" fn host_voice_info_changed(host: *const ClapHost) {
+    let log = host_log(host);
+    log.voice_info_changed.fetch_add(1, Ordering::Relaxed);
+    if std::thread::current().id() != log.main_thread {
+        log.voice_info_changed_off_main
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+static HOST_VOICE_INFO: ClapHostVoiceInfo = ClapHostVoiceInfo {
+    changed: host_voice_info_changed,
+};
+
+unsafe extern "C" fn host_get_extension(_: *const ClapHost, id: *const c_char) -> *const c_void {
+    if !id.is_null() && CStr::from_ptr(id).to_bytes_with_nul() == CLAP_EXT_VOICE_INFO {
+        return &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void;
+    }
     std::ptr::null()
 }
 unsafe extern "C" fn host_noop(_: *const ClapHost) {}
-unsafe extern "C" fn host_request_callback(_: *const ClapHost) {
+unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
     CALLBACK_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    host_log(host)
+        .callback_requests
+        .fetch_add(1, Ordering::Relaxed);
 }
 
 /// A created, activated and processing plugin instance; `destroy`s itself
@@ -32,6 +69,8 @@ unsafe extern "C" fn host_request_callback(_: *const ClapHost) {
 pub struct TestPlugin {
     ptr: *const ClapPlugin,
     _host: Box<ClapHost>,
+    /// `_host.host_data`; dropped after the plugin is destroyed.
+    log: Box<HostLog>,
 }
 
 // The plugin's own thread-safety rules are what the tests check; the
@@ -43,9 +82,15 @@ impl TestPlugin {
     /// Creates `plugin_id` from `entry`, then `init`, `activate(48 kHz)`
     /// and `start_processing`.
     pub fn new(entry: &ClapPluginEntry, plugin_id: &CStr) -> Self {
+        let log = Box::new(HostLog {
+            main_thread: std::thread::current().id(),
+            callback_requests: AtomicUsize::new(0),
+            voice_info_changed: AtomicUsize::new(0),
+            voice_info_changed_off_main: AtomicUsize::new(0),
+        });
         let host = Box::new(ClapHost {
             clap_version: CLAP_VERSION,
-            host_data: std::ptr::null_mut(),
+            host_data: &*log as *const HostLog as *mut c_void,
             name: c"clap_test_host".as_ptr(),
             vendor: c"Slimphonic".as_ptr(),
             url: c"".as_ptr(),
@@ -64,7 +109,35 @@ impl TestPlugin {
             assert!(((*ptr).init)(ptr), "init failed");
             assert!(((*ptr).activate)(ptr, 48_000.0, 1, 8192), "activate failed");
             assert!(((*ptr).start_processing)(ptr), "start_processing failed");
-            Self { ptr, _host: host }
+            Self {
+                ptr,
+                _host: host,
+                log,
+            }
+        }
+    }
+
+    /// How often this instance called `host.request_callback`.
+    pub fn callback_requests(&self) -> usize {
+        self.log.callback_requests.load(Ordering::Relaxed)
+    }
+
+    /// How often this instance called the host's `clap.voice-info`
+    /// `changed`, and how many of those calls came from a thread other
+    /// than the one that created it (a spec violation: `[main-thread]`).
+    pub fn voice_info_changed(&self) -> (usize, usize) {
+        (
+            self.log.voice_info_changed.load(Ordering::Relaxed),
+            self.log.voice_info_changed_off_main.load(Ordering::Relaxed),
+        )
+    }
+
+    /// `clap.voice-info.get`, if the plugin implements it.
+    pub fn voice_info(&self) -> Option<ClapVoiceInfo> {
+        unsafe {
+            let ext = self.extension::<ClapPluginVoiceInfo>(CLAP_EXT_VOICE_INFO)?;
+            let mut info = ClapVoiceInfo::default();
+            (ext.get)(self.ptr, &mut info).then_some(info)
         }
     }
 

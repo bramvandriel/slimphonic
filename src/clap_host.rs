@@ -4263,7 +4263,8 @@ mod gui_host_callback_tests {
         let at_load = main
             .voice_info()
             .expect("the Sampler implements voice-info");
-        assert!(at_load.voice_capacity > 0);
+        // Its Polyphony setting out of the voices it allocates.
+        assert_eq!((at_load.voice_count, at_load.voice_capacity), (64, 128));
         main.voice_info = None;
         assert_eq!(
             main.voice_info(),
