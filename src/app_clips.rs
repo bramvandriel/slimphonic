@@ -13,11 +13,106 @@
 use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::PlacedClip;
 use crate::midi_clip::MidiClip;
+use crate::name_color;
 use crate::ui::tracks::hit_test_body;
 use crate::{
     snap_beat, AutomationClipInstance, ClipKind, ClipRef, MidiClipInstance, SampleClipInstance,
     SampleLibraryClip, SlimphonicApp, Track, TrackKind,
 };
+use eframe::egui::Color32;
+
+/// A library clip's colour: from its name unless the user picked one
+/// ("Change color"), which every placement of it then follows. Every clip
+/// kind implements this, so whether a kind has a colour of its own is
+/// decided here once (`HAS_OWN_COLOR`), not per menu or drawing site.
+pub(crate) trait ClipColor {
+    /// False for a kind drawn in its track's colour instead (a MIDI
+    /// clip): it stores no pick and offers no "Change color".
+    const HAS_OWN_COLOR: bool;
+    fn clip_id(&self) -> u64;
+    fn clip_name(&self) -> &str;
+    fn color_override(&self) -> Option<Color32>;
+    fn set_color_override(&mut self, color: Option<Color32>);
+
+    /// The colour its placements are drawn in.
+    fn color(&self) -> Color32 {
+        self.color_override()
+            .unwrap_or_else(|| name_color::color_for_name(self.clip_name()))
+    }
+}
+
+impl ClipColor for SampleLibraryClip {
+    const HAS_OWN_COLOR: bool = true;
+    fn clip_id(&self) -> u64 {
+        self.id
+    }
+    fn clip_name(&self) -> &str {
+        &self.name
+    }
+    fn color_override(&self) -> Option<Color32> {
+        self.color_override
+    }
+    fn set_color_override(&mut self, color: Option<Color32>) {
+        self.color_override = color;
+    }
+}
+
+impl ClipColor for AutomationLibraryClip {
+    const HAS_OWN_COLOR: bool = true;
+    fn clip_id(&self) -> u64 {
+        self.id
+    }
+    fn clip_name(&self) -> &str {
+        &self.name
+    }
+    fn color_override(&self) -> Option<Color32> {
+        self.color_override
+    }
+    fn set_color_override(&mut self, color: Option<Color32>) {
+        self.color_override = color;
+    }
+}
+
+impl ClipColor for MidiClip {
+    const HAS_OWN_COLOR: bool = false;
+    fn clip_id(&self) -> u64 {
+        self.id
+    }
+    fn clip_name(&self) -> &str {
+        &self.name
+    }
+    fn color_override(&self) -> Option<Color32> {
+        None
+    }
+    fn set_color_override(&mut self, _color: Option<Color32>) {}
+}
+
+/// `clip`'s colour and whether the user picked it, if its kind has one.
+fn own_color_of<C: ClipColor>(list: &[C], id: u64) -> Option<(Color32, bool)> {
+    if !C::HAS_OWN_COLOR {
+        return None;
+    }
+    let clip = list.iter().find(|c| c.clip_id() == id)?;
+    Some((clip.color(), clip.color_override().is_some()))
+}
+
+/// Clip `id`'s current pick (`Some(None)` = its name colour); `None` for
+/// no such clip or a kind without its own colour.
+fn override_of<C: ClipColor>(list: &[C], id: u64) -> Option<Option<Color32>> {
+    if !C::HAS_OWN_COLOR {
+        return None;
+    }
+    list.iter()
+        .find(|c| c.clip_id() == id)
+        .map(|c| c.color_override())
+}
+
+/// Sets (`Some`) or clears (`None`) the pick on clip `id`.
+fn set_color_of<C: ClipColor>(list: &mut [C], id: u64, color: Option<Color32>) {
+    if let Some(clip) = list.iter_mut().find(|c| c.clip_id() == id) {
+        clip.set_color_override(color);
+    }
+}
 
 impl ClipRef {
     pub(crate) fn kind(self) -> ClipKind {
@@ -88,6 +183,16 @@ pub(crate) struct ClipLibraries<'a> {
 }
 
 impl ClipLibraries<'_> {
+    /// `clip`'s own colour and whether the user picked it; `None` for a
+    /// kind drawn in its track's colour (MIDI) or a missing clip.
+    pub(crate) fn own_color(&self, clip: ClipRef) -> Option<(Color32, bool)> {
+        match clip {
+            ClipRef::Midi(id) => own_color_of(self.midi, id),
+            ClipRef::Sample(id) => own_color_of(self.sample, id),
+            ClipRef::Automation(id) => own_color_of(self.automation, id),
+        }
+    }
+
     pub(crate) fn name(&self, clip: ClipRef) -> Option<String> {
         match clip {
             ClipRef::Midi(id) => self
@@ -168,6 +273,39 @@ impl SlimphonicApp {
                 }
             }
             ClipRef::Automation(id) => self.create_automation_instance(track_idx, id, start),
+        }
+    }
+
+    /// "Change color" on a clip: every placement of it follows; `None`
+    /// goes back to the name colour. One undo step, none if nothing
+    /// changes.
+    pub(crate) fn set_clip_color(&mut self, clip: ClipRef, color: Option<Color32>) {
+        let current = match clip {
+            ClipRef::Midi(id) => override_of(&self.midi_library, id),
+            ClipRef::Sample(id) => override_of(&self.sample_library, id),
+            ClipRef::Automation(id) => override_of(&self.automation_library, id),
+        };
+        if current.is_none_or(|current| current == color) {
+            return;
+        }
+        self.push_app_undo();
+        match clip {
+            ClipRef::Midi(id) => set_color_of(&mut self.midi_library, id, color),
+            ClipRef::Sample(id) => set_color_of(&mut self.sample_library, id, color),
+            ClipRef::Automation(id) => set_color_of(&mut self.automation_library, id, color),
+        }
+    }
+
+    /// "Change color" on a track; `None` goes back to the name colour.
+    /// One undo step, none if nothing changes.
+    pub(crate) fn set_track_color(&mut self, track_idx: usize, color: Option<Color32>) {
+        if self
+            .tracks
+            .get(track_idx)
+            .is_some_and(|t| t.color_override != color)
+        {
+            self.push_app_undo();
+            self.tracks[track_idx].color_override = color;
         }
     }
 
@@ -391,5 +529,93 @@ mod clip_kind_dispatch_tests {
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().all(|c| c.id != original));
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod clip_color_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::InstrumentKind;
+    use eframe::egui;
+
+    fn app() -> SlimphonicApp {
+        SlimphonicApp::new(egui::Context::default(), None, None)
+    }
+
+    /// A pick lands on the library clip (so every placement follows), is
+    /// one undo step, and undo brings the name colour back.
+    #[test]
+    fn a_clip_colour_pick_is_one_undo_step_on_the_library_clip() {
+        let mut app = app();
+        let track = app.add_automation_track();
+        let clip_id = app.create_automation_clip(4.0);
+        app.create_automation_instance(track, clip_id, 0.0);
+        let clip = ClipRef::Automation(clip_id);
+        let name_color = app.clip_libraries().own_color(clip).unwrap();
+        assert!(!name_color.1, "starts from its name");
+
+        let pick = name_color::swatch_color(2, 5);
+        let depth = app.app_undo_stack.len();
+        app.set_clip_color(clip, Some(pick));
+        assert_eq!(app.clip_libraries().own_color(clip), Some((pick, true)));
+        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        app.set_clip_color(clip, Some(pick));
+        assert_eq!(
+            app.app_undo_stack.len(),
+            depth + 1,
+            "the same pick is no step"
+        );
+
+        app.undo();
+        assert_eq!(app.clip_libraries().own_color(clip), Some(name_color));
+    }
+
+    #[test]
+    fn reset_goes_back_to_the_name_colour() {
+        let mut app = app();
+        let sample_track = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("clip_color_reset", 44100, 4410);
+        app.create_sample_instance(sample_track, &path, 0.0);
+        let clip = ClipRef::Sample(app.sample_library[0].id);
+        let from_name = app.clip_libraries().own_color(clip).unwrap().0;
+        app.set_clip_color(clip, Some(name_color::swatch_color(0, 0)));
+        app.set_clip_color(clip, None);
+        assert_eq!(
+            app.clip_libraries().own_color(clip),
+            Some((from_name, false))
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A MIDI clip is drawn in its track's colour: no colour of its own
+    /// to offer or change.
+    #[test]
+    fn a_midi_clip_has_no_colour_of_its_own() {
+        let mut app = app();
+        let track = app.add_track_with_name("Keys".into());
+        let midi_id = app.create_midi_clip(Some(track));
+        let clip = ClipRef::Midi(midi_id);
+        assert_eq!(app.clip_libraries().own_color(clip), None);
+        let depth = app.app_undo_stack.len();
+        app.set_clip_color(clip, Some(name_color::swatch_color(1, 1)));
+        assert_eq!(app.app_undo_stack.len(), depth, "nothing to change");
+    }
+
+    #[test]
+    fn a_track_colour_pick_shows_and_undoes() {
+        let mut app = app();
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let from_name = crate::ui::tracks::track_color(&app.tracks[synth]);
+        let pick = name_color::swatch_color(4, 2);
+        let depth = app.app_undo_stack.len();
+        app.set_track_color(synth, Some(pick));
+        assert_eq!(crate::ui::tracks::track_color(&app.tracks[synth]), pick);
+        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        app.undo();
+        assert_eq!(
+            crate::ui::tracks::track_color(&app.tracks[synth]),
+            from_name
+        );
     }
 }

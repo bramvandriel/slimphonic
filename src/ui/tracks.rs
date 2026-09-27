@@ -14,7 +14,7 @@ use super::timeline::{
     TimelineView, OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
-use crate::app_clips::ClipLibraries;
+use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::{first_instance_of, tracks_placing};
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::ui::KnobSize;
@@ -304,15 +304,23 @@ fn track_has_own_color(track: &Track) -> bool {
         || (track.kind == crate::TrackKind::Recording && track.audio_input.is_some())
 }
 
-/// The track's color: name-derived via `color_for_name` once
-/// `track_has_own_color`, else `NEUTRAL_TRACK_COLOR`. Independent of
-/// which clips are placed on it.
+/// The track's color once `track_has_own_color`: the user's "Change
+/// color" pick, else name-derived via `color_for_name`; otherwise
+/// `NEUTRAL_TRACK_COLOR`. Independent of which clips are placed on it.
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
     if track_has_own_color(track) {
-        name_color::color_for_name(&track.name)
+        track
+            .color_override
+            .unwrap_or_else(|| name_color::color_for_name(&track.name))
     } else {
         NEUTRAL_TRACK_COLOR
     }
+}
+
+/// What a track's "Change color" entry shows: its colour and whether the
+/// user picked it, or `None` (no entry) for a track drawn neutral.
+fn track_color_menu(track: &Track) -> Option<(egui::Color32, bool)> {
+    track_has_own_color(track).then(|| (track_color(track), track.color_override.is_some()))
 }
 
 /// Whether `track`'s row draws a real input-gain knob or just reserves
@@ -426,16 +434,93 @@ pub(crate) fn select_or_open(response: &egui::Response, already_selected: bool) 
     }
 }
 
-/// The shared right-click menu on a track's name button: Rename and
-/// Remove Track everywhere, plus whatever `extra` adds (drawing its own
-/// leading separator).
+/// What the "Change color" swatch grid picked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ColorPick {
+    Set(egui::Color32),
+    /// Back to the colour derived from the name.
+    Reset,
+}
+
+impl ColorPick {
+    /// As stored: `None` means "from the name".
+    pub(crate) fn as_override(self) -> Option<egui::Color32> {
+        match self {
+            ColorPick::Set(color) => Some(color),
+            ColorPick::Reset => None,
+        }
+    }
+}
+
+/// Side of one swatch in the "Change color" grid, in points.
+const SWATCH_SIZE: f32 = 18.0;
+
+/// The "Change color" context-menu entry every coloured item shares (a
+/// track, a sample or automation clip): a submenu holding the
+/// `name_color::swatch_color` grid, the `current` colour ringed, and
+/// "Reset to name color" while `overridden`.
+pub(crate) fn change_color_menu(
+    ui: &mut egui::Ui,
+    current: egui::Color32,
+    overridden: bool,
+) -> Option<ColorPick> {
+    let mut pick = None;
+    ui.menu_button("Change color", |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+        for row in 0..name_color::SWATCH_ROWS {
+            ui.horizontal(|ui| {
+                for column in 0..name_color::SWATCH_COLUMNS {
+                    let color = name_color::swatch_color(row, column);
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(SWATCH_SIZE, SWATCH_SIZE),
+                        egui::Sense::click(),
+                    );
+                    ui.painter().rect_filled(rect, 2.0, color);
+                    if color == current || response.hovered() {
+                        ui.painter().rect_stroke(
+                            rect.shrink(0.5),
+                            2.0,
+                            egui::Stroke::new(2.0_f32, theme::palette().clip_text),
+                        );
+                    }
+                    if response.clicked() {
+                        pick = Some(ColorPick::Set(color));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        ui.add_space(4.0);
+        if ui
+            .add_enabled(overridden, egui::Button::new("Reset to name color"))
+            .clicked()
+        {
+            pick = Some(ColorPick::Reset);
+            ui.close_menu();
+        }
+    });
+    pick
+}
+
+/// The shared right-click menu on a track's name button: "Change color"
+/// first when the track has a colour of its own (`color`: the current
+/// one and whether the user picked it), then Rename and Remove Track,
+/// plus whatever `extra` adds (drawing its own leading separator).
 fn draw_track_context_menu(
     response: &egui::Response,
+    color: Option<(egui::Color32, bool)>,
+    on_color: impl FnOnce(ColorPick),
     on_rename: impl FnOnce(),
     on_remove: impl FnOnce(),
     extra: impl FnOnce(&mut egui::Ui),
 ) {
     response.context_menu(|ui| {
+        if let Some((current, overridden)) = color {
+            if let Some(pick) = change_color_menu(ui, current, overridden) {
+                on_color(pick);
+            }
+            ui.separator();
+        }
         if ui.button("Rename").clicked() {
             on_rename();
             ui.close_menu();
@@ -694,7 +779,7 @@ pub(crate) fn draw_automation_instances(
                     inst.start_beat,
                     inst.start_beat + length,
                     held,
-                    name_color::color_for_name(&clip.name),
+                    clip.color(),
                 ))
             })
             .collect();
@@ -732,7 +817,7 @@ pub(crate) fn draw_automation_instances(
         let Some(clip_rect) = automation_instance_rect(view, rect, inst, automation_library) else {
             continue;
         };
-        let fill = name_color::color_for_name(&clip.name);
+        let fill = clip.color();
         // Same treatment as a placed sample clip's own background
         // (`sample_instances` above): the *fill* dimmed/translucent, the
         // border stroke left at full strength for contrast.
@@ -1004,7 +1089,9 @@ fn draw_lane(
         }
         let lib_clip = sample_library.iter().find(|c| c.id == inst.sample_id);
         let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
-        let border = name_color::color_for_name(name);
+        let border = lib_clip
+            .map(|c| c.color())
+            .unwrap_or_else(|| name_color::color_for_name(name));
         let clip_rect = egui::Rect::from_min_max(
             egui::pos2(x0, rect.top() + 2.0),
             egui::pos2(x1, rect.bottom() - 1.0),
@@ -3035,6 +3122,53 @@ mod central_panel_smoke_tests {
             assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// A right-click on a placement opens its context menu; it no longer
+    /// removes the placement outright.
+    #[test]
+    fn right_clicking_placements_removes_nothing() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, Vec::new());
+        let before = placement_count(&app);
+        for y in (40..400).step_by(15) {
+            for x in (150..1190).step_by(20) {
+                let pos = egui::pos2(x as f32, y as f32);
+                let press = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::PointerMoved(pos), press(true)],
+                );
+                frame(&mut app, &ctx, vec![press(false)]);
+                frame(&mut app, &ctx, Vec::new());
+            }
+        }
+        assert_eq!(placement_count(&app), before);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Only a track with a colour of its own offers "Change color".
+    #[test]
+    fn only_coloured_tracks_offer_change_color() {
+        let (app, path) = populated_app();
+        for track in &app.tracks {
+            assert_eq!(
+                track_color_menu(track).is_some(),
+                track_has_own_color(track),
+                "{}",
+                track.name
+            );
+        }
+        assert!(app.tracks.iter().any(|t| track_color_menu(t).is_some()));
+        assert!(app.tracks.iter().any(|t| track_color_menu(t).is_none()));
+        let _ = std::fs::remove_file(path);
     }
 
     /// A key typed into a text field (here a track rename) never deletes

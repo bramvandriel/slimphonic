@@ -37,6 +37,9 @@ pub struct ProjectFile {
 #[derive(Serialize, Deserialize)]
 pub struct TrackData {
     pub name: String,
+    /// The user's "Change color" pick as `#rrggbb`; absent (or `null`)
+    /// means the colour comes from the name.
+    pub color: Option<String>,
     pub input_volume: f32,
     pub output_volume: f32,
     pub pan: f32,
@@ -191,6 +194,8 @@ pub enum AudioInputData {
 pub struct SampleLibraryData {
     pub id: u64,
     pub name: String,
+    /// As `TrackData::color`.
+    pub color: Option<String>,
     /// Relative path (e.g. "samples/kick.wav") into the project folder,
     /// same convention as a Sampler instrument's own `sample_path`.
     pub path: String,
@@ -257,6 +262,8 @@ pub struct MidiInstanceData {
 pub struct AutomationLibraryData {
     pub id: u64,
     pub name: String,
+    /// As `TrackData::color`.
+    pub color: Option<String>,
     pub points: Vec<AutomationPointData>,
     pub length_beats: f32,
 }
@@ -499,6 +506,16 @@ mod tests {
         dir
     }
 
+    /// No "color" key means the colour comes from the name.
+    #[test]
+    fn an_absent_colour_reads_as_no_pick() {
+        let data: SampleLibraryData = serde_json::from_str(
+            r#"{"id": 1, "name": "Kick", "path": "samples/kick.wav", "natural_length_beats": 1.0}"#,
+        )
+        .unwrap();
+        assert_eq!(data.color, None);
+    }
+
     #[test]
     fn project_json_round_trips() {
         let dir = temp_dir("json");
@@ -531,12 +548,14 @@ mod tests {
             sample_library: vec![SampleLibraryData {
                 id: 1,
                 name: "Kick".to_string(),
+                color: Some("#12abef".to_string()),
                 path: "samples/kick.wav".to_string(),
                 natural_length_beats: 2.0,
             }],
             automation_library: vec![AutomationLibraryData {
                 id: 1,
                 name: "Fade".to_string(),
+                color: None,
                 points: vec![
                     AutomationPointData {
                         id: 1,
@@ -557,6 +576,7 @@ mod tests {
             tracks: vec![
                 TrackData {
                     name: "0. Sampler".to_string(),
+                    color: None,
                     input_volume: 80.0,
                     output_volume: 75.0,
                     pan: 40.0,
@@ -603,6 +623,7 @@ mod tests {
                 },
                 TrackData {
                     name: "Automation".to_string(),
+                    color: None,
                     input_volume: 0.0,
                     output_volume: 0.0,
                     pan: 50.0,

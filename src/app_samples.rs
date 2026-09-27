@@ -314,6 +314,7 @@ impl SlimphonicApp {
             path: path.to_path_buf(),
             natural_length_beats,
             overview: None,
+            color_override: None,
         });
         id
     }

@@ -233,6 +233,9 @@ struct SampleLibraryClip {
     /// A); `None` until the background worker's reply lands -- the clip
     /// still draws its box, border and name meanwhile.
     overview: Option<waveform_overview::WaveformOverview>,
+    /// The user's "Change color" pick; `None` = derived from the name.
+    /// Every placement follows it.
+    color_override: Option<egui::Color32>,
 }
 
 /// One placement of a library sample on a Sample or Recording track's
@@ -654,6 +657,9 @@ struct Track {
     /// keyed on it).
     id: u64,
     name: String,
+    /// The user's "Change color" pick; `None` = derived from the name
+    /// (`ui::tracks::track_color`).
+    color_override: Option<egui::Color32>,
     /// Input gain into the instrument; hidden for a Bus (its incoming
     /// edges carry gains instead).
     input_volume: f32, // 0.0 ..= 100.0
@@ -736,6 +742,7 @@ impl Track {
         Self {
             id,
             name: name.to_string(),
+            color_override: None,
             input_volume: DEFAULT_VOLUME,
             muted: false,
             daw_muted: false,

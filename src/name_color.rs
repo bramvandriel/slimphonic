@@ -94,6 +94,68 @@ pub fn color_for_name(name: &str) -> Color32 {
     oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
 }
 
+/// The "Change color" swatch grid's size: `SWATCH_ROWS` lightness steps
+/// by `SWATCH_COLUMNS` hues.
+pub(crate) const SWATCH_ROWS: usize = 8;
+pub(crate) const SWATCH_COLUMNS: usize = 8;
+
+/// Lightness step between swatch rows, centred on `BASE_LIGHTNESS` (rows
+/// span roughly 0.47..0.79: dark enough for a light waveform on top, light
+/// enough not to vanish into the dark lane).
+const SWATCH_LIGHTNESS_STEP: f32 = 0.045;
+
+/// The largest chroma up to `BASE_CHROMA` that `(lightness, hue)` can
+/// show in sRGB, so no swatch is a clipped duplicate of its neighbour.
+fn in_gamut_chroma(lightness: f32, hue: f32) -> f32 {
+    let fits = |chroma: f32| {
+        let srgb: Srgb = Oklch::new(lightness, chroma, hue).into_color();
+        [srgb.red, srgb.green, srgb.blue]
+            .iter()
+            .all(|c| (-0.0005..=1.0005).contains(c))
+    };
+    if fits(BASE_CHROMA) {
+        return BASE_CHROMA;
+    }
+    let (mut lo, mut hi) = (0.0_f32, BASE_CHROMA);
+    for _ in 0..20 {
+        let mid = (lo + hi) * 0.5;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// One swatch of the "Change color" grid: the same OKLCH family as every
+/// name colour. Columns walk `color_for_name`'s own purple-free hue arc
+/// (0-240 deg) in even steps, one per column centre; rows step lightness
+/// around the shared `BASE_LIGHTNESS`, lightest on top. Chroma is the
+/// shared `BASE_CHROMA`, reduced only where sRGB can't show it.
+pub(crate) fn swatch_color(row: usize, column: usize) -> Color32 {
+    let hue_step = WARM_TO_BLUE_RANGE_DEGREES / SWATCH_COLUMNS as f32;
+    let hue = (column as f32 + 0.5) * hue_step;
+    let centre = (SWATCH_ROWS as f32 - 1.0) / 2.0;
+    let lightness = BASE_LIGHTNESS + (centre - row as f32) * SWATCH_LIGHTNESS_STEP;
+    oklch_to_color32(Oklch::new(lightness, in_gamut_chroma(lightness, hue), hue))
+}
+
+/// `#rrggbb`, the project file's colour format.
+pub(crate) fn color_to_hex(color: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
+}
+
+/// Parses `#rrggbb` (the `#` optional); `None` for anything else.
+pub(crate) fn color_from_hex(hex: &str) -> Option<Color32> {
+    let hex = hex.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?))
+}
+
 /// Choke groups a pad can join (`A..=P`) and distinct hues handed out;
 /// matches the plugin's `MAX_CHOKE_GROUP` and `PAD_COUNT`.
 pub(crate) const MAX_CHOKE_GROUPS: u8 = 16;
@@ -553,5 +615,69 @@ mod tests {
             choke_group_color(1),
             choke_group_color(1 + MAX_CHOKE_GROUPS)
         );
+    }
+
+    #[test]
+    fn the_swatch_grid_is_64_distinct_colours() {
+        let mut all = Vec::new();
+        for row in 0..SWATCH_ROWS {
+            for column in 0..SWATCH_COLUMNS {
+                all.push(swatch_color(row, column));
+            }
+        }
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                let d = (a.r() as i32 - b.r() as i32).abs()
+                    + (a.g() as i32 - b.g() as i32).abs()
+                    + (a.b() as i32 - b.b() as i32).abs();
+                assert!(d >= 12, "{a:?} and {b:?} are too alike");
+            }
+        }
+    }
+
+    #[test]
+    fn swatches_stay_in_the_name_colour_family() {
+        for row in 0..SWATCH_ROWS {
+            for column in 0..SWATCH_COLUMNS {
+                let c = swatch_color(row, column);
+                let srgb = Srgb::new(
+                    c.r() as f32 / 255.0,
+                    c.g() as f32 / 255.0,
+                    c.b() as f32 / 255.0,
+                );
+                let oklch: Oklch = srgb.into_color();
+                let hue = oklch.hue.into_positive_degrees();
+                // 8-bit rounding nudges the hue a little; purple starts ~280.
+                assert!(hue < WARM_TO_BLUE_RANGE_DEGREES + 10.0, "no purple: {hue}");
+                assert!(
+                    oklch.chroma <= BASE_CHROMA + 0.01,
+                    "no louder than a name colour"
+                );
+                assert!((0.44..0.82).contains(&oklch.l), "lightness {}", oklch.l);
+            }
+        }
+        // Lighter rows on top.
+        let l = |row| {
+            let c = swatch_color(row, 3);
+            let o: Oklch = Srgb::new(
+                c.r() as f32 / 255.0,
+                c.g() as f32 / 255.0,
+                c.b() as f32 / 255.0,
+            )
+            .into_color();
+            o.l
+        };
+        assert!(l(0) > l(SWATCH_ROWS - 1));
+    }
+
+    #[test]
+    fn hex_round_trips() {
+        let c = Color32::from_rgb(0x12, 0xab, 0xef);
+        assert_eq!(color_to_hex(c), "#12abef");
+        assert_eq!(color_from_hex("#12abef"), Some(c));
+        assert_eq!(color_from_hex("12ABEF"), Some(c));
+        assert_eq!(color_from_hex("#12abe"), None);
+        assert_eq!(color_from_hex("#12abeg"), None);
+        assert_eq!(color_from_hex("#12ab\u{e9}"), None);
     }
 }

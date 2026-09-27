@@ -24,6 +24,8 @@ pub(crate) struct DirtySnapshot {
     master_pan: f32,
     midi_library: Vec<MidiClipSnapshot>,
     tracks: Vec<TrackSnapshot>,
+    /// Sample and automation clips' "Change color" picks, by id.
+    clip_colors: Vec<(char, u64, String)>,
 }
 
 #[derive(Serialize)]
@@ -36,6 +38,7 @@ struct MidiClipSnapshot {
 #[derive(Serialize)]
 struct TrackSnapshot {
     name: String,
+    color: Option<String>,
     input_volume: f32,
     output_volume: f32,
     pan: f32,
@@ -75,6 +78,7 @@ pub(crate) struct AppSnapshot {
 struct TrackSnap {
     id: u64,
     name: String,
+    color_override: Option<eframe::egui::Color32>,
     input_volume: f32,
     output_volume: f32,
     pan: f32,
@@ -130,6 +134,7 @@ impl SlimphonicApp {
                 .map(|c| TrackSnap {
                     id: c.id,
                     name: c.name.clone(),
+                    color_override: c.color_override,
                     input_volume: c.input_volume,
                     output_volume: c.track.output_gain(),
                     pan: c.track.pan(),
@@ -320,6 +325,7 @@ impl SlimphonicApp {
                 }
             };
             track.name = cs.name;
+            track.color_override = cs.color_override;
             track.input_volume = cs.input_volume;
             track.track.set_output_gain(cs.output_volume);
             track.track.set_pan(cs.pan);
@@ -520,6 +526,7 @@ impl SlimphonicApp {
                 .iter()
                 .map(|c| TrackSnapshot {
                     name: c.name.clone(),
+                    color: c.color_override.map(crate::name_color::color_to_hex),
                     input_volume: c.input_volume,
                     output_volume: c.track.output_gain(),
                     pan: c.track.pan(),
@@ -561,6 +568,17 @@ impl SlimphonicApp {
                         },
                     },
                 })
+                .collect(),
+            clip_colors: self
+                .sample_library
+                .iter()
+                .filter_map(|c| Some(('s', c.id, c.color_override?)))
+                .chain(
+                    self.automation_library
+                        .iter()
+                        .filter_map(|c| Some(('a', c.id, c.color_override?))),
+                )
+                .map(|(kind, id, color)| (kind, id, crate::name_color::color_to_hex(color)))
                 .collect(),
         }
     }

@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    audio_input, automation, effects, midi_clip, midi_file, parameters, project, ArmState,
-    AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance, RouteEdge,
-    RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind, DEFAULT_VOLUME,
+    audio_input, automation, effects, midi_clip, midi_file, name_color, parameters, project,
+    ArmState, AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance,
+    RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
+    DEFAULT_VOLUME,
 };
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
@@ -120,6 +121,23 @@ fn write_vst3_saved_state(
 /// read (the plugin then loads from its saved `params` instead).
 fn load_clap_saved_state(dir: &Path, state_path: Option<&str>) -> Option<Vec<u8>> {
     std::fs::read(dir.join(state_path?)).ok()
+}
+
+/// A saved "Change color" pick back to a colour; a malformed one falls
+/// back to the name colour and is reported.
+fn color_from_data(
+    hex: Option<String>,
+    owner: &str,
+    warnings: &mut LoadWarnings,
+) -> Option<eframe::egui::Color32> {
+    let hex = hex?;
+    let color = name_color::color_from_hex(&hex);
+    if color.is_none() {
+        warnings.push(format!(
+            "{owner}: unreadable colour {hex:?}, using its name colour"
+        ));
+    }
+    color
 }
 
 fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
@@ -326,9 +344,11 @@ impl SlimphonicApp {
         for sld in project_file.sample_library {
             max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
             let abs_path = dir.join(sld.path);
+            let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             self.sample_library.push(SampleLibraryClip {
                 id: sld.id,
                 name: sld.name,
+                color_override,
                 path: abs_path.clone(),
                 natural_length_beats: sld.natural_length_beats,
                 // A derived cache, not persisted; recomputed off-thread
@@ -357,8 +377,10 @@ impl SlimphonicApp {
                 })
                 .collect();
             let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
+            let color_override = color_from_data(ald.color, &ald.name, &mut warnings);
             self.automation_library
                 .push(automation::AutomationLibraryClip {
+                    color_override,
                     id: ald.id,
                     name: ald.name,
                     points,
@@ -442,6 +464,7 @@ impl SlimphonicApp {
             let Some(track) = self.tracks.get_mut(idx) else {
                 continue;
             };
+            track.color_override = color_from_data(td.color, &track.name, &mut warnings);
             track.input_volume = td.input_volume;
             track.track.set_output_gain(td.output_volume);
             track.track.set_pan(td.pan);
@@ -738,6 +761,7 @@ impl SlimphonicApp {
             .map(|clip| project::SampleLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
+                color: clip.color_override.map(name_color::color_to_hex),
                 path: project::relative_to(&dir, &clip.path),
                 natural_length_beats: clip.natural_length_beats,
             })
@@ -749,6 +773,7 @@ impl SlimphonicApp {
             .map(|clip| project::AutomationLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
+                color: clip.color_override.map(name_color::color_to_hex),
                 points: clip
                     .points
                     .iter()
@@ -963,6 +988,7 @@ impl SlimphonicApp {
 
             track_data.push(project::TrackData {
                 name: track.name.clone(),
+                color: track.color_override.map(name_color::color_to_hex),
                 input_volume: track.input_volume,
                 output_volume: track.track.output_gain(),
                 pan: track.track.pan(),
@@ -1274,6 +1300,46 @@ mod save_as_tests {
             assert_eq!(reopened.tracks.len(), track_count);
             assert_eq!(reopened.midi_library.len(), 1);
             std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// "Change color" picks on a track, a sample clip and an automation
+    /// clip come back after a reload; an unpicked one stays name-derived.
+    #[test]
+    fn colour_picks_survive_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let synth = app.add_track(InstrumentKind::TriadicSynth);
+            let samples = app.add_track(InstrumentKind::Sample);
+            let wav = crate::app_samples::sample_clip_instance_tests::temp_wav(
+                "colour_picks",
+                44100,
+                4410,
+            );
+            app.create_sample_instance(samples, &wav, 0.0);
+            let automation = app.add_automation_track();
+            let clip_id = app.create_automation_clip(4.0);
+            app.create_automation_instance(automation, clip_id, 0.0);
+            let (a, b, c) = (
+                name_color::swatch_color(0, 1),
+                name_color::swatch_color(3, 4),
+                name_color::swatch_color(7, 7),
+            );
+            app.set_track_color(synth, Some(a));
+            let sample_id = app.sample_library[0].id;
+            app.set_clip_color(crate::ClipRef::Sample(sample_id), Some(b));
+            app.set_clip_color(crate::ClipRef::Automation(clip_id), Some(c));
+
+            let dir = empty_dir("colour_picks");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            assert_eq!(reopened.tracks[synth].color_override, Some(a));
+            assert_eq!(reopened.tracks[samples].color_override, None);
+            assert_eq!(reopened.sample_library[0].color_override, Some(b));
+            assert_eq!(reopened.automation_library[0].color_override, Some(c));
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
         });
     }
 

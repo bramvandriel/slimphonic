@@ -2381,7 +2381,13 @@ impl SlimphonicApp {
                                 // An Automation clip keeps its own name-derived
                                 // color (its placed instances are drawn in it too),
                                 // unlike a MIDI clip, which takes its track's.
-                                ui.painter().rect_filled(dot_rect, 2.0, name_color::color_for_name(&name));
+                                let dot_color = self
+                                    .automation_library
+                                    .iter()
+                                    .find(|c| c.id == clip_id)
+                                    .map(crate::app_clips::ClipColor::color)
+                                    .unwrap_or_else(|| name_color::color_for_name(&name));
+                                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
                                 let is_selected = self.browser_selected_automation_clip == Some(clip_id);
                                 let bg_idx = ui.painter().add(egui::Shape::Noop);
