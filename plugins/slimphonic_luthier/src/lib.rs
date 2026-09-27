@@ -920,12 +920,14 @@ mod tests {
         assert!(unsafe { (ext.get)(plugin.ptr(), &mut out) });
         assert_eq!(out.events_dropped, 0);
         assert_eq!(out.voices, 1);
-        // The plugin's governor scales the cap by the measured load, and
-        // this test build (debug assertions, no LTO, a cold first note)
-        // reads 2-4x cost.rs's prices: the cap moves with the machine
-        // (5-16 seen), so only its range is a fact here. The instrument's
-        // own tests pin the governor on a manual clock.
-        assert!((1..=16).contains(&out.voice_cap), "{}", out.voice_cap);
+        // One voice is too light a block for the governor to judge (it
+        // learns from blocks priced at a quarter of the budget or more),
+        // so the cap is cost.rs's.
+        assert!(
+            out.voice_cap >= 8 && out.voice_cap <= 16,
+            "{}",
+            out.voice_cap
+        );
         assert_eq!(out.hard_cuts, 0);
         assert!(out.budget_used_ns > 0.0 && out.budget_used_ns < out.budget_ns);
     }

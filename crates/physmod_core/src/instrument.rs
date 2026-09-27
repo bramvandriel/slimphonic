@@ -137,6 +137,9 @@ const BOW_QUIET_ECO: f64 = 1.5;
 /// (a page fault, the OS) throwing it far.
 const GOVERNOR_S: f64 = 0.2;
 const LOAD_RANGE: (f64, f64) = (0.5, 8.0);
+/// The governor learns only from blocks priced at this share of the
+/// budget or more.
+const GOVERN_MIN_SHARE: f64 = 0.25;
 /// Held voices are shed once the measured load passes the budget by this.
 const OVERLOAD_MARGIN: f64 = 1.25;
 /// A placed sympathetic string glides to targets within this ratio of
@@ -784,7 +787,13 @@ impl Instrument {
         // Only voices say much about the clock: the network alone is a
         // few percent of a block, mostly overhead the table can't see.
         let sounding = (0..MAX_VOICES).any(|v| self.engine.voice_active(v));
-        if !measured_ns.is_finite() || priced <= 0.0 || frames == 0 || !sounding {
+        // A light block says little: its time is mostly the fixed per-block
+        // work cost.rs doesn't scale (a cold first note, the body, the
+        // sub-blocks), plus whatever preempted the thread. One voice read
+        // 5-7x its price and cut the cap to 5; judge only blocks that load
+        // a real share of the budget.
+        let light = priced < GOVERN_MIN_SHARE * self.budget_ns();
+        if !measured_ns.is_finite() || priced <= 0.0 || frames == 0 || !sounding || light {
             return;
         }
         let ratio = (measured_ns / priced).clamp(LOAD_RANGE.0, LOAD_RANGE.1);
