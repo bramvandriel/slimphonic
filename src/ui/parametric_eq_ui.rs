@@ -14,10 +14,11 @@ use eframe::egui;
 
 use crate::effects::{EffectControl, SpectrumTap};
 use crate::{name_color, theme};
-use biquad::{BiquadCoeffs, FilterKind, FilterParams};
+use biquad::{FilterKind, FilterParams};
 
 use super::widgets::{
-    drag_axis_value, heat_color, labeled_knob_control_sized, KnobFormat, KnobSize,
+    drag_axis_value, heat_color, knob_control_ui, knob_control_ui_in_range,
+    labeled_knob_control_sized, KnobFormat, KnobSize,
 };
 
 const BAND_COUNT: usize = 7;
@@ -87,8 +88,6 @@ const ZONE_FAUX_BOLD_OFFSET: f32 = 0.6;
 /// A band's token diameter, and the selected band's.
 const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
-const Q_MIN: f32 = 0.1;
-const Q_MAX: f32 = 18.0;
 
 /// The analyzer runs two FFTs per frame over the same ring of recent
 /// samples, the way multi-resolution analyzers do: a short one whose
@@ -198,6 +197,71 @@ impl BandType {
             BandType::Filter(FilterKind::LowPass) | BandType::Filter(FilterKind::HighPass)
         )
     }
+    /// The Q knob's span (`biquad::eq_q_range`); an Off band keeps the
+    /// param's whole range.
+    fn q_range(self) -> (f32, f32) {
+        match self {
+            BandType::Off => (biquad::EQ_Q_MIN, biquad::EQ_Q_MAX),
+            BandType::Filter(kind) => biquad::eq_q_range(kind),
+        }
+    }
+    fn default_q(self) -> f32 {
+        match self {
+            BandType::Off => 1.0,
+            BandType::Filter(kind) => biquad::eq_default_q(kind),
+        }
+    }
+    /// Where the token sits relative to the gain: on the curve at the
+    /// band's frequency. A bell peaks at its gain there; a shelf's
+    /// frequency is its midpoint, half the gain in dB (a token at the full
+    /// gain floated off the curve, far from where it bends); the rest are
+    /// pinned to the 0 dB line.
+    fn token_gain_factor(self) -> f32 {
+        match self {
+            BandType::Filter(FilterKind::Peaking) => 1.0,
+            BandType::Filter(FilterKind::LowShelf) | BandType::Filter(FilterKind::HighShelf) => 0.5,
+            _ => 0.0,
+        }
+    }
+}
+
+/// A band's Q after its type changes from `old` to `new`. Q means a
+/// different thing per family (resonance for Low/High Pass, slope for the
+/// shelves, bandwidth for the rest; each family has its own
+/// `biquad::eq_q_range`): within a family it carries over, clamped;
+/// across families it restarts at the new type's default, so a Peaking
+/// band's narrow Q doesn't turn into a screaming resonant cut. Off is
+/// no family: going to or from it keeps the Q.
+fn q_after_type_change(old: BandType, new: BandType, q: f32) -> f32 {
+    let (lo, hi) = new.q_range();
+    if old == BandType::Off || new == BandType::Off || old.q_range() == new.q_range() {
+        q.clamp(lo, hi)
+    } else {
+        new.default_q()
+    }
+}
+
+/// Sets band `band`'s type, reseeding its Q per `q_after_type_change`.
+fn set_band_type(controls: &[EffectControl], band: usize, old: BandType, new: BandType) {
+    crate::parameters::apply_user_edit(
+        band_control(controls, band, SLOT_TYPE),
+        new.to_param_value(),
+    );
+    reseed_q_after_type_change(controls, band, old, new);
+}
+
+fn reseed_q_after_type_change(
+    controls: &[EffectControl],
+    band: usize,
+    old: BandType,
+    new: BandType,
+) {
+    let q_control = band_control(controls, band, SLOT_Q);
+    let q = q_control.value.get();
+    let reseeded = q_after_type_change(old, new, q);
+    if reseeded != q {
+        crate::parameters::apply_user_edit(q_control, reseeded);
+    }
 }
 
 /// One band's current values, read fresh each frame; plain data.
@@ -266,31 +330,25 @@ fn analyzer_db_to_y(display_db: f32, rect: egui::Rect) -> f32 {
 }
 
 /// The summed response of every active band at `freq_hz`, in dB (series
-/// bands multiply, so dB sums); `Off` bands contribute nothing.
+/// bands multiply, so dB sums); `Off` bands contribute nothing. Each band
+/// comes from the same `biquad::eq_stage_coeffs` sections the plugin
+/// runs, so the drawn curve is the actual response.
 fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_rate: f32) -> f32 {
     bands
         .iter()
         .filter_map(|b| match b.kind {
             BandType::Off => None,
-            BandType::Filter(kind) => {
-                let coeffs = BiquadCoeffs::from_params(
-                    &FilterParams {
-                        kind,
-                        freq_hz: b.freq_hz,
-                        gain_db: b.gain_db,
-                        q: b.q,
-                    },
-                    sample_rate,
-                );
-                // A cascaded slope multiplies its stopband attenuation per
-                // stage, so sum that many copies.
-                let stages = if b.kind.uses_slope() {
-                    b.slope_stages
-                } else {
-                    1
-                };
-                Some(coeffs.magnitude_response_db(freq_hz, sample_rate) * stages as f32)
-            }
+            BandType::Filter(kind) => Some(biquad::eq_band_response_db(
+                &FilterParams {
+                    kind,
+                    freq_hz: b.freq_hz,
+                    gain_db: b.gain_db,
+                    q: b.q,
+                },
+                b.slope_stages,
+                sample_rate,
+                freq_hz,
+            )),
         })
         .sum()
 }
@@ -868,7 +926,12 @@ fn probe_controls() -> Vec<EffectControl> {
             1_000.0,
         );
         push(format!("Band {band} Gain"), GAIN_MIN_DB, GAIN_MAX_DB, 0.0);
-        push(format!("Band {band} Q"), Q_MIN, Q_MAX, 1.0);
+        push(
+            format!("Band {band} Q"),
+            biquad::EQ_Q_MIN,
+            biquad::EQ_Q_MAX,
+            1.0,
+        );
         push(format!("Band {band} Slope"), 1.0, 4.0, 1.0);
     }
     push("Output Gain".to_string(), GAIN_MIN_DB, GAIN_MAX_DB, 0.0);
@@ -1053,11 +1116,8 @@ fn draw_graph(
     let pointer_pos = ui.ctx().input(|i| i.pointer.interact_pos());
     for (band, &b) in bands.iter().enumerate() {
         let x = freq_to_x(b.freq_hz, rect);
-        let y = if b.kind.uses_gain() {
-            db_to_y(b.gain_db, rect)
-        } else {
-            db_to_y(0.0, rect)
-        };
+        let gain_factor = b.kind.token_gain_factor();
+        let y = db_to_y(b.gain_db * gain_factor, rect);
         let is_off = b.kind == BandType::Off;
         let token_size = if *selected == band {
             SELECTED_TOKEN_SIZE
@@ -1076,9 +1136,9 @@ fn draw_graph(
             })
             .clamp(FREQ_MIN_HZ, FREQ_MAX_HZ);
             crate::parameters::apply_user_edit(band_control(controls, band, SLOT_FREQ), new_freq);
-            if b.kind.uses_gain() {
+            if gain_factor > 0.0 {
                 let new_gain = drag_axis_value(y, delta.y, rect.top()..=rect.bottom(), |sy| {
-                    y_to_db(sy, rect)
+                    y_to_db(sy, rect) / gain_factor
                 })
                 .clamp(GAIN_MIN_DB, GAIN_MAX_DB);
                 crate::parameters::apply_user_edit(
@@ -1090,7 +1150,8 @@ fn draw_graph(
         if response.hovered() {
             let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.0 {
-                let new_q = (b.q * (1.0 + scroll * 0.01)).clamp(Q_MIN, Q_MAX);
+                let (q_min, q_max) = b.kind.q_range();
+                let new_q = (b.q.clamp(q_min, q_max) * (1.0 + scroll * 0.01)).clamp(q_min, q_max);
                 crate::parameters::apply_user_edit(band_control(controls, band, SLOT_Q), new_q);
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -1195,19 +1256,13 @@ fn draw_type_menu(
             .selectable_label(current == BandType::Off, "Off")
             .clicked()
         {
-            crate::parameters::apply_user_edit(
-                band_control(controls, band, SLOT_TYPE),
-                BandType::Off.to_param_value(),
-            );
+            set_band_type(controls, band, current, BandType::Off);
         }
         ui.separator();
         for &kind in &FILTER_KIND_ORDER {
             let t = BandType::Filter(kind);
             if ui.selectable_label(current == t, t.label()).clicked() {
-                crate::parameters::apply_user_edit(
-                    band_control(controls, band, SLOT_TYPE),
-                    t.to_param_value(),
-                );
+                set_band_type(controls, band, current, t);
             }
         }
         if current.uses_slope() {
@@ -1232,6 +1287,22 @@ fn draw_type_menu(
             }
         }
     });
+}
+
+/// `labeled_knob_control_sized`'s title-over-knob column around any knob,
+/// returning the knob's response.
+fn labeled_column(
+    ui: &mut egui::Ui,
+    label: &str,
+    width_factor: f32,
+    knob: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let desired = egui::vec2(KnobSize::L.px() * width_factor, ui.available_height());
+    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.label(label);
+        knob(ui)
+    })
+    .inner
 }
 
 /// The selected band's control row: "Band N", a Type knob whose title
@@ -1260,15 +1331,21 @@ fn draw_band_readout(
             ui.separator();
 
             let type_control = band_control(controls, band, SLOT_TYPE);
-            labeled_knob_control_sized(
-                ui,
-                values.kind.label(),
-                ("eq_band_type", band),
-                type_control,
-                KnobSize::L,
-                KnobFormat::StepLabels(&TYPE_LABELS),
-                NAMED_KNOB_WIDTH_FACTOR,
-            );
+            let type_resp =
+                labeled_column(ui, values.kind.label(), NAMED_KNOB_WIDTH_FACTOR, |ui| {
+                    knob_control_ui(
+                        ui,
+                        egui::Id::new(("eq_band_type", band)),
+                        type_control,
+                        KnobSize::L,
+                        KnobFormat::StepLabels(&TYPE_LABELS),
+                    )
+                });
+            // Only on the user's own edit, not on automation moving Type.
+            let new_kind = BandType::from_param_value(type_control.value.get());
+            if type_resp.changed() && new_kind != values.kind {
+                reseed_q_after_type_change(controls, band, values.kind, new_kind);
+            }
 
             let slope_control = band_control(controls, band, SLOT_SLOPE);
             let slope_label = SLOPE_LABELS[values.slope_stages.min(SLOPE_LABELS.len() - 1)];
@@ -1315,18 +1392,24 @@ fn draw_band_readout(
                     BAND_KNOB_WIDTH_FACTOR,
                 );
             });
-            labeled_knob_control_sized(
-                ui,
-                "Q",
-                ("eq_band_q", band),
-                band_control(controls, band, SLOT_Q),
-                KnobSize::L,
-                KnobFormat::Raw {
-                    decimals: 2,
-                    suffix: "",
-                },
-                BAND_KNOB_WIDTH_FACTOR,
-            );
+            // Spans only this type's useful Q (`biquad::eq_q_range`), with
+            // equal travel per ratio, so the whole sweep reshapes the curve.
+            let (q_min, q_max) = values.kind.q_range();
+            labeled_column(ui, "Q", BAND_KNOB_WIDTH_FACTOR, |ui| {
+                knob_control_ui_in_range(
+                    ui,
+                    egui::Id::new(("eq_band_q", band)),
+                    band_control(controls, band, SLOT_Q),
+                    KnobSize::L,
+                    KnobFormat::LogRaw {
+                        decimals: 2,
+                        suffix: "",
+                    },
+                    q_min,
+                    q_max,
+                    values.kind.default_q(),
+                )
+            });
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -1345,6 +1428,108 @@ fn draw_band_readout(
             });
         },
     );
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    const HP: BandType = BandType::Filter(FilterKind::HighPass);
+    const LP: BandType = BandType::Filter(FilterKind::LowPass);
+    const BELL: BandType = BandType::Filter(FilterKind::Peaking);
+    const NOTCH: BandType = BandType::Filter(FilterKind::Notch);
+    const SHELF: BandType = BandType::Filter(FilterKind::LowShelf);
+
+    /// Across Q families the Q restarts at the new type's default; within
+    /// one it carries over, clamped; Off keeps it.
+    #[test]
+    fn a_type_change_reseeds_q_only_across_families() {
+        assert_eq!(q_after_type_change(BELL, HP, 4.0), biquad::BUTTERWORTH_Q);
+        assert_eq!(q_after_type_change(HP, SHELF, 3.0), biquad::BUTTERWORTH_Q);
+        assert_eq!(q_after_type_change(SHELF, BELL, 1.5), 1.0);
+        assert_eq!(q_after_type_change(BELL, NOTCH, 4.0), 4.0);
+        assert_eq!(q_after_type_change(HP, LP, 3.0), 3.0);
+        assert_eq!(q_after_type_change(HP, BandType::Off, 3.0), 3.0);
+        assert_eq!(q_after_type_change(BandType::Off, HP, 3.0), 3.0);
+        // Off to a type clamps a Q that type can't take.
+        assert_eq!(q_after_type_change(BandType::Off, HP, 18.0), HP.q_range().1);
+    }
+
+    /// The token sits on the drawn curve at the band's frequency.
+    #[test]
+    fn a_token_sits_on_the_curve() {
+        let sr = 48_000.0;
+        for kind in [BELL, SHELF, BandType::Filter(FilterKind::HighShelf)] {
+            let BandType::Filter(k) = kind else {
+                unreachable!()
+            };
+            let mut bands = [BandValues {
+                kind: BandType::Off,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 1.0,
+                slope_stages: 1,
+            }; BAND_COUNT];
+            bands[0] = BandValues {
+                kind,
+                freq_hz: 1000.0,
+                gain_db: 10.0,
+                q: biquad::eq_default_q(k),
+                slope_stages: 1,
+            };
+            let curve = combined_response_db(&bands, 1000.0, sr);
+            let token = bands[0].gain_db * kind.token_gain_factor();
+            assert!(
+                (curve - token).abs() < 0.05,
+                "{}: curve {curve}, token {token}",
+                kind.label()
+            );
+        }
+    }
+
+    /// Only Post ever feeds the Heatmap's waterfall; Pre is the outline.
+    #[test]
+    fn the_heatmap_waterfall_is_post() {
+        let pre = [1.0f32; 4];
+        let post = [2.0f32; 4];
+        assert_eq!(
+            heatmap_layers(Some(&pre), Some(&post)),
+            (Some(&post[..]), Some(&pre[..]))
+        );
+        assert_eq!(heatmap_layers(Some(&pre), None), (None, Some(&pre[..])));
+        assert_eq!(heatmap_layers(None, Some(&post)), (Some(&post[..]), None));
+    }
+
+    /// A freshly opened EQ shows Pre and Post as curves.
+    #[test]
+    fn the_analyzer_opens_with_pre_and_post_as_curves() {
+        assert!(matches!(
+            AnalyzerToggles::default(),
+            AnalyzerToggles {
+                pre: true,
+                post: true
+            }
+        ));
+        assert!(DisplayMode::default() == DisplayMode::Curve);
+    }
+
+    /// Until the tap has filled the long buffer, the short FFT reads the
+    /// newest samples (at the start of the buffer), not the empty tail.
+    #[test]
+    fn the_spectrum_reads_the_newest_samples_before_the_buffer_fills() {
+        let sr = 48_000.0;
+        let n = SPECTRUM_FFT_SIZE + 100;
+        let mut samples = vec![0.0f32; SPECTRUM_LOW_FFT_SIZE];
+        for (i, s) in samples.iter_mut().take(n).enumerate() {
+            *s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr).sin() * 0.5;
+        }
+        let columns = compute_display_spectrum(&samples, n, sr).unwrap();
+        let at_1k = column_value_at(&columns, 1000.0);
+        assert!(
+            at_1k > ANALYZER_BOTTOM_DB + 40.0,
+            "1 kHz sine reads {at_1k} dB"
+        );
+    }
 }
 
 #[cfg(test)]

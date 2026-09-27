@@ -89,11 +89,13 @@ const FREQ_MAX_HZ: f64 = 20_000.0;
 /// Band and Output Gain range; the host's graph axis spans exactly this.
 const GAIN_MIN_DB: f64 = -16.0;
 const GAIN_MAX_DB: f64 = 16.0;
+/// The Q param spans every type's range; `biquad::eq_q_range` narrows
+/// it per type when the band is built.
+/// Written out rather than widened from `f32`, so the host reads 0.1,
+/// not 0.10000000149.
 const Q_MIN: f64 = 0.1;
 const Q_MAX: f64 = 18.0;
-// A band switched to Low/High Pass keeps whatever Q it had; no
-// reseed-on-type-change yet.
-const DEFAULT_Q: f32 = 1.0;
+const _: () = assert!(Q_MIN as f32 == biquad::EQ_Q_MIN && Q_MAX as f32 == biquad::EQ_Q_MAX);
 const MIN_SLOPE_STAGES: f64 = 1.0;
 const MAX_SLOPE_STAGES: f64 = biquad::MAX_CASCADE_STAGES as f64;
 
@@ -221,7 +223,10 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
             )
         }
         SLOT_GAIN => ("Gain", ParamSpec::new("", GAIN_MIN_DB, GAIN_MAX_DB, 0.0)),
-        SLOT_Q => ("Q", ParamSpec::new("", Q_MIN, Q_MAX, DEFAULT_Q as f64)),
+        SLOT_Q => {
+            let default = biquad::eq_default_q(DEFAULT_BAND_KINDS[band]) as f64;
+            ("Q", ParamSpec::new("", Q_MIN, Q_MAX, default))
+        }
         SLOT_SLOPE => {
             let spec = ParamSpec::new("", MIN_SLOPE_STAGES, MAX_SLOPE_STAGES, 1.0).stepped();
             ("Slope", spec)
@@ -252,7 +257,7 @@ impl BandParams {
             band_type: AtomicF32::new(BandType::Filter(kind).to_param_value() as f32),
             freq_hz: AtomicF32::new(freq_hz),
             gain_db: AtomicF32::new(0.0),
-            q: AtomicF32::new(DEFAULT_Q),
+            q: AtomicF32::new(biquad::eq_default_q(kind)),
             slope_stages: AtomicF32::new(1.0),
         }
     }
@@ -292,7 +297,7 @@ impl Shared {
             kind,
             p.freq_hz.get(),
             p.gain_db.get(),
-            p.q.get().max(0.01),
+            p.q.get(),
             stages,
             sample_rate as f32,
             SMOOTHING_TIME_CONSTANT_MS,

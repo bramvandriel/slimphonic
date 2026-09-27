@@ -491,7 +491,7 @@ pub fn band_limited_copy<S: PlaybackSource + ?Sized>(
         kind: FilterKind::LowPass,
         freq_hz: cutoff_hz,
         gain_db: 0.0,
-        q: biquad::MAX_LOWPASS_HIGHPASS_Q,
+        q: biquad::BUTTERWORTH_Q,
     };
     let mut filter = BiquadCascade::new(BiquadCoeffs::from_params(&params, sample_rate), 2);
     (0..source.len() as i64)

@@ -351,6 +351,41 @@ pub(crate) fn knob_control_ui(
     resp
 }
 
+/// `knob_control_ui` over `min..=max` instead of the control's own range,
+/// for a parameter whose useful span depends on another setting (an EQ
+/// band's Q per filter type). The value shows clamped into that span; a
+/// value only clamped, not edited, is never written back, so an idle knob
+/// can't overwrite what automation put there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_control_ui_in_range(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    min: f32,
+    max: f32,
+    default: f32,
+) -> egui::Response {
+    let ring_accent = Some(ui.visuals().selection.bg_fill);
+    let before = control.value.get().clamp(min, max);
+    let mut v = before;
+    let resp = knob_ui(
+        ui,
+        id,
+        &mut v,
+        min,
+        max,
+        size,
+        default.clamp(min, max),
+        format,
+        PLUGIN_KNOB_FILL,
+        ring_accent,
+    );
+    commit_control_edit(control, &resp, before, v);
+    resp
+}
+
 /// `knob_control_ui`, but for a bipolar (pan-like) `EffectControl` —
 /// `pan_knob_ui`'s centered-arc geometry, otherwise identical (accent
 /// read the same way off the ambient `plugin_visuals` scope, same
@@ -473,6 +508,39 @@ mod stepped_knob_tests {
             !stepped.is_automation_overridden(),
             "flooring isn't a user edit"
         );
+    }
+
+    /// A sub-range knob over a value outside its span shows it clamped
+    /// but, idle, writes nothing back.
+    #[test]
+    fn an_idle_sub_range_knob_leaves_an_out_of_range_value_alone() {
+        let control = effects::EffectControl::new(
+            "Q".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(18.0)),
+            0.1,
+            18.0,
+            1.0,
+        );
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                knob_control_ui_in_range(
+                    ui,
+                    egui::Id::new("q"),
+                    &control,
+                    KnobSize::L,
+                    KnobFormat::LogRaw {
+                        decimals: 2,
+                        suffix: "",
+                    },
+                    0.5,
+                    6.0,
+                    0.7,
+                );
+            });
+        });
+        assert_eq!(control.value.get(), 18.0);
+        assert!(!control.is_automation_overridden());
     }
 
     /// Two frames in one context: the raw position seeds mid-step from the

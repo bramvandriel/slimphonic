@@ -285,7 +285,7 @@ impl DcBlocker {
             kind: biquad::FilterKind::HighPass,
             freq_hz: DC_BLOCK_HZ,
             gain_db: 0.0,
-            q: biquad::MAX_LOWPASS_HIGHPASS_Q,
+            q: biquad::BUTTERWORTH_Q,
         };
         Self {
             filter: biquad::Biquad::new(biquad::BiquadCoeffs::from_params(&params, sample_rate)),

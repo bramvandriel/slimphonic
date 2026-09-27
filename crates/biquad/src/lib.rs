@@ -50,12 +50,10 @@ pub struct BiquadCoeffs {
     pub a2: f32,
 }
 
-/// The highest Q a Low/High Pass is ever built with: the Butterworth
-/// value, maximally flat with no resonant peak. Above it a 2-pole
-/// low/high-pass peaks at its cutoff, which is a different tool
-/// (`Peaking`/`BandPass`, free to use the full range) from shaping the
-/// roll-off.
-pub const MAX_LOWPASS_HIGHPASS_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// The Butterworth Q: a 2-pole low/high-pass at this Q is maximally
+/// flat, -3 dB at its cutoff with no resonant peak. Above it the filter
+/// peaks at the cutoff; below it the knee softens.
+pub const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 impl BiquadCoeffs {
     /// Coefficients from `params` via the cookbook's closed-form
@@ -64,15 +62,9 @@ impl BiquadCoeffs {
     pub fn from_params(params: &FilterParams, sample_rate: f32) -> Self {
         let w0 = 2.0 * PI * params.freq_hz / sample_rate;
         let (sin_w0, cos_w0) = w0.sin_cos();
-        // A Q of 0 would divide by zero; clamped, not asserted. Low/High
-        // Pass never exceed `MAX_LOWPASS_HIGHPASS_Q`. Every caller (audio,
-        // Linear Phase design, the GUI curve) funnels through here.
-        let q = match params.kind {
-            FilterKind::LowPass | FilterKind::HighPass => {
-                params.q.clamp(f32::EPSILON, MAX_LOWPASS_HIGHPASS_Q)
-            }
-            _ => params.q.max(f32::EPSILON),
-        };
+        // A Q of 0 would divide by zero; clamped, not asserted. Any
+        // musical range is the caller's (see `eq_q_range`).
+        let q = params.q.max(f32::EPSILON);
         let alpha = sin_w0 / (2.0 * q);
 
         match params.kind {
@@ -282,6 +274,14 @@ impl BiquadCascade {
         }
     }
 
+    /// Gives stage `i` `coeffs[i]`, for a cascade of different sections
+    /// (see [`eq_stage_coeffs`]).
+    pub fn set_stage_coeffs(&mut self, coeffs: &[BiquadCoeffs; MAX_CASCADE_STAGES]) {
+        for (stage, &c) in self.stages.iter_mut().zip(coeffs) {
+            stage.set_coeffs(c);
+        }
+    }
+
     pub fn set_stage_count(&mut self, stage_count: usize) {
         self.stage_count = stage_count.clamp(1, MAX_CASCADE_STAGES);
     }
@@ -391,10 +391,118 @@ pub struct ParamEvent {
 /// sample would cost CPU for no audible benefit.
 pub const RECOEFF_INTERVAL: usize = 32;
 
+/// Every EQ band's Q parameter spans this; [`eq_q_range`] narrows it per
+/// type.
+pub const EQ_Q_MIN: f32 = 0.1;
+pub const EQ_Q_MAX: f32 = 18.0;
+
+/// The Q an EQ band of `kind` is built with is clamped to this, and the
+/// band's Q knob spans exactly it (log taper), so the whole travel
+/// reshapes the curve and none of it is dead:
+/// - Low/High Pass: Q is resonance. 0.5 is the softest knee whose bend
+///   still sits at the cutoff (-6 dB there, two coincident poles; lower
+///   Q splits the poles and the -3 dB point runs off by octaves),
+///   [`BUTTERWORTH_Q`] is flat, 6 peaks about +15.6 dB, the graph's own
+///   headroom.
+/// - Shelves: the cookbook shelf Q. 0.4 spreads the transition over ~4
+///   octaves (0.1 took ~8, reading as a tilt, not a shelf),
+///   [`BUTTERWORTH_Q`] is the steepest without overshoot, 2 adds the
+///   classic resonant dip/bump of about a third of the gain.
+/// - Peaking/Band Pass/Notch: Q is bandwidth, centred on the frequency
+///   at any Q, so the usual full 0.1 (~10 octaves) to 18 (~1/12 octave)
+///   range of a pro EQ stays useful.
+pub fn eq_q_range(kind: FilterKind) -> (f32, f32) {
+    match kind {
+        FilterKind::LowPass | FilterKind::HighPass => (0.5, 6.0),
+        FilterKind::LowShelf | FilterKind::HighShelf => (0.4, 2.0),
+        FilterKind::Peaking | FilterKind::BandPass | FilterKind::Notch => (EQ_Q_MIN, EQ_Q_MAX),
+    }
+}
+
+/// A fresh band's Q for `kind`: flat for the filters where Q shapes a
+/// corner, one octave-ish bandwidth for the rest.
+pub fn eq_default_q(kind: FilterKind) -> f32 {
+    match kind {
+        FilterKind::LowPass
+        | FilterKind::HighPass
+        | FilterKind::LowShelf
+        | FilterKind::HighShelf => BUTTERWORTH_Q,
+        FilterKind::Peaking | FilterKind::BandPass | FilterKind::Notch => 1.0,
+    }
+}
+
+/// How many cascaded stages an EQ band of `kind` runs: the slope setting
+/// for Low/High Pass, always one for every other type (the slope param
+/// only means something for those two).
+pub fn eq_stage_count(kind: FilterKind, slope_stages: usize) -> usize {
+    match kind {
+        FilterKind::LowPass | FilterKind::HighPass => slope_stages.clamp(1, MAX_CASCADE_STAGES),
+        _ => 1,
+    }
+}
+
+/// One EQ band's sections, `eq_stage_count` of them used: the one place
+/// the audio path and the drawn curve get their coefficients from.
+/// Q is clamped to [`eq_q_range`]. A Low/High Pass of N stages is a real
+/// 2N-order Butterworth (each stage its own pole-pair Q), so every slope
+/// is -3 dB at the cutoff; `q` scales the highest-Q stage relative to
+/// Butterworth, so it sets the resonance the same way at every slope.
+/// (N identical Butterworth stages would sit N x -3 dB down at the
+/// cutoff, the bend drifting away from the handle as the slope steepens.)
+pub fn eq_stage_coeffs(
+    params: &FilterParams,
+    slope_stages: usize,
+    sample_rate: f32,
+) -> [BiquadCoeffs; MAX_CASCADE_STAGES] {
+    let (q_min, q_max) = eq_q_range(params.kind);
+    let q = params.q.clamp(q_min, q_max);
+    let stages = eq_stage_count(params.kind, slope_stages);
+    let mut out = [BiquadCoeffs::default(); MAX_CASCADE_STAGES];
+    for (k, c) in out.iter_mut().enumerate().take(stages) {
+        let stage_q = match params.kind {
+            FilterKind::LowPass | FilterKind::HighPass => {
+                let n = stages as f32;
+                let butterworth = 1.0 / (2.0 * ((2 * k + 1) as f32 * PI / (4.0 * n)).sin());
+                if k == 0 {
+                    butterworth * q / BUTTERWORTH_Q
+                } else {
+                    butterworth
+                }
+            }
+            _ => q,
+        };
+        *c = BiquadCoeffs::from_params(
+            &FilterParams {
+                q: stage_q,
+                ..*params
+            },
+            sample_rate,
+        );
+    }
+    out
+}
+
+/// An EQ band's magnitude response at `freq_hz` in dB, from exactly the
+/// sections [`eq_stage_coeffs`] gives the audio path.
+pub fn eq_band_response_db(
+    params: &FilterParams,
+    slope_stages: usize,
+    sample_rate: f32,
+    freq_hz: f32,
+) -> f32 {
+    let stages = eq_stage_count(params.kind, slope_stages);
+    eq_stage_coeffs(params, slope_stages, sample_rate)[..stages]
+        .iter()
+        .map(|c| c.magnitude_response_db(freq_hz, sample_rate))
+        .sum()
+}
+
 /// One EQ band: a type, smoothed frequency/gain/Q, and a
-/// [`BiquadCascade`].
+/// [`BiquadCascade`] built by [`eq_stage_coeffs`].
 pub struct EqBand {
     kind: FilterKind,
+    /// The slope setting; only Low/High Pass use it ([`eq_stage_count`]).
+    slope_stages: usize,
     freq: OnePoleSmoother,
     gain_db: OnePoleSmoother,
     q: OnePoleSmoother,
@@ -412,27 +520,22 @@ impl EqBand {
         sample_rate: f32,
         smoothing_time_constant_ms: f32,
     ) -> Self {
-        let coeffs = BiquadCoeffs::from_params(
-            &FilterParams {
-                kind,
-                freq_hz,
-                gain_db,
-                q,
-            },
-            sample_rate,
-        );
-        Self {
+        let mut band = Self {
             kind,
+            slope_stages: stage_count,
             freq: OnePoleSmoother::new(freq_hz, smoothing_time_constant_ms, sample_rate),
             gain_db: OnePoleSmoother::new(gain_db, smoothing_time_constant_ms, sample_rate),
             q: OnePoleSmoother::new(q, smoothing_time_constant_ms, sample_rate),
-            filter: BiquadCascade::new(coeffs, stage_count),
+            filter: BiquadCascade::new(BiquadCoeffs::default(), 1),
             sample_rate,
-        }
+        };
+        band.recompute_coeffs();
+        band
     }
 
+    /// Takes effect at the next recompute, like [`EqBand::set_kind`].
     pub fn set_stage_count(&mut self, stage_count: usize) {
-        self.filter.set_stage_count(stage_count);
+        self.slope_stages = stage_count;
     }
 
     pub fn kind(&self) -> FilterKind {
@@ -460,8 +563,13 @@ impl EqBand {
             gain_db: self.gain_db.value(),
             q: self.q.value(),
         };
+        self.filter.set_stage_coeffs(&eq_stage_coeffs(
+            &params,
+            self.slope_stages,
+            self.sample_rate,
+        ));
         self.filter
-            .set_coeffs(BiquadCoeffs::from_params(&params, self.sample_rate));
+            .set_stage_count(eq_stage_count(self.kind, self.slope_stages));
     }
 
     #[inline]
@@ -504,10 +612,6 @@ mod tests {
     use super::*;
 
     const SR: f32 = 48_000.0;
-    /// Butterworth Q: maximally flat, and the cookbook's reference for a
-    /// -3dB cutoff; the same value as `MAX_LOWPASS_HIGHPASS_Q`.
-    const BUTTERWORTH_Q: f32 = MAX_LOWPASS_HIGHPASS_Q;
-
     /// A sine generator by complex rotation: `sin(2*pi*f*t)` at large `t`
     /// loses precision in `f32` well before 6000 samples, capping how deep
     /// an attenuation the harness can measure.
@@ -674,51 +778,192 @@ mod tests {
         }
     }
 
-    /// A Low/High Pass built past `MAX_LOWPASS_HIGHPASS_Q` must equal one
-    /// built at the ceiling.
+    fn eq_params(kind: FilterKind, q: f32, gain_db: f32) -> FilterParams {
+        FilterParams {
+            kind,
+            freq_hz: 1000.0,
+            gain_db,
+            q,
+        }
+    }
+
+    /// Above Butterworth a plain Low/High Pass resonates: at Q 2 its
+    /// cutoff reads 20*log10(2) = +6 dB.
     #[test]
-    fn low_and_high_pass_q_is_clamped_so_no_resonant_peak_is_reachable() {
+    fn low_and_high_pass_resonate_above_butterworth_q() {
         for kind in [FilterKind::LowPass, FilterKind::HighPass] {
-            let at_ceiling = BiquadCoeffs::from_params(
-                &FilterParams {
-                    kind,
-                    freq_hz: 1000.0,
-                    gain_db: 0.0,
-                    q: MAX_LOWPASS_HIGHPASS_Q,
-                },
-                SR,
+            let c = BiquadCoeffs::from_params(&eq_params(kind, 2.0, 0.0), SR);
+            assert_close_db(
+                c.magnitude_response_db(1000.0, SR),
+                6.02,
+                0.05,
+                &format!("{kind:?}"),
             );
-            for requested_q in [1.0, 5.0, Q_MAX_FOR_TEST] {
-                let clamped = BiquadCoeffs::from_params(
-                    &FilterParams {
-                        kind,
-                        freq_hz: 1000.0,
-                        gain_db: 0.0,
-                        q: requested_q,
-                    },
-                    SR,
-                );
-                assert_eq!(clamped, at_ceiling, "{kind:?} at requested Q {requested_q} must be clamped to the same coefficients as MAX_LOWPASS_HIGHPASS_Q");
-            }
-            // Nothing above 0dB anywhere: a resonant peak by definition.
-            let requested_high_q = BiquadCoeffs::from_params(
-                &FilterParams {
-                    kind,
-                    freq_hz: 1000.0,
-                    gain_db: 0.0,
-                    q: Q_MAX_FOR_TEST,
-                },
-                SR,
-            );
-            for test_freq in [200.0, 500.0, 900.0, 1000.0, 1100.0, 1500.0] {
-                let db = requested_high_q.magnitude_response_db(test_freq, SR);
-                assert!(db < 0.5, "{kind:?}: expected no resonant peak even at a requested Q of {Q_MAX_FOR_TEST}, got {db:.2}dB at {test_freq}Hz");
+        }
+    }
+
+    /// Every slope is a real Butterworth at the Butterworth Q: -3 dB at
+    /// the cutoff (where the band's handle is), however many stages.
+    #[test]
+    fn every_eq_slope_is_minus_3_db_at_the_cutoff() {
+        for kind in [FilterKind::LowPass, FilterKind::HighPass] {
+            for stages in 1..=MAX_CASCADE_STAGES {
+                let p = eq_params(kind, BUTTERWORTH_Q, 0.0);
+                let db = eq_band_response_db(&p, stages, SR, 1000.0);
+                assert_close_db(db, -3.01, 0.05, &format!("{kind:?} x{stages}"));
+                // And maximally flat: no bump anywhere in the passband.
+                for f in [100.0, 300.0, 700.0, 900.0, 1100.0, 1500.0, 3000.0, 10_000.0] {
+                    let db = eq_band_response_db(&p, stages, SR, f);
+                    assert!(db < 0.01, "{kind:?} x{stages} at {f} Hz: {db:.3} dB");
+                }
             }
         }
     }
 
-    /// A "cranked all the way" value; the plugin's `Q_MAX` is 18.0.
-    const Q_MAX_FOR_TEST: f32 = 18.0;
+    /// Resonance reads about the same at every slope: Q scales only the
+    /// highest-Q stage, so a steeper slope doesn't multiply the peak.
+    #[test]
+    fn eq_resonance_peak_is_similar_at_every_slope() {
+        let (_, q_max) = eq_q_range(FilterKind::HighPass);
+        for stages in 1..=MAX_CASCADE_STAGES {
+            let p = eq_params(FilterKind::HighPass, q_max, 0.0);
+            let peak = (0..400)
+                .map(|i| 500.0 * 4f32.powf(i as f32 / 400.0))
+                .map(|f| eq_band_response_db(&p, stages, SR, f))
+                .fold(f32::MIN, f32::max);
+            assert!(
+                (13.0..=18.0).contains(&peak),
+                "x{stages}: peak {peak:.2} dB"
+            );
+        }
+    }
+
+    /// Q outside a type's range builds the same band as its nearest end.
+    #[test]
+    fn eq_q_is_clamped_to_its_type_range() {
+        for kind in [
+            FilterKind::LowPass,
+            FilterKind::HighPass,
+            FilterKind::LowShelf,
+            FilterKind::HighShelf,
+        ] {
+            let (lo, hi) = eq_q_range(kind);
+            let at = |q| eq_stage_coeffs(&eq_params(kind, q, 9.0), 2, SR);
+            assert_eq!(at(EQ_Q_MIN), at(lo), "{kind:?} below");
+            assert_eq!(at(EQ_Q_MAX), at(hi), "{kind:?} above");
+        }
+    }
+
+    /// The reported bug: a knob whose top half did nothing. Walking each
+    /// type's Q range in 24 equal log steps (the knob's taper), every step
+    /// visibly reshapes the curve somewhere in the audio band.
+    #[test]
+    fn every_step_of_each_types_q_range_changes_the_curve() {
+        let freqs: Vec<f32> = (0..200)
+            .map(|i| 20.0 * 1000f32.powf(i as f32 / 199.0))
+            .collect();
+        for kind in [
+            FilterKind::LowPass,
+            FilterKind::HighPass,
+            FilterKind::BandPass,
+            FilterKind::Notch,
+            FilterKind::Peaking,
+            FilterKind::LowShelf,
+            FilterKind::HighShelf,
+        ] {
+            let (lo, hi) = eq_q_range(kind);
+            let curve = |q: f32| -> Vec<f32> {
+                let p = eq_params(kind, q, 12.0);
+                freqs
+                    .iter()
+                    .map(|&f| eq_band_response_db(&p, 1, SR, f).max(-60.0))
+                    .collect()
+            };
+            const STEPS: usize = 24;
+            let mut previous = curve(lo);
+            for step in 1..=STEPS {
+                let q = lo * (hi / lo).powf(step as f32 / STEPS as f32);
+                let now = curve(q);
+                let largest = previous
+                    .iter()
+                    .zip(&now)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(
+                    largest > 0.25,
+                    "{kind:?}: Q {q:.2} changed the curve by {largest:.3} dB"
+                );
+                previous = now;
+            }
+        }
+    }
+
+    /// A shelf's frequency is its midpoint: half the gain, in dB, there.
+    #[test]
+    fn a_shelf_reads_half_its_gain_at_its_frequency() {
+        for kind in [FilterKind::LowShelf, FilterKind::HighShelf] {
+            let (lo, hi) = eq_q_range(kind);
+            for q in [lo, BUTTERWORTH_Q, hi] {
+                let db = eq_band_response_db(&eq_params(kind, q, 12.0), 1, SR, 1000.0);
+                assert_close_db(db, 6.0, 0.05, &format!("{kind:?} at Q {q}"));
+            }
+        }
+    }
+
+    /// The slope setting cascades Low/High Pass only; any other type
+    /// stays one section whatever it holds.
+    #[test]
+    fn the_slope_setting_only_cascades_low_and_high_pass() {
+        let p = eq_params(FilterKind::Peaking, 2.0, 9.0);
+        for f in [300.0, 1000.0, 3000.0] {
+            assert_eq!(
+                eq_band_response_db(&p, 4, SR, f),
+                eq_band_response_db(&p, 1, SR, f)
+            );
+        }
+        let hp = eq_params(FilterKind::HighPass, BUTTERWORTH_Q, 0.0);
+        let one = eq_band_response_db(&hp, 1, SR, 250.0);
+        let four = eq_band_response_db(&hp, 4, SR, 250.0);
+        assert!(
+            four < one - 30.0,
+            "x1 {one:.1} dB, x4 {four:.1} dB two octaves down"
+        );
+    }
+
+    /// What `EqBand` actually does to a sine matches the curve the GUI
+    /// draws from `eq_band_response_db`, resonant 48 dB/oct included.
+    #[test]
+    fn an_eq_bands_output_matches_its_drawn_response() {
+        for (kind, q, stages) in [
+            (FilterKind::HighPass, 4.0, 4),
+            (FilterKind::LowPass, 0.5, 3),
+            (FilterKind::LowShelf, 1.8, 1),
+            (FilterKind::Peaking, 6.0, 1),
+        ] {
+            let p = eq_params(kind, q, 9.0);
+            for f in [300.0, 800.0, 1000.0, 1300.0, 4000.0] {
+                let mut band = EqBand::new(kind, 1000.0, 9.0, q, stages, SR, 10.0);
+                let measured = measure_output_db(
+                    |x| {
+                        let mut s = [x];
+                        process_block(&mut band, &mut s, &[]);
+                        s[0]
+                    },
+                    f,
+                    SR,
+                );
+                let drawn = eq_band_response_db(&p, stages, SR, f);
+                if drawn > -40.0 {
+                    assert_close_db(
+                        measured,
+                        drawn,
+                        0.3,
+                        &format!("{kind:?} Q {q} x{stages} at {f} Hz"),
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn low_pass_passes_below_cutoff_and_attenuates_above_it() {

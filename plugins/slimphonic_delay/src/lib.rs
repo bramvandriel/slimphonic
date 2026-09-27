@@ -19,9 +19,7 @@
 
 mod dsp;
 
-use biquad::{
-    Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, MAX_LOWPASS_HIGHPASS_Q,
-};
+use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
@@ -384,7 +382,7 @@ impl AudioState {
                 kind: FilterKind::HighPass,
                 freq_hz: low_cut_hz,
                 gain_db: 0.0,
-                q: MAX_LOWPASS_HIGHPASS_Q,
+                q: BUTTERWORTH_Q,
             },
             sr,
         );
@@ -393,7 +391,7 @@ impl AudioState {
                 kind: FilterKind::LowPass,
                 freq_hz: high_cut_hz,
                 gain_db: 0.0,
-                q: MAX_LOWPASS_HIGHPASS_Q,
+                q: BUTTERWORTH_Q,
             },
             sr,
         );

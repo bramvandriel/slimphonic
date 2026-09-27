@@ -17,9 +17,9 @@ params 36
   #2 id=2 name="Band 1 Gain" module="Sub" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
      text_to_value(text(default)) = 0.0
-  #3 id=3 name="Band 1 Q" module="Sub" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0.10" / "1.00" / "18.00"
-     text_to_value(text(default)) = 1.0
+  #3 id=3 name="Band 1 Q" module="Sub" min=0.1 max=18.0 default=0.7071067690849304 flags=0x20 value=0.7071067690849304
+     text min/default/max: "0.10" / "0.71" / "18.00"
+     text_to_value(text(default)) = 0.71
   #4 id=4 name="Band 1 Slope" module="Sub" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
      text_to_value(text(default)) = 12.0
@@ -92,9 +92,9 @@ params 36
   #27 id=52 name="Band 6 Gain" module="Presence" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
      text_to_value(text(default)) = 0.0
-  #28 id=53 name="Band 6 Q" module="Presence" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0.10" / "1.00" / "18.00"
-     text_to_value(text(default)) = 1.0
+  #28 id=53 name="Band 6 Q" module="Presence" min=0.1 max=18.0 default=0.7071067690849304 flags=0x20 value=0.7071067690849304
+     text min/default/max: "0.10" / "0.71" / "18.00"
+     text_to_value(text(default)) = 0.71
   #29 id=54 name="Band 6 Slope" module="Presence" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
      text_to_value(text(default)) = 12.0
@@ -107,9 +107,9 @@ params 36
   #32 id=62 name="Band 7 Gain" module="Air" min=-16.0 max=16.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-16.0 dB" / "+0.0 dB" / "+16.0 dB"
      text_to_value(text(default)) = 0.0
-  #33 id=63 name="Band 7 Q" module="Air" min=0.1 max=18.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0.10" / "1.00" / "18.00"
-     text_to_value(text(default)) = 1.0
+  #33 id=63 name="Band 7 Q" module="Air" min=0.1 max=18.0 default=0.7071067690849304 flags=0x20 value=0.7071067690849304
+     text min/default/max: "0.10" / "0.71" / "18.00"
+     text_to_value(text(default)) = 0.71
   #34 id=64 name="Band 7 Slope" module="Air" min=1.0 max=4.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "12 dB/oct" / "12 dB/oct" / "48 dB/oct"
      text_to_value(text(default)) = 12.0
@@ -118,25 +118,25 @@ params 36
      text_to_value(text(default)) = 0.0
 state_default 296 bytes
     5145505302000000000000000000004000000000000044400000000000000000
-    000000000000f03f000000000000f03f00000000000014400000000000c06240
+    000000609ea0e63f000000000000f03f00000000000014400000000000c06240
     0000000000000000000000000000f03f000000000000f03f0000000000001440
     0000000000e075400000000000000000000000000000f03f000000000000f03f
     00000000000014400000000000408f400000000000000000000000000000f03f
     000000000000f03f0000000000001440000000000070a7400000000000000000
     000000000000f03f000000000000f03f0000000000001c40000000000088b340
-    0000000000000000000000000000f03f000000000000f03f000000000000f03f
-    000000000088c3400000000000000000000000000000f03f000000000000f03f
+    0000000000000000000000609ea0e63f000000000000f03f000000000000f03f
+    000000000088c3400000000000000000000000609ea0e63f000000000000f03f
     0000000000000000
 state_after_first_min_last_max 296 bytes
     5145505302000000000000000000000000000000000044400000000000000000
-    000000000000f03f000000000000f03f00000000000014400000000000c06240
+    000000609ea0e63f000000000000f03f00000000000014400000000000c06240
     0000000000000000000000000000f03f000000000000f03f0000000000001440
     0000000000e075400000000000000000000000000000f03f000000000000f03f
     00000000000014400000000000408f400000000000000000000000000000f03f
     000000000000f03f0000000000001440000000000070a7400000000000000000
     000000000000f03f000000000000f03f0000000000001c40000000000088b340
-    0000000000000000000000000000f03f000000000000f03f000000000000f03f
-    000000000088c3400000000000000000000000000000f03f000000000000f03f
+    0000000000000000000000609ea0e63f000000000000f03f000000000000f03f
+    000000000088c3400000000000000000000000609ea0e63f000000000000f03f
     0000000000003040
 process(silence) 1
 process(silence) after reset 1
