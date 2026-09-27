@@ -271,6 +271,9 @@ Three layers, cleanly separated:
      `clip_placement::PlacedClip`; the kind-named entry points in
      `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
      wrappers over these.
+   - `app_plugin_host.rs` — per-frame host services for hosted plugins
+     beyond their parameters: the `clap.log` drain (`plugin_log.rs`'s
+     lock-free queue, WARNING and worse to the status bar, rate-limited).
    - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator
      (allocations and frees, per thread), so tests can prove a hot path
      neither allocates nor frees; never compiled into a real build.

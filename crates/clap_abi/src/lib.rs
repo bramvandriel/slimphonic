@@ -842,6 +842,23 @@ pub struct ClapHostNoteName {
     pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
+// clap.log (host side): a plugin logs through the host. `[thread-safe]`,
+// and plugins call it from `process()`.
+
+pub const CLAP_EXT_LOG: &[u8] = b"clap.log\0";
+pub const CLAP_LOG_DEBUG: i32 = 0;
+pub const CLAP_LOG_INFO: i32 = 1;
+pub const CLAP_LOG_WARNING: i32 = 2;
+pub const CLAP_LOG_ERROR: i32 = 3;
+pub const CLAP_LOG_FATAL: i32 = 4;
+pub const CLAP_LOG_HOST_MISBEHAVING: i32 = 5;
+pub const CLAP_LOG_PLUGIN_MISBEHAVING: i32 = 6;
+
+#[repr(C)]
+pub struct ClapHostLog {
+    pub log: unsafe extern "C" fn(*const ClapHost, i32, *const c_char),
+}
+
 // A tiny lock-free f32 cell (GUI writes, audio reads). Deliberately a
 // separate type from the host's `src/atomic_value.rs::AtomicF32`, which
 // is not part of the wire format.
@@ -954,5 +971,32 @@ mod guard_tests {
     fn ffi_guard_returns_the_fallback_on_a_panic() {
         assert_eq!(ffi_guard(7, || 3), 3);
         assert_eq!(ffi_guard(7, || -> i32 { panic!("inside a plugin") }), 7);
+    }
+}
+
+/// Sizes and offsets of the host-extension structs, checked against the
+/// C layout of the headers on 64-bit Linux (8-byte pointers, `uint64_t`
+/// 8-aligned).
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use std::mem::size_of;
+
+    #[test]
+    fn log_matches_the_header() {
+        assert_eq!(size_of::<ClapHostLog>(), 8);
+        assert_eq!(CLAP_EXT_LOG, b"clap.log\0");
+        assert_eq!(
+            [
+                CLAP_LOG_DEBUG,
+                CLAP_LOG_INFO,
+                CLAP_LOG_WARNING,
+                CLAP_LOG_ERROR,
+                CLAP_LOG_FATAL,
+                CLAP_LOG_HOST_MISBEHAVING,
+                CLAP_LOG_PLUGIN_MISBEHAVING,
+            ],
+            [0, 1, 2, 3, 4, 5, 6]
+        );
     }
 }

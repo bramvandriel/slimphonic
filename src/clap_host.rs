@@ -112,6 +112,11 @@ struct ClapHostData {
     /// `clap.gui`'s `closed` (`[thread-safe]`); taken by
     /// `ClapMainThread::gui_was_closed`.
     gui_closed: AtomicBool,
+    /// Where `clap.log` (`[thread-safe]`, called from `process()` too)
+    /// copies messages, tagged with `log_name`; drained by the GUI
+    /// (`SlimphonicApp::drain_plugin_log`).
+    log_queue: &'static crate::plugin_log::LogQueue,
+    log_name: crate::plugin_log::LogName,
 }
 
 impl ClapHostData {
@@ -123,6 +128,8 @@ impl ClapHostData {
             latency_dirty: AtomicBool::new(false),
             pending_resize: AtomicU64::new(NO_PENDING_RESIZE),
             gui_closed: AtomicBool::new(false),
+            log_queue: &crate::plugin_log::GLOBAL_LOG,
+            log_name: crate::plugin_log::LogName::new(""),
         }
     }
 
@@ -266,6 +273,20 @@ unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
     changed: host_latency_changed,
 };
+
+// clap.log: `[thread-safe]` and called from `process()`, so the message
+// is only copied into the preallocated queue (`plugin_log`), never
+// printed or allocated here.
+
+unsafe extern "C" fn host_log(host: *const ClapHost, severity: i32, msg: *const c_char) {
+    if host.is_null() || msg.is_null() {
+        return;
+    }
+    let data = ClapHostData::of(host);
+    let bytes = crate::plugin_log::bounded_c_bytes(msg);
+    data.log_queue.push(severity, &data.log_name, bytes);
+}
+static HOST_LOG: ClapHostLog = ClapHostLog { log: host_log };
 
 unsafe extern "C" fn host_tail_changed(_host: *const ClapHost) {}
 static HOST_TAIL: ClapHostTail = ClapHostTail {
@@ -655,6 +676,7 @@ unsafe extern "C" fn clap_host_get_extension(
         b"clap.undo/4" => &HOST_UNDO as *const ClapHostUndo as *const c_void,
         b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
         b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
+        b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
         _ => std::ptr::null(),
     }
 }
@@ -1746,6 +1768,7 @@ unsafe fn load_and_activate(
     // lifetime, and both must exist before `create_plugin`.
     let gui_host = Box::new(std::cell::UnsafeCell::new(ClapGuiHostState::new()));
     let mut host_data = Box::new(ClapHostData::new(gui_host.get()));
+    host_data.log_name = crate::plugin_log::LogName::new(name);
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
     // Boxed for a stable address; the plugin keeps this pointer.
@@ -3751,6 +3774,68 @@ mod request_callback_tests {
             host_data.latency_dirty.load(Ordering::Relaxed),
             "a restart request marks the latency for re-query"
         );
+    }
+
+    /// `clap.log` from the audio thread copies the message into the queue
+    /// with no allocation or free (and no lock: the queue has none); the
+    /// GUI's drain then sees it, tagged with the plugin's name.
+    #[test]
+    fn log_from_the_audio_thread_reaches_the_drain_without_allocating() {
+        let queue: &'static crate::plugin_log::LogQueue =
+            Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
+        let mut host_data = ClapHostData::new(std::ptr::null_mut());
+        host_data.log_queue = queue;
+        host_data.log_name = crate::plugin_log::LogName::new("Fake Synth");
+        struct DataPtr(*const ClapHostData);
+        unsafe impl Send for DataPtr {}
+        let ptr = DataPtr(&host_data);
+        let allocations = crate::audio_role::run_as_audio_role(move || {
+            let ptr = ptr;
+            let host = ClapHost {
+                clap_version: CLAP_VERSION,
+                host_data: ptr.0 as *mut c_void,
+                name: std::ptr::null(),
+                vendor: std::ptr::null(),
+                url: std::ptr::null(),
+                version: std::ptr::null(),
+                get_extension: clap_host_get_extension,
+                request_restart: host_request_restart,
+                request_process: clap_host_noop,
+                request_callback: host_request_callback,
+            };
+            let log = unsafe {
+                &*(clap_host_get_extension(&host, c"clap.log".as_ptr()) as *const ClapHostLog)
+            };
+            let long = CString::new("x".repeat(1000)).unwrap();
+            let counts = || {
+                (
+                    crate::alloc_tracking::thread_alloc_count(),
+                    crate::alloc_tracking::thread_dealloc_count(),
+                )
+            };
+            let before = counts();
+            unsafe {
+                (log.log)(&host, CLAP_LOG_ERROR, c"filter blew up".as_ptr());
+                (log.log)(&host, CLAP_LOG_DEBUG, long.as_ptr());
+                (log.log)(&host, CLAP_LOG_ERROR, std::ptr::null());
+            }
+            let after = counts();
+            (before, after)
+        });
+        assert_eq!(allocations.0, allocations.1, "no allocation or free");
+
+        let first = queue.pop().expect("the error arrived");
+        assert_eq!(first.severity, CLAP_LOG_ERROR);
+        assert_eq!(first.plugin, "Fake Synth");
+        assert_eq!(first.text, "filter blew up");
+        let mut reporter = crate::plugin_log::LogReporter::default();
+        assert_eq!(
+            reporter.status_for(&first, std::time::Instant::now()),
+            Some("Fake Synth: filter blew up".to_string())
+        );
+        let second = queue.pop().expect("the long message arrived");
+        assert!(second.text.ends_with('…') && second.text.len() < 1000);
+        assert!(queue.pop().is_none(), "a null message is ignored");
     }
 
     /// A plugin that asks for a callback (from another thread, as a real one

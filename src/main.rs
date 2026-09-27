@@ -12,6 +12,7 @@ mod app_clip_preview;
 mod app_clips;
 mod app_inputs;
 mod app_midi;
+mod app_plugin_host;
 mod app_project_io;
 mod app_samples;
 mod app_smoke;
@@ -41,6 +42,7 @@ mod oversampling;
 mod parameters;
 mod piano_roll;
 mod plugin_gui;
+mod plugin_log;
 mod plugin_readouts;
 mod presets;
 mod project;
@@ -1010,6 +1012,9 @@ struct SlimphonicApp {
     audio_last_heartbeat_seen_at: f64,
     /// What the real-time warnings already told the user this run.
     rt_warnings: app_transport::RtWarningState,
+    /// Which drained `clap.log` messages reach the status bar
+    /// (`drain_plugin_log`).
+    plugin_log: plugin_log::LogReporter,
     /// The dropout counters as last printed to the terminal, and when.
     dropouts_last_printed: audio::DropoutSnapshot,
     /// `SLIMPHONIC_SMOKE` mode's progress (`app_smoke.rs`); `None` normally.
@@ -1244,6 +1249,7 @@ impl SlimphonicApp {
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             rt_warnings: Default::default(),
+            plugin_log: Default::default(),
             dropouts_last_printed: audio::DropoutCounters::default().snapshot(),
             smoke: None,
             dropouts_last_print_at: 0.0,
@@ -1493,6 +1499,7 @@ impl eframe::App for SlimphonicApp {
         self.refresh_latency_caches();
         self.service_plugin_callbacks();
         self.poll_plugin_params();
+        self.drain_plugin_log();
         if self.hosts_any_plugin() {
             ctx.request_repaint_after(app_tracks::PLUGIN_SERVICE_INTERVAL);
         }
