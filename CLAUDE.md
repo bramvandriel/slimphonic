@@ -1050,6 +1050,19 @@ Letters are chronological. **Done** (`plans/done/`):
   Parametric EQ reworks, undo that keeps unchanged instruments, and
   MIDI clip loopStart/loopEnd (`midi_clip::content_segments`, shared by
   playback and drawing).
+- **L. CLAP extensions review** — built from it: latency/PDC, tail,
+  note-ports, preset-load, undo, context-menu, thread-pool, state-
+  context, thread-check, log (errors/warnings to the status bar,
+  `plugin_log.rs`, lock-free from the audio thread), track-info (plus
+  VST3's `IInfoListener`: name and colour), voice-info (a "voices" readout
+  in the instrument wrapper bar) and param-indication (automation state
+  and colour, no `set_mapping`); `clap_host/live_host_ext_tests.rs` checks
+  them against Surge XT and Vital. Deliberately not built: `render` (no
+  offline export yet), multi-I/O `audio-ports-config` (one stereo in/out
+  per slot is an architecture assumption), `remote-controls` and
+  param-indication `set_mapping` (no hardware controller support),
+  surround/ambisonic (stereo by design), and the drafts (mini-curve-
+  display, transport-control, triggers: nothing needs them).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -1068,13 +1081,6 @@ Letters are chronological. **Done** (`plans/done/`):
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
-- **L. CLAP extensions review** — a menu; latency/PDC, tail, note-ports,
-  preset-load, undo, context-menu, log, track-info (plus VST3's
-  `IInfoListener`), voice-info (a "voices N/M" readout in the
-  instrument wrapper bar) and param-indication (automation only, no
-  `set_mapping`) were built from it; `clap_host/live_host_ext_tests.rs`
-  checks them against Surge XT and Vital. Remaining: render, and the
-  multi-I/O port configs.
 - **20260920. VST3 GUI** — native `IPlugView` embedding (X11 XEmbed only)
   shipped: `Vst3Gui` (`vst3_host.rs`) owns the controller (moved out of
   `Vst3Effect`/`Vst3Instrument`), the view, and every new GUI-hosting
