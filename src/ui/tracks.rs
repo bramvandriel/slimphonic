@@ -864,6 +864,9 @@ fn draw_lane(
     // affordance) without this read-only rendering function needing an
     // interactive `egui::Response` of its own.
     pointer_pos: Option<egui::Pos2>,
+    // The placement a click selected on this lane (what Delete removes),
+    // outlined so it's clear which one that is.
+    selected_instance: Option<(ClipKind, u64)>,
 ) {
     let painter = painter.with_clip_rect(rect);
     let beats_per_bar = time_sig_num.max(1);
@@ -1070,6 +1073,34 @@ fn draw_lane(
         automation_library,
         pointer_pos,
     );
+
+    // The selected placement: outlined in the piano roll's "selected"
+    // colour, on top of whatever its own kind drew.
+    let selected_span = selected_instance.and_then(|(kind, id)| match kind {
+        ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
+            let len = c.effective_length(midi_library, beats_per_bar as f32);
+            (c.start_beat, len)
+        }),
+        ClipKind::Sample => sample_instances
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.start_beat, c.length_beats(sample_library))),
+        ClipKind::Automation => automation_instances
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.start_beat, c.effective_length(automation_library))),
+    });
+    if let Some((start, len)) = selected_span {
+        let sel_rect = egui::Rect::from_min_max(
+            egui::pos2(view.beat_to_x(rect, start), rect.top() + 2.0),
+            egui::pos2(view.beat_to_x(rect, start + len), rect.bottom() - 1.0),
+        );
+        painter.rect_stroke(
+            sel_rect,
+            2.0,
+            egui::Stroke::new(2.0_f32, theme::palette().selected_note),
+        );
+    }
 
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
@@ -1550,6 +1581,16 @@ impl SlimphonicApp {
             // Main window only: a piano roll or automation editor window
             // gets its own key events (`grid_snap_controls`).
             super::timeline::apply_snap_shortcut(ctx, &mut self.snap_enabled);
+            // Delete/Backspace removes the selected placement, the same as
+            // its context menu's Remove. Main window only (a piano roll's
+            // own Delete acts on its notes), never while typing or dragging.
+            let delete_pressed = ctx.input(|i| {
+                i.focused
+                    && (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+            });
+            if delete_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
+                self.delete_selected_clip_instance();
+            }
             let effective_snap = self.snap_enabled && !alt_held;
 
             // Ctrl+scroll zooms around the cursor, middle-drag pans; both
@@ -1772,6 +1813,7 @@ impl SlimphonicApp {
                             active_takes: &self.active_takes,
                             dragging: &mut self.dragging,
                             loaded_clip: &mut self.loaded_clip,
+                            selected_instance: &mut self.selected_clip_instance,
                             renaming_track: &mut self.renaming_track,
                             rename_buffer: &mut self.rename_buffer,
                             rename_needs_focus: &mut self.rename_needs_focus,
@@ -2894,6 +2936,128 @@ mod central_panel_smoke_tests {
         let _ = ctx.run(input, |ctx| {
             app.draw_central_panel(ctx);
         });
+    }
+
+    fn click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+        frame(app, ctx, vec![press(false)]);
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![event(true), event(false)]
+    }
+
+    fn placement_count(app: &SlimphonicApp) -> usize {
+        app.tracks
+            .iter()
+            .map(|t| {
+                t.midi_instances.len() + t.sample_instances.len() + t.automation_instances.len()
+            })
+            .sum()
+    }
+
+    /// Clicks across the lanes until one lands on a placed clip body.
+    fn select_some_placement(app: &mut SlimphonicApp, ctx: &egui::Context) {
+        frame(app, ctx, Vec::new());
+        for y in (40..400).step_by(15) {
+            for x in (150..1190).step_by(20) {
+                click(app, ctx, egui::pos2(x as f32, y as f32));
+                if app.selected_clip_instance().is_some() {
+                    return;
+                }
+            }
+        }
+        panic!("no click selected a placement");
+    }
+
+    /// Delete and Backspace each remove just the clicked placement (its
+    /// library clip stays), as one undo step.
+    #[test]
+    fn delete_and_backspace_remove_the_selected_placement() {
+        for k in [egui::Key::Delete, egui::Key::Backspace] {
+            let (mut app, path) = populated_app();
+            let ctx = egui::Context::default();
+            select_some_placement(&mut app, &ctx);
+            let (_, sel) = app.selected_clip_instance().unwrap();
+            let before = placement_count(&app);
+            let libraries = (
+                app.midi_library.len(),
+                app.sample_library.len(),
+                app.automation_library.len(),
+            );
+            let undo_depth = app.app_undo_stack.len();
+            frame(&mut app, &ctx, key(k));
+            assert_eq!(
+                placement_count(&app),
+                before - 1,
+                "{k:?} removes one placement"
+            );
+            assert!(app.selected_clip_instance().is_none());
+            let track = app.tracks.iter().find(|t| t.id == sel.track_id).unwrap();
+            assert!(
+                !track.midi_instances.iter().any(|c| c.id == sel.instance_id)
+                    && !track
+                        .sample_instances
+                        .iter()
+                        .any(|c| c.id == sel.instance_id)
+                    && !track
+                        .automation_instances
+                        .iter()
+                        .any(|c| c.id == sel.instance_id),
+                "{k:?} removes the selected one"
+            );
+            assert_eq!(
+                libraries,
+                (
+                    app.midi_library.len(),
+                    app.sample_library.len(),
+                    app.automation_library.len()
+                ),
+                "the library clips stay"
+            );
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+            // Nothing selected any more: a second press is a no-op.
+            frame(&mut app, &ctx, key(k));
+            assert_eq!(placement_count(&app), before - 1);
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// A key typed into a text field (here a track rename) never deletes
+    /// the selected placement.
+    #[test]
+    fn delete_while_renaming_a_track_leaves_the_placement_alone() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        select_some_placement(&mut app, &ctx);
+        let before = placement_count(&app);
+        app.renaming_track = Some(0);
+        app.rename_buffer = app.tracks[0].name.clone();
+        app.rename_needs_focus = true;
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, key(egui::Key::Backspace));
+        frame(&mut app, &ctx, key(egui::Key::Delete));
+        assert_eq!(
+            app.renaming_track,
+            Some(0),
+            "the rename field kept the keys"
+        );
+        assert_eq!(placement_count(&app), before);
+        let _ = std::fs::remove_file(path);
     }
 
     /// The Tracks pane's safety net for refactoring `draw_central_panel`:

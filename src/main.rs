@@ -1015,6 +1015,9 @@ struct SlimphonicApp {
     /// space of a matching track places another instance. Cleared when
     /// attention leaves the Tracks pane. Not persisted.
     loaded_clip: Option<ClipRef>,
+    /// The placed clip last clicked on a lane; see
+    /// `SlimphonicApp::selected_clip_instance`. Not persisted.
+    selected_clip_instance: Option<app_clips::SelectedClipInstance>,
 
     /// App-level undo/redo (structural actions); MIDI clips have their own.
     app_undo_stack: Vec<app_undo::AppSnapshot>,
@@ -1243,6 +1246,7 @@ impl SlimphonicApp {
             browser_active: true,
             dragging: None,
             loaded_clip: None,
+            selected_clip_instance: None,
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             project_dir: None,

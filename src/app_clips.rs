@@ -60,6 +60,15 @@ impl Track {
     }
 }
 
+/// The placed clip a click on its lane selected: what Delete/Backspace
+/// removes. Keyed by track id, not index, so a reorder can't retarget it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SelectedClipInstance {
+    pub track_id: u64,
+    pub kind: ClipKind,
+    pub instance_id: u64,
+}
+
 /// A cloned placement of any kind, awaiting `finish_duplicate_clip_instance`.
 pub(crate) enum ClipInstanceCopy {
     Midi(MidiClipInstance),
@@ -160,6 +169,40 @@ impl SlimphonicApp {
             }
             ClipRef::Automation(id) => self.create_automation_instance(track_idx, id, start),
         }
+    }
+
+    /// The selected placement, while it still exists and a clip is
+    /// loaded into the cursor (clicking outside the Tracks pane unloads
+    /// it, and with it this selection).
+    pub(crate) fn selected_clip_instance(&self) -> Option<(usize, SelectedClipInstance)> {
+        let sel = self.selected_clip_instance?;
+        self.loaded_clip?;
+        let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
+        let track = &self.tracks[idx];
+        let exists = match sel.kind {
+            ClipKind::Midi => track.midi_instances.iter().any(|c| c.id == sel.instance_id),
+            ClipKind::Sample => track
+                .sample_instances
+                .iter()
+                .any(|c| c.id == sel.instance_id),
+            ClipKind::Automation => track
+                .automation_instances
+                .iter()
+                .any(|c| c.id == sel.instance_id),
+        };
+        exists.then_some((idx, sel))
+    }
+
+    /// Delete/Backspace in the Tracks pane: removes the selected placement
+    /// (never its library clip), as one undo step. False if nothing is
+    /// selected.
+    pub(crate) fn delete_selected_clip_instance(&mut self) -> bool {
+        let Some((idx, sel)) = self.selected_clip_instance() else {
+            return false;
+        };
+        self.remove_clip_instance(idx, sel.kind, sel.instance_id);
+        self.selected_clip_instance = None;
+        true
     }
 
     pub(crate) fn remove_clip_instance(&mut self, track_idx: usize, kind: ClipKind, id: u64) {

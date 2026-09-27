@@ -43,6 +43,7 @@ pub(super) struct RowCtx<'a> {
     pub active_takes: &'a HashMap<u64, ActiveTake>,
     pub dragging: &'a mut Option<DragPayload>,
     pub loaded_clip: &'a mut Option<ClipRef>,
+    pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
     pub renaming_track: &'a mut Option<usize>,
     pub rename_buffer: &'a mut String,
     pub rename_needs_focus: &'a mut bool,
@@ -913,11 +914,17 @@ fn lane_clicks(
                 row.actions.start_rename_clip =
                     Some((clip, row.libs.name(clip).unwrap_or_default()));
             }
-            (false, Some((_, clip))) => {
+            (false, Some((instance_id, clip))) => {
                 *row.loaded_clip = Some(clip);
+                *row.selected_instance = Some(crate::app_clips::SelectedClipInstance {
+                    track_id: track.id,
+                    kind: lane_kind,
+                    instance_id,
+                });
                 row.actions.select_track_idx = Some(i);
             }
             (false, None) => {
+                *row.selected_instance = None;
                 if let (Some(loaded), Some(beat)) = (*row.loaded_clip, beat) {
                     if loaded.kind() == lane_kind && can_place_here {
                         row.actions.place_loaded_at = Some((i, beat, loaded));
@@ -1412,6 +1419,9 @@ fn draw_lane_contents(
         row.selected == Some(i),
         row.visuals,
         row.pointer_pos,
+        row.selected_instance
+            .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
+            .map(|sel| (sel.kind, sel.instance_id)),
     );
 
     // A live take in progress: a growing placeholder
