@@ -568,10 +568,10 @@ fn db(ratio: f32) -> f64 {
 #[test]
 fn bowing_near_the_bridge_stays_in_bounds() {
     for tier in [0.0, 1.0] {
-        for key in [36u8, 57, 72, 78, 84, 96] {
+        for key in [36u8, 57, 72, 78, 84, 90, 96] {
             // Two seconds: a bass stroke takes over one to settle.
             let home = stroke(tier, 3.0, key, 8.75, 2.0);
-            for cm in [17.5, 12.0, 5.0, 3.0, 1.75] {
+            for cm in [17.5, 12.0, 6.5, 5.0, 3.0, 1.75] {
                 let s = stroke(tier, 3.0, key, cm, 2.0);
                 let what = format!("tier {tier} key {key} at {cm} cm");
                 println!(

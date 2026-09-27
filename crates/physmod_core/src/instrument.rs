@@ -99,9 +99,19 @@ const MIN_COUPLING_M: f64 = 0.08;
 /// top of the force window.
 const BOW_GRIP_SPAN: f64 = 3.0;
 
-/// Eco's output trim (dB): the Init pick measured -10.0 dBFS on Eco
-/// against High's calibrated -12.0 (A3, v100).
-const ECO_OUTPUT_TRIM_DB: f64 = -2.0;
+/// Output trim (dB) per tier (Eco, High) and exciter (Pick, Finger,
+/// Hammer, Bow), so the Init note (A3, v100) of every exciter is as loud
+/// as the pick's on the same tier: BS.1770 loudness over its first
+/// 400 ms (Bram #13; `tests/loudness.rs`). Eco's pick keeps its -2 dB
+/// against High's (it peaked 2 dB hotter). The exciters had been left at
+/// whatever level their physics gave: Eco's finger 5.0 LU and bow 4.4 LU
+/// under its pick, High's finger 3.3 LU over. Eco's bow stops 0.5 LU
+/// short: its loudest v127 stroke (C#6 at 6.5 cm) then peaks -3.5 dBFS,
+/// under the single-voice ceiling.
+const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
+    [-2.0, -2.0 + 5.0, -2.0 + 1.4, -2.0 + 3.9],
+    [0.0, -3.3, -1.1, -1.2],
+];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -116,6 +126,11 @@ const BOW_QUIET_BELOW: f64 = 0.2;
 /// `bow_force_speed`).
 const TABLE_BOW_TREBLE_HZ: f64 = 523.25;
 const BOW_QUIET_HIGH: f64 = 0.5;
+/// The table bow slows faster than in proportion: its near-bridge stroke
+/// grows peakier (brighter) as well as louder, and at the loudness-matched
+/// level (Bram #13) proportional slowing put a v127 Eco C6 at 3 cm over
+/// -3 dBFS.
+const BOW_QUIET_ECO: f64 = 1.5;
 
 /// The governor's time constant, and the range of its load factor: it
 /// tracks a 7x clock swing (plan 26) without one preempted block
@@ -562,6 +577,8 @@ pub struct Instrument {
     follow_retunes: u32,
     /// Sympathetic strings re-placed at a new pitch (review R1).
     sym_replacements: u32,
+    /// The exciter of the latest note: its output trim applies.
+    last_kind: ExciterKind,
     /// The background strings (plan 6.2), the Root they glide to (in
     /// semitones, smoothed) and what they were last tuned with.
     background: BackgroundBank,
@@ -648,6 +665,7 @@ impl Instrument {
             clock: 0,
             follow_retunes: 0,
             sym_replacements: 0,
+            last_kind: ExciterKind::from_param(params.get(params::EXCITER)),
             background: BackgroundBank::new(sample_rate),
             bg_root: params.get(params::ROOT).round(),
             bg_target: params.get(params::ROOT).round(),
@@ -790,15 +808,12 @@ impl Instrument {
         })
     }
 
-    /// The output level (dB): the Output knob, and on Eco a trim that
-    /// keeps the Init note where High's is (its cheap pluck, with no second
-    /// polarisation to take a share, peaks 2 dB hotter).
+    /// The output level (dB): the Output knob and the trim for the tier
+    /// and the exciter of the latest note (`OUTPUT_TRIM_DB`). The latest
+    /// note's, not the pill's: switching the pill leaves a held note alone
+    /// until the next note starts.
     fn output_db(&self) -> f64 {
-        let trim = if self.high_tier() {
-            0.0
-        } else {
-            ECO_OUTPUT_TRIM_DB
-        };
+        let trim = OUTPUT_TRIM_DB[usize::from(self.high_tier())][self.last_kind as usize];
         self.params.get(params::OUTPUT) + trim
     }
 
@@ -1033,6 +1048,7 @@ impl Instrument {
         self.una_corda = false;
         self.bend_target = 0.0;
         self.wheel = 0.0;
+        self.last_kind = self.exciter_kind();
         self.snap_smoothing();
         // The host's warm-up contract: a reset right after a block played
         // with default params may be followed by the project's values as
@@ -1535,7 +1551,7 @@ impl Instrument {
         let quieting = if self.high_tier() {
             BOW_QUIET_HIGH
         } else {
-            1.0
+            BOW_QUIET_ECO
         };
         let ponticello = (beta / BOW_QUIET_BELOW).min(1.0).powf(quieting);
         let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing * ponticello)
@@ -1987,6 +2003,14 @@ impl Instrument {
             ratio: 1.0,
         };
         self.bowing |= extras.kind == ExciterKind::Bow;
+        if extras.kind != self.last_kind {
+            self.last_kind = extras.kind;
+            if self.live_voices().count() <= 1 {
+                // Nothing else sounds: the new trim applies at once.
+                self.gain_target = db_to_gain(self.output_db());
+                self.gain = self.gain_target;
+            }
+        }
         // Starts on the pitch held notes are at now (a bend in progress).
         self.retune(voice, 0.0);
     }
