@@ -391,21 +391,41 @@ fn draw_native_gui_or_fallback(
             *last_wrapper_pos = Some(pos);
         }
 
+        // Docked inside the wrapper's own X11 window, the GUI is stacked,
+        // moved and hidden with it by the X server, so none of the
+        // focus heuristics below apply: it stays visible while the wrapper
+        // is merely unfocused, and a drag can't make it flicker.
+        let ppp = ctx.pixels_per_point();
+        let docked = win.is_docked() || {
+            let (title, inner) =
+                ctx.input(|i| (i.viewport().title.clone(), i.viewport().inner_rect));
+            match (title, inner) {
+                (Some(title), Some(inner)) => win.try_dock(
+                    &title,
+                    (
+                        (inner.min.x * ppp).round() as i32,
+                        (inner.min.y * ppp).round() as i32,
+                    ),
+                ),
+                _ => false,
+            }
+        };
         // `win.has_input_focus()`: X11 focus can sit inside the companion
         // window's subtree without the wrapper reading as focused; without
         // this the first click inside a plugin GUI unmapped it.
-        let may_show = companion_may_show(CompanionState {
-            wrapper_focused: ctx.input(|i| i.focused),
-            gui_has_focus: win.has_input_focus(),
-            wrapper_moving: window_is_moving,
-            wrapper_pinned_on_top,
-            main_focused: main.focused,
-            main_overlaps_wrapper: match (main.rect, ctx.input(|i| i.viewport().outer_rect)) {
-                (Some(main_rect), Some(wrapper_rect)) => main_rect.intersects(wrapper_rect),
-                // Unknown geometry: assume the worst, hide.
-                _ => true,
-            },
-        });
+        let may_show = docked
+            || companion_may_show(CompanionState {
+                wrapper_focused: ctx.input(|i| i.focused),
+                gui_has_focus: win.has_input_focus(),
+                wrapper_moving: window_is_moving,
+                wrapper_pinned_on_top,
+                main_focused: main.focused,
+                main_overlaps_wrapper: match (main.rect, ctx.input(|i| i.viewport().outer_rect)) {
+                    (Some(main_rect), Some(wrapper_rect)) => main_rect.intersects(wrapper_rect),
+                    // Unknown geometry: assume the worst, hide.
+                    _ => true,
+                },
+            });
         if !may_show {
             // An override-redirect window floats above every normal
             // window -- the main window raised over the wrapper, or
@@ -420,7 +440,6 @@ fn draw_native_gui_or_fallback(
             // target size, so `content_rect` reflects it next frame instead
             // of fighting it.
             if let Some((w, h)) = gui.gui_take_pending_resize() {
-                let ppp = ctx.pixels_per_point();
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                     w as f32 / ppp,
                     h as f32 / ppp + WRAPPER_BAR_HEIGHT,
@@ -436,7 +455,6 @@ fn draw_native_gui_or_fallback(
             // separate top-level window nothing else clips.
             let native_size = gui.gui_create();
             if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
-                let ppp = ctx.pixels_per_point();
                 let content_w = (content_rect.width() * ppp).round() as u32;
                 let content_h = (content_rect.height() * ppp).round() as u32;
                 let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
@@ -444,8 +462,10 @@ fn draw_native_gui_or_fallback(
                     applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
                 target_w = target_w.min(content_w.max(1));
                 target_h = target_h.min(content_h.max(1));
-                let x = ((inner.min.x + content_rect.min.x) * ppp).round() as i32;
-                let y = ((inner.min.y + content_rect.min.y) * ppp).round() as i32;
+                // Docked, the companion is positioned inside the wrapper.
+                let origin = if docked { egui::Pos2::ZERO } else { inner.min };
+                let x = ((origin.x + content_rect.min.x) * ppp).round() as i32;
+                let y = ((origin.y + content_rect.min.y) * ppp).round() as i32;
                 win.sync_rect(x, y, target_w, target_h);
                 // The plugin didn't honor the resize and overflows: a visible
                 // hint rather than silently missing controls.

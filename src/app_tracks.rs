@@ -760,6 +760,15 @@ impl SlimphonicApp {
         // that before the plugin's `gui_destroy` is the `BadWindow`
         // ordering. `close_editor` is a no-op without one.
         track.close_editor();
+        // Its effect editors too: a native GUI docked in an effect wrapper
+        // would otherwise lose its window when that viewport closes, before
+        // the slot (kept alive by the audio side for a while) destroys it.
+        for slot in track.track.effects.snapshot().iter() {
+            if slot.embedded_gui.lock_ignore_poison().is_some() {
+                self.any_gui_destroyed_at = Some(self.ui_time);
+            }
+            slot.close_editor();
+        }
         if let Some(audio) = &self.audio {
             audio.remove_track(&track.track);
         }

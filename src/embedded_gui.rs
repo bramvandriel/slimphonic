@@ -1,25 +1,43 @@
 //! Embeds a hosted plugin's native GUI (CLAP's `clap.gui`, or VST3's
 //! `IPlugView` via `X11EmbedWindowID` — both formats just get handed the
 //! same X11 window id; this module has no format-specific knowledge at
-//! all) into a borderless companion window that tracks the wrapper
-//! viewport's reserved rect every frame. A true child window isn't
-//! possible: eframe doesn't expose a secondary viewport's raw window
-//! handle, so this owns an independent override-redirect X11 window on
-//! its own connection and repositions it each frame instead.
+//! all) into a borderless companion window on its own X11 connection.
+//!
+//! eframe doesn't expose a secondary viewport's raw window handle, so the
+//! companion starts as an override-redirect top-level that tracks the
+//! wrapper's reserved rect every frame, and `try_dock` then looks the
+//! wrapper's own X11 window up (`_NET_CLIENT_LIST`, matched by our pid,
+//! its title and its position) and reparents the companion into it. Docked,
+//! the X server moves, stacks and hides the GUI with its wrapper, so it
+//! stays visible while the wrapper is unfocused and doesn't lag or flicker
+//! during a window drag. Floating stays the fallback (a window manager
+//! without `_NET_CLIENT_LIST`, or `SLIMPHONIC_FLOATING_PLUGIN_GUI=1`).
 //!
 //! Windows: not implemented (the `win32` API would need `SetParent`);
 //! gated out at compile time so the rest of the app stays buildable.
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use super::WindowCandidate;
     use eframe::egui;
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
-        ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, InputFocus,
-        ModMask, StackMode, WindowClass,
+        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode,
+        InputFocus, ModMask, StackMode, WindowClass,
     };
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
+
+    /// About two seconds of frames: long enough for any window manager to
+    /// list a freshly mapped wrapper, short enough that one that never
+    /// does costs nothing afterwards.
+    const MAX_DOCK_ATTEMPTS: u32 = 120;
+
+    /// `SLIMPHONIC_FLOATING_PLUGIN_GUI=1` keeps the floating companion,
+    /// for comparing the two where docking misbehaves.
+    fn floating_forced() -> bool {
+        std::env::var_os("SLIMPHONIC_FLOATING_PLUGIN_GUI").is_some_and(|v| v == "1")
+    }
 
     /// X11 keysym for the space bar, used to find its keycode in this
     /// connection's mapping.
@@ -73,9 +91,17 @@ mod linux {
     pub struct EmbeddedPluginGui {
         conn: RustConnection,
         win_id: u32,
-        /// Last applied rect (screen-absolute, physical pixels); `sync_rect`
-        /// skips the round trip when unchanged.
+        root: u32,
+        /// Last applied rect (physical pixels; screen-absolute while
+        /// floating, wrapper-relative once docked); `sync_rect` skips the
+        /// round trip when unchanged.
         rect: Option<(i32, i32, u32, u32)>,
+        /// Mapped: a `sync_rect` since the last hide.
+        shown: bool,
+        /// The wrapper's X11 window, once `try_dock` found it.
+        docked_in: Option<u32>,
+        /// `try_dock` lookups so far; it gives up at `MAX_DOCK_ATTEMPTS`.
+        dock_attempts: u32,
         /// This connection's keycode for Space, if found (else the grab is
         /// skipped).
         space_keycode: Option<u8>,
@@ -162,7 +188,15 @@ mod linux {
             Ok(Self {
                 conn,
                 win_id,
+                root,
                 rect: None,
+                shown: false,
+                docked_in: None,
+                dock_attempts: if floating_forced() {
+                    MAX_DOCK_ATTEMPTS
+                } else {
+                    0
+                },
                 space_keycode,
                 space_pressed: false,
                 alphanumeric_keycodes,
@@ -235,16 +269,16 @@ mod linux {
         }
 
         /// Moves/resizes the window and makes sure it's mapped. Cheap every
-        /// frame: a no-op once the rect stops changing.
+        /// frame: a no-op once the rect stops changing. Screen-absolute
+        /// coordinates while floating, wrapper-relative once docked.
         pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
             let width = width.max(1);
             let height = height.max(1);
             let target = (x, y, width, height);
-            if self.rect == Some(target) {
+            if self.shown && self.rect == Some(target) {
                 return;
             }
-            // `rect` is `None` only right after a show transition.
-            let just_shown = self.rect.is_none();
+            let just_shown = !self.shown;
             // Raise and map only on a genuine show: doing it every frame
             // fought the window manager during a titlebar drag (the GUI
             // flickered black), and an override-redirect window already
@@ -275,14 +309,116 @@ mod linux {
             self.suppress_next_focus_steal = false;
             let _ = self.conn.flush();
             self.rect = Some(target);
+            self.shown = true;
+        }
+
+        /// Whether the companion lives inside its wrapper's own X11 window
+        /// (see the module doc comment).
+        pub fn is_docked(&self) -> bool {
+            self.docked_in.is_some()
+        }
+
+        /// Looks for the wrapper's X11 window (this process's managed
+        /// window titled `title` whose content origin is nearest `origin`,
+        /// physical screen pixels) and reparents the companion into it.
+        /// Retried every frame until found or `MAX_DOCK_ATTEMPTS` is spent,
+        /// since the window manager lists a new window a few frames after
+        /// it maps. Returns whether docked.
+        pub fn try_dock(&mut self, title: &str, origin: (i32, i32)) -> bool {
+            if self.docked_in.is_some() {
+                return true;
+            }
+            if self.dock_attempts >= MAX_DOCK_ATTEMPTS {
+                return false;
+            }
+            self.dock_attempts += 1;
+            let Some(wrapper) = self.find_wrapper_window(title, origin) else {
+                return false;
+            };
+            // A mapped window stays mapped across a reparent (the server
+            // unmaps and remaps it); the next `sync_rect` places it in
+            // wrapper-relative coordinates.
+            let _ = self.conn.reparent_window(self.win_id, wrapper, 0, 0);
+            let _ = self.conn.flush();
+            self.docked_in = Some(wrapper);
+            self.rect = None;
+            true
+        }
+
+        fn find_wrapper_window(&self, title: &str, origin: (i32, i32)) -> Option<u32> {
+            let atom = |name: &[u8]| -> Option<u32> {
+                Some(self.conn.intern_atom(false, name).ok()?.reply().ok()?.atom)
+            };
+            let client_list = atom(b"_NET_CLIENT_LIST")?;
+            let pid_atom = atom(b"_NET_WM_PID")?;
+            let name_atom = atom(b"_NET_WM_NAME")?;
+            let utf8 = atom(b"UTF8_STRING")?;
+            let clients: Vec<u32> = self
+                .conn
+                .get_property(false, self.root, client_list, AtomEnum::WINDOW, 0, 4096)
+                .ok()?
+                .reply()
+                .ok()?
+                .value32()?
+                .collect();
+            // Every pid request goes out before the first reply is awaited:
+            // one round trip, not one per client.
+            let pid_cookies: Vec<_> = clients
+                .iter()
+                .map(|&w| {
+                    self.conn
+                        .get_property(false, w, pid_atom, AtomEnum::CARDINAL, 0, 1)
+                })
+                .collect();
+            let our_pid = std::process::id();
+            let ours: Vec<u32> = clients
+                .iter()
+                .zip(pid_cookies)
+                .filter_map(|(&w, cookie)| {
+                    let pid = cookie.ok()?.reply().ok()?.value32()?.next()?;
+                    (pid == our_pid).then_some(w)
+                })
+                .collect();
+            let candidates: Vec<WindowCandidate> = ours
+                .iter()
+                .filter_map(|&w| {
+                    let name = self
+                        .conn
+                        .get_property(false, w, name_atom, utf8, 0, 1024)
+                        .ok()?
+                        .reply()
+                        .ok()?
+                        .value;
+                    let pos = self
+                        .conn
+                        .translate_coordinates(w, self.root, 0, 0)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    Some(WindowCandidate {
+                        window: w,
+                        title: String::from_utf8_lossy(&name).into_owned(),
+                        origin: (i32::from(pos.dst_x), i32::from(pos.dst_y)),
+                    })
+                })
+                .collect();
+            super::pick_wrapper_window(&candidates, title, origin)
         }
 
         /// Unmaps without destroying, so a re-show is cheap. The next show
         /// steals focus back.
         pub fn hide(&mut self) {
             let _ = self.conn.unmap_window(self.win_id);
+            // Undocked while hidden: an effect wrapper's viewport closes on
+            // hide, and destroying it would take the companion and the
+            // plugin's own window down with it. The next show re-docks.
+            if self.docked_in.take().is_some() {
+                let _ = self.conn.reparent_window(self.win_id, self.root, 0, 0);
+                self.dock_attempts = 0;
+            }
             let _ = self.conn.flush();
             self.rect = None;
+            self.shown = false;
             self.suppress_next_focus_steal = false;
         }
 
@@ -292,6 +428,7 @@ mod linux {
             let _ = self.conn.unmap_window(self.win_id);
             let _ = self.conn.flush();
             self.rect = None;
+            self.shown = false;
             self.suppress_next_focus_steal = true;
         }
 
@@ -463,6 +600,92 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub use linux::EmbeddedPluginGui;
 
+/// One of this process's top-level windows, as `try_dock` sees it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct WindowCandidate {
+    window: u32,
+    title: String,
+    /// Content origin, physical screen pixels.
+    origin: (i32, i32),
+}
+
+/// The wrapper among this process's windows: the exact title and, of
+/// several (two tracks with one name and plugin), the one nearest the
+/// wrapper's own origin. A title match elsewhere on screen is rejected:
+/// docking into the wrong window is worse than staying afloat.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn pick_wrapper_window(
+    candidates: &[WindowCandidate],
+    title: &str,
+    origin: (i32, i32),
+) -> Option<u32> {
+    const MAX_ORIGIN_DISTANCE: i32 = 8;
+    candidates
+        .iter()
+        .filter(|c| c.title == title)
+        .map(|c| {
+            let distance = (c.origin.0 - origin.0).abs() + (c.origin.1 - origin.1).abs();
+            (distance, c.window)
+        })
+        .filter(|&(distance, _)| distance <= MAX_ORIGIN_DISTANCE)
+        .min_by_key(|&(distance, _)| distance)
+        .map(|(_, window)| window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(window: u32, title: &str, origin: (i32, i32)) -> WindowCandidate {
+        WindowCandidate {
+            window,
+            title: title.to_string(),
+            origin,
+        }
+    }
+
+    #[test]
+    fn docks_into_the_window_with_the_wrappers_title() {
+        let windows = [
+            candidate(1, "Slimphonic", (100, 100)),
+            candidate(2, "Synth — Vital", (100, 100)),
+        ];
+        assert_eq!(
+            pick_wrapper_window(&windows, "Synth — Vital", (100, 100)),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn two_wrappers_with_one_title_resolve_by_position() {
+        let windows = [
+            candidate(1, "Synth — Vital", (300, 200)),
+            candidate(2, "Synth — Vital", (324, 224)),
+        ];
+        assert_eq!(
+            pick_wrapper_window(&windows, "Synth — Vital", (325, 223)),
+            Some(2)
+        );
+        assert_eq!(
+            pick_wrapper_window(&windows, "Synth — Vital", (300, 200)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn no_match_stays_floating() {
+        let windows = [candidate(1, "Synth — Vital", (300, 200))];
+        assert_eq!(
+            pick_wrapper_window(&windows, "Lead — Vital", (300, 200)),
+            None
+        );
+        assert_eq!(
+            pick_wrapper_window(&windows, "Synth — Vital", (900, 600)),
+            None
+        );
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 pub struct EmbeddedPluginGui;
 
@@ -480,6 +703,12 @@ impl EmbeddedPluginGui {
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
     pub fn hide_for_focus_loss(&mut self) {}
+    pub fn is_docked(&self) -> bool {
+        false
+    }
+    pub fn try_dock(&mut self, _title: &str, _origin: (i32, i32)) -> bool {
+        false
+    }
     pub fn pump(&mut self) {}
     pub fn take_space_pressed(&mut self) -> bool {
         false
