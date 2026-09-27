@@ -259,8 +259,10 @@ pub const FRET_STIFFNESS: u32 = STRING_0 + 38;
 /// 19.13).
 pub const BUZZ: u32 = STRING_0 + 39;
 /// *Seek* (Fingered only, Bram #4): how far off (cents, either way) a
-/// fretless fingertip lands before it slides onto the pitch.
-pub const SEEK: u32 = STRING_0 + 34;
+/// fretless fingertip lands before it slides onto the pitch. An id never
+/// used before (1034 was Wound below's), so old automation can't land
+/// on it.
+pub const SEEK: u32 = STRING_0 + 18;
 
 /// Excited-string slot `slot`'s tuning in semitones: its Step plus its
 /// Fine.

@@ -229,37 +229,71 @@ fn a_fingered_note_seeks_its_pitch() {
 /// Review R2: the termination node scales with each note's string and its
 /// reflection delay is folded into the loop's tuning, so a Fingered or
 /// Fretted note plays in tune across the compass (it was -60 cents at D6)
-/// and keeps a real T60 in the treble (it collapsed above A5).
+/// and keeps a real T60 in the treble (it collapsed above A5): MIDI
+/// 21..108 at 48 kHz, and a spread of keys at 96 and 192 kHz (the node's
+/// resonance, 6.26 f0, passes Nyquist above ~MIDI 100 at 48 kHz).
 #[test]
 fn test_21_the_termination_across_the_compass() {
-    let measure = |spec: &NoteSpec, f0: f64| {
-        let (out, _) = render_spec(spec, 2.0);
-        let f = peak_frequency(&out[12_000..], FS, f0, 0.03);
-        let env = band_envelope_db(&out, FS, f, 0.05, 0.02);
-        (f, fit_t60(&env, 0.3, 1.8))
+    let spec_at = |fs: f64, set: &[(u32, f64)], key: u8| {
+        let mut inst = Instrument::new();
+        for &(id, v) in set {
+            inst.set_param_now(id, v);
+        }
+        inst.activate(fs, 256);
+        inst.note_spec(key, V100).0
+    };
+    let measure = |fs: f64, spec: &NoteSpec, f0: f64, seconds: f64| {
+        let mut e = Engine::new(Instrument::engine_config(fs));
+        e.note_on(spec).unwrap();
+        let mut out = vec![0.0f32; (seconds * fs) as usize];
+        e.process(&mut out);
+        let f = peak_frequency(&out[(0.25 * fs) as usize..], fs, f0, 0.03);
+        let env = band_envelope_db(&out, fs, f, 0.05, 0.02);
+        (f, fit_t60(&env, 0.3, seconds - 0.2))
     };
     let mut worst: f64 = 0.0;
-    for key in (36u8..=96).step_by(6) {
-        let f0 = physmod_core::units::midi_to_hz(key as f64);
-        let (f_open, t_open) = measure(&spec_with(&[], key, V100), f0);
-        for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
-            let (f, t) = measure(&spec_with(&[(params::TERMINATION, pill)], key, V100), f0);
-            let cents = 1200.0 * (f / f_open).log2();
-            println!(
-                "key {key} {name:<8}: {cents:+6.2} cents, T60 {t:.2} s (open {t_open:.2}, x{:.2})",
-                t / t_open
-            );
-            worst = worst.max(cents.abs());
-            assert!(cents.abs() <= 10.0, "{name} key {key}: {cents:+.2} cents");
-            assert!(
-                t >= 0.5 * t_open,
-                "{name} key {key}: T60 {t:.2} vs open {t_open:.2}"
-            );
-            if pill == 2.0 {
-                assert!(
-                    (t / t_open - 1.0).abs() < 0.05,
-                    "{name} key {key}: T60 {t:.2}"
+    let cases: Vec<(f64, Vec<u8>, f64)> = vec![
+        (
+            48_000.0,
+            (21u8..=108).step_by(6).chain([108]).collect(),
+            2.0,
+        ),
+        (96_000.0, vec![21, 45, 69, 93, 108], 1.5),
+        (192_000.0, vec![21, 69, 108], 1.2),
+    ];
+    for (fs, keys, seconds) in cases {
+        for key in keys {
+            let f0 = physmod_core::units::midi_to_hz(key as f64);
+            let (f_open, t_open) = measure(fs, &spec_at(fs, &[], key), f0, seconds);
+            for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
+                // The node alone: the widest fret gap. At the default 0.3 mm
+                // the bass below ~MIDI 30 rests on the buzzing fret (500-800
+                // slaps a second at A0 / D#1, +45 cents): test 32's domain.
+                let set = [(params::TERMINATION, pill), (params::BUZZ, 2.0)];
+                let spec = spec_at(fs, &set, key);
+                let (f, t) = measure(fs, &spec, f0, seconds);
+                let cents = 1200.0 * (f / f_open).log2();
+                println!(
+                    "{:>3} kHz key {key:>3} {name:<8}: {cents:+6.2} cents, T60 {t:.2} s (open \
+                     {t_open:.2}, x{:.2})",
+                    fs / 1000.0,
+                    t / t_open
                 );
+                worst = worst.max(cents.abs());
+                assert!(
+                    cents.abs() <= 10.0,
+                    "{fs} {name} key {key}: {cents:+.2} cents"
+                );
+                assert!(
+                    t >= 0.5 * t_open,
+                    "{fs} {name} key {key}: T60 {t:.2} vs open {t_open:.2}"
+                );
+                if pill == 2.0 {
+                    assert!(
+                        (t / t_open - 1.0).abs() < 0.05,
+                        "{fs} {name} key {key}: T60 {t:.2}"
+                    );
+                }
             }
         }
     }

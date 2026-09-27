@@ -112,6 +112,9 @@ const BOW_FORCE_CEILING: f64 = 3.0;
 /// Below this bowing point the bow slows in proportion, on High by the
 /// square root of it (see `bow_force_speed`).
 const BOW_QUIET_BELOW: f64 = 0.2;
+/// Above this the Eco table bow slows as 1/sqrt(f0) (C5; see
+/// `bow_force_speed`).
+const TABLE_BOW_TREBLE_HZ: f64 = 523.25;
 const BOW_QUIET_HIGH: f64 = 0.5;
 
 /// The governor's time constant, and the range of its load factor: it
@@ -737,7 +740,10 @@ impl Instrument {
     #[doc(hidden)]
     pub fn govern(&mut self, measured_ns: f64, frames: usize) {
         let priced = self.budget_used() + self.fading_ns();
-        if !measured_ns.is_finite() || priced <= 0.0 || frames == 0 {
+        // Only voices say much about the clock: the network alone is a
+        // few percent of a block, mostly overhead the table can't see.
+        let sounding = (0..MAX_VOICES).any(|v| self.engine.voice_active(v));
+        if !measured_ns.is_finite() || priced <= 0.0 || frames == 0 || !sounding {
             return;
         }
         let ratio = (measured_ns / priced).clamp(LOAD_RANGE.0, LOAD_RANGE.1);
@@ -1172,6 +1178,11 @@ impl Instrument {
         if self.asleep {
             self.asleep = false;
             self.snap_smoothing();
+            // As after `reset`: the waking block's own events land before
+            // its first sub-block, which snaps to them, on a sub-block
+            // grid starting afresh (checkpoint review).
+            self.snap_pending = true;
+            self.sub_phase = 0;
         }
     }
 
@@ -1506,7 +1517,14 @@ impl Instrument {
         // Voicing law (plan 4.2): the bridge force of Helmholtz motion goes
         // as R_s v_b / beta, and R_s = T / (2 L f0) falls as f0^-0.3 on
         // this scale, so the bow speeds up by the same law across the keys.
-        let voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
+        let mut voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
+        if !self.high_tier() && string.f0 > TABLE_BOW_TREBLE_HZ {
+            // The table bow's treble is mostly direct sound, which #3 raised
+            // 8 dB: above C5 it slows as 1/sqrt(f0), so one v127 voice
+            // stays under -3 dBFS anywhere on the string (checkpoint
+            // review: Eco C7 bowed 5 cm from the bridge peaked -0.6 dBFS).
+            voicing *= (TABLE_BOW_TREBLE_HZ / string.f0).sqrt();
+        }
         // Helmholtz motion's amplitude goes as v_b / beta, so a player
         // bowing near the bridge slows the bow down; this one does it for
         // them, keeping sul ponticello at about the same level (Bram #10).
@@ -1630,10 +1648,15 @@ impl Instrument {
         } else {
             0.0
         };
-        cost::NETWORK_NS
-            + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
-            + (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
-            + retune
+        // A sleeping bank costs a comparison (checkpoint review: charging
+        // it let the governor's load sink to its floor over silent tails,
+        // then admit the next chord at 2x the budget).
+        let bank = if self.background.is_asleep() {
+            0.0
+        } else {
+            (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
+        };
+        cost::NETWORK_NS + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS + bank + retune
     }
 
     /// Background strings and resonators per string for the current
@@ -2203,7 +2226,6 @@ impl Instrument {
                 out_l[..len].fill(0.0);
                 out_r[..len].fill(0.0);
                 self.clock += len as u64;
-                self.sub_phase = (self.sub_phase + len) % SUB_BLOCK;
                 self.readouts.voice_cap = self.voice_cap();
                 self.readouts.budget_ns = self.budget_ns();
                 return;

@@ -1048,7 +1048,17 @@ impl Engine {
     /// the retired voices' bias — keeping every voice and placement; for
     /// an idle engine the instrument puts to sleep.
     pub fn silence(&mut self) {
+        // Re-placing resets each sympathetic string to the pitch it was
+        // placed at; a glide may have moved it since (review: after every
+        // pause a string rang at its placed pitch, not its target).
+        let ratios: [f64; MAX_SYMPATHETIC] =
+            std::array::from_fn(|i| self.sympathetic[i].string.pitch_ratio());
         self.reset_state();
+        for (i, ratio) in ratios.into_iter().enumerate() {
+            if self.sympathetic[i].active && ratio != 1.0 {
+                self.set_sympathetic_pitch(i, ratio);
+            }
+        }
     }
 
     pub fn voice_active(&self, voice: usize) -> bool {

@@ -405,3 +405,42 @@ fn test_16_a_sympathetic_string_reaches_far_targets() {
     assert!(cents(rings, 440.0).abs() < 3.0, "{rings}");
     assert_eq!(inst.readouts().engine.parameter_clamps, 0);
 }
+
+/// Checkpoint review: an instance that sleeps re-places its sympathetic
+/// strings, which put them back at the pitch they were placed at while
+/// their glides believed them at the target. After a Root glide C3 ->
+/// Eb3, a pause long enough to sleep, and a new Eb3, the string's tail
+/// rings at Eb3.
+#[test]
+fn a_sympathetic_string_keeps_its_pitch_through_a_sleep() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, 1.0);
+    inst.set_param_now(params::ROOT, 48.0);
+    inst.set_param_now(params::sym_param(0, sym::RATIO), 0.0);
+    inst.set_param_now(params::sym_param(0, sym::OCTAVE), 1.0);
+    inst.set_param_now(params::SYM_RESONANCE, 4.0);
+    inst.activate(FS, 256);
+    inst.note_on(48, V100, 0);
+    render(&mut inst, 12_000);
+    inst.set_param(params::ROOT, 51.0);
+    render(&mut inst, 12_000);
+    inst.note_off(48, 0);
+    let mut blocks = 0;
+    while !inst.is_asleep() {
+        render(&mut inst, 256);
+        blocks += 1;
+        assert!(blocks < 4_000, "never slept");
+    }
+    inst.note_on(51, V100, 0);
+    render(&mut inst, (0.5 * FS) as usize);
+    inst.note_off(51, 0);
+    render(&mut inst, (0.2 * FS) as usize);
+    let tail = render(&mut inst, FS as usize);
+    let target = midi_to_hz(51.0);
+    let rings = peak_frequency(&tail, FS, target, 0.05);
+    println!(
+        "after a sleep: rings {rings:.2} Hz, target {target:.2} ({:+.2} cents)",
+        cents(rings, target)
+    );
+    assert!(cents(rings, target).abs() < 3.0, "{rings}");
+}

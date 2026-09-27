@@ -81,9 +81,9 @@ impl DelayLine {
     pub fn read_int(&self, delay_samples: usize) -> f32 {
         let len = self.buffer.len();
         let delay = delay_samples.clamp(1, len);
-        // write_pos < len and delay in 1..=len: one conditional wrap does
-        // what `%` did at ~8x the cost (a division per read; plan 26 of
-        // the Luthier, which reads these 8 times per string per sample).
+        // write_pos < len and delay in 1..=len, so one conditional wrap is
+        // enough: `%` costs an integer division on every tap, and a
+        // waveguide reads several taps per sample.
         let i = self.write_pos + len - delay;
         self.buffer[if i >= len { i - len } else { i }]
     }

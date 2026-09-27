@@ -567,6 +567,11 @@ impl WaveguideString {
         delta != wanted || w != self.w1 * ratio
     }
 
+    /// The held pitch change the nut-side read stands for (1 at note-on).
+    pub fn pitch_ratio(&self) -> f64 {
+        self.pitch_ratio
+    }
+
     /// [`WaveguideString::set_pitch_ratio`], returning (clamped, the change
     /// in stored energy it implies). Only the nut-side line's counted
     /// window moves, so the change is the samples entering or leaving it:

@@ -1017,37 +1017,55 @@ fn extra_strings_cost_and_play_their_own_tuning() {
 /// a fresh instance (Mechanics off: its seeds count notes).
 #[test]
 fn a_silent_instance_sleeps_and_wakes_like_new() {
-    let fresh = || {
-        let mut inst = Instrument::new();
-        inst.set_param_now(params::MECHANICS, 0.0);
-        inst.activate(FS, 256);
-        inst
-    };
-    let mut inst = fresh();
-    inst.note_on(57, V100, 0);
-    render(&mut inst, 24_000);
-    inst.note_off(57, 0);
-    let mut blocks = 0;
-    while !inst.is_asleep() {
-        render(&mut inst, 256);
-        blocks += 1;
-        assert!(blocks < 2_000, "never slept");
+    // Blocks of 256 and of 100 frames (not a multiple of the 32-sample
+    // sub-block: the wake must restart the sub-block grid).
+    for block in [256usize, 100] {
+        let run = |inst: &mut Instrument, samples: usize| {
+            let mut out = Vec::with_capacity(samples);
+            let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
+            while out.len() < samples {
+                inst.process(&mut l, &mut r);
+                out.extend_from_slice(&l);
+            }
+            out.truncate(samples);
+            out
+        };
+        let fresh = || {
+            let mut inst = Instrument::new();
+            inst.set_param_now(params::MECHANICS, 0.0);
+            inst.activate(FS, 256);
+            inst
+        };
+        let mut inst = fresh();
+        inst.note_on(57, V100, 0);
+        run(&mut inst, 24_000);
+        inst.note_off(57, 0);
+        let mut blocks = 0;
+        while !inst.is_asleep() {
+            run(&mut inst, block);
+            blocks += 1;
+            assert!(blocks < 5_000, "never slept");
+        }
+        println!(
+            "block {block}: asleep {:.2} s after note-off",
+            (blocks * block) as f64 / FS
+        );
+        // An odd stretch of silence, so the wake lands mid sub-block.
+        assert!(run(&mut inst, 4_817).iter().all(|v| *v == 0.0));
+        inst.note_on(57, V100, 0);
+        let woken = run(&mut inst, 24_000);
+        let mut new = fresh();
+        new.note_on(57, V100, 0);
+        let expected = run(&mut new, 24_000);
+        let first = woken
+            .iter()
+            .zip(&expected)
+            .position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(
+            first, None,
+            "block {block}: woke differently at sample {first:?}"
+        );
     }
-    println!("asleep {:.2} s after note-off", blocks as f64 * 256.0 / FS);
-    assert!(render(&mut inst, 4_800).iter().all(|v| *v == 0.0));
-    inst.note_on(57, V100, 0);
-    let woken = render(&mut inst, 24_000);
-    let mut new = fresh();
-    new.note_on(57, V100, 0);
-    let expected = render(&mut new, 24_000);
-    let diff = woken
-        .iter()
-        .zip(&expected)
-        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
-    assert!(
-        diff <= 1e-6 * peak(&expected) as f32,
-        "woke differently: {diff}"
-    );
 }
 
 /// Plan 26 item 8: the measured-time governor. Fed blocks measured at 3x
