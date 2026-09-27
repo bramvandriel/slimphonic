@@ -12,9 +12,9 @@ use eframe::egui;
 
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    commit_control_edit, draw_adsr_knob_cluster, knob_ui, percent_of_control, picker_popup,
-    right_aligned_knob, wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
-    PILL_HEIGHT,
+    adsr_cluster_format, commit_control_edit, draw_adsr_knob_cluster, knob_ui, percent_of_control,
+    picker_popup, right_aligned_knob, wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize,
+    ADSR_PARAM_NAMES, PILL_HEIGHT,
 };
 use crate::clap_host::ClapMenuItem;
 use crate::{
@@ -547,6 +547,90 @@ impl BundledInstrumentKind {
         } else {
             None
         }
+    }
+}
+
+/// The knob format each of `controls` is drawn with, where its panel
+/// declares one (a non-linear knob, and every Luthier knob); `None` for a
+/// control drawn linearly or not as a knob. Walks the same dispatch as the
+/// editor windows: a bundled panel by `plugin_id`, and for an instrument
+/// the ADSR cluster the Sampler, Triadic Synth and generic panels draw
+/// once all of `ADSR_PARAM_NAMES` exist. `is_instrument` picks between an
+/// instrument's panel and an effect's.
+pub(crate) fn panel_knob_formats(
+    plugin_id: Option<&str>,
+    is_instrument: bool,
+    controls: &[effects::EffectControl],
+) -> Vec<Option<KnobFormat>> {
+    let mut formats: Vec<Option<KnobFormat>> = vec![None; controls.len()];
+    let instrument = plugin_id
+        .filter(|_| is_instrument)
+        .and_then(BundledInstrumentKind::from_plugin_id);
+    let effect = plugin_id
+        .filter(|_| !is_instrument)
+        .and_then(effects::BundledEffectKind::from_plugin_id);
+    let draws_adsr_cluster = is_instrument
+        && !matches!(
+            instrument,
+            Some(BundledInstrumentKind::DrumKit | BundledInstrumentKind::Luthier)
+        );
+    if draws_adsr_cluster {
+        let slots: Option<Vec<usize>> = ADSR_PARAM_NAMES
+            .iter()
+            .map(|want| controls.iter().position(|c| c.name == *want))
+            .collect();
+        for (slot, index) in slots.into_iter().flatten().enumerate() {
+            formats[index] = adsr_cluster_format(slot);
+        }
+    }
+    for (index, (format, control)) in formats.iter_mut().zip(controls).enumerate() {
+        let name = control.name.as_str();
+        let declared = match (instrument, effect) {
+            (Some(BundledInstrumentKind::TriadicSynth), _) => {
+                super::triadic_synth_ui::tapered_knob_format(name)
+            }
+            (Some(BundledInstrumentKind::Luthier), _) => {
+                super::luthier_ui::knob_format_of(name).map(|f| f(control))
+            }
+            (_, Some(effects::BundledEffectKind::Compressor)) => {
+                super::compressor_ui::tapered_knob_format(name)
+            }
+            (_, Some(effects::BundledEffectKind::Gate)) => {
+                super::gate_ui::tapered_knob_format(name)
+            }
+            (_, Some(effects::BundledEffectKind::Delay)) => {
+                super::delay_ui::tapered_knob_format(name)
+            }
+            (_, Some(effects::BundledEffectKind::ParametricEq)) => {
+                super::parametric_eq_ui::tapered_knob_format(index)
+            }
+            _ => None,
+        };
+        if declared.is_some() {
+            *format = declared;
+        }
+    }
+    formats
+}
+
+/// Declares every control's knob taper from its panel
+/// (`panel_knob_formats`) when a plugin loads, so automation turns the
+/// knob, not the raw value, even before the panel is first drawn.
+/// Drawing a knob declares the same thing again
+/// (`widgets::declare_knob_taper`).
+pub(crate) fn seed_control_tapers(
+    plugin_id: Option<&str>,
+    is_instrument: bool,
+    controls: &[effects::EffectControl],
+) {
+    for (control, format) in
+        controls
+            .iter()
+            .zip(panel_knob_formats(plugin_id, is_instrument, controls))
+    {
+        control
+            .range
+            .set_taper(format.map_or(crate::taper::Taper::Linear, KnobFormat::taper));
     }
 }
 
@@ -2927,6 +3011,153 @@ fn draw_plugin_error(ui: &mut egui::Ui, readouts: &crate::plugin_readouts::Plugi
         ui.colored_label(
             ui.visuals().error_fg_color,
             "plugin error (processing stopped)",
+        );
+    }
+}
+
+/// Test-only: draws `draw` once headlessly (a panel over probe controls,
+/// whose knobs declare their tapers as they draw), then checks every
+/// knob it drew against `panel_knob_formats` -- what automation uses
+/// before the panel is first opened -- so the two can't drift apart.
+#[cfg(test)]
+pub(crate) fn assert_drawn_tapers_match_panel_formats(
+    plugin_id: &str,
+    is_instrument: bool,
+    controls: &[effects::EffectControl],
+    mut draw: impl FnMut(&mut egui::Ui),
+) {
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    });
+    let formats = panel_knob_formats(Some(plugin_id), is_instrument, controls);
+    let mut tapered = 0;
+    for (control, format) in controls.iter().zip(formats) {
+        let Some(drawn) = control.range.declared_taper() else {
+            continue;
+        };
+        let declared = format.map_or(crate::taper::Taper::Linear, KnobFormat::taper);
+        assert_eq!(
+            declared, drawn,
+            "{plugin_id} '{}': the panel draws a {drawn:?} knob, panel_knob_formats says {declared:?}",
+            control.name
+        );
+        if drawn != crate::taper::Taper::Linear {
+            tapered += 1;
+        }
+    }
+    assert!(
+        tapered > 0,
+        "{plugin_id}: the probe drew no tapered knob to check"
+    );
+}
+
+#[cfg(test)]
+mod knob_taper_tests {
+    use super::*;
+    use crate::taper::Taper;
+
+    fn controls(names: &[&str]) -> Vec<effects::EffectControl> {
+        names
+            .iter()
+            .map(|name| {
+                effects::EffectControl::new(
+                    name.to_string(),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    1.0,
+                    1000.0,
+                    1.0,
+                )
+            })
+            .collect()
+    }
+
+    fn seeded(plugin_id: Option<&str>, is_instrument: bool, names: &[&str]) -> Vec<Taper> {
+        let controls = controls(names);
+        seed_control_tapers(plugin_id, is_instrument, &controls);
+        controls.iter().map(|c| c.range.taper()).collect()
+    }
+
+    #[test]
+    fn bundled_frequency_knobs_seed_a_log_taper() {
+        assert_eq!(
+            seeded(
+                Some(crate::BUNDLED_COMPRESSOR_ID),
+                false,
+                &["Threshold", "Sidechain HP", "Sidechain LP"]
+            ),
+            [Taper::Linear, Taper::Log, Taper::Log]
+        );
+        assert_eq!(
+            seeded(Some(crate::BUNDLED_DELAY_ID), false, &["Low Cut", "Mix"]),
+            [Taper::Log, Taper::Linear]
+        );
+        // The EQ by position: band 1's Type, Freq, Gain.
+        assert_eq!(
+            seeded(
+                Some(crate::BUNDLED_PARAMETRIC_EQ_ID),
+                false,
+                &["a", "b", "c"]
+            ),
+            [Taper::Linear, Taper::Log, Taper::Linear]
+        );
+        assert_eq!(
+            seeded(
+                Some(crate::BUNDLED_TRIADIC_SYNTH_ID),
+                true,
+                &["Filter Cutoff", "Filter Fade In Time", "Filter Resonance"]
+            ),
+            [Taper::Log, Taper::AdsrTime, Taper::Linear]
+        );
+    }
+
+    /// Luthier's formats come from its pane layout, including another
+    /// string's and a sympathetic string's copy of a knob.
+    #[test]
+    fn luthier_knobs_take_their_layout_format() {
+        assert_eq!(
+            seeded(
+                Some(crate::BUNDLED_LUTHIER_ID),
+                true,
+                &["Damping", "String 2 damping", "Sym 3 damping", "Unknown"]
+            ),
+            [Taper::Log, Taper::Log, Taper::Log, Taper::Linear]
+        );
+    }
+
+    /// Any instrument with the full ADSR set gets the cluster's time
+    /// curve (the generic panel draws it for a third-party plugin too);
+    /// an effect with the same names, drawn as sliders, stays linear.
+    #[test]
+    fn the_adsr_cluster_tapers_its_time_knobs_on_any_instrument() {
+        let want = [
+            Taper::AdsrTime,
+            Taper::Linear,
+            Taper::AdsrTime,
+            Taper::AdsrTime,
+            Taper::Linear,
+            Taper::Linear,
+            Taper::AdsrTime,
+            Taper::Linear,
+        ];
+        assert_eq!(seeded(None, true, &ADSR_PARAM_NAMES), want);
+        assert_eq!(
+            seeded(Some(crate::BUNDLED_SAMPLER_ID), true, &ADSR_PARAM_NAMES),
+            want
+        );
+        assert_eq!(seeded(None, false, &ADSR_PARAM_NAMES), [Taper::Linear; 8]);
+        // Not the whole set: the generic panel draws sliders.
+        assert_eq!(
+            seeded(None, true, &["Attack", "Release"]),
+            [Taper::Linear; 2]
+        );
+    }
+
+    #[test]
+    fn a_third_party_effect_stays_linear() {
+        assert_eq!(
+            seeded(Some("org.example.filter"), false, &["Cutoff"]),
+            [Taper::Linear]
         );
     }
 }

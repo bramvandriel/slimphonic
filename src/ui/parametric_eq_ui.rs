@@ -794,6 +794,14 @@ pub(crate) fn measure_panel_height() -> f32 {
     })
 }
 
+/// The panel's non-linear knobs by control index (each band's Freq), for
+/// `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_panel`
+/// checks it against the knobs drawn.
+pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
+    (index < BAND_COUNT * SLOTS_PER_BAND && index % SLOTS_PER_BAND == SLOT_FREQ)
+        .then_some(KnobFormat::Frequency)
+}
+
 /// A synthetic control list in the plugin's own layout (7 bands x Type/
 /// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
 fn probe_controls() -> Vec<EffectControl> {
@@ -1298,5 +1306,27 @@ mod panel_height_probe {
     fn measured_height_is_tight_but_fits_the_graph_and_rows() {
         let h = measure_panel_height();
         assert!(h > 400.0 && h < 520.0, "measured content height {h}px");
+    }
+}
+
+#[cfg(test)]
+mod taper_tests {
+    use super::*;
+
+    /// The selected band's knobs (band 0 here) against the declared Freq
+    /// positions.
+    #[test]
+    fn tapered_knobs_match_the_panel() {
+        let controls = probe_controls();
+        let tap = SpectrumTap::new();
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_PARAMETRIC_EQ_ID,
+            false,
+            &controls,
+            |ui| {
+                ui.set_width(PANEL_WIDTH);
+                draw_panel(ui, 0, &controls, 48_000, Some(&tap));
+            },
+        );
     }
 }

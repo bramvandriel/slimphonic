@@ -900,6 +900,18 @@ fn draw_save_popup(
 /// leave the window a fraction short and trigger scrollbars.
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
+/// The panel's non-linear knobs outside the amp envelope (which follows
+/// `widgets::adsr_cluster_format`), by param name, for
+/// `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_panel`
+/// checks it against the knobs drawn.
+pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
+    match name {
+        "Filter Cutoff" => Some(KnobFormat::Frequency),
+        "Filter Fade In Time" | "Filter Fade Out Time" => Some(KnobFormat::SecondsFromMs),
+        _ => None,
+    }
+}
+
 /// This panel's real content size, laid out once headlessly and cached;
 /// the layout depends only on which named controls exist.
 pub(crate) fn measure_panel_size(
@@ -1849,6 +1861,23 @@ mod output_pane_regression_probe {
             });
         });
         assert!(height <= target_min_height, "Output box grew to {height}px, taller than the {target_min_height}px target (three Osc rows combined, incl. gaps)");
+    }
+
+    /// The amp envelope's and the filter's knobs against
+    /// `panel_knob_formats`.
+    #[test]
+    fn tapered_knobs_match_the_panel() {
+        let handle = synthetic_handle(output_controls());
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+            true,
+            &handle.controls,
+            |ui| {
+                ui.horizontal(|ui| {
+                    draw_output_box(ui, &handle, &handle.controls, 1, 300.0, 160.0, 97.0)
+                });
+            },
+        );
     }
 }
 

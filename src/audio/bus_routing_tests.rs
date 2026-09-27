@@ -1902,6 +1902,74 @@ fn plugin_param_automation_writes_into_the_targeted_effect_control() {
     );
 }
 
+/// Automation moves a tapered knob, not its value: on a log frequency
+/// knob (20 Hz..20 kHz) two tracks at 25 % each sum in knob travel to
+/// 50 %, the knob's middle, which is the geometric mean (~632 Hz), not
+/// the arithmetic one (10 kHz). A linear control beside it is unchanged.
+#[test]
+fn automation_sums_in_knob_travel_and_follows_a_log_taper() {
+    let track = TrackHandle::new(1);
+    let control = |name: &str, min: f32, max: f32| {
+        crate::effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(AtomicF32::new(min)),
+            min,
+            max,
+            min,
+        )
+    };
+    let cutoff = control("Cutoff", 20.0, 20_000.0);
+    cutoff.range.set_taper(crate::taper::Taper::Log);
+    let amount = control("Amount", 0.0, 200.0);
+    let slot = crate::effects::EffectSlot::new(
+        "Test".to_string(),
+        crate::effects::EffectSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        vec![cutoff.clone(), amount.clone()],
+        Box::new(NoopEffect),
+        None,
+    );
+    let slot_id = slot.id;
+    track.effects.edit(|slots| slots.push(slot));
+
+    let flat = |index: usize, value: f32| crate::automation::PlacedAutomationTrack {
+        target: Some(crate::parameters::ParameterId::PluginParam(
+            crate::parameters::ParameterOwner::TrackEffect(1, slot_id),
+            index,
+        )),
+        clips: vec![crate::automation::PlacedAutomationClip {
+            start_beats: 0.0,
+            length_beats: 4.0,
+            points: [0.0, 4.0]
+                .into_iter()
+                .enumerate()
+                .map(|(id, time_beats)| crate::automation::AutomationPoint {
+                    id: id as u64,
+                    time_beats,
+                    value,
+                    tension: 0.0,
+                })
+                .collect(),
+        }],
+    };
+    let harness = MixHarness::new(vec![track]);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+        .automation_tracks
+        .publish(vec![flat(0, 25.0), flat(0, 25.0), flat(1, 50.0)]);
+    harness.render_block();
+
+    let geometric_mean = (20.0f32 * 20_000.0).sqrt();
+    assert!(
+        (cutoff.value.get() - geometric_mean).abs() < 0.5,
+        "50 % of a log knob's travel is {geometric_mean} Hz, got {}",
+        cutoff.value.get()
+    );
+    assert_eq!(amount.value.get(), 100.0, "a linear control stays linear");
+}
+
 #[test]
 fn metronome_click_decays_to_near_silence_by_its_own_end() {
     let mut click = Metronome::new();

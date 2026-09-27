@@ -469,6 +469,13 @@ fn probe_controls() -> Vec<effects::EffectControl> {
 /// leave the window a fraction short and trigger scrollbars.
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
+/// The panel's non-linear knobs by param name, for
+/// `effects_ui::panel_knob_formats`; must match the knobs drawn above
+/// (`tapered_knobs_match_the_panel` checks it).
+pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
+    matches!(name, "High Cut" | "Low Cut").then_some(KnobFormat::Frequency)
+}
+
 /// This panel's real content size, laid out once headlessly against
 /// `probe_controls` and cached; the effect editor's default size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
@@ -660,5 +667,23 @@ mod width_ballooning_regression_probe {
             let after = div_l.value.get();
             assert_eq!(after, after.round(), "Div L should always be a whole number after time_knob runs, got {after} from raw input {raw}");
         }
+    }
+}
+
+#[cfg(test)]
+mod taper_tests {
+    use super::*;
+
+    #[test]
+    fn tapered_knobs_match_the_panel() {
+        let controls = probe_controls();
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_DELAY_ID,
+            false,
+            &controls,
+            |ui| {
+                draw_panel_contents(ui, &controls, 1);
+            },
+        );
     }
 }

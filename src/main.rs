@@ -49,6 +49,7 @@ mod rt_priority;
 mod sample_preview;
 mod settings;
 mod take_writer;
+mod taper;
 mod theme;
 mod thread_pool;
 mod ui;

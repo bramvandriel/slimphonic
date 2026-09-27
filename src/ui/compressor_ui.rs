@@ -289,6 +289,13 @@ fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     });
 }
 
+/// The panel's non-linear knobs by param name, for
+/// `effects_ui::panel_knob_formats`; must match the knobs drawn above
+/// (`tapered_knobs_match_the_panel` checks it).
+pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
+    matches!(name, "Sidechain HP" | "Sidechain LP").then_some(KnobFormat::Frequency)
+}
+
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     *MEASURED.get_or_init(|| {
@@ -359,3 +366,21 @@ impl effects::Effect for NoopEffect {
 }
 
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
+
+#[cfg(test)]
+mod taper_tests {
+    use super::*;
+
+    #[test]
+    fn tapered_knobs_match_the_panel() {
+        let slot = probe_slot(probe_controls());
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_COMPRESSOR_ID,
+            false,
+            &slot.controls,
+            |ui| {
+                draw_panel(ui, &slot);
+            },
+        );
+    }
+}

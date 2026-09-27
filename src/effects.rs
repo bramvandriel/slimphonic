@@ -4,7 +4,7 @@
 
 use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// `EffectSlot::sidechain_source` sentinel for "none". An atomic (read
@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const NO_SIDECHAIN_SOURCE: u64 = u64::MAX;
 
 use crate::atomic_value::AtomicF32;
+use crate::taper::Taper;
 
 /// Where a slot's plugin came from: dispatches a bundled plugin to its
 /// own panel and reconstructs the plugin on project reload.
@@ -164,14 +165,20 @@ pub trait Effect: Send {
     }
 }
 
-/// A control's range and default, shared by every clone of the control
-/// so a change (a LADSPA port scaled by the sample rate, after a rate
-/// change) reaches every panel and the automation pass at once.
+/// A control's range, default and knob taper, shared by every clone of
+/// the control so a change (a LADSPA port scaled by the sample rate,
+/// after a rate change) reaches every panel and the automation pass at
+/// once.
 pub struct ControlRange {
     min: AtomicF32,
     max: AtomicF32,
     default: AtomicF32,
+    /// `Taper::to_bits`, or `TAPER_UNSET` until a panel's format or a
+    /// knob declared it (`ui::seed_control_tapers`, `declare_knob_taper`).
+    taper: AtomicU8,
 }
+
+const TAPER_UNSET: u8 = u8::MAX;
 
 impl ControlRange {
     fn new(min: f32, max: f32, default: f32) -> Self {
@@ -179,7 +186,29 @@ impl ControlRange {
             min: AtomicF32::new(min),
             max: AtomicF32::new(max),
             default: AtomicF32::new(default),
+            taper: AtomicU8::new(TAPER_UNSET),
         }
+    }
+
+    /// How the knob's travel maps onto the value; linear until declared.
+    pub fn taper(&self) -> Taper {
+        self.declared_taper().unwrap_or_default()
+    }
+
+    /// `None` until a panel or a knob declared the taper.
+    pub fn declared_taper(&self) -> Option<Taper> {
+        Taper::from_bits(self.taper.load(Ordering::Relaxed))
+    }
+
+    /// Main thread.
+    pub fn set_taper(&self, taper: Taper) {
+        self.taper.store(taper.to_bits(), Ordering::Relaxed);
+    }
+
+    /// `value_percent` (0..100 of the knob's travel) to the value.
+    fn value_at_percent(&self, value_percent: f32) -> f32 {
+        self.taper()
+            .value_at(value_percent / 100.0, self.min(), self.max())
     }
 
     pub fn min(&self) -> f32 {
@@ -289,12 +318,14 @@ impl EffectControl {
         overridden(&self.user_controlled, &self.override_epoch)
     }
 
-    /// Writes `value_percent` (0..100) scaled into `min..=max`, unless the
-    /// user has taken the parameter over (`is_automation_overridden`).
+    /// Writes the value at `value_percent` (0..100) of the knob's travel
+    /// (`ControlRange::taper`), unless the user has taken the parameter
+    /// over (`is_automation_overridden`). An automation curve moves the
+    /// knob, not the value: a straight ramp on a frequency knob sweeps
+    /// equal octaves per beat.
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.is_automation_overridden() {
-            let (min, max) = (self.min(), self.max());
-            self.value.set(min + value_percent / 100.0 * (max - min));
+            self.value.set(self.range.value_at_percent(value_percent));
         }
     }
 
@@ -328,8 +359,7 @@ impl ParamCell {
     /// See `EffectControl::apply_automated_percent`.
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !overridden(&self.user_controlled, &self.override_epoch) {
-            let (min, max) = (self.range.min(), self.range.max());
-            self.value.set(min + value_percent / 100.0 * (max - min));
+            self.value.set(self.range.value_at_percent(value_percent));
         }
     }
 }
@@ -1410,6 +1440,60 @@ mod sidechain_tests {
         assert!(!tap.sidechain_connected());
         tap.copy_latest_with_sidechain(&mut pre, &mut post, &mut sc);
         assert_eq!(sc, [0.0; FRAMES], "no sidechain this block: zeros");
+    }
+}
+
+#[cfg(test)]
+mod automation_taper_tests {
+    use super::*;
+
+    fn frequency_control() -> EffectControl {
+        EffectControl::new(
+            "Cutoff".to_string(),
+            Arc::new(AtomicF32::new(20.0)),
+            20.0,
+            20_000.0,
+            20.0,
+        )
+    }
+
+    /// Automation's 50 % is the knob's middle: on a log frequency knob
+    /// that's the geometric mean of the range, as `ParamCell` (the
+    /// instrument path) writes it too.
+    #[test]
+    fn half_way_on_a_log_knob_is_the_geometric_mean() {
+        let control = frequency_control();
+        control.range.set_taper(Taper::Log);
+        let geometric_mean = (20.0f32 * 20_000.0).sqrt();
+        control.apply_automated_percent(50.0);
+        assert!((control.value.get() - geometric_mean).abs() < 0.1);
+        control.value.set(20.0);
+        control.cell().apply_automated_percent(50.0);
+        assert!((control.value.get() - geometric_mean).abs() < 0.1);
+        // Each tenth of the travel is one octave, as the knob turns.
+        control.apply_automated_percent(10.0);
+        assert!((control.value.get() / 40.0 - 1.0).abs() < 0.025);
+    }
+
+    /// Undeclared or linear: 50 % is the midpoint, as before.
+    #[test]
+    fn a_linear_or_undeclared_control_scales_linearly() {
+        let control = frequency_control();
+        assert_eq!(control.range.declared_taper(), None);
+        control.apply_automated_percent(50.0);
+        assert_eq!(control.value.get(), 10_010.0);
+        control.range.set_taper(Taper::Linear);
+        control.apply_automated_percent(25.0);
+        assert_eq!(control.value.get(), 20.0 + 0.25 * 19_980.0);
+    }
+
+    /// Every clone shares the declared taper, as it shares the range.
+    #[test]
+    fn a_clone_sees_the_declared_taper() {
+        let control = frequency_control();
+        let clone = control.clone();
+        control.range.set_taper(Taper::AdsrTime);
+        assert_eq!(clone.range.taper(), Taper::AdsrTime);
     }
 }
 

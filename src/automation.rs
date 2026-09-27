@@ -5,8 +5,9 @@
 //! `PlacedAutomationTrack` (the audio thread's flattened, absolute-time
 //! view, rebuilt every frame). A clip's curve is one continuous shape
 //! (per-segment `tension`); between instances the target holds its last
-//! value. Values are a plain 0..100 percentage, scaled into the target's
-//! range at write time.
+//! value. Values are a plain 0..100 percentage of the target knob's
+//! travel, mapped through its taper (`effects::ControlRange::taper`) at
+//! write time.
 
 use crate::parameters::ParameterId;
 
@@ -17,7 +18,7 @@ pub(crate) struct AutomationPoint {
     pub id: u64,
     /// Clip-relative: `0.0` is this clip's own start.
     pub time_beats: f32,
-    /// 0..100 percent (see the module doc).
+    /// 0..100 percent of the knob's travel (see the module doc).
     pub value: f32,
     /// This segment's tension, to the next point.
     pub tension: f32,

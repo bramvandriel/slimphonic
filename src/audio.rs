@@ -1421,6 +1421,10 @@ fn apply_track_automation(
                     None => writes.push((target, value_percent)),
                 }
             }
+            // Summed in knob-travel percent, then clipped, before the
+            // taper maps it to a value: two tracks at 30 % each turn a
+            // frequency knob to 60 % of its travel, never to the sum of
+            // two frequencies.
             for &(target, value_percent) in routing_scratch.automation_writes.iter() {
                 let value_percent = value_percent.clamp(0.0, 100.0);
                 // `ParameterId` has one variant, so this destructure is

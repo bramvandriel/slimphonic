@@ -848,9 +848,40 @@ const PANE_ROWS: [&[&Pane]; 2] = [
     &[&SYMPATHETIC_PANE, &GLOBAL_PANE],
 ];
 
-#[cfg(test)]
 fn all_panes() -> impl Iterator<Item = &'static Pane> {
     PANE_ROWS.iter().flat_map(|row| row.iter().copied())
+}
+
+/// The format a Luthier knob draws the param `name` with, from the pane
+/// layout itself (every row, exciter and string selection), so a
+/// parameter's taper is known before the panel is first drawn (see
+/// `effects_ui::panel_knob_formats`). `None` for a param no knob shows.
+pub(crate) fn knob_format_of(name: &str) -> Option<fn(&effects::EffectControl) -> KnobFormat> {
+    type Formats = std::collections::HashMap<String, fn(&effects::EffectControl) -> KnobFormat>;
+    static FORMATS: std::sync::OnceLock<Formats> = std::sync::OnceLock::new();
+    FORMATS
+        .get_or_init(|| {
+            let mut formats = Formats::new();
+            let knobs = all_panes()
+                .flat_map(|pane| pane.rows.iter())
+                .flat_map(|row| row.slots.iter())
+                .flat_map(|slot| slot.iter().flatten());
+            for knob in knobs {
+                for string in 0..MAX_EXCITED {
+                    for sym in 0..MAX_SYMPATHETIC {
+                        let sel = Selection {
+                            exciter: 0,
+                            string,
+                            sym,
+                        };
+                        formats.insert(knob.param.resolve(sel), knob.format);
+                    }
+                }
+            }
+            formats
+        })
+        .get(name)
+        .copied()
 }
 
 /// The knobs `pane` shows for `exciter`: the same walk `pane_contents`

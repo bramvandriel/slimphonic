@@ -69,7 +69,8 @@ impl SlimphonicApp {
     }
 
     /// The current value of `track_idx`'s first automation target, as the
-    /// 0..100 % an automation curve speaks in; `None` without a target.
+    /// 0..100 % knob position an automation curve speaks in; `None`
+    /// without a target.
     fn first_target_percent(&self, track_idx: usize) -> Option<f32> {
         let target = *self.tracks.get(track_idx)?.automation_targets.first()?;
         let params = crate::parameters::list_parameters(
@@ -81,7 +82,7 @@ impl SlimphonicApp {
         if span <= f32::EPSILON {
             return None;
         }
-        Some(((p.get() - p.min) / (p.max - p.min) * 100.0).clamp(0.0, 100.0))
+        Some(p.position_percent().clamp(0.0, 100.0))
     }
 
     /// `add_automation_clip_at` for a clip-bound lane: creates a library

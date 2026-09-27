@@ -10,6 +10,7 @@ use crate::effects;
 use crate::metering;
 use crate::name_color;
 use crate::parameters;
+use crate::taper::Taper;
 use crate::theme;
 use crate::ClapInstrumentHandle;
 use dynamics_core::{GainComputer, GainMode};
@@ -58,7 +59,7 @@ pub(crate) enum KnobFormat {
     StepLabels(&'static [&'static str]),
     /// An audio-frequency selector in Hz (filter cutoff, EQ band, ...):
     /// equal rotation per octave, shown as Hz/kHz, typed back as "2.5k".
-    /// The standard for every such knob -- see `frequency_to_t`.
+    /// The standard for every such knob -- see `Taper::Log`.
     Frequency,
     /// A stepped knob showing the whole number itself (unison voices,
     /// semitones). Makes the knob stepped: see `knob_control_ui`.
@@ -104,6 +105,17 @@ impl KnobFormat {
             KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
             KnobFormat::Frequency => format_frequency(value),
             KnobFormat::Mapped { show, .. } => show(value),
+        }
+    }
+
+    /// How the knob's travel maps onto the value. A control-bound knob
+    /// also declares it on its control (`declare_knob_taper`), so the
+    /// automation pass turns the knob the same way.
+    pub(crate) fn taper(self) -> Taper {
+        match self {
+            KnobFormat::Frequency | KnobFormat::LogRaw { .. } => Taper::Log,
+            KnobFormat::SecondsFromMs => Taper::AdsrTime,
+            _ => Taper::Linear,
         }
     }
 
@@ -271,6 +283,17 @@ pub(crate) fn commit_control_edit(
     }
 }
 
+/// Declares the travel a knob drawn with `format` gives `control`, so
+/// automation (`EffectControl::apply_automated_percent`) moves the knob
+/// the way a hand does. A panel's knob is the source of truth for its
+/// parameter's taper; `ui::seed_control_tapers` declares the same thing
+/// at load, before the panel has ever been drawn.
+pub(crate) fn declare_knob_taper(control: &effects::EffectControl, format: KnobFormat) {
+    if control.range.declared_taper() != Some(format.taper()) {
+        control.range.set_taper(format.taper());
+    }
+}
+
 /// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
 /// plus the touch and user-controlled hooks the automation pass relies
 /// on, and (`stepped_knob_control`) a stepped `format`'s own floor-to-a-
@@ -288,6 +311,7 @@ pub(crate) fn knob_control_ui(
     // off `Visuals` rather than needing an extra parameter threaded
     // through every one of this function's own call sites.
     let ring_accent = Some(ui.visuals().selection.bg_fill);
+    declare_knob_taper(control, format);
     let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             knob_ui(
@@ -340,6 +364,7 @@ pub(crate) fn pan_knob_control_ui(
     format: KnobFormat,
 ) -> egui::Response {
     let ring_accent = ui.visuals().selection.bg_fill;
+    declare_knob_taper(control, format);
     let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             pan_knob_ui(
@@ -710,86 +735,21 @@ fn percent_of(value: f32, hundred_percent_at: f32) -> f32 {
     }
 }
 
-/// The AHDSR time knobs' drag curve: `value = min + (max - min) *
-/// t.powf(EXP)`, applied to `SecondsFromMs` only (that format is used
-/// for nothing else). Linear travel was "too sensitive around 0 and
-/// stretches too long": useful times are not evenly distributed, so an
-/// ease-in curve compresses the low end and spreads the rest out to a
-/// larger max. 4.25 is a loose power-law fit to a hand-specified
-/// reference table (0/0.08/2.0/10/32s at 0/25/50/75/100%), not
-/// force-fit, so one exponent serves any plugin's bounds.
-const ADSR_TIME_CURVE_EXPONENT: f32 = 4.25;
-
-/// `value` in `[min, max]` to the knob's 0..1 position, inverting
-/// [`ADSR_TIME_CURVE_EXPONENT`]'s curve.
-fn adsr_time_to_t(value: f32, min: f32, max: f32) -> f32 {
-    if max <= min {
-        return 0.0;
-    }
-    ((value - min) / (max - min))
-        .clamp(0.0, 1.0)
-        .powf(1.0 / ADSR_TIME_CURVE_EXPONENT)
-}
-
-/// The knob's own 0..1 rotation/drag position `t` -> `value` (in
-/// `[min, max]`) — see [`ADSR_TIME_CURVE_EXPONENT`]'s own doc comment.
-fn adsr_time_from_t(t: f32, min: f32, max: f32) -> f32 {
-    min + (max - min) * t.clamp(0.0, 1.0).powf(ADSR_TIME_CURVE_EXPONENT)
-}
-
-/// `KnobFormat::Frequency`'s mapping: equal rotation per octave, so the
-/// bass gets as much travel as the treble. Over 20 Hz..20 kHz that's the
-/// ten octaves 20/40/80/.../10k/20k at every tenth of the sweep; a
-/// narrower range keeps the same equal-ratio-per-turn feel over its own
-/// span. Falls back to linear for a non-positive `min`.
-fn frequency_to_t(value: f32, min: f32, max: f32) -> f32 {
-    if min <= 0.0 || max <= min {
-        return linear_to_t(value, min, max);
-    }
-    ((value.max(min) / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
-}
-
-fn frequency_from_t(t: f32, min: f32, max: f32) -> f32 {
-    if min <= 0.0 || max <= min {
-        return min + (max - min) * t.clamp(0.0, 1.0);
-    }
-    (min * (max / min).powf(t.clamp(0.0, 1.0))).clamp(min, max)
-}
-
-fn linear_to_t(value: f32, min: f32, max: f32) -> f32 {
-    if max <= min {
-        return 0.0;
-    }
-    ((value - min) / (max - min)).clamp(0.0, 1.0)
-}
-
 /// `value`'s 0..1 knob position under `format`'s mapping -- the one
 /// place painting, drag and scroll agree on.
 fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
-    match format {
-        KnobFormat::SecondsFromMs => adsr_time_to_t(value, min, max),
-        KnobFormat::Frequency | KnobFormat::LogRaw { .. } => frequency_to_t(value, min, max),
-        _ => linear_to_t(value, min, max),
-    }
-}
-
-fn knob_value_from_t(t: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
-    match format {
-        KnobFormat::SecondsFromMs => adsr_time_from_t(t, min, max),
-        KnobFormat::Frequency | KnobFormat::LogRaw { .. } => frequency_from_t(t, min, max),
-        _ => min + (max - min) * t.clamp(0.0, 1.0),
-    }
+    format.taper().position_of(value, min, max)
 }
 
 /// Steps `value` by `frac_delta` (a fraction of the full sweep) under
 /// `format`'s mapping; shared by drag and scroll handling.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
-    match format {
-        KnobFormat::SecondsFromMs | KnobFormat::Frequency | KnobFormat::LogRaw { .. } => {
-            let t = (knob_t(value, min, max, format) + frac_delta).clamp(0.0, 1.0);
-            knob_value_from_t(t, min, max, format)
+    match format.taper() {
+        Taper::Linear => (value + frac_delta * (max - min)).clamp(min, max),
+        taper => {
+            let t = (taper.position_of(value, min, max) + frac_delta).clamp(0.0, 1.0);
+            taper.value_at(t, min, max)
         }
-        _ => (value + frac_delta * (max - min)).clamp(min, max),
     }
 }
 
@@ -823,6 +783,14 @@ mod frequency_knob_tests {
 
     const MIN: f32 = 20.0;
     const MAX: f32 = 20_000.0;
+
+    fn frequency_to_t(value: f32, min: f32, max: f32) -> f32 {
+        KnobFormat::Frequency.taper().position_of(value, min, max)
+    }
+
+    fn frequency_from_t(t: f32, min: f32, max: f32) -> f32 {
+        KnobFormat::Frequency.taper().value_at(t, min, max)
+    }
 
     /// Every tenth of the sweep is (almost exactly) one octave up:
     /// 20, 40, 80 ... 10k, 20k. 20 Hz..20 kHz is 9.97 octaves, hence
@@ -892,6 +860,16 @@ mod frequency_knob_tests {
 #[cfg(test)]
 mod adsr_time_curve_tests {
     use super::*;
+
+    fn adsr_time_to_t(value: f32, min: f32, max: f32) -> f32 {
+        KnobFormat::SecondsFromMs
+            .taper()
+            .position_of(value, min, max)
+    }
+
+    fn adsr_time_from_t(t: f32, min: f32, max: f32) -> f32 {
+        KnobFormat::SecondsFromMs.taper().value_at(t, min, max)
+    }
 
     // Reference points from the hand-specified table, checked loosely:
     // right ballpark and monotonic, not an exact reproduction.
@@ -1682,6 +1660,12 @@ pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = [
     "Release",
     "Release Tension",
 ];
+
+/// The format `draw_adsr_knob_cluster` draws slot `slot` (an index into
+/// `ADSR_PARAM_NAMES`) with, where it isn't linear: the four time knobs.
+pub(crate) fn adsr_cluster_format(slot: usize) -> Option<KnobFormat> {
+    matches!(slot, 0 | 2 | 3 | 6).then_some(KnobFormat::SecondsFromMs)
+}
 
 /// Which words `draw_adsr_knob_cluster` labels its slots with; `Short`
 /// for TriadicSynth's dense three-cluster layout.
@@ -2719,6 +2703,8 @@ fn nested_knob_control(
                 v
             }
         };
+        declare_knob_taper(outer_control, KnobFormat::SecondsFromMs);
+        declare_knob_taper(inner_control, percent_of_control(inner_control));
         let outer_before = outer_control.value.get();
         let inner_before = inner_control.value.get();
         let mut outer_v = outer_before;

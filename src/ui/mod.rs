@@ -49,3 +49,7 @@ pub(crate) use widgets::{draw_drag_ghost, undo_redo_controls};
 // the ones also needed from outside `ui` (`parameters.rs`, alongside
 // `LeftTab` above), so those get re-exported too.
 pub(crate) use widgets::{percent_of_control, KnobFormat, KnobSize, HOST_PERCENT_FORMAT};
+// Every control's knob taper, from the panel that draws it: seeded when
+// a plugin loads (`app_tracks.rs`) and read for the automation editor's
+// value labels (`parameters.rs`).
+pub(crate) use effects_ui::{panel_knob_formats, seed_control_tapers};

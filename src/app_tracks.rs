@@ -123,6 +123,7 @@ impl SlimphonicApp {
         };
         match clap_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
             Ok((mut instrument, controls)) => {
+                crate::ui::seed_control_tapers(Some(plugin_id), true, &controls);
                 // Not yet visible to the audio thread, so its main-thread
                 // half is still inside it.
                 fn main_thread(
@@ -221,6 +222,7 @@ impl SlimphonicApp {
             saved_state,
         ) {
             Ok((instrument, controls)) => {
+                crate::ui::seed_control_tapers(None, true, &controls);
                 for (name, value) in params {
                     if let Some(control) = controls.iter().find(|c| &c.name == name) {
                         control.value.set(*value);
@@ -326,6 +328,7 @@ impl SlimphonicApp {
                         class_id: info.class_id,
                     },
                 };
+                crate::ui::seed_control_tapers(source.plugin_id(), false, &controls);
                 let kind = source.bundled_kind();
                 let spectrum_tap =
                     if kind.is_some_and(effects::BundledEffectKind::wants_sidechain_tap) {
