@@ -110,7 +110,7 @@ impl<N: NoteSpan> SortedNotes<N> {
 
 /// The fixed note every sample clip triggers at: the Sampler's default
 /// root note (C4/60), so its pitch shift is a no-op.
-pub(super) const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 60;
+pub(crate) const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 60;
 
 /// Beats to an absolute sample index, in `f64`: `f32` loses sample
 /// precision past 2^24 samples (about six minutes at 48kHz), which
