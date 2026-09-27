@@ -324,7 +324,14 @@ fn preset_bar(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, salt: usize
 
         let load_resp = ui.button("Load");
         if load_resp.clicked() {
-            ui.memory_mut(|m| m.data.insert_temp(load_open_id, true));
+            // Opens with nothing selected: selecting loads, so a stale
+            // selection would make re-clicking that same preset (after
+            // tweaking knobs) a no-op.
+            ui.memory_mut(|m| {
+                m.data.insert_temp(load_open_id, true);
+                m.data
+                    .insert_temp::<Option<PathBuf>>(load_open_id.with("selected"), None);
+            });
         }
         draw_load_popup(ui, &load_resp, &plugin_id, handle, load_open_id, last_id);
 
@@ -398,13 +405,12 @@ fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
 /// folder, and every configured library, browsed with the same `draw_
 /// file_picker` Drum Kit's own sample browsers use, in a left column;
 /// a right column shows the selected preset's own Library/Name/
-/// Category/Author/Comment before committing to it -- a single click
-/// only selects/previews (`draw_file_picker`'s own `pick_on_double_
-/// click`), a double click actually applies it and closes the dialog
-/// ("if the user selects a preset... the attributes... must become
-/// visible", with browsing multiple presets' own details in mind
-/// rather than changing the synth's sound on every single click).
-/// Records the applied preset as `LastPreset`. Ends with its own "+ Add
+/// Category/Author/Comment. Selecting a preset (a click, or Up/Down via
+/// `draw_file_picker`'s `pick_on_double_click` mode) loads it at once,
+/// overwriting the current sound, so the list can be auditioned while
+/// holding notes; a double click loads it and closes the dialog. There
+/// is no revert: Escape or a click outside just closes. Records the
+/// applied preset as `LastPreset`. Ends with its own "+ Add
 /// library…" flow, matching the Sample browser's own "Add sample
 /// libraries" button at the bottom of its picker -- moved here from
 /// Save, which no longer has any library concept left to add to (Load
@@ -467,6 +473,7 @@ fn draw_load_popup(
                 .unwrap_or_else(|| presets::user_preset_dir(plugin_id))
         });
     let mut selected: Option<PathBuf> = ui.memory(|m| m.data.get_temp(selected_id)).flatten();
+    let selected_before = selected.clone();
     let mut add_lib_open: bool = ui
         .memory(|m| m.data.get_temp(add_lib_open_id))
         .unwrap_or(false);
@@ -674,26 +681,49 @@ fn draw_load_popup(
         let _ = settings::save_preset_libraries(plugin_id, &libs);
     }
 
+    // Selecting a preset (click or Up/Down) loads it, so browsing is
+    // auditioning; a double click loads it and closes the dialog.
+    if selected != selected_before {
+        if let Some(path) = &selected {
+            load_preset_file(ui, path, plugin_id, handle, last_id);
+        }
+    }
     if let Some(Some(picked_path)) = result {
-        if let Some(preset) = presets::load_preset(&picked_path, plugin_id) {
-            presets::apply_preset(&preset, &handle.controls);
-            let name = picked_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let last = LastPreset {
-                source_dir: picked_path.parent().map(|p| p.to_path_buf()),
-                name,
-                author: preset.author,
-                category: preset.category,
-                comment: preset.comment,
-            };
-            ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+        if load_preset_file(ui, &picked_path, plugin_id, handle, last_id) {
             open = false;
         }
     }
 
     ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+}
+
+/// Applies the preset at `path` to the synth's controls (plain atomic
+/// writes the audio thread picks up, nothing locked) and records it as
+/// `LastPreset`. `false` if the file couldn't be read as this plugin's
+/// preset.
+fn load_preset_file(
+    ui: &egui::Ui,
+    path: &Path,
+    plugin_id: &str,
+    handle: &Arc<ClapInstrumentHandle>,
+    last_id: egui::Id,
+) -> bool {
+    let Some(preset) = presets::load_preset(path, plugin_id) else {
+        return false;
+    };
+    presets::apply_preset(&preset, &handle.controls);
+    let last = LastPreset {
+        source_dir: path.parent().map(|p| p.to_path_buf()),
+        name: path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        author: preset.author,
+        category: preset.category,
+        comment: preset.comment,
+    };
+    ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+    true
 }
 
 /// `Ok(None)`: the name is valid and nothing collides in `draft.target_
@@ -733,7 +763,7 @@ fn perform_save(
             presets::preset_extension(plugin_id)
         )),
     };
-    let preset = presets::PresetFile::new(
+    let preset = crate::presets::PresetFile::new(
         plugin_id.to_string(),
         draft.author.trim().to_string(),
         draft.category.clone(),
@@ -1915,5 +1945,80 @@ mod measure_panel_size_regression {
             dialog.height(),
             panel.y
         );
+    }
+
+    /// Selecting a preset in the Load dialog loads it right away and
+    /// leaves the dialog open, so Down, Down auditions two presets.
+    #[test]
+    fn selecting_a_preset_with_the_arrow_keys_loads_it_and_keeps_browsing() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let handle = handle.clone();
+        let control = &handle.controls[0];
+        let ext = crate::presets::preset_extension(&handle.plugin_id);
+
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_preset_browse_test_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, t) in [("A", 0.25_f32), ("B", 0.75)] {
+            let value = control.min() + t * (control.max() - control.min());
+            let params = [(control.name.clone(), value)].into_iter().collect();
+            let preset = crate::presets::PresetFile::new(
+                handle.plugin_id.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                params,
+            );
+            crate::presets::save_preset(&dir.join(format!("{name}.{ext}")), &preset).unwrap();
+        }
+        let expect = |t: f32| control.min() + t * (control.max() - control.min());
+
+        let ctx = eframe::egui::Context::default();
+        let open_id = eframe::egui::Id::new("load_probe");
+        ctx.memory_mut(|m| {
+            m.data.insert_temp(open_id, true);
+            m.data.insert_temp(open_id.with("dir"), dir.clone());
+        });
+        let frame = |events: Vec<eframe::egui::Event>| {
+            let input = eframe::egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                    let anchor = ui.button("Load");
+                    super::draw_load_popup(
+                        ui,
+                        &anchor,
+                        &handle.plugin_id,
+                        &handle,
+                        open_id,
+                        open_id.with("last"),
+                    );
+                });
+            });
+        };
+        let down = || eframe::egui::Event::Key {
+            key: eframe::egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![down()]);
+        assert_eq!(control.value.get(), expect(0.25), "first preset loaded");
+        frame(vec![down()]);
+        assert_eq!(control.value.get(), expect(0.75), "second preset loaded");
+        let still_open: bool = ctx.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+        assert!(still_open, "browsing keeps the dialog open");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

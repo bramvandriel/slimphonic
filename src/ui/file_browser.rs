@@ -704,7 +704,10 @@ pub(crate) fn draw_sample_picker(
 /// `selected` (highlighted the same way `plugin_row_ui`/`draw_plugin_
 /// list_section` already highlight a selected plugin row), and a
 /// double click is what actually picks — so the caller can show a
-/// preset's own details before committing to loading it. Returns the
+/// preset's own details before committing to loading it. In that mode
+/// Up/Down also move `selected` through the listed files (unless a text
+/// field has focus), so a caller that acts on the selection (the preset
+/// Load dialog loads it) can be browsed from the keyboard. Returns the
 /// file picked (activated) this frame, if any.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_file_picker(
@@ -759,6 +762,20 @@ pub(crate) fn draw_file_picker(
     dirs.sort();
     files.sort();
 
+    let mut keyboard_moved = false;
+    if pick_on_double_click && !files.is_empty() && ui.memory(|m| m.focused().is_none()) {
+        let (down, up) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            )
+        });
+        if down != up {
+            *selected = step_file_selection(&files, selected.as_deref(), down);
+            keyboard_moved = true;
+        }
+    }
+
     let mut picked = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -789,6 +806,9 @@ pub(crate) fn draw_file_picker(
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                 let response =
                     truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click());
+                if is_selected && keyboard_moved {
+                    response.scroll_to_me(None);
+                }
                 if is_selected {
                     ui.painter().set(
                         bg_idx,
@@ -811,6 +831,58 @@ pub(crate) fn draw_file_picker(
             }
         });
     picked
+}
+
+/// The file one step down (or up) from `selected` in `files`, stopping at
+/// either end; the first (or last) when nothing listed is selected.
+fn step_file_selection(files: &[PathBuf], selected: Option<&Path>, down: bool) -> Option<PathBuf> {
+    let last = files.len().checked_sub(1)?;
+    let index = match selected.and_then(|s| files.iter().position(|f| f == s)) {
+        Some(i) if down => (i + 1).min(last),
+        Some(i) => i.saturating_sub(1),
+        None if down => 0,
+        None => last,
+    };
+    Some(files[index].clone())
+}
+
+#[cfg(test)]
+mod step_file_selection_tests {
+    use super::*;
+
+    fn files() -> Vec<PathBuf> {
+        ["a", "b", "c"].iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn steps_down_and_up_and_stops_at_the_ends() {
+        let f = files();
+        let at = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(step_file_selection(&f, Some(Path::new("a")), true), at("b"));
+        assert_eq!(
+            step_file_selection(&f, Some(Path::new("b")), false),
+            at("a")
+        );
+        assert_eq!(step_file_selection(&f, Some(Path::new("c")), true), at("c"));
+        assert_eq!(
+            step_file_selection(&f, Some(Path::new("a")), false),
+            at("a")
+        );
+    }
+
+    #[test]
+    fn with_nothing_listed_selected_starts_at_the_near_end() {
+        let f = files();
+        assert_eq!(
+            step_file_selection(&f, None, true),
+            Some(PathBuf::from("a"))
+        );
+        assert_eq!(
+            step_file_selection(&f, Some(Path::new("elsewhere")), false),
+            Some(PathBuf::from("c"))
+        );
+        assert_eq!(step_file_selection(&[], None, true), None);
+    }
 }
 
 /// The outcome of one frame's interaction with [`draw_folder_browser`].
