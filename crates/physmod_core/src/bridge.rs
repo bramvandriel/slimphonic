@@ -135,8 +135,16 @@ const NODE_SLOTS: usize = MAX_NODE_MODES + 1;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ModalNode {
     count: usize,
+    /// Modes in slots 0..modes; the broadband element, if any, in slot
+    /// `modes`.
+    modes: usize,
+    broadband: bool,
+    /// A slot that stands in for a mode the other side of a blend has and
+    /// this node lacks (see [`ModalNode::blend`]).
+    filler: [bool; NODE_SLOTS],
     mass: [f64; NODE_SLOTS],
     spring: [f64; NODE_SLOTS],
+    resistance: [f64; NODE_SLOTS],
     inv_d: [f64; NODE_SLOTS],
     c1: [f64; NODE_SLOTS],
     c2: [f64; NODE_SLOTS],
@@ -179,8 +187,79 @@ impl ModalNode {
             let stiffness_per_mass = 4.0 * sin * sin / (k * k * (cos * cos - sin * sin));
             node.push_mode(mass, mass * stiffness_per_mass, resistance);
         }
+        node.modes = node.count;
         let r_bb = spec.broadband_ratio * z * scale.impedance_at(440.0);
         node.push_mode(r_bb * k / 2.0, r_bb * 2.0 * PI * BROADBAND_CORNER_HZ, r_bb);
+        node.broadband = true;
+        node
+    }
+
+    /// A node between `from` and `to` (two [`ModalNode::from_spec`] nodes
+    /// at one rate) at `t` in 0..1: each slot's mass, spring and
+    /// resistance interpolated geometrically, so its frequency, Q and
+    /// impedance glide on log scales (a template or Bridge mobility move,
+    /// slewed by the engine). A mode only one side has is met on the other
+    /// by a *filler*: the same mode at 10^6 times the impedance, whose
+    /// displacement under the node's force is a millionth of the real
+    /// one's, so it glides in or out of the node instead of appearing or
+    /// vanishing (a vanishing mode would take its displacement with it: a
+    /// step at the bridge). A filler is never scaled again, so repeated
+    /// retargeting cannot run its impedance away.
+    ///
+    /// Passivity: each blended slot is a mass-spring-dashpot with positive
+    /// m, K, R, so the node stays passive at every fixed t; changing t
+    /// under motion is a parametric change that can move stored energy by
+    /// the relative coefficient change per step (~1 % per 32-sample step
+    /// over a 50 ms glide), bounded, and the per-voice guards see it.
+    pub fn blend(from: &ModalNode, to: &ModalNode, t: f64) -> ModalNode {
+        const FILLER_IMPEDANCE: f64 = 1e6;
+        let t = t.clamp(0.0, 1.0);
+        let lerp = |a: f64, b: f64| a.powf(1.0 - t) * b.powf(t);
+        let mut node = ModalNode {
+            k: to.k,
+            ..Default::default()
+        };
+        let slot = |n: &ModalNode, i: usize| (n.mass[i], n.spring[i], n.resistance[i]);
+        for i in 0..from.modes.max(to.modes) {
+            let (a, b, filler) = match (i < from.modes, i < to.modes) {
+                (true, true) => (slot(from, i), slot(to, i), false),
+                (true, false) => {
+                    let a = slot(from, i);
+                    let b = if from.filler[i] {
+                        a
+                    } else {
+                        (
+                            a.0 * FILLER_IMPEDANCE,
+                            a.1 * FILLER_IMPEDANCE,
+                            a.2 * FILLER_IMPEDANCE,
+                        )
+                    };
+                    (a, b, true)
+                }
+                (false, true) => {
+                    let b = slot(to, i);
+                    let a = if to.filler[i] {
+                        b
+                    } else {
+                        (
+                            b.0 * FILLER_IMPEDANCE,
+                            b.1 * FILLER_IMPEDANCE,
+                            b.2 * FILLER_IMPEDANCE,
+                        )
+                    };
+                    (a, b, to.filler[i])
+                }
+                (false, false) => unreachable!(),
+            };
+            node.push_mode(lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2));
+            node.filler[i] = filler;
+        }
+        node.modes = node.count;
+        if from.broadband && to.broadband {
+            let (a, b) = (slot(from, from.modes), slot(to, to.modes));
+            node.push_mode(lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2));
+            node.broadband = true;
+        }
         node
     }
 
@@ -192,6 +271,7 @@ impl ModalNode {
             ..Default::default()
         };
         node.push_mode(mass, spring, resistance);
+        node.modes = 1;
         node
     }
 
@@ -201,6 +281,7 @@ impl ModalNode {
         let d = mass / (k * k) + spring / 2.0 + resistance / (2.0 * k);
         self.mass[i] = mass;
         self.spring[i] = spring;
+        self.resistance[i] = resistance;
         self.inv_d[i] = 1.0 / d;
         self.c1[i] = 2.0 * mass / (k * k);
         self.c2[i] = mass / (k * k) + spring / 2.0 - resistance / (2.0 * k);
@@ -237,11 +318,22 @@ impl ModalNode {
     /// Takes `new`'s coefficients (a Coupling change) and keeps this node's
     /// motion: a lumped oscillator's state stays meaningful under new
     /// mass, spring and damping.
+    /// Slots map by role (mode i to mode i, broadband to broadband), so a
+    /// blend that adds a filler slot keeps every displacement where it
+    /// was; a new slot starts at rest.
     pub fn rebuild_keeping_state(&mut self, new: ModalNode) {
         let old = *self;
         *self = new;
-        self.q = old.q;
-        self.q_prev = old.q_prev;
+        self.q = [0.0; NODE_SLOTS];
+        self.q_prev = [0.0; NODE_SLOTS];
+        for i in 0..self.modes.min(old.modes) {
+            self.q[i] = old.q[i];
+            self.q_prev[i] = old.q_prev[i];
+        }
+        if self.broadband && old.broadband {
+            self.q[self.modes] = old.q[old.modes];
+            self.q_prev[self.modes] = old.q_prev[old.modes];
+        }
         self.u = old.u;
         self.u_prev = old.u_prev;
         self.velocity = old.velocity;

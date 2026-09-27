@@ -1,0 +1,176 @@
+//! The cabinet through the instrument (plan 7, test 12's instrument
+//! half): every Shape plays the Init note at the Init level, the Shape
+//! pill really changes the body (its air mode, its strings' stiffness
+//! slope), and moving any cabinet control under a ringing note never
+//! clicks.
+
+mod common;
+
+use physmod_core::bridge::Template;
+use physmod_core::instrument::Instrument;
+use physmod_core::params;
+
+const FS: f64 = 48_000.0;
+const V100: f64 = 100.0 / 127.0;
+
+fn render(inst: &mut Instrument, samples: usize) -> Vec<f32> {
+    let (mut l, mut r) = (vec![0.0f32; samples], vec![0.0f32; samples]);
+    for (cl, cr) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+        inst.process(cl, cr);
+    }
+    l
+}
+
+fn peak_db(x: &[f32]) -> f64 {
+    20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
+}
+
+fn shaped(shape: f64, exciter: f64) -> Instrument {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SHAPE, shape);
+    inst.set_param_now(params::EXCITER, exciter);
+    inst.activate(FS, 256);
+    inst
+}
+
+/// Each Shape's per-template trim puts the Init A3 (pick, v100) at the
+/// Init level, -12 dBFS peak within 1.5 dB (plan 18), on both tiers.
+#[test]
+fn every_shape_plays_the_init_note_at_the_init_level() {
+    for tier in [0.0, 1.0] {
+        for shape in 0..3 {
+            let mut inst = shaped(shape as f64, 0.0);
+            inst.set_param_now(params::TIER, tier);
+            inst.note_on(57, V100, 0);
+            let out = render(&mut inst, 48_000);
+            let peak = peak_db(&out);
+            let lufs = common::loudness(&out[..19_200]);
+            println!(
+                "{} tier {tier}: A3 v100 peak {peak:.1} dBFS, loudness {lufs:.1} LUFS",
+                params::SHAPE_LABELS[shape]
+            );
+            assert!((peak + 12.0).abs() <= 1.5, "{shape}: {peak}");
+        }
+    }
+}
+
+/// Third-octave band levels (dB) of `x`, 80 Hz to 2.5 kHz.
+fn third_octaves(x: &[f32]) -> Vec<f64> {
+    let n = 32_768;
+    let mut re: Vec<f32> = x[..n].to_vec();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    (0..16)
+        .map(|b| {
+            let centre = 80.0 * 2f64.powf(b as f64 / 3.0);
+            let (lo, hi) = (centre / 2f64.powf(1.0 / 6.0), centre * 2f64.powf(1.0 / 6.0));
+            let p: f64 = (1..n / 2)
+                .filter(|&k| (lo..hi).contains(&(k as f64 * FS / n as f64)))
+                .map(|k| (re[k] as f64).powi(2) + (im[k] as f64).powi(2))
+                .sum();
+            10.0 * p.max(1e-30).log10()
+        })
+        .collect()
+}
+
+/// The Shape pill changes the instrument: the same hammered A3 sounds
+/// through a different body (third-octave levels 80 Hz - 2.5 kHz differ
+/// by > 6 dB in some band between every pair of templates), and the
+/// strings' stiffness slope follows it (plan 19.5: steep on Upright,
+/// flat on Violin).
+#[test]
+fn the_shape_pill_switches_the_body_and_the_strings() {
+    let mut stiffness = Vec::new();
+    let mut spectra = Vec::new();
+    for shape in 0..3 {
+        let mut inst = shaped(shape as f64, 2.0);
+        let expected = [Template::Upright, Template::Rounded, Template::Violin][shape];
+        assert_eq!(inst.template(), expected);
+        stiffness.push(inst.note_spec(96, V100).0.string.stiffness);
+        inst.note_on(57, V100, 0);
+        spectra.push(third_octaves(&render(&mut inst, 36_000)));
+    }
+    for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+        let diff = spectra[a]
+            .iter()
+            .zip(&spectra[b])
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max);
+        println!(
+            "{} vs {}: largest third-octave difference {diff:.1} dB",
+            params::SHAPE_LABELS[a],
+            params::SHAPE_LABELS[b]
+        );
+        assert!(diff > 6.0, "{a} vs {b}: {diff}");
+    }
+    println!("B at C7: {stiffness:?}");
+    assert!(stiffness[0] > stiffness[1] && stiffness[1] > stiffness[2]);
+}
+
+/// Largest sample-to-sample step in `range`, relative to the largest step
+/// in the +-10 ms around it (dB): a click stands out of the signal's own
+/// motion.
+fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
+    let d: Vec<f64> = y.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
+    let win = (0.01 * FS) as usize;
+    let mut worst = f64::MIN;
+    for n in range {
+        let around = d[n - win..n - 1]
+            .iter()
+            .chain(d[n + 2..n + win].iter())
+            .fold(0.0f64, |m, v| m.max(*v));
+        if around > 1e-7 {
+            worst = worst.max(20.0 * (d[n] / around).log10());
+        }
+    }
+    worst
+}
+
+/// Test 12's "no click": under a held note (a hammered A2 at Damping
+/// 30 s, so the body and the string both ring), jumping each cabinet
+/// control across its range in one step — the Shape through all three
+/// templates, Size 1 -> 3 -> 0.3 m, Thickness, the Material corners, the
+/// holes and the Bridge mobility — steps no sample more than 6 dB above
+/// the local envelope, and the energy guard never trips.
+#[test]
+fn cabinet_moves_under_a_ringing_note_never_click() {
+    let moves: &[(&str, u32, &[f64])] = &[
+        ("Shape", params::SHAPE, &[0.0, 2.0, 1.0]),
+        ("Size", params::SIZE, &[3.0, 0.3, 1.0]),
+        ("Thickness", params::THICKNESS, &[12.0, 1.5, 3.0]),
+        ("Material x", params::MATERIAL_X, &[1.0, 0.0]),
+        ("Material y", params::MATERIAL_Y, &[1.0, 0.0]),
+        ("Holes", params::HOLE_COUNT, &[3.0, 0.0]),
+        ("Hole size", params::HOLE_SIZE, &[10.0, 120.0]),
+        (
+            "Bridge mobility",
+            params::BRIDGE_MOBILITY,
+            &[4.0, 0.25, 1.0],
+        ),
+    ];
+    for tier in [0.0, 1.0] {
+        for &(name, id, values) in moves {
+            let mut inst = shaped(1.0, 2.0);
+            inst.set_param_now(params::TIER, tier);
+            inst.set_param_now(params::DAMPING, 30.0);
+            inst.set_param_now(params::MECHANICS, 0.0);
+            inst.note_on(45, V100, 0);
+            let mut out = render(&mut inst, (0.3 * FS) as usize);
+            let mut at = Vec::new();
+            for &v in values {
+                at.push(out.len());
+                inst.set_param_at(id, v, 0);
+                out.extend(render(&mut inst, (0.25 * FS) as usize));
+            }
+            assert!(out.iter().all(|v| v.is_finite()), "{name}");
+            let worst = at
+                .iter()
+                .map(|&n| worst_step_db(&out, n..n + 4_800))
+                .fold(f64::MIN, f64::max);
+            let r = inst.readouts().engine;
+            println!("{name:>16} (tier {tier}): worst step {worst:+.1} dB");
+            assert_eq!(r.runaway_voices + r.network_resets, 0, "{name}: guard");
+            assert!(worst <= 6.0, "{name} (tier {tier}) clicks: {worst:+.1} dB");
+        }
+    }
+}

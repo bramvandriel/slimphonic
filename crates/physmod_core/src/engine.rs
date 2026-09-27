@@ -451,11 +451,25 @@ struct Sympathetic {
     active: bool,
     /// Samples of fade left before it switches off (0 = not fading).
     fade: u32,
+    /// Its node's part in a bridge glide ([`Engine::set_bridge`]): from,
+    /// to, and whether it takes part (a string placed during the glide
+    /// starts on the new node).
+    slew: Option<(ModalNode, ModalNode)>,
 }
+
+/// A template or Bridge mobility change glides the nodes over this long
+/// (s): per 32-sample guard block, not in one step.
+const NODE_SLEW_S: f64 = 0.05;
 
 pub struct Engine {
     config: EngineConfig,
     k: f64,
+    /// The main node's glide: (vertical, horizontal) from and to, and the
+    /// samples done of `slew_len` (`slew_done == slew_len`: none running).
+    slew_from: [ModalNode; 2],
+    slew_to: [ModalNode; 2],
+    slew_done: usize,
+    slew_len: usize,
     vertical: ModalNode,
     horizontal: ModalNode,
     d_primary: [f64; 2],
@@ -531,10 +545,15 @@ impl Engine {
                 spec: placeholder,
                 active: false,
                 fade: 0,
+                slew: None,
             })
             .collect();
         let mut engine = Self {
             k: 1.0 / f_int,
+            slew_from: [vertical, horizontal],
+            slew_to: [vertical, horizontal],
+            slew_done: 0,
+            slew_len: 0,
             vertical,
             horizontal,
             d_primary: [theta.cos(), theta.sin()],
@@ -613,12 +632,18 @@ impl Engine {
                 sym.spec = spec;
                 sym.active = true;
                 sym.fade = 0;
+                sym.slew = None;
             }
             Some(spec) => {
                 let old = self.sympathetic[i].spec;
                 if spec.coupling != old.coupling {
                     let node = self.sympathetic_node(spec.coupling);
-                    self.sympathetic[i].node.rebuild_keeping_state(node);
+                    let sym = &mut self.sympathetic[i];
+                    match &mut sym.slew {
+                        // Mid-glide: the glide lands on the new coupling.
+                        Some((_, to)) => *to = node,
+                        None => sym.node.rebuild_keeping_state(node),
+                    }
                 }
                 let sym = &mut self.sympathetic[i];
                 if spec.string.t60 != old.string.t60
@@ -702,6 +727,77 @@ impl Engine {
 
     pub fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    /// Moves the bridge to `template`'s node at `mobility` (the Shape
+    /// pill, *Bridge mobility*): the main node and every placed
+    /// sympathetic node glide there over [`NODE_SLEW_S`], state kept
+    /// ([`ModalNode::blend`]), so a switch under a ringing note is a
+    /// glide, not a step. A move during a glide restarts it from where the
+    /// nodes are. Coupling segments keep the impedance they were placed
+    /// with (any positive impedance is a lossless line); new placements
+    /// take the new one. Never allocates.
+    pub fn set_bridge(&mut self, template: Template, mobility: f64) {
+        let mobility = mobility.max(1e-6);
+        if template == self.config.template && mobility == self.config.bridge_mobility {
+            return;
+        }
+        self.config.template = template;
+        self.config.bridge_mobility = mobility;
+        let c = self.config;
+        let spec = template.node_spec();
+        let f_int = c.sample_rate;
+        self.slew_from = [self.vertical, self.horizontal];
+        self.slew_to = [
+            ModalNode::from_spec(&spec, &c.scale, mobility, 1.0, f_int),
+            ModalNode::from_spec(&spec, &c.scale, mobility, c.polarisation_stiffness, f_int),
+        ];
+        for i in 0..SYMPATHETIC_SLOTS {
+            if self.sympathetic[i].active {
+                let to = self.sympathetic_node(self.sympathetic[i].spec.coupling);
+                let sym = &mut self.sympathetic[i];
+                sym.slew = Some((sym.node, to));
+            }
+        }
+        self.slew_done = 0;
+        self.slew_len = ((NODE_SLEW_S * f_int) as usize).max(GUARD_BLOCK);
+    }
+
+    /// Whether a bridge glide is running.
+    pub fn bridge_gliding(&self) -> bool {
+        self.slew_done < self.slew_len
+    }
+
+    /// Finishes a running bridge glide at once (nothing is sounding to
+    /// glide under: the instrument's snap after a reset or on waking).
+    pub fn land_bridge(&mut self) {
+        if self.slew_done < self.slew_len {
+            self.advance_slew(self.slew_len);
+        }
+    }
+
+    /// One guard block of the bridge glide: every node steps to its blend
+    /// at the smoothstep of the glide's progress.
+    fn advance_slew(&mut self, samples: usize) {
+        self.slew_done = (self.slew_done + samples).min(self.slew_len);
+        let x = self.slew_done as f64 / self.slew_len as f64;
+        let t = x * x * (3.0 - 2.0 * x);
+        let [v0, h0] = self.slew_from;
+        let [v1, h1] = self.slew_to;
+        self.vertical
+            .rebuild_keeping_state(ModalNode::blend(&v0, &v1, t));
+        self.horizontal
+            .rebuild_keeping_state(ModalNode::blend(&h0, &h1, t));
+        let done = self.slew_done >= self.slew_len;
+        for sym in self.sympathetic.iter_mut() {
+            if let Some((from, to)) = sym.slew {
+                sym.node
+                    .rebuild_keeping_state(ModalNode::blend(&from, &to, t));
+                if done {
+                    sym.slew = None;
+                }
+            }
+        }
     }
 
     /// Starts a note on the first free voice slot. A note asked for on
@@ -1267,10 +1363,18 @@ impl Engine {
         for v in 0..MAX_VOICES {
             self.kill_voice(v);
         }
+        // A bridge glide lands at once: nothing rings to glide under.
+        if self.slew_done < self.slew_len {
+            self.slew_done = self.slew_len;
+            [self.vertical, self.horizontal] = self.slew_to;
+        }
         self.vertical.reset();
         self.horizontal.reset();
         let f_int = self.config.sample_rate;
         for sym in self.sympathetic.iter_mut() {
+            if let Some((_, to)) = sym.slew.take() {
+                sym.node = to;
+            }
             if sym.fade > 0 {
                 sym.active = false;
                 sym.fade = 0;
@@ -1513,6 +1617,9 @@ impl Engine {
         if self.guard_phase >= GUARD_BLOCK {
             self.guard_phase = 0;
             self.check_guards();
+            if self.slew_done < self.slew_len {
+                self.advance_slew(GUARD_BLOCK);
+            }
         }
 
         StepOut {

@@ -243,6 +243,43 @@ pub const VOICE_MODE_LABELS: &[&str] = &["Poly", "Strings"];
 /// *Key spread* (plan 19.13, cabinet Workshop): each note sits this far
 /// along the bridge per semitone from A4 (cm): bass left, treble right.
 pub const KEY_SPREAD: u32 = CABINET + 4;
+/// The cabinet (plan 7, 13): the *Shape* template, *Size* (the plate's
+/// length, m), *Thickness* (mm), the *Material* pad (x: Spruce toward
+/// Cedar, y: Spruce toward Maple; Mahogany in the far corner), the hole
+/// count (a pill) and *Hole size* (diameter, mm), and in the Workshop
+/// *Bridge mobility* (every bridge impedance divided by it).
+pub const SHAPE: u32 = CABINET + 5;
+pub const SHAPE_LABELS: &[&str] = &["Upright", "Rounded", "Violin"];
+pub const SIZE: u32 = CABINET + 6;
+pub const THICKNESS: u32 = CABINET + 7;
+pub const MATERIAL_X: u32 = CABINET + 8;
+pub const MATERIAL_Y: u32 = CABINET + 9;
+pub const HOLE_COUNT: u32 = CABINET + 10;
+pub const HOLE_COUNT_LABELS: &[&str] = &["1", "2", "3", "6"];
+pub const HOLE_SIZE: u32 = CABINET + 11;
+pub const BRIDGE_MOBILITY: u32 = CABINET + 12;
+
+/// The cabinet template the Shape pill names.
+pub fn template(values: &ParamValues) -> crate::bridge::Template {
+    use crate::bridge::Template;
+    match values.get(SHAPE).round() as i64 {
+        0 => Template::Upright,
+        2 => Template::Violin,
+        _ => Template::Rounded,
+    }
+}
+
+/// The body shape the cabinet knobs ask for, in SI units.
+pub fn body_shape(values: &ParamValues) -> crate::body::Shape {
+    let holes = crate::body::HOLE_COUNTS[(values.get(HOLE_COUNT).round() as usize).min(3)];
+    crate::body::Shape::new(
+        values.get(SIZE),
+        values.get(THICKNESS) * 1e-3,
+        [values.get(MATERIAL_X), values.get(MATERIAL_Y)],
+        holes,
+        values.get(HOLE_SIZE) * 1e-3,
+    )
+}
 
 /// *Age* (plan 4.6): old strings — unison drift, dull and short-lived
 /// strings, false beats. The string half; the body half is phase 4.
@@ -558,6 +595,21 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(SEEK, "Seek", (0.0, 40.0), 15.0, "ct", false),
     ParamSpec::choice(BG_RANGE, "Background range", BG_RANGE_LABELS, 0.0),
     ParamSpec::knob(BG_AMOUNT, "Background amount", (0.0, 1.0), 0.5, "", false),
+    ParamSpec::choice(SHAPE, "Shape", SHAPE_LABELS, 1.0),
+    ParamSpec::knob(SIZE, "Size", (0.3, 3.0), 1.0, "m", true),
+    ParamSpec::knob(THICKNESS, "Thickness", (1.5, 12.0), 3.0, "mm", true),
+    ParamSpec::knob(MATERIAL_X, "Material x", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::knob(MATERIAL_Y, "Material y", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::choice(HOLE_COUNT, "Holes", HOLE_COUNT_LABELS, 0.0),
+    ParamSpec::knob(HOLE_SIZE, "Hole size", (10.0, 120.0), 100.0, "mm", true),
+    ParamSpec::knob(
+        BRIDGE_MOBILITY,
+        "Bridge mobility",
+        (0.25, 4.0),
+        1.0,
+        "x",
+        true,
+    ),
     ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
     ParamSpec::knob(
         BG_DAMPING,

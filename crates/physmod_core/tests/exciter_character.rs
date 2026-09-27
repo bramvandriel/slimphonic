@@ -9,7 +9,7 @@
 //! same two pitches louder than an A4's own fundamental; at the bridge
 //! the exciters differed (hammer rise 1 ms vs pick 3-4 ms, centroids
 //! 320-900 Hz), after the body every onset was a ~15 ms rise at 200-300
-//! Hz. See `modal_bank::rounded_body` and `mics::DIRECT_GAIN_DB`.
+//! Hz. See `body.rs` (the Rounded template) and `mics::DIRECT_GAIN_DB`.
 
 use physmod_core::instrument::Instrument;
 use physmod_core::params;

@@ -60,6 +60,16 @@ pub const BACKGROUND_MODE_NS: f64 = 1.36;
 /// its share of the string's powf.
 pub const BACKGROUND_RETUNE_NS: f64 = 40.0;
 
+/// Retuning the body's 32 modes (a Size, Thickness, Material or Holes
+/// glide: once per 32-sample sub-block while it moves), and one more body
+/// bank per sample while a Shape switch crossfades. Measured 2026-09-27 by
+/// `tests/bench.rs` (`bench_body`), power-saver profile, the fastest of
+/// four runs (cpu0 ~1.1 GHz; the others read 2.4-2.7x slower as the clock
+/// fell): retune 1503 ns, a whole body tick (bank, shelf, leak) 41.8 ns.
+/// Unit 6 re-measures the table in one process.
+pub const BODY_RETUNE_NS: f64 = 1_500.0;
+pub const BODY_BANK_NS: f64 = 42.0;
+
 /// A budget given at 48 kHz, per host sample at `sample_rate` (the same
 /// share of a core at any rate: fewer nanoseconds per sample as the rate
 /// rises).

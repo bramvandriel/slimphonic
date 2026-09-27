@@ -13,6 +13,7 @@
 
 pub mod analysis;
 pub mod background;
+pub mod body;
 pub mod bridge;
 pub mod cost;
 pub mod defaults;

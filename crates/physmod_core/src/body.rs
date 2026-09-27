@@ -1,0 +1,978 @@
+//! The cabinet's modal body (plan 7): the three shape templates, the
+//! continuous parameters that move their modes, and [`Body`], the one-way
+//! modal bank the instrument drives with the main node's force.
+//!
+//! Units and model. Each template is a list of modes (f_i, Q_i, p_i, q_i,
+//! kind) authored at the default Size (1.0 m) and Thickness (3 mm). A
+//! plate mode's shape is phi_i(x, y) = sin(pi p_i x) sin(pi q_i y) on the
+//! unit square; its modal mass is the usual quarter plate mass m = rho A
+//! t / 4 with A = 0.45 Size^2 (m^2) and rho that of spruce (kg/m^3). A
+//! force F (N) at the bridge point enters mode i as F phi_i(bridge) / m
+//! (the bank's `drive`, 1/kg), so the bank's state is modal velocity in
+//! m/s and the displacement read at (x, y), sum phi_i(x, y) q_i, is in
+//! metres. The radiated signal is a weighted sum of modal velocities:
+//! odd-odd modes breathe (a net volume change) and radiate far better
+//! than the others. That weight is a voicing rule, not a radiation
+//! integral, and it ignores the plate's area on purpose so Size moves the
+//! modes without moving the level (a bigger radiator would be ~+12 dB per
+//! doubling otherwise).
+//!
+//! Passivity. The body is one-way: it listens to the main node's force
+//! but loads nothing back into the string network, so it can never add
+//! energy to the strings; each mode is a damped resonator (radius < 1).
+//! Rattles and creak (unit 3) react into the body only.
+//!
+//! Parameter moves never click: Size, Thickness, Material and Holes are
+//! smoothed per sub-block and retune each mode in place (a phasor keeps
+//! its state under a new rotation), and a template switch crossfades from
+//! the old bank, still driven and ringing, to the new one over 50 ms.
+
+use std::f64::consts::PI;
+
+use crate::bridge::Template;
+use crate::mics::SPEED_OF_SOUND;
+use crate::modal_bank::{ModalBank, ModeSpec, MAX_MODES};
+
+/// The Size (plate length, m) and Thickness (m) every template's modes
+/// are authored at: the knobs' defaults.
+pub const DEFAULT_SIZE_M: f64 = 1.0;
+pub const DEFAULT_THICKNESS_M: f64 = 0.003;
+/// Spruce, kg/m^3: the modal mass. Material is voicing and leaves it (a
+/// denser top would also be a quieter one, and the pad is not a level
+/// control).
+const WOOD_DENSITY: f64 = 450.0;
+/// Plate area per Size^2 (plan 7: A = 0.45 Size^2).
+const AREA_PER_SIZE2: f64 = 0.45;
+/// Hole end correction: L_eff = t + 1.7 r (a flanged hole, both ends).
+const END_CORRECTION: f64 = 1.7;
+/// How strongly the top drives the air mode, as a mode shape value: the
+/// top's net volume motion under the bridge, of which the air cavity sees
+/// about this share (the phase-1 body's value, kept so Init sounds as it
+/// did).
+const AIR_DRIVE: f64 = 0.6;
+/// A bridge-hill mode (Violin) radiates like a mid-order plate mode.
+const BRIDGE_LISTEN: f64 = 0.25;
+/// The hole-count pill's values (plan 13).
+pub const HOLE_COUNTS: [usize; 4] = [1, 2, 3, 6];
+/// Upright (no air mode): the holes set how much of the mechanics and
+/// direct sends leaks out, -12 dB at one 10 mm hole to 0 dB at six
+/// 120 mm (plan 7), log-linear in total hole area between.
+const LEAK_MIN_DB: f64 = -12.0;
+const LEAK_AREA_RANGE_M2: (f64, f64) = (PI * 0.005 * 0.005, 6.0 * PI * 0.06 * 0.06);
+/// Body trims (dB) that put the Init A3 at v100 at the Init level on each
+/// template (Rounded is the reference, 0 dB). Measured by
+/// `tests/cabinet.rs` (`every_shape_plays_the_init_note_at_the_init_level`)
+/// with no trim: Upright -11.0 dBFS, Rounded -12.2, Violin -18.2 (the
+/// violin radiates weakly below its A0 at ~266 Hz, under A3's 220 Hz).
+const UPRIGHT_TRIM_DB: f64 = -1.0;
+const VIOLIN_TRIM_DB: f64 = 6.0;
+/// A template switch crossfades over this long (s).
+const TEMPLATE_FADE_S: f64 = 0.05;
+/// Material's HF shelf corner (plan 7), Hz; kept under 0.4 f_s.
+const SHELF_HZ: f64 = 5_000.0;
+/// The direct-send leak follows its target over this time constant (s).
+const LEAK_SMOOTHING_S: f64 = 0.02;
+
+/// What kind of mode a template entry is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeKind {
+    /// A plate mode: moves with Size, Thickness and Material, shaped by
+    /// (p, q).
+    Plate,
+    /// The Helmholtz air mode: set by the holes and the cavity volume.
+    Air,
+    /// The Violin's bridge hill: the bridge rocking on its feet, a
+    /// resonance of the bridge itself, so the plate's knobs leave it.
+    Bridge,
+}
+
+/// One authored mode at the default Size and Thickness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemplateMode {
+    pub freq_hz: f64,
+    pub q: f64,
+    pub px: u32,
+    pub py: u32,
+    pub kind: ModeKind,
+}
+
+impl TemplateMode {
+    const EMPTY: Self = Self {
+        freq_hz: 0.0,
+        q: 1.0,
+        px: 1,
+        py: 1,
+        kind: ModeKind::Plate,
+    };
+
+    /// The mode shape at (x, y) on the unit plate; the air and bridge
+    /// modes move no plate point (0).
+    pub fn shape(&self, x: f64, y: f64) -> f64 {
+        match self.kind {
+            ModeKind::Plate => (PI * self.px as f64 * x).sin() * (PI * self.py as f64 * y).sin(),
+            ModeKind::Air | ModeKind::Bridge => 0.0,
+        }
+    }
+
+    /// Radiation weight: odd-odd modes breathe, 1 / (p q); the rest 0.3
+    /// of that.
+    fn listen(&self) -> f64 {
+        let (p, q) = (self.px, self.py);
+        let breathes = p % 2 == 1 && q % 2 == 1;
+        let weight = if breathes { 1.0 } else { 0.3 };
+        weight / (p * q) as f64
+    }
+}
+
+/// The air mode's calibration (plan 7): the template's A0 at the default
+/// Size with its own nominal holes fixes the cavity volume V; V then
+/// scales with Size^3.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AirCalibration {
+    pub a0_hz: f64,
+    pub holes: usize,
+    pub diameter_m: f64,
+}
+
+/// A shape template: its modes, where the bridge drives the plate, its
+/// air calibration (none on Upright) and a level trim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemplateSpec {
+    pub modes: [TemplateMode; MAX_MODES],
+    pub count: usize,
+    /// Bridge (drive) point on the unit plate.
+    pub bridge: (f64, f64),
+    pub air: Option<AirCalibration>,
+    /// Output trim (dB) that puts the Init A3 at v100 at the same level
+    /// on every template (`tests/cabinet.rs`).
+    pub trim_db: f64,
+}
+
+impl TemplateSpec {
+    pub fn modes(&self) -> &[TemplateMode] {
+        &self.modes[..self.count]
+    }
+}
+
+/// Plate-law frequencies f ~ p^2 / a^2 + q^2 / b^2, sorted, with (p, q).
+fn plate_law(a: f64, b: f64, max_p: u32, max_q: u32) -> Vec<(f64, u32, u32)> {
+    let mut modes: Vec<(f64, u32, u32)> = (1..=max_p)
+        .flat_map(|p| (1..=max_q).map(move |q| (p, q)))
+        .map(|(p, q)| {
+            let (pf, qf) = (p as f64, q as f64);
+            (pf * pf / (a * a) + qf * qf / (b * b), p, q)
+        })
+        .collect();
+    modes.sort_by(|x, y| x.0.total_cmp(&y.0));
+    modes
+}
+
+/// Builds a spec from authored modes (they fill the first slots).
+fn spec_from(
+    authored: &[TemplateMode],
+    bridge: (f64, f64),
+    air: Option<AirCalibration>,
+    trim_db: f64,
+) -> TemplateSpec {
+    let mut modes = [TemplateMode::EMPTY; MAX_MODES];
+    for (slot, m) in modes.iter_mut().zip(authored) {
+        *slot = *m;
+    }
+    TemplateSpec {
+        modes,
+        count: authored.len().min(MAX_MODES),
+        bridge,
+        air,
+        trim_db,
+    }
+}
+
+fn plate(freq_hz: f64, q: f64, px: u32, py: u32) -> TemplateMode {
+    TemplateMode {
+        freq_hz,
+        q,
+        px,
+        py,
+        kind: ModeKind::Plate,
+    }
+}
+
+/// *Rounded* (grand / guitar), the phase-1 body kept as it was: the
+/// research file's guitar signature modes as authored — air 110 Hz, the
+/// top (1,1) at 190 Hz, the cross dipole (2,1) at 300 Hz, the long dipole
+/// (1,2) at 400 Hz (a braced top is not a plain rectangular plate, whose
+/// law would put those two at 400 and 550 Hz) — and above them a dense
+/// set on the plate law of a 0.5 x 0.38 top, scaled so its (2,2) lands at
+/// 600 Hz, from 450 Hz up. The bridge sits just off the centre line (x
+/// 0.45, y 0.3) so the dipoles are excited, weakly.
+///
+/// The air and (1,1) modes ring at Q 12 and 15, not the 20-25 of the
+/// dense set: every onset's net impulse rings them, the same two pitches
+/// under every note, and at the higher Q that wooden "tok" rang ~50 ms
+/// and out-shouted an A4's own fundamental by 4-12 dB in its first
+/// 150 ms, so every exciter sounded like a hammer on a box (Bram #3,
+/// `tests/exciter_character.rs`).
+fn rounded() -> TemplateSpec {
+    const AIR_Q: f64 = 12.0;
+    const TOP_Q: f64 = 15.0;
+    const SIGNATURE: [(f64, u32, u32); 3] = [(190.0, 1, 1), (300.0, 2, 1), (400.0, 1, 2)];
+    let law = plate_law(0.5, 0.38, 8, 8);
+    let scale = 600.0 / (4.0 / 0.25 + 4.0 / (0.38 * 0.38));
+    let dense = law
+        .into_iter()
+        .filter(|&(_, p, q)| p + q > 3)
+        .map(|(f, p, q)| (scale * f, p, q))
+        .filter(|&(f, _, _)| f > 450.0);
+    let mut modes = vec![TemplateMode {
+        freq_hz: 110.0,
+        q: AIR_Q,
+        px: 1,
+        py: 1,
+        kind: ModeKind::Air,
+    }];
+    for (i, (f, p, q)) in SIGNATURE
+        .into_iter()
+        .chain(dense)
+        .take(MAX_MODES - 1)
+        .enumerate()
+    {
+        // Q falls from ~25 at the bottom to ~15 in the dense set.
+        let q_factor = if i == 0 {
+            TOP_Q
+        } else {
+            25.0 - 10.0 * (i as f64 / (MAX_MODES - 2) as f64)
+        };
+        modes.push(plate(f, q_factor, p, q));
+    }
+    spec_from(
+        &modes,
+        (0.45, 0.3),
+        Some(AirCalibration {
+            a0_hz: 110.0,
+            holes: 1,
+            diameter_m: 0.1,
+        }),
+        0.0,
+    )
+}
+
+/// *Upright* (a square ribbed soundboard): a dense plate set from 60 Hz,
+/// Q 15 falling to 8, no air mode (plan 7). A ribbed board is strongly
+/// orthotropic (spruce along the grain ~10-20x stiffer than across, ribs
+/// across the grain), which a rectangular plate law reproduces with an
+/// effective aspect ratio: 0.25 is the aspect whose mode count gives the
+/// plan's ~22 Hz average spacing below 1 kHz, (1,1) scaled to 60 Hz. The
+/// bridge drives the board left of centre (x 0.35), where the long bass
+/// bridge sits, so the low modes are weighted toward the bass side.
+fn upright() -> TemplateSpec {
+    const ASPECT: f64 = 0.25;
+    let law = plate_law(1.0, ASPECT, 24, 6);
+    let scale = 60.0 / law[0].0;
+    let n = MAX_MODES as f64 - 1.0;
+    let modes: Vec<TemplateMode> = law
+        .into_iter()
+        .take(MAX_MODES)
+        .enumerate()
+        .map(|(i, (f, p, q))| plate(scale * f, 15.0 - 7.0 * i as f64 / n, p, q))
+        .collect();
+    spec_from(&modes, (0.35, 0.45), None, UPRIGHT_TRIM_DB)
+}
+
+/// *Violin*: the signature modes as the research file lists them — A0
+/// ~275 Hz (air), CBR ~407 (a centre-bout rotation, a (2,1)-like shape
+/// and a poor radiator), B1- ~462 and B1+ ~551 (the two corpus bending
+/// modes, top- and back-dominated (1,1) shapes, both strong radiators),
+/// C4 ~700 (odd-odd, (1,3)); a dense set on the plate law of a 0.36 x
+/// 0.2 top from 800 Hz; and the three-mode bridge hill around 2.3 kHz
+/// (the bridge's own rocking, overlapping at Q 15 into one broad lift).
+/// Q 15-30 (plan 7). Bridge at the body's middle, on the bass-bar side
+/// (x 0.45, y 0.4). Default holes: two f-holes, 55 mm equivalent each.
+fn violin() -> TemplateSpec {
+    let air = TemplateMode {
+        freq_hz: 275.0,
+        q: 15.0,
+        px: 1,
+        py: 1,
+        kind: ModeKind::Air,
+    };
+    let signature = [
+        plate(407.0, 25.0, 2, 1),
+        plate(462.0, 30.0, 1, 1),
+        plate(551.0, 30.0, 1, 1),
+        plate(700.0, 25.0, 1, 3),
+    ];
+    let hill = [2_100.0, 2_350.0, 2_600.0].map(|f| TemplateMode {
+        freq_hz: f,
+        q: 15.0,
+        px: 1,
+        py: 1,
+        kind: ModeKind::Bridge,
+    });
+    let dense_count = MAX_MODES - 1 - signature.len() - hill.len();
+    let law = plate_law(0.36, 0.2, 10, 10);
+    // The law's (2,2) at 1.1 kHz puts the set's first modes just above C4.
+    let scale = 1_100.0 / (4.0 / (0.36 * 0.36) + 4.0 / 0.04);
+    let dense: Vec<(f64, u32, u32)> = law
+        .into_iter()
+        .map(|(f, p, q)| (scale * f, p, q))
+        .filter(|&(f, _, _)| f > 800.0)
+        .take(dense_count)
+        .collect();
+    let mut modes = vec![air];
+    modes.extend(signature);
+    let span = (dense.len().max(2) - 1) as f64;
+    modes.extend(
+        dense
+            .iter()
+            .enumerate()
+            .map(|(i, &(f, p, q))| plate(f, 30.0 - 15.0 * i as f64 / span, p, q)),
+    );
+    modes.extend(hill);
+    spec_from(
+        &modes,
+        (0.45, 0.4),
+        Some(AirCalibration {
+            a0_hz: 275.0,
+            holes: 2,
+            diameter_m: 0.055,
+        }),
+        VIOLIN_TRIM_DB,
+    )
+}
+
+/// A template's spec (allocates: build once, outside the audio path).
+pub fn template_spec(template: Template) -> TemplateSpec {
+    match template {
+        Template::Upright => upright(),
+        Template::Rounded => rounded(),
+        Template::Violin => violin(),
+    }
+}
+
+/// The Material pad's voicing (plan 7: **voicing, not physics**): a Q
+/// multiplier, a plate-frequency factor (~sqrt(E / rho) ratios) and an HF
+/// shelf (dB above 5 kHz), bilinear between the four corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    pub q: f64,
+    pub freq: f64,
+    pub shelf_db: f64,
+}
+
+/// Corners: Spruce (0, 0), Cedar (1, 0), Maple (0, 1), Mahogany (1, 1).
+const MATERIALS: [Material; 4] = [
+    Material {
+        q: 1.0,
+        freq: 1.0,
+        shelf_db: 1.0,
+    },
+    Material {
+        q: 0.8,
+        freq: 0.95,
+        shelf_db: -1.5,
+    },
+    Material {
+        q: 0.85,
+        freq: 0.8,
+        shelf_db: 0.0,
+    },
+    Material {
+        q: 0.7,
+        freq: 0.85,
+        shelf_db: -3.0,
+    },
+];
+
+/// The Material pad at (x, y), each in 0..1.
+pub fn material(pad: [f64; 2]) -> Material {
+    let (x, y) = (pad[0].clamp(0.0, 1.0), pad[1].clamp(0.0, 1.0));
+    let w = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
+    let mix = |f: fn(&Material) -> f64| MATERIALS.iter().zip(w).map(|(m, w)| w * f(m)).sum();
+    Material {
+        q: mix(|m| m.q),
+        freq: mix(|m| m.freq),
+        shelf_db: mix(|m| m.shelf_db),
+    }
+}
+
+/// The body's continuous parameters, in SI units. Holes are carried as
+/// total area and total perimeter (what the physics uses), so a hole-count
+/// change is as smooth as a diameter change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub size_m: f64,
+    pub thickness_m: f64,
+    /// The Material pad, (x, y) in 0..1.
+    pub material: [f64; 2],
+    /// Total hole area (m^2) and perimeter (m).
+    pub hole_area_m2: f64,
+    pub hole_perimeter_m: f64,
+}
+
+impl Shape {
+    /// `holes` round holes of `diameter_m` each.
+    pub fn new(
+        size_m: f64,
+        thickness_m: f64,
+        material: [f64; 2],
+        holes: usize,
+        diameter_m: f64,
+    ) -> Self {
+        let n = holes.max(1) as f64;
+        Self {
+            size_m,
+            thickness_m,
+            material,
+            hole_area_m2: n * PI * diameter_m * diameter_m / 4.0,
+            hole_perimeter_m: n * PI * diameter_m,
+        }
+    }
+
+    /// Radius of one hole (m): r = 2 S / P for any number of equal holes.
+    fn hole_radius(&self) -> f64 {
+        2.0 * self.hole_area_m2 / self.hole_perimeter_m.max(1e-9)
+    }
+
+    /// Modal mass (kg): rho A t / 4.
+    pub fn modal_mass(&self) -> f64 {
+        WOOD_DENSITY * AREA_PER_SIZE2 * self.size_m * self.size_m * self.thickness_m / 4.0
+    }
+
+    /// The hole's effective neck length (m), L_eff = t + 1.7 r.
+    fn neck_length(&self) -> f64 {
+        self.thickness_m + END_CORRECTION * self.hole_radius()
+    }
+}
+
+impl Default for Shape {
+    /// The Init body: 1 m, 3 mm, Spruce, one 100 mm hole.
+    fn default() -> Self {
+        Self::new(DEFAULT_SIZE_M, DEFAULT_THICKNESS_M, [0.0, 0.0], 1, 0.1)
+    }
+}
+
+/// The air mode's frequency (Hz) on `spec` with `shape`, if it has one:
+/// f = (c / 2 pi) sqrt(S / (V L_eff)), with V calibrated so the template's
+/// nominal holes at the default Size give its A0, then V ~ Size^3.
+pub fn air_frequency(spec: &TemplateSpec, shape: &Shape) -> Option<f64> {
+    let cal = spec.air?;
+    let nominal = Shape::new(
+        DEFAULT_SIZE_M,
+        DEFAULT_THICKNESS_M,
+        [0.0, 0.0],
+        cal.holes,
+        cal.diameter_m,
+    );
+    let k0 = 2.0 * PI * cal.a0_hz / SPEED_OF_SOUND;
+    let v0 = nominal.hole_area_m2 / (nominal.neck_length() * k0 * k0);
+    let v = v0 * (shape.size_m / DEFAULT_SIZE_M).powi(3);
+    Some(SPEED_OF_SOUND / (2.0 * PI) * (shape.hole_area_m2 / (v * shape.neck_length())).sqrt())
+}
+
+/// The air mode's radiation weight: total hole perimeter re the
+/// template's nominal holes (plan 7, after MIT's hole-radiation note).
+fn air_listen(spec: &TemplateSpec, shape: &Shape) -> f64 {
+    spec.air.map_or(0.0, |cal| {
+        shape.hole_perimeter_m / (cal.holes as f64 * PI * cal.diameter_m)
+    })
+}
+
+/// The mechanics/direct leak through the holes (linear gain): Upright
+/// only, 1 elsewhere (the air mode is the holes' voice there).
+pub fn direct_leak(template: Template, shape: &Shape) -> f64 {
+    if template != Template::Upright {
+        return 1.0;
+    }
+    let (lo, hi) = LEAK_AREA_RANGE_M2;
+    let t = ((shape.hole_area_m2 / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
+    10f64.powf(LEAK_MIN_DB * (1.0 - t) / 20.0)
+}
+
+/// Every mode of `spec` under `shape`, as the bank runs them.
+pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
+    let mass = shape.modal_mass();
+    let mat = material(shape.material);
+    // Plan 7: plate modes x (L0 / L)^2 (Size), x t / t0 (Thickness), x
+    // the Material factor. With the modal mass ~ L^2 t, a mode's velocity
+    // mobility at resonance, 2 Q phi / (m omega), is then Size-invariant
+    // and falls as (t0 / t)^2 — the plan's Thickness law, by construction.
+    let plate = (DEFAULT_SIZE_M / shape.size_m).powi(2) * shape.thickness_m / DEFAULT_THICKNESS_M
+        * mat.freq;
+    let default_mass = Shape::default().modal_mass();
+    let (bx, by) = spec.bridge;
+    let mut out = [ModeSpec {
+        freq_hz: 0.0,
+        q: 1.0,
+        drive: 0.0,
+        listen: 0.0,
+    }; MAX_MODES];
+    for (o, m) in out.iter_mut().zip(spec.modes()) {
+        *o = match m.kind {
+            ModeKind::Plate => ModeSpec {
+                freq_hz: m.freq_hz * plate,
+                q: m.q * mat.q,
+                drive: m.shape(bx, by) / mass,
+                listen: m.listen(),
+            },
+            ModeKind::Air => ModeSpec {
+                freq_hz: air_frequency(spec, shape).unwrap_or(m.freq_hz),
+                q: m.q,
+                drive: AIR_DRIVE / mass,
+                listen: air_listen(spec, shape),
+            },
+            // The bridge's own mass is fixed: the default plate's modal
+            // mass stands for it, so Size leaves the hill's level alone.
+            ModeKind::Bridge => ModeSpec {
+                freq_hz: m.freq_hz,
+                q: m.q * mat.q,
+                drive: 1.0 / default_mass,
+                listen: BRIDGE_LISTEN,
+            },
+        };
+    }
+    out
+}
+
+/// The instrument's body: one template's bank, the previous template's
+/// while a switch crossfades, the Material shelf and the Upright's leak.
+pub struct Body {
+    sample_rate: f64,
+    specs: [TemplateSpec; 3],
+    template: Template,
+    /// A template asked for while a switch is still fading: it starts
+    /// when that fade ends.
+    pending: Option<Template>,
+    bank: ModalBank,
+    old: ModalBank,
+    trim: f64,
+    old_trim: f64,
+    fade_left: u32,
+    fade_len: u32,
+    target: Shape,
+    current: Shape,
+    /// The last sub-block retuned the bank (pricing).
+    retuned: bool,
+    shelf_a: f64,
+    shelf_lp: f64,
+    shelf_gain: f64,
+    leak: f64,
+    leak_target: f64,
+    leak_rate: f64,
+}
+
+fn index(template: Template) -> usize {
+    template as usize
+}
+
+impl Body {
+    /// Allocates the three templates; nothing after this allocates.
+    pub fn new(sample_rate: f64, template: Template, shape: Shape) -> Self {
+        let specs = [Template::Upright, Template::Rounded, Template::Violin].map(template_spec);
+        let spec = &specs[index(template)];
+        let modes = modes_for(spec, &shape);
+        let bank = ModalBank::new(&modes[..spec.count], sample_rate);
+        let corner = SHELF_HZ.min(0.4 * sample_rate);
+        let mut body = Self {
+            sample_rate,
+            template,
+            pending: None,
+            old: bank.clone(),
+            bank,
+            trim: db_to_gain(spec.trim_db),
+            old_trim: 0.0,
+            fade_left: 0,
+            fade_len: ((TEMPLATE_FADE_S * sample_rate) as u32).max(1),
+            target: shape,
+            current: shape,
+            retuned: false,
+            shelf_a: (-2.0 * PI * corner / sample_rate).exp(),
+            shelf_lp: 0.0,
+            shelf_gain: 1.0,
+            leak: 1.0,
+            leak_target: 1.0,
+            leak_rate: 1.0 / (LEAK_SMOOTHING_S * sample_rate),
+            specs,
+        };
+        body.snap();
+        body
+    }
+
+    pub fn template(&self) -> Template {
+        self.template
+    }
+
+    pub fn spec(&self) -> &TemplateSpec {
+        &self.specs[index(self.template)]
+    }
+
+    /// Asks for `template`: it crossfades in from the next sub-block (or
+    /// after the switch still fading).
+    pub fn set_template(&mut self, template: Template) {
+        // `template` is the one sounding (or fading in): asking for it
+        // again cancels whatever was queued behind it.
+        self.pending = (template != self.template).then_some(template);
+    }
+
+    /// The shape the knobs ask for; the body glides to it per sub-block.
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.target = shape;
+    }
+
+    /// The shape the bank is tuned to now.
+    pub fn shape(&self) -> Shape {
+        self.current
+    }
+
+    /// Jumps to the targets (nothing is sounding to glide under: activate,
+    /// reset, waking from sleep).
+    pub fn snap(&mut self) {
+        if let Some(t) = self.pending.take() {
+            self.template = t;
+        }
+        self.fade_left = 0;
+        self.current = self.target;
+        let spec = self.specs[index(self.template)];
+        self.trim = db_to_gain(spec.trim_db);
+        self.bank.reset();
+        self.bank.set_count(spec.count);
+        self.retune();
+        self.old.reset();
+        self.leak = self.leak_target;
+        self.shelf_lp = 0.0;
+    }
+
+    /// One sub-block: starts a pending template switch, glides the shape
+    /// `step` of the way to its target (in log for Size, Thickness and the
+    /// holes) and retunes the bank if it moved.
+    pub fn sub_block(&mut self, step: f64) {
+        self.retuned = false;
+        if self.fade_left == 0 {
+            if let Some(t) = self.pending.take() {
+                self.start_template(t);
+            }
+        }
+        let before = self.current;
+        let log_follow = |c: &mut f64, t: f64| {
+            let next = (c.ln() + (t.ln() - c.ln()) * step).exp();
+            *c = if (next / t - 1.0).abs() < 1e-4 {
+                t
+            } else {
+                next
+            };
+        };
+        let lin_follow = |c: &mut f64, t: f64| {
+            let next = *c + (t - *c) * step;
+            *c = if (next - t).abs() < 1e-4 { t } else { next };
+        };
+        let (c, t) = (&mut self.current, self.target);
+        log_follow(&mut c.size_m, t.size_m);
+        log_follow(&mut c.thickness_m, t.thickness_m);
+        log_follow(&mut c.hole_area_m2, t.hole_area_m2);
+        log_follow(&mut c.hole_perimeter_m, t.hole_perimeter_m);
+        lin_follow(&mut c.material[0], t.material[0]);
+        lin_follow(&mut c.material[1], t.material[1]);
+        if self.current != before {
+            self.retune();
+        }
+    }
+
+    /// The last sub-block retuned the bank.
+    pub fn retuned(&self) -> bool {
+        self.retuned
+    }
+
+    /// Still gliding toward the knobs (it retunes every sub-block until
+    /// it lands).
+    pub fn is_moving(&self) -> bool {
+        self.current != self.target
+    }
+
+    fn start_template(&mut self, template: Template) {
+        std::mem::swap(&mut self.old, &mut self.bank);
+        self.old_trim = self.trim;
+        self.template = template;
+        let spec = self.specs[index(template)];
+        self.trim = db_to_gain(spec.trim_db);
+        self.bank.reset();
+        self.bank.set_count(spec.count);
+        self.retune();
+        self.fade_left = self.fade_len;
+    }
+
+    /// Retunes the running bank to the current shape, in place.
+    fn retune(&mut self) {
+        let spec = &self.specs[index(self.template)];
+        let modes = modes_for(spec, &self.current);
+        for (i, m) in modes[..spec.count].iter().enumerate() {
+            self.bank.set_mode(i, m);
+        }
+        self.shelf_gain = db_to_gain(material(self.current.material).shelf_db);
+        self.leak_target = direct_leak(self.template, &self.current);
+        self.retuned = true;
+    }
+
+    /// One sample: the force (N) at the bridge in, the radiated body
+    /// signal out (the bank's weighted modal velocity, m/s, trimmed per
+    /// template and shelved).
+    #[inline]
+    pub fn tick(&mut self, force: f64) -> f64 {
+        let mut y = self.trim * self.bank.tick(force);
+        if self.fade_left > 0 {
+            // Raised cosine: the old bank from 1 to 0 over the fade.
+            let w = 0.5 - 0.5 * (PI * self.fade_left as f64 / self.fade_len as f64).cos();
+            y = (1.0 - w) * y + w * self.old_trim * self.old.tick(force);
+            self.fade_left -= 1;
+            if self.fade_left == 0 {
+                self.old.reset();
+            }
+        }
+        self.leak += (self.leak_target - self.leak) * self.leak_rate;
+        // First-order shelf: y = LP + g (y - LP), corner 5 kHz.
+        self.shelf_lp = self.shelf_a * self.shelf_lp + (1.0 - self.shelf_a) * y;
+        self.shelf_lp + self.shelf_gain * (y - self.shelf_lp)
+    }
+
+    /// The mechanics/direct sends' leak through the holes (linear, per
+    /// sample smoothed): below 1 only on Upright.
+    pub fn direct_leak(&self) -> f64 {
+        self.leak
+    }
+
+    /// Whether a template crossfade is running.
+    pub fn is_fading(&self) -> bool {
+        self.fade_left > 0
+    }
+
+    /// The running bank (tests, displacement readouts).
+    pub fn bank(&self) -> &ModalBank {
+        &self.bank
+    }
+
+    pub fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    pub fn reset(&mut self) {
+        self.snap();
+    }
+
+    pub fn flush_denormals(&mut self) {
+        self.bank.flush_denormals();
+        self.old.flush_denormals();
+        if self.shelf_lp.abs() < 1e-30 {
+            self.shelf_lp = 0.0;
+        }
+    }
+}
+
+fn db_to_gain(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FS: f64 = 48_000.0;
+
+    fn plate_freqs(spec: &TemplateSpec, shape: &Shape) -> Vec<f64> {
+        let modes = modes_for(spec, shape);
+        spec.modes()
+            .iter()
+            .zip(modes)
+            .filter(|(m, _)| m.kind == ModeKind::Plate)
+            .map(|(_, s)| s.freq_hz)
+            .collect()
+    }
+
+    #[test]
+    fn templates_carry_their_signature_modes() {
+        let r = template_spec(Template::Rounded);
+        assert_eq!(r.count, MAX_MODES);
+        assert_eq!(r.modes[0].kind, ModeKind::Air);
+        assert_eq!(r.modes[0].freq_hz, 110.0);
+        assert_eq!(r.modes[1].freq_hz, 190.0);
+        let u = template_spec(Template::Upright);
+        assert!(u.air.is_none());
+        assert!(u.modes().iter().all(|m| m.kind == ModeKind::Plate));
+        assert!((u.modes[0].freq_hz - 60.0).abs() < 1e-9);
+        let below_1k = u.modes().iter().filter(|m| m.freq_hz < 1_000.0).count();
+        let spacing = (u.modes[below_1k - 1].freq_hz - 60.0) / (below_1k - 1) as f64;
+        println!("Upright: {below_1k} modes below 1 kHz, mean spacing {spacing:.1} Hz");
+        assert!((15.0..=30.0).contains(&spacing), "{spacing}");
+        let v = template_spec(Template::Violin);
+        let f: Vec<f64> = v.modes().iter().map(|m| m.freq_hz).collect();
+        for sig in [275.0, 407.0, 462.0, 551.0, 700.0] {
+            assert!(f.contains(&sig), "{sig}");
+        }
+        let hill = v
+            .modes()
+            .iter()
+            .filter(|m| m.kind == ModeKind::Bridge)
+            .count();
+        assert_eq!(hill, 3);
+        for spec in [&r, &u, &v] {
+            assert!(spec.modes().iter().all(|m| m.freq_hz > 0.0 && m.q >= 8.0));
+        }
+    }
+
+    /// At its defaults each template's air mode sits on its A0 (Rounded
+    /// exactly; Violin with the Init's one 100 mm hole instead of its two
+    /// 55 mm f-holes within 4 %).
+    #[test]
+    fn the_default_holes_hit_the_templates_a0() {
+        let init = Shape::default();
+        let r = air_frequency(&template_spec(Template::Rounded), &init).unwrap();
+        assert!((r - 110.0).abs() < 1e-9, "{r}");
+        let v = air_frequency(&template_spec(Template::Violin), &init).unwrap();
+        println!("Violin A0 with the Init hole: {v:.1} Hz");
+        assert!((v / 275.0 - 1.0).abs() < 0.04, "{v}");
+        let f_holes = Shape::new(1.0, 0.003, [0.0; 2], 2, 0.055);
+        let v = air_frequency(&template_spec(Template::Violin), &f_holes).unwrap();
+        assert!((v - 275.0).abs() < 1e-9);
+    }
+
+    /// Test 12 (plan 11): Size x2 quarters the plate modes; doubling the
+    /// hole count or the hole diameter raises f_air by sqrt(2) (the
+    /// latter within the end correction's thickness term, 1 %); Thickness
+    /// x2 doubles the plate modes, quarters their mobility and leaves the
+    /// air mode within the neck-length term (2 %); every running mode
+    /// stays within [20 Hz, 0.45 f_s] over the whole Size range.
+    #[test]
+    fn test_12_cabinet_maths() {
+        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+            let spec = template_spec(template);
+            let base = Shape::default();
+            let big = Shape {
+                size_m: 2.0,
+                ..base
+            };
+            for (a, b) in plate_freqs(&spec, &base)
+                .iter()
+                .zip(plate_freqs(&spec, &big))
+            {
+                assert!((a / b - 4.0).abs() < 1e-9, "{template:?}: {a} vs {b}");
+            }
+            let thick = Shape {
+                thickness_m: 0.006,
+                ..base
+            };
+            let (m0, m1) = (modes_for(&spec, &base), modes_for(&spec, &thick));
+            for (i, m) in spec.modes().iter().enumerate() {
+                if m.kind != ModeKind::Plate {
+                    continue;
+                }
+                assert!((m1[i].freq_hz / m0[i].freq_hz - 2.0).abs() < 1e-9);
+                // Velocity mobility at resonance: 2 Q drive / omega.
+                let mobility = |s: &ModeSpec| s.q * s.drive / s.freq_hz;
+                if m0[i].drive.abs() > 1e-9 {
+                    let ratio = mobility(&m0[i]) / mobility(&m1[i]);
+                    assert!((ratio - 4.0).abs() < 1e-9, "{template:?} mode {i}: {ratio}");
+                }
+            }
+            if let Some(f) = air_frequency(&spec, &base) {
+                let t = air_frequency(&spec, &thick).unwrap();
+                assert!((t / f - 1.0).abs() < 0.02, "thickness moved the air mode");
+                let count = Shape::new(1.0, 0.003, [0.0; 2], 2, 0.1);
+                let wide = Shape::new(1.0, 0.003, [0.0; 2], 1, 0.2);
+                let c = air_frequency(&spec, &count).unwrap() / f;
+                let w = air_frequency(&spec, &wide).unwrap() / f;
+                println!("{template:?}: holes x2 -> f_air x{c:.4}, diameter x2 -> x{w:.4}");
+                assert!((c / 2f64.sqrt() - 1.0).abs() < 1e-9);
+                assert!((w / 2f64.sqrt() - 1.0).abs() < 0.01);
+            }
+            for fs in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+                for size in [0.3, 0.5, 1.0, 2.0, 3.0] {
+                    for thickness in [0.0015, 0.003, 0.012] {
+                        let shape = Shape {
+                            size_m: size,
+                            thickness_m: thickness,
+                            ..base
+                        };
+                        let modes = modes_for(&spec, &shape);
+                        let bank = ModalBank::new(&modes[..spec.count], fs);
+                        for (i, mode) in modes.iter().enumerate().take(bank.modes()) {
+                            let (f, gain) = bank.running(i);
+                            assert!((20.0..=0.45 * fs).contains(&f), "{f}");
+                            let nominal = mode.freq_hz;
+                            if !(20.0..=0.45 * fs).contains(&nominal) {
+                                assert!(gain < 1.0, "{nominal} Hz not muted");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn material_corners_and_leak() {
+        let m = material([1.0, 1.0]);
+        assert_eq!((m.q, m.freq, m.shelf_db), (0.7, 0.85, -3.0));
+        let m = material([0.5, 0.0]);
+        assert!((m.q - 0.9).abs() < 1e-12);
+        let small = Shape::new(1.0, 0.003, [0.0; 2], 1, 0.01);
+        let large = Shape::new(1.0, 0.003, [0.0; 2], 6, 0.12);
+        let db = |s: &Shape| 20.0 * direct_leak(Template::Upright, s).log10();
+        assert!((db(&small) + 12.0).abs() < 1e-9);
+        assert!(db(&large).abs() < 1e-9);
+        assert_eq!(direct_leak(Template::Rounded, &small), 1.0);
+    }
+
+    /// The air mode rings where its formula puts it: a body driven only
+    /// through its air mode (every other mode's drive zeroed) peaks at
+    /// f_air, and moves with the holes.
+    #[test]
+    fn the_air_mode_rings_at_its_frequency() {
+        for (template, holes, d) in [
+            (Template::Rounded, 1, 0.1),
+            (Template::Rounded, 2, 0.1),
+            (Template::Violin, 1, 0.1),
+            (Template::Violin, 6, 0.03),
+        ] {
+            let spec = template_spec(template);
+            let shape = Shape::new(1.0, 0.003, [0.0; 2], holes, d);
+            let mut modes = modes_for(&spec, &shape);
+            for (m, t) in modes.iter_mut().zip(spec.modes()) {
+                if t.kind != ModeKind::Air {
+                    m.drive = 0.0;
+                }
+            }
+            let mut bank = ModalBank::new(&modes[..spec.count], FS);
+            let mut out = vec![bank.tick(FS) as f32];
+            out.extend((1..48_000).map(|_| bank.tick(0.0) as f32));
+            let expect = air_frequency(&spec, &shape).unwrap();
+            let f = crate::analysis::peak_frequency(&out, FS, expect, 0.2);
+            println!("{template:?} {holes} x {d} m: air mode at {f:.1} Hz (formula {expect:.1})");
+            assert!((f / expect - 1.0).abs() < 0.01, "{f} vs {expect}");
+        }
+    }
+
+    /// A template switch under a ringing body crossfades: no sample step
+    /// larger than the signal's own motion.
+    #[test]
+    fn a_template_switch_crossfades() {
+        let mut body = Body::new(FS, Template::Rounded, Shape::default());
+        let mut out = Vec::new();
+        let mut phase = 0.0f64;
+        for n in 0..24_000 {
+            if n % 32 == 0 {
+                if n == 4_800 {
+                    body.set_template(Template::Violin);
+                }
+                if n == 5_984 {
+                    body.set_template(Template::Upright);
+                }
+                body.sub_block(0.03);
+            }
+            phase += 2.0 * PI * 220.0 / FS;
+            out.push(body.tick(phase.sin()));
+        }
+        assert_eq!(body.template(), Template::Upright);
+        let steps: Vec<f64> = out.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+        let before = steps[2_400..4_800].iter().cloned().fold(0.0, f64::max);
+        let during = steps[4_800..12_000].iter().cloned().fold(0.0, f64::max);
+        println!("largest step before {before:.3e}, during the switches {during:.3e}");
+        assert!(during < 3.0 * before, "{before} -> {during}");
+    }
+}

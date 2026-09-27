@@ -122,7 +122,7 @@ fn auto_stretch_and_wound_strings() {
     inst.set_param_now(params::AUTO_STRETCH, 1.0);
     let on = inst.note_spec(96, V100).0.string.f0;
     let b = params::stiffness_from_knob(params::STIFFNESS_DEFAULT_KNOB);
-    let expected = background::stretch_cents(96.0, b, Instrument::TEMPLATE.stiffness_slope());
+    let expected = background::stretch_cents(96.0, b, inst.template().stiffness_slope());
     let got = 1200.0 * (on / off).log2();
     println!("Auto-stretch at C7: {got:+.2} cents (curve {expected:+.2})");
     assert!((got - expected).abs() < 1e-6 && got > 2.0);
@@ -130,7 +130,7 @@ fn auto_stretch_and_wound_strings() {
 
     // The Rounded template's strings are wound below A2 (Bram #9): G#2
     // is 0.3x as stiff as the law gives it, and dies sooner, A2 is plain.
-    let (slope, b) = (Instrument::TEMPLATE.stiffness_slope(), b);
+    let (slope, b) = (inst.template().stiffness_slope(), b);
     let law = |f0: f64| b * (f0 / 440.0).powf(slope);
     let wound = inst.note_spec(44, V100).0.string;
     let plain = inst.note_spec(45, V100).0.string;

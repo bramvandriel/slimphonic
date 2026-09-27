@@ -1,7 +1,8 @@
 //! Slim Luthier, the bundled physical-modelling string instrument: a thin
 //! CLAP wrapper around `physmod_core::instrument::Instrument` (plan
 //! `20260925.Luthier.md`: waveguide strings played by a pick, a finger,
-//! a hammer or a bow, a fixed Rounded body, one close mic). Implements
+//! a hammer or a bow, a modal body on one of three cabinet templates, one
+//! close mic). Implements
 //! `clap.params` (fixed ids in plan 19.9's slot layout, so automation
 //! bound by id survives later phases adding objects), `clap.state`
 //! (JSON: params by id), `clap.note-ports`, `clap.audio-ports` (stereo
@@ -96,7 +97,9 @@ impl PluginParams for Shared {
 
     fn spec(id: u32) -> Option<ParamSpec> {
         let spec = params::spec(id)?;
-        let module = if spec.id < params::STRING_0 {
+        let module = if (params::CABINET..params::CABINET + 100).contains(&spec.id) {
+            "Cabinet"
+        } else if spec.id < params::STRING_0 {
             "Global"
         } else {
             "String 1"

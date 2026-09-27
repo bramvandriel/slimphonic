@@ -166,3 +166,33 @@ fn bench_background_retune() {
     let ns = start.elapsed().as_nanos() as f64 / (rounds * 97 * 6) as f64;
     println!("background retune {ns:.1} ns per resonator");
 }
+
+/// The body (plan 7): one retune of its 32 modes (a Size glide, priced
+/// per sub-block while it moves) and one bank per sample (a Shape switch
+/// runs two while it crossfades), timed on `Body` alone.
+#[test]
+#[ignore]
+fn bench_body() {
+    use physmod_core::body::{Body, Shape};
+    use physmod_core::bridge::Template;
+    let mut body = Body::new(FS, Template::Rounded, Shape::default());
+    let rounds = 20_000;
+    let start = Instant::now();
+    for r in 0..rounds {
+        let size = if r % 2 == 0 { 1.0 } else { 1.001 };
+        body.set_shape(Shape {
+            size_m: size,
+            ..Shape::default()
+        });
+        body.sub_block(1.0);
+    }
+    let retune = start.elapsed().as_nanos() as f64 / rounds as f64;
+    let samples = 2_000_000;
+    let start = Instant::now();
+    let mut acc = 0.0;
+    for n in 0..samples {
+        acc += body.tick(if n % 100 == 0 { 1.0 } else { 0.0 });
+    }
+    let tick = start.elapsed().as_nanos() as f64 / samples as f64;
+    println!("body retune {retune:.0} ns, tick {tick:.1} ns/sample ({acc:e})");
+}

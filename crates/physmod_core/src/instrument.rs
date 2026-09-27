@@ -2,7 +2,7 @@
 //! spike's engine C; FDTD stays spike-only) played by a pick, a finger, a
 //! hammer or a bow — the physical exciters with both string polarisations on the
 //! High tier, the cheap ones without the second polarisation on Eco — all
-//! on the Rounded template's two-way main node, a fixed one-way modal body
+//! on the cabinet template's two-way main node, the one-way modal body
 //! driven by the node's force, each exciter's Mechanics layer and one
 //! fixed close mic. What a plugin needs: `activate`, timed note and
 //! parameter events, block `process` into two channels.
@@ -24,6 +24,7 @@
 //! on each polarisation dropped on note-off unless Sustain holds it.
 
 use crate::background::{self, BackgroundBank};
+use crate::body::Body;
 use crate::bridge::Template;
 use crate::cost;
 use crate::defaults;
@@ -38,7 +39,6 @@ use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
 use crate::mechanics::{self, BowNoise, Knock, Scrape, Thump};
 use crate::mics::{self, CloseMic};
-use crate::modal_bank::{self, ModalBank};
 use crate::params::{self, kv, sym, ParamValues};
 use crate::playability::{self, BowModel};
 use crate::sympathetic::{self, Glide};
@@ -540,7 +540,7 @@ impl Default for Voice {
 pub struct Instrument {
     sample_rate: f64,
     engine: Engine,
-    body: ModalBank,
+    body: Body,
     mic: CloseMic,
     scrapes: [Scrape; MAX_VOICES],
     knocks: [Knock; MAX_VOICES],
@@ -600,7 +600,7 @@ pub struct Instrument {
     bg_root: f64,
     bg_target: f64,
     bg_rate: f64,
-    bg_tuned: Option<(usize, f64, [f64; 6])>,
+    bg_tuned: Option<(usize, f64, [f64; 7])>,
     bg_decay: Option<[f64; 2]>,
     /// Strings still to retune after the last pitch change, and where the
     /// round-robin retune is (plan 26 item 6: a few per sub-block).
@@ -651,8 +651,12 @@ impl Instrument {
     fn build(sample_rate: f64, params: ParamValues) -> Self {
         Self {
             sample_rate,
-            engine: Engine::new(Self::engine_config(sample_rate)),
-            body: ModalBank::new(&modal_bank::rounded_body(), sample_rate),
+            engine: Engine::new(Self::config_for(sample_rate, &params)),
+            body: Body::new(
+                sample_rate,
+                params::template(&params),
+                params::body_shape(&params),
+            ),
             mic: CloseMic::new(sample_rate),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
             knocks: [Knock::new(sample_rate); MAX_VOICES],
@@ -714,12 +718,22 @@ impl Instrument {
         }
     }
 
-    /// The cabinet template the instrument plays on (fixed until the
-    /// cabinet arrives).
-    pub const TEMPLATE: Template = Template::Rounded;
+    /// The cabinet template the Shape pill names (plan 7).
+    pub fn template(&self) -> Template {
+        params::template(&self.params)
+    }
 
+    /// The Init patch's engine configuration at `sample_rate` (tests build
+    /// bare engines from it).
     pub fn engine_config(sample_rate: f64) -> EngineConfig {
-        EngineConfig::new(sample_rate, Self::TEMPLATE)
+        Self::config_for(sample_rate, &ParamValues::default())
+    }
+
+    fn config_for(sample_rate: f64, p: &ParamValues) -> EngineConfig {
+        EngineConfig {
+            bridge_mobility: p.get(params::BRIDGE_MOBILITY),
+            ..EngineConfig::new(sample_rate, params::template(p))
+        }
     }
 
     /// (Re)builds everything for `sample_rate`: the only call that
@@ -933,7 +947,7 @@ impl Instrument {
                 stiffness: units::stiffness_at(
                     f0,
                     params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                    Self::TEMPLATE.stiffness_slope(),
+                    self.template().stiffness_slope(),
                 ),
                 t60: if muted {
                     MUTED_SYMPATHETIC_T60_S
@@ -1108,6 +1122,13 @@ impl Instrument {
         self.bg_decay = None;
         self.tuning = params::tuning(&self.params, 0);
         self.bend = self.bend_target;
+        let template = self.template();
+        self.engine
+            .set_bridge(template, self.params.get(params::BRIDGE_MOBILITY));
+        self.engine.land_bridge();
+        self.body.set_template(template);
+        self.body.set_shape(params::body_shape(&self.params));
+        self.body.snap();
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -1316,7 +1337,7 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                Self::TEMPLATE.stiffness_slope(),
+                self.template().stiffness_slope(),
             ) * wound_b,
             t60: p.get(params::DAMPING) * damping_factor,
             brightness: (p.get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
@@ -1537,7 +1558,7 @@ impl Instrument {
             stiffness: units::stiffness_at(
                 f0,
                 params::stiffness_from_knob(get(params::STIFFNESS)),
-                Self::TEMPLATE.stiffness_slope(),
+                self.template().stiffness_slope(),
             ) * wound_b,
             t60: get(params::DAMPING) * damping_factor,
             brightness: (get(params::BRIGHTNESS) * brightness_factor).clamp(0.0, 1.0),
@@ -1592,14 +1613,14 @@ impl Instrument {
         let knob = self.params.get(params::BOW_FORCE);
         let f0 = string.f0;
         let force =
-            playability::schelleng_force_at(model, Self::TEMPLATE, knob, beta, r_s, speed, f0);
+            playability::schelleng_force_at(model, self.template(), knob, beta, r_s, speed, f0);
         // The Key/Vel lean moves the force inside the window, never out of
         // it: every velocity still plays, in tune.
-        let (lo, hi) = playability::force_window_at(model, Self::TEMPLATE, beta, r_s, speed, f0);
+        let (lo, hi) = playability::force_window_at(model, self.template(), beta, r_s, speed, f0);
         // And whatever the bowing point, never more than 3x the window's top
         // at the instrument's own bowing point (Bram #10).
         let (_, top) =
-            playability::force_window_at(model, Self::TEMPLATE, BOW_HOME_BETA, r_s, speed, f0);
+            playability::force_window_at(model, self.template(), BOW_HOME_BETA, r_s, speed, f0);
         (
             (force * force_factor)
                 .clamp(lo, hi)
@@ -1633,7 +1654,7 @@ impl Instrument {
         };
         let (lo, hi) = playability::force_window_at(
             model,
-            Self::TEMPLATE,
+            self.template(),
             beta,
             string.wave_impedance(),
             speed,
@@ -1704,7 +1725,22 @@ impl Instrument {
         } else {
             (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
         };
-        cost::NETWORK_NS + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS + bank + retune
+        // The body retunes per sub-block while its knobs glide, and runs
+        // two banks while a Shape switch crossfades.
+        let body = if self.body.is_moving() {
+            cost::BODY_RETUNE_NS / SUB_BLOCK as f64
+        } else {
+            0.0
+        } + if self.body.is_fading() {
+            cost::BODY_BANK_NS
+        } else {
+            0.0
+        };
+        cost::NETWORK_NS
+            + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
+            + bank
+            + retune
+            + body
     }
 
     /// Background strings and resonators per string for the current
@@ -1720,7 +1756,7 @@ impl Instrument {
     fn stiffness_law(&self) -> (f64, f64) {
         (
             params::stiffness_from_knob(self.params.get(params::STIFFNESS)),
-            Self::TEMPLATE.stiffness_slope(),
+            self.template().stiffness_slope(),
         )
     }
 
@@ -1837,7 +1873,8 @@ impl Instrument {
 
     /// A wound string's (plan 19.5) stiffness and T60 factors at `key`.
     fn winding(&self, key: u8) -> (f64, f64) {
-        if Self::TEMPLATE
+        if self
+            .template()
             .wound_below()
             .is_some_and(|below| (key as f64) < below)
         {
@@ -1892,6 +1929,8 @@ impl Instrument {
             p.get(params::AUTO_STRETCH),
             p.get(params::STIFFNESS),
             p.get(params::AGE),
+            // The Shape's stiffness slope moves the stretch.
+            p.get(params::SHAPE),
         ];
         let tuned = (strings * 8 + modes, self.bg_root, knobs);
         let lo = background::CENTRE - strings / 2;
@@ -2231,6 +2270,7 @@ impl Instrument {
         self.refresh_stretch();
         self.update_sympathetic();
         self.update_background();
+        self.update_cabinet(step);
         self.bowing = false;
         let sustaining = self.sustaining();
         for v in 0..MAX_VOICES {
@@ -2270,6 +2310,19 @@ impl Instrument {
                 self.engine.set_voice_string(v, &p);
             }
         }
+    }
+
+    /// The cabinet follows its knobs (per sub-block): the bridge nodes
+    /// glide to the Shape's node at the Bridge mobility, the body glides
+    /// to the knobs' shape (`step` of the way) and crossfades on a Shape
+    /// change.
+    fn update_cabinet(&mut self, step: f64) {
+        let template = self.template();
+        self.engine
+            .set_bridge(template, self.params.get(params::BRIDGE_MOBILITY));
+        self.body.set_template(template);
+        self.body.set_shape(params::body_shape(&self.params));
+        self.body.sub_block(step);
     }
 
     /// Renders `min(out_l.len(), out_r.len())` samples of every event
@@ -2399,7 +2452,10 @@ impl Instrument {
         let thump = self.thump.tick();
         let bridge_force = step.force + step.sympathetic_force + resonance;
         let body = BODY_TO_OUTPUT * self.body.tick(bridge_force + into_body + thump);
+        // On Upright the holes decide how much of the direct and
+        // mechanics sound leaks out of the case (plan 7).
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)
+            * self.body.direct_leak()
             * FORCE_TO_OUTPUT
             * (bridge_force + MECHANICS_TO_MIC * (scrape + knock + hair));
         // Output follows its knob per sample (a gain, not a coefficient),
