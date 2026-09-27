@@ -61,9 +61,12 @@ instead of SDK crates) exist specifically to keep that true.
     instrument (Sampler, TriadicSynth) is itself an ordinary CLAP plugin, not
     special-cased Rust DSP. Implements notes, per-parameter automation,
     raw MIDI CC/pitch-bend passthrough, `clap.gui` (embedded via
-    `embedded_gui.rs`'s own X11 companion-window technique — see that
-    module's doc comment for why a true child window isn't possible
-    through eframe/egui-winit's current public API), `clap.timer-
+    `embedded_gui.rs`'s own X11 companion window, reparented into the
+    wrapper viewport's X11 window once it is found through
+    `_NET_CLIENT_LIST`, so it stacks, moves and hides with the wrapper
+    whatever has focus; `SLIMPHONIC_FLOATING_PLUGIN_GUI=1` keeps the old
+    floating, focus-gated companion — see that module's doc comment),
+    `clap.timer-
     support`, and `clap.state` (used by the bundled Sampler to persist
     which sample it's playing).
   - **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
@@ -257,7 +260,12 @@ Three layers, cleanly separated:
      memory, plays it, reports the dropout counters and closes (the
      ritual's smoke run, see "Established conventions").
    - `app_undo.rs` — undo/redo: the snapshot types and the
-     snapshot/push/restore/undo/redo machinery itself.
+     snapshot/push/restore/undo/redo machinery itself. A restore matches
+     tracks by id and keeps every surviving track's live instrument,
+     effect chain and editor state; only an added, removed or swapped
+     instrument is built or torn down (a swapped-out plugin's full state
+     is stashed on that undo entry). Neither undo nor project open ever
+     opens an editor: only a user's pick does (`open_editor_after_pick`).
    - `app_clips.rs` — the placement operations every clip kind shares
      (move, remove, finish a Ctrl+drag duplicate), generic over
      `clip_placement::PlacedClip`; the kind-named entry points in
@@ -590,6 +598,10 @@ actually plug in" questions. An `EffectControl`'s range and default
 live in a shared `ControlRange` (read through `min()`/`max()`/
 `default()`), so they can change after load and every clone sees it:
 `LadspaEffect::reactivate` rescales `HINT_SAMPLE_RATE` ports this way.
+It also carries the knob's taper (`taper.rs`: linear, log, ADSR time),
+declared by the panel that draws the knob and seeded at plugin load, so
+automation moves the *knob* (0-100 % of its travel, several tracks
+summing in travel), never the raw value.
 Smaller, single-purpose modules:
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_input.rs` (a Sample track's external
@@ -653,7 +665,12 @@ Letters are chronological. **Done** (`plans/done/`):
   Nyquist, and a spectrum analyzer. Its Linear Phase FFT mode, an
   Input Gain and the ±24 dB range were dropped on 2026-09-18 (Standard
   IIR + auto 2x only, ±16 dB): at 512-2048 taps the FIR resolved low
-  bands worse than the biquads, for latency and pre-ringing.
+  bands worse than the biquads, for latency and pre-ringing. Since
+  2026-09-27 each filter type has its own Q range on a log knob
+  (`biquad::eq_q_range`: pass 0.5-6 resonant, shelves 0.4-2, bells 0.1-18),
+  slopes are true Butterworth cascades (-3 dB at the handle), the drawn
+  curve comes from the exact sections the audio uses
+  (`eq_band_response_db`), and the heatmap always shows Post.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and
@@ -676,8 +693,11 @@ Letters are chronological. **Done** (`plans/done/`):
   (true peak, lookahead, dither); shared transfer-curve graph and
   gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
 - **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
-  curves, bitcrusher, 2x/4x oversampling) plus a fixed-point custom
-  curve mode on `crates/curve`.
+  curves, bitcrusher, 2x/4x oversampling). Custom is the last Character:
+  a free-drawn curve (2-16 points with a tension per segment, stored as
+  params like the Wummsgeber shape, `waveshaping::sanitize_custom_curve`)
+  edited with `automation_ui::edit_curve_points`, baked into the ADAA
+  lookup tables when it changes.
 - **S. main.rs refactor** — the `SlimphonicApp` impl split by domain into
   the `app_*.rs` files listed above; a pure file move.
 - **V. Mid-stream changes** — a plugin's latency change now re-runs
