@@ -64,9 +64,6 @@ const COLUMN_PADDING: f32 = 8.0;
 /// The budget bar in the top strip.
 const BUDGET_BAR_HEIGHT: f32 = 6.0;
 const BUDGET_BAR_WIDTH: f32 = 90.0;
-/// Salt offset for the invisible pane-height probe (its widget ids must
-/// not collide with the real draw's).
-const PROBE_SALT: usize = 0x5A17_1E57;
 /// Room a pill leaves around its label (the shared 26 px pill fits
 /// "Sync"'s ~24 px measured label with ~2 px spare; these labels are
 /// longer, so pills here size to the widest label plus this).
@@ -1567,40 +1564,14 @@ fn draw_panel(
         salt,
         live: true,
     };
+    let heights = pane_heights(ui, cx);
     ui.scope(|ui| {
         apply_warm_visuals(ui);
         ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
         ui.vertical(|ui| {
             top_strip(ui, controls, readout, workshop);
-            for row in PANE_ROWS {
-                // Every pane of a row gets the tallest one's height,
-                // measured up front in an invisible pass (StyleGuide 5A),
-                // with its own salt (3). Every exciter is probed, so the
-                // height holds when it changes.
-                let pane_height = {
-                    let mut probe = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(ui.available_rect_before_wrap())
-                            .invisible(),
-                    );
-                    let mut tallest = 0.0f32;
-                    for pane in row {
-                        for e in 0..EXCITERS {
-                            let probe_cx = Ctx {
-                                readout: None,
-                                sel: Selection { exciter: e, ..sel },
-                                salt: salt.wrapping_add(PROBE_SALT),
-                                ..cx
-                            };
-                            let mut scratch = *selection;
-                            let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
-                                pane_contents(ui, pane, probe_cx, &mut scratch)
-                            });
-                            tallest = tallest.max(rect.height());
-                        }
-                    }
-                    tallest
-                };
+            for (r, row) in PANE_ROWS.iter().enumerate() {
+                let pane_height = heights[r];
                 ui.horizontal(|ui| {
                     for pane in row.iter() {
                         styled_pane(ui, pane_height, None, |ui| {
@@ -1618,6 +1589,73 @@ fn draw_panel(
         .size()
     })
     .inner
+}
+
+/// What the pane heights depend on: Workshop, the selection, the
+/// counts (they grey panes and resize the selectors), the text size.
+type HeightsKey = (bool, usize, usize, u32, u32, u32);
+
+/// Every pane of a row gets the tallest one's height over every exciter
+/// (so it holds when the exciter changes; StyleGuide 5A). Measured in a
+/// throwaway `Context` with this `Ui`'s style, never in the live one: the
+/// old in-frame probe drew every pane once per exciter with the same ids,
+/// and egui flagged each reused knob and pill ("First/Second use of
+/// widget ID", Bram #12) at the probe's invisible spot below the panel.
+/// Cached in the live context's memory until its key changes.
+fn pane_heights(ui: &egui::Ui, cx: Ctx<'_>) -> [f32; PANE_ROWS.len()] {
+    let count = |name: &str| find(cx.controls, name).map_or(0, |c| c.value.get().to_bits());
+    let key: HeightsKey = (
+        cx.workshop,
+        cx.sel.string,
+        cx.sel.sym,
+        count("Strings"),
+        count("Sympathetic strings"),
+        ui.text_style_height(&egui::TextStyle::Body).to_bits(),
+    );
+    let id = egui::Id::new(("luthier_pane_heights", cx.salt));
+    if let Some((cached, heights)) = ui
+        .ctx()
+        .memory(|m| m.data.get_temp::<(HeightsKey, [f32; PANE_ROWS.len()])>(id))
+    {
+        if cached == key {
+            return heights;
+        }
+    }
+    let ctx = egui::Context::default();
+    ctx.set_style(ui.style().clone());
+    let mut heights = [0.0f32; PANE_ROWS.len()];
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            apply_warm_visuals(ui);
+            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            for (r, row) in PANE_ROWS.iter().enumerate() {
+                for pane in row.iter() {
+                    for e in 0..EXCITERS {
+                        let probe = Ctx {
+                            readout: None,
+                            sel: Selection {
+                                exciter: e,
+                                ..cx.sel
+                            },
+                            ..cx
+                        };
+                        let mut scratch = cx.sel;
+                        // Each pass on its own spot, so it never overlaps
+                        // (or clashes with) the last one.
+                        ui.push_id((r, e), |ui| {
+                            let (rect, ()) = styled_pane(ui, 0.0, None, |ui| {
+                                pane_contents(ui, pane, probe, &mut scratch)
+                            });
+                            heights[r] = heights[r].max(rect.height());
+                        });
+                    }
+                }
+            }
+        });
+    });
+    ui.ctx()
+        .memory_mut(|m| m.data.insert_temp(id, (key, heights)));
+    heights
 }
 
 fn workshop_id(salt: usize) -> egui::Id {
@@ -1789,6 +1827,81 @@ mod tests {
             });
         });
         size
+    }
+
+    /// Bram #12: in every state — Workshop off and on, each exciter, 0-4
+    /// sympathetic strings, 1-3 excited strings — one frame of the live
+    /// panel reports no widget id clash (egui paints "First/Second use of
+    /// widget ID" for a reused interactive id) and paints nothing outside
+    /// the panel's own rect (the clash markers of the old in-frame pane
+    /// probe landed below it in rows of knob-sized squares).
+    #[test]
+    fn every_state_draws_unique_ids_inside_the_panel() {
+        fn visit(shape: &egui::Shape, out: &mut Vec<(egui::Rect, Option<String>)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, out)),
+                egui::Shape::Text(t) => out.push((
+                    shape.visual_bounding_rect(),
+                    Some(t.galley.text().to_owned()),
+                )),
+                egui::Shape::Noop => {}
+                s => out.push((s.visual_bounding_rect(), None)),
+            }
+        }
+        let controls = controls();
+        let set = |name: &str, v: f32| find(&controls, name).unwrap().value.set(v);
+        let mut states = 0;
+        for workshop in [false, true] {
+            for exciter in 0..EXCITERS {
+                for sym in 0..=MAX_SYMPATHETIC {
+                    for strings in 0..MAX_EXCITED {
+                        set("Exciter", exciter as f32);
+                        set("Sympathetic strings", sym as f32);
+                        set("Strings", strings as f32);
+                        let ctx = egui::Context::default();
+                        ctx.options_mut(|o| o.warn_on_id_clash = true);
+                        ctx.memory_mut(|m| m.data.insert_temp(workshop_id(3), workshop));
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(3_000.0, 3_000.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let mut panel = egui::Rect::NOTHING;
+                        let mut output = None;
+                        for _ in 0..2 {
+                            output = Some(ctx.run(input.clone(), |ctx| {
+                                egui::Area::new(egui::Id::new("luthier_test"))
+                                    .fixed_pos(egui::Pos2::ZERO)
+                                    .show(ctx, |ui| {
+                                        draw_luthier_panel(ui, &controls, None, 3);
+                                        panel = ui.min_rect();
+                                    });
+                            }));
+                        }
+                        let mut shapes = Vec::new();
+                        for clipped in output.unwrap().shapes {
+                            visit(&clipped.shape, &mut shapes);
+                        }
+                        let what = format!(
+                            "workshop {workshop}, exciter {exciter}, {sym} sympathetic, strings {strings}"
+                        );
+                        for (rect, text) in &shapes {
+                            if let Some(t) = text {
+                                assert!(!t.contains("use of"), "{what}: {t}");
+                            }
+                            assert!(
+                                panel.expand(1.0).contains_rect(*rect),
+                                "{what}: {rect:?} {text:?} outside the panel {panel:?}"
+                            );
+                        }
+                        states += 1;
+                    }
+                }
+            }
+        }
+        println!("{states} states clean");
     }
 
     /// StyleGuide 1's regression class: the panel sizes to its content,
