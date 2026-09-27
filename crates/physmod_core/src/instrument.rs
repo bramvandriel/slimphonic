@@ -183,6 +183,15 @@ const FINGER_SCRAPE_S: f64 = 0.008;
 /// pick's scrape at full Mechanics and the hammer had no Mechanics layer
 /// to hear (Bram #3); at 1 it sits ~12 dB under the scrape.
 const KNOCK_FORCE_RATIO: f64 = 1.0;
+/// The Mechanics layers' trim (dB) per tier (Eco, High) and exciter
+/// (Pick, Finger, Hammer, Bow), so the knob sets the same ratio of layer
+/// to string on each: the layer alone at its loudest 100 ms against the
+/// string's first 400 ms, BS.1770 (Bram #14, `tests/mechanics_level.rs`),
+/// matched to the pick's. Before, at Mechanics 0.5, re the string: Eco
+/// Pick -21.2, Finger -27.2, Hammer -35.8, Bow -14.8 LU (the hair noise
+/// runs all stroke); High Pick -19.4, Finger -33.8, Hammer -36.6, Bow
+/// -29.8 LU.
+const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -6.4], [0.0, 14.4, 17.2, 10.4]];
 /// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
 /// its bow speed of slip.
 const BOW_HAIR_RATIO: f64 = 0.02;
@@ -2386,6 +2395,7 @@ impl Instrument {
             return 0.0;
         }
         let speed = self.params.get(params::BOW_SPEED);
+        let gain = self.mechanics_gain(ExciterKind::Bow);
         let mut hair = 0.0;
         for v in 0..MAX_VOICES {
             let extras = self.voices[v].extras;
@@ -2397,7 +2407,7 @@ impl Instrument {
             }
             let slide = self.engine.bow_relative_velocity(v).unwrap_or(0.0).abs()
                 / (speed * extras.bow_speed_factor).max(1e-3);
-            let level = amount * BOW_HAIR_RATIO * extras.mechanics_force * slide.min(2.0);
+            let level = amount * gain * BOW_HAIR_RATIO * extras.mechanics_force * slide.min(2.0);
             hair += self.bow_noise[v].tick(level);
         }
         hair
@@ -2409,6 +2419,12 @@ impl Instrument {
         (0..MAX_VOICES)
             .find(|&v| self.voices[v].key == Some(key) && self.engine.voice_active(v))
             .map(|v| self.voices[v].ratio)
+    }
+
+    /// The Mechanics layer's gain for `kind` on this tier
+    /// (`MECHANICS_TRIM_DB`).
+    fn mechanics_gain(&self, kind: ExciterKind) -> f64 {
+        db_to_gain(MECHANICS_TRIM_DB[usize::from(self.high_tier())][kind as usize])
     }
 
     /// Fires each voice's Mechanics layer at the moment its exciter
@@ -2424,7 +2440,7 @@ impl Instrument {
                 continue;
             }
             let extras = self.voices[v].extras;
-            let peak = amount * extras.mechanics_force;
+            let peak = amount * self.mechanics_gain(extras.kind) * extras.mechanics_force;
             self.mechanics_counter += 1;
             let seed = (v as u64) << 40 | self.mechanics_counter;
             match extras.kind {
