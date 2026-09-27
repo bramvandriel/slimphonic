@@ -1016,10 +1016,42 @@ Letters are chronological. **Done** (`plans/done/`):
   automation targets, route targets, sidechain sources) instead of
   silently constructing a dangling one. `plans/done/20260924.
   UntrustedInputHardening.md` has the full design and findings.
+- **2026-PluginLayout (+ 20260921.PluginLayoutReview)** — the
+  plugin-panel accent restyle: accent-lined panes with measured titles
+  (`widgets::pane_title`), accent passed explicitly rather than through
+  repurposed `Visuals` fields, and the "measure, don't guess" layout
+  technique now in `StyleGuideAndTips.md` section 2.
+- **20260924. Audio real-time hardening** — real-time priority that
+  actually works (rtkit, PipeWire's data loop), every plugin split into
+  an audio half and a main-thread half so no GUI action but a
+  structural swap can make the audio thread miss a lock, `rt_handoff`
+  (`Mailbox`, `SpscRing`), dropout counters, smoke mode, a warm-up block
+  after activate, and headless Vital tests; see "Audio engine" above.
+  Still open, on the user's side only: the manual Vital session (Phase
+  6 B+C), live acceptance on a balanced/performance power profile, and
+  the parked idle-xrun experiment.
+- **20260925. Feedback Roel** — a tester's list, all shipped 2026-09-27:
+  smaller edge grab zones, Ctrl+Shift+S / Alt+S snap toggle, Del/
+  Backspace for clips and notes, colour overrides (8x8 swatches; clips
+  from the Browser, every track kind from its name button; right-click
+  on a placed clip still removes it), Sampler AHDSR on and root C4,
+  immediate preset loading, the docked native plugin GUI, Recording
+  track disarm/feedback warning/mic label, piano-roll playable keys and
+  silent group drags, Space plays the song, automation that moves the
+  knob (`taper.rs`), the hidden-scrollbar effect pane, Saturation and
+  Parametric EQ reworks, undo that keeps unchanged instruments, and
+  MIDI clip loopStart/loopEnd (`midi_clip::content_segments`, shared by
+  playback and drawing).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
 
+- **20260922. Preset management** — phases 0-3 built for the Triadic
+  Synth (`presets.rs`, one JSON file per preset, the Load dialog that
+  loads on selection). Open: phase 4, presets for the other bundled
+  instruments (Luthier first).
+- **20260926. Structure refactor** — Part A and B1-B4, B9 merged; B5
+  (the `clap_host` split, branch `refactor`) and the rest of Part B open.
 - **C. Audio quality** — the master oversampled clipper, the CPU-load
   light and the mixer cable animation shipped; the dither request was
   later reverted (float output). Still open: its code-reuse questions
