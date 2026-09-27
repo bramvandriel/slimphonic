@@ -1089,6 +1089,14 @@ Letters are chronological. **Done** (`plans/done/`):
 
 **Open:**
 
+- **20260927. Recording robustness** — audit only, nothing built. The
+  monitor path is as safe as playback, but takes are not sample-aligned
+  across tracks, lost input shortens a take instead of silence-filling
+  it, losses and writer failures go unreported, a sample-rate change
+  breaks bound inputs, and every track opens its own full stream of the
+  interface. Proposed: sample-accurate take timing, one capture per
+  device, silence-fill plus reporting, writer health, reconnect on rate
+  change, tests, drift correction later.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
