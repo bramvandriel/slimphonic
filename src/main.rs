@@ -642,6 +642,10 @@ enum ArmState {
     WithDaw,
     /// Records from the very next Play, DAW record button or not.
     ArmedForPlay,
+    /// "Record now": records like `ArmedForPlay`, but only this once --
+    /// back to `Off` as soon as the transport is stopped again
+    /// (`app_inputs::settle_record_now`).
+    RecordNow,
 }
 
 struct Track {
@@ -969,6 +973,10 @@ struct SlimphonicApp {
     /// refresh lands.
     input_sources: Vec<audio_input::InputSource>,
     input_sources_rx: Option<std::sync::mpsc::Receiver<Vec<audio_input::InputSource>>>,
+    /// A connect the input dialog asked for that records this app's own
+    /// output, waiting on the feedback warning's Connect/Cancel
+    /// (`app_inputs::draw_feedback_confirm`).
+    pending_feedback_confirm: Option<app_inputs::PendingFeedbackConfirm>,
     /// One entry per track currently recording a take -- see
     /// `app_inputs::update_recording`/`take_writer.rs`.
     active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
@@ -1210,6 +1218,7 @@ impl SlimphonicApp {
             pending_input_connects: Vec::new(),
             input_sources: Vec::new(),
             input_sources_rx: None,
+            pending_feedback_confirm: None,
             active_takes: std::collections::HashMap::new(),
             status_message: None,
             audio_last_heartbeat: 0,

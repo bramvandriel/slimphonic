@@ -27,15 +27,15 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------
 
 /// What kind of source a `list_sources` row is, so the dialog can group
-/// them. Only `Interface` is ever shown today (`plans/20260919.
-/// AudioInput.md`'s "Desktop audio" section documents the other two but
-/// explicitly defers building them).
+/// them. `Application` is documented in `plans/20260919.AudioInput.md`'s
+/// "Desktop audio" section but not built.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InputSourceKind {
+    /// A capture device: an audio interface's inputs, a microphone.
     Interface,
-    #[allow(dead_code)] // not populated by `PulseInputBackend` yet; see the module doc.
+    /// A sink's `.monitor`: whatever the computer plays on that output.
     DesktopMonitor,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // not populated by `PulseInputBackend` yet; see the module doc.
     Application,
 }
 
@@ -54,9 +54,50 @@ pub struct InputSource {
     /// source's property list has none of the properties that priority
     /// order checks at all.
     pub product_name: Option<String>,
+    /// The active port's own name when it is a microphone ("Internal
+    /// Microphone"): an onboard codec's product name ("Realtek ALC285")
+    /// doesn't tell a user this row is the computer's built-in mic.
+    pub mic_port: Option<String>,
     /// The source's own channel count.
     pub channels: u8,
     pub kind: InputSourceKind,
+    /// Records what the default output plays, which is where this app's
+    /// own output goes (cpal's ALSA "default" device lands on the sound
+    /// server's default sink): monitoring it while recording feeds the
+    /// input back into itself. See [`feedback_risk_message`].
+    pub monitors_default_output: bool,
+}
+
+/// Whether a source named `source_name` (the monitor of `monitor_of_sink`,
+/// if any) captures what `default_sink` plays. With no known default sink
+/// every monitor counts: it could be the one this app plays to.
+pub fn monitors_default_output(
+    source_name: &str,
+    monitor_of_sink: Option<&str>,
+    default_sink: Option<&str>,
+) -> bool {
+    let Some(default_sink) = default_sink else {
+        return monitor_of_sink.is_some() || source_name.ends_with(".monitor");
+    };
+    monitor_of_sink == Some(default_sink)
+        || source_name.strip_suffix(".monitor") == Some(default_sink)
+}
+
+/// The warning the input dialog shows, and asks the user to confirm,
+/// before connecting a source that records this app's own output; `None`
+/// when connecting `source` is safe.
+pub fn feedback_risk_message(source: &InputSource) -> Option<String> {
+    source.monitors_default_output.then(|| {
+        format!(
+            "\"{}\" records everything this computer plays, Slimphonic included.\n\n\
+             While this track monitors its input, what it records is played back out and \
+             recorded again, over and over: a feedback loop that can build into a very loud \
+             howl within seconds, hard on your ears and your speakers.\n\n\
+             To stay safe, listen on headphones, or mute this track (the take still records) \
+             or turn its input knob down before you start recording.",
+            source.display_name
+        )
+    })
 }
 
 /// Which raw channel(s) of a source a binding actually uses, as 0-based
@@ -212,6 +253,60 @@ mod tests {
     }
 
     #[test]
+    fn only_the_default_outputs_monitor_is_a_feedback_risk() {
+        let default = Some("alsa_output.usb-M4");
+        assert!(monitors_default_output(
+            "alsa_output.usb-M4.monitor",
+            Some("alsa_output.usb-M4"),
+            default
+        ));
+        // Recognized by name alone, too, should the server not say.
+        assert!(monitors_default_output(
+            "alsa_output.usb-M4.monitor",
+            None,
+            default
+        ));
+        // Another output's monitor, or a real capture device: safe.
+        assert!(!monitors_default_output(
+            "alsa_output.pci-onboard.monitor",
+            Some("alsa_output.pci-onboard"),
+            default
+        ));
+        assert!(!monitors_default_output("alsa_input.usb-M4", None, default));
+    }
+
+    #[test]
+    fn without_a_known_default_output_every_monitor_is_a_risk() {
+        assert!(monitors_default_output(
+            "alsa_output.pci-onboard.monitor",
+            Some("alsa_output.pci-onboard"),
+            None
+        ));
+        assert!(!monitors_default_output(
+            "alsa_input.pci-onboard",
+            None,
+            None
+        ));
+    }
+
+    #[test]
+    fn only_a_risky_source_gets_a_warning() {
+        let mut source = InputSource {
+            id: "alsa_output.usb-M4.monitor".to_string(),
+            display_name: "Monitor of M4".to_string(),
+            product_name: Some("M4".to_string()),
+            mic_port: None,
+            channels: 2,
+            kind: InputSourceKind::DesktopMonitor,
+            monitors_default_output: true,
+        };
+        let message = feedback_risk_message(&source).expect("a warning");
+        assert!(message.contains("Monitor of M4") && message.contains("headphones"));
+        source.monitors_default_output = false;
+        assert!(feedback_risk_message(&source).is_none());
+    }
+
+    #[test]
     fn listing_sources_never_panics_or_hangs_without_a_server() {
         // No assertion on the *contents*: whether a Pulse server happens
         // to be reachable in this environment is out of this test's
@@ -221,5 +316,16 @@ mod tests {
         let backend = PulseInputBackend::new();
         let sources = backend.list_sources();
         let _ = sources.len();
+    }
+
+    /// Debug helper, run by hand: prints what the input dialog would list
+    /// on this machine, to compare against `pactl list sources short`.
+    /// `cargo test print_detected_input_sources -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_detected_input_sources() {
+        for source in PulseInputBackend::new().list_sources() {
+            println!("{source:?}");
+        }
     }
 }

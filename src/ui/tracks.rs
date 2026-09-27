@@ -1779,6 +1779,7 @@ impl SlimphonicApp {
         });
 
         self.draw_clip_rename_popup(ctx);
+        self.draw_feedback_confirm(ctx);
 
         focus_viewport
     }

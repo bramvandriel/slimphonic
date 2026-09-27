@@ -42,6 +42,27 @@ pub(crate) struct PendingInputConnect {
     rx: Receiver<Result<Arc<dyn InputCapture>, String>>,
 }
 
+/// A connect held back until the user confirms the feedback warning
+/// (`audio_input::feedback_risk_message`).
+pub(crate) struct PendingFeedbackConfirm {
+    track_id: u64,
+    source: InputSource,
+    channel_label: String,
+    channels: InputChannels,
+    message: String,
+}
+
+/// Where a "Record now" arm goes once a frame's recording work is done:
+/// back to `Off` once the transport is stopped (no count-in either) and
+/// no take is running any more, so it records the take it asked for and
+/// no other. Every other arm state stays as the user set it.
+fn settle_record_now(arm: ArmState, transport_running: bool, take_running: bool) -> ArmState {
+    match arm {
+        ArmState::RecordNow if !transport_running && !take_running => ArmState::Off,
+        other => other,
+    }
+}
+
 /// The short device name a connected input's binding is displayed/
 /// renamed with: the first word of the source's own product name when
 /// it has one (`InputSource::product_name`, PulseAudio's standard
@@ -52,6 +73,9 @@ pub(crate) struct PendingInputConnect {
 /// no separate product name to fall back on -- that's the hardware's own
 /// driver-reported name, not something this app can shorten further.
 fn short_source_name(source: &InputSource) -> &str {
+    if source.mic_port.is_some() {
+        return "Mic";
+    }
     let name = source
         .product_name
         .as_deref()
@@ -98,13 +122,72 @@ impl SlimphonicApp {
         }
     }
 
+    /// Connects `track_idx` to `source`/`channels`, unless that source
+    /// records this app's own output: then the feedback warning
+    /// (`draw_feedback_confirm`) asks first, and nothing changes until
+    /// the user confirms.
+    pub(crate) fn connect_track_input(
+        &mut self,
+        track_idx: usize,
+        source: &InputSource,
+        channel_label: &str,
+        channels: InputChannels,
+    ) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        if track.kind != TrackKind::Recording {
+            return;
+        }
+        match audio_input::feedback_risk_message(source) {
+            Some(message) => {
+                self.pending_feedback_confirm = Some(PendingFeedbackConfirm {
+                    track_id: track.id,
+                    source: source.clone(),
+                    channel_label: channel_label.to_string(),
+                    channels,
+                    message,
+                })
+            }
+            None => self.connect_track_input_now(track_idx, source, channel_label, channels),
+        }
+    }
+
+    /// The feedback warning for `pending_feedback_confirm`, a modal:
+    /// Connect goes ahead, Cancel (or Escape) leaves the track's input as
+    /// it was. Called once per frame.
+    pub(crate) fn draw_feedback_confirm(&mut self, ctx: &eframe::egui::Context) {
+        let Some(pending) = &self.pending_feedback_confirm else {
+            return;
+        };
+        let Some(confirmed) =
+            crate::ui::audio_input_ui::draw_feedback_confirm(ctx, &pending.message)
+        else {
+            return;
+        };
+        let Some(pending) = self.pending_feedback_confirm.take() else {
+            return;
+        };
+        if !confirmed {
+            return;
+        }
+        if let Some(idx) = self.tracks.iter().position(|t| t.id == pending.track_id) {
+            self.connect_track_input_now(
+                idx,
+                &pending.source,
+                &pending.channel_label,
+                pending.channels,
+            );
+        }
+    }
+
     /// Starts connecting `track_idx` to `source`/`channels`. The track's
     /// name, color (via the name, see `ui::tracks::track_has_own_color`)
     /// and binding update immediately -- the dialog closes onto a track
     /// that already looks connected -- while the actual `Simple::new`
     /// call runs on a worker and `poll_pending_input_connects` picks up
     /// the result once it lands.
-    pub(crate) fn connect_track_input(
+    fn connect_track_input_now(
         &mut self,
         track_idx: usize,
         source: &InputSource,
@@ -262,12 +345,14 @@ impl SlimphonicApp {
         }
     }
 
-    /// "Record now": arms `track_idx` and always starts the transport,
-    /// playing or not (`plans/20260919.AudioInput.md`'s Decided
-    /// section). The take itself starts the moment `update_recording`
-    /// next sees this track playing and armed, on the very next frame.
+    /// "Record now": arms `track_idx` for one take and always starts the
+    /// transport, playing or not (`plans/20260919.AudioInput.md`'s
+    /// Decided section). The take itself starts the moment
+    /// `update_recording` next sees this track playing and armed, on the
+    /// very next frame; Stop ends it and disarms the track
+    /// (`settle_record_now`).
     pub(crate) fn record_now(&mut self, track_idx: usize) {
-        self.set_track_arm(track_idx, ArmState::ArmedForPlay);
+        self.set_track_arm(track_idx, ArmState::RecordNow);
         self.start_transport_for_recording();
     }
 
@@ -311,7 +396,7 @@ impl SlimphonicApp {
             let wants = match binding.arm {
                 ArmState::Off => false,
                 ArmState::WithDaw => playing && recording_button,
-                ArmState::ArmedForPlay => playing,
+                ArmState::ArmedForPlay | ArmState::RecordNow => playing,
             };
             let active = self.active_takes.contains_key(&track.id);
             if wants && !active {
@@ -338,6 +423,14 @@ impl SlimphonicApp {
         for track_id in died {
             self.status_message = Some("Recording input disconnected — take stopped".to_string());
             self.finish_take(track_id);
+        }
+
+        let transport_running = playing || self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+        for track in &mut self.tracks {
+            let take_running = self.active_takes.contains_key(&track.id);
+            if let Some(binding) = &mut track.audio_input {
+                binding.arm = settle_record_now(binding.arm, transport_running, take_running);
+            }
         }
     }
 
@@ -542,8 +635,10 @@ mod arm_tests {
             id: "s".to_string(),
             display_name: "Test Interface".to_string(),
             product_name: None,
+            mic_port: None,
             channels: 2,
             kind: crate::audio_input::InputSourceKind::Interface,
+            monitors_default_output: false,
         };
 
         app.connect_track_input(idx, &source, "1+2", InputChannels::Stereo(0, 1));
@@ -555,6 +650,77 @@ mod arm_tests {
     }
 
     #[test]
+    fn a_record_now_arm_falls_back_to_off_once_stopped_and_no_take_runs() {
+        use ArmState::*;
+        // Still recording, or still counting in: stays armed.
+        assert_eq!(settle_record_now(RecordNow, true, true), RecordNow);
+        assert_eq!(settle_record_now(RecordNow, true, false), RecordNow);
+        // The frame Stop is seen, the take is still being finished.
+        assert_eq!(settle_record_now(RecordNow, false, true), RecordNow);
+        assert_eq!(settle_record_now(RecordNow, false, false), Off);
+        // A deliberate arm is never touched.
+        for arm in [Off, WithDaw, ArmedForPlay] {
+            assert_eq!(settle_record_now(arm, false, false), arm);
+        }
+    }
+
+    /// The whole Record-now cycle through the app: armed while playing,
+    /// disarmed (not left on "Go rogue") after Stop.
+    #[test]
+    fn record_now_disarms_the_track_after_stop() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        app.tracks[idx].audio_input = Some(AudioInputBinding {
+            source_id: "s".to_string(),
+            source_channels: 2,
+            channels: InputChannels::Stereo(0, 1),
+            display_name: "Test".to_string(),
+            arm: ArmState::WithDaw,
+        });
+        app.set_track_arm(idx, ArmState::RecordNow);
+        app.playing = true;
+        app.update_recording();
+        assert_eq!(
+            app.tracks[idx].audio_input.as_ref().unwrap().arm,
+            ArmState::RecordNow
+        );
+
+        app.playing = false;
+        app.update_recording();
+        assert_eq!(
+            app.tracks[idx].audio_input.as_ref().unwrap().arm,
+            ArmState::Off
+        );
+    }
+
+    #[test]
+    fn a_source_recording_our_own_output_waits_for_confirmation() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        let source = crate::audio_input::InputSource {
+            id: "alsa_output.usb-M4.monitor".to_string(),
+            display_name: "Monitor of M4".to_string(),
+            product_name: Some("M4".to_string()),
+            mic_port: None,
+            channels: 2,
+            kind: crate::audio_input::InputSourceKind::DesktopMonitor,
+            monitors_default_output: true,
+        };
+        let name_before = app.tracks[idx].name.clone();
+
+        app.connect_track_input(idx, &source, "L+R", InputChannels::Stereo(0, 1));
+
+        assert!(
+            app.tracks[idx].audio_input.is_none(),
+            "nothing connected yet"
+        );
+        assert_eq!(app.tracks[idx].name, name_before);
+        assert!(app.pending_feedback_confirm.is_some());
+    }
+
+    #[test]
     fn connecting_an_input_defaults_to_armed_with_daw() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
@@ -563,8 +729,10 @@ mod arm_tests {
             id: "s".to_string(),
             display_name: "Test Interface".to_string(),
             product_name: None,
+            mic_port: None,
             channels: 2,
             kind: crate::audio_input::InputSourceKind::Interface,
+            monitors_default_output: false,
         };
 
         app.connect_track_input(idx, &source, "1+2", InputChannels::Stereo(0, 1));
@@ -587,8 +755,10 @@ mod tests {
             id: "s".to_string(),
             display_name: display_name.to_string(),
             product_name: product_name.map(str::to_string),
+            mic_port: None,
             channels: 2,
             kind: InputSourceKind::Interface,
+            monitors_default_output: false,
         };
         // Product name present (a real external interface): just its
         // first word, ignoring the fuller description entirely.
@@ -612,6 +782,10 @@ mod tests {
             )),
             "Family"
         );
+        // A microphone is renamed as one, whatever chip it sits on.
+        let mut mic = source(Some("Realtek ALC285"), "Family 17h/19h HD Audio Controller");
+        mic.mic_port = Some("Internal Microphone".to_string());
+        assert_eq!(short_source_name(&mic), "Mic");
     }
 
     #[test]

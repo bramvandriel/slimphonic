@@ -137,14 +137,15 @@ impl AudioInputBackend for PulseInputBackend {
     }
 }
 
-fn input_source_from(info: &pulse::context::introspect::SourceInfo) -> Option<InputSource> {
-    // A `.monitor` source (or any source tagged as one): desktop-audio
-    // capture, deliberately out of scope this round (`plans/20260919.
-    // AudioInput.md`'s "Desktop audio" section) -- not listed as an
-    // Interface so it doesn't show up as one by mistake.
-    if info.monitor_of_sink.is_some() {
-        return None;
-    }
+/// Every source becomes a row, whatever its state (suspended, idle) or
+/// its ports' availability: PulseAudio reports a built-in mic's port as
+/// "availability unknown", and a source whose port reads "not available"
+/// may still be the one the user means. Only the kind differs: a sink's
+/// monitor is `DesktopMonitor`, flagged when it records `default_sink`.
+fn input_source_from(
+    info: &pulse::context::introspect::SourceInfo,
+    default_sink: Option<&str>,
+) -> Option<InputSource> {
     let id = info.name.as_ref()?.to_string();
     let display_name = info
         .description
@@ -153,13 +154,43 @@ fn input_source_from(info: &pulse::context::introspect::SourceInfo) -> Option<In
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| id.clone());
     let product_name = short_hardware_name(&info.proplist);
+    let monitor_of_sink = info.monitor_of_sink_name.as_deref();
+    let is_monitor =
+        info.monitor_of_sink.is_some() || monitor_of_sink.is_some() || id.ends_with(".monitor");
+    let mic_port = info
+        .active_port
+        .as_ref()
+        .and_then(|p| mic_port_label(p.name.as_deref(), p.description.as_deref()));
     Some(InputSource {
+        monitors_default_output: is_monitor
+            && super::monitors_default_output(&id, monitor_of_sink, default_sink),
         id,
         display_name,
         product_name,
+        mic_port: if is_monitor { None } else { mic_port },
         channels: info.sample_spec.channels,
-        kind: InputSourceKind::Interface,
+        kind: if is_monitor {
+            InputSourceKind::DesktopMonitor
+        } else {
+            InputSourceKind::Interface
+        },
     })
+}
+
+/// The active port's label when it is a microphone: ALSA's port names
+/// all carry "mic" for one (`analog-input-internal-mic`, `analog-input-
+/// headset-mic`, UCM's `[In] Mic1`, ...).
+fn mic_port_label(name: Option<&str>, description: Option<&str>) -> Option<String> {
+    let name = name?;
+    if !name.to_ascii_lowercase().contains("mic") {
+        return None;
+    }
+    Some(
+        description
+            .filter(|d| !d.is_empty())
+            .unwrap_or(name)
+            .to_string(),
+    )
 }
 
 /// A `device.product.name` this long or shorter is trusted as-is; past
@@ -240,6 +271,19 @@ fn list_sources_impl() -> Vec<InputSource> {
         std::thread::sleep(Duration::from_millis(2));
     }
 
+    // The default sink first: it is where this app's own output plays
+    // (cpal's ALSA "default" device), so its monitor is a feedback risk.
+    let default_sink: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let done = Rc::new(Cell::new(false));
+    let cb_default_sink = default_sink.clone();
+    let cb_done = done.clone();
+    let _op = context.introspect().get_server_info(move |info| {
+        *cb_default_sink.borrow_mut() = info.default_sink_name.as_ref().map(|n| n.to_string());
+        cb_done.set(true);
+    });
+    iterate_until(&mut mainloop, &done);
+    let default_sink = default_sink.borrow().clone();
+
     let sources = Rc::new(RefCell::new(Vec::new()));
     let done = Rc::new(Cell::new(false));
     let cb_sources = sources.clone();
@@ -248,13 +292,23 @@ fn list_sources_impl() -> Vec<InputSource> {
         .introspect()
         .get_source_info_list(move |result| match result {
             ListResult::Item(info) => {
-                if let Some(source) = input_source_from(info) {
+                if let Some(source) = input_source_from(info, default_sink.as_deref()) {
                     cb_sources.borrow_mut().push(source);
                 }
             }
             ListResult::End | ListResult::Error => cb_done.set(true),
         });
+    iterate_until(&mut mainloop, &done);
 
+    context.disconnect();
+    drop(context);
+    Rc::try_unwrap(sources)
+        .map(|c| c.into_inner())
+        .unwrap_or_default()
+}
+
+/// Runs `mainloop` until `done` is set, or for at most [`CONNECT_TIMEOUT`].
+fn iterate_until(mainloop: &mut Mainloop, done: &Cell<bool>) {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     while !done.get() {
         match mainloop.iterate(false) {
@@ -266,12 +320,6 @@ fn list_sources_impl() -> Vec<InputSource> {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-
-    context.disconnect();
-    drop(context);
-    Rc::try_unwrap(sources)
-        .map(|c| c.into_inner())
-        .unwrap_or_default()
 }
 
 /// A live Pulse capture, as `TrackHandle::input` holds it. Owns the
@@ -449,6 +497,37 @@ fn capture_thread_body(
         }
     }
     capture.alive.store(false, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod mic_port_label_tests {
+    use super::mic_port_label;
+
+    /// The onboard codec's active port, as `pactl list sources` shows it
+    /// on a Zephyrus laptop: the row this label makes recognizable.
+    #[test]
+    fn a_microphone_port_is_labelled_by_its_description() {
+        assert_eq!(
+            mic_port_label(
+                Some("analog-input-internal-mic"),
+                Some("Internal Microphone")
+            ),
+            Some("Internal Microphone".to_string())
+        );
+        assert_eq!(
+            mic_port_label(Some("[In] Mic1"), None),
+            Some("[In] Mic1".to_string())
+        );
+    }
+
+    #[test]
+    fn a_line_or_interface_port_gets_no_mic_label() {
+        assert_eq!(
+            mic_port_label(Some("analog-input"), Some("Analog Input")),
+            None
+        );
+        assert_eq!(mic_port_label(None, Some("Microphone")), None);
+    }
 }
 
 #[cfg(test)]
