@@ -269,8 +269,13 @@ pub struct ClapPluginNotePorts {
 // clap.voice-info
 
 pub const CLAP_EXT_VOICE_INFO: &[u8] = b"clap.voice-info\0";
+pub const CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES: u64 = 1 << 0;
 
+/// `voice_count` is how many voices the patch can use (`1` = mono),
+/// `voice_capacity` how many are allocated; neither is a count of voices
+/// currently sounding. The spec requires `1 <= count <= capacity`.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClapVoiceInfo {
     pub voice_count: u32,
     pub voice_capacity: u32,
@@ -280,6 +285,12 @@ pub struct ClapVoiceInfo {
 #[repr(C)]
 pub struct ClapPluginVoiceInfo {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapVoiceInfo) -> bool,
+}
+
+/// The plugin's voice info changed (`[main-thread]`).
+#[repr(C)]
+pub struct ClapHostVoiceInfo {
+    pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
 // clap.params
@@ -1074,5 +1085,18 @@ mod layout_tests {
         assert_eq!(flags, [1, 2, 4, 8, 16, 32]);
         assert_eq!(CLAP_EXT_TRACK_INFO, b"clap.track-info/1\0");
         assert_eq!(CLAP_EXT_TRACK_INFO_COMPAT, b"clap.track-info.draft/1\0");
+    }
+
+    #[test]
+    fn voice_info_matches_the_header() {
+        use std::mem::offset_of;
+        assert_eq!(offset_of!(ClapVoiceInfo, voice_count), 0);
+        assert_eq!(offset_of!(ClapVoiceInfo, voice_capacity), 4);
+        assert_eq!(offset_of!(ClapVoiceInfo, flags), 8);
+        assert_eq!(size_of::<ClapVoiceInfo>(), 16);
+        assert_eq!(size_of::<ClapPluginVoiceInfo>(), 8);
+        assert_eq!(size_of::<ClapHostVoiceInfo>(), 8);
+        assert_eq!(CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, 1);
+        assert_eq!(CLAP_EXT_VOICE_INFO, b"clap.voice-info\0");
     }
 }

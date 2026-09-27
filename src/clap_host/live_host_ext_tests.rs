@@ -69,6 +69,25 @@ fn live_host_ext_probe() {
     }
 }
 
+/// Surge XT implements `clap.voice-info`: the readout the instrument
+/// wrapper shows comes from a valid answer (`1 <= count <= capacity`).
+#[test]
+#[ignore]
+fn live_host_ext_surge_xt_reports_its_voices() {
+    let Some(info) = installed_surge("Surge XT.clap") else {
+        return;
+    };
+    let mut instrument = load(&info);
+    let voices = main_half(&mut instrument)
+        .voice_info()
+        .expect("Surge XT answers clap.voice-info");
+    eprintln!(
+        "Surge XT voice-info: count {}, capacity {}, flags {:#x}",
+        voices.voice_count, voices.voice_capacity, voices.flags
+    );
+    assert!((1..=voices.voice_capacity).contains(&voices.voice_count));
+}
+
 /// Vital implements `clap.track-info`: it is told its track through
 /// `changed` (and may ask `get` back) without trouble, repeatedly.
 #[test]

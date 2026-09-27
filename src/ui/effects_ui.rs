@@ -2684,6 +2684,18 @@ impl SlimphonicApp {
                                     ui.weak(status);
                                 }
                             }
+
+                            // `clap.voice-info`, only for a plugin that
+                            // implements it.
+                            if let Some((label, tooltip)) = track_handle
+                                .with_clap_main_thread(|main| main.voice_info())
+                                .flatten()
+                                .and_then(|info| voice_info_readout(&info))
+                            {
+                                ui.separator();
+                                ui.label(egui::RichText::new(label).small().weak())
+                                    .on_hover_text(tooltip);
+                            }
                         });
                     });
                 // Same nested theme scope as the effect editor, this
@@ -2957,6 +2969,71 @@ mod companion_visibility_tests {
         ] {
             assert!(companion_may_show(s));
         }
+    }
+}
+
+/// The instrument wrapper bar's small polyphony readout, `(label,
+/// tooltip)`, for a plugin's `clap.voice-info`. That extension reports the
+/// patch's voice count (how many it can use; 1 = mono) and the allocated
+/// capacity, never how many voices are sounding now, so the readout is a
+/// static "voices N/M", or "N voices" when the two agree. A count outside
+/// the spec's `1..=capacity` shows the capacity alone.
+fn voice_info_readout(info: &clap_abi::ClapVoiceInfo) -> Option<(String, String)> {
+    let (count, capacity) = (info.voice_count, info.voice_capacity);
+    let plural = |n: u32| if n == 1 { "voice" } else { "voices" };
+    let live_note = "Reported by the plugin (clap.voice-info); not a live count of sounding notes.";
+    if (1..=capacity).contains(&count) {
+        let label = if count == capacity {
+            format!("{count} {}", plural(count))
+        } else {
+            format!("voices {count}/{capacity}")
+        };
+        let tooltip = format!(
+            "Polyphony: the patch uses up to {count} of {capacity} allocated {}.\n{live_note}",
+            plural(capacity)
+        );
+        Some((label, tooltip))
+    } else if capacity > 0 {
+        Some((
+            format!("{capacity} {}", plural(capacity)),
+            format!(
+                "Polyphony: {capacity} allocated {}.\n{live_note}",
+                plural(capacity)
+            ),
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod voice_info_readout_tests {
+    use super::*;
+
+    fn readout(count: u32, capacity: u32) -> Option<String> {
+        voice_info_readout(&clap_abi::ClapVoiceInfo {
+            voice_count: count,
+            voice_capacity: capacity,
+            flags: 0,
+        })
+        .map(|(label, _)| label)
+    }
+
+    #[test]
+    fn shows_the_patch_voices_of_the_capacity() {
+        assert_eq!(readout(4, 8).as_deref(), Some("voices 4/8"));
+        assert_eq!(readout(16, 16).as_deref(), Some("16 voices"));
+        assert_eq!(readout(1, 1).as_deref(), Some("1 voice"));
+        assert_eq!(readout(1, 64).as_deref(), Some("voices 1/64"));
+    }
+
+    #[test]
+    fn a_count_outside_the_spec_shows_the_capacity_alone() {
+        // The bundled Sampler reports its sounding voices as the count,
+        // which is 0 at rest.
+        assert_eq!(readout(0, 16).as_deref(), Some("16 voices"));
+        assert_eq!(readout(9, 8).as_deref(), Some("8 voices"));
+        assert_eq!(readout(0, 0), None);
     }
 }
 

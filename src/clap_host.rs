@@ -82,6 +82,9 @@ struct ClapGuiHostState {
     /// until the GUI's first per-frame sync, right after load
     /// (`ClapMainThread::set_track_info`).
     track_info: Option<crate::plugin_gui::OwnedTrackInfo>,
+    /// `clap.voice-info`'s `changed`: `ClapMainThread::voice_info`
+    /// re-reads.
+    voice_info_changed: bool,
 }
 
 impl ClapGuiHostState {
@@ -94,6 +97,7 @@ impl ClapGuiHostState {
             pending_preset_result: None,
             note_names_changed: false,
             track_info: None,
+            voice_info_changed: false,
         }
     }
 }
@@ -279,6 +283,19 @@ unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
 }
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
     changed: host_latency_changed,
+};
+
+// clap.voice-info (host side, `[main-thread]`): the cached answer is
+// re-read on the next `ClapMainThread::voice_info`.
+
+unsafe extern "C" fn host_voice_info_changed(host: *const ClapHost) {
+    let state = gui_state_ptr(host);
+    if !state.is_null() {
+        (*state).voice_info_changed = true;
+    }
+}
+static HOST_VOICE_INFO: ClapHostVoiceInfo = ClapHostVoiceInfo {
+    changed: host_voice_info_changed,
 };
 
 // clap.track-info: `get` is `[main-thread]` and answers from the snapshot
@@ -756,6 +773,7 @@ unsafe extern "C" fn clap_host_get_extension(
         b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
         b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
         b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
+        b"clap.voice-info" => &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void,
         b"clap.track-info/1" | b"clap.track-info.draft/1" => {
             &HOST_TRACK_INFO as *const ClapHostTrackInfo as *const c_void
         }
@@ -1449,6 +1467,7 @@ pub(crate) struct ClapPluginCore {
     luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
     /// `clap.track-info` (or its draft id): told when the track changes.
     track_info_ext: Option<*const ClapPluginTrackInfo>,
+    voice_info_ext: Option<*const ClapPluginVoiceInfo>,
     /// Between a successful `start_processing` and its `stop_processing`.
     processing_started: AtomicBool,
     /// A save's request that every host-side param change reach the
@@ -1592,6 +1611,17 @@ impl ClapPluginCore {
     }
 
     /// `clap.latency.get` (`[main-thread]`), 0 without the extension.
+    /// `clap.voice-info.get` (`[main-thread & active]`: not asked of an
+    /// instance a refused reactivation left inactive).
+    fn read_voice_info(&self) -> Option<ClapVoiceInfo> {
+        let ext = self.voice_info_ext?;
+        if !self.is_processing() {
+            return None;
+        }
+        let mut info = ClapVoiceInfo::default();
+        unsafe { ((*ext).get)(self.plugin_ptr, &mut info) }.then_some(info)
+    }
+
     fn latency(&self) -> u32 {
         match self.latency_ext {
             Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
@@ -1917,6 +1947,7 @@ unsafe fn load_and_activate(
         luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
         track_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO)
             .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO_COMPAT)),
+        voice_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_VOICE_INFO),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),
@@ -2573,6 +2604,9 @@ pub struct ClapMainThread {
     dirty_pass_remaining: usize,
     /// When `latency.get` last ran; see `latency_if_due`.
     last_latency_query: Option<std::time::Instant>,
+    /// `clap.voice-info`, read at load and again after the plugin's
+    /// `changed`; `None` without the extension or if `get` failed.
+    voice_info: Option<ClapVoiceInfo>,
 }
 
 // `ClapGui` holds extension pointers, fixed at construction; see
@@ -2602,6 +2636,7 @@ impl ClapMainThread {
         last_sent: Arc<[AtomicF32]>,
     ) -> Self {
         let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
+        let voice_info = core.read_voice_info();
         Self {
             core,
             gui,
@@ -2612,7 +2647,19 @@ impl ClapMainThread {
             dirty_resume_index: 0,
             dirty_pass_remaining: 0,
             last_latency_query: None,
+            voice_info,
         }
+    }
+
+    /// The plugin's `clap.voice-info`, cached; re-read only after the
+    /// plugin announced a change. `None` if it doesn't implement it.
+    pub fn voice_info(&mut self) -> Option<ClapVoiceInfo> {
+        // SAFETY: main thread; the reference ends before the plugin call.
+        let state = unsafe { self.core.gui_host() };
+        if std::mem::take(&mut state.voice_info_changed) {
+            self.voice_info = self.core.read_voice_info();
+        }
+        self.voice_info
     }
 
     /// What `clap.track-info`'s `get` currently answers.
@@ -4108,6 +4155,45 @@ mod gui_host_callback_tests {
         );
         assert_eq!(out.audio_channel_count, 2);
         assert_eq!(unsafe { c_str_to_string(out.audio_port_type) }, "stereo");
+    }
+
+    /// `clap.voice-info` is read once at load and cached; the plugin's
+    /// `changed` makes the next read ask again. The Sampler implements it,
+    /// the Triadic Synth doesn't.
+    #[test]
+    fn voice_info_is_read_at_load_and_again_after_changed() {
+        let find = |name: &str| scan_plugins().into_iter().find(|p| p.name == name);
+        let (Some(sampler), Some(synth)) = (find("Slim Sampler"), find("Slim Triadic Synth"))
+        else {
+            eprintln!("skipping: bundled Sampler/Triadic Synth not found");
+            return;
+        };
+        let (mut instrument, _) = instantiate_instrument(&sampler, 48_000, 256).expect("loads");
+        let main = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .and_then(|i| i.main_thread_mut())
+            .expect("CLAP main-thread half");
+        let at_load = main
+            .voice_info()
+            .expect("the Sampler implements voice-info");
+        assert!(at_load.voice_capacity > 0);
+        main.voice_info = None;
+        assert_eq!(
+            main.voice_info(),
+            None,
+            "cached until the plugin says otherwise"
+        );
+        unsafe { (HOST_VOICE_INFO.changed)(&*main.core._host) };
+        assert_eq!(main.voice_info(), Some(at_load), "re-read after changed");
+
+        let (mut instrument, _) = instantiate_instrument(&synth, 48_000, 256).expect("loads");
+        let main = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .and_then(|i| i.main_thread_mut())
+            .expect("CLAP main-thread half");
+        assert_eq!(main.voice_info(), None);
     }
 
     /// The plugin is told (`changed`) only when something differs.
