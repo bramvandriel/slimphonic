@@ -2125,12 +2125,12 @@ fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
         .next()
         .expect("the bundled Sampler");
     let crossings = |track: &TrackHandle, rate: u32| {
-        track.note_on(72, 127);
+        track.note_on(60, 127);
         let mut out = vec![0.0f32; 9_600 * 2];
         for block in out.chunks_mut(512 * 2) {
             track.render_for_test(block, 2, rate, 1.0, 1.0);
         }
-        track.note_off(72);
+        track.note_off(60);
         let mut silence = vec![0.0f32; 48_000 * 2];
         track.render_for_test(&mut silence, 2, rate, 1.0, 1.0);
         out.chunks(2)
@@ -2151,6 +2151,33 @@ fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
         (ratio - 48_000.0 / 44_100.0).abs() < 0.02,
         "{at_48k} crossings at 48 kHz, {at_44k} after switching to 44.1 kHz"
     );
+}
+
+/// Sample clips trigger the Sampler's default root, so they play a sample
+/// at its own pitch; that root is the key the UI labels C4, MIDI 60. The
+/// Envelope switch starts on.
+#[test]
+fn the_samplers_defaults_match_the_host_side_trigger_notes() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("plugins/slimphonic_sampler/sampler.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .into_iter()
+        .next()
+        .expect("the bundled Sampler");
+    let (_, controls) =
+        crate::clap_host::instantiate_instrument(&info, 48_000, 512).expect("loads");
+    let default_of = |name: &str| {
+        controls
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("a {name} param"))
+            .default()
+    };
+    let root = default_of("Root Key");
+    assert_eq!(root, 60.0);
+    assert_eq!(root, super::schedule::SAMPLE_CLIP_TRIGGER_NOTE as f32);
+    assert_eq!(crate::midi_clip::note_name(root as u8), "C4");
+    assert_eq!(default_of("Envelope"), 1.0);
 }
 
 /// Step 4.2: with every buffer pre-sized, not even the *first* block

@@ -484,9 +484,9 @@ struct Params {
     envelope_active: AtomicF32,
 }
 
-/// C5, matching `SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` on the host side;
-/// Sample-track playback triggers note 72 expecting rate 1.0 there.
-const DEFAULT_ROOT_KEY: f32 = 72.0;
+/// C4 (MIDI 60), matching `SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` on the
+/// host side; Sample-track playback triggers note 60 expecting rate 1.0.
+const DEFAULT_ROOT_KEY: f32 = 60.0;
 
 /// Every parameter in id order: name, range, flags and default, the one
 /// table `clap.params` and `Params::new` read.
@@ -525,7 +525,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     // Normally driven by `set_param_by_name` right before a note-on;
     // still an ordinary automatable param.
     ParamSpec::new("Start Offset", 0.0, 1.0, 0.0),
-    ParamSpec::new("Envelope", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Envelope", 0.0, 1.0, 1.0).stepped(),
 ];
 
 impl Params {

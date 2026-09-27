@@ -58,6 +58,13 @@ enum ParamPollOwner {
     },
 }
 
+/// A Sample/Recording track's hidden Sampler plays each clip whole, as
+/// recorded: its Envelope starts off (the instrument Sampler's is on), so
+/// no attack fade or note-off release shapes the clip.
+fn hidden_sampler_params() -> [(String, f32); 1] {
+    [("Envelope".to_string(), 0.0)]
+}
+
 impl SlimphonicApp {
     /// Selects a real track, deselecting Master if it was selected.
     pub(crate) fn select_track(&mut self, idx: usize) {
@@ -525,7 +532,7 @@ impl SlimphonicApp {
                 Path::new(sampler_path),
                 sampler_id,
                 InstrumentKind::Sampler.label(),
-                &[],
+                &hidden_sampler_params(),
                 &None,
                 None,
                 false,
@@ -637,7 +644,7 @@ impl SlimphonicApp {
                 Path::new(sampler_path),
                 sampler_id,
                 InstrumentKind::Sampler.label(),
-                &[],
+                &hidden_sampler_params(),
                 &None,
                 None,
                 false,
@@ -1640,7 +1647,7 @@ mod app_instrument_flow_tests {
             panic!("expected a Clap slot");
         }
 
-        app.tracks[idx].track.note_on(72, 127);
+        app.tracks[idx].track.note_on(60, 127);
         let mut out = vec![0.0f32; 256 * 2];
         app.tracks[idx]
             .track
@@ -2042,6 +2049,28 @@ mod track_kind_tests {
             "expected a Sample track to have its own hidden Sampler loaded"
         );
         assert_eq!(app.tracks[idx].name, "Samples", "the track's own name must stay independent of the hidden Sampler's plugin display name");
+    }
+
+    #[test]
+    pub(crate) fn the_instrument_samplers_envelope_starts_on_a_hidden_samplers_off() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let envelope_of = |app: &SlimphonicApp, idx: usize| match &app.tracks[idx].slot {
+            InstrumentSlot::Clap(handle) => handle
+                .controls
+                .iter()
+                .find(|c| c.name == "Envelope")
+                .expect("an Envelope param")
+                .value
+                .get(),
+            _ => panic!("expected a Clap slot"),
+        };
+        let instrument = app.add_track(InstrumentKind::Sampler);
+        assert_eq!(envelope_of(&app, instrument), 1.0);
+        for kind in [InstrumentKind::Sample, InstrumentKind::Recording] {
+            let idx = app.add_track(kind);
+            assert_eq!(envelope_of(&app, idx), 0.0, "{}", kind.label());
+        }
     }
 
     #[test]

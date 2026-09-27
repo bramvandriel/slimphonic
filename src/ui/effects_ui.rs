@@ -109,8 +109,9 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
     }
 }
 
-/// The "Test Note" root for every bundled instrument (C5).
-pub(crate) const TEST_NOTE: u8 = 72;
+/// The "Test Note" for every instrument: C4 (60), the Sampler's default
+/// root, so a freshly loaded sample auditions at its own pitch.
+pub(crate) const TEST_NOTE: u8 = 60;
 /// Every effect-chain slot box is this size regardless of content: a
 /// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;

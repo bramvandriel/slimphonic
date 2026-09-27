@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn note_name_matches_established_app_conventions() {
-        // "C4 = middle C = 60" (src/ui/effects_ui.rs), TEST_NOTE = 72 = "C5".
+        // Scientific pitch: middle C = 60 = "C4", the Sampler's default root.
         assert_eq!(note_name(60), "C4");
         assert_eq!(note_name(72), "C5");
         assert_eq!(note_name(63), "D#4");
