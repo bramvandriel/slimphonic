@@ -432,9 +432,9 @@ fn smoothed_db(spectrum_db: &[f32], fft_size: usize, sample_rate: f32, freq_hz: 
         + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t)
 }
 
-/// One frame's display spectrum from the latest `n` of `samples` (a
-/// `SPECTRUM_LOW_FFT_SIZE` buffer filled oldest-first from the end by
-/// `SpectrumTap::copy_latest`): both FFTs, then every column smoothed
+/// One frame's display spectrum from the first `n` of `samples` (a
+/// `SPECTRUM_LOW_FFT_SIZE` buffer `SpectrumTap::copy_latest` fills
+/// oldest-first from the start): both FFTs, then every column smoothed
 /// and tilted (`analyzer_display_db`). `None` until a short FFT's worth
 /// has arrived; the long FFT joins in once the buffer is full, the short
 /// one covering the bass until then.
@@ -442,9 +442,9 @@ fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Opti
     if n < SPECTRUM_FFT_SIZE {
         return None;
     }
-    // `copy_latest` fills oldest-first from the end, so the newest
-    // `SPECTRUM_FFT_SIZE` samples are the tail.
-    let high = fft_plan().magnitude_db(&samples[SPECTRUM_LOW_FFT_SIZE - SPECTRUM_FFT_SIZE..]);
+    // The newest `SPECTRUM_FFT_SIZE` samples end at `n`, not at the
+    // buffer's end, until the tap has filled it.
+    let high = fft_plan().magnitude_db(&samples[n - SPECTRUM_FFT_SIZE..n]);
     let low = (n >= SPECTRUM_LOW_FFT_SIZE).then(|| low_fft_plan().magnitude_db(samples));
     Some(
         (0..DISPLAY_COLUMNS)
@@ -519,6 +519,36 @@ fn draw_curve_spectrum(
         points,
         egui::Stroke::new(1.0_f32, stroke_color),
     ));
+}
+
+/// Just `draw_curve_spectrum`'s outline, for a trace laid over the
+/// Heatmap.
+fn draw_spectrum_outline(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    columns: &[f32],
+    color: egui::Color32,
+) {
+    let points: Vec<egui::Pos2> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, &db)| egui::pos2(column_x(i, rect), analyzer_db_to_y(db, rect)))
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.0_f32, color.gamma_multiply(0.7)),
+    ));
+}
+
+/// The Heatmap's layers from the Pre/Post spectra (each `None` while its
+/// toggle is off): the waterfall is only ever Post, what the EQ outputs;
+/// Pre rides on top as an outline to compare against. Never Pre as the
+/// waterfall, even with Post off: it would read as the EQ's output.
+fn heatmap_layers<'a>(
+    pre: Option<&'a [f32]>,
+    post: Option<&'a [f32]>,
+) -> (Option<&'a [f32]>, Option<&'a [f32]>) {
+    (post, pre)
 }
 
 /// The Histogram mode: one bar per semitone, centred on the note's own
@@ -981,14 +1011,16 @@ fn draw_graph(
             }
         }
         DisplayMode::Heatmap => {
-            // Two overlaid heatmaps would be noise: Post wins when both are
-            // on.
-            if let (Some(columns), Some(history)) = (spectrum_post.or(spectrum_pre), heatmap) {
+            let (waterfall, outline) = heatmap_layers(spectrum_pre, spectrum_post);
+            if let (Some(columns), Some(history)) = (waterfall, heatmap) {
                 history.maybe_push_row(columns, dt);
                 {
                     let inner = history.0.lock_ignore_poison();
                     draw_heatmap(&painter, rect, &inner, visuals.extreme_bg_color);
                 }
+            }
+            if let Some(columns) = outline {
+                draw_spectrum_outline(&painter, rect, columns, visuals.strong_text_color());
             }
         }
     }
