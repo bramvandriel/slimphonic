@@ -2,10 +2,10 @@
 //! position and the parameter's native value are two different things
 //! for a frequency (equal travel per octave) or an envelope time (an
 //! ease-in curve); this is the one mapping the knobs, the automation
-//! pass and the automation editor's value labels all share, so a
+//! pass and a new automation clip's starting level all share, so a
 //! straight automation ramp turns the knob at an even rate. CLAP and VST3
 //! carry no taper, so the host decides it from the panel that draws the
-//! parameter (`ui::panel_knob_formats`); anything no panel tapers is
+//! parameter (`ui::seed_control_tapers`); anything no panel tapers is
 //! linear.
 
 /// A knob's position-to-value mapping. Every variant maps `0.0` to `min`

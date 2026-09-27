@@ -2923,3 +2923,138 @@ fn bench_note_scan() {
         );
     });
 }
+
+/// The real path end to end: the bundled Parametric EQ loaded onto a
+/// track by the app, an Automation track targeting Band 1 Freq, its clip
+/// resolved by the app and applied by the callback. A clip value is knob
+/// travel: 50 % is the knob's middle, the geometric mean of 20 Hz..20 kHz
+/// (~632 Hz), and 10 % less travel is a tenth of the knob's three decades
+/// lower (about one octave), not 2 kHz less.
+#[test]
+fn automating_the_real_parametric_eq_freq_turns_its_knob() {
+    let Some(info) = crate::clap_host::scan_plugins()
+        .into_iter()
+        .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
+    else {
+        eprintln!("skipping: parametric_eq.clap not found");
+        return;
+    };
+    let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let track_idx = app.add_track(crate::InstrumentKind::Bus);
+    let track_id = app.tracks[track_idx].id;
+    let handle = app.tracks[track_idx].track.clone();
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::Clap(Arc::new(info)),
+        None,
+    );
+    let slot = handle.effects.snapshot()[0].clone();
+    let freq_index = slot
+        .controls
+        .iter()
+        .position(|c| c.name == "Band 1 Freq")
+        .expect("Band 1 Freq");
+    let freq = slot.controls[freq_index].clone();
+
+    let auto_idx = app.add_automation_track();
+    app.tracks[auto_idx].automation_targets = vec![crate::parameters::ParameterId::PluginParam(
+        crate::parameters::ParameterOwner::TrackEffect(track_id, slot.id),
+        freq_index,
+    )];
+    app.add_automation_clip_at(auto_idx, 0.0);
+    // A new clip starts where the knob is: its travel, not its value.
+    let knob_percent = (freq.value.get() / 20.0).ln() / 1000f32.ln() * 100.0;
+    let seeded = app.automation_library[0].points[0].value;
+    assert!(
+        (seeded - knob_percent).abs() < 0.01,
+        "a new clip seeds at the knob's {knob_percent} %, got {seeded} %"
+    );
+
+    let harness = MixHarness::new(app.tracks.iter().map(|t| t.track.clone()).collect());
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut value_at = |percent: f32| {
+        for clip in &mut app.automation_library {
+            for p in &mut clip.points {
+                p.value = percent;
+            }
+        }
+        harness
+            .automation_tracks
+            .publish(app.resolve_automation_tracks());
+        harness.render_block();
+        freq.value.get()
+    };
+    let mid = value_at(50.0);
+    let geometric_mean = (20.0f32 * 20_000.0).sqrt();
+    assert!(
+        (mid - geometric_mean).abs() < 1.0,
+        "50 % of the Freq knob is {geometric_mean} Hz, got {mid}"
+    );
+    let ratio = mid / value_at(40.0);
+    assert!(
+        (ratio - 1000f32.powf(0.1)).abs() < 0.01,
+        "10 % down the knob divides the frequency by 1000^0.1, got {ratio}"
+    );
+}
+
+/// The instrument side of the same path: the bundled Triadic Synth on an
+/// Instrument track, an Automation track on its Filter Cutoff (a
+/// frequency knob) and on a Filter Fade In Time (an envelope time knob).
+/// Each lands where its knob's travel puts it.
+#[test]
+fn automating_the_real_triadic_synth_turns_its_knobs() {
+    let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let track_idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+    let track_id = app.tracks[track_idx].id;
+    let controls = match &app.tracks[track_idx].slot {
+        crate::InstrumentSlot::Clap(handle) => handle.controls.clone(),
+        _ => {
+            eprintln!("skipping: the Triadic Synth didn't load");
+            return;
+        }
+    };
+    let index_of = |name: &str| {
+        controls
+            .iter()
+            .position(|c| c.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let targets = [
+        (index_of("Filter Cutoff"), crate::taper::Taper::Log),
+        (
+            index_of("Filter Fade In Time"),
+            crate::taper::Taper::AdsrTime,
+        ),
+    ];
+    for (index, _) in targets {
+        let auto_idx = app.add_automation_track();
+        app.tracks[auto_idx].automation_targets =
+            vec![crate::parameters::ParameterId::PluginParam(
+                crate::parameters::ParameterOwner::Instrument(track_id),
+                index,
+            )];
+        app.add_automation_clip_at(auto_idx, 0.0);
+    }
+    for clip in &mut app.automation_library {
+        for p in &mut clip.points {
+            p.value = 30.0;
+        }
+    }
+    let harness = MixHarness::new(app.tracks.iter().map(|t| t.track.clone()).collect());
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+        .automation_tracks
+        .publish(app.resolve_automation_tracks());
+    harness.render_block();
+    for (index, taper) in targets {
+        let control = &controls[index];
+        let want = taper.value_at(0.3, control.min(), control.max());
+        let linear = control.min() + 0.3 * (control.max() - control.min());
+        let got = control.value.get();
+        assert!(
+            (got - want).abs() <= want.abs() * 1e-4,
+            "'{}': 30 % of the knob is {want}, got {got} (linear would be {linear})",
+            control.name
+        );
+    }
+}

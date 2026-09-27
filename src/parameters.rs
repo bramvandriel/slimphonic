@@ -77,9 +77,7 @@ pub(crate) struct Parameter {
     pub min: f32,
     pub max: f32,
     pub default: f32,
-    /// How a value reads: the parameter's panel knob format where its
-    /// panel declares one (`ui::panel_knob_formats`), else a plain
-    /// number or percentage.
+    /// How the Mixer's Volume/Pan knobs read a value.
     pub format: ui::KnobFormat,
     /// The knob's travel (`effects::ControlRange::taper`).
     pub taper: Taper,
@@ -142,40 +140,16 @@ pub(crate) fn track_pan(track: &Track) -> Parameter {
 /// How the dialog's tree labels a track's own Volume/Pan "plugin".
 pub(crate) const MIXER_STRIP_LABEL: &str = "Mixer";
 
-/// A readable format for a control no panel declares one for: a
-/// percentage for a `0..1`-style control, else the number itself.
-fn plain_format(ctl: &effects::EffectControl) -> ui::KnobFormat {
-    if ctl.max() == 1.0 && ctl.min() >= -1.0 {
-        return ui::percent_of_control(ctl);
-    }
-    let span = (ctl.max() - ctl.min()).abs();
-    let decimals = if span >= 100.0 {
-        0
-    } else if span >= 10.0 {
-        1
-    } else {
-        2
-    };
-    ui::KnobFormat::Raw {
-        decimals,
-        suffix: "",
-    }
-}
-
 /// Pushes every control of one owner onto `params`; `element` is the
-/// track's name (or "Master"), `plugin` the instrument's or effect's,
-/// `plugin_id` its CLAP id (which panel draws it).
+/// track's name (or "Master"), `plugin` the instrument's or effect's.
 fn push_plugin_params(
     params: &mut Vec<Parameter>,
     owner: ParameterOwner,
     element: &str,
     plugin: &str,
-    plugin_id: Option<&str>,
     controls: &[effects::EffectControl],
 ) {
-    let is_instrument = matches!(owner, ParameterOwner::Instrument(_));
-    let formats = ui::panel_knob_formats(plugin_id, is_instrument, controls);
-    for ((index, ctl), format) in controls.iter().enumerate().zip(formats) {
+    for (index, ctl) in controls.iter().enumerate() {
         params.push(Parameter {
             id: ParameterId::PluginParam(owner, index),
             display_name: format!("{element} — {plugin} — {}", ctl.name),
@@ -185,7 +159,7 @@ fn push_plugin_params(
             min: ctl.min(),
             max: ctl.max(),
             default: ctl.default(),
-            format: format.unwrap_or_else(|| plain_format(ctl)),
+            format: ui::percent_of_control(ctl),
             taper: ctl.range.taper(),
             accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
         });
@@ -202,23 +176,17 @@ pub(crate) fn list_parameters(
     for track in tracks {
         params.push(track_volume(track));
         params.push(track_pan(track));
-        let instrument: Option<(&str, Option<&str>, &[effects::EffectControl])> = match &track.slot
-        {
-            InstrumentSlot::Clap(handle) => Some((
-                &handle.display_name,
-                Some(&handle.plugin_id),
-                &handle.controls,
-            )),
-            InstrumentSlot::Vst3(handle) => Some((&handle.display_name, None, &handle.controls)),
+        let instrument: Option<(&str, &[effects::EffectControl])> = match &track.slot {
+            InstrumentSlot::Clap(handle) => Some((&handle.display_name, &handle.controls)),
+            InstrumentSlot::Vst3(handle) => Some((&handle.display_name, &handle.controls)),
             InstrumentSlot::Empty => None,
         };
-        if let Some((plugin, plugin_id, controls)) = instrument {
+        if let Some((plugin, controls)) = instrument {
             push_plugin_params(
                 &mut params,
                 ParameterOwner::Instrument(track.id),
                 &track.name,
                 plugin,
-                plugin_id,
                 controls,
             );
         }
@@ -230,7 +198,6 @@ pub(crate) fn list_parameters(
                     ParameterOwner::TrackEffect(track.id, slot.id),
                     &track.name,
                     &slot.display_name,
-                    slot.source.plugin_id(),
                     &slot.controls,
                 );
             }
@@ -245,7 +212,6 @@ pub(crate) fn list_parameters(
                     ParameterOwner::MasterEffect(slot.id),
                     "Master",
                     &slot.display_name,
-                    slot.source.plugin_id(),
                     &slot.controls,
                 );
             }

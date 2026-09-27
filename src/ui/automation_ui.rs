@@ -1,9 +1,9 @@
 //! The automation clip editor window, one native OS window per open
 //! library clip (mirroring `draw_piano_roll_windows`): a beat ruler and
 //! grid with the shared zoom/scroll machinery, a fixed `0..100%` grid of
-//! the target knob's travel in place of piano keys, labelled with the
-//! target's real values when the clip has one (`ValueScale`). Double-click the curve itself to add a point
-//! there; drag a point to move it (clamped between its neighbors; the
+//! the target knob's travel in place of piano keys (never the target's
+//! own values: the curve is where the knob is turned to, whatever the
+//! knob's taper). Double-click the curve itself to add a point there; drag a point to move it (clamped between its neighbors; the
 //! first/last point only move in value); right-click an interior point
 //! to delete it; drag on the curve (not on a point) to bend that
 //! segment's tension. The row UI lives in `ui/tracks.rs` like every
@@ -14,7 +14,6 @@
 use eframe::egui;
 
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
-use crate::taper::Taper;
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
@@ -43,40 +42,10 @@ pub(crate) const LANE_POINT_HIT_RADIUS: f32 = 3.0;
 /// `LANE_POINT_HIT_RADIUS`.
 pub(crate) const LANE_LINE_HIT_DISTANCE: f32 = 3.0;
 
-/// What the value axis labels a clip's curve with: the parameter the
-/// first Automation track placing it drives. A curve's 0..100 % is that
-/// knob's travel, so the labels follow its taper (a frequency knob's
-/// 50 % line reads the geometric mean of its range, not the midpoint).
-pub(crate) struct ValueScale {
-    pub name: String,
-    pub format: crate::ui::KnobFormat,
-    pub taper: Taper,
-    pub min: f32,
-    pub max: f32,
-}
-
-impl ValueScale {
-    fn of(param: &crate::parameters::Parameter) -> Self {
-        Self {
-            name: param.display_name.clone(),
-            format: param.format,
-            taper: param.taper,
-            min: param.min,
-            max: param.max,
-        }
-    }
-
-    /// The target's value, shown in its own unit, at `percent` of the
-    /// knob's travel.
-    pub(crate) fn label(&self, percent: f32) -> String {
-        self.format
-            .display(self.taper.value_at(percent / 100.0, self.min, self.max))
-    }
-}
-
 impl SlimphonicApp {
-    /// The value scale of every open automation editor's clip, by clip id.
-    fn open_editor_value_scales(&self) -> Vec<(u64, ValueScale)> {
+    /// The target name of every open automation editor's clip, by clip id:
+    /// the first target of the first Automation track placing it.
+    fn open_editor_target_names(&self) -> Vec<(u64, String)> {
         if !self.automation_library.iter().any(|c| c.show_editor) {
             return Vec::new();
         }
@@ -94,7 +63,7 @@ impl SlimphonicApp {
                     .filter(|t| t.automation_instances.iter().any(|i| i.clip_id == clip.id))
                     .find_map(|t| t.automation_targets.first())?;
                 let param = params.iter().find(|p| p.id == *target)?;
-                Some((clip.id, ValueScale::of(param)))
+                Some((clip.id, param.display_name.clone()))
             })
             .collect()
     }
@@ -102,7 +71,7 @@ impl SlimphonicApp {
     /// Draws every currently-open automation clip editor as its own
     /// native OS window — mirrors `draw_piano_roll_windows`.
     pub(crate) fn draw_automation_editor_windows(&mut self, ctx: &egui::Context) {
-        let scales = self.open_editor_value_scales();
+        let target_names = self.open_editor_target_names();
         let mut closed_ids: Vec<u64> = Vec::new();
         let daw_grid = self.grid_division;
         // The main timeline's Snap toggle, shared with the editor's own
@@ -133,11 +102,14 @@ impl SlimphonicApp {
                 .with_inner_size([700.0, 320.0])
                 .with_active(true);
             let mut close_requested = false;
-            let scale = scales.iter().find(|(id, _)| *id == clip.id).map(|(_, s)| s);
+            let target_name = target_names
+                .iter()
+                .find(|(id, _)| *id == clip.id)
+                .map(|(_, name)| name.as_str());
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_automation_clip_editor(ui, clip, &mut snap_enabled, scale);
+                    draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name);
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
@@ -163,7 +135,7 @@ fn draw_automation_clip_editor(
     ui: &mut egui::Ui,
     clip: &mut AutomationLibraryClip,
     snap_enabled: &mut bool,
-    scale: Option<&ValueScale>,
+    target_name: Option<&str>,
 ) {
     ui.horizontal(|ui| {
         ui.label("Name");
@@ -178,10 +150,10 @@ fn draw_automation_clip_editor(
         if let Some(points) = undo_redo_controls(ui, &mut clip.history, || clip.points.clone()) {
             clip.points = points;
         }
-        if let Some(scale) = scale {
+        if let Some(name) = target_name {
             ui.separator();
-            ui.label(egui::RichText::new(&scale.name).weak())
-                .on_hover_text("The axis shows this parameter's values");
+            ui.label(egui::RichText::new(name).weak())
+                .on_hover_text("The curve is this knob's travel, 0-100 %");
         }
     });
     ui.separator();
@@ -235,10 +207,9 @@ fn draw_automation_clip_editor(
             );
         });
 
-    // Wide enough for "12.8 kHz" once the labels are real values.
-    let value_axis_width: f32 = if scale.is_some() { 64.0 } else { 36.0 };
+    const VALUE_AXIS_WIDTH: f32 = 36.0;
     egui::SidePanel::left("automation_value_axis")
-        .exact_width(value_axis_width)
+        .exact_width(VALUE_AXIS_WIDTH)
         .resizable(false)
         .frame(egui::Frame::none())
         .show_inside(ui, |ui| {
@@ -246,14 +217,10 @@ fn draw_automation_clip_editor(
             let painter = ui.painter();
             for pct in [0, 20, 40, 60, 80, 100] {
                 let y = rect.bottom() - (pct as f32 / 100.0) * rect.height();
-                let text = match scale {
-                    Some(scale) => scale.label(pct as f32),
-                    None => format!("{pct}"),
-                };
                 painter.text(
                     egui::pos2(rect.right() - 4.0, y),
                     egui::Align2::RIGHT_CENTER,
-                    text,
+                    format!("{pct}%"),
                     egui::FontId::monospace(10.0),
                     ui.visuals().weak_text_color(),
                 );

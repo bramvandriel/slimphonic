@@ -896,13 +896,27 @@ pub(crate) fn measure_panel_height() -> f32 {
     })
 }
 
-/// The panel's non-linear knobs by control index (each band's Freq), for
-/// `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_panel`
-/// checks it against the knobs drawn.
+/// The panel's non-linear knobs by control index (each band's Freq and
+/// Q), for `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_
+/// panel` checks it against the knobs drawn. Automation spans Q's whole
+/// range: the knob's narrower per-type span depends on the band's Type,
+/// which the automation pass doesn't know.
 pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
-    (index < BAND_COUNT * SLOTS_PER_BAND && index % SLOTS_PER_BAND == SLOT_FREQ)
-        .then_some(KnobFormat::Frequency)
+    if index >= BAND_COUNT * SLOTS_PER_BAND {
+        return None;
+    }
+    match index % SLOTS_PER_BAND {
+        SLOT_FREQ => Some(KnobFormat::Frequency),
+        SLOT_Q => Some(Q_KNOB_FORMAT),
+        _ => None,
+    }
 }
+
+/// Q's knob: equal travel per ratio.
+const Q_KNOB_FORMAT: KnobFormat = KnobFormat::LogRaw {
+    decimals: 2,
+    suffix: "",
+};
 
 /// A synthetic control list in the plugin's own layout (7 bands x Type/
 /// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
@@ -1401,10 +1415,7 @@ fn draw_band_readout(
                     egui::Id::new(("eq_band_q", band)),
                     band_control(controls, band, SLOT_Q),
                     KnobSize::L,
-                    KnobFormat::LogRaw {
-                        decimals: 2,
-                        suffix: "",
-                    },
+                    Q_KNOB_FORMAT,
                     q_min,
                     q_max,
                     values.kind.default_q(),
@@ -1550,20 +1561,31 @@ mod panel_height_probe {
 mod taper_tests {
     use super::*;
 
-    /// The selected band's knobs (band 0 here) against the declared Freq
-    /// positions.
+    /// Every band's knobs, each band selected in turn, against the
+    /// declared formats; and every knob the panel draws (every control)
+    /// declared its taper, so no knob helper can skip it.
     #[test]
     fn tapered_knobs_match_the_panel() {
         let controls = probe_controls();
         let tap = SpectrumTap::new();
-        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
-            crate::BUNDLED_PARAMETRIC_EQ_ID,
-            false,
-            &controls,
-            |ui| {
-                ui.set_width(PANEL_WIDTH);
-                draw_panel(ui, 0, &controls, 48_000, Some(&tap));
-            },
-        );
+        for band in 0..BAND_COUNT {
+            crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+                crate::BUNDLED_PARAMETRIC_EQ_ID,
+                false,
+                &controls,
+                |ui| {
+                    ui.memory_mut(|m| m.data.insert_temp(selected_band_id(0), band));
+                    ui.set_width(PANEL_WIDTH);
+                    draw_panel(ui, 0, &controls, 48_000, Some(&tap));
+                },
+            );
+        }
+        for control in &controls {
+            assert!(
+                control.range.declared_taper().is_some(),
+                "'{}': every control is a knob, and every knob declares its taper",
+                control.name
+            );
+        }
     }
 }

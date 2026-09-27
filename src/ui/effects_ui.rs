@@ -3113,14 +3113,14 @@ mod knob_taper_tests {
             seeded(Some(crate::BUNDLED_DELAY_ID), false, &["Low Cut", "Mix"]),
             [Taper::Log, Taper::Linear]
         );
-        // The EQ by position: band 1's Type, Freq, Gain.
+        // The EQ by position: band 1's Type, Freq, Gain, Q.
         assert_eq!(
             seeded(
                 Some(crate::BUNDLED_PARAMETRIC_EQ_ID),
                 false,
-                &["a", "b", "c"]
+                &["a", "b", "c", "d"]
             ),
-            [Taper::Linear, Taper::Log, Taper::Linear]
+            [Taper::Linear, Taper::Log, Taper::Linear, Taper::Log]
         );
         assert_eq!(
             seeded(

@@ -355,7 +355,8 @@ pub(crate) fn knob_control_ui(
 /// for a parameter whose useful span depends on another setting (an EQ
 /// band's Q per filter type). The value shows clamped into that span; a
 /// value only clamped, not edited, is never written back, so an idle knob
-/// can't overwrite what automation put there.
+/// can't overwrite what automation put there. The taper is declared as
+/// usual, but automation spans the control's whole range, not `min..=max`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn knob_control_ui_in_range(
     ui: &mut egui::Ui,
@@ -368,6 +369,7 @@ pub(crate) fn knob_control_ui_in_range(
     default: f32,
 ) -> egui::Response {
     let ring_accent = Some(ui.visuals().selection.bg_fill);
+    declare_knob_taper(control, format);
     let before = control.value.get().clamp(min, max);
     let mut v = before;
     let resp = knob_ui(
