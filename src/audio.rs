@@ -148,6 +148,10 @@ pub(crate) struct EngineShared {
     /// panicking blocks in a row; the GUI watchdog rebuilds the stream
     /// (`take_needs_rebuild`), which recreates all of the callback's state.
     needs_rebuild: AtomicBool,
+    /// "Send MIDI clock": when set, the callback queues each block's
+    /// clock messages here for `midi_sync`'s sender thread.
+    midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
+    midi_clock_out_enabled: AtomicBool,
 }
 
 impl EngineShared {
@@ -183,6 +187,8 @@ impl EngineShared {
             count_in_elapsed_samples: AtomicU32::new(0),
             count_in_finished: AtomicBool::new(false),
             needs_rebuild: AtomicBool::new(false),
+            midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
+            midi_clock_out_enabled: AtomicBool::new(false),
         }
     }
 }
@@ -520,6 +526,22 @@ impl AudioEngine {
             .store(samples.min(NO_SEEK - 1), Ordering::Relaxed);
     }
 
+    /// The ring the callback queues MIDI clock messages into, for the
+    /// sender thread.
+    pub(crate) fn midi_clock_out_queue(&self) -> Arc<crate::midi_sync::clock_out::ClockOutQueue> {
+        self.shared.midi_clock_out.clone()
+    }
+
+    /// Starts or stops queueing MIDI clock messages (see
+    /// `midi_sync::clock_out`).
+    pub(crate) fn set_midi_clock_out_enabled(&self, enabled: bool) {
+        self.shared
+            .midi_clock_out_enabled
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    /// A change keeps the playhead's beat position: the callback rescales
+    /// it (see `begin_block`).
     pub fn set_tempo(&self, bpm: f32) {
         self.shared.tempo_bpm.set(bpm);
     }
@@ -710,6 +732,19 @@ fn build_stream(
                     }
                 }
                 previous_callback = Some((playback, frames));
+                // When this callback's first frame is heard, for MIDI clock
+                // out: cpal's own output latency, or one buffer if it has
+                // none to report.
+                let latency_ns = playback.duration_since(&info.timestamp().callback).map_or(
+                    frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
+                    |d| d.as_nanos() as u64,
+                );
+                scratch.clock_out.begin_callback(
+                    crate::live_events::now_ns(),
+                    latency_ns,
+                    frames,
+                    sample_rate,
+                );
                 // A plain counter, never a timestamp: nothing here can stall.
                 shared.heartbeat.fetch_add(1, Ordering::Relaxed);
                 // cpal's ALSA backend can hand over more frames than any
@@ -884,6 +919,8 @@ struct CallbackScratch {
     /// One oversampled clipper per channel.
     oversamplers: Vec<crate::oversampling::ChannelOversampler>,
     metronome: Metronome,
+    /// "Send MIDI clock" state (see `midi_sync::clock_out`).
+    clock_out: crate::midi_sync::clock_out::ClockOutScratch,
 }
 
 impl CallbackScratch {
@@ -905,6 +942,7 @@ impl CallbackScratch {
                 })
                 .collect(),
             metronome: Metronome::new(),
+            clock_out: Default::default(),
         }
     }
 }
@@ -1128,6 +1166,19 @@ fn mix_callback(
 
     let frame_count = output.len() / out_channels;
     let clock = begin_block(shared, &mut scratch.routing, sample_rate, frame_count);
+    scratch.clock_out.process_block(
+        shared.midi_clock_out_enabled.load(Ordering::Relaxed),
+        &crate::midi_sync::clock_out::ClockBlock {
+            is_playing: clock.is_playing,
+            seeked: clock.seeked,
+            base_sample: clock.base_sample,
+            frame_count,
+            wrap_at: clock.wrap_at,
+            tempo: clock.tempo64,
+            sample_rate: clock.sr64,
+        },
+        &shared.midi_clock_out,
+    );
     render_metronome(
         shared,
         &mut scratch.metronome,

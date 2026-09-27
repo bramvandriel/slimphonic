@@ -8,6 +8,7 @@ use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{daw_toggle_button, scale_keyboard_picker_button, vu_light_ui, KnobSize};
+use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
     audio, metering, name_color, theme, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
@@ -175,12 +176,7 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    ui.add(
-                        egui::DragValue::new(&mut self.tempo_bpm)
-                            .speed(0.5)
-                            .range(20.0..=300.0)
-                            .suffix(" BPM"),
-                    );
+                    self.draw_tempo_field(ui);
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
                     egui::ComboBox::from_id_salt("time_sig_combo")
@@ -433,6 +429,81 @@ impl SlimphonicApp {
     /// (`audio_settings_popup_open`), draws a bare `Area`, and dismisses
     /// by hand: Escape, or a click outside both the button and last
     /// frame's panel rect.
+    /// The BPM field: editable normally, a read-only readout with an
+    /// "EXT" marker while following a MIDI clock. Right-click opens the
+    /// sync menu either way.
+    fn draw_tempo_field(&mut self, ui: &mut egui::Ui) {
+        let view = midi_sync::bpm_field_view(
+            self.midi_sync.settings(),
+            self.midi_sync.is_connected(),
+            self.midi_clock_receiving(),
+        );
+        let mut response = if view.editable {
+            ui.add(
+                egui::DragValue::new(&mut self.tempo_bpm)
+                    .speed(0.5)
+                    .range(20.0..=300.0)
+                    .suffix(" BPM"),
+            )
+        } else {
+            // A label that still senses clicks, so the menu opens from it.
+            ui.add(
+                egui::Label::new(format!("{:.2} BPM", self.tempo_bpm)).sense(egui::Sense::click()),
+            )
+        };
+        if view.external {
+            let color = if view.clock_missing {
+                theme::palette().status_error
+            } else {
+                theme::palette().daw_accent
+            };
+            let marker = ui.add(
+                egui::Label::new(egui::RichText::new("EXT").small().strong().color(color))
+                    .sense(egui::Sense::click()),
+            );
+            response = response.union(marker);
+        }
+        response
+            .on_hover_text(view.tooltip)
+            .context_menu(|ui| self.draw_sync_menu(ui));
+    }
+
+    /// The BPM field's right-click menu: Internal, or follow/send MIDI
+    /// clock on a port (radio-style; a mode's own radio reuses its last
+    /// port, its submenu picks one).
+    fn draw_sync_menu(&mut self, ui: &mut egui::Ui) {
+        let settings = self.midi_sync.settings().clone();
+        let mut choice = None;
+        if ui
+            .radio(settings.mode == SyncMode::Internal, "Sync: Internal")
+            .clicked()
+        {
+            choice = Some(SyncChoice::Internal);
+        }
+        sync_port_row(
+            ui,
+            "Follow MIDI clock",
+            settings.mode == SyncMode::FollowClock,
+            settings.follow_port.as_deref(),
+            crate::midi::input_port_names,
+            SyncChoice::Follow,
+            &mut choice,
+        );
+        sync_port_row(
+            ui,
+            "Send MIDI clock",
+            settings.mode == SyncMode::SendClock,
+            settings.send_port.as_deref(),
+            crate::midi::output_port_names,
+            SyncChoice::Send,
+            &mut choice,
+        );
+        if let Some(choice) = choice {
+            ui.close_menu();
+            self.choose_midi_sync(choice, &ui.ctx().clone());
+        }
+    }
+
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
         let button = ui
             .button("Audio")
@@ -858,6 +929,82 @@ impl SlimphonicApp {
             }
             None => {}
         }
+    }
+}
+
+/// One clock mode's row in the sync menu: a radio that switches to the
+/// mode on its remembered port (disabled until one was picked), and a
+/// submenu listing the ports to pick from.
+fn sync_port_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    remembered_port: Option<&str>,
+    list_ports: fn() -> Vec<String>,
+    make_choice: fn(String) -> SyncChoice,
+    choice: &mut Option<SyncChoice>,
+) {
+    ui.horizontal(|ui| {
+        let radio = ui
+            .add_enabled(
+                remembered_port.is_some(),
+                egui::RadioButton::new(active, ""),
+            )
+            .on_hover_text(remembered_port.unwrap_or("Pick a port from the submenu"))
+            .on_disabled_hover_text("Pick a port from the submenu");
+        if radio.clicked() {
+            if let Some(port) = remembered_port {
+                *choice = Some(make_choice(port.to_string()));
+            }
+        }
+        ui.menu_button(label, |ui| {
+            let ports = ports_refreshed_on_open(ui, ui.id().with(label), list_ports);
+            if ports.is_empty() {
+                ui.weak("No MIDI ports found");
+            }
+            for port in ports {
+                let selected = active && remembered_port == Some(port.as_str());
+                if ui.radio(selected, &port).clicked() {
+                    *choice = Some(make_choice(port));
+                }
+            }
+        });
+    });
+}
+
+/// The port list for a submenu, enumerated once when it opens rather than
+/// on every frame it stays open (each listing opens an ALSA client).
+fn ports_refreshed_on_open(
+    ui: &egui::Ui,
+    id: egui::Id,
+    list_ports: fn() -> Vec<String>,
+) -> Vec<String> {
+    let frame = ui.ctx().cumulative_pass_nr();
+    let cached: Option<(u64, Vec<String>)> = ui.data(|d| d.get_temp(id));
+    let ports = match cached {
+        Some((seen, ports)) if !submenu_just_opened(Some(seen), frame) => ports,
+        _ => list_ports(),
+    };
+    ui.data_mut(|d| d.insert_temp(id, (frame, ports.clone())));
+    ports
+}
+
+/// Whether a submenu last drawn on frame `last_seen` (`None`: never) is
+/// newly open on `frame`: it wasn't drawn on the frame before.
+fn submenu_just_opened(last_seen: Option<u64>, frame: u64) -> bool {
+    last_seen.is_none_or(|seen| seen + 1 < frame)
+}
+
+#[cfg(test)]
+mod sync_menu_tests {
+    use super::submenu_just_opened;
+
+    #[test]
+    fn the_port_list_refreshes_only_when_a_submenu_opens() {
+        assert!(submenu_just_opened(None, 10), "first open");
+        assert!(!submenu_just_opened(Some(10), 11), "still open");
+        assert!(!submenu_just_opened(Some(11), 11), "drawn twice in a frame");
+        assert!(submenu_just_opened(Some(10), 40), "closed, then reopened");
     }
 }
 

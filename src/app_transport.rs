@@ -85,19 +85,7 @@ impl SlimphonicApp {
         self.stop_clip_preview();
         if let Some(audio) = &self.audio {
             if self.playing || audio.is_counting_in() {
-                // Stop hard-resets every instrument, release tails
-                // included, and cancels a count-in in progress too (see
-                // `AudioEngine::stop`).
-                audio.stop();
-                self.playing = false;
-                self.playhead_beats = 0.0;
-                // Snap every VU meter dark immediately.
-                for track in &mut self.tracks {
-                    track.vu_peak_hold_l.reset();
-                    track.vu_peak_hold_r.reset();
-                }
-                self.master_vu_peak_hold_l.reset();
-                self.master_vu_peak_hold_r.reset();
+                self.stop_transport();
             } else if self.metronome_enabled {
                 // One bar of audible click before the song (and any armed
                 // Recording track) actually starts -- see `AudioEngine::
@@ -109,6 +97,66 @@ impl SlimphonicApp {
                 self.playing = true;
             }
         }
+    }
+
+    /// Stops and rewinds to the song start. Stop hard-resets every
+    /// instrument, release tails included, and cancels a count-in in
+    /// progress too (see `AudioEngine::stop`).
+    fn stop_transport(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        audio.stop();
+        self.playing = false;
+        self.playhead_beats = 0.0;
+        // Snap every VU meter dark immediately.
+        for track in &mut self.tracks {
+            track.vu_peak_hold_l.reset();
+            track.vu_peak_hold_r.reset();
+        }
+        self.master_vu_peak_hold_l.reset();
+        self.master_vu_peak_hold_r.reset();
+    }
+
+    /// Plays at once, with no count-in (an external clock's Start or
+    /// Continue can't wait a bar): from `from_beat` if given, else on
+    /// from the playhead. Already playing, it only seeks.
+    pub(crate) fn start_transport_now(&mut self, from_beat: Option<f32>) {
+        self.stop_clip_preview();
+        let Some(audio) = &self.audio else { return };
+        if audio.is_counting_in() {
+            let at = from_beat.unwrap_or_else(|| audio.playhead_beats());
+            audio.stop();
+            audio.seek(at);
+            self.playhead_beats = at;
+        } else if let Some(at) = from_beat {
+            audio.seek(at);
+            self.playhead_beats = at;
+        }
+        audio.set_playing(true);
+        self.playing = true;
+    }
+
+    /// Stops where the playhead is (an external clock's Stop, which a
+    /// Continue then resumes from), instead of rewinding like the Stop
+    /// button.
+    pub(crate) fn pause_transport(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        if !(self.playing || audio.is_counting_in()) {
+            return;
+        }
+        let at = audio.playhead_beats();
+        self.stop_transport();
+        if let Some(audio) = &self.audio {
+            // Replaces the rewind `stop` posted: one pending position.
+            audio.seek(at);
+        }
+        self.playhead_beats = at;
+    }
+
+    /// Moves the playhead to `beat`, playing or not.
+    pub(crate) fn seek_transport(&mut self, beat: f32) {
+        let Some(audio) = &self.audio else { return };
+        audio.seek(beat);
+        self.playhead_beats = beat;
     }
 
     /// Tells the user, via `status_message`, when the audio thread isn't

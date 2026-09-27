@@ -1873,6 +1873,72 @@ fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
     );
 }
 
+/// "Send MIDI clock" through the real callback: Start, ticks, a loop
+/// wrap's Song Position Pointer + Continue, a tempo change, a seek and a
+/// Stop all reach the queue in time order, with no allocation or free on
+/// the audio thread.
+#[test]
+fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
+    use crate::midi_sync::clock_out::ClockMessage::*;
+    let harness = MixHarness::new(vec![]);
+    harness.loop_length_beats.set(2.0f32);
+    harness
+        .midi_clock_out_enabled
+        .store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(1000);
+    harness.render_into(&mut scratch); // warm-up, stopped: nothing queued
+    assert_eq!(harness.midi_clock_out.pop(), None);
+
+    let counts = || {
+        (
+            crate::alloc_tracking::thread_alloc_count(),
+            crate::alloc_tracking::thread_dealloc_count(),
+        )
+    };
+    let before = counts();
+    harness.playing.store(true, Ordering::Relaxed);
+    // 60 blocks of 1000 frames: past the 2-beat (48_000-sample) loop end.
+    for _ in 0..60 {
+        harness.render_into(&mut scratch);
+    }
+    harness.tempo_bpm.set(150f32);
+    for _ in 0..5 {
+        harness.render_into(&mut scratch);
+    }
+    harness.pending_seek.store(10_000, Ordering::Relaxed);
+    harness.render_into(&mut scratch);
+    harness.playing.store(false, Ordering::Relaxed);
+    harness.render_into(&mut scratch);
+    assert_eq!(counts(), before, "(allocations, frees) on the audio thread");
+
+    let queued: Vec<_> = std::iter::from_fn(|| harness.midi_clock_out.pop()).collect();
+    assert!(
+        queued.windows(2).all(|w| w[0].0 <= w[1].0),
+        "due times in order"
+    );
+    let messages: Vec<_> = queued.iter().map(|(_, m)| *m).collect();
+    assert_eq!(messages[..2], [Start, Tick]);
+    let wrap = messages.iter().position(|m| *m == SongPosition(0)).unwrap();
+    assert_eq!(messages[wrap + 1], Continue);
+    assert_eq!(
+        messages[..wrap].iter().filter(|m| **m == Tick).count(),
+        48,
+        "one pass of the 2-beat loop"
+    );
+    // The seek (10_000 samples at 150 BPM = beat 0.52) relocates to the
+    // next sixteenth (3), and Stop is last.
+    assert!(messages.contains(&SongPosition(3)));
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| matches!(m, SongPosition(_)))
+            .count(),
+        2,
+        "the wrap and the seek relocate; the tempo change doesn't"
+    );
+    assert_eq!(*messages.last().unwrap(), Stop);
+}
+
 /// A no-op `Effect` so an `EffectSlot` can be built.
 struct NoopEffect;
 impl crate::effects::Effect for NoopEffect {

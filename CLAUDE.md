@@ -207,7 +207,9 @@ Three layers, cleanly separated:
      of writing the atomic directly — two direct writers to that one
      atomic (the callback's own per-block advance, and a GUI action)
      used to race, with visibly inconsistent results depending on which
-     write physically landed last.
+     write physically landed last. The playhead is in samples, so a
+     tempo change rescales it (and every frozen note-off deadline) at
+     the next block, keeping the beat position (`begin_block`).
    - Owns the master mix, per-track routing graph (any track can route
      to any other, 1-to-N fan-out — resolved as a topological sort each
      block, see `plan_routing`'s own comment on why), transport, and the
@@ -252,6 +254,11 @@ Three layers, cleanly separated:
      sample_file`) that only ever runs as part of saving.
    - `app_transport.rs` — the main song transport: play/stop, the
      audio-callback watchdog, song/loop-length helpers.
+   - `app_midi_sync.rs` — external MIDI clock sync (the BPM field's
+     right-click menu): switching mode/port, and applying a followed
+     clock's tempo and Start/Continue/Stop/Song Position through the
+     same transport paths as the Top menu (`start_transport_now`,
+     `pause_transport`, `seek_transport` in `app_transport.rs`).
    - `app_clip_preview.rs` — the standalone clip-audition transport
      (previewing a MIDI clip from the library/piano-roll independent
      of the song's own transport) — not to be confused with
@@ -633,7 +640,13 @@ conventions" below), `live_events.rs` (the MIDI/GUI-to-audio event
 ring), `plugin_readouts.rs` (lock-free per-plugin meter readouts),
 `metering.rs` (peak/LUFS/dB(A) measurement + VU-meter ballistics),
 `midi.rs` (device I/O via `midir`, separate from
-`midi_file.rs`'s on-disk `.mid` round-trip), `name_color.rs` (track/
+`midi_file.rs`'s on-disk `.mid` round-trip; its port lists leave out
+this process's own ports), `midi_sync.rs` + `midi_sync/` (MIDI clock
+follow and send: the least-squares tempo estimator and display
+hysteresis, the follow connection, the audio-thread `ClockGenerator`
+that puts each 24-ppqn tick on its exact frame into a wait-free ring,
+and the sender thread that sends it when that frame is heard; Ableton
+Link deliberately not offered, it needs the C++ library), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —
 last MIDI port, etc. — separate from `project.rs`'s per-project one),
 `audio_role.rs` (`run_as_audio_role`: a plugin's `[audio-thread]` call

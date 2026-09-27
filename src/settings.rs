@@ -30,6 +30,14 @@ struct SettingsFile {
     /// The MIDI input port last selected, preferred at the next startup.
     #[serde(default)]
     last_midi_port: Option<String>,
+    /// External sync (`midi_sync::SyncMode::id`) and each clock mode's
+    /// port, from the BPM field's right-click menu.
+    #[serde(default)]
+    midi_sync_mode: Option<String>,
+    #[serde(default)]
+    midi_clock_follow_port: Option<String>,
+    #[serde(default)]
+    midi_clock_send_port: Option<String>,
     /// Project folders opened or saved, most recent first, capped at
     /// `RECENT_PROJECTS_MAX`; display order comes from each `project.json`'s
     /// mtime.
@@ -244,6 +252,29 @@ pub(crate) fn save_last_midi_port(port_name: &str) -> Result<(), String> {
     write_settings_file(&file)
 }
 
+/// The external-sync choice; Internal with no ports if never saved.
+pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
+    let file = read_settings_file();
+    crate::midi_sync::MidiSyncSettings {
+        mode: file
+            .midi_sync_mode
+            .as_deref()
+            .map(crate::midi_sync::SyncMode::from_id)
+            .unwrap_or_default(),
+        follow_port: file.midi_clock_follow_port,
+        send_port: file.midi_clock_send_port,
+    }
+}
+
+/// Saves the external-sync choice, leaving other settings untouched.
+pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Result<(), String> {
+    let mut file = read_settings_file();
+    file.midi_sync_mode = Some(sync.mode.id().to_string());
+    file.midi_clock_follow_port = sync.follow_port.clone();
+    file.midi_clock_send_port = sync.send_port.clone();
+    write_settings_file(&file)
+}
+
 /// The remembered computer-keyboard root/scale, if either was ever
 /// saved and both parse cleanly -- a partially-corrupt or pre-upgrade
 /// settings file just falls back to the app's own defaults rather than
@@ -434,6 +465,23 @@ mod tests {
                 save_computer_keyboard_root_scale(3, scale).expect("save should succeed");
                 assert_eq!(load_computer_keyboard_root_scale(), Some((3, scale)));
             }
+        });
+    }
+
+    #[test]
+    fn midi_sync_round_trips_and_defaults_to_internal() {
+        use crate::midi_sync::{MidiSyncSettings, SyncMode};
+        with_temp_config_home(|| {
+            assert_eq!(load_midi_sync(), MidiSyncSettings::default());
+            let sync = MidiSyncSettings {
+                mode: SyncMode::FollowClock,
+                follow_port: Some("Midi Through:Midi Through Port-0 14:0".to_string()),
+                send_port: Some("M4:M4 MIDI 1 16:0".to_string()),
+            };
+            save_midi_sync(&sync).expect("save should succeed");
+            save_last_midi_port("Keyboard").expect("save should succeed");
+            assert_eq!(load_midi_sync(), sync, "other settings don't clobber it");
+            assert_eq!(load_last_midi_port(), Some("Keyboard".to_string()));
         });
     }
 

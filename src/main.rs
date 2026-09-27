@@ -12,6 +12,7 @@ mod app_clip_preview;
 mod app_clips;
 mod app_inputs;
 mod app_midi;
+mod app_midi_sync;
 mod app_plugin_host;
 mod app_project_io;
 mod app_samples;
@@ -37,6 +38,7 @@ mod metering;
 mod midi;
 mod midi_clip;
 mod midi_file;
+mod midi_sync;
 mod name_color;
 mod oversampling;
 mod parameters;
@@ -1167,6 +1169,9 @@ struct SlimphonicApp {
     midi_browser: ui::FileBrowser,
     /// The MIDI port from settings, read once at startup.
     preferred_midi_port: Option<String>,
+    /// External sync (MIDI clock in or out), from the BPM field's
+    /// right-click menu; see `midi_sync.rs`/`app_midi_sync.rs`.
+    midi_sync: midi_sync::MidiSync,
 }
 
 impl SlimphonicApp {
@@ -1352,6 +1357,12 @@ impl SlimphonicApp {
             waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),
             midi_browser: ui::FileBrowser::new(),
             preferred_midi_port,
+            // Tests stay off the user's real MIDI ports.
+            midi_sync: midi_sync::MidiSync::new(if cfg!(test) {
+                Default::default()
+            } else {
+                settings::load_midi_sync()
+            }),
         }
     }
 
@@ -1491,6 +1502,7 @@ impl eframe::App for SlimphonicApp {
         self.waveform_overview_worker.set_context(ctx);
         self.poll_waveform_overviews();
         self.midi.poll_hotplug(self.ui_time);
+        self.poll_midi_sync(ctx);
         self.poll_input_sources();
         self.poll_pending_input_connects();
         self.update_recording();

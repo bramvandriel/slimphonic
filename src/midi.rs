@@ -137,21 +137,14 @@ impl MidiManager {
         })
     }
 
-    /// Every available input port name. Not free: call when the list is
-    /// shown, not every frame.
+    /// Every available input port name (see `input_port_names`).
     pub fn available_ports(&self) -> Vec<String> {
-        match midir::MidiInput::new("slimphonic-list") {
-            Ok(input) => input
-                .ports()
-                .iter()
-                .filter_map(|p| input.port_name(p).ok())
-                .collect(),
-            Err(_) => Vec::new(),
-        }
+        input_port_names()
     }
 
     pub fn connect(&mut self, port_name: &str) -> Result<(), String> {
-        let input = midir::MidiInput::new("slimphonic").map_err(|e| e.to_string())?;
+        let input =
+            midir::MidiInput::new(&own_client_name("keys in")).map_err(|e| e.to_string())?;
         let ports = input.ports();
         let port = ports
             .iter()
@@ -177,6 +170,51 @@ impl MidiManager {
         self.connected_port_name = Some(port_name.to_string());
         Ok(())
     }
+}
+
+/// The ALSA client name for one of this process's own MIDI connections.
+/// The process id makes it unique, so the port lists can leave this
+/// instance's own ports out (its clock-out port would otherwise show up
+/// as a new input and be auto-selected for notes) while a second
+/// Slimphonic's ports stay listed.
+pub(crate) fn own_client_name(role: &str) -> String {
+    format!("{}{role}", own_client_prefix())
+}
+
+fn own_client_prefix() -> String {
+    format!("Slimphonic {} ", std::process::id())
+}
+
+/// Every input port name except this process's own. Not free: call when
+/// a list is shown or on a throttled poll, not every frame.
+pub(crate) fn input_port_names() -> Vec<String> {
+    match midir::MidiInput::new(&own_client_name("list")) {
+        Ok(input) => without_own_ports(
+            &own_client_prefix(),
+            input.ports().iter().filter_map(|p| input.port_name(p).ok()),
+        ),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Every output port name except this process's own.
+pub(crate) fn output_port_names() -> Vec<String> {
+    match midir::MidiOutput::new(&own_client_name("list")) {
+        Ok(output) => without_own_ports(
+            &own_client_prefix(),
+            output
+                .ports()
+                .iter()
+                .filter_map(|p| output.port_name(p).ok()),
+        ),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// ALSA port names read "client:port client_id:port_id"; drops those
+/// whose client is one of `own_prefix`'s.
+fn without_own_ports(own_prefix: &str, names: impl Iterator<Item = String>) -> Vec<String> {
+    names.filter(|n| !n.starts_with(own_prefix)).collect()
 }
 
 /// Pops `stack` to the first entry still in `current_ports`. A free
@@ -282,6 +320,29 @@ mod tests {
         let track = active_track.lock_ignore_poison().clone().unwrap();
         track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
         assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);
+    }
+
+    /// Our own clock-out port must never be listed (hotplug would pick it
+    /// as the note input); another instance's must, for instance-to-
+    /// instance sync.
+    #[test]
+    fn port_lists_leave_out_only_this_process_own_ports() {
+        let own = own_client_prefix();
+        let other = format!(
+            "Slimphonic {}0 clock out:clock out 131:0",
+            std::process::id()
+        );
+        let through = "Midi Through:Midi Through Port-0 14:0".to_string();
+        let names = vec![
+            format!("{own}clock out:clock out 130:0"),
+            other.clone(),
+            through.clone(),
+        ];
+        assert_eq!(
+            without_own_ports(&own, names.into_iter()),
+            vec![other, through]
+        );
+        assert!(own_client_name("clock out").starts_with(&own));
     }
 
     #[test]
