@@ -1326,7 +1326,6 @@ mod save_as_tests {
 mod clap_state_project_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
-    use crate::{audio, InstrumentKind};
     use eframe::egui;
 
     fn empty_dir(name: &str) -> PathBuf {
@@ -1372,86 +1371,6 @@ mod clap_state_project_tests {
             .unwrap_or_else(|| panic!("no control {name}"))
             .value
             .get()
-    }
-
-    /// Zero crossings per second of the sample-clip trigger note on track
-    /// `idx`, at the rate a stream-less app activates plugins at (44.1 kHz):
-    /// the Sampler's built-in 440 Hz tone gives about 880 at its
-    /// own pitch, about 440 an octave down.
-    fn trigger_note_crossings_per_sec(app: &SlimphonicApp, idx: usize) -> f32 {
-        let track = &app.tracks[idx].track;
-        track.note_on(audio::SAMPLE_CLIP_TRIGGER_NOTE, 127);
-        let mut left = Vec::new();
-        let mut block = vec![0.0f32; 512 * 2];
-        for _ in 0..20 {
-            block.fill(0.0);
-            track.render_for_test(&mut block, 2, 44_100, 1.0, 1.0);
-            left.extend(block.chunks(2).map(|f| f[0]));
-        }
-        track.note_off(audio::SAMPLE_CLIP_TRIGGER_NOTE);
-        let steady = &left[1024..];
-        let crossings = steady
-            .windows(2)
-            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
-            .count();
-        crossings as f32 / (steady.len() as f32 / 44_100.0)
-    }
-
-    /// A project saved while hidden Samplers had root C5 (72) still plays
-    /// its sample clips at their own pitch: the hidden Sampler's root is
-    /// forced to the trigger note on reload, through `clap.state` and
-    /// through plain params (what undo restores) alike.
-    #[test]
-    fn a_hidden_sampler_saved_with_root_72_reloads_at_the_trigger_note() {
-        crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-            let idx = app.add_track(InstrumentKind::Sample);
-            let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
-                panic!("expected a hidden Sampler");
-            };
-            let handle = handle.clone();
-            let root = handle
-                .controls
-                .iter()
-                .find(|c| c.name == "Root Key")
-                .unwrap();
-            root.value.set(72.0);
-            // Let a block deliver it, so the saved state really says 72.
-            let an_octave_down = trigger_note_crossings_per_sec(&app, idx);
-            assert!(
-                (an_octave_down - 440.0).abs() < 30.0,
-                "root 72 plays note 60 an octave down: {an_octave_down}"
-            );
-
-            let dir = empty_dir("hidden_sampler_root");
-            let reopened = save_and_reopen(&mut app, &dir);
-            let ridx = reopened
-                .tracks
-                .iter()
-                .position(|t| t.kind == TrackKind::Sample)
-                .expect("the Sample track");
-            assert_eq!(control_value(&reopened, ridx, "Root Key"), 60.0);
-            let own_pitch = trigger_note_crossings_per_sec(&reopened, ridx);
-            assert!(
-                (own_pitch - 880.0).abs() < 30.0,
-                "a reloaded clip plays at its own pitch: {own_pitch}"
-            );
-
-            // The params-only path, as undo restores a snapshot.
-            let (path, id) = InstrumentKind::Sampler.bundled_path_and_id();
-            app.load_clap_instrument_onto_track(
-                idx,
-                Path::new(path),
-                id,
-                InstrumentKind::Sampler.label(),
-                &[("Root Key".to_string(), 72.0)],
-                &None,
-                None,
-                false,
-            );
-            assert_eq!(control_value(&app, idx, "Root Key"), 60.0);
-            let _ = std::fs::remove_dir_all(&dir);
-        });
     }
 
     /// The reported bug: a reopened Vital lost its patch and was silent.

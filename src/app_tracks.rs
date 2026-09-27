@@ -121,7 +121,6 @@ impl SlimphonicApp {
         // `params`. Applied before `sample_path`, so the project's own
         // copy of a sample wins over any path inside the blob.
         saved_state: Option<&[u8]>,
-        // `false` only for a Sample/Recording track's hidden Sampler.
         force_instrument_kind: bool,
     ) -> bool {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
@@ -153,16 +152,6 @@ impl SlimphonicApp {
                         if let Some(control) = controls.iter().find(|c| &c.name == name) {
                             control.value.set(*value);
                         }
-                    }
-                }
-                // A hidden Sampler's root is whatever its clips trigger,
-                // whatever a saved project or snapshot says, so a clip
-                // always plays at its own pitch. Set after the state/params
-                // so it wins; differing from `last_sent`, it reaches the
-                // plugin on the next block.
-                if !force_instrument_kind && plugin_id == BUNDLED_SAMPLER_ID {
-                    if let Some(root) = controls.iter().find(|c| c.name == "Root Key") {
-                        root.value.set(audio::SAMPLE_CLIP_TRIGGER_NOTE as f32);
                     }
                 }
                 if let Some(path) = sample_path {
