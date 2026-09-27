@@ -41,11 +41,13 @@ fn write_vlq(buf: &mut Vec<u8>, value: u32) {
     buf.extend_from_slice(&bytes);
 }
 
-/// The Marker (`FF 06`) text a clip's loop point is stored under: the end
-/// of the looped region `[0, loop point)`. A standard meta event, so the
-/// file stays a plain SMF -- other software shows it as a marker, and
-/// "loopEnd" is the common convention loop-aware players read.
+/// The Marker (`FF 06`) texts a clip's loop is stored under: the end and
+/// (when not the clip's start) the start of the looped region. Standard
+/// meta events, so the file stays a plain SMF -- other software shows
+/// them as markers, and "loopStart"/"loopEnd" is the common convention
+/// loop-aware players read.
 const LOOP_END_MARKER: &str = "loopEnd";
+const LOOP_START_MARKER: &str = "loopStart";
 
 /// What `read_smf` gets back out of a file.
 pub struct SmfContents {
@@ -56,21 +58,24 @@ pub struct SmfContents {
     pub tempo_bpm: Option<f32>,
     /// A `loopEnd` marker's position, in beats.
     pub loop_end_beat: Option<f32>,
+    /// A `loopStart` marker's position, in beats.
+    pub loop_start_beat: Option<f32>,
 }
 
 /// Writes `notes` as a Type-0 SMF at `path`, with a tempo meta event so the
 /// file is meaningful on its own if opened elsewhere — standalone note
 /// data with no reference back to whatever instrument last played it —
-/// and, for a clip with a loop point, a `loopEnd` marker there. The
-/// file's total length (its End of Track position) is padded out to a
-/// whole number of `beats_per_bar`-beat bars covering the last note's end
-/// (and the loop point), not just cut off right after it.
+/// and, for a clip with a loop `(start, end)`, a `loopEnd` marker (plus a
+/// `loopStart` one when the start isn't the clip's start). The file's
+/// total length (its End of Track position) is padded out to a whole
+/// number of `beats_per_bar`-beat bars covering the last note's end (and
+/// the loop end), not just cut off right after it.
 pub fn write_smf(
     path: &Path,
     notes: &[SmfNote],
     tempo_bpm: f32,
     beats_per_bar: u32,
-    loop_end_beat: Option<f32>,
+    loop_beats: Option<(f32, f32)>,
 ) -> io::Result<()> {
     struct Ev {
         tick: u32,
@@ -91,14 +96,20 @@ pub fn write_smf(
         });
         last_end_beat = last_end_beat.max(n.start_beat + n.length_beats);
     }
-    if let Some(loop_end) = loop_end_beat.filter(|&b| b > 0.0) {
+    let marker = |text: &str, beat: f32| {
         let mut bytes = vec![0xFF, 0x06];
-        write_vlq(&mut bytes, LOOP_END_MARKER.len() as u32);
-        bytes.extend_from_slice(LOOP_END_MARKER.as_bytes());
-        events.push(Ev {
-            tick: beat_to_ticks(loop_end),
+        write_vlq(&mut bytes, text.len() as u32);
+        bytes.extend_from_slice(text.as_bytes());
+        Ev {
+            tick: beat_to_ticks(beat),
             bytes,
-        });
+        }
+    };
+    if let Some((loop_start, loop_end)) = loop_beats.filter(|&(_, end)| end > 0.0) {
+        if loop_start > 0.0 {
+            events.push(marker(LOOP_START_MARKER, loop_start));
+        }
+        events.push(marker(LOOP_END_MARKER, loop_end));
         last_end_beat = last_end_beat.max(loop_end);
     }
     events.sort_by_key(|e| e.tick);
@@ -218,6 +229,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut notes = Vec::new();
     let mut tempo_bpm = None;
     let mut loop_end_beat = None;
+    let mut loop_start_beat = None;
     let mut active: std::collections::HashMap<u8, (u32, u8)> = std::collections::HashMap::new();
 
     for track_index in 0..ntrks.max(1) {
@@ -278,8 +290,11 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                         break 'events;
                     }
                     let text = &cursor.data[start..cursor.pos];
+                    let beat = tick as f32 / division as f32;
                     if text.eq_ignore_ascii_case(LOOP_END_MARKER.as_bytes()) {
-                        loop_end_beat = Some(tick as f32 / division as f32);
+                        loop_end_beat = Some(beat);
+                    } else if text.eq_ignore_ascii_case(LOOP_START_MARKER.as_bytes()) {
+                        loop_start_beat = Some(beat);
                     }
                 } else if cursor.skip(len).is_none() {
                     truncated = true;
@@ -357,6 +372,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
             notes,
             tempo_bpm,
             loop_end_beat,
+            loop_start_beat,
         },
         warnings,
     ))
@@ -463,7 +479,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
         }];
-        write_smf(&path, &notes, 120.0, 4, Some(6.5)).unwrap();
+        write_smf(&path, &notes, 120.0, 4, Some((0.0, 6.5))).unwrap();
 
         let data = std::fs::read(&path).unwrap();
         let marker = [&[0xFF, 0x06, 7][..], b"loopEnd"].concat();
@@ -474,7 +490,19 @@ mod tests {
         let (contents, warnings) = read_smf(&path).unwrap();
         assert!(warnings.into_status_message("test").is_none());
         assert_eq!(contents.loop_end_beat, Some(6.5));
+        assert_eq!(
+            contents.loop_start_beat, None,
+            "a loop from the clip's start writes no loopStart"
+        );
         assert_eq!(contents.notes.len(), 1);
+
+        write_smf(&path, &notes, 120.0, 4, Some((4.0, 8.0))).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        let marker = [&[0xFF, 0x06, 9][..], b"loopStart"].concat();
+        assert!(data.windows(marker.len()).any(|w| w == marker.as_slice()));
+        let (contents, _) = read_smf(&path).unwrap();
+        assert_eq!(contents.loop_start_beat, Some(4.0));
+        assert_eq!(contents.loop_end_beat, Some(8.0));
 
         write_smf(&path, &notes, 120.0, 4, None).unwrap();
         let data = std::fs::read(&path).unwrap();

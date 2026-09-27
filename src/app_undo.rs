@@ -33,6 +33,7 @@ struct MidiClipSnapshot {
     id: u64,
     name: String,
     notes: Vec<(u8, f32, f32)>,
+    loop_markers: (f32, f32),
 }
 
 #[derive(Serialize)]
@@ -519,6 +520,7 @@ impl SlimphonicApp {
                         .iter()
                         .map(|n| (n.note, n.start_beat, n.length_beats))
                         .collect(),
+                    loop_markers: c.loop_markers(),
                 })
                 .collect(),
             tracks: self

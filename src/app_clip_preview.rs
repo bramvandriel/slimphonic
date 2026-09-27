@@ -138,17 +138,21 @@ impl SlimphonicApp {
             return;
         };
         let beats_per_bar = self.time_sig_num.max(1) as f32;
-        // Loop only with an explicit loop point; otherwise a single
-        // play-through.
-        let looping = clip.loop_point > 0.0;
-        let loop_len = if looping {
-            clip.loop_point.max(0.05)
-        } else {
-            clip.length_beats(beats_per_bar).max(0.25)
-        };
+        // Loop only with an explicit loop end; otherwise a single
+        // play-through. A loop plays the intro before its start once,
+        // like a placed instance (`midi_clip::content_beat_at`).
+        let region = clip.loop_region();
+        let looping = region.is_some();
+        let (loop_start, loop_end) = region
+            .map(|r| (r.start, r.end))
+            .unwrap_or((0.0, clip.length_beats(beats_per_bar).max(0.25)));
         let bps = self.tempo_bpm.max(1.0) / 60.0;
         let elapsed = (self.ui_time - preview.loop_start_time) as f32 * bps;
-        let cur_beat = elapsed.rem_euclid(loop_len);
+        let cur_beat = if looping {
+            crate::midi_clip::content_beat_at(0.0, region, elapsed)
+        } else {
+            elapsed.rem_euclid(loop_end)
+        };
         let wrapped = cur_beat < preview.cursor_beat;
 
         if wrapped && !looping {
@@ -163,7 +167,7 @@ impl SlimphonicApp {
 
         if wrapped {
             for n in &clip.notes {
-                if n.start_beat > preview.cursor_beat && n.start_beat <= loop_len {
+                if n.start_beat > preview.cursor_beat && n.start_beat < loop_end {
                     track.track.note_on(n.note, n.velocity);
                     preview
                         .sounding
@@ -185,7 +189,7 @@ impl SlimphonicApp {
         }
         for n in &clip.notes {
             let onset = if wrapped {
-                n.start_beat <= cur_beat
+                n.start_beat >= loop_start && n.start_beat <= cur_beat
             } else {
                 n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat
             };

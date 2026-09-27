@@ -1012,25 +1012,32 @@ fn draw_lane(
             egui::pos2(x1, rect.bottom() - 1.0),
         );
         painter.rect_filled(clip_rect, 2.0, fill);
-        // Mark each loop repeat boundary so a stretched block reads as
-        // a repeated motif.
+        // The loop markers where this window actually reaches them
+        // (`midi_clip::loop_marker_offsets`, the mapping playback uses),
+        // so a left crop never moves them: the loop start darker, each
+        // wrap back to it (a loop end) in full.
         if let Some(clip) = source_clip {
-            if clip.loop_point > 0.0 {
-                let mut cycle_beat = inst.start_beat + clip.loop_point;
-                while cycle_beat
-                    < inst.start_beat + inst.effective_length(midi_library, beats_per_bar as f32)
-                {
-                    let x = view.beat_to_x(rect, cycle_beat);
-                    if x > x0 && x < x1 {
-                        painter.line_segment(
-                            [
-                                egui::pos2(x, clip_rect.top()),
-                                egui::pos2(x, clip_rect.bottom()),
-                            ],
-                            egui::Stroke::new(1.0_f32, theme::palette().loop_point),
-                        );
-                    }
-                    cycle_beat += clip.loop_point;
+            let window_len = inst.effective_length(midi_library, beats_per_bar as f32);
+            let markers = crate::midi_clip::loop_marker_offsets(
+                inst.trim_start,
+                window_len,
+                clip.loop_region(),
+            );
+            let loop_color = theme::palette().loop_point;
+            let start_mark = markers
+                .loop_start
+                .map(|o| (o, crate::piano_roll::loop_start_color(loop_color)));
+            let wrap_marks = markers.wraps.iter().map(|&o| (o, loop_color));
+            for (offset, color) in start_mark.into_iter().chain(wrap_marks) {
+                let x = view.beat_to_x(rect, inst.start_beat + offset);
+                if x > x0 && x < x1 {
+                    painter.line_segment(
+                        [
+                            egui::pos2(x, clip_rect.top()),
+                            egui::pos2(x, clip_rect.bottom()),
+                        ],
+                        egui::Stroke::new(1.0_f32, color),
+                    );
                 }
             }
         }

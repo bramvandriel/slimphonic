@@ -55,10 +55,13 @@ pub struct MidiClip {
     pub selected_notes: HashSet<u64>,
     /// Whether other tracks' parallel clips show as ghost outlines.
     pub show_ghost_notes: bool,
-    /// The loop marker in beats from the clip's start; `0.0` means no
-    /// loop. Dragged right, a stretched instance repeats `[0, loop_point)`.
-    /// See `instance_notes`/`MidiClipInstance::effective_length`.
-    pub loop_point: f32,
+    /// The loop's end marker in beats from the clip's start; `0.0` means
+    /// no loop. See [`MidiClip::loop_region`] for what a placed instance
+    /// plays with it.
+    pub loop_end: f32,
+    /// The loop's start marker, `0.0` (the clip's start) until dragged;
+    /// only meaningful while `loop_end` is set.
+    pub loop_start: f32,
     /// Set only by `create_midi_clip`: a still-empty clip is discarded the
     /// first time its piano roll closes (an accidental click). `false` for
     /// every other clip, which must never vanish.
@@ -150,7 +153,8 @@ impl MidiClip {
             next_note_id: 1,
             selected_notes: HashSet::new(),
             show_ghost_notes: true,
-            loop_point: 0.0,
+            loop_end: 0.0,
+            loop_start: 0.0,
             discard_if_closed_empty: false,
             preview_track_id: None,
             show_shortcuts_help: false,
@@ -172,6 +176,219 @@ impl MidiClip {
             .fold(0.0f32, f32::max);
         (last_end / beats_per_bar).ceil().max(1.0) * beats_per_bar
     }
+
+    /// The clip's loop, if it has one; see [`LoopRegion`].
+    pub(crate) fn loop_region(&self) -> Option<LoopRegion> {
+        LoopRegion::new(self.loop_start, self.loop_end)
+    }
+
+    /// Both loop markers, for an undo entry.
+    pub(crate) fn loop_markers(&self) -> (f32, f32) {
+        (self.loop_start, self.loop_end)
+    }
+}
+
+/// The shortest loop the markers allow, in bars.
+pub(crate) const MIN_LOOP_BARS: f32 = 1.0;
+
+/// A clip's loop `[start, end)` in content beats. A placed instance
+/// plays its content once up to `end`, then repeats `[start, end)` for
+/// the rest of its window (Ableton's model: the part before `start` is
+/// an intro heard once). With `start == 0` this is plain "repeat the
+/// first `end` beats".
+///
+/// Cropping an instance from the left moves where it starts reading
+/// (its `trim_start`), never the markers: with `trim < end` it plays
+/// `[trim, end)` once and then loops `[start, end)` (a crop inside the
+/// loop starts mid-loop, as Ableton's start marker does). Once the crop
+/// reaches `end` the loop is cropped away and the content after it plays
+/// straight through.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct LoopRegion {
+    pub start: f32,
+    pub end: f32,
+}
+
+impl LoopRegion {
+    /// Shortest loop honoured when the markers come from a file: a
+    /// degenerate one would tile a window into millions of copies.
+    const MIN_PERIOD: f32 = 1.0 / 64.0;
+
+    /// `None` without an end marker; a start past `end` is pulled back.
+    pub(crate) fn new(start: f32, end: f32) -> Option<Self> {
+        if end.is_nan() || end <= 0.0 {
+            return None;
+        }
+        let end = end.max(Self::MIN_PERIOD);
+        let start = if start.is_nan() {
+            0.0
+        } else {
+            start.clamp(0.0, end - Self::MIN_PERIOD)
+        };
+        Some(Self { start, end })
+    }
+
+    fn period(&self) -> f32 {
+        self.end - self.start
+    }
+
+    /// Whether an instance cropped to `trim` still loops.
+    fn applies_at(&self, trim: f32) -> bool {
+        trim < self.end
+    }
+}
+
+/// One stretch of an instance's window that reads its content straight
+/// through: from `offset` (beats from the instance's own start) it plays
+/// content `[content_start, content_end)`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ContentSegment {
+    pub offset: f32,
+    pub content_start: f32,
+    pub content_end: f32,
+}
+
+/// The content beat an instance cropped to `trim` plays at `offset`
+/// beats from its own start. The single definition behind
+/// [`content_segments`]; see [`LoopRegion`] for the model.
+pub(crate) fn content_beat_at(trim: f32, region: Option<LoopRegion>, offset: f32) -> f32 {
+    let x = trim + offset.max(0.0);
+    match region {
+        Some(r) if r.applies_at(trim) && x >= r.end => r.start + (x - r.end).rem_euclid(r.period()),
+        _ => x,
+    }
+}
+
+/// An instance's window of `window_len` beats, cropped to `trim`, as the
+/// straight-through stretches it plays: the first from `trim`, then (while
+/// looping) one per loop pass. Both playback (`expand_notes`) and the
+/// Tracks pane's drawing (`loop_marker_offsets`) are built on this, so
+/// what is drawn is what plays.
+pub(crate) fn content_segments(
+    trim: f32,
+    window_len: f32,
+    region: Option<LoopRegion>,
+) -> Vec<ContentSegment> {
+    let window_len = window_len.max(0.0);
+    let Some(r) = region.filter(|r| r.applies_at(trim)) else {
+        return vec![ContentSegment {
+            offset: 0.0,
+            content_start: trim,
+            content_end: trim + window_len,
+        }];
+    };
+    let mut out = vec![ContentSegment {
+        offset: 0.0,
+        content_start: trim,
+        content_end: r.end.min(trim + window_len),
+    }];
+    // Offsets computed from the pass index, not accumulated, so a long
+    // stretch doesn't drift off the grid.
+    let first_wrap = r.end - trim;
+    let mut pass = 0u32;
+    loop {
+        let offset = first_wrap + pass as f32 * r.period();
+        if offset >= window_len {
+            break;
+        }
+        out.push(ContentSegment {
+            offset,
+            content_start: r.start,
+            content_end: r.end.min(r.start + (window_len - offset)),
+        });
+        pass += 1;
+    }
+    out
+}
+
+/// Where an instance's loop markers fall, in beats from its own start:
+/// the loop start (only where the intro actually reaches it, so not on
+/// the instance's left edge) and every wrap back to it (each one also
+/// the loop end).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct LoopMarkerOffsets {
+    pub loop_start: Option<f32>,
+    pub wraps: Vec<f32>,
+}
+
+pub(crate) fn loop_marker_offsets(
+    trim: f32,
+    window_len: f32,
+    region: Option<LoopRegion>,
+) -> LoopMarkerOffsets {
+    let segments = content_segments(trim, window_len, region);
+    let Some(r) = region.filter(|r| r.applies_at(trim)) else {
+        return LoopMarkerOffsets::default();
+    };
+    let first = segments[0];
+    let loop_start = (r.start > trim && r.start < first.content_end).then_some(r.start - trim);
+    LoopMarkerOffsets {
+        loop_start,
+        wraps: segments[1..].iter().map(|s| s.offset).collect(),
+    }
+}
+
+/// One note an instance plays, relative to the instance's own start.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ExpandedNote {
+    pub note: u8,
+    pub offset: f32,
+    pub length_beats: f32,
+    pub velocity: u8,
+}
+
+/// Every note an instance plays: each [`content_segments`] stretch plays
+/// the notes starting inside it. A note still sounding at the crop point
+/// is cut short rather than dropped; one sounding across the loop start
+/// is not replayed on each pass (only its onset would be heard, late).
+pub(crate) fn expand_notes(
+    notes: &[MidiNote],
+    trim: f32,
+    window_len: f32,
+    region: Option<LoopRegion>,
+) -> Vec<ExpandedNote> {
+    let mut out = Vec::new();
+    for (i, seg) in content_segments(trim, window_len, region)
+        .iter()
+        .enumerate()
+    {
+        for n in notes {
+            let end = n.start_beat + n.length_beats;
+            let starts_inside = n.start_beat >= seg.content_start && n.start_beat < seg.content_end;
+            let straddles_crop =
+                i == 0 && n.start_beat < seg.content_start && end > seg.content_start;
+            if !(starts_inside || straddles_crop) {
+                continue;
+            }
+            let from = n.start_beat.max(seg.content_start);
+            out.push(ExpandedNote {
+                note: n.note,
+                offset: seg.offset + (from - seg.content_start),
+                length_beats: end - from,
+                velocity: n.velocity,
+            });
+        }
+    }
+    out
+}
+
+/// Where a dragged loop-end marker lands: `raw` (already snapped) back at
+/// or before the clip's start removes the loop (returns `0.0`); anywhere
+/// else it stays at least [`MIN_LOOP_BARS`] from the clip's start and
+/// from `loop_start`.
+pub(crate) fn constrain_loop_end(raw: f32, loop_start: f32, beats_per_bar: f32) -> f32 {
+    if raw <= 0.0 {
+        return 0.0;
+    }
+    let min_len = MIN_LOOP_BARS * beats_per_bar.max(1.0);
+    raw.max(loop_start.max(0.0) + min_len)
+}
+
+/// Where a dragged loop-start marker lands: between the clip's start and
+/// [`MIN_LOOP_BARS`] before `loop_end`.
+pub(crate) fn constrain_loop_start(raw: f32, loop_end: f32, beats_per_bar: f32) -> f32 {
+    let min_len = MIN_LOOP_BARS * beats_per_bar.max(1.0);
+    raw.clamp(0.0, (loop_end - min_len).max(0.0))
 }
 
 /// One undo entry: the notes and the selection. Restoring only the notes
@@ -180,6 +397,12 @@ impl MidiClip {
 pub(crate) struct UndoSnapshot {
     pub(crate) notes: Vec<MidiNote>,
     pub(crate) selected: HashSet<u64>,
+    /// `(loop_start, loop_end)` before the edit, or `None` for a note
+    /// edit, which leaves the markers as they are. Sound for a linear
+    /// history: a `None` entry's markers are still the current ones when
+    /// it is undone, since every later marker edit is undone first. The
+    /// current state pushed for redo always carries `Some`.
+    pub(crate) loop_markers: Option<(f32, f32)>,
 }
 
 const NOTE_NAMES: [&str; 12] = [
@@ -264,5 +487,221 @@ mod tests {
             Some("Everything Else"),
             "the wildcard was listed first, so it wins even over an exact match later"
         );
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    fn region(start: f32, end: f32) -> Option<LoopRegion> {
+        LoopRegion::new(start, end)
+    }
+
+    fn note(id: u64, pitch: u8, start: f32, len: f32) -> MidiNote {
+        MidiNote {
+            id,
+            note: pitch,
+            start_beat: start,
+            length_beats: len,
+            velocity: 100,
+        }
+    }
+
+    /// (pitch, offset) of every expanded note, for compact asserts.
+    fn onsets(notes: &[ExpandedNote]) -> Vec<(u8, f32)> {
+        notes.iter().map(|n| (n.note, n.offset)).collect()
+    }
+
+    #[test]
+    fn no_end_marker_means_no_loop() {
+        assert_eq!(region(4.0, 0.0), None);
+        assert_eq!(content_beat_at(2.0, None, 30.0), 32.0);
+        assert_eq!(
+            content_segments(2.0, 30.0, None),
+            vec![ContentSegment {
+                offset: 0.0,
+                content_start: 2.0,
+                content_end: 32.0
+            }]
+        );
+    }
+
+    #[test]
+    fn only_an_end_marker_repeats_the_clip_from_its_start() {
+        // loopStart 0 is the old single-loop-point behaviour: x mod end.
+        let r = region(0.0, 8.0);
+        for trim in [0.0f32, 3.0] {
+            for i in 0..64 {
+                let offset = i as f32 * 0.75;
+                assert_eq!(
+                    content_beat_at(trim, r, offset),
+                    (trim + offset).rem_euclid(8.0),
+                    "trim {trim}, offset {offset}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_intro_plays_once_then_the_loop_repeats() {
+        // Intro [0, 4), loop [4, 8), and a tail at 8 that is never reached.
+        let notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 4.0, 1.0),
+            note(3, 67, 8.0, 1.0),
+        ];
+        let r = region(4.0, 8.0);
+        assert_eq!(content_beat_at(0.0, r, 2.0), 2.0);
+        assert_eq!(content_beat_at(0.0, r, 8.0), 4.0, "wraps to the loop start");
+        assert_eq!(content_beat_at(0.0, r, 13.0), 5.0);
+        let out = expand_notes(&notes, 0.0, 20.0, r);
+        assert_eq!(
+            onsets(&out),
+            vec![(60, 0.0), (64, 4.0), (64, 8.0), (64, 12.0), (64, 16.0)],
+            "intro once, the loop every 4 beats, the tail never"
+        );
+    }
+
+    #[test]
+    fn segments_follow_the_window_and_stop_at_its_end() {
+        let seg = |offset, content_start, content_end| ContentSegment {
+            offset,
+            content_start,
+            content_end,
+        };
+        assert_eq!(
+            content_segments(0.0, 14.0, region(4.0, 8.0)),
+            vec![seg(0.0, 0.0, 8.0), seg(8.0, 4.0, 8.0), seg(12.0, 4.0, 6.0)]
+        );
+        // A window shorter than the intro never reaches the loop.
+        assert_eq!(content_segments(0.0, 6.0, region(4.0, 8.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_crop_before_the_loop_shortens_the_intro_only() {
+        let notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 62, 2.0, 1.0),
+            note(3, 64, 4.0, 1.0),
+        ];
+        let out = expand_notes(&notes, 1.0, 11.0, region(4.0, 8.0));
+        // Content 1..8 once (62 at offset 1, 64 at 3), then 4..8 from 7.
+        assert_eq!(onsets(&out), vec![(62, 1.0), (64, 3.0), (64, 7.0)]);
+    }
+
+    #[test]
+    fn a_crop_inside_the_loop_starts_mid_loop_then_loops_the_whole_region() {
+        // Ableton's start marker inside the loop: play from it to the
+        // loop end, then loop start..end.
+        let notes = vec![note(1, 64, 4.0, 1.0), note(2, 65, 6.0, 1.0)];
+        let r = region(4.0, 8.0);
+        assert_eq!(content_beat_at(5.0, r, 0.0), 5.0);
+        assert_eq!(content_beat_at(5.0, r, 3.0), 4.0, "wraps after 3 beats");
+        let out = expand_notes(&notes, 5.0, 11.0, r);
+        assert_eq!(
+            onsets(&out),
+            vec![(65, 1.0), (64, 3.0), (65, 5.0), (64, 7.0), (65, 9.0)]
+        );
+    }
+
+    #[test]
+    fn a_crop_past_the_loop_end_plays_the_content_after_it() {
+        let notes = vec![note(1, 64, 4.0, 1.0), note(2, 67, 9.0, 1.0)];
+        let r = region(4.0, 8.0);
+        assert_eq!(
+            content_beat_at(8.0, r, 5.0),
+            13.0,
+            "no wrap: the loop is cropped away"
+        );
+        let out = expand_notes(&notes, 8.0, 16.0, r);
+        assert_eq!(onsets(&out), vec![(67, 1.0)]);
+        assert_eq!(
+            loop_marker_offsets(8.0, 16.0, r),
+            LoopMarkerOffsets::default()
+        );
+    }
+
+    #[test]
+    fn a_note_sounding_at_the_crop_is_cut_short_but_not_replayed_over_the_loop_start() {
+        // A long note from beat 3 sounds across both the crop (3.5) and
+        // the loop start (4).
+        let notes = vec![note(1, 60, 3.0, 2.0)];
+        let out = expand_notes(&notes, 3.5, 12.0, region(4.0, 8.0));
+        assert_eq!(out.len(), 1, "only the cut-short first sounding: {out:?}");
+        assert_eq!(out[0].offset, 0.0);
+        assert_eq!(out[0].length_beats, 1.5);
+    }
+
+    #[test]
+    fn markers_sit_on_the_same_song_beats_however_far_the_clip_is_cropped() {
+        // An instance at song beat 16 cropped left by `c` starts at
+        // 16 + c with trim c; its markers' song beats must not move.
+        let r = region(4.0, 8.0);
+        let uncropped = loop_marker_offsets(0.0, 24.0, r);
+        assert_eq!(uncropped.loop_start, Some(4.0));
+        assert_eq!(uncropped.wraps, vec![8.0, 12.0, 16.0, 20.0]);
+        for c in [0.5f32, 1.0, 3.0, 4.0, 5.0, 7.75] {
+            let cropped = loop_marker_offsets(c, 24.0 - c, r);
+            let song = |o: f32| 16.0 + c + o;
+            let expected_start = (c < 4.0).then_some(20.0);
+            assert_eq!(cropped.loop_start.map(song), expected_start, "crop {c}");
+            let wraps: Vec<f32> = cropped.wraps.iter().map(|&o| song(o)).collect();
+            assert_eq!(wraps, vec![24.0, 28.0, 32.0, 36.0], "crop {c}");
+        }
+    }
+
+    #[test]
+    fn a_loop_start_at_the_clip_start_draws_no_start_marker() {
+        let m = loop_marker_offsets(0.0, 20.0, region(0.0, 8.0));
+        assert_eq!(
+            m.loop_start, None,
+            "it would sit on the clip's own left edge"
+        );
+        assert_eq!(m.wraps, vec![8.0, 16.0]);
+    }
+
+    #[test]
+    fn a_note_on_the_loop_start_plays_on_every_drawn_wrap() {
+        let notes = vec![note(1, 64, 4.0, 0.5)];
+        let r = region(4.0, 8.0);
+        for trim in [0.0f32, 2.0, 5.0, 6.5] {
+            let wraps = loop_marker_offsets(trim, 30.0, r).wraps;
+            let played: Vec<f32> = expand_notes(&notes, trim, 30.0, r)
+                .iter()
+                .map(|n| n.offset)
+                .collect();
+            let replays = &played[played.len() - wraps.len()..];
+            assert_eq!(replays, wraps.as_slice(), "trim {trim}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_loop_is_one_bar() {
+        // 4/4: loopStart stays at least a bar before loopEnd.
+        assert_eq!(constrain_loop_start(7.0, 8.0, 4.0), 4.0);
+        assert_eq!(constrain_loop_start(-2.0, 8.0, 4.0), 0.0);
+        assert_eq!(constrain_loop_start(2.0, 8.0, 4.0), 2.0);
+        assert_eq!(
+            constrain_loop_start(2.0, 4.0, 4.0),
+            0.0,
+            "a 1-bar loop pins the start"
+        );
+        // loopEnd stays a bar past the start and the clip's start.
+        assert_eq!(constrain_loop_end(1.0, 0.0, 4.0), 4.0);
+        assert_eq!(constrain_loop_end(5.0, 2.0, 4.0), 6.0);
+        assert_eq!(constrain_loop_end(12.0, 2.0, 4.0), 12.0);
+        // Dragged back to the margin, the loop goes away.
+        assert_eq!(constrain_loop_end(0.0, 2.0, 4.0), 0.0);
+        // 3/4 bars.
+        assert_eq!(constrain_loop_start(5.0, 6.0, 3.0), 3.0);
+    }
+
+    #[test]
+    fn a_degenerate_loop_from_a_file_is_bounded() {
+        let r = region(5.0, 5.0).unwrap();
+        assert!(r.start < r.end);
+        let segs = content_segments(0.0, 64.0, Some(r));
+        assert!(segs.len() <= 64 * 64 + 2, "bounded: {}", segs.len());
     }
 }

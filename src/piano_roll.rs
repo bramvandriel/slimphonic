@@ -229,6 +229,7 @@ fn push_undo(
     history.push(UndoSnapshot {
         notes: notes.to_vec(),
         selected: selected_notes.clone(),
+        loop_markers: None,
     });
 }
 
@@ -369,6 +370,8 @@ fn draw_toolbar(
         show_shortcuts_help,
         name_edit,
         name_needs_focus,
+        loop_start,
+        loop_end,
         ..
     } = clip;
     ui.horizontal(|ui| {
@@ -414,9 +417,14 @@ fn draw_toolbar(
         if let Some(prev) = undo_redo_controls(ui, history, || UndoSnapshot {
             notes: notes.clone(),
             selected: selected_notes.clone(),
+            loop_markers: Some((*loop_start, *loop_end)),
         }) {
             *notes = prev.notes;
             *selected_notes = prev.selected;
+            if let Some((start, end)) = prev.loop_markers {
+                *loop_start = start;
+                *loop_end = end;
+            }
         }
         ui.separator();
         ui.toggle_value(show_ghost_notes, "👻 Ghost notes")
@@ -648,16 +656,108 @@ fn handle_edit_shortcuts(
     }
 }
 
-/// The strip above the note grid holding the loop-point handle: fixed, so
-/// it's reachable at any vertical scroll. Returns the ruler's rect past
-/// the key column, where the zoom/pan area starts.
+/// The loop-start marker's color: a darker, still opaque, loop color, so
+/// the two markers read as a pair but never get confused.
+pub(crate) fn loop_start_color(loop_color: egui::Color32) -> egui::Color32 {
+    let dim = |c: u8| (c as f32 * 0.55) as u8;
+    egui::Color32::from_rgb(
+        dim(loop_color.r()),
+        dim(loop_color.g()),
+        dim(loop_color.b()),
+    )
+}
+
+/// The loop markers the ruler edits, plus what it needs to snap and
+/// constrain them.
+struct LoopRulerCtx<'a> {
+    loop_start: &'a mut f32,
+    loop_end: &'a mut f32,
+    grid_division: u32,
+    snap_enabled: bool,
+    beats_per_bar: f32,
+}
+
+/// One round handle on the loop ruler at `beat`, pinned to the ruler's
+/// visible edge (with a small arrow pointing at the real spot) when
+/// scrolled out of view. Returns its response, the pointer's beat while
+/// it's dragged with the primary button (the ruler sits inside the
+/// middle-drag pan area), and whether it's pinned off-screen.
+fn loop_handle(
+    ui: &mut egui::Ui,
+    ruler_rect: egui::Rect,
+    ruler_grid_rect: egui::Rect,
+    view: TimelineView,
+    beat: f32,
+    id: &str,
+    color: egui::Color32,
+) -> (egui::Response, Option<f32>, bool) {
+    let handle_radius = 6.0_f32;
+    let x = view.beat_to_x(ruler_grid_rect, beat);
+    let off_screen_left = x < ruler_grid_rect.left();
+    let off_screen_right = x > ruler_grid_rect.right();
+    let clamped_x = x.clamp(
+        ruler_grid_rect.left() + handle_radius,
+        ruler_grid_rect.right() - handle_radius,
+    );
+    let center = egui::pos2(clamped_x, ruler_rect.center().y);
+    let hit_rect =
+        egui::Rect::from_center_size(center, egui::vec2(handle_radius * 2.5, ruler_rect.height()));
+    let response = ui.interact(hit_rect, ui.id().with(id), egui::Sense::click_and_drag());
+    let dragged = response.dragged_by(egui::PointerButton::Primary);
+    let pointer_beat = dragged
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .map(|pos| view.x_to_beat(ruler_grid_rect, pos.x));
+    let fill = if dragged || response.hovered() {
+        color
+    } else {
+        color.gamma_multiply(0.75)
+    };
+    let painter = ui.painter();
+    painter.circle_filled(center, handle_radius, fill);
+    painter.circle_stroke(
+        center,
+        handle_radius,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)),
+    );
+    if off_screen_left || off_screen_right {
+        let dir = if off_screen_left { -1.0 } else { 1.0 };
+        let tip = center + egui::vec2(dir * (handle_radius + 3.0), 0.0);
+        let base_x = center.x + dir * (handle_radius - 1.0);
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                tip,
+                egui::pos2(base_x, center.y - 3.0),
+                egui::pos2(base_x, center.y + 3.0),
+            ],
+            fill,
+            egui::Stroke::NONE,
+        ));
+    }
+    (response, pointer_beat, off_screen_left || off_screen_right)
+}
+
+/// The strip above the note grid holding the loop handles: fixed, so
+/// they're reachable at any vertical scroll. The loop-end handle waits on
+/// the left margin until dragged out; once a loop end exists, a darker
+/// loop-start handle waits there too. Both snap to the grid (Alt: free)
+/// and keep the loop at least `MIN_LOOP_BARS` long. Returns the ruler's
+/// rect past the key column (where the zoom/pan area starts) and, on the
+/// frame a handle drag starts, the markers from before it for the undo
+/// history.
 fn draw_loop_ruler(
     ui: &mut egui::Ui,
     content_width: f32,
     view: TimelineView,
-    loop_point: &mut f32,
-    grid_division: u32,
-) -> egui::Rect {
+    ctx: LoopRulerCtx<'_>,
+) -> (egui::Rect, Option<(f32, f32)>) {
+    let LoopRulerCtx {
+        loop_start,
+        loop_end,
+        grid_division,
+        snap_enabled,
+        beats_per_bar,
+    } = ctx;
     let ruler_height = 14.0_f32;
     let (ruler_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, ruler_height),
@@ -667,81 +767,93 @@ fn draw_loop_ruler(
         egui::pos2(ruler_rect.left() + KEY_COL_WIDTH, ruler_rect.top()),
         ruler_rect.max,
     );
+    ui.painter()
+        .rect_filled(ruler_rect, 0.0, ui.visuals().faint_bg_color);
     let loop_color = crate::theme::palette().loop_point;
-    {
-        let painter = ui.painter();
-        painter.rect_filled(ruler_rect, 0.0, ui.visuals().faint_bg_color);
-        let loop_x = view.beat_to_x(ruler_grid_rect, *loop_point);
-        let handle_radius = 6.0_f32;
-        // Pinned to the ruler's visible edge once scrolled out of view, so it
-        // never vanishes; dragging from the pinned position still uses the
-        // pointer's real beat.
-        let off_screen_left = loop_x < ruler_grid_rect.left();
-        let off_screen_right = loop_x > ruler_grid_rect.right();
-        let clamped_x = loop_x.clamp(
-            ruler_grid_rect.left() + handle_radius,
-            ruler_grid_rect.right() - handle_radius,
+    let start_color = loop_start_color(loop_color);
+    let effective_snap = snap_enabled && !ui.input(|i| i.modifiers.alt);
+    let snapped = |beat: f32| crate::snap_beat(beat, grid_division, effective_snap).max(0.0);
+    let before = (*loop_start, *loop_end);
+    let mut drag_started = false;
+
+    // Drawn first so the loop-end handle wins where the two overlap
+    // (both pinned to the left edge when scrolled past them).
+    if *loop_end > 0.0 {
+        let (response, pointer_beat, pinned) = loop_handle(
+            ui,
+            ruler_rect,
+            ruler_grid_rect,
+            view,
+            *loop_start,
+            "piano_roll_loop_start_handle",
+            start_color,
         );
-        let handle_center = egui::pos2(clamped_x, ruler_rect.center().y);
-        let handle_hit_rect = egui::Rect::from_center_size(
-            handle_center,
-            egui::vec2(handle_radius * 2.5, ruler_height),
-        );
-        let loop_response = ui.interact(
-            handle_hit_rect,
-            ui.id().with("piano_roll_loop_handle"),
-            egui::Sense::click_and_drag(),
-        );
-        // Primary only: the ruler sits inside the middle-drag pan area.
-        let loop_dragged = loop_response.dragged_by(egui::PointerButton::Primary);
-        if loop_dragged {
-            if let Some(pos) = loop_response.interact_pointer_pos() {
-                *loop_point = snap(view.x_to_beat(ruler_grid_rect, pos.x), grid_division).max(0.0);
-            }
+        drag_started |= response.drag_started_by(egui::PointerButton::Primary);
+        if let Some(beat) = pointer_beat {
+            *loop_start =
+                crate::midi_clip::constrain_loop_start(snapped(beat), *loop_end, beats_per_bar);
         }
-        let handle_color = if loop_dragged || loop_response.hovered() {
-            loop_color
-        } else {
-            loop_color.gamma_multiply(0.75)
-        };
-        painter.circle_filled(handle_center, handle_radius, handle_color);
-        painter.circle_stroke(
-            handle_center,
-            handle_radius,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)),
-        );
-        // A small triangle pointing back toward the real loop point.
-        if off_screen_left || off_screen_right {
-            let dir = if off_screen_left { -1.0 } else { 1.0 };
-            let tip = handle_center + egui::vec2(dir * (handle_radius + 3.0), 0.0);
-            let base_x = handle_center.x + dir * (handle_radius - 1.0);
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    tip,
-                    egui::pos2(base_x, handle_center.y - 3.0),
-                    egui::pos2(base_x, handle_center.y + 3.0),
-                ],
-                handle_color,
-                egui::Stroke::NONE,
-            ));
-        }
-        loop_response.on_hover_text(if *loop_point > 0.0 {
-            format!("Loop point: {:.2} beats — stretching this clip's block in the Tracks view repeats [0, {:.2}) to fill it", loop_point, loop_point)
-        } else {
-            "Drag right to mark a loop point — stretching this clip's block in the Tracks view will then repeat [0, loop point) to fill it".to_string()
-        });
-        // The label only once moved off 0 and not pinned off-screen.
-        if *loop_point > 0.0 && !off_screen_left && !off_screen_right {
-            painter.text(
-                handle_center + egui::vec2(handle_radius + 3.0, 0.0),
+        if *loop_start > 0.0 && !pinned {
+            ui.painter().text(
+                egui::pos2(
+                    view.beat_to_x(ruler_grid_rect, *loop_start) + 9.0,
+                    ruler_rect.center().y,
+                ),
                 egui::Align2::LEFT_CENTER,
-                "loop point",
+                "loop start",
                 egui::FontId::proportional(9.0),
-                loop_color,
+                start_color,
             );
         }
+        response.on_hover_text(format!(
+            "Loop start: {:.2} beats. Drag right to play the part before it once, then loop \
+             from here to the loop end (at least {} bar)",
+            loop_start,
+            crate::midi_clip::MIN_LOOP_BARS
+        ));
     }
-    ruler_grid_rect
+
+    let (response, pointer_beat, pinned) = loop_handle(
+        ui,
+        ruler_rect,
+        ruler_grid_rect,
+        view,
+        *loop_end,
+        "piano_roll_loop_handle",
+        loop_color,
+    );
+    drag_started |= response.drag_started_by(egui::PointerButton::Primary);
+    if let Some(beat) = pointer_beat {
+        *loop_end = crate::midi_clip::constrain_loop_end(snapped(beat), *loop_start, beats_per_bar);
+        if *loop_end == 0.0 {
+            *loop_start = 0.0;
+        }
+    }
+    if *loop_end > 0.0 && !pinned {
+        ui.painter().text(
+            egui::pos2(
+                view.beat_to_x(ruler_grid_rect, *loop_end) + 9.0,
+                ruler_rect.center().y,
+            ),
+            egui::Align2::LEFT_CENTER,
+            "loop end",
+            egui::FontId::proportional(9.0),
+            loop_color,
+        );
+    }
+    response.on_hover_text(if *loop_end > 0.0 {
+        format!(
+            "Loop end: {:.2} beats. Stretching this clip in the Tracks view plays it up to \
+             here once, then repeats [{:.2}, {:.2}). Drag back to the left margin to remove \
+             the loop",
+            loop_end, loop_start, loop_end
+        )
+    } else {
+        "Drag right to mark a loop end: stretching this clip in the Tracks view will then \
+         repeat it to fill the block"
+            .to_string()
+    });
+    (ruler_grid_rect, drag_started.then_some(before))
 }
 
 /// Everything the note grid reads or writes, gathered so `draw_note_grid`
@@ -756,7 +868,8 @@ struct NoteGridCtx<'a> {
     grid_division: &'a mut u32,
     next_note_id: &'a mut u64,
     show_ghost_notes: &'a mut bool,
-    loop_point: &'a mut f32,
+    loop_start: f32,
+    loop_end: f32,
     snap_enabled: &'a mut bool,
     content_width: f32,
     view: TimelineView,
@@ -788,7 +901,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         grid_division,
         next_note_id,
         show_ghost_notes,
-        loop_point,
+        loop_start,
+        loop_end,
         snap_enabled,
         content_width,
         view,
@@ -1032,16 +1146,21 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         );
     }
 
-    // The loop-point bar across the grid; its handle is in the ruler.
-    let loop_x = view.beat_to_x(grid_rect, *loop_point);
-    if loop_x >= grid_rect.left() && loop_x <= grid_rect.right() {
-        grid_painter.line_segment(
-            [
-                egui::pos2(loop_x, grid_rect.top()),
-                egui::pos2(loop_x, grid_rect.bottom()),
-            ],
-            egui::Stroke::new(1.5_f32, loop_color),
-        );
+    // The loop bars across the grid; their handles are in the ruler. The
+    // start bar only once a loop exists and it has left the clip start.
+    let start_bar =
+        (loop_end > 0.0 && loop_start > 0.0).then(|| (loop_start, loop_start_color(loop_color)));
+    for (beat, color) in start_bar.into_iter().chain([(loop_end, loop_color)]) {
+        let x = view.beat_to_x(grid_rect, beat);
+        if x >= grid_rect.left() && x <= grid_rect.right() {
+            grid_painter.line_segment(
+                [
+                    egui::pos2(x, grid_rect.top()),
+                    egui::pos2(x, grid_rect.bottom()),
+                ],
+                egui::Stroke::new(1.5_f32, color),
+            );
+        }
     }
 
     // The clip-preview playhead, in local beats.
@@ -2080,7 +2199,8 @@ pub fn draw_panel(
         next_note_id,
         selected_notes,
         show_ghost_notes,
-        loop_point,
+        loop_start,
+        loop_end,
         automation_lanes,
         active_automation_target,
         ..
@@ -2147,7 +2267,25 @@ pub fn draw_panel(
     let beats_per_bar = time_sig_num.max(1);
     let total_lines = total_bars.ceil() as u32 * beats_per_bar;
 
-    let ruler_grid_rect = draw_loop_ruler(ui, content_width, view, loop_point, *grid_division);
+    let (ruler_grid_rect, loop_drag_started_from) = draw_loop_ruler(
+        ui,
+        content_width,
+        view,
+        LoopRulerCtx {
+            loop_start,
+            loop_end,
+            grid_division: *grid_division,
+            snap_enabled: *snap_enabled,
+            beats_per_bar: beats_per_bar_f,
+        },
+    );
+    if let Some(markers) = loop_drag_started_from {
+        history.push(UndoSnapshot {
+            notes: notes.clone(),
+            selected: selected_notes.clone(),
+            loop_markers: Some(markers),
+        });
+    }
     let loop_color = crate::theme::palette().loop_point;
 
     // Ctrl+scroll zooms, middle-drag pans, as on the track lanes. Called
@@ -2219,7 +2357,8 @@ pub fn draw_panel(
                     grid_division: &mut *grid_division,
                     next_note_id: &mut *next_note_id,
                     show_ghost_notes: &mut *show_ghost_notes,
-                    loop_point: &mut *loop_point,
+                    loop_start: *loop_start,
+                    loop_end: *loop_end,
                     snap_enabled: &mut *snap_enabled,
                     content_width,
                     view,
@@ -2401,6 +2540,7 @@ mod tests {
             .undo(UndoSnapshot {
                 notes: notes.clone(),
                 selected: selected.clone(),
+                loop_markers: None,
             })
             .expect("paste pushed one undo entry");
         notes = prev.notes;
@@ -2758,6 +2898,102 @@ mod pointer_and_key_tests {
         }
     }
 
+    /// The loop ruler's two handles, driven through real pointer drags.
+    mod loop_ruler {
+        use super::*;
+
+        /// The left margin, where an unset marker's handle waits: the
+        /// panel margin, the key column, then the handle's radius.
+        const MARGIN_X: f32 = 8.0 + KEY_COL_WIDTH + 6.0;
+
+        fn drag(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+            h.frame(
+                clip,
+                vec![egui::Event::PointerMoved(from), button(true, from)],
+            );
+            h.frame(
+                clip,
+                vec![egui::Event::PointerMoved(from + egui::vec2(12.0, 0.0))],
+            );
+            h.frame(clip, vec![egui::Event::PointerMoved(to)]);
+            h.frame(clip, vec![button(false, to)]);
+        }
+
+        /// The ruler's row, found by dragging from the left margin at
+        /// each height until one sets a loop end.
+        fn ruler_y() -> f32 {
+            (0..200)
+                .step_by(2)
+                .map(|y| y as f32)
+                .find(|&y| {
+                    let mut h = Harness::new();
+                    let mut clip = MidiClip::new(1, "Loop".to_string());
+                    h.frame(&mut clip, Vec::new());
+                    drag(
+                        &mut h,
+                        &mut clip,
+                        egui::pos2(MARGIN_X, y),
+                        egui::pos2(600.0, y),
+                    );
+                    clip.loop_end > 0.0
+                })
+                .expect("a drag from the left margin of the ruler sets a loop end")
+        }
+
+        /// What the toolbar's undo does (`draw_toolbar`); the harness
+        /// can't hold Ctrl.
+        fn undo(clip: &mut MidiClip) {
+            let current = UndoSnapshot {
+                notes: clip.notes.clone(),
+                selected: clip.selected_notes.clone(),
+                loop_markers: Some(clip.loop_markers()),
+            };
+            let prev = clip.history.undo(current).expect("an undo step");
+            clip.notes = prev.notes;
+            if let Some((start, end)) = prev.loop_markers {
+                clip.loop_start = start;
+                clip.loop_end = end;
+            }
+        }
+
+        #[test]
+        fn loop_end_then_loop_start_from_the_left_margin_snapped_and_undoable() {
+            let y = ruler_y();
+            let mut h = Harness::new();
+            let mut clip = MidiClip::new(1, "Loop".to_string());
+            h.frame(&mut clip, Vec::new());
+            drag(
+                &mut h,
+                &mut clip,
+                egui::pos2(MARGIN_X, y),
+                egui::pos2(600.0, y),
+            );
+            let end = clip.loop_end;
+            assert!(end >= 4.0, "at least one bar: {end}");
+            let step = 1.0 / clip.grid_division as f32;
+            assert_eq!((end / step).fract(), 0.0, "snapped to the grid: {end}");
+            assert_eq!(clip.loop_start, 0.0);
+
+            // The darker start handle now waits on the same margin; drag
+            // it far past the end: it stops a bar before it.
+            drag(
+                &mut h,
+                &mut clip,
+                egui::pos2(MARGIN_X, y),
+                egui::pos2(880.0, y),
+            );
+            assert_eq!(clip.loop_end, end, "the end handle stays put");
+            assert_eq!(clip.loop_start, end - 4.0, "one bar before the loop end");
+
+            // One undo per marker drag, newest first.
+            undo(&mut clip);
+            assert_eq!(clip.loop_markers(), (0.0, end));
+            undo(&mut clip);
+            assert_eq!(clip.loop_markers(), (0.0, 0.0));
+            assert!(!clip.history.can_undo(), "exactly one entry per drag");
+        }
+    }
+
     /// A clip with two notes placed by real clicks, one above the other
     /// at x = 500 (rows at y = 200 and y = 260).
     fn two_clicked_notes(h: &mut Harness) -> MidiClip {
@@ -2906,6 +3142,7 @@ mod pointer_and_key_tests {
             let current = UndoSnapshot {
                 notes: clip.notes.clone(),
                 selected: clip.selected_notes.clone(),
+                loop_markers: Some(clip.loop_markers()),
             };
             let restored = clip.history.undo(current).expect("one undo step");
             assert_eq!(restored.notes.len(), 3, "{k:?}: one undo restores both");

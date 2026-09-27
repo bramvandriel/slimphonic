@@ -1864,9 +1864,8 @@ impl eframe::App for SlimphonicApp {
 }
 
 /// Every note `instance` plays, in absolute song beats, within its
-/// trimmed window. A note straddling `trim_start` is cut short rather
-/// than dropped. With a loop point, the `[0, loop_point)` motif tiles
-/// the window.
+/// trimmed window, loop included (`midi_clip::expand_notes`, the same
+/// mapping the Tracks pane draws the loop markers from).
 fn instance_notes(
     instance: &MidiClipInstance,
     midi_library: &[crate::midi_clip::MidiClip],
@@ -1876,57 +1875,15 @@ fn instance_notes(
         return Vec::new();
     };
     let length = instance.effective_length(midi_library, beats_per_bar);
-    let window_end = instance.trim_start + length;
-
-    if clip.loop_point > 0.0 {
-        let period = clip.loop_point;
-        let motif: Vec<&crate::midi_clip::MidiNote> = clip
-            .notes
-            .iter()
-            .filter(|n| n.start_beat < period)
-            .collect();
-        let first_cycle = (instance.trim_start / period).floor() as i64;
-        let last_cycle = (window_end / period).ceil() as i64;
-        let mut out = Vec::new();
-        for cycle in first_cycle..last_cycle {
-            let cycle_offset = cycle as f32 * period;
-            for n in &motif {
-                let clip_beat = cycle_offset + n.start_beat;
-                let clip_beat_end = clip_beat + n.length_beats;
-                // A note straddling the trim point is cut short, not dropped.
-                if clip_beat_end <= instance.trim_start || clip_beat >= window_end {
-                    continue;
-                }
-                let effective_start = clip_beat.max(instance.trim_start);
-                out.push(audio::PlacedMidiNote {
-                    note: n.note,
-                    start_beat: instance.start_beat + (effective_start - instance.trim_start),
-                    length_beats: clip_beat_end - effective_start,
-                    velocity: n.velocity,
-                });
-            }
-        }
-        out
-    } else {
-        clip.notes
-            .iter()
-            .filter_map(|n| {
-                let note_end = n.start_beat + n.length_beats;
-                // Same cut-short-rather-than-drop treatment as the
-                // looped branch above.
-                if note_end <= instance.trim_start || n.start_beat >= window_end {
-                    return None;
-                }
-                let effective_start = n.start_beat.max(instance.trim_start);
-                Some(audio::PlacedMidiNote {
-                    note: n.note,
-                    start_beat: instance.start_beat + (effective_start - instance.trim_start),
-                    length_beats: note_end - effective_start,
-                    velocity: n.velocity,
-                })
-            })
-            .collect()
-    }
+    crate::midi_clip::expand_notes(&clip.notes, instance.trim_start, length, clip.loop_region())
+        .into_iter()
+        .map(|n| audio::PlacedMidiNote {
+            note: n.note,
+            start_beat: instance.start_beat + n.offset,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        })
+        .collect()
 }
 
 /// The library sample a Sample track's hidden Sampler should have loaded:
@@ -2027,7 +1984,7 @@ mod instance_notes_tests {
     #[test]
     fn a_looped_note_still_sounding_at_trim_start_is_cut_short() {
         let mut clip = crate::midi_clip::MidiClip::new(1, "Test".to_string());
-        clip.loop_point = 8.0;
+        clip.loop_end = 8.0;
         clip.notes.push(crate::midi_clip::MidiNote {
             id: 1,
             note: 60,
@@ -2053,6 +2010,37 @@ mod instance_notes_tests {
         );
         assert_eq!(notes[0].start_beat, 10.0);
         assert_eq!(notes[0].length_beats, 2.0);
+    }
+
+    #[test]
+    fn a_stretched_instance_plays_the_intro_once_then_loops_in_song_beats() {
+        let mut clip = crate::midi_clip::MidiClip::new(1, "Test".to_string());
+        clip.loop_start = 4.0;
+        clip.loop_end = 8.0;
+        for (id, start) in [(1, 0.0), (2, 4.0), (3, 8.0)] {
+            clip.notes.push(crate::midi_clip::MidiNote {
+                id,
+                note: 60 + id as u8,
+                start_beat: start,
+                length_beats: 1.0,
+                velocity: 100,
+            });
+        }
+        let midi_library = vec![clip];
+        let inst = MidiClipInstance {
+            id: 1,
+            midi_id: 1,
+            placement: Placement {
+                start_beat: 16.0,
+                trim_start: 0.0,
+                length: PlacementLength::Pinned(16.0),
+            },
+        };
+        let starts: Vec<(u8, f32)> = instance_notes(&inst, &midi_library, 4.0)
+            .iter()
+            .map(|n| (n.note, n.start_beat))
+            .collect();
+        assert_eq!(starts, vec![(61, 16.0), (62, 20.0), (62, 24.0), (62, 28.0)]);
     }
 }
 

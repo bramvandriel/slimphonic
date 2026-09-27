@@ -193,7 +193,8 @@ impl SlimphonicApp {
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = midi_clip::MidiClip::new(id, name);
-        clip.loop_point = contents.loop_end_beat.unwrap_or(0.0);
+        clip.loop_end = contents.loop_end_beat.unwrap_or(0.0);
+        clip.loop_start = contents.loop_start_beat.unwrap_or(0.0);
         clip.notes = contents
             .notes
             .into_iter()
