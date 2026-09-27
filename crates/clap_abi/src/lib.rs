@@ -916,6 +916,35 @@ pub struct ClapHostTrackInfo {
     pub get: unsafe extern "C" fn(*const ClapHost, *mut ClapTrackInfo) -> bool,
 }
 
+// clap.param-indication (`ext/param-indication.h`): the host tells the
+// plugin which params it automates (and which a controller is mapped to)
+// so the plugin's own GUI can mark them. Both calls `[main-thread]`;
+// indications are off by default and never saved by the plugin.
+
+pub const CLAP_EXT_PARAM_INDICATION: &[u8] = b"clap.param-indication/4\0";
+pub const CLAP_EXT_PARAM_INDICATION_COMPAT: &[u8] = b"clap.param-indication.draft/4\0";
+pub const CLAP_PARAM_INDICATION_AUTOMATION_NONE: u32 = 0;
+pub const CLAP_PARAM_INDICATION_AUTOMATION_PRESENT: u32 = 1;
+pub const CLAP_PARAM_INDICATION_AUTOMATION_PLAYING: u32 = 2;
+pub const CLAP_PARAM_INDICATION_AUTOMATION_RECORDING: u32 = 3;
+pub const CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING: u32 = 4;
+
+#[repr(C)]
+pub struct ClapPluginParamIndication {
+    /// `(plugin, param_id, has_mapping, color, label, description)`; the
+    /// three pointers may each be null.
+    pub set_mapping: unsafe extern "C" fn(
+        *const ClapPlugin,
+        u32,
+        bool,
+        *const ClapColor,
+        *const c_char,
+        *const c_char,
+    ),
+    /// `(plugin, param_id, automation_state, color)`; `color` may be null.
+    pub set_automation: unsafe extern "C" fn(*const ClapPlugin, u32, u32, *const ClapColor),
+}
+
 // A tiny lock-free f32 cell (GUI writes, audio reads). Deliberately a
 // separate type from the host's `src/atomic_value.rs::AtomicF32`, which
 // is not part of the wire format.
@@ -1098,5 +1127,28 @@ mod layout_tests {
         assert_eq!(size_of::<ClapHostVoiceInfo>(), 8);
         assert_eq!(CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, 1);
         assert_eq!(CLAP_EXT_VOICE_INFO, b"clap.voice-info\0");
+    }
+
+    #[test]
+    fn param_indication_matches_the_header() {
+        use std::mem::offset_of;
+        assert_eq!(offset_of!(ClapPluginParamIndication, set_mapping), 0);
+        assert_eq!(offset_of!(ClapPluginParamIndication, set_automation), 8);
+        assert_eq!(size_of::<ClapPluginParamIndication>(), 16);
+        assert_eq!(
+            [
+                CLAP_PARAM_INDICATION_AUTOMATION_NONE,
+                CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
+                CLAP_PARAM_INDICATION_AUTOMATION_PLAYING,
+                CLAP_PARAM_INDICATION_AUTOMATION_RECORDING,
+                CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING,
+            ],
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(CLAP_EXT_PARAM_INDICATION, b"clap.param-indication/4\0");
+        assert_eq!(
+            CLAP_EXT_PARAM_INDICATION_COMPAT,
+            b"clap.param-indication.draft/4\0"
+        );
     }
 }

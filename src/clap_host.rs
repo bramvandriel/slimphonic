@@ -318,6 +318,78 @@ static HOST_TRACK_INFO: ClapHostTrackInfo = ClapHostTrackInfo {
     get: host_track_info_get,
 };
 
+fn clap_color(color: egui::Color32) -> ClapColor {
+    let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
+    ClapColor {
+        alpha,
+        red,
+        green,
+        blue,
+    }
+}
+
+// clap.param-indication (plugin side only; `set_mapping` is never called,
+// this host has no controller mapping). `ClapMainThread::
+// sync_automation_indications` diffs against what it last sent.
+
+/// One parameter's automation indication: a
+/// `CLAP_PARAM_INDICATION_AUTOMATION_*` state and the automating track's
+/// color, if it has one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AutomationIndication {
+    pub state: u32,
+    pub color: Option<egui::Color32>,
+}
+
+impl AutomationIndication {
+    const NONE: Self = Self {
+        state: CLAP_PARAM_INDICATION_AUTOMATION_NONE,
+        color: None,
+    };
+}
+
+/// The `set_automation` calls that take `sent` to `wanted` (by param
+/// index): every changed or new entry, and `NONE` for one no longer
+/// wanted. Updates `sent`; allocates nothing when nothing changed.
+fn indication_updates(
+    sent: &mut std::collections::HashMap<usize, AutomationIndication>,
+    wanted: &[(usize, AutomationIndication)],
+) -> Vec<(usize, AutomationIndication)> {
+    let mut updates = Vec::new();
+    for &(index, indication) in wanted {
+        if sent.get(&index) != Some(&indication) {
+            sent.insert(index, indication);
+            updates.push((index, indication));
+        }
+    }
+    sent.retain(|index, _| {
+        let keep = wanted.iter().any(|(w, _)| w == index);
+        if !keep {
+            updates.push((*index, AutomationIndication::NONE));
+        }
+        keep
+    });
+    updates
+}
+
+/// Sends `updates` through the plugin's `set_automation`, addressing each
+/// param index by its CLAP id. `[main-thread]`.
+unsafe fn send_indications(
+    ext: &ClapPluginParamIndication,
+    plugin_ptr: *const ClapPlugin,
+    param_ids: &[u32],
+    updates: &[(usize, AutomationIndication)],
+) {
+    for (index, indication) in updates {
+        let Some(&id) = param_ids.get(*index) else {
+            continue;
+        };
+        let color = indication.color.map(clap_color);
+        let color_ptr = color.as_ref().map_or(std::ptr::null(), |c| c as *const _);
+        (ext.set_automation)(plugin_ptr, id, indication.state, color_ptr);
+    }
+}
+
 /// Stores `info` as what `get` answers; `true` if it differs from before
 /// (the plugin is then told through its `changed`).
 fn store_track_info(
@@ -347,13 +419,7 @@ fn clap_track_info(track: &crate::plugin_gui::OwnedTrackInfo) -> ClapTrackInfo {
     let mut flags = CLAP_TRACK_INFO_HAS_TRACK_NAME | CLAP_TRACK_INFO_HAS_AUDIO_CHANNEL;
     let mut color = ClapColor::default();
     if let Some(c) = track.color {
-        let [red, green, blue, alpha] = c.to_srgba_unmultiplied();
-        color = ClapColor {
-            alpha,
-            red,
-            green,
-            blue,
-        };
+        color = clap_color(c);
         flags |= CLAP_TRACK_INFO_HAS_TRACK_COLOR;
     }
     flags |= match track.role {
@@ -1468,6 +1534,8 @@ pub(crate) struct ClapPluginCore {
     /// `clap.track-info` (or its draft id): told when the track changes.
     track_info_ext: Option<*const ClapPluginTrackInfo>,
     voice_info_ext: Option<*const ClapPluginVoiceInfo>,
+    /// `clap.param-indication` (or its draft id).
+    param_indication_ext: Option<*const ClapPluginParamIndication>,
     /// Between a successful `start_processing` and its `stop_processing`.
     processing_started: AtomicBool,
     /// A save's request that every host-side param change reach the
@@ -1948,6 +2016,8 @@ unsafe fn load_and_activate(
         track_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO)
             .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO_COMPAT)),
         voice_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_VOICE_INFO),
+        param_indication_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION)
+            .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION_COMPAT)),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),
@@ -2607,6 +2677,9 @@ pub struct ClapMainThread {
     /// `clap.voice-info`, read at load and again after the plugin's
     /// `changed`; `None` without the extension or if `get` failed.
     voice_info: Option<ClapVoiceInfo>,
+    /// The automation indication last sent per param index; see
+    /// `sync_automation_indications`.
+    sent_indications: std::collections::HashMap<usize, AutomationIndication>,
 }
 
 // `ClapGui` holds extension pointers, fixed at construction; see
@@ -2648,7 +2721,20 @@ impl ClapMainThread {
             dirty_pass_remaining: 0,
             last_latency_query: None,
             voice_info,
+            sent_indications: std::collections::HashMap::new(),
         }
+    }
+
+    /// Brings the plugin's `clap.param-indication` automation marks to
+    /// `wanted` (param index, indication; every param not listed is
+    /// `NONE`), calling `set_automation` only for what changed since the
+    /// last call. Once per frame; a no-op without the extension.
+    pub(crate) fn sync_automation_indications(&mut self, wanted: &[(usize, AutomationIndication)]) {
+        let Some(ext) = self.core.param_indication_ext else {
+            return;
+        };
+        let updates = indication_updates(&mut self.sent_indications, wanted);
+        unsafe { send_indications(&*ext, self.core.plugin_ptr, &self.core.param_ids, &updates) };
     }
 
     /// The plugin's `clap.voice-info`, cached; re-read only after the
@@ -4194,6 +4280,131 @@ mod gui_host_callback_tests {
             .and_then(|i| i.main_thread_mut())
             .expect("CLAP main-thread half");
         assert_eq!(main.voice_info(), None);
+    }
+
+    /// What a fake plugin's `set_automation` received: (param id, state,
+    /// color).
+    type IndicationCall = (u32, u32, Option<ClapColor>);
+
+    unsafe extern "C" fn fake_set_mapping(
+        _: *const ClapPlugin,
+        _: u32,
+        _: bool,
+        _: *const ClapColor,
+        _: *const c_char,
+        _: *const c_char,
+    ) {
+        panic!("this host never sends a mapping indication");
+    }
+    unsafe extern "C" fn fake_set_automation(
+        plugin: *const ClapPlugin,
+        id: u32,
+        state: u32,
+        color: *const ClapColor,
+    ) {
+        let calls = &*((*plugin).plugin_data as *const std::cell::RefCell<Vec<IndicationCall>>);
+        calls
+            .borrow_mut()
+            .push((id, state, color.as_ref().copied()));
+    }
+
+    /// Only changes reach the plugin, addressed by CLAP param id, with the
+    /// color when there is one; a param no longer automated gets NONE.
+    #[test]
+    fn automation_indications_send_only_changes() {
+        unsafe extern "C" fn no_bool(_: *const ClapPlugin) -> bool {
+            false
+        }
+        unsafe extern "C" fn no_void(_: *const ClapPlugin) {}
+        unsafe extern "C" fn no_activate(_: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
+            false
+        }
+        unsafe extern "C" fn no_process(_: *const ClapPlugin, _: *const ClapProcess) -> i32 {
+            CLAP_PROCESS_ERROR
+        }
+        unsafe extern "C" fn no_ext(_: *const ClapPlugin, _: *const c_char) -> *const c_void {
+            std::ptr::null()
+        }
+        let calls = std::cell::RefCell::new(Vec::<IndicationCall>::new());
+        let plugin = ClapPlugin {
+            desc: std::ptr::null(),
+            plugin_data: &calls as *const _ as *mut c_void,
+            init: no_bool,
+            destroy: no_void,
+            activate: no_activate,
+            deactivate: no_void,
+            start_processing: no_bool,
+            stop_processing: no_void,
+            reset: no_void,
+            process: no_process,
+            get_extension: no_ext,
+            on_main_thread: no_void,
+        };
+        let ext = ClapPluginParamIndication {
+            set_mapping: fake_set_mapping,
+            set_automation: fake_set_automation,
+        };
+        let param_ids = [100, 101, 102];
+        let mut sent = std::collections::HashMap::new();
+        let mut sync = |wanted: &[(usize, AutomationIndication)]| {
+            let updates = indication_updates(&mut sent, wanted);
+            unsafe { send_indications(&ext, &plugin, &param_ids, &updates) };
+            let mut got = std::mem::take(&mut *calls.borrow_mut());
+            got.sort_by_key(|c| c.0);
+            got
+        };
+        let at = |state, color| AutomationIndication { state, color };
+        let red = egui::Color32::from_rgb(255, 0, 0);
+        let red_clap = ClapColor {
+            alpha: 255,
+            red: 255,
+            green: 0,
+            blue: 0,
+        };
+
+        let present = [
+            (0, at(CLAP_PARAM_INDICATION_AUTOMATION_PRESENT, Some(red))),
+            (2, at(CLAP_PARAM_INDICATION_AUTOMATION_PRESENT, None)),
+        ];
+        assert_eq!(
+            sync(&present),
+            vec![
+                (
+                    100,
+                    CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
+                    Some(red_clap)
+                ),
+                (102, CLAP_PARAM_INDICATION_AUTOMATION_PRESENT, None),
+            ]
+        );
+        assert_eq!(sync(&present), vec![], "nothing changed, nothing sent");
+
+        let playing = [
+            (0, at(CLAP_PARAM_INDICATION_AUTOMATION_PLAYING, Some(red))),
+            (2, at(CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING, None)),
+        ];
+        assert_eq!(
+            sync(&playing),
+            vec![
+                (
+                    100,
+                    CLAP_PARAM_INDICATION_AUTOMATION_PLAYING,
+                    Some(red_clap)
+                ),
+                (102, CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING, None),
+            ]
+        );
+        assert_eq!(
+            sync(&playing[..1]),
+            vec![(102, CLAP_PARAM_INDICATION_AUTOMATION_NONE, None)],
+            "an untargeted param is cleared"
+        );
+        assert_eq!(
+            sync(&[]),
+            vec![(100, CLAP_PARAM_INDICATION_AUTOMATION_NONE, None)]
+        );
+        assert_eq!(sync(&[]), vec![]);
+        assert!(sent.is_empty());
     }
 
     /// The plugin is told (`changed`) only when something differs.

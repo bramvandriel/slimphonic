@@ -276,7 +276,9 @@ Three layers, cleanly separated:
      lock-free queue, WARNING and worse to the status bar, rate-limited),
      and each plugin's track name/color/kind (`NativeGui::set_track_info`:
      CLAP `clap.track-info`, VST3 `ChannelContext::IInfoListener`,
-     notified only on a change; `Track::color` is the shared colour).
+     notified only on a change; `Track::color` is the shared colour),
+     and the CLAP `clap.param-indication` automation marks (PRESENT/
+     PLAYING/OVERRIDING per Automation-track target, sent on change).
    - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator
      (allocations and frees, per thread), so tests can prove a hot path
      neither allocates nor frees; never compiled into a real build.
@@ -1067,8 +1069,11 @@ Letters are chronological. **Done** (`plans/done/`):
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
 - **L. CLAP extensions review** — a menu; latency/PDC, tail, note-ports,
-  preset-load, undo and context-menu were built from it. Remaining:
-  track-info, voice-info, log, param-indication, render, and the
+  preset-load, undo, context-menu, log, track-info (plus VST3's
+  `IInfoListener`), voice-info (a "voices N/M" readout in the
+  instrument wrapper bar) and param-indication (automation only, no
+  `set_mapping`) were built from it; `clap_host/live_host_ext_tests.rs`
+  checks them against Surge XT and Vital. Remaining: render, and the
   multi-I/O port configs.
 - **20260920. VST3 GUI** — native `IPlugView` embedding (X11 XEmbed only)
   shipped: `Vst3Gui` (`vst3_host.rs`) owns the controller (moved out of

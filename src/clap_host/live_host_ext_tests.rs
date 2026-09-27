@@ -60,6 +60,8 @@ fn live_host_ext_probe() {
             CLAP_EXT_TRACK_INFO,
             CLAP_EXT_TRACK_INFO_COMPAT,
             CLAP_EXT_VOICE_INFO,
+            CLAP_EXT_PARAM_INDICATION,
+            CLAP_EXT_PARAM_INDICATION_COMPAT,
         ]
         .into_iter()
         .filter(|id| unsafe { query_ext::<c_void>(plugin, main.core.plugin_ptr, id) }.is_some())

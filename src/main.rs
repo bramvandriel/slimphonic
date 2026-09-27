@@ -1547,6 +1547,7 @@ impl eframe::App for SlimphonicApp {
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
         }
+        self.sync_automation_indications();
         self.check_audio_watchdog();
         self.check_realtime_status();
         self.report_dropouts();

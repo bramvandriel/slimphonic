@@ -2,8 +2,53 @@
 //! (`app_tracks::poll_plugin_params`): the `clap.log` drain, and telling
 //! each plugin which track it is on.
 
+use std::collections::HashMap;
+
+use crate::clap_host::AutomationIndication;
+use crate::effects::EffectControl;
+use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_gui::{PluginTrackInfo, TrackRole};
-use crate::{plugin_log, SlimphonicApp, TrackKind};
+use crate::{plugin_log, InstrumentSlot, SlimphonicApp, TrackKind};
+use clap_abi::{
+    CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING, CLAP_PARAM_INDICATION_AUTOMATION_PLAYING,
+    CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
+};
+
+/// Every automated parameter and the color of the first Automation track
+/// (in track order) targeting it: that track's own color or `None`.
+type AutomatedParams = HashMap<ParameterId, Option<egui::Color32>>;
+
+/// The indications for one plugin (`owner`, with `controls` by index):
+/// PRESENT while stopped, PLAYING while the transport plays, OVERRIDING
+/// while the user holds the parameter this pass
+/// (`EffectControl::is_automation_overridden`).
+fn wanted_indications(
+    automated: &AutomatedParams,
+    owner: ParameterOwner,
+    controls: &[EffectControl],
+    playing: bool,
+) -> Vec<(usize, AutomationIndication)> {
+    automated
+        .iter()
+        .filter_map(|(ParameterId::PluginParam(o, index), color)| {
+            let control = controls.get(*index).filter(|_| *o == owner)?;
+            let state = if !playing {
+                CLAP_PARAM_INDICATION_AUTOMATION_PRESENT
+            } else if control.is_automation_overridden() {
+                CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING
+            } else {
+                CLAP_PARAM_INDICATION_AUTOMATION_PLAYING
+            };
+            Some((
+                *index,
+                AutomationIndication {
+                    state,
+                    color: *color,
+                },
+            ))
+        })
+        .collect()
+}
 
 /// The name every plugin on Master's chain is told.
 const MASTER_TRACK_NAME: &str = "Master";
@@ -44,6 +89,57 @@ impl SlimphonicApp {
         }
     }
 
+    /// Every plugin parameter an Automation track targets; see
+    /// `AutomatedParams`.
+    fn automated_params(&self) -> AutomatedParams {
+        let mut automated = AutomatedParams::new();
+        for track in self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Automation)
+        {
+            for target in &track.automation_targets {
+                automated.entry(*target).or_insert(track.color());
+            }
+        }
+        automated
+    }
+
+    /// Marks, in each hosted CLAP plugin's own GUI (`clap.param-
+    /// indication`), which of its parameters an Automation track drives
+    /// and whether that automation is playing or overridden by the user;
+    /// a parameter no longer targeted is cleared. Each plugin's main-
+    /// thread half sends only changes, so the first frame after a load
+    /// sends everything and a steady frame sends nothing. After
+    /// `self.playing` is refreshed, once per frame.
+    pub(crate) fn sync_automation_indications(&self) {
+        let automated = self.automated_params();
+        let sync = |owner, controls: &[EffectControl]| {
+            wanted_indications(&automated, owner, controls, self.playing)
+        };
+        for track in &self.tracks {
+            if let InstrumentSlot::Clap(handle) = &track.slot {
+                let wanted = sync(ParameterOwner::Instrument(track.id), &handle.controls);
+                track
+                    .track
+                    .with_clap_main_thread(|main| main.sync_automation_indications(&wanted));
+            }
+            for slot in track.track.effects.snapshot() {
+                let wanted = sync(
+                    ParameterOwner::TrackEffect(track.id, slot.id),
+                    &slot.controls,
+                );
+                slot.with_clap_main_thread(|main| main.sync_automation_indications(&wanted));
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.snapshot() {
+                let wanted = sync(ParameterOwner::MasterEffect(slot.id), &slot.controls);
+                slot.with_clap_main_thread(|main| main.sync_automation_indications(&wanted));
+            }
+        }
+    }
+
     /// Empties the process-wide `clap.log` queue: everything to stderr
     /// (consecutive repeats collapsed), WARNING and worse to the status
     /// bar through `LogReporter`'s dedupe and rate limit. Once per frame.
@@ -69,6 +165,77 @@ mod tests {
     use super::*;
     use crate::{clap_host, effects, AnyPluginInfo, InstrumentKind};
     use std::sync::Arc;
+
+    /// A synth parameter an Automation track targets is PRESENT while
+    /// stopped, PLAYING while playing, OVERRIDING once the user takes it
+    /// over, in the first targeting track's color; untargeted, it's gone.
+    #[test]
+    fn automated_plugin_params_get_the_matching_indication() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let synth_id = app.tracks[synth].id;
+        let InstrumentSlot::Clap(handle) = &app.tracks[synth].slot else {
+            panic!("the synth is a CLAP instrument");
+        };
+        let controls = handle.controls.clone();
+        let owner = ParameterOwner::Instrument(synth_id);
+        let target = ParameterId::PluginParam(owner, 3);
+        let first = app.add_automation_track();
+        let second = app.add_automation_track();
+        let blue = egui::Color32::from_rgb(0, 0, 255);
+        app.set_track_color(first, Some(blue));
+        app.set_track_color(second, Some(egui::Color32::RED));
+        app.tracks[first].automation_targets.push(target);
+        app.tracks[second].automation_targets.push(target);
+        let wanted = |app: &SlimphonicApp, playing| {
+            wanted_indications(&app.automated_params(), owner, &controls, playing)
+        };
+
+        let at = |state| {
+            vec![(
+                3,
+                AutomationIndication {
+                    state,
+                    color: Some(blue),
+                },
+            )]
+        };
+        assert_eq!(
+            wanted(&app, false),
+            at(CLAP_PARAM_INDICATION_AUTOMATION_PRESENT)
+        );
+        assert_eq!(
+            wanted(&app, true),
+            at(CLAP_PARAM_INDICATION_AUTOMATION_PLAYING)
+        );
+        controls[3].latch_automation_override();
+        assert_eq!(
+            wanted(&app, true),
+            at(CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING)
+        );
+        assert_eq!(
+            wanted_indications(
+                &app.automated_params(),
+                ParameterOwner::Instrument(synth_id + 1000),
+                &controls,
+                true
+            ),
+            vec![],
+            "another plugin's params are not marked"
+        );
+
+        app.tracks[first].automation_targets.clear();
+        assert_eq!(
+            wanted(&app, false)[0].1.color,
+            Some(egui::Color32::RED),
+            "the next targeting track's color"
+        );
+        app.tracks[second].automation_targets.clear();
+        assert_eq!(wanted(&app, false), vec![]);
+        // The per-frame pass runs clean with or without targets.
+        app.sync_automation_indications();
+    }
 
     /// The instrument and an effect on the same track are told its name
     /// and color after the per-frame sync, and again after a rename or a
