@@ -97,7 +97,14 @@ impl PluginParams for Shared {
 
     fn spec(id: u32) -> Option<ParamSpec> {
         let spec = params::spec(id)?;
-        let module = if (params::CABINET..params::CABINET + 100).contains(&spec.id) {
+        const RATTLE_MODULES: [&str; params::MAX_RATTLES] = [
+            "Rattle 1", "Rattle 2", "Rattle 3", "Rattle 4", "Rattle 5", "Rattle 6", "Rattle 7",
+            "Rattle 8",
+        ];
+        let rattles = params::RATTLE_0..params::RATTLE_0 + 100 * params::MAX_RATTLES as u32;
+        let module = if rattles.contains(&spec.id) {
+            RATTLE_MODULES[((spec.id - params::RATTLE_0) / 100) as usize]
+        } else if (params::CABINET..params::CABINET + 100).contains(&spec.id) {
             "Cabinet"
         } else if spec.id < params::STRING_0 {
             "Global"
@@ -735,6 +742,8 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         (_, "%") => format!("{:+.0} %", value * 100.0),
         (_, "note") => note_name(value),
         (_, unit @ ("s" | "g" | "m/s" | "Hz" | "x" | "m")) => format!("{value:.2} {unit}"),
+        // A rattle's gap spans a fifth of a millimetre.
+        (_, "mm") if spec.max <= 1.0 => format!("{value:.3} mm"),
         (_, unit @ ("mm" | "cm")) => format!("{value:.1} {unit}"),
         (_, unit) => format!("{value:.0} {unit}"),
     })

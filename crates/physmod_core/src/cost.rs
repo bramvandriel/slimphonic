@@ -69,6 +69,15 @@ pub const BACKGROUND_RETUNE_NS: f64 = 40.0;
 /// Unit 6 re-measures the table in one process.
 pub const BODY_RETUNE_NS: f64 = 1_500.0;
 pub const BODY_BANK_NS: f64 = 42.0;
+/// One rattle in play (its displacement readout, two contact solves,
+/// its clink) and the creak (its displacement readout, stick-slip and
+/// resonance), per sample. Measured by `tests/bench.rs` (`bench_cabinet`,
+/// power-saver, cpu0 ~1.3 GHz, two runs): 33 ns per striking rattle,
+/// creak 30 ns plus its bridge readout (~5), while a bare body tick read
+/// 56 ns (42 in the table above, taken at a faster moment): priced at the
+/// slower clock, so they err expensive.
+pub const RATTLE_NS: f64 = 33.0;
+pub const CREAK_NS: f64 = 35.0;
 
 /// A budget given at 48 kHz, per host sample at `sample_rate` (the same
 /// share of a core at any rate: fewer nanoseconds per sample as the rate

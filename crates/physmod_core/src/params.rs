@@ -258,6 +258,113 @@ pub const HOLE_COUNT: u32 = CABINET + 10;
 pub const HOLE_COUNT_LABELS: &[&str] = &["1", "2", "3", "6"];
 pub const HOLE_SIZE: u32 = CABINET + 11;
 pub const BRIDGE_MOBILITY: u32 = CABINET + 12;
+/// *Strain* (plan 7, 7a): how readily the wood creaks under load, 0 (off)
+/// to 1 (creaks from a moderate note). See `creak::threshold`.
+pub const STRAIN: u32 = CABINET + 13;
+/// How many rattle slots are in play (0-8); slot s's knobs live at
+/// [`rattle_param`] whether or not it is (plan 12: fixed per-slot ids).
+pub const RATTLE_COUNT: u32 = CABINET + 14;
+/// Rattle slot s's block starts at `RATTLE_0 + 100 s`; its parameters by
+/// offset ([`rattle`]).
+pub const RATTLE_0: u32 = 3000;
+pub mod rattle {
+    /// *Weight* (g).
+    pub const WEIGHT: u32 = 0;
+    /// *Gap* above the board at rest (mm).
+    pub const GAP: u32 = 1;
+    /// *Stiffness*: the contact force at 0.1 mm compression (N).
+    pub const STIFFNESS: u32 = 2;
+    /// *Tone*: the clink's frequency (Hz).
+    pub const TONE: u32 = 3;
+    /// *Edginess*: the contact's power-law exponent (Workshop).
+    pub const EDGINESS: u32 = 4;
+    /// Position on the plate, 0..1 each (Workshop until the canvas).
+    pub const X: u32 = 5;
+    pub const Y: u32 = 6;
+    pub const COUNT: usize = 7;
+}
+/// Rattle slot `slot`'s parameter at `offset` ([`rattle`]).
+pub const fn rattle_param(slot: usize, offset: u32) -> u32 {
+    RATTLE_0 + 100 * slot as u32 + offset
+}
+pub const MAX_RATTLES: usize = 8;
+
+/// Rattle slot `slot`'s knobs in SI units, its Gap closed by Age (plan
+/// 19.13: gap x (1 - 0.5 Age)).
+pub fn rattle_params(values: &ParamValues, slot: usize) -> crate::rattle::RattleParams {
+    let get = |o| values.get(rattle_param(slot, o));
+    crate::rattle::RattleParams {
+        mass_kg: get(rattle::WEIGHT) * 1e-3,
+        gap_m: get(rattle::GAP) * 1e-3 * (1.0 - 0.5 * values.get(AGE)),
+        force_at_01mm: get(rattle::STIFFNESS),
+        alpha: get(rattle::EDGINESS),
+        tone_hz: get(rattle::TONE),
+        x: get(rattle::X),
+        y: get(rattle::Y),
+    }
+}
+
+/// Where each rattle slot sits by default: spread over the plate (a
+/// golden-ratio walk, so no two share a node line).
+const RATTLE_HOME: [(f64, f64); MAX_RATTLES] = [
+    (0.5, 0.5),
+    (0.31, 0.62),
+    (0.69, 0.35),
+    (0.42, 0.24),
+    (0.8, 0.71),
+    (0.23, 0.4),
+    (0.61, 0.83),
+    (0.36, 0.78),
+];
+
+macro_rules! rattle_names {
+    ($n:literal) => {
+        [
+            concat!("Rattle ", $n, " weight"),
+            concat!("Rattle ", $n, " gap"),
+            concat!("Rattle ", $n, " stiffness"),
+            concat!("Rattle ", $n, " tone"),
+            concat!("Rattle ", $n, " edginess"),
+            concat!("Rattle ", $n, " x"),
+            concat!("Rattle ", $n, " y"),
+        ]
+    };
+}
+const RATTLE_NAMES: [[&str; rattle::COUNT]; MAX_RATTLES] = [
+    rattle_names!("1"),
+    rattle_names!("2"),
+    rattle_names!("3"),
+    rattle_names!("4"),
+    rattle_names!("5"),
+    rattle_names!("6"),
+    rattle_names!("7"),
+    rattle_names!("8"),
+];
+
+/// Every rattle slot's knobs (plan 7's ranges; defaults: a 10 g part
+/// 0.03 mm over the board, 10 N at 0.1 mm, a 2.5 kHz clink, alpha 2).
+/// Gap spans 0-0.2 mm, not plan 7's 0-2 mm: the board moves 30-70 um at
+/// the rattle on a v127 note (3-4 um at v30; `tests/rattle.rs`), so a
+/// millimetre gap would never be reached.
+const RATTLE_PARAMS: [ParamSpec; MAX_RATTLES * rattle::COUNT] = {
+    let mut out = [ParamSpec::knob(0, "", (0.0, 1.0), 0.0, "", false); MAX_RATTLES * rattle::COUNT];
+    let mut s = 0;
+    while s < MAX_RATTLES {
+        let n = &RATTLE_NAMES[s];
+        let b = s * rattle::COUNT;
+        let (x, y) = RATTLE_HOME[s];
+        let id = RATTLE_0 + 100 * s as u32;
+        out[b] = ParamSpec::knob(id + rattle::WEIGHT, n[0], (1.0, 50.0), 10.0, "g", true);
+        out[b + 1] = ParamSpec::knob(id + rattle::GAP, n[1], (0.0, 0.2), 0.03, "mm", false);
+        out[b + 2] = ParamSpec::knob(id + rattle::STIFFNESS, n[2], (1.0, 100.0), 10.0, "N", true);
+        out[b + 3] = ParamSpec::knob(id + rattle::TONE, n[3], (800.0, 6e3), 2.5e3, "Hz", true);
+        out[b + 4] = ParamSpec::knob(id + rattle::EDGINESS, n[4], (1.5, 3.0), 2.0, "", false);
+        out[b + 5] = ParamSpec::knob(id + rattle::X, n[5], (0.0, 1.0), x, "", false);
+        out[b + 6] = ParamSpec::knob(id + rattle::Y, n[6], (0.0, 1.0), y, "", false);
+        s += 1;
+    }
+    out
+};
 
 /// The cabinet template the Shape pill names.
 pub fn template(values: &ParamValues) -> crate::bridge::Template {
@@ -436,9 +543,9 @@ pub const POSITION: u32 = STRING_0 + 62;
 pub const DAMPER_POSITION: u32 = STRING_0 + 70;
 pub const PIN_LABELS: &[&str] = &["Relative", "Absolute"];
 
-/// Every exposed parameter, in display order. Defaults are the Init patch
-/// (plan 18).
-pub const PARAMS: &[ParamSpec] = &[
+/// Every parameter but the rattle slots, in display order. Defaults are
+/// the Init patch (plan 18).
+const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::steps(STEP, "Step", (-24.0, 24.0), 0.0, "st"),
     ParamSpec::knob(FINE, "Fine", (-100.0, 100.0), 0.0, "ct", false),
     ParamSpec::knob(DAMPING, "Damping", (0.2, 30.0), 4.0, "s", true),
@@ -610,6 +717,8 @@ pub const PARAMS: &[ParamSpec] = &[
         "x",
         true,
     ),
+    ParamSpec::knob(STRAIN, "Strain", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::steps(RATTLE_COUNT, "Rattles", (0.0, 8.0), 0.0, ""),
     ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
     ParamSpec::knob(
         BG_DAMPING,
@@ -917,6 +1026,23 @@ pub const PARAMS: &[ParamSpec] = &[
         true,
     ),
 ];
+
+/// Every exposed parameter: the base list, then the eight rattle slots.
+pub const PARAMS: &[ParamSpec] = &ALL_PARAMS;
+const ALL_PARAMS: [ParamSpec; BASE_PARAMS.len() + RATTLE_PARAMS.len()] = {
+    let mut out = [RATTLE_PARAMS[0]; BASE_PARAMS.len() + RATTLE_PARAMS.len()];
+    let mut i = 0;
+    while i < BASE_PARAMS.len() {
+        out[i] = BASE_PARAMS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < RATTLE_PARAMS.len() {
+        out[i + j] = RATTLE_PARAMS[j];
+        j += 1;
+    }
+    out
+};
 
 /// The Stiffness knob's (inharmonicity B at A4) default position and the
 /// B it reads there, and the top of its range (plan 4.1: 0..0.02).

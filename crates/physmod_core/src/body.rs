@@ -32,6 +32,7 @@ use std::f64::consts::PI;
 use crate::bridge::Template;
 use crate::mics::SPEED_OF_SOUND;
 use crate::modal_bank::{ModalBank, ModeSpec, MAX_MODES};
+use crate::rattle::{Rattle, RattleCoupling};
 
 /// The Size (plate length, m) and Thickness (m) every template's modes
 /// are authored at: the knobs' defaults.
@@ -105,13 +106,10 @@ impl TemplateMode {
         kind: ModeKind::Plate,
     };
 
-    /// The mode shape at (x, y) on the unit plate; the air and bridge
-    /// modes move no plate point (0).
+    /// A plate mode's shape at (x, y) on the unit plate (see
+    /// [`TemplateSpec::shape`] for the air and bridge modes).
     pub fn shape(&self, x: f64, y: f64) -> f64 {
-        match self.kind {
-            ModeKind::Plate => (PI * self.px as f64 * x).sin() * (PI * self.py as f64 * y).sin(),
-            ModeKind::Air | ModeKind::Bridge => 0.0,
-        }
+        (PI * self.px as f64 * x).sin() * (PI * self.py as f64 * y).sin()
     }
 
     /// Radiation weight: odd-odd modes breathe, 1 / (p q); the rest 0.3
@@ -151,6 +149,27 @@ pub struct TemplateSpec {
 impl TemplateSpec {
     pub fn modes(&self) -> &[TemplateMode] {
         &self.modes[..self.count]
+    }
+
+    /// Mode `i`'s shape at (x, y): what a force there drives and what the
+    /// board's displacement there reads. A plate mode's is its
+    /// sin sin shape. The air mode is the top/air pair's lower mode, in
+    /// which the top breathes in its (1,1) shape (why the holes' air
+    /// mode is driven through the top at all): its shape is the (1,1)
+    /// shape scaled so that at the bridge it equals the air mode's drive
+    /// value, `AIR_DRIVE` — reciprocity, the same number driving and
+    /// reading. The bridge hill is the bridge rocking on its feet and
+    /// moves no plate point (0).
+    pub fn shape(&self, i: usize, x: f64, y: f64) -> f64 {
+        let m = &self.modes[i];
+        match m.kind {
+            ModeKind::Plate => m.shape(x, y),
+            ModeKind::Air => {
+                let top = |x: f64, y: f64| (PI * x).sin() * (PI * y).sin();
+                AIR_DRIVE * top(x, y) / top(self.bridge.0, self.bridge.1)
+            }
+            ModeKind::Bridge => 0.0,
+        }
     }
 }
 
@@ -550,14 +569,17 @@ pub struct Body {
     fade_len: u32,
     target: Shape,
     current: Shape,
-    /// The last sub-block retuned the bank (pricing).
-    retuned: bool,
+    /// Counts retunes: whatever reads the bank's modes (the rattles'
+    /// couplings) refreshes when it moves.
+    generation: u32,
     shelf_a: f64,
     shelf_lp: f64,
     shelf_gain: f64,
     leak: f64,
     leak_target: f64,
     leak_rate: f64,
+    /// The running template's mode shapes at its bridge point.
+    bridge_shape: [f32; MAX_MODES],
 }
 
 fn index(template: Template) -> usize {
@@ -584,13 +606,14 @@ impl Body {
             fade_len: ((TEMPLATE_FADE_S * sample_rate) as u32).max(1),
             target: shape,
             current: shape,
-            retuned: false,
+            generation: 0,
             shelf_a: (-2.0 * PI * corner / sample_rate).exp(),
             shelf_lp: 0.0,
             shelf_gain: 1.0,
             leak: 1.0,
             leak_target: 1.0,
             leak_rate: 1.0 / (LEAK_SMOOTHING_S * sample_rate),
+            bridge_shape: [0.0; MAX_MODES],
             specs,
         };
         body.snap();
@@ -645,7 +668,6 @@ impl Body {
     /// `step` of the way to its target (in log for Size, Thickness and the
     /// holes) and retunes the bank if it moved.
     pub fn sub_block(&mut self, step: f64) {
-        self.retuned = false;
         if self.fade_left == 0 {
             if let Some(t) = self.pending.take() {
                 self.start_template(t);
@@ -676,9 +698,9 @@ impl Body {
         }
     }
 
-    /// The last sub-block retuned the bank.
-    pub fn retuned(&self) -> bool {
-        self.retuned
+    /// How many times the bank has retuned (see the field).
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     /// Still gliding toward the knobs (it retunes every sub-block until
@@ -706,9 +728,14 @@ impl Body {
         for (i, m) in modes[..spec.count].iter().enumerate() {
             self.bank.set_mode(i, m);
         }
+        let (bx, by) = spec.bridge;
+        self.bridge_shape = [0.0; MAX_MODES];
+        for (i, s) in self.bridge_shape.iter_mut().enumerate().take(spec.count) {
+            *s = spec.shape(i, bx, by) as f32;
+        }
         self.shelf_gain = db_to_gain(material(self.current.material).shelf_db);
         self.leak_target = direct_leak(self.template, &self.current);
-        self.retuned = true;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// One sample: the force (N) at the bridge in, the radiated body
@@ -716,7 +743,32 @@ impl Body {
     /// template and shelved).
     #[inline]
     pub fn tick(&mut self, force: f64) -> f64 {
-        let mut y = self.trim * self.bank.tick(force);
+        self.tick_with(force, &mut []).0
+    }
+
+    /// [`Body::tick`] with `rattles` against the board: each is solved
+    /// against the bank's free next displacement at its point, and its
+    /// contact force lands in the bank in the same sample
+    /// (`ModalBank::add_impulse_after_tick`). Returns the radiated body
+    /// signal and the rattles' clinks (their parts' velocities, m/s,
+    /// summed). During a Shape crossfade the rattles sit on the incoming
+    /// body only (the outgoing one is fading out).
+    #[inline]
+    pub fn tick_with(&mut self, force: f64, rattles: &mut [Rattle]) -> (f64, f64) {
+        let mut own = self.bank.tick(force);
+        let mut clink = 0.0;
+        for r in rattles.iter_mut() {
+            let w_free = self.bank.displacement(&r.coupling.shape);
+            let (f, c) = r.step(w_free);
+            if f != 0.0 {
+                // The board is pushed down at the rattle's point.
+                own += self
+                    .bank
+                    .add_impulse_after_tick(&r.coupling.impulse_per_newton, -f as f32);
+            }
+            clink += c;
+        }
+        let mut y = self.trim * own;
         if self.fade_left > 0 {
             // Raised cosine: the old bank from 1 to 0 over the fade.
             let w = 0.5 - 0.5 * (PI * self.fade_left as f64 / self.fade_len as f64).cos();
@@ -729,7 +781,33 @@ impl Body {
         self.leak += (self.leak_target - self.leak) * self.leak_rate;
         // First-order shelf: y = LP + g (y - LP), corner 5 kHz.
         self.shelf_lp = self.shelf_a * self.shelf_lp + (1.0 - self.shelf_a) * y;
-        self.shelf_lp + self.shelf_gain * (y - self.shelf_lp)
+        (self.shelf_lp + self.shelf_gain * (y - self.shelf_lp), clink)
+    }
+
+    /// How a rattle at (x, y) on the unit plate meets the running modes:
+    /// its mode shapes, the velocity impulse per newton pushing the board
+    /// down there (k phi_i g_i / m, with the clamp's mute gain g_i, as the
+    /// bridge's own drive has), and the board's compliance there.
+    pub fn coupling_at(&self, x: f64, y: f64) -> RattleCoupling {
+        let spec = &self.specs[index(self.template)];
+        let k = 1.0 / self.sample_rate;
+        let mass = self.current.modal_mass();
+        let mut c = RattleCoupling::default();
+        for i in 0..spec.count {
+            let phi = spec.shape(i, x, y);
+            let gain = self.bank.running(i).1;
+            c.shape[i] = phi as f32;
+            c.impulse_per_newton[i] = (k * phi * gain / mass) as f32;
+        }
+        c.compliance = self.bank.point_response(&c.shape, &c.impulse_per_newton);
+        c
+    }
+
+    /// The board's displacement at the bridge point (m): what the creak
+    /// feels.
+    #[inline]
+    pub fn bridge_displacement(&self) -> f64 {
+        self.bank.displacement(&self.bridge_shape)
     }
 
     /// The mechanics/direct sends' leak through the holes (linear, per

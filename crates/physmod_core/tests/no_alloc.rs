@@ -162,6 +162,16 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.set_param_at(params::TERMINATION, 2.0, 8);
             inst.set_param_at(params::AGE, 0.8, 9);
             inst.set_param_at(params::VOICE_MODE, 1.0, 10);
+            // The cabinet: all eight rattles, the creak, a Shape switch.
+            inst.set_param_at(params::RATTLE_COUNT, 8.0, 11);
+            inst.set_param_at(params::STRAIN, 1.0, 12);
+            inst.set_param_at(params::SHAPE, 0.0, 13);
+        }
+        if block == 20 {
+            inst.set_param_at(params::SIZE, 2.0, 0);
+            inst.set_param_at(params::SHAPE, 2.0, 1);
+            inst.set_param_at(params::rattle_param(3, params::rattle::GAP), 0.0, 2);
+            inst.set_param_at(params::rattle_param(3, params::rattle::X), 0.1, 3);
         }
         if block == 50 {
             inst.set_param_at(params::ROOT, 40.0, 0);

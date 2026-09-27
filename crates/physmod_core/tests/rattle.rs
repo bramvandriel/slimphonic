@@ -1,0 +1,237 @@
+//! Rattles and creak through the instrument (plan 7, test 11).
+
+mod common;
+
+use physmod_core::body::{Body, Shape};
+use physmod_core::bridge::Template;
+use physmod_core::instrument::Instrument;
+use physmod_core::params::{self, rattle, rattle_param};
+use physmod_core::rattle::{Rattle, RattleParams};
+
+const FS: f64 = 48_000.0;
+
+fn instrument(set: &[(u32, f64)]) -> Instrument {
+    let mut inst = Instrument::new();
+    for &(id, v) in set {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, 256);
+    inst
+}
+
+fn run(inst: &mut Instrument, seconds: f64) -> Vec<f32> {
+    let n = (seconds * FS) as usize;
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        inst.process(cl, cr);
+    }
+    l
+}
+
+fn peak(x: &[f32]) -> f64 {
+    x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64
+}
+
+/// A hammered A2 (the Rounded air mode's note, where the top moves most)
+/// with one rattle at the plate's centre.
+fn rattle_note(velocity: f64, extra: &[(u32, f64)]) -> Instrument {
+    let mut set = vec![
+        (params::EXCITER, 2.0),
+        (params::RATTLE_COUNT, 1.0),
+        (params::MECHANICS, 0.0),
+    ];
+    set.extend_from_slice(extra);
+    let mut inst = instrument(&set);
+    inst.note_on(45, velocity, 0);
+    run(&mut inst, 1.0);
+    inst
+}
+
+#[test]
+#[ignore]
+fn survey() {
+    for (x, y) in [(0.5, 0.5), (0.31, 0.62), (0.69, 0.35), (0.25, 0.25)] {
+        for key in [33u8, 45, 57, 69] {
+            for v in [30.0 / 127.0, 1.0] {
+                let mut inst = instrument(&[
+                    (params::EXCITER, 2.0),
+                    (params::RATTLE_COUNT, 1.0),
+                    (rattle_param(0, rattle::X), x),
+                    (rattle_param(0, rattle::Y), y),
+                    (rattle_param(0, rattle::GAP), 2.0),
+                ]);
+                inst.note_on(key, v, 0);
+                run(&mut inst, 1.0);
+                println!(
+                    "({x}, {y}) key {key} v{:.0}: board peak {:.3} mm",
+                    v * 127.0,
+                    inst.rattle(0).board_peak() * 1e3
+                );
+            }
+        }
+    }
+}
+
+/// Test 11 (plan 11), re-scaled: a rattle at the default gap (0.03 mm)
+/// stays silent under a hammered A2 at v30 and fires at v127, and the
+/// board's displacement at the rattle at ff is in metres of the right
+/// size. Plan 11 asked for a 0.5 mm gap and 0.1-3 mm of board motion at
+/// ff; the body moves 30-70 um at v127 (bridge force ~0.5 N rms, 2-4 N
+/// peak, on the Rounded top's 0.15 kg modal mass: a mobility of ~0.17
+/// s/kg at its (1,1) resonance gives ~70 um there), which is what a real
+/// guitar top does (bridge mobilities ~0.1 s/kg); 3 mm would be a board
+/// flapping. So the check is 10-300 um, and the gap range 0-0.2 mm.
+#[test]
+fn test_11_rattle() {
+    let soft = rattle_note(30.0 / 127.0, &[]);
+    let loud = rattle_note(1.0, &[]);
+    let (s, l) = (soft.rattle(0), loud.rattle(0));
+    println!(
+        "gap 0.03 mm: v30 board peak {:.3} mm, {} strikes; v127 {:.3} mm, {} strikes, {:.0} impacts/s",
+        s.board_peak() * 1e3,
+        s.impacts(),
+        l.board_peak() * 1e3,
+        l.impacts(),
+        loud.readouts().rattle_impacts_per_s
+    );
+    assert_eq!(s.impacts(), 0);
+    assert!(l.impacts() > 0);
+    assert!(
+        (1e-5..=3e-4).contains(&l.board_peak()),
+        "{}",
+        l.board_peak()
+    );
+    assert!(loud.readouts().rattle_impacts_per_s > 0.0);
+}
+
+/// Age closes the gap (plan 19.13: gap x (1 - 0.5 Age)): a gap the v127
+/// note never reaches rattles once Age halves it.
+#[test]
+fn age_closes_the_gap() {
+    let loud = rattle_note(1.0, &[]);
+    let reach = loud.rattle(0).board_peak();
+    let gap_mm = 1.5 * reach * 1e3;
+    let young = rattle_note(1.0, &[(rattle_param(0, rattle::GAP), gap_mm)]);
+    let old = rattle_note(
+        1.0,
+        &[(rattle_param(0, rattle::GAP), gap_mm), (params::AGE, 1.0)],
+    );
+    println!(
+        "gap {gap_mm:.2} mm: Age 0 {} strikes, Age 1 {}",
+        young.rattle(0).impacts(),
+        old.rattle(0).impacts()
+    );
+    assert_eq!(young.rattle(0).impacts(), 0);
+    assert!(old.rattle(0).impacts() > 0);
+}
+
+/// A rattle's strike is heard as its Tone: the difference a struck rattle
+/// makes to the output peaks near the clink's frequency, and it shows in
+/// the output (the clink goes to the mic), not just in the counters.
+#[test]
+fn a_strike_clinks_at_its_tone() {
+    let render = |count: f64, tone: f64| {
+        let mut inst = instrument(&[
+            (params::EXCITER, 2.0),
+            (params::RATTLE_COUNT, count),
+            (params::MECHANICS, 0.0),
+            (rattle_param(0, rattle::TONE), tone),
+        ]);
+        inst.note_on(45, 1.0, 0);
+        run(&mut inst, 0.5)
+    };
+    let dry = render(0.0, 2_500.0);
+    for tone in [1_200.0, 4_000.0] {
+        let wet = render(1.0, tone);
+        let diff: Vec<f32> = wet.iter().zip(&dry).map(|(a, b)| a - b).collect();
+        let f = physmod_core::analysis::peak_frequency(&diff, FS, tone, 0.2);
+        println!(
+            "tone {tone} Hz: rattle adds peak {:.4} (note {:.4}), strongest near {f:.0} Hz",
+            peak(&diff),
+            peak(&dry)
+        );
+        assert!(peak(&diff) > 1e-3 * peak(&dry));
+        assert!((f / tone - 1.0).abs() < 0.05, "{f} vs {tone}");
+    }
+}
+
+/// An undriven body with a rattle resting 5 um over a ringing board:
+/// the board's modal energy plus the rattle's (kinetic, gravity above its
+/// rest, contacts) never exceeds what it started with — the rattle takes
+/// energy from the body and gives none back (plan 7's reaction path).
+#[test]
+fn an_undriven_body_and_rattle_never_gain_energy() {
+    let mut body = Body::new(FS, Template::Rounded, Shape::default());
+    let p = RattleParams {
+        mass_kg: 0.01,
+        gap_m: 5e-6,
+        force_at_01mm: 10.0,
+        alpha: 2.0,
+        tone_hz: 2_500.0,
+        x: 0.5,
+        y: 0.5,
+    };
+    let mut rattles = [Rattle::new(p, FS)];
+    rattles[0].coupling = body.coupling_at(p.x, p.y);
+    let mass = Shape::default().modal_mass();
+    let rest = Rattle::new(p, FS).energy();
+    let energy = |body: &Body, r: &Rattle| body.bank().energy_per_mass() * mass + r.energy() - rest;
+    // Ring the body with the rattle in place from rest: a short force
+    // burst at the bridge; from its end on nothing drives either.
+    for n in 0..24 {
+        body.tick_with(if n < 24 { 40.0 } else { 0.0 }, &mut rattles);
+    }
+    let e0 = energy(&body, &rattles[0]);
+    let mut worst: f64 = 0.0;
+    let mut trace = Vec::new();
+    for n in 0..24_000 {
+        body.tick_with(0.0, &mut rattles);
+        let e = energy(&body, &rattles[0]) / e0;
+        if e > worst {
+            trace.push((n, e, rattles[0].impacts()));
+        }
+        worst = worst.max(e);
+    }
+    println!("rises: {:?}", &trace[..trace.len().min(20)]);
+    println!(
+        "body + rattle: {} strikes, energy never above {worst:.6} x its start",
+        rattles[0].impacts()
+    );
+    assert!(rattles[0].impacts() > 0, "the test needs strikes");
+    assert!(worst <= 1.0 + 1e-6, "{worst}");
+}
+
+/// Strain: silent below its threshold, creaking on a loud note once the
+/// knob is up, reproducibly; Age lowers the threshold (plan 19.13).
+#[test]
+fn strain_creaks_on_loud_notes_only() {
+    let slips = |strain: f64, velocity: f64, age: f64| {
+        let mut inst = instrument(&[
+            (params::EXCITER, 2.0),
+            (params::STRAIN, strain),
+            (params::AGE, age),
+            (params::MECHANICS, 0.0),
+        ]);
+        inst.note_on(45, velocity, 0);
+        let out = run(&mut inst, 1.5);
+        (inst.creak_slips(), out)
+    };
+    let (off, dry) = slips(0.0, 1.0, 0.0);
+    let (soft, _) = slips(0.5, 30.0 / 127.0, 0.0);
+    let (loud, a) = slips(0.5, 1.0, 0.0);
+    let (_, b) = slips(0.5, 1.0, 0.0);
+    let (aged, _) = slips(0.3, 1.0, 1.0);
+    let (young, _) = slips(0.3, 1.0, 0.0);
+    let creak: Vec<f32> = a.iter().zip(&dry).map(|(x, y)| x - y).collect();
+    let level = 20.0 * (peak(&creak) / peak(&dry)).log10();
+    println!(
+        "slips: off {off}, v30 {soft}, v127 {loud}; knob 0.3 young {young}, aged {aged}; \
+         creak peak {level:+.1} dB re the note"
+    );
+    assert!((-35.0..=-10.0).contains(&level), "creak at {level:+.1} dB");
+    assert_eq!(off, 0);
+    assert_eq!(soft, 0);
+    assert!(loud > 0);
+    assert_eq!(a, b, "creak must be reproducible");
+    assert!(aged > young, "Age must lower the threshold");
+}

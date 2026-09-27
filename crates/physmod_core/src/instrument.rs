@@ -27,6 +27,7 @@ use crate::background::{self, BackgroundBank};
 use crate::body::Body;
 use crate::bridge::Template;
 use crate::cost;
+use crate::creak::{self, Creak};
 use crate::defaults;
 use crate::engine::{
     DamperSpec, Engine, EngineConfig, EngineStats, ExciterSpec, NoteError, NoteSpec, StringModel,
@@ -41,6 +42,7 @@ use crate::mechanics::{self, BowNoise, Knock, Scrape, Thump};
 use crate::mics::{self, CloseMic};
 use crate::params::{self, kv, sym, ParamValues};
 use crate::playability::{self, BowModel};
+use crate::rattle::{Rattle, CLINK_LISTEN};
 use crate::sympathetic::{self, Glide};
 use crate::units;
 use crate::waveguide_string::Termination;
@@ -494,6 +496,8 @@ pub struct Readouts {
     pub hard_cuts: u32,
     /// Held voices the governor faded out under a sustained overload.
     pub overload_steals: u32,
+    /// Rattle strikes per second (plan 7's readout): a 1 s moving average.
+    pub rattle_impacts_per_s: f64,
 }
 
 /// Per-voice state the instrument keeps beside the engine's.
@@ -544,6 +548,18 @@ pub struct Instrument {
     sample_rate: f64,
     engine: Engine,
     body: Body,
+    /// The rattle slots (plan 7): the first `rattles_live` are in play,
+    /// each coupled to the body at the (x, y) in `rattle_at`.
+    rattles: [Rattle; params::MAX_RATTLES],
+    rattles_live: usize,
+    rattle_at: [(f64, f64); params::MAX_RATTLES],
+    /// The body generation the couplings were computed for.
+    rattle_generation: u32,
+    /// *Strain*'s creak and the (threshold, resonance) it was set with.
+    creak: Creak,
+    creak_key: Option<(Option<f64>, f64)>,
+    /// Rattle strikes counted into the impacts/s readout so far.
+    impacts_seen: u32,
     mic: CloseMic,
     scrapes: [Scrape; MAX_VOICES],
     knocks: [Knock; MAX_VOICES],
@@ -660,6 +676,15 @@ impl Instrument {
                 params::template(&params),
                 params::body_shape(&params),
             ),
+            rattles: std::array::from_fn(|s| {
+                Rattle::new(params::rattle_params(&params, s), sample_rate)
+            }),
+            rattles_live: 0,
+            rattle_at: [(f64::NAN, f64::NAN); params::MAX_RATTLES],
+            rattle_generation: 0,
+            creak: Creak::new(sample_rate),
+            creak_key: None,
+            impacts_seen: 0,
             mic: CloseMic::new(sample_rate),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
             knocks: [Knock::new(sample_rate); MAX_VOICES],
@@ -1073,6 +1098,10 @@ impl Instrument {
         self.thump = Thump::new(self.sample_rate);
         self.engine.reset();
         self.body.reset();
+        for r in self.rattles.iter_mut() {
+            r.settle();
+        }
+        self.creak.reset();
         self.mic.reset();
         self.scrapes = [Scrape::new(self.sample_rate); MAX_VOICES];
         self.knocks = [Knock::new(self.sample_rate); MAX_VOICES];
@@ -1148,6 +1177,18 @@ impl Instrument {
 
     pub fn readouts(&self) -> Readouts {
         self.readouts
+    }
+
+    /// Rattle slot `s` (tests: its strikes, the board it saw).
+    #[doc(hidden)]
+    pub fn rattle(&self, s: usize) -> &Rattle {
+        &self.rattles[s]
+    }
+
+    /// The creak's slips so far (tests).
+    #[doc(hidden)]
+    pub fn creak_slips(&self) -> u32 {
+        self.creak.slips()
     }
 
     fn push(&mut self, frame: u32, event: Event) {
@@ -1739,11 +1780,19 @@ impl Instrument {
         } else {
             0.0
         };
+        // Rattles in play and the creak run every sample while awake.
+        let cabinet = self.rattles_live as f64 * cost::RATTLE_NS
+            + if self.creak.is_on() {
+                cost::CREAK_NS
+            } else {
+                0.0
+            };
         cost::NETWORK_NS
             + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
             + bank
             + retune
             + body
+            + cabinet
     }
 
     /// Background strings and resonators per string for the current
@@ -2214,6 +2263,7 @@ impl Instrument {
             Event::Param { id, value } => self.params.set(id, value),
             Event::Reseed => {
                 self.engine.reseed();
+                self.creak.reseed();
                 self.mechanics_counter = 0;
                 self.note_counter = 0;
             }
@@ -2326,6 +2376,54 @@ impl Instrument {
         self.body.set_template(template);
         self.body.set_shape(params::body_shape(&self.params));
         self.body.sub_block(step);
+        self.update_rattles();
+        let key = (
+            creak::threshold(
+                self.params.get(params::STRAIN),
+                self.params.get(params::AGE),
+            ),
+            creak::creak_hz(self.body.shape().size_m),
+        );
+        if self.creak_key != Some(key) {
+            self.creak_key = Some(key);
+            self.creak.set(key.0, key.1);
+        }
+    }
+
+    /// The rattle slots follow their knobs (per sub-block): the slots in
+    /// play take new knobs (`Rattle::retune`) and recouple to the body
+    /// when it retuned or they moved; a slot leaving play is set back on
+    /// its rest, so it rejoins silent.
+    fn update_rattles(&mut self) {
+        let live =
+            (self.params.get(params::RATTLE_COUNT).round() as usize).min(params::MAX_RATTLES);
+        for s in 0..params::MAX_RATTLES {
+            if s >= live {
+                if s < self.rattles_live {
+                    self.rattles[s].settle();
+                    self.rattle_at[s] = (f64::NAN, f64::NAN);
+                }
+                continue;
+            }
+            let p = params::rattle_params(&self.params, s);
+            if *self.rattles[s].params() != p {
+                self.rattles[s].retune(p);
+            }
+            if self.rattle_generation != self.body.generation() || self.rattle_at[s] != (p.x, p.y) {
+                self.rattles[s].coupling = self.body.coupling_at(p.x, p.y);
+                self.rattle_at[s] = (p.x, p.y);
+            }
+            if s >= self.rattles_live {
+                // Joining under a ringing board: never inside it.
+                let w = self
+                    .body
+                    .bank()
+                    .displacement(&self.rattles[s].coupling.shape);
+                self.rattles[s].place_over(w);
+            }
+        }
+        self.rattles_live = live;
+        self.rattle_generation = self.body.generation();
     }
 
     /// Renders `min(out_l.len(), out_r.len())` samples of every event
@@ -2377,6 +2475,16 @@ impl Instrument {
         self.engine.end_block();
         self.body.flush_denormals();
         self.background.flush_denormals();
+        // Impacts/s: this block's new strikes as a rate, averaged over ~1 s.
+        let impacts: u32 = self.rattles.iter().map(|r| r.impacts()).sum();
+        let fresh = impacts.wrapping_sub(self.impacts_seen) as f64;
+        self.impacts_seen = impacts;
+        if len > 0 {
+            let seconds = len as f64 / self.sample_rate;
+            let a = 1.0 - (-seconds).exp();
+            let rate = &mut self.readouts.rattle_impacts_per_s;
+            *rate += a * (fresh / seconds - *rate);
+        }
         self.readouts.voices = self.live_voices().count();
         self.readouts.voice_cap = self.voice_cap();
         if let Some(started) = started {
@@ -2410,10 +2518,20 @@ impl Instrument {
             && self.knocking == 0
             && !self.follow_pending
             && !self.sym.iter().any(|g| g.is_gliding())
+            && self.rattles[..self.rattles_live]
+                .iter()
+                .all(|r| r.is_resting())
+            && self.creak.is_quiet()
             && block_peak <= 1e-3 * self.peak_since_wake;
         if quiet {
             self.engine.silence();
             self.body.reset();
+            // Asleep, the rattles and the creak sleep too: set down on
+            // their rests, costing nothing until the instance wakes.
+            for r in self.rattles.iter_mut() {
+                r.settle();
+            }
+            self.creak.rest();
             self.mic.reset();
             self.asleep = true;
             self.peak_since_wake = 0.0;
@@ -2454,7 +2572,18 @@ impl Instrument {
         let resonance = self.background.tick(step.force);
         let thump = self.thump.tick();
         let bridge_force = step.force + step.sympathetic_force + resonance;
-        let body = BODY_TO_OUTPUT * self.body.tick(bridge_force + into_body + thump);
+        // Strain: the creak feels the board's bend at the bridge (last
+        // sample's: it follows a < 20 Hz strain) and pushes back there.
+        let creak = if self.creak.is_on() {
+            self.creak.tick(self.body.bridge_displacement())
+        } else {
+            0.0
+        };
+        let (radiated, clink) = self.body.tick_with(
+            bridge_force + into_body + thump + creak,
+            &mut self.rattles[..self.rattles_live],
+        );
+        let body = BODY_TO_OUTPUT * (radiated + CLINK_LISTEN * clink);
         // On Upright the holes decide how much of the direct and
         // mechanics sound leaks out of the case (plan 7).
         let direct = db_to_gain(mics::DIRECT_GAIN_DB)

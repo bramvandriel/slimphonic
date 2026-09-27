@@ -200,6 +200,37 @@ impl ModalBank {
         }
     }
 
+    /// After [`ModalBank::tick`] (the state already at n+1): adds velocity
+    /// impulses `scale * dv` (m/s) that act at sample n, as if they had
+    /// been added before that tick's rotation (the rotation is linear, so
+    /// rotating them alone and adding is exact). Returns what they add to
+    /// that tick's output, `sum listen_i dv_i`, so the sample's radiated
+    /// value includes them too. This is how a contact force, solved
+    /// against the bank's free next state, lands in the same sample.
+    #[inline]
+    pub fn add_impulse_after_tick(&mut self, dv: &[f32; MAX_MODES], scale: f32) -> f64 {
+        let mut out = 0.0f32;
+        for (i, dv) in dv.iter().enumerate().take(self.count) {
+            let d = scale * dv;
+            self.re[i] += self.radius[i] * self.cos[i] * d;
+            self.im[i] += self.radius[i] * self.sin[i] * d;
+            out += self.listen[i] * d;
+        }
+        out as f64
+    }
+
+    /// How far the displacement at a point of shape `shape` moves at the
+    /// next state per unit of the impulses `dv` added by
+    /// [`ModalBank::add_impulse_after_tick`] (m per unit scale): the
+    /// compliance a contact at that point solves against.
+    pub fn point_response(&self, shape: &[f32; MAX_MODES], dv: &[f32; MAX_MODES]) -> f64 {
+        (0..self.count)
+            .map(|i| {
+                shape[i] as f64 * (self.radius[i] * self.sin[i] * dv[i] * self.inv_omega[i]) as f64
+            })
+            .sum()
+    }
+
     /// Displacement (m) at a point whose mode-shape values are `shape`:
     /// the sum of phi_i q_i, with the modal displacement q_i = im_i /
     /// omega_i (the phasor's quadrature is its velocity's integral for a
@@ -214,6 +245,14 @@ impl ModalBank {
             }
         }
         ((acc[0] + acc[1]) + (acc[2] + acc[3])) as f64
+    }
+
+    /// Stored energy per unit modal mass (J/kg): each mode's kinetic plus
+    /// potential, 1/2 (v^2 + (omega q)^2) = 1/2 |z|^2.
+    pub fn energy_per_mass(&self) -> f64 {
+        (0..self.count)
+            .map(|i| 0.5 * ((self.re[i] as f64).powi(2) + (self.im[i] as f64).powi(2)))
+            .sum()
     }
 
     pub fn reset(&mut self) {

@@ -196,3 +196,57 @@ fn bench_body() {
     let tick = start.elapsed().as_nanos() as f64 / samples as f64;
     println!("body retune {retune:.0} ns, tick {tick:.1} ns/sample ({acc:e})");
 }
+
+/// Rattles and the creak (plan 7): the body driven hard enough that its
+/// eight rattles strike, timed with and without them (the difference per
+/// rattle is `RATTLE_NS`), and the creak's tick on a strained board
+/// (`CREAK_NS`), interleaved in one process.
+#[test]
+#[ignore]
+fn bench_cabinet() {
+    use physmod_core::body::{Body, Shape};
+    use physmod_core::bridge::Template;
+    use physmod_core::creak::{self, Creak};
+    use physmod_core::params;
+    use physmod_core::rattle::Rattle;
+    let values = params::ParamValues::default();
+    let samples = 1_000_000;
+    let force = |n: usize| 3.0 * (2.0 * std::f64::consts::PI * 190.0 * n as f64 / FS).sin();
+    let time = |rattles: usize| {
+        let mut body = Body::new(FS, Template::Rounded, Shape::default());
+        let mut rs: Vec<Rattle> = (0..rattles)
+            .map(|s| {
+                let mut p = params::rattle_params(&values, s);
+                p.gap_m = 5e-6;
+                let mut r = Rattle::new(p, FS);
+                r.coupling = body.coupling_at(p.x, p.y);
+                r
+            })
+            .collect();
+        let start = Instant::now();
+        let mut acc = 0.0;
+        for n in 0..samples {
+            acc += body.tick_with(force(n), &mut rs).0;
+        }
+        let ns = start.elapsed().as_nanos() as f64 / samples as f64;
+        let strikes: u32 = rs.iter().map(|r| r.impacts()).sum();
+        (ns, strikes, acc)
+    };
+    let (bare, _, _) = time(0);
+    let (eight, strikes, _) = time(8);
+    let (bare2, _, _) = time(0);
+    let mut c = Creak::new(FS);
+    c.set(creak::threshold(1.0, 0.0), 275.0);
+    let start = Instant::now();
+    let mut acc = 0.0;
+    for n in 0..samples {
+        acc += c.tick(3e-5 * (1.0 + (n as f64 * 1e-4).sin()) * force(n));
+    }
+    let creak_ns = start.elapsed().as_nanos() as f64 / samples as f64;
+    println!(
+        "body {bare:.1}/{bare2:.1} ns, with 8 rattles {eight:.1} ns ({strikes} strikes): \
+         {:.1} ns per rattle; creak {creak_ns:.1} ns ({} slips, {acc:e})",
+        (eight - 0.5 * (bare + bare2)) / 8.0,
+        c.slips()
+    );
+}

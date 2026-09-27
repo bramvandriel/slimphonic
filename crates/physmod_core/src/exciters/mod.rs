@@ -72,6 +72,44 @@ impl Collision {
         self.psi = 0.0;
     }
 
+    /// Seeds a contact already at rest under a steady compression `eta`:
+    /// `psi` holds the potential's square root, sqrt(2 K eta^(alpha+1) /
+    /// (alpha+1)), so the first step's force is K eta^alpha exactly (a
+    /// part resting on its support starts in equilibrium, no settling
+    /// bounce).
+    pub fn start_at_rest(&mut self, eta: f64) {
+        self.eta_now = eta;
+        self.eta_prev = eta;
+        self.psi = if eta > 0.0 {
+            (2.0 * self.stiffness * eta.powf(self.alpha + 1.0) / (self.alpha + 1.0)).sqrt()
+        } else {
+            0.0
+        };
+    }
+
+    /// Re-seeds `psi` from the present compression under the present law
+    /// (after a stiffness or exponent change, or a moved surface): psi
+    /// must equal sqrt(2 phi(eta)) for the scheme's energy to be the
+    /// contact's — left stale (or zeroed) while compressed, decompressing
+    /// would drive psi through zero and hand the bodies energy nobody put
+    /// in. The re-seed itself is the knob's work: one bounded change.
+    pub fn reseed(&mut self) {
+        let eta = self.eta_now;
+        self.psi = if eta > 0.0 {
+            (2.0 * self.stiffness * eta.powf(self.alpha + 1.0) / (self.alpha + 1.0)).sqrt()
+        } else {
+            0.0
+        };
+    }
+
+    /// The contact surface moved by `delta` toward the other body: both
+    /// stored compressions grow by it (a rattle's rest raised by a Gap
+    /// move).
+    pub fn shift(&mut self, delta: f64) {
+        self.eta_now += delta;
+        self.eta_prev += delta;
+    }
+
     /// Solves one sample. `eta_free` is the next compression with no
     /// contact force; `compliance` is how much a unit force reduces it
     /// (both bodies' responses summed). `scale` in [0, 1] fades the
