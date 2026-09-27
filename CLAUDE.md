@@ -1094,9 +1094,11 @@ Letters are chronological. **Done** (`plans/done/`):
   across tracks, lost input shortens a take instead of silence-filling
   it, losses and writer failures go unreported, a sample-rate change
   breaks bound inputs, and every track opens its own full stream of the
-  interface. Proposed: sample-accurate take timing, one capture per
-  device, silence-fill plus reporting, writer health, reconnect on rate
-  change, tests, drift correction later.
+  interface. Decided (2026-09-27): one duplex `AudioBackend` (all inputs
+  and outputs in one callback on one clock), the JACK API via PipeWire
+  first on Linux, cpal ASIO/WASAPI and CoreAudio later for Windows/macOS,
+  platform code only behind that trait; quick wins (writer health,
+  rate-change reconnect, silence-fill and reporting) first.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
