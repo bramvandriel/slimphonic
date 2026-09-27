@@ -165,6 +165,26 @@ Three layers, cleanly separated:
      VST3 `sampleOffset`), and beat-to-sample arithmetic is `f64`.
      Fader/pan/master gain ramp linearly across the block (`ramp_gain`),
      and the audio threads enable FTZ/DAZ so denormals can't stall them.
+   - **The plugin side must honour that frame offset too, or notes drift.**
+     A plugin that applies all of a block's events at frame 0 starts and
+     stops every note up to one whole buffer early (10.7 ms at 512
+     frames/48 kHz, 21 ms at 1024), by a different amount per note:
+     audible jitter against the other tracks, note lengths that wobble,
+     and timing that changes with the Buffer setting. The Triadic Synth
+     did exactly this until 2026-09-27. The fix, and the pattern every
+     bundled instrument's `process` follows (Triadic Synth, Sampler,
+     Drum Kit, Luthier): walk the time-ordered input events and, before
+     applying each one, render the block from the last rendered frame up
+     to that event's `header.time` (clamped to the block); apply it; after
+     the last event, render the rest. Note-on, note-off, param changes
+     and MIDI all land on their own frame that way, at no extra cost, since
+     `render` works on any sub-slice of the block. Proof: the Triadic
+     Synth's `a_note_starts_on_its_own_frame` and `mid_block_events_match_
+     a_block_split_at_their_frames` (`plugins/slimphonic_triadic_synth/
+     src/plugin_tests.rs`); a new instrument needs the same two tests.
+     `reset` (which the host calls on every Stop) likewise returns an
+     instrument to its start-up state, so each Play sounds identical
+     (`reset_returns_to_the_start_up_state`).
    - Per-frame GUI-to-audio snapshots (note lists, automation) are
      republished only when they changed (`Published::
      publish_if_changed`).
