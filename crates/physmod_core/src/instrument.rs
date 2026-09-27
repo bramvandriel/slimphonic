@@ -96,8 +96,11 @@ const MUTED_SYMPATHETIC_T60_S: f64 = 0.05;
 const MIN_COUPLING_M: f64 = 0.08;
 
 /// *Bow grip* at 1 raises the bristles' corner by this many f0 at the
-/// top of the force window.
-const BOW_GRIP_SPAN: f64 = 3.0;
+/// top of the force window. 3 until phase 4 unit 2's more mobile Rounded
+/// node, where 3 f0 tipped the top of the knob into a louder, 11.6-cent
+/// flat regime at 0.08 m/s (A3); 2 plays the knob within +2.9 / -0.8
+/// cents there.
+const BOW_GRIP_SPAN: f64 = 2.0;
 
 /// Output trim (dB) per tier (Eco, High) and exciter (Pick, Finger,
 /// Hammer, Bow), so the Init note (A3, v100) of every exciter is as loud
@@ -1632,11 +1635,11 @@ impl Instrument {
     /// The bow's friction for a stroke at `force` and `speed` (phase-3
     /// queue item 6): with *Bow grip* up the bristles' corner rises with
     /// the force's place in its window, from 3 f0 at the bottom to up to
-    /// 6 f0 at the top, so a harder bow is less compliant — brighter and
+    /// 5 f0 at the top, so a harder bow is less compliant — brighter and
     /// less flat — while a soft one keeps the corner that plays in tune.
-    /// Measured at grip 1 (A3): the knob's whole travel within +2.6 /
-    /// -2.1 cents at the Init speed (-9.4 at grip 0), -12..-16 cents at
-    /// twice it (-14..-45), and v30 to v127 centroid x0.73 (x0.56). Off by
+    /// Measured at grip 1 (A3, phase 4 unit 2's node): the knob's whole
+    /// travel within +2.9 / -0.8 cents at 0.08 m/s (-8.3 at grip 0), at
+    /// most 19.7 cents flat at 0.165 m/s (45.2). Off by
     /// default: at the instrument's bowing point it moves test 7's
     /// out-of-mask power by up to +12 dB on single notes (MIDI 69, 70, 75,
     /// 78) though the octave's mean improves 1.5 dB.
@@ -2461,7 +2464,7 @@ impl Instrument {
         // Output follows its knob per sample (a gain, not a coefficient),
         // toward the target the sub-block set.
         self.gain += (self.gain_target - self.gain) / (SMOOTHING_S * self.sample_rate);
-        OUTPUT_CALIBRATION * self.gain * self.mic.tick(body, direct)
+        soft_ceiling(OUTPUT_CALIBRATION * self.gain * self.mic.tick(body, direct))
     }
 
     /// The bows' hair noise this sample (plan 4.5): each bow on its
@@ -2570,4 +2573,58 @@ impl Default for Instrument {
 
 pub fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
+}
+
+/// The output stage's knee and ceiling (plan 27.10, Bram's "decide with
+/// the cabinet levels"; phase 4 unit 2). Measured before it: the loudest
+/// single v127 notes reach +6.6 dBFS (Eco Violin hammer mid-string),
+/// +4.1 (High Violin pick), +1.1 (Eco Upright finger), and a 6-note v127
+/// chord +7.6 dBFS, while the Init A3 at v100 sits at -12. A velocity
+/// shave would cost every loud note up to 7.6 dB (the pick's v127 A3
+/// from -8.5 to about -16 dBFS) and still let chords through; this stage
+/// leaves everything under -6 dBFS bit for bit and bounds the rest.
+pub const OUTPUT_KNEE_DB: f64 = -6.0;
+pub const OUTPUT_CEILING_DB: f64 = -1.0;
+
+/// Identity below the knee, then a tanh from the knee toward the ceiling
+/// with slope 1 at the knee (continuous value and slope, so no kink):
+/// |y| < ceiling for any input. Memoryless, so it adds harmonics only
+/// while a peak is over the knee (the master bus's oversampled clipper
+/// sits behind it anyway); anything quieter is untouched.
+pub fn soft_ceiling(x: f64) -> f64 {
+    // db_to_gain of the knee and the ceiling, as literals: this runs per
+    // sample (`output_stage_levels` checks them).
+    const KNEE: f64 = 0.501_187_233_627_272_2;
+    const CEILING: f64 = 0.891_250_938_133_745_6;
+    let a = x.abs();
+    if a <= KNEE {
+        return x;
+    }
+    let room = CEILING - KNEE;
+    (KNEE + room * ((a - KNEE) / room).tanh()).copysign(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_stage_levels() {
+        let knee = db_to_gain(OUTPUT_KNEE_DB);
+        let ceiling = db_to_gain(OUTPUT_CEILING_DB);
+        assert!((soft_ceiling(knee) - knee).abs() < 1e-15);
+        assert_eq!(soft_ceiling(0.3), 0.3);
+        assert_eq!(soft_ceiling(-0.5), -0.5);
+        // Slope 1 at the knee, monotonic, bounded by the ceiling.
+        let d = (soft_ceiling(knee + 1e-7) - soft_ceiling(knee)) / 1e-7;
+        assert!((d - 1.0).abs() < 1e-5, "{d}");
+        let mut last = 0.0;
+        for i in 1..300 {
+            let y = soft_ceiling(i as f64 * 0.01);
+            assert!(y > last && y < ceiling);
+            last = y;
+        }
+        assert_eq!(soft_ceiling(-4.0), -soft_ceiling(4.0));
+        assert!(soft_ceiling(1e6) <= ceiling);
+    }
 }

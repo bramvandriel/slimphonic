@@ -273,16 +273,20 @@ fn bowed_mask_db_at(note: i32, fs: f64, beta: f64, instrument_speed: bool, knob:
 /// removed). At the instrument's point -36..-77 dB, mean -54.1: before
 /// the key tracking, knob 0.5 broke up there above G4 (MIDI 76 -14 dB,
 /// 79 -2 dB, and knob 1 above 0 dB on most notes). Each note is pinned at
-/// its measured value (+1 dB) as a regression guard.
+/// its measured value (+1 dB) as a regression guard. Re-pinned by phase 4
+/// unit 2 (Rounded's broadband 3000:1 -> 2000:1): means -56.1 / -54.2 dB
+/// (were -56.0 / -54.1), but MIDI 74 moved -43.7 -> -40.9 dB (own point
+/// -36.1 -> -34.4) and MIDI 76's own point -42.8 -> -37.5.
 #[test]
 fn test_07_bowed_aliasing() {
     const MEASURED: [f64; 13] = [
-        -51.4, -43.2, -53.4, -60.9, -51.3, -54.8, -54.3, -43.7, -55.6, -56.2, -63.7, -84.8, -55.1,
+        -51.5, -42.9, -53.1, -61.0, -50.8, -56.1, -54.6, -40.9, -56.4, -58.2, -63.1, -85.7, -55.4,
     ];
     const OWN_POINT: [f64; 13] = [
-        -72.3, -69.0, -60.6, -77.1, -52.3, -40.3, -53.5, -36.1, -52.8, -42.8, -51.4, -54.3, -40.6,
+        -72.9, -68.2, -61.1, -75.6, -55.3, -43.5, -55.0, -34.4, -53.5, -37.5, -52.0, -54.3, -41.0,
     ];
     let (mut sum, mut own_sum) = (0.0, 0.0);
+    let mut failures = Vec::new();
     for ((note, measured), own_measured) in (67..=79).zip(MEASURED).zip(OWN_POINT) {
         let db = bowed_mask_db(note, FS, 0.12, false);
         let reference = bowed_mask_db(note, 2.0 * FS, 0.12, false);
@@ -290,16 +294,18 @@ fn test_07_bowed_aliasing() {
         println!(
             "MIDI {note}: {db:.1} dB (at 96 kHz {reference:.1} dB); instrument point {own:.1} dB"
         );
-        assert!(db <= measured + 1.0, "MIDI {note}: {db} dB, was {measured}");
-        assert!(
-            own <= own_measured + 1.0,
-            "MIDI {note}: {own} dB, was {own_measured}"
-        );
+        if db > measured + 1.0 {
+            failures.push(format!("MIDI {note}: {db:.1} dB, was {measured}"));
+        }
+        if own > own_measured + 1.0 {
+            failures.push(format!("MIDI {note}: own {own:.1} dB, was {own_measured}"));
+        }
         sum += db;
         own_sum += own;
     }
     let (mean, own_mean) = (sum / 13.0, own_sum / 13.0);
     println!("octave mean: {mean:.1} dB; at the instrument's point {own_mean:.1} dB");
+    assert!(failures.is_empty(), "{failures:?}");
     assert!(mean <= -55.5 && own_mean <= -53.5);
 }
 

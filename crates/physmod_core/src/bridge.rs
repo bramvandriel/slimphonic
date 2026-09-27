@@ -64,9 +64,17 @@ impl Template {
     /// Node modes from the research file's signature modes: violin A0 /
     /// B1- / B1+, guitar-like top/air pair plus dipoles, the upright's two
     /// lowest plate modes. The broadband resistance stands for the dense
-    /// radiating mode set; its ratio (10x the modal one) is what makes a
-    /// piano's two-stage decay exist away from the node's own modes while
-    /// keeping the Init T60 at A4 >= 2.5 s (test 30).
+    /// radiating mode set; it is what makes a piano's two-stage decay
+    /// exist away from the node's own modes.
+    ///
+    /// Rounded (phase 4 unit 2): the air mode sits on the body's 110 Hz
+    /// (was 100), and the broadband ratio is 2000:1 (was 3000:1), set by
+    /// the two tests it trades between, measured on a sweep: test 29's
+    /// 3-string hammered A3 needs >= 2x late / early (3000:1 gave 1.93x,
+    /// 2000:1 gives 2.24x) and test 30's Init A4 needs T60 >= 2.5 s (FDTD
+    /// 2.56 s, waveguide 2.65 s at 2000:1; 1800:1 fell to 2.49 s). The
+    /// long dipole stays at 390 Hz, not the body's 400: at 400 its
+    /// admittance drains A4 enough to cost test 30 0.2 s.
     pub fn node_spec(self) -> NodeSpec {
         match self {
             Template::Upright => NodeSpec {
@@ -75,9 +83,9 @@ impl Template {
                 broadband_ratio: 400.0,
             },
             Template::Rounded => NodeSpec {
-                modes: &[(100.0, 15.0), (190.0, 20.0), (300.0, 20.0), (390.0, 20.0)],
+                modes: &[(110.0, 15.0), (190.0, 20.0), (300.0, 20.0), (390.0, 20.0)],
                 ratio: 130.0,
-                broadband_ratio: 3000.0,
+                broadband_ratio: 2000.0,
             },
             Template::Violin => NodeSpec {
                 modes: &[(275.0, 20.0), (462.0, 20.0), (551.0, 25.0)],
