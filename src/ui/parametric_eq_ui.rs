@@ -301,10 +301,20 @@ fn selected_band_id(slot_id: u64) -> egui::Id {
 }
 
 /// The analyzer's Pre/Post toggles, independent so both can show at once.
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq)]
 struct AnalyzerToggles {
     pre: bool,
     post: bool,
+}
+
+/// A freshly opened EQ shows both, so the EQ's effect reads at a glance.
+impl Default for AnalyzerToggles {
+    fn default() -> Self {
+        Self {
+            pre: true,
+            post: true,
+        }
+    }
 }
 
 impl AnalyzerToggles {
@@ -322,11 +332,11 @@ fn smoothed_spectrum_id(slot_id: u64, pre: bool) -> egui::Id {
     egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id, pre))
 }
 
-/// How the analyzer renders; defaults to `Histogram`.
+/// How the analyzer renders; defaults to `Curve`.
 #[derive(Clone, Copy, PartialEq, Default)]
 enum DisplayMode {
-    Curve,
     #[default]
+    Curve,
     Histogram,
     Heatmap,
 }
