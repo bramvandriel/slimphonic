@@ -1547,6 +1547,9 @@ impl SlimphonicApp {
             // be suppressed from userspace; the fix is the desktop setting
             // (GNOME: `mouse-button-modifier`).
             let alt_held = ui.input(|inp| inp.modifiers.alt);
+            // Main window only: a piano roll or automation editor window
+            // gets its own key events (`grid_snap_controls`).
+            super::timeline::apply_snap_shortcut(ctx, &mut self.snap_enabled);
             let effective_snap = self.snap_enabled && !alt_held;
 
             // Ctrl+scroll zooms around the cursor, middle-drag pans; both

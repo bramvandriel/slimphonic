@@ -45,6 +45,7 @@ or removed there, update this file to match in the same change.
 | Ctrl + L | Quick legato: stretch to the next selected (!) note |
 | Ctrl + U | Quick chop: split notes by the grid |
 | Alt + V | Toggle ghost notes |
+| Ctrl + Shift + S / Alt + S | Toggle snap to grid (Cmd + Shift + S / Option + S on a Mac) |
 | Right-click / Right-drag | Delete note(s), clear selection |
 | Delete / Backspace | Delete the whole selection |
 

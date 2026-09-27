@@ -358,9 +358,45 @@ pub(crate) fn grid_snap_controls(
 ) {
     ui.label("Grid");
     grid_division_combo(ui, id_salt, None, grid_division);
-    ui.toggle_value(snap_enabled, "Snap").on_hover_text(
-        "Snap edits to the grid (same toggle as the main timeline's own Snap button) — Alt bypasses it for the duration of a single drag either way",
-    );
+    // This editor's own window: its keyboard shortcut lands here, not in
+    // the main window, while it has focus.
+    apply_snap_shortcut(ui.ctx(), snap_enabled);
+    ui.toggle_value(snap_enabled, "Snap").on_hover_text(format!(
+        "Snap edits to the grid (same toggle as the main timeline's own Snap button, {SNAP_SHORTCUT_LABEL}) — Alt bypasses it for the duration of a single drag either way"
+    ));
+}
+
+/// How the snap toggle's shortcut reads in hover text and help lists.
+pub(crate) const SNAP_SHORTCUT_LABEL: &str = "Ctrl + Shift + S / Alt + S";
+
+/// Whether `events` hold a press of the snap-toggle shortcut: Ctrl+Shift+S
+/// or Alt+S (Cmd+Shift+S or Option+S on a Mac, which `Modifiers::command`
+/// and `alt` already cover). The physical key counts too, since Option+S
+/// types another character on a Mac.
+pub(crate) fn snap_shortcut_pressed(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| match event {
+        egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        } => {
+            let is_s = *key == egui::Key::S || *physical_key == Some(egui::Key::S);
+            let combo = (modifiers.command && modifiers.shift && !modifiers.alt)
+                || (modifiers.alt && !modifiers.command && !modifiers.shift);
+            is_s && combo
+        }
+        _ => false,
+    })
+}
+
+/// Toggles `snap_enabled` when the focused window of `ctx` got the snap
+/// shortcut, unless a text field has the keyboard.
+pub(crate) fn apply_snap_shortcut(ctx: &egui::Context, snap_enabled: &mut bool) {
+    if !ctx.wants_keyboard_input() && ctx.input(|i| snap_shortcut_pressed(&i.events)) {
+        *snap_enabled = !*snap_enabled;
+    }
 }
 
 /// The vertical beat grid a clip editor's canvas shows: the snap grid's
@@ -484,5 +520,69 @@ mod preserve_zoom_across_resize_tests {
         preserve_zoom_across_resize(&mut visible_bars, &mut last_width, 733.0);
         assert_eq!(visible_bars, 4.0);
         assert_eq!(last_width, 733.0);
+    }
+}
+
+#[cfg(test)]
+mod snap_shortcut_tests {
+    use super::*;
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_s_and_alt_s_toggle_snap() {
+        let ctrl_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        assert!(snap_shortcut_pressed(&[key(egui::Key::S, ctrl_shift)]));
+        assert!(snap_shortcut_pressed(&[key(
+            egui::Key::S,
+            egui::Modifiers::ALT
+        )]));
+    }
+
+    #[test]
+    fn other_combinations_do_not() {
+        assert!(!snap_shortcut_pressed(&[key(
+            egui::Key::S,
+            egui::Modifiers::NONE
+        )]));
+        assert!(!snap_shortcut_pressed(&[key(
+            egui::Key::S,
+            egui::Modifiers::COMMAND
+        )]));
+        assert!(!snap_shortcut_pressed(&[key(
+            egui::Key::S,
+            egui::Modifiers::SHIFT
+        )]));
+        let all = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT | egui::Modifiers::ALT;
+        assert!(!snap_shortcut_pressed(&[key(egui::Key::S, all)]));
+        let ctrl_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        assert!(!snap_shortcut_pressed(&[key(egui::Key::D, ctrl_shift)]));
+        let mut release = key(egui::Key::S, egui::Modifiers::ALT);
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        assert!(!snap_shortcut_pressed(&[release]));
+    }
+
+    /// Option+S on a Mac types "ß": the logical key isn't S, the physical
+    /// one still is.
+    #[test]
+    fn the_physical_s_key_counts_when_the_logical_one_differs() {
+        let event = egui::Event::Key {
+            key: egui::Key::Questionmark,
+            physical_key: Some(egui::Key::S),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        };
+        assert!(snap_shortcut_pressed(&[event]));
     }
 }

@@ -65,6 +65,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + L", "Quick legato: stretch to meet the next selected note"),
             ("Ctrl + U", "Quick chop: split by the grid"),
             ("Alt + V", "Toggle ghost notes"),
+            ("Ctrl + Shift + S / Alt + S", "Toggle snap to grid (Cmd + Shift + S / Option + S on a Mac); the same Snap as the Tracks pane"),
             ("Right-click / Right-drag", "Delete whatever note(s) it touches, and clears the selection"),
             ("Delete / Backspace", "Delete the whole selection"),
         ],
@@ -2910,6 +2911,37 @@ mod pointer_and_key_tests {
             assert_eq!(restored.notes.len(), 3, "{k:?}: one undo restores both");
             assert!(!clip.history.can_undo());
         }
+    }
+
+    #[test]
+    fn alt_s_and_ctrl_shift_s_toggle_snap_but_not_while_typing() {
+        let mut h = Harness::new();
+        let mut clip = MidiClip::new(1, "Snap".to_string());
+        // A press then its release: egui reads a second press of a key
+        // it still thinks is held as a repeat.
+        let chord = |modifiers: egui::Modifiers| {
+            let press = |pressed| egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: Some(egui::Key::S),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            vec![press(true), press(false)]
+        };
+        h.frame(&mut clip, Vec::new());
+        assert!(h.snap_enabled);
+        h.frame(
+            &mut clip,
+            chord(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+        );
+        assert!(!h.snap_enabled, "Ctrl+Shift+S turns snap off");
+        h.frame(&mut clip, chord(egui::Modifiers::ALT));
+        assert!(h.snap_enabled, "Alt+S turns it back on");
+        clip.name_needs_focus = true;
+        h.frame(&mut clip, Vec::new());
+        h.frame(&mut clip, chord(egui::Modifiers::ALT));
+        assert!(h.snap_enabled, "not while the name field has the keyboard");
     }
 
     #[test]

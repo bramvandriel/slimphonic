@@ -210,7 +210,10 @@ impl SlimphonicApp {
                         &mut self.grid_division,
                     );
                     ui.toggle_value(&mut self.snap_enabled, "Snap")
-                        .on_hover_text("Snap new clips to the grid");
+                        .on_hover_text(format!(
+                            "Snap new clips to the grid ({})",
+                            super::timeline::SNAP_SHORTCUT_LABEL
+                        ));
 
                     ui.separator();
 

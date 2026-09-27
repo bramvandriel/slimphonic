@@ -1634,12 +1634,16 @@ impl eframe::App for SlimphonicApp {
                         physical_key: Some(key),
                         pressed,
                         repeat,
+                        modifiers,
                         ..
                     } = event
                     else {
                         continue;
                     };
-                    if *pressed && !*repeat {
+                    // Ctrl/Alt chords are shortcuts (undo, the snap
+                    // toggle, ...), not notes.
+                    let chord = modifiers.command || modifiers.alt;
+                    if *pressed && !*repeat && !chord {
                         let note = computer_keyboard::note_for_physical_key(
                             *key,
                             self.keyboard_root,
