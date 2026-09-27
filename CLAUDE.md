@@ -1063,6 +1063,15 @@ Letters are chronological. **Done** (`plans/done/`):
   param-indication `set_mapping` (no hardware controller support),
   surround/ambisonic (stereo by design), and the drafts (mini-curve-
   display, transport-control, triggers: nothing needs them).
+- **C. Audio quality** — shipped: float output (no master dither),
+  automatic master oversampling, the start-up sample-rate choice, the
+  CPU-load light and the elastic Mixer cables. Decided 2026-09-27: no
+  generic routing-cable widget yet (the cables stay in `ui/mixer.rs`
+  until automation routing needs them), no central routing from-to
+  matrix (routes stay on `Track::route_targets` and the sidechain taps),
+  external sync is its own feature (MIDI clock from the BPM field's
+  right-click menu), and the Clip/Note shared base moved to the
+  structure-refactor plan.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -1072,12 +1081,8 @@ Letters are chronological. **Done** (`plans/done/`):
   loads on selection). Open: phase 4, presets for the other bundled
   instruments (Luthier first).
 - **20260926. Structure refactor** — Part A and B1-B4, B9 merged; B5
-  (the `clap_host` split, branch `refactor`) and the rest of Part B open.
-- **C. Audio quality** — the master oversampled clipper, the CPU-load
-  light and the mixer cable animation shipped; the dither request was
-  later reverted (float output). Still open: its code-reuse questions
-  (Clip/Note shared behavior, a generic routing-line widget, one
-  routing matrix).
+  (the `clap_host` split, branch `refactor`) and the rest of Part B open,
+  plus section C: a Clip/Note shared-base proposal (analysis first).
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
