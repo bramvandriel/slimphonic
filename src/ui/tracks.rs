@@ -15,7 +15,7 @@ use super::timeline::{
 };
 use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
 use crate::app_clips::{ClipColor, ClipLibraries};
-use crate::app_midi::{first_instance_of, tracks_placing};
+use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::ui::KnobSize;
 use crate::{
@@ -1377,54 +1377,24 @@ fn draw_waveform_columns(
 }
 
 impl SlimphonicApp {
-    /// For every open piano roll, which other clips play in parallel
-    /// with it (first instance of each, scanning tracks top to bottom,
-    /// overlapping windows) and the beat shift into this clip's local
-    /// coordinates. See `piano_roll::GhostClip`.
+    /// For every open piano roll, the ghost notes of the clips playing in
+    /// parallel with it. See `app_midi::ghost_clips_for`.
     fn compute_ghost_clips(&self) -> std::collections::HashMap<u64, Vec<piano_roll::GhostClip>> {
         let beats_per_bar = self.time_sig_num.max(1) as f32;
-        let mut result = std::collections::HashMap::new();
-        for clip in &self.midi_library {
-            if !clip.show_piano_roll {
-                continue;
-            }
-            let Some(our) = first_instance_of(&self.tracks, clip.id) else {
-                continue;
-            };
-            let our_anchor = our.start_beat - our.trim_start;
-            let our_window = (
-                our.start_beat,
-                our.start_beat + our.effective_length(&self.midi_library, beats_per_bar),
-            );
-
-            let mut ghosts = Vec::new();
-            for other in &self.midi_library {
-                if other.id == clip.id {
-                    continue;
-                }
-                let Some(other_inst) = first_instance_of(&self.tracks, other.id) else {
-                    continue;
-                };
-                let other_window = (
-                    other_inst.start_beat,
-                    other_inst.start_beat
-                        + other_inst.effective_length(&self.midi_library, beats_per_bar),
+        self.midi_library
+            .iter()
+            .filter(|clip| clip.show_piano_roll)
+            .map(|clip| {
+                let ghosts = crate::app_midi::ghost_clips_for(
+                    &self.tracks,
+                    &self.midi_library,
+                    clip.id,
+                    beats_per_bar,
                 );
-                let overlaps = other_window.0 < our_window.1 && our_window.0 < other_window.1;
-                if !overlaps {
-                    continue;
-                }
-                let other_anchor = other_inst.start_beat - other_inst.trim_start;
-                ghosts.push(piano_roll::GhostClip {
-                    notes: other.notes.clone(),
-                    transpose_beats: other_anchor - our_anchor,
-                });
-            }
-            if !ghosts.is_empty() {
-                result.insert(clip.id, ghosts);
-            }
-        }
-        result
+                (clip.id, ghosts)
+            })
+            .filter(|(_, ghosts)| !ghosts.is_empty())
+            .collect()
     }
 
     /// Every clip with `show_piano_roll` gets its own OS window this

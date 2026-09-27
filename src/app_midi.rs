@@ -138,6 +138,47 @@ pub(crate) fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiC
     None
 }
 
+/// The ghost notes the piano roll of `clip_id` shows: every placement of
+/// another clip whose window overlaps the edited clip's first placement
+/// (`first_instance_of`, the reference), expanded exactly as playback
+/// expands it (`instance_notes`: trim, loop, stretched window) and shifted
+/// into the edited clip's own content beats.
+pub(crate) fn ghost_clips_for(
+    tracks: &[Track],
+    midi_library: &[midi_clip::MidiClip],
+    clip_id: u64,
+    beats_per_bar: f32,
+) -> Vec<crate::piano_roll::GhostClip> {
+    let Some(our) = first_instance_of(tracks, clip_id) else {
+        return Vec::new();
+    };
+    let our_anchor = our.start_beat - our.trim_start;
+    let our_end = our.start_beat + our.effective_length(midi_library, beats_per_bar);
+    tracks
+        .iter()
+        .flat_map(|t| &t.midi_instances)
+        .filter(|inst| inst.midi_id != clip_id)
+        .filter(|inst| {
+            let end = inst.start_beat + inst.effective_length(midi_library, beats_per_bar);
+            inst.start_beat < our_end && our.start_beat < end
+        })
+        .map(|inst| crate::piano_roll::GhostClip {
+            notes: crate::instance_notes(inst, midi_library, beats_per_bar)
+                .into_iter()
+                .map(|n| midi_clip::MidiNote {
+                    id: 0,
+                    note: n.note,
+                    start_beat: n.start_beat,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                })
+                .collect(),
+            transpose_beats: -our_anchor,
+        })
+        .filter(|g| !g.notes.is_empty())
+        .collect()
+}
+
 /// Every track (id, name, display order, deduped) placing `clip_id`.
 pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String)> {
     let mut seen = std::collections::HashSet::new();
@@ -958,5 +999,107 @@ mod midi_orphan_cleanup_tests {
 
             std::fs::remove_dir_all(&dir).ok();
         });
+    }
+}
+
+#[cfg(test)]
+mod ghost_note_tests {
+    use super::*;
+    use crate::clip_placement::{Placement, PlacementLength};
+
+    fn clip_with_notes(id: u64, starts: &[f32]) -> midi_clip::MidiClip {
+        let mut clip = midi_clip::MidiClip::new(id, format!("Clip {id}"));
+        for (i, &start_beat) in starts.iter().enumerate() {
+            clip.notes.push(midi_clip::MidiNote {
+                id: i as u64 + 1,
+                note: 60,
+                start_beat,
+                length_beats: 0.5,
+                velocity: 100,
+            });
+        }
+        clip
+    }
+
+    fn track_placing(id: u64, midi_id: u64, start_beat: f32, length: PlacementLength) -> Track {
+        let mut track = Track::new("T", audio::TrackHandle::new(id), id);
+        track.midi_instances.push(MidiClipInstance {
+            id,
+            midi_id,
+            placement: Placement {
+                start_beat,
+                trim_start: 0.0,
+                length,
+            },
+        });
+        track
+    }
+
+    fn ghost_starts(ghosts: &[crate::piano_roll::GhostClip]) -> Vec<f32> {
+        ghosts
+            .iter()
+            .flat_map(|g| {
+                g.notes
+                    .iter()
+                    .map(move |n| n.start_beat + g.transpose_beats)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stretched_looped_clip_ghosts_its_repeats_where_playback_plays_them() {
+        // The edited clip, 16 beats long, placed at beat 8 (its reference).
+        let edited = clip_with_notes(1, &[0.0, 15.0]);
+        // Under it: one bar with notes at 0 and 2, looping that bar,
+        // stretched to four bars from beat 4.
+        let mut looped = clip_with_notes(2, &[0.0, 2.0]);
+        looped.loop_start = 0.0;
+        looped.loop_end = 4.0;
+        let library = vec![edited, looped];
+        let tracks = vec![
+            track_placing(1, 1, 8.0, PlacementLength::FollowsClip),
+            track_placing(2, 2, 4.0, PlacementLength::Pinned(16.0)),
+        ];
+
+        let ghosts = ghost_clips_for(&tracks, &library, 1, 4.0);
+        let playback: Vec<f32> = crate::instance_notes(&tracks[1].midi_instances[0], &library, 4.0)
+            .iter()
+            .map(|n| n.start_beat - 8.0)
+            .collect();
+        assert_eq!(
+            ghost_starts(&ghosts),
+            playback,
+            "ghosts are the notes playback plays, in the edited clip's beats"
+        );
+        assert_eq!(
+            ghost_starts(&ghosts),
+            vec![-4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+        );
+    }
+
+    #[test]
+    fn a_plain_clip_ghosts_its_own_notes_unchanged() {
+        let edited = clip_with_notes(1, &[0.0, 7.0]);
+        let plain = clip_with_notes(2, &[1.0, 3.0]);
+        let library = vec![edited, plain];
+        let tracks = vec![
+            track_placing(1, 1, 8.0, PlacementLength::FollowsClip),
+            track_placing(2, 2, 10.0, PlacementLength::FollowsClip),
+            // A later second placement of the edited clip: the first one
+            // stays the reference.
+            track_placing(3, 1, 40.0, PlacementLength::FollowsClip),
+        ];
+        let ghosts = ghost_clips_for(&tracks, &library, 1, 4.0);
+        assert_eq!(ghost_starts(&ghosts), vec![3.0, 5.0]);
+    }
+
+    #[test]
+    fn a_clip_outside_the_reference_window_casts_no_ghosts() {
+        let library = vec![clip_with_notes(1, &[0.0, 3.0]), clip_with_notes(2, &[0.0])];
+        let tracks = vec![
+            track_placing(1, 1, 0.0, PlacementLength::FollowsClip),
+            track_placing(2, 2, 20.0, PlacementLength::FollowsClip),
+        ];
+        assert!(ghost_clips_for(&tracks, &library, 1, 4.0).is_empty());
     }
 }

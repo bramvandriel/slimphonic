@@ -17,8 +17,9 @@ use crate::ui::{
     draw_playhead, grid_snap_controls, preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
 };
 
-/// Another library clip's notes, time-shifted into the edited clip's
-/// local beats, drawn as "ghost notes". See `compute_ghost_clips`.
+/// The notes one placement of another clip plays (song beats, as
+/// playback expands them) and the shift into the edited clip's local
+/// beats, drawn as "ghost notes". See `app_midi::ghost_clips_for`.
 #[derive(Clone)]
 pub struct GhostClip {
     pub notes: Vec<MidiNote>,
