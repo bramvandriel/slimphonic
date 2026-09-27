@@ -3367,37 +3367,97 @@ pub(crate) struct EnvelopePoint {
     pub level: f32,
 }
 
-/// Samples `params` into `sample_count` points across `total_secs`,
-/// releasing at `release_at_secs`, by running the real
-/// `resampling::AdsrEnvelope` so the plot never drifts from playback.
-/// Returns empty for `total_secs <= 0.0` or fewer than 2 points.
+/// `params` as points across `total_secs`, releasing at
+/// `release_at_secs`, with about `sample_count` points spread over the
+/// stages by duration. Every stage boundary is an exact point and a
+/// stage contributes both its start and end level even when it lasts no
+/// time, so a zero Attack/Decay/Release draws as a full vertical edge
+/// rather than a partial slope. Levels come from
+/// `resampling::envelope_curve`, the shaping `AdsrEnvelope` plays with
+/// (`matches_the_real_envelope` checks they agree). Returns empty for
+/// `total_secs <= 0.0` or fewer than 2 points.
 pub(crate) fn envelope_curve_points(
     params: resampling::AdsrParams,
     total_secs: f32,
     release_at_secs: f32,
     sample_count: usize,
 ) -> Vec<EnvelopePoint> {
+    use resampling::envelope_curve;
     if total_secs <= 0.0 || sample_count < 2 {
         return Vec::new();
     }
-    let virtual_sample_rate = (sample_count - 1) as f32 / total_secs;
-    let mut env = resampling::AdsrEnvelope::new(params, virtual_sample_rate);
+    let attack = params.attack_secs.max(0.0);
+    let hold = params.hold_secs.max(0.0);
+    let decay = params.decay_secs.max(0.0);
+    let release = params.release_secs.max(0.0);
+    let sustain = params.sustain_level.clamp(0.0, 1.0);
     let release_at = release_at_secs.clamp(0.0, total_secs);
-    let mut released = false;
-    (0..sample_count)
-        .map(|i| {
-            let x = i as f32 / (sample_count - 1) as f32;
-            let t = x * total_secs;
-            if !released && t >= release_at {
-                env.note_off();
-                released = true;
-            }
-            EnvelopePoint {
-                x,
-                level: env.advance(),
-            }
+
+    // One stage: where it starts, how long it lasts, and its level across
+    // `u` in `0..=1`.
+    type Shape<'a> = &'a dyn Fn(f32) -> f32;
+    let attack_shape = |u: f32| envelope_curve(u, params.attack_tension);
+    let hold_shape = |_: f32| 1.0;
+    let decay_shape = |u: f32| 1.0 - envelope_curve(u, params.decay_tension) * (1.0 - sustain);
+    let sustain_shape = |_: f32| sustain;
+    let held: [(f32, f32, Shape); 4] = [
+        (0.0, attack, &attack_shape),
+        (attack, hold, &hold_shape),
+        (attack + hold, decay, &decay_shape),
+        (attack + hold + decay, f32::INFINITY, &sustain_shape),
+    ];
+    // The level at the note-off, so Release starts where the held part
+    // actually was (a note-off mid-Attack releases from there).
+    let release_from = held
+        .iter()
+        .find(|(start, len, _)| release_at < start + len)
+        .map(|(start, len, shape)| {
+            let u = if *len > 0.0 {
+                (release_at - start) / len
+            } else {
+                1.0
+            };
+            shape(u)
         })
-        .collect()
+        .unwrap_or(sustain);
+    let release_shape = |u: f32| release_from * (1.0 - envelope_curve(u, params.release_tension));
+    let silence = |_: f32| 0.0;
+    let after: [(f32, f32, Shape); 2] = [
+        (release_at, release, &release_shape),
+        (release_at + release, f32::INFINITY, &silence),
+    ];
+
+    let mut points = Vec::with_capacity(sample_count + 16);
+    let stages = held
+        .iter()
+        .map(|&(start, len, shape)| (start, len, shape, release_at))
+        .chain(
+            after
+                .iter()
+                .map(|&(start, len, shape)| (start, len, shape, total_secs)),
+        );
+    for (start, len, shape, cut) in stages {
+        if start > cut {
+            continue;
+        }
+        let end = (start + len).min(cut);
+        let steps = ((sample_count as f32 * (end - start) / total_secs).ceil() as usize).max(1);
+        for i in 0..=steps {
+            let t = start + (end - start) * i as f32 / steps as f32;
+            let u = if len > 0.0 && len.is_finite() {
+                (t - start) / len
+            } else if i == 0 {
+                0.0
+            } else {
+                1.0
+            };
+            points.push(EnvelopePoint {
+                x: t / total_secs,
+                level: shape(u),
+            });
+        }
+    }
+    points
 }
 
 /// Draws an envelope curve as a line over a plot rect; `x` may fall
@@ -3421,9 +3481,13 @@ pub(crate) fn envelope_curve_overlay_ui(
             )
         })
         .collect();
+    // Clipped a stroke's width outside the box, so an edge lying on the
+    // box's border (a zero Attack at the sample start, full level at the
+    // top) draws whole rather than half-cut.
+    let stroke = egui::Stroke::new(1.5f32, color);
     ui.painter()
-        .with_clip_rect(plot_rect)
-        .add(egui::Shape::line(pts, egui::Stroke::new(1.5f32, color)));
+        .with_clip_rect(plot_rect.expand(stroke.width))
+        .add(egui::Shape::line(pts, stroke));
 }
 
 /// A slider over a MIDI note number, handle only, with the note name
@@ -3466,7 +3530,10 @@ mod envelope_curve_points_tests {
         let points = envelope_curve_points(params, 1.0, 0.8, 100);
         // Well after attack, well before release: should be at (or very
         // near) full level.
-        let mid = &points[50]; // x ~= 0.5s
+        let mid = points
+            .iter()
+            .min_by(|a, b| (a.x - 0.5).abs().total_cmp(&(b.x - 0.5).abs()))
+            .unwrap();
         assert!(
             mid.level > 0.95,
             "expected near-full level mid-sustain, got {}",
@@ -3509,6 +3576,130 @@ mod envelope_curve_points_tests {
             "expected a slow attack to start near silence, got {}",
             points[0].level
         );
+    }
+
+    /// The levels drawn at exactly `x`, in drawing order.
+    fn levels_at(points: &[EnvelopePoint], x: f32) -> Vec<f32> {
+        points
+            .iter()
+            .filter(|p| (p.x - x).abs() < 1e-6)
+            .map(|p| p.level)
+            .collect()
+    }
+
+    fn assert_vertical_edge(points: &[EnvelopePoint], x: f32, from: f32, to: f32) {
+        let levels = levels_at(points, x);
+        let has = |want: f32| levels.iter().any(|l| (l - want).abs() < 1e-6);
+        assert!(
+            has(from) && has(to),
+            "expected a vertical edge at x={x} from {from} to {to}, got levels {levels:?}"
+        );
+    }
+
+    #[test]
+    fn a_zero_attack_draws_a_full_vertical_edge_at_the_start() {
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.2,
+            sustain_level: 0.5,
+            release_secs: 0.3,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 0.5, 0.2, 200);
+        assert_eq!((points[0].x, points[0].level), (0.0, 0.0));
+        assert_vertical_edge(&points, 0.0, 0.0, 1.0);
+    }
+
+    #[test]
+    fn a_zero_release_draws_a_full_vertical_edge_to_silence() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            hold_secs: 0.0,
+            decay_secs: 0.1,
+            sustain_level: 0.6,
+            release_secs: 0.0,
+            ..Default::default()
+        };
+        // The Sampler's layout: release at A+H+D, which is also the end.
+        let points = envelope_curve_points(params, 0.2, 0.2, 200);
+        assert_vertical_edge(&points, 1.0, 0.6, 0.0);
+        assert_eq!(points.last().unwrap().level, 0.0);
+    }
+
+    #[test]
+    fn a_zero_decay_draws_a_vertical_edge_down_to_sustain() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            hold_secs: 0.1,
+            decay_secs: 0.0,
+            sustain_level: 0.25,
+            release_secs: 0.2,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 0.6, 0.4, 200);
+        assert_vertical_edge(&points, 0.2 / 0.6, 1.0, 0.25);
+    }
+
+    #[test]
+    fn every_stage_zero_draws_a_rectangle() {
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 1.0, 0.5, 50);
+        assert_vertical_edge(&points, 0.0, 0.0, 1.0);
+        assert_vertical_edge(&points, 0.5, 1.0, 0.0);
+    }
+
+    /// With every stage longer than the real envelope's 1 ms floor, the
+    /// drawn curve is what `AdsrEnvelope` plays.
+    #[test]
+    fn matches_the_real_envelope() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            attack_tension: 0.6,
+            hold_secs: 0.05,
+            decay_secs: 0.2,
+            decay_tension: -0.4,
+            sustain_level: 0.4,
+            release_secs: 0.25,
+            release_tension: 0.3,
+        };
+        let total = 0.7;
+        let release_at = 0.3; // mid-Decay
+        let points = envelope_curve_points(params, total, release_at, 400);
+        let rate = 1000.0;
+        let mut env = resampling::AdsrEnvelope::new(params, rate);
+        let mut released = false;
+        for n in 1..(total * rate) as usize {
+            let t = n as f32 / rate;
+            if !released && t > release_at {
+                env.note_off();
+                released = true;
+            }
+            let played = env.advance();
+            // The drawn level at `t`, interpolated between its points.
+            let x = t / total;
+            let i = points
+                .partition_point(|p| p.x < x)
+                .clamp(1, points.len() - 1);
+            let (a, b) = (&points[i - 1], &points[i]);
+            let f = if b.x > a.x {
+                (x - a.x) / (b.x - a.x)
+            } else {
+                1.0
+            };
+            let drawn = a.level + (b.level - a.level) * f;
+            assert!(
+                (drawn - played).abs() < 0.02,
+                "at t={t}: drawn {drawn}, played {played}"
+            );
+        }
     }
 }
 
