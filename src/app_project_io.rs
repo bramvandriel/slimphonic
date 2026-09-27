@@ -81,7 +81,7 @@ fn vst3_saved_state(gui: &crate::vst3_host::Vst3Gui) -> Option<crate::vst3_host:
 }
 
 /// `vst3_saved_state` for a track's VST3 instrument.
-fn vst3_instrument_saved_state(
+pub(crate) fn vst3_instrument_saved_state(
     handle: &crate::audio::TrackHandle,
 ) -> Option<crate::vst3_host::Vst3SavedState> {
     handle
@@ -1442,6 +1442,23 @@ mod clap_state_project_tests {
                 note_energy(&reopened, ridx) > 0.01,
                 "a reopened Vital must be audible"
             );
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// Opening a project never pops up an instrument editor; only a user
+    /// picking an instrument does.
+    #[test]
+    fn opening_a_project_opens_no_instrument_editor() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_track(crate::InstrumentKind::TriadicSynth);
+            app.add_track(crate::InstrumentKind::TriadicSynth);
+            assert!(app.tracks.iter().any(|t| t.show_editor), "a pick opens one");
+            let dir = empty_dir("no_editor");
+            let reopened = save_and_reopen(&mut app, &dir);
+            assert_eq!(reopened.tracks.len(), 2);
+            assert!(reopened.tracks.iter().all(|t| !t.show_editor));
             std::fs::remove_dir_all(&dir).ok();
         });
     }

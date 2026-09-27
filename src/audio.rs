@@ -406,6 +406,20 @@ impl AudioEngine {
             .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, track)));
     }
 
+    /// Replaces the whole track list with `tracks`, in that order, in one
+    /// publish (undo/redo); handles left out retire like `remove_track`'s.
+    pub fn set_track_order(&self, tracks: &[Arc<TrackHandle>]) {
+        let unchanged = self.shared.tracks.with_published(|current| {
+            current.len() == tracks.len()
+                && current.iter().zip(tracks).all(|(a, b)| Arc::ptr_eq(a, b))
+        });
+        if !unchanged {
+            self.shared
+                .tracks
+                .edit(|current| *current = tracks.to_vec());
+        }
+    }
+
     pub fn set_playing(&self, playing: bool) {
         self.shared.playing.store(playing, Ordering::Relaxed);
     }

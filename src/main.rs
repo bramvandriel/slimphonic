@@ -913,6 +913,9 @@ struct SlimphonicApp {
     /// A track removal deferred one frame because its editor was open
     /// (see `remove_track`).
     pending_track_removal: Option<u64>,
+    /// Tracks an undo/redo removed, with their editor already closed; kept
+    /// one frame for the same reason as `pending_track_removal`.
+    retired_tracks: Vec<Track>,
     /// `ctx.input(|i| i.time)`, cached at the top of `update`.
     ui_time: f64,
     /// Whether the main window has OS focus (one frame behind). An
@@ -1194,6 +1197,7 @@ impl SlimphonicApp {
             automation_library: Vec::new(),
             next_automation_clip_id: 0,
             pending_track_removal: None,
+            retired_tracks: Vec::new(),
             ui_time: 0.0,
             main_window_focused: true,
             main_window_rect: None,
@@ -1440,6 +1444,7 @@ impl eframe::App for SlimphonicApp {
                 self.finish_remove_track(idx);
             }
         }
+        self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
         self.main_window_rect = ctx.input(|i| i.viewport().outer_rect);
@@ -1825,7 +1830,7 @@ impl eframe::App for SlimphonicApp {
         }
 
         // A deferred removal needs the next frame promptly.
-        if self.pending_track_removal.is_some() {
+        if self.pending_track_removal.is_some() || !self.retired_tracks.is_empty() {
             ctx.request_repaint();
         }
     }

@@ -97,6 +97,9 @@ impl SlimphonicApp {
     /// restore. `force_instrument_kind` stamps the track
     /// `TrackKind::Instrument`; `false` only for a Sample or Recording
     /// track's hidden Sampler, which must stay that track's own kind.
+    /// Never opens the editor (project open and undo must not pop one up);
+    /// a user pick follows it with `open_editor_after_pick`. Returns
+    /// whether the instrument loaded.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_clap_instrument_onto_track(
         &mut self,
@@ -112,7 +115,7 @@ impl SlimphonicApp {
         // copy of a sample wins over any path inside the blob.
         saved_state: Option<&[u8]>,
         force_instrument_kind: bool,
-    ) {
+    ) -> bool {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let info = clap_host::ClapPluginInfo {
             path: plugin_path.to_path_buf(),
@@ -181,15 +184,12 @@ impl SlimphonicApp {
                         track.kind = TrackKind::Instrument;
                     }
                 }
-                // Open the editor straight away: the user just picked this
-                // instrument. Not for the hidden Sampler, and not for the
-                // bundled Sampler at all — dropping a sample is about placing
-                // a sound, not tweaking knobs.
-                if force_instrument_kind && plugin_id != BUNDLED_SAMPLER_ID {
-                    self.open_editor_exclusively(idx);
-                }
+                true
             }
-            Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
+            Err(e) => {
+                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
+                false
+            }
         }
     }
 
@@ -197,8 +197,9 @@ impl SlimphonicApp {
     /// class; no `clap.state`/`sample_path` counterpart. Tears down a
     /// previous CLAP instrument's GUI in the same order. `saved_state` is
     /// `Some` only when reloading a project that saved one for this slot
-    /// (`app_project_io.rs`); every other caller (a fresh UI-driven load,
-    /// undo/redo) passes `None`.
+    /// (`app_project_io.rs`) or undoing the replacement of one that had
+    /// state; a fresh UI-driven load passes `None`. Like the CLAP loader,
+    /// never opens the editor and returns whether it loaded.
     pub(crate) fn load_vst3_instrument_onto_track(
         &mut self,
         idx: usize,
@@ -207,7 +208,7 @@ impl SlimphonicApp {
         display_name: &str,
         params: &[(String, f32)],
         saved_state: Option<&vst3_host::Vst3SavedState>,
-    ) {
+    ) -> bool {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let info = vst3_host::Vst3PluginInfo {
             so_path: so_path.to_path_buf(),
@@ -245,10 +246,32 @@ impl SlimphonicApp {
                     track.slot = InstrumentSlot::Vst3(handle);
                     track.kind = TrackKind::Instrument;
                 }
-                self.open_editor_exclusively(idx);
+                true
             }
-            Err(e) => self.status_message = Some(format!("Failed to load {display_name}: {e}")),
+            Err(e) => {
+                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
+                false
+            }
         }
+    }
+
+    /// Opens the editor of an instrument the user just picked from a menu.
+    /// Not for a Sample/Recording track's hidden Sampler, and not for the
+    /// bundled Sampler at all: dropping a sample is about placing a sound,
+    /// not tweaking knobs.
+    pub(crate) fn open_editor_after_pick(&mut self, idx: usize) {
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
+        let is_sampler =
+            matches!(&track.slot, InstrumentSlot::Clap(h) if h.plugin_id == BUNDLED_SAMPLER_ID);
+        if is_sampler
+            || track.kind.supports_sample_clips()
+            || matches!(track.slot, InstrumentSlot::Empty)
+        {
+            return;
+        }
+        self.open_editor_exclusively(idx);
     }
 
     /// Opens `idx`'s instrument editor and hides every other track's (the
@@ -509,7 +532,7 @@ impl SlimphonicApp {
             );
         } else {
             let (path, id) = kind.bundled_path_and_id();
-            self.load_clap_instrument_onto_track(
+            if self.load_clap_instrument_onto_track(
                 idx,
                 Path::new(path),
                 id,
@@ -518,7 +541,9 @@ impl SlimphonicApp {
                 &None,
                 None,
                 true,
-            );
+            ) {
+                self.open_editor_after_pick(idx);
+            }
         }
         self.select_track(idx);
         idx
@@ -584,6 +609,7 @@ impl SlimphonicApp {
             }
         }
         self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
         let name = self.unique_instrument_name(kind.track_name());
         if kind == InstrumentKind::Bus {
             // A bus holds no generator.
@@ -622,7 +648,7 @@ impl SlimphonicApp {
             return;
         }
         let (path, id) = kind.bundled_path_and_id();
-        self.load_clap_instrument_onto_track(
+        if self.load_clap_instrument_onto_track(
             idx,
             Path::new(path),
             id,
@@ -631,7 +657,9 @@ impl SlimphonicApp {
             &None,
             None,
             true,
-        );
+        ) {
+            self.open_editor_after_pick(idx);
+        }
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
@@ -648,7 +676,7 @@ impl SlimphonicApp {
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
-        self.load_clap_instrument_onto_track(
+        if self.load_clap_instrument_onto_track(
             idx,
             plugin_path,
             plugin_id,
@@ -657,7 +685,9 @@ impl SlimphonicApp {
             &None,
             None,
             true,
-        );
+        ) {
+            self.open_editor_after_pick(idx);
+        }
         self.select_track(idx);
         idx
     }
@@ -671,9 +701,10 @@ impl SlimphonicApp {
         display_name: &str,
     ) {
         self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
-        self.load_clap_instrument_onto_track(
+        if self.load_clap_instrument_onto_track(
             idx,
             plugin_path,
             plugin_id,
@@ -682,7 +713,9 @@ impl SlimphonicApp {
             &None,
             None,
             true,
-        );
+        ) {
+            self.open_editor_after_pick(idx);
+        }
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
@@ -700,7 +733,9 @@ impl SlimphonicApp {
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
-        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[], None);
+        if self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[], None) {
+            self.open_editor_after_pick(idx);
+        }
         self.select_track(idx);
         idx
     }
@@ -715,9 +750,12 @@ impl SlimphonicApp {
         display_name: &str,
     ) {
         self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
-        self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[], None);
+        if self.load_vst3_instrument_onto_track(idx, so_path, class_id, display_name, &[], None) {
+            self.open_editor_after_pick(idx);
+        }
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
@@ -732,6 +770,7 @@ impl SlimphonicApp {
             return;
         }
         self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
         if self.tracks[idx].show_editor {
             self.tracks[idx].close_editor();
             self.any_gui_destroyed_at = Some(self.ui_time);
@@ -781,33 +820,7 @@ impl SlimphonicApp {
         }
         // Sidechain taps on the deleted track are cleared the same way, but
         // flagged: there's no cable to notice this by.
-        let mut cleared_sidechain_names: Vec<String> = Vec::new();
-        for other in &self.tracks {
-            for slot in other.track.effects.snapshot().iter() {
-                if slot.sidechain_source() == Some(track.id) {
-                    slot.sidechain_source.store(
-                        effects::NO_SIDECHAIN_SOURCE,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    slot.sidechain_source_cleared
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    cleared_sidechain_names.push(slot.display_name.clone());
-                }
-            }
-        }
-        if let Some(audio) = &self.audio {
-            for slot in audio.master_effects.snapshot().iter() {
-                if slot.sidechain_source() == Some(track.id) {
-                    slot.sidechain_source.store(
-                        effects::NO_SIDECHAIN_SOURCE,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    slot.sidechain_source_cleared
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    cleared_sidechain_names.push(slot.display_name.clone());
-                }
-            }
-        }
+        let cleared_sidechain_names = self.disconnect_sidechains_from(track.id);
         for name in cleared_sidechain_names {
             self.status_message = Some(format!(
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
@@ -830,6 +843,39 @@ impl SlimphonicApp {
             Some(sel) if sel > idx => self.selected_track = Some(sel - 1),
             _ => {}
         }
+    }
+
+    /// Clears (and flags) every effect slot's sidechain tap on
+    /// `track_id`, for a track about to go away; returns the slots' names.
+    pub(crate) fn disconnect_sidechains_from(&self, track_id: u64) -> Vec<String> {
+        let mut cleared_sidechain_names: Vec<String> = Vec::new();
+        for other in &self.tracks {
+            for slot in other.track.effects.snapshot().iter() {
+                if slot.sidechain_source() == Some(track_id) {
+                    slot.sidechain_source.store(
+                        effects::NO_SIDECHAIN_SOURCE,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    slot.sidechain_source_cleared
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    cleared_sidechain_names.push(slot.display_name.clone());
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.snapshot().iter() {
+                if slot.sidechain_source() == Some(track_id) {
+                    slot.sidechain_source.store(
+                        effects::NO_SIDECHAIN_SOURCE,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    slot.sidechain_source_cleared
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    cleared_sidechain_names.push(slot.display_name.clone());
+                }
+            }
+        }
+        cleared_sidechain_names
     }
 
     /// A Bus's "Clear incoming connections": unroutes every track feeding
@@ -2635,5 +2681,158 @@ mod instrument_editor_lifecycle_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].hide_editor(42.0);
         assert!(app.tracks[idx].gui_hidden_since.is_none());
+    }
+}
+
+/// Undo/redo keeps every live instrument whose identity didn't change:
+/// no reload, no editor popping up, plugin state beyond its parameters
+/// intact (`restore_snapshot`).
+#[cfg(test)]
+mod undo_reuse_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+
+    fn triadic_path() -> &'static Path {
+        Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH)
+    }
+
+    fn add_triadic(app: &mut SlimphonicApp) -> usize {
+        app.add_track_with_clap_plugin(
+            triadic_path(),
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+            "Slim Triadic Synth",
+        )
+    }
+
+    fn clap_handle(app: &SlimphonicApp, idx: usize) -> Arc<ClapInstrumentHandle> {
+        match &app.tracks[idx].slot {
+            InstrumentSlot::Clap(handle) => handle.clone(),
+            _ => panic!("track {idx} has no CLAP instrument"),
+        }
+    }
+
+    #[test]
+    fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let clip = app.create_midi_clip(None);
+        let a = add_triadic(&mut app);
+        let b = add_triadic(&mut app);
+        // Picking B opened its editor and hid A's.
+        assert!(!app.tracks[a].show_editor && app.tracks[b].show_editor);
+        app.create_midi_instance(a, clip, 0.0);
+        let inst = app.tracks[a].midi_instances[0].id;
+        let control = clap_handle(&app, a).controls[0].clone();
+        control.value.set(0.25);
+        let handles: Vec<_> = app.tracks.iter().map(|t| t.track.clone()).collect();
+        let slots: Vec<_> = (0..2).map(|i| clap_handle(&app, i)).collect();
+
+        app.move_midi_instance(a, inst, a, 8.0, false);
+        control.value.set(0.75);
+        app.undo();
+
+        assert_eq!(app.tracks[a].midi_instances[0].start_beat, 0.0);
+        for i in 0..2 {
+            assert!(
+                Arc::ptr_eq(&app.tracks[i].track, &handles[i]),
+                "track {i} kept"
+            );
+            assert!(
+                Arc::ptr_eq(&clap_handle(&app, i), &slots[i]),
+                "instrument {i} kept"
+            );
+        }
+        assert!(!app.tracks[a].show_editor, "a hidden editor stays hidden");
+        assert!(app.tracks[b].show_editor, "an open editor stays open");
+        assert_eq!(
+            control.value.get(),
+            0.25,
+            "the parameter is restored in place"
+        );
+
+        app.redo();
+        assert_eq!(app.tracks[a].midi_instances[0].start_beat, 8.0);
+        for i in 0..2 {
+            assert!(Arc::ptr_eq(&app.tracks[i].track, &handles[i]));
+            assert!(Arc::ptr_eq(&clap_handle(&app, i), &slots[i]));
+        }
+        assert!(!app.tracks[a].show_editor && app.tracks[b].show_editor);
+    }
+
+    #[test]
+    fn undoing_an_added_track_removes_only_it_and_redo_never_opens_its_editor() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let a = add_triadic(&mut app);
+        let kept = app.tracks[a].track.clone();
+        let kept_slot = clap_handle(&app, a);
+        add_triadic(&mut app);
+        assert_eq!(app.tracks.len(), 2);
+
+        app.undo();
+        assert_eq!(app.tracks.len(), 1);
+        assert!(Arc::ptr_eq(&app.tracks[0].track, &kept));
+        assert!(Arc::ptr_eq(&clap_handle(&app, 0), &kept_slot));
+        assert_eq!(app.retired_tracks.len(), 1, "dropped a frame later");
+        assert!(
+            !app.retired_tracks[0].show_editor,
+            "its editor closed first"
+        );
+
+        app.redo();
+        assert_eq!(app.tracks.len(), 2);
+        assert!(Arc::ptr_eq(&app.tracks[0].track, &kept));
+        assert!(Arc::ptr_eq(&clap_handle(&app, 0), &kept_slot));
+        assert_eq!(
+            clap_handle(&app, 1).plugin_id,
+            crate::BUNDLED_TRIADIC_SYNTH_ID
+        );
+        assert!(
+            app.tracks.iter().all(|t| !t.show_editor),
+            "redo must not open an editor"
+        );
+    }
+
+    #[test]
+    fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
+        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        let track_handle = app.tracks[idx].track.clone();
+        let wav = temp_wav("undo_swap_drum_pad", 48_000, 4800);
+        let stem = wav.file_stem().unwrap().to_string_lossy().to_string();
+        let loaded = app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(2, &wav.display().to_string()));
+        assert_eq!(loaded, Some(true));
+        app.hide_all_instrument_editors();
+
+        app.change_instrument_to_clap_plugin(
+            idx,
+            triadic_path(),
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+            "Slim Triadic Synth",
+        );
+        assert_eq!(
+            clap_handle(&app, idx).plugin_id,
+            crate::BUNDLED_TRIADIC_SYNTH_ID
+        );
+
+        for round in 0..2 {
+            app.undo();
+            assert_eq!(clap_handle(&app, idx).plugin_id, crate::BUNDLED_DRUMKIT_ID);
+            assert!(Arc::ptr_eq(&app.tracks[idx].track, &track_handle));
+            let names = app.tracks[idx].track.note_names_cached();
+            assert_eq!(names[2].name, stem, "round {round}: pad 3 keeps its sample");
+            assert!(!app.tracks[idx].show_editor, "undo never opens an editor");
+
+            app.redo();
+            assert_eq!(
+                clap_handle(&app, idx).plugin_id,
+                crate::BUNDLED_TRIADIC_SYNTH_ID
+            );
+            assert!(Arc::ptr_eq(&app.tracks[idx].track, &track_handle));
+            assert!(!app.tracks[idx].show_editor, "redo never opens an editor");
+        }
+        std::fs::remove_file(&wav).ok();
     }
 }

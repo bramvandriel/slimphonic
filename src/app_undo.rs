@@ -3,7 +3,8 @@
 
 use crate::lock::LockIgnorePoison;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::{
     audio, automation, midi_clip, parameters, AudioInputBinding, AutomationClipInstance,
@@ -61,8 +62,9 @@ enum InstrumentSnapshot {
 // App-level undo/redo, coarser than the piano roll's: the whole track
 // list is checkpointed before any structural action (add/remove a track,
 // change an instrument, create or move a clip), never per-frame knob
-// changes. Restoring rebuilds every track from scratch; window identity
-// is keyed by the stable numeric id in the snapshot.
+// changes. Restoring matches tracks by their stable id and keeps every
+// live plugin whose identity is unchanged (`restore_snapshot`); only an
+// added, removed or swapped instrument is built or torn down.
 pub(crate) struct AppSnapshot {
     tracks: Vec<TrackSnap>,
     midi_library: Vec<midi_clip::MidiClip>,
@@ -86,6 +88,19 @@ struct TrackSnap {
     automation_targets: Vec<parameters::ParameterId>,
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
+    /// The instrument's full plugin state, captured only when that
+    /// instrument is about to be replaced or removed
+    /// (`stash_outgoing_instrument_state`, `restore_snapshot`), never on
+    /// every checkpoint: a synth's state can be large.
+    instrument_state: Option<SavedInstrumentState>,
+}
+
+/// A replaced instrument's whole plugin state (a synth's patch and
+/// wavetables, the Drum Kit's pads), which its parameter values alone
+/// don't cover.
+enum SavedInstrumentState {
+    Clap(Vec<u8>),
+    Vst3(crate::vst3_host::Vst3SavedState),
 }
 
 enum SlotSnap {
@@ -151,6 +166,7 @@ impl SlimphonicApp {
                     automation_targets: c.automation_targets.clone(),
                     automation_instances: c.automation_instances.clone(),
                     audio_input: c.audio_input.clone(),
+                    instrument_state: None,
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
@@ -175,27 +191,135 @@ impl SlimphonicApp {
         self.app_undo_stack.pop();
     }
 
-    /// Tears down every track and rebuilds the list from `snapshot`; undo
-    /// and redo differ only in which stack the pre-restore state goes to.
-    pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot) {
-        if let Some(audio) = &self.audio {
-            for track in &self.tracks {
-                audio.remove_track(&track.track);
+    /// The instrument's whole plugin state, for bringing it back after a
+    /// replacement or removal is undone. Waits for pending parameter
+    /// changes to reach the plugin first, like a project save.
+    fn capture_instrument_state(&self, track: &Track) -> Option<SavedInstrumentState> {
+        match &track.slot {
+            InstrumentSlot::Empty => None,
+            InstrumentSlot::Clap(_) => {
+                let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+                track
+                    .track
+                    .save_clap_instrument_state(heartbeat)
+                    .map(SavedInstrumentState::Clap)
+            }
+            InstrumentSlot::Vst3(_) => {
+                crate::app_project_io::vst3_instrument_saved_state(&track.track)
+                    .map(SavedInstrumentState::Vst3)
             }
         }
-        self.tracks.clear();
-        self.selected_track = None;
-        self.master_selected = false;
+    }
 
+    /// Call right after `push_app_undo` when track `idx`'s instrument is
+    /// about to be replaced or removed: stores its whole plugin state on
+    /// that checkpoint, so undoing brings back the patch, not just the
+    /// parameter values.
+    pub(crate) fn stash_outgoing_instrument_state(&mut self, idx: usize) {
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
+        let id = track.id;
+        let Some(state) = self.capture_instrument_state(track) else {
+            return;
+        };
+        if let Some(entry) = self
+            .app_undo_stack
+            .last_mut()
+            .and_then(|snapshot| snapshot.tracks.iter_mut().find(|t| t.id == id))
+        {
+            entry.instrument_state = Some(state);
+        }
+    }
+
+    /// Makes the track list match `snapshot`. A track whose id survives
+    /// keeps its live `TrackHandle` (effect chain included), editor window
+    /// and, if its instrument's identity is unchanged, that instrument
+    /// instance: only the snapshot's own fields are re-applied, and
+    /// parameters only where they differ. Rebuilding every plugin instead
+    /// lost whatever state isn't a parameter, reopened the last one's
+    /// editor and was slow. Instruments replaced or removed here leave
+    /// their whole state on `outgoing` (the entry for the other stack), so
+    /// the reverse step restores them fully.
+    pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
+        let selected_id = self
+            .selected_track
+            .and_then(|i| self.tracks.get(i))
+            .map(|t| t.id);
+        let mut old_tracks: HashMap<u64, Track> =
+            self.tracks.drain(..).map(|t| (t.id, t)).collect();
+        let mut stash_outgoing = |id: u64, state: Option<SavedInstrumentState>| {
+            if let Some(entry) = outgoing.tracks.iter_mut().find(|t| t.id == id) {
+                entry.instrument_state = state;
+            }
+        };
+
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let mut max_id = self.next_track_id;
         let mut pending_input_reconnects: Vec<usize> = Vec::new();
+        // (track index, slot to instantiate, its saved state), loaded once
+        // `self.tracks` is back in place.
+        let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedInstrumentState>)> = Vec::new();
+        let mut tracks: Vec<Track> = Vec::with_capacity(snapshot.tracks.len());
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
-            let track = match &self.audio {
-                Some(engine) => engine.add_track(cs.id),
-                None => audio::TrackHandle::new(cs.id),
+            let idx = tracks.len();
+            let mut track = match old_tracks.remove(&cs.id) {
+                Some(mut track) => {
+                    if keeps_instrument(&track, &cs.slot, cs.kind) {
+                        apply_params(&track, &cs.slot, cs.kind, sample_rate);
+                    } else {
+                        stash_outgoing(cs.id, self.capture_instrument_state(&track));
+                        // Plugin GUI first, then its companion window
+                        // (`Track::close_editor`); the swap never leaves an
+                        // editor open on a plugin nobody picked.
+                        if track.embedded_gui.is_some() {
+                            self.any_gui_destroyed_at = Some(self.ui_time);
+                        }
+                        track.close_editor();
+                        track.wrapper_tab = None;
+                        track.loaded_sample_id = None;
+                        track.track.set_instrument(None);
+                        track.slot = InstrumentSlot::Empty;
+                        if !matches!(cs.slot, SlotSnap::Empty) {
+                            pending_loads.push((idx, cs.slot, cs.instrument_state));
+                        }
+                    }
+                    let same_input = match (&track.audio_input, &cs.audio_input) {
+                        (Some(a), Some(b)) => {
+                            a.source_id == b.source_id
+                                && a.source_channels == b.source_channels
+                                && a.channels == b.channels
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same_input {
+                        track.track.set_input(None);
+                    }
+                    if cs.audio_input.is_some() && track.track.input_capture().is_none() {
+                        pending_input_reconnects.push(idx);
+                    }
+                    track
+                }
+                None => {
+                    let handle = match &self.audio {
+                        Some(engine) => engine.add_track(cs.id),
+                        None => audio::TrackHandle::new(cs.id),
+                    };
+                    if !matches!(cs.slot, SlotSnap::Empty) {
+                        pending_loads.push((idx, cs.slot, cs.instrument_state));
+                    }
+                    // A bound track's `Simple::new` reconnect must never
+                    // happen on this (GUI) thread -- queued, kicked off once
+                    // every track exists (`app_inputs::reconnect_track_input`).
+                    if cs.audio_input.is_some() {
+                        pending_input_reconnects.push(idx);
+                    }
+                    Track::new(&cs.name, handle, cs.id)
+                }
             };
-            let mut track = Track::new(&cs.name, track, cs.id);
+            track.name = cs.name;
             track.input_volume = cs.input_volume;
             track.track.set_output_gain(cs.output_volume);
             track.track.set_pan(cs.pan);
@@ -208,16 +332,37 @@ impl SlimphonicApp {
             track.automation_targets = cs.automation_targets;
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
-            self.tracks.push(track);
-            let idx = self.tracks.len() - 1;
-            // A bound track's `Simple::new` reconnect must never happen
-            // on this (GUI) thread -- queued, kicked off once every
-            // track exists (`app_inputs::reconnect_track_input`).
-            if self.tracks[idx].audio_input.is_some() {
-                pending_input_reconnects.push(idx);
-            }
+            tracks.push(track);
+        }
+        self.tracks = tracks;
+        self.next_track_id = max_id;
 
-            match cs.slot {
+        // Tracks the snapshot doesn't have: their editor closes now (plugin
+        // GUI before companion window) and the `Track` itself is dropped a
+        // frame later, as `remove_track` does for an open editor.
+        let mut removed: Vec<Track> = old_tracks.into_values().collect();
+        removed.sort_by_key(|t| t.id);
+        for mut track in removed {
+            stash_outgoing(track.id, self.capture_instrument_state(&track));
+            if track.embedded_gui.is_some() {
+                self.any_gui_destroyed_at = Some(self.ui_time);
+            }
+            track.close_editor();
+            for slot in track.track.effects.snapshot().iter() {
+                slot.close_editor();
+            }
+            track.track.set_input(None);
+            for name in self.disconnect_sidechains_from(track.id) {
+                self.status_message = Some(format!(
+                    "Sidechain source for '{name}' was disconnected (its track was removed)."
+                ));
+            }
+            self.retired_tracks.push(track);
+        }
+
+        for (idx, slot, state) in pending_loads {
+            let force_instrument_kind = !self.tracks[idx].kind.supports_sample_clips();
+            match slot {
                 SlotSnap::Empty => {}
                 SlotSnap::Clap {
                     plugin_path,
@@ -226,6 +371,10 @@ impl SlimphonicApp {
                     params,
                     sample_path,
                 } => {
+                    let bytes = match &state {
+                        Some(SavedInstrumentState::Clap(bytes)) => Some(bytes.as_slice()),
+                        _ => None,
+                    };
                     self.load_clap_instrument_onto_track(
                         idx,
                         &plugin_path,
@@ -233,8 +382,8 @@ impl SlimphonicApp {
                         &display_name,
                         &params,
                         &sample_path,
-                        None,
-                        !cs.kind.supports_sample_clips(),
+                        bytes,
+                        force_instrument_kind,
                     );
                 }
                 SlotSnap::Vst3 {
@@ -243,18 +392,30 @@ impl SlimphonicApp {
                     display_name,
                     params,
                 } => {
+                    let vst3_state = match &state {
+                        Some(SavedInstrumentState::Vst3(state)) => Some(state),
+                        _ => None,
+                    };
                     self.load_vst3_instrument_onto_track(
                         idx,
                         &so_path,
                         class_id,
                         &display_name,
                         &params,
-                        None,
+                        vst3_state,
                     );
                 }
             }
         }
-        self.next_track_id = max_id;
+
+        // Same list, same order as building every track afresh would give.
+        if let Some(engine) = &self.audio {
+            let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
+            engine.set_track_order(&handles);
+        }
+        self.selected_track =
+            selected_id.and_then(|id| self.tracks.iter().position(|t| t.id == id));
+        self.renaming_track = None;
 
         let mut max_instance_id = self.next_midi_instance_id;
         for track in &self.tracks {
@@ -312,9 +473,9 @@ impl SlimphonicApp {
 
     pub(crate) fn undo(&mut self) {
         if let Some(snapshot) = self.app_undo_stack.pop() {
-            let current = self.snapshot_tracks();
+            let mut current = self.snapshot_tracks();
+            self.restore_snapshot(snapshot, &mut current);
             self.app_redo_stack.push(current);
-            self.restore_snapshot(snapshot);
             self.pending_track_removal = None;
             self.status_message = Some("Undo".to_string());
         }
@@ -322,9 +483,9 @@ impl SlimphonicApp {
 
     pub(crate) fn redo(&mut self) {
         if let Some(snapshot) = self.app_redo_stack.pop() {
-            let current = self.snapshot_tracks();
+            let mut current = self.snapshot_tracks();
+            self.restore_snapshot(snapshot, &mut current);
             self.app_undo_stack.push(current);
-            self.restore_snapshot(snapshot);
             self.pending_track_removal = None;
             self.status_message = Some("Redo".to_string());
         }
@@ -427,5 +588,87 @@ impl SlimphonicApp {
         let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
         let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
         w.0.finish()
+    }
+}
+
+/// Whether `track` can keep its live instrument for a snapshot slot: the
+/// same plugin (CLAP path + id, VST3 module + class, or none). A plain
+/// instrument track's sample is part of that too, since a snapshot without
+/// one can't be reached by loading a sample in place; it's reloaded in
+/// place when it merely differs (`apply_params`). A Sample/Recording
+/// track's hidden Sampler follows the playhead instead, so its sample
+/// never counts.
+fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
+    match (slot, &track.slot) {
+        (SlotSnap::Empty, InstrumentSlot::Empty) => true,
+        (
+            SlotSnap::Clap {
+                plugin_path,
+                plugin_id,
+                sample_path,
+                ..
+            },
+            InstrumentSlot::Clap(handle),
+        ) => {
+            plugin_path == &handle.plugin_path
+                && plugin_id == &handle.plugin_id
+                && (kind.supports_sample_clips()
+                    || sample_path.is_some()
+                    || handle.sample_path.lock_ignore_poison().is_none())
+        }
+        (
+            SlotSnap::Vst3 {
+                so_path, class_id, ..
+            },
+            InstrumentSlot::Vst3(handle),
+        ) => so_path == &handle.so_path && class_id == &handle.class_id,
+        _ => false,
+    }
+}
+
+/// Re-applies a kept instrument's snapshot parameters through the normal
+/// parameter path, only those that differ, so the plugin's other state is
+/// untouched; and on a plain instrument track, reloads the snapshot's
+/// sample if it differs from the loaded one.
+fn apply_params(track: &Track, slot: &SlotSnap, kind: TrackKind, sample_rate: u32) {
+    let (controls, params) = match (slot, &track.slot) {
+        (SlotSnap::Clap { params, .. }, InstrumentSlot::Clap(handle)) => (&handle.controls, params),
+        (SlotSnap::Vst3 { params, .. }, InstrumentSlot::Vst3(handle)) => (&handle.controls, params),
+        _ => return,
+    };
+    for (name, value) in params {
+        if let Some(control) = controls.iter().find(|c| &c.name == name) {
+            if control.value.get() != *value {
+                control.value.set(*value);
+            }
+        }
+    }
+    if kind.supports_sample_clips() {
+        return;
+    }
+    if let (
+        SlotSnap::Clap {
+            sample_path: Some(path),
+            ..
+        },
+        InstrumentSlot::Clap(handle),
+    ) = (slot, &track.slot)
+    {
+        if handle.sample_path.lock_ignore_poison().as_deref() != Some(path.as_path()) {
+            reload_sample(track, handle, path, sample_rate);
+        }
+    }
+}
+
+fn reload_sample(
+    track: &Track,
+    handle: &crate::ClapInstrumentHandle,
+    path: &Path,
+    sample_rate: u32,
+) {
+    if let Ok(buffer) = audio::load_audio_file_resampled(path, sample_rate) {
+        if track.track.instrument_load_sample(buffer) {
+            *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
+        }
     }
 }
