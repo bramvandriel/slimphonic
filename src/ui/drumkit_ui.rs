@@ -565,11 +565,11 @@ fn pad_settings_contents(
         let next_enabled = next_choke_group_selectable(handle, pad, &used);
         ui.horizontal_wrapped(|ui| {
             if choke_group_button(ui, name_color::choke_group_color(0), 'X', choke_group == 0).on_hover_text("None").clicked() {
-                handle.controls[pad * SLOTS_PER_PAD + 3].value.set(0.0);
+                crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], 0.0);
             }
             for g in &used {
                 if choke_group_button(ui, name_color::choke_group_color(*g), name_color::choke_group_letter(*g), choke_group == *g).on_hover_text(name_color::choke_group_label(*g)).clicked() {
-                    handle.controls[pad * SLOTS_PER_PAD + 3].value.set(*g as f32);
+                    crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], *g as f32);
                 }
             }
             if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
@@ -583,7 +583,7 @@ fn pad_settings_contents(
                 };
                 ui.add_enabled_ui(next_enabled, |ui| {
                     if choke_group_button(ui, name_color::choke_group_color(next), name_color::choke_group_letter(next), false).on_hover_text(hover).clicked() {
-                        handle.controls[pad * SLOTS_PER_PAD + 3].value.set(next as f32);
+                        crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], next as f32);
                     }
                 });
             }
@@ -592,7 +592,7 @@ fn pad_settings_contents(
 
         let choke_on_release = choke_on_release_of(handle, pad);
         if checkbox_ui(ui, &mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
-            handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.set(if choke_on_release { 0.0 } else { 1.0 });
+            crate::parameters::apply_user_edit(&handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad], if choke_on_release { 0.0 } else { 1.0 });
         }
         ui.separator();
 

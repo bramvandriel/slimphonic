@@ -241,8 +241,9 @@ impl SlimphonicApp {
     /// Makes the track list match `snapshot`. A track whose id survives
     /// keeps its live `TrackHandle` (effect chain included), editor window
     /// and, if its instrument's identity is unchanged, that instrument
-    /// instance: only the snapshot's own fields are re-applied, and
-    /// parameters only where they differ. Rebuilding every plugin instead
+    /// instance with its current parameters: only the snapshot's own
+    /// fields are re-applied (parameter values are only used to rebuild a
+    /// replaced or removed instrument). Rebuilding every plugin instead
     /// lost whatever state isn't a parameter, reopened the last one's
     /// editor and was slow. Instruments replaced or removed here leave
     /// their whole state on `outgoing` (the entry for the other stack), so
@@ -273,7 +274,7 @@ impl SlimphonicApp {
             let mut track = match old_tracks.remove(&cs.id) {
                 Some(mut track) => {
                     if keeps_instrument(&track, &cs.slot, cs.kind) {
-                        apply_params(&track, &cs.slot, cs.kind, sample_rate);
+                        reload_changed_sample(&track, &cs.slot, cs.kind, sample_rate);
                     } else {
                         stash_outgoing(cs.id, self.capture_instrument_state(&track));
                         // Plugin GUI first, then its companion window
@@ -615,7 +616,7 @@ impl SlimphonicApp {
 /// same plugin (CLAP path + id, VST3 module + class, or none). A plain
 /// instrument track's sample is part of that too, since a snapshot without
 /// one can't be reached by loading a sample in place; it's reloaded in
-/// place when it merely differs (`apply_params`). A Sample/Recording
+/// place when it merely differs (`reload_changed_sample`). A Sample/Recording
 /// track's hidden Sampler follows the playhead instead, so its sample
 /// never counts.
 fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
@@ -646,23 +647,12 @@ fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
     }
 }
 
-/// Re-applies a kept instrument's snapshot parameters through the normal
-/// parameter path, only those that differ, so the plugin's other state is
-/// untouched; and on a plain instrument track, reloads the snapshot's
-/// sample if it differs from the loaded one.
-fn apply_params(track: &Track, slot: &SlotSnap, kind: TrackKind, sample_rate: u32) {
-    let (controls, params) = match (slot, &track.slot) {
-        (SlotSnap::Clap { params, .. }, InstrumentSlot::Clap(handle)) => (&handle.controls, params),
-        (SlotSnap::Vst3 { params, .. }, InstrumentSlot::Vst3(handle)) => (&handle.controls, params),
-        _ => return,
-    };
-    for (name, value) in params {
-        if let Some(control) = controls.iter().find(|c| &c.name == name) {
-            if control.value.get() != *value {
-                control.value.set(*value);
-            }
-        }
-    }
+/// On a plain instrument track, reloads the snapshot's sample into the
+/// kept instrument if it differs from the loaded one. Its parameters are
+/// left alone: they belong to its editor window's own undo
+/// (`param_undo`), so an app undo never changes a knob the user can't
+/// see.
+fn reload_changed_sample(track: &Track, slot: &SlotSnap, kind: TrackKind, sample_rate: u32) {
     if kind.supports_sample_clips() {
         return;
     }

@@ -1913,8 +1913,24 @@ pub(crate) fn undo_redo_controls<T: Clone>(
     history: &mut crate::edit_history::EditHistory<T>,
     current: impl FnOnce() -> T,
 ) -> Option<T> {
+    use crate::edit_history::UndoStep;
+    match undo_redo_request(ui, history.can_undo(), history.can_redo(), true)? {
+        UndoStep::Undo => history.undo(current()),
+        UndoStep::Redo => history.redo(current()),
+    }
+}
+
+/// The ↶/↷ buttons plus, when `keys`, Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z)
+/// from this window's own input; the step asked for, if it can be taken.
+pub(crate) fn undo_redo_request(
+    ui: &mut egui::Ui,
+    can_undo: bool,
+    can_redo: bool,
+    keys: bool,
+) -> Option<crate::edit_history::UndoStep> {
+    use crate::edit_history::UndoStep;
     let (undo_key, redo_key) = ui.input(|i| {
-        let ctrl = i.modifiers.command;
+        let ctrl = i.modifiers.command && keys;
         (
             ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
             (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
@@ -1922,17 +1938,17 @@ pub(crate) fn undo_redo_controls<T: Clone>(
         )
     });
     let undo_clicked = ui
-        .add_enabled(history.can_undo(), egui::Button::new("↶"))
+        .add_enabled(can_undo, egui::Button::new("↶"))
         .on_hover_text("Undo (Ctrl+Z)")
         .clicked();
     let redo_clicked = ui
-        .add_enabled(history.can_redo(), egui::Button::new("↷"))
+        .add_enabled(can_redo, egui::Button::new("↷"))
         .on_hover_text("Redo (Ctrl+Y)")
         .clicked();
-    if (undo_key || undo_clicked) && history.can_undo() {
-        history.undo(current())
-    } else if (redo_key || redo_clicked) && history.can_redo() {
-        history.redo(current())
+    if (undo_key || undo_clicked) && can_undo {
+        Some(UndoStep::Undo)
+    } else if (redo_key || redo_clicked) && can_redo {
+        Some(UndoStep::Redo)
     } else {
         None
     }

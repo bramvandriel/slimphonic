@@ -273,6 +273,12 @@ Three layers, cleanly separated:
      instrument is built or torn down (a swapped-out plugin's full state
      is stashed on that undo entry). Neither undo nor project open ever
      opens an editor: only a user's pick does (`open_editor_after_pick`).
+     App undo never changes a kept plugin's parameters: those belong to
+     each instrument/effect editor window's own undo (`param_undo.rs`,
+     one `EditHistory` per window, one entry per gesture over the edits
+     its panel made; Ctrl+Z in that window only, never while a text
+     field has focus). The Filters & Effects pane has none: it sits in
+     the main window, where Ctrl+Z is the app's.
    - `app_clips.rs` — the placement operations every clip kind shares
      (move, remove, finish a Ctrl+drag duplicate), generic over
      `clip_placement::PlacedClip`; the kind-named entry points in
@@ -629,8 +635,9 @@ periodic-header-flush pattern as `plugins/slimphonic_recorder`'s own
 writer, copied rather than shared, plus the pure latency/pre-zero-trim
 placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
-`edit_history.rs` (the per-editor undo/redo history the piano roll and
-automation editor share), `lock.rs` (`LockIgnorePoison`, and
+`edit_history.rs` (the per-editor undo/redo history the piano roll,
+automation editor and plugin editor windows share; `param_undo.rs` is
+the plugin windows' parameter layer on it), `lock.rs` (`LockIgnorePoison`, and
 `AudioMutex`, the audio half's lock; see "Audio engine" above),
 `published.rs` (`Published<T>`, the GUI-to-audio handoff described
 under "Audio engine" above),

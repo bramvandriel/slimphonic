@@ -17,6 +17,7 @@ use super::widgets::{
     ADSR_PARAM_NAMES, PILL_HEIGHT,
 };
 use crate::clap_host::ClapMenuItem;
+use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
     blend_color, effects, instrument_viewport_id, name_color, parameters, theme, truncate_label,
     AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
@@ -37,6 +38,21 @@ fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
 /// call site today.
 fn effect_accent(display_name: &str) -> egui::Color32 {
     name_color::color_for_name(SlimphonicApp::strip_slim_prefix(display_name))
+}
+
+/// Folds this frame's panel edits into the editor window's own undo
+/// history (`param_undo`), from that window's own input.
+fn observe_param_edits(
+    ctx: &egui::Context,
+    undo: &mut ParamUndo,
+    before: &[f32],
+    controls: &[effects::EffectControl],
+) {
+    if undo.observe(before, controls, GestureInput::from_ctx(ctx)) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            crate::param_undo::SCROLL_SETTLE_SECS,
+        ));
+    }
 }
 
 /// Turns drained `clap.undo` host callbacks into `SlimphonicApp` undo
@@ -1111,6 +1127,12 @@ fn draw_effect_editor_window(
     let mut close_requested = false;
     let mut space_toggled = false;
     let mut recorder_action = None;
+    // The editor window's own parameter undo, over the panel it draws.
+    let host_panel_shown = !(effective_tab == crate::WrapperTab::Native && gui_supported)
+        && !(effective_tab == crate::WrapperTab::Routing && has_sidechain_port)
+        && !slot.controls.is_empty();
+    let mut param_undo = slot.param_undo.lock_ignore_poison();
+    let mut undo_step = None;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
             // The same wrapper bar every editor gets, Generic permanently
             // active when there's no Native option.
@@ -1167,8 +1189,16 @@ fn draw_effect_editor_window(
                         ui.weak(status);
                     }
                 }
+                if host_panel_shown {
+                    ui.separator();
+                    undo_step = super::widgets::undo_redo_request(ui, param_undo.can_undo(), param_undo.can_redo(), !ctx.wants_keyboard_input());
+                }
             });
         });
+        if let Some(step) = undo_step {
+            param_undo.step(step, &slot.controls);
+        }
+        let values_before = ParamUndo::snapshot(&slot.controls);
         egui::CentralPanel::default().show(ctx, |ui| {
             // Host-drawn panel content gets `theme::plugin_visuals()`; a
             // plugin's own native GUI is unaffected. This effect's own
@@ -1265,6 +1295,7 @@ fn draw_effect_editor_window(
             }
             });
         });
+        observe_param_edits(ctx, &mut param_undo, &values_before, &slot.controls);
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }
@@ -1272,6 +1303,7 @@ fn draw_effect_editor_window(
             space_toggled = true;
         }
     });
+    drop(param_undo);
     if close_requested {
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor(ctx.input(|i| i.time));
@@ -2431,6 +2463,18 @@ impl SlimphonicApp {
                 focused: self.main_window_focused,
                 rect: self.main_window_rect,
             };
+            // The editor window's own parameter undo, over the panel it
+            // draws (never a plugin's own native GUI: that has its own).
+            let controls: &[effects::EffectControl] = match &track.slot {
+                InstrumentSlot::Clap(h) => &h.controls,
+                InstrumentSlot::Vst3(h) => &h.controls,
+                InstrumentSlot::Empty => &[],
+            };
+            track.param_undo.bind(controls);
+            let param_undo = &mut track.param_undo;
+            let host_panel_shown = !(effective_tab == crate::WrapperTab::Native && gui_supported)
+                && !controls.is_empty();
+            let mut undo_step = None;
             let slot = &track.slot;
             let test_note_held = &mut track.test_note_held;
             let sampler_waveform_cache = &mut track.sampler_waveform_cache;
@@ -2643,6 +2687,15 @@ impl SlimphonicApp {
                                 // passthrough toggle has nothing to do.
                                 let _ = wrapper_tab_button(ui, true, "Generic");
                             }
+                            if host_panel_shown {
+                                ui.separator();
+                                undo_step = super::widgets::undo_redo_request(
+                                    ui,
+                                    param_undo.can_undo(),
+                                    param_undo.can_redo(),
+                                    !ctx.wants_keyboard_input(),
+                                );
+                            }
 
                             // `clap.preset-load`, as in the effect wrapper.
                             if track_handle.instrument_preset_load_supported() {
@@ -2686,6 +2739,10 @@ impl SlimphonicApp {
                             }
                         });
                     });
+                if let Some(step) = undo_step {
+                    param_undo.step(step, controls);
+                }
+                let values_before = ParamUndo::snapshot(controls);
                 // Same nested theme scope as the effect editor, this
                 // instrument's own accent (its owning track's color).
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -2762,6 +2819,7 @@ impl SlimphonicApp {
                         }
                     });
                 });
+                observe_param_edits(ctx, param_undo, &values_before, controls);
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }

@@ -3,7 +3,15 @@
 //! (the point list). Distinct from the app-level `app_undo.rs`, which
 //! snapshots the whole session: each editor window keeps its own short
 //! history of its own clip, driven by its toolbar's ↶/↷ buttons and
-//! Ctrl+Z / Ctrl+Y while that window has the keyboard.
+//! Ctrl+Z / Ctrl+Y while that window has the keyboard. Plugin editor
+//! windows use it too, over their parameter values (`param_undo.rs`).
+
+/// Which way an editor's undo/redo buttons or keys asked to step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UndoStep {
+    Undo,
+    Redo,
+}
 
 /// Snapshots kept per history; older ones fall off the front.
 const MAX_DEPTH: usize = 50;
@@ -37,6 +45,18 @@ impl<T: Clone> EditHistory<T> {
 
     pub(crate) fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// The entry `undo` would return next, without taking it: for an
+    /// entry that only covers part of the state, to read that same part
+    /// of the current state as `undo`'s `current`.
+    pub(crate) fn peek_undo(&self) -> Option<&T> {
+        self.undo.last()
+    }
+
+    /// The entry `redo` would return next; the mirror of `peek_undo`.
+    pub(crate) fn peek_redo(&self) -> Option<&T> {
+        self.redo.last()
     }
 
     /// Steps back: `current` goes onto the redo stack and the state to

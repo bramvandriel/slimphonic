@@ -41,6 +41,7 @@ mod midi_file;
 mod midi_sync;
 mod name_color;
 mod oversampling;
+mod param_undo;
 mod parameters;
 mod piano_roll;
 mod plugin_gui;
@@ -709,6 +710,10 @@ struct Track {
     /// specifically rather than whichever track the Tracks pane has
     /// selected.
     wrapper_keyboard_held_notes: crate::computer_keyboard::HeldKeys,
+    /// The editor window's own undo of its instrument's parameters; kept
+    /// across closing and reopening the window, emptied when the
+    /// instrument is replaced (`ParamUndo::bind`).
+    param_undo: param_undo::ParamUndo,
     /// When the GUI was soft-hidden; `destroy_long_hidden_editors`
     /// reclaims it after a while.
     gui_hidden_since: Option<f64>,
@@ -785,6 +790,7 @@ impl Track {
             embedded_gui: None,
             wrapper_keys_to_daw: true,
             wrapper_keyboard_held_notes: Default::default(),
+            param_undo: Default::default(),
             gui_hidden_since: None,
             last_wrapper_pos: None,
             vu_peak_hold_l: metering::PeakHold::new(

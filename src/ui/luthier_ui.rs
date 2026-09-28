@@ -1110,8 +1110,7 @@ fn sym_overridden(controls: &[effects::EffectControl], slot: usize) -> bool {
 /// Hands sympathetic string `slot`'s ratio back to the count.
 fn sym_reset(controls: &[effects::EffectControl], slot: usize) {
     for c in sym_ratio_controls(controls, slot) {
-        crate::parameters::record_control_touch(c);
-        c.value.set(c.default());
+        crate::parameters::apply_user_edit(c, c.default());
     }
 }
 
@@ -1175,8 +1174,7 @@ fn selector_pills(
             })
             .inner;
         if remove && count > selector.fewest() {
-            crate::parameters::record_control_touch(control);
-            control.value.set(selector.value_for(count - 1));
+            crate::parameters::apply_user_edit(control, selector.value_for(count - 1));
             *selected = (*selected).min(count.saturating_sub(2));
         }
         let add = ui
@@ -1187,8 +1185,7 @@ fn selector_pills(
             })
             .inner;
         if add && count < selector.most() {
-            crate::parameters::record_control_touch(control);
-            control.value.set(selector.value_for(count + 1));
+            crate::parameters::apply_user_edit(control, selector.value_for(count + 1));
             *selected = count;
         }
     });

@@ -391,6 +391,9 @@ pub struct EffectSlot {
     /// When the native GUI was last hidden, for the reclaim timer.
     /// GUI-thread only.
     pub gui_hidden_since: Mutex<Option<f64>>,
+    /// The editor window's own undo of this slot's parameters. GUI-thread
+    /// only.
+    pub param_undo: Mutex<crate::param_undo::ParamUndo>,
     /// The wrapper window's last position (tells a window drag from
     /// switching away). GUI-thread only.
     pub last_wrapper_pos: Mutex<Option<(f32, f32)>>,
@@ -492,6 +495,7 @@ impl EffectSlot {
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
             gui_hidden_since: Mutex::new(None),
+            param_undo: Mutex::default(),
             last_wrapper_pos: Mutex::new(None),
             cpu_load: AtomicF32::new(0.0),
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
