@@ -55,6 +55,7 @@ jobs:
             crates/delay_line
             crates/dither
             crates/dynamics_core
+            crates/envelope
             crates/fft
             crates/idf
             crates/mix_law

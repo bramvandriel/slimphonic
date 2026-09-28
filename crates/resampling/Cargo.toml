@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 biquad = { path = "../biquad" }
+envelope = { path = "../envelope" }
 
 [dev-dependencies]
 # Only the spectrum-inspection test harness.

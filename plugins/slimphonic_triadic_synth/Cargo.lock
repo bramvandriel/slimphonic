@@ -3,10 +3,6 @@
 version = 4
 
 [[package]]
-name = "biquad"
-version = "0.1.0"
-
-[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -25,11 +21,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "resampling"
+name = "envelope"
 version = "0.1.0"
-dependencies = [
- "biquad",
-]
 
 [[package]]
 name = "slimphonic_triadic_synth"
@@ -38,5 +31,5 @@ dependencies = [
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
- "resampling",
+ "envelope",
 ]

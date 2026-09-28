@@ -27,9 +27,8 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dsp::{
-    pan_gains, pow2, waveform_sample, AdsrValues, CutoffFade, Envelope, FadeSettings, Stage,
-};
+use dsp::{pan_gains, pow2, waveform_sample, CutoffFade, FadeSettings};
+use envelope::{AdsrParams, Envelope};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -280,7 +279,7 @@ impl AudioState {
         let idx = self
             .voices
             .iter()
-            .position(|v| v.env.stage == Stage::Idle)
+            .position(|v| v.env.is_idle())
             .unwrap_or(0);
         let voice = &mut self.voices[idx];
         voice.note = key as u8;
@@ -294,7 +293,7 @@ impl AudioState {
     fn note_off(&mut self, key: i16) {
         let fade = self.fade_settings();
         for voice in &mut self.voices {
-            if voice.note == key as u8 && voice.env.stage != Stage::Idle {
+            if voice.note == key as u8 && !voice.env.is_idle() {
                 voice.env.release();
                 // From wherever the cutoff is now, mid-fade-in or not.
                 voice.fade.release(&fade);
@@ -333,15 +332,18 @@ impl AudioState {
         out_r.fill(0.0);
         let p = &self.p;
 
-        let adsr = AdsrValues {
-            attack_ms: p[PARAM_ATTACK],
-            attack_tension: p[PARAM_ATTACK_TENSION],
-            hold_ms: p[PARAM_HOLD],
-            decay_ms: p[PARAM_DECAY],
-            decay_tension: p[PARAM_DECAY_TENSION],
-            sustain: p[PARAM_SUSTAIN],
-            release_ms: p[PARAM_RELEASE],
-            release_tension: p[PARAM_RELEASE_TENSION],
+        // Read live every block, so a knob moved during a held note is
+        // heard at once.
+        let secs = |ms: f64| (ms / 1000.0) as f32;
+        let adsr = AdsrParams {
+            attack_secs: secs(p[PARAM_ATTACK]),
+            attack_tension: p[PARAM_ATTACK_TENSION] as f32,
+            hold_secs: secs(p[PARAM_HOLD]),
+            decay_secs: secs(p[PARAM_DECAY]),
+            decay_tension: p[PARAM_DECAY_TENSION] as f32,
+            sustain_level: p[PARAM_SUSTAIN] as f32,
+            release_secs: secs(p[PARAM_RELEASE]),
+            release_tension: p[PARAM_RELEASE_TENSION] as f32,
         };
         let fade = self.fade_settings();
         let sr = if self.sample_rate > 0.0 {
@@ -424,7 +426,7 @@ impl AudioState {
         let bend_semitones = self.pitch_bend * PITCH_BEND_RANGE_SEMITONES;
 
         for voice in &mut self.voices {
-            if voice.env.stage == Stage::Idle {
+            if voice.env.is_idle() {
                 continue;
             }
             let freq = 440.0 * pow2((voice.note as i32 - 69) as f64 / 12.0);
@@ -432,7 +434,7 @@ impl AudioState {
             let keytrack_ratio = pow2((voice.note as f64 - 60.0) / 12.0 * filter_keytrack_amt);
 
             for f in 0..frame_count {
-                if voice.env.stage == Stage::Idle {
+                if voice.env.is_idle() {
                     break;
                 }
                 let level = voice.env.advance(dt, &adsr);

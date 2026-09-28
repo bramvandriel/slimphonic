@@ -511,7 +511,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 21 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 22 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 14 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -551,6 +551,14 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
 - `dither` — TPDF dither, used by the Limiter's optional Dither toggle.
+- `envelope` — the one AHDSR amplitude envelope (`Envelope`,
+  `AdsrParams`, the tension curve `envelope_curve`) every bundled
+  instrument plays: the Triadic Synth directly, the Sampler and Drum Kit
+  through `resampling`'s voices (which re-export it); the Sampler's
+  drawn curve (`ui/widgets.rs`'s `envelope_curve_points`) mirrors it. A
+  note-off before Sustain releases to the lower of the release curve
+  and the curve the held note would have followed, so a tap never rings
+  longer or louder than holding the key. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
   the Recorder's spectrogram view).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument

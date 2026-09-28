@@ -7,6 +7,10 @@ name = "biquad"
 version = "0.1.0"
 
 [[package]]
+name = "envelope"
+version = "0.1.0"
+
+[[package]]
 name = "fft"
 version = "0.1.0"
 
@@ -15,5 +19,6 @@ name = "resampling"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "envelope",
  "fft",
 ]

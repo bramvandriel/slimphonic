@@ -1,0 +1,420 @@
+//! The one AHDSR amplitude envelope every bundled instrument plays
+//! (Sampler and Drum Kit through `resampling`'s voices, the Triadic
+//! Synth directly), and [`envelope_curve`], the per-stage tension shape
+//! the host's envelope widgets draw too.
+
+/// AHDSR settings with per-stage tension. Taken on every
+/// [`Envelope::advance`], so an instrument may pass fixed-at-note-on
+/// values (the Sampler) or live ones (the Triadic Synth).
+#[derive(Clone, Copy, Debug)]
+pub struct AdsrParams {
+    pub attack_secs: f32,
+    /// `-1.0..=1.0`: `0` linear, positive starts slow and finishes fast
+    /// (concave), negative the reverse. See [`envelope_curve`].
+    pub attack_tension: f32,
+    /// A flat plateau at full level for this long before decay starts —
+    /// `0.0` (the common case) passes through in under a sample.
+    pub hold_secs: f32,
+    pub decay_secs: f32,
+    pub decay_tension: f32,
+    /// Level held during the Sustain stage, `0.0..=1.0`.
+    pub sustain_level: f32,
+    pub release_secs: f32,
+    pub release_tension: f32,
+}
+
+impl Default for AdsrParams {
+    fn default() -> Self {
+        Self {
+            attack_secs: 0.005,
+            attack_tension: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.05,
+            decay_tension: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.05,
+            release_tension: 0.0,
+        }
+    }
+}
+
+/// Bends a linear ramp `t` into a power curve via `tension` (clamped to
+/// -1..=1): 0 is linear, positive starts slow and finishes fast,
+/// negative the reverse. An ease-in/ease-out split, `t^k` or
+/// `1-(1-t)^k` with `k = 2^(3|tension|)` never below 1, rather than one
+/// `t^k` with `k` allowed below 1, whose derivative is infinite at
+/// `t == 0` (heard and seen as a hard corner at the start of a stage).
+#[inline]
+pub fn envelope_curve(t: f32, tension: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let tension = tension.clamp(-1.0, 1.0);
+    let exponent = 2f32.powf(tension.abs() * 3.0);
+    if tension >= 0.0 {
+        t.powf(exponent)
+    } else {
+        1.0 - (1.0 - t).powf(exponent)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Stage {
+    /// Silent: never triggered, or released all the way down. The voice
+    /// that owns it is done.
+    #[default]
+    Idle,
+    Attack,
+    Hold,
+    Decay,
+    Sustain,
+    Release,
+}
+
+/// AHDSR with per-stage tension. A retrigger keeps the old level until
+/// the first advance.
+///
+/// A note-off enters Release from the current level, so there is no
+/// jump. A note-off before Sustain also keeps following the curve the
+/// held note would have taken, and the level is the lower of the two:
+/// with a short decay to a low sustain and a long release, a tap would
+/// otherwise release from full level and ring longer and louder than
+/// holding the key. The envelope ends when either curve reaches silence.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Envelope {
+    stage: Stage,
+    elapsed: f32,
+    level: f32,
+    release_start_level: f32,
+    /// While releasing, where the held note would be now (Attack, Hold,
+    /// Decay or Sustain); `Idle` when not followed.
+    held_stage: Stage,
+    held_elapsed: f32,
+}
+
+impl Envelope {
+    /// An envelope already in Attack from silence.
+    pub fn triggered() -> Self {
+        let mut env = Self::default();
+        env.trigger();
+        env
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.stage == Stage::Idle
+    }
+
+    pub fn trigger(&mut self) {
+        self.stage = Stage::Attack;
+        self.elapsed = 0.0;
+        self.held_stage = Stage::Idle;
+    }
+
+    /// Enters Release. A second note-off while releasing changes nothing.
+    pub fn release(&mut self) {
+        if self.stage == Stage::Idle || self.stage == Stage::Release {
+            return;
+        }
+        self.held_stage = match self.stage {
+            // From Sustain the held curve is the sustain itself, never
+            // below the release curve, so that release stays as it was.
+            Stage::Sustain => Stage::Idle,
+            s => s,
+        };
+        self.held_elapsed = self.elapsed;
+        self.release_start_level = self.level;
+        self.stage = Stage::Release;
+        self.elapsed = 0.0;
+    }
+
+    /// Advances by `dt` seconds and returns the new level (0..1).
+    #[inline]
+    pub fn advance(&mut self, dt: f32, p: &AdsrParams) -> f32 {
+        match self.stage {
+            Stage::Idle => self.level = 0.0,
+            Stage::Release => {
+                let release_s = min_stage_secs(p.release_secs);
+                self.elapsed += dt;
+                let t = (self.elapsed / release_s).min(1.0);
+                let shaped = envelope_curve(t, p.release_tension);
+                self.level = self.release_start_level * (1.0 - shaped);
+                let mut held_silent = false;
+                if self.held_stage != Stage::Idle {
+                    let held = advance_held(&mut self.held_stage, &mut self.held_elapsed, dt, p);
+                    if held < self.level {
+                        self.level = held;
+                    }
+                    held_silent = self.held_stage == Stage::Sustain && held <= 0.0;
+                }
+                if self.elapsed >= release_s || held_silent {
+                    self.stage = Stage::Idle;
+                    self.held_stage = Stage::Idle;
+                    self.level = 0.0;
+                }
+            }
+            _ => self.level = advance_held(&mut self.stage, &mut self.elapsed, dt, p),
+        }
+        self.level
+    }
+}
+
+/// One step of the held part (Attack, Hold, Decay, Sustain) by `dt`
+/// seconds, returning its level: shared by a held note and the held
+/// curve a released one still follows.
+#[inline]
+fn advance_held(stage: &mut Stage, elapsed: &mut f32, dt: f32, p: &AdsrParams) -> f32 {
+    match *stage {
+        Stage::Attack => {
+            let attack_s = min_stage_secs(p.attack_secs);
+            *elapsed += dt;
+            let t = (*elapsed / attack_s).min(1.0);
+            let level = envelope_curve(t, p.attack_tension);
+            if *elapsed >= attack_s {
+                *stage = Stage::Hold;
+                *elapsed = 0.0;
+            }
+            level
+        }
+        Stage::Hold => {
+            *elapsed += dt;
+            if *elapsed >= p.hold_secs {
+                *stage = Stage::Decay;
+                *elapsed = 0.0;
+            }
+            1.0
+        }
+        Stage::Decay => {
+            let decay_s = min_stage_secs(p.decay_secs);
+            let sustain = p.sustain_level.clamp(0.0, 1.0);
+            *elapsed += dt;
+            let t = (*elapsed / decay_s).min(1.0);
+            let shaped = envelope_curve(t, p.decay_tension);
+            let level = 1.0 - shaped * (1.0 - sustain);
+            if *elapsed >= decay_s {
+                *stage = Stage::Sustain;
+                *elapsed = 0.0;
+            }
+            level
+        }
+        Stage::Sustain => p.sustain_level.clamp(0.0, 1.0),
+        Stage::Idle | Stage::Release => 0.0,
+    }
+}
+
+/// A timed stage lasts at least 1 ms, so a zero time can't divide by
+/// zero (and a NaN time falls back to it too).
+#[inline]
+fn min_stage_secs(s: f32) -> f32 {
+    s.max(0.001)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 1.0 / 48_000.0;
+
+    #[test]
+    fn envelope_curve_is_identity_at_zero_tension() {
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert!((envelope_curve(t, 0.0) - t).abs() < 1e-5, "t={t}");
+        }
+    }
+
+    #[test]
+    fn envelope_curve_hits_the_formula_at_extremes() {
+        // exponent = 2^(|tension|*3): 8 at tension +-1.
+        assert!((envelope_curve(0.5, 1.0) - 0.5f32.powf(8.0)).abs() < 1e-4);
+        assert!((envelope_curve(0.5, -1.0) - (1.0 - 0.5f32.powf(8.0))).abs() < 1e-4);
+    }
+
+    #[test]
+    fn envelope_curve_has_no_singular_derivative_at_either_end() {
+        const EPS: f32 = 1e-4;
+        for i in 0..=20 {
+            let tension = -1.0 + 2.0 * i as f32 / 20.0;
+            let slope_at_0 = (envelope_curve(EPS, tension) - envelope_curve(0.0, tension)) / EPS;
+            let slope_at_1 =
+                (envelope_curve(1.0, tension) - envelope_curve(1.0 - EPS, tension)) / EPS;
+            assert!(slope_at_0.is_finite() && slope_at_0.abs() < 1000.0);
+            assert!(slope_at_1.is_finite() && slope_at_1.abs() < 1000.0);
+        }
+    }
+
+    #[test]
+    fn runs_attack_to_sustain_then_releases_to_idle() {
+        let p = AdsrParams {
+            attack_secs: 0.001,
+            decay_secs: 0.001,
+            sustain_level: 0.5,
+            release_secs: 0.001,
+            ..Default::default()
+        };
+        let mut env = Envelope::triggered();
+        for _ in 0..500 {
+            env.advance(DT, &p);
+        }
+        assert_eq!(env.stage(), Stage::Sustain);
+        assert_eq!(env.advance(DT, &p), 0.5);
+        env.release();
+        for _ in 0..500 {
+            env.advance(DT, &p);
+        }
+        assert!(env.is_idle());
+    }
+
+    /// Short attack, some hold, short decay, low sustain, long release:
+    /// the settings where a tap used to ring past a held note.
+    fn plucky() -> AdsrParams {
+        AdsrParams {
+            attack_secs: 0.002,
+            attack_tension: 0.3,
+            hold_secs: 0.02,
+            decay_secs: 0.1,
+            decay_tension: -0.5,
+            sustain_level: 0.05,
+            release_secs: 1.0,
+            release_tension: 0.2,
+        }
+    }
+
+    /// The held note's levels, one per sample.
+    fn held_curve(p: &AdsrParams, samples: usize) -> Vec<f32> {
+        let mut env = Envelope::triggered();
+        (0..samples).map(|_| env.advance(DT, p)).collect()
+    }
+
+    /// Levels of a note released after `held` samples, until idle (or
+    /// `max` samples in all).
+    fn tapped_curve(p: &AdsrParams, held: usize, max: usize) -> Vec<f32> {
+        let mut env = Envelope::triggered();
+        let mut out: Vec<f32> = (0..held).map(|_| env.advance(DT, p)).collect();
+        env.release();
+        while out.len() < max && !env.is_idle() {
+            out.push(env.advance(DT, p));
+        }
+        out
+    }
+
+    #[test]
+    fn a_tap_never_exceeds_the_held_curve() {
+        let p = plucky();
+        let held = held_curve(&p, 96_000);
+        // Released during the hold, 10 ms in.
+        let tap = tapped_curve(&p, 480, 96_000);
+        for (i, (t, h)) in tap.iter().zip(&held).enumerate() {
+            assert!(t <= h, "sample {i}: tap {t} above held {h}");
+        }
+        // 150 ms in, the held note sits at sustain and so does the tap,
+        // where releasing from full level alone would still be near 0.9.
+        assert!(tap[7_200] <= 0.05 + 1e-6, "{}", tap[7_200]);
+    }
+
+    #[test]
+    fn a_tap_with_sustain_zero_ends_by_the_end_of_decay() {
+        let p = AdsrParams {
+            sustain_level: 0.0,
+            ..plucky()
+        };
+        let tap = tapped_curve(&p, 480, 96_000);
+        // Attack + hold + decay = 122 ms, well short of the 1 s release.
+        let end_of_decay = (0.122 * 48_000.0) as usize + 2;
+        assert!(tap.len() <= end_of_decay, "rang {} samples", tap.len());
+        assert_eq!(*tap.last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_release_from_sustain_is_bit_identical_to_the_plain_release_curve() {
+        let p = plucky();
+        let mut env = Envelope::triggered();
+        for _ in 0..9_600 {
+            env.advance(DT, &p);
+        }
+        assert_eq!(env.stage(), Stage::Sustain);
+        env.release();
+        let mut elapsed = 0.0f32;
+        loop {
+            let level = env.advance(DT, &p);
+            elapsed += DT;
+            if env.is_idle() {
+                assert!(elapsed >= p.release_secs);
+                break;
+            }
+            let shaped = envelope_curve(elapsed / p.release_secs, p.release_tension);
+            assert_eq!(level, p.sustain_level * (1.0 - shaped));
+        }
+    }
+
+    #[test]
+    fn a_release_during_a_slow_attack_is_continuous_and_falling() {
+        let p = AdsrParams {
+            attack_secs: 2.0,
+            attack_tension: 0.0,
+            sustain_level: 0.8,
+            release_secs: 0.5,
+            release_tension: 0.0,
+            ..plucky()
+        };
+        let curve = tapped_curve(&p, 24_000, 200_000);
+        let at_off = curve[23_999];
+        assert!((at_off - 0.25).abs() < 1e-3, "{at_off}");
+        // No jump at the note-off: one sample of the release, no more.
+        assert!((curve[24_000] - at_off).abs() < 1e-4);
+        for w in curve[23_999..].windows(2) {
+            assert!(w[1] <= w[0], "{} then {}", w[0], w[1]);
+        }
+        assert_eq!(*curve.last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_pad_tap_follows_the_release_curve() {
+        // High sustain, long release: the release curve is the lower one
+        // once the decay has passed, so a tap sounds as it did.
+        let p = AdsrParams {
+            attack_secs: 0.005,
+            attack_tension: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.2,
+            decay_tension: 0.0,
+            sustain_level: 0.9,
+            release_secs: 2.0,
+            release_tension: 0.0,
+        };
+        let tap = tapped_curve(&p, 480, 200_000);
+        let from = tap[479];
+        let mut elapsed = 0.0f32;
+        for &level in &tap[480..tap.len() - 1] {
+            elapsed += DT;
+            let plain = from * (1.0 - envelope_curve(elapsed / p.release_secs, 0.0));
+            assert!(level <= plain + 1e-6);
+            if elapsed > 0.2 {
+                assert_eq!(level, plain);
+            }
+        }
+        // The whole release, give or take the f32 time sum's drift.
+        let secs = (tap.len() - 480) as f32 * DT;
+        assert!((secs - p.release_secs).abs() < 0.005, "{secs}");
+    }
+
+    #[test]
+    fn a_second_note_off_does_not_restart_the_release() {
+        let p = plucky();
+        let mut a = Envelope::triggered();
+        for _ in 0..9_600 {
+            a.advance(DT, &p);
+        }
+        a.release();
+        let mut b = a;
+        for _ in 0..1_000 {
+            a.advance(DT, &p);
+            b.advance(DT, &p);
+        }
+        b.release();
+        for _ in 0..1_000 {
+            assert_eq!(a.advance(DT, &p), b.advance(DT, &p));
+        }
+    }
+}

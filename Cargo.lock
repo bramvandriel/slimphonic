@@ -1215,6 +1215,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "envelope"
+version = "0.1.0"
+
+[[package]]
 name = "epaint"
 version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3048,6 +3052,7 @@ name = "resampling"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "envelope",
 ]
 
 [[package]]

@@ -298,86 +298,18 @@ fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
     }
 }
 
-/// AHDSR amplitude envelope with per-stage tension: the same stages and
-/// [`envelope_curve`] as the Triadic Synth's own envelope, so every
-/// bundled instrument's envelope sounds and plots identically, and so
-/// the waveform editor can plot it.
-#[derive(Clone, Copy, Debug)]
-pub struct AdsrParams {
-    pub attack_secs: f32,
-    /// `-1.0..=1.0`: `0` linear, positive starts slow and finishes fast
-    /// (concave), negative the reverse. See [`envelope_curve`].
-    pub attack_tension: f32,
-    /// A flat plateau at full level for this long before decay starts —
-    /// `0.0` (the common case) passes through in under a sample.
-    pub hold_secs: f32,
-    pub decay_secs: f32,
-    pub decay_tension: f32,
-    /// Level held during the Sustain stage, `0.0..=1.0`.
-    pub sustain_level: f32,
-    pub release_secs: f32,
-    pub release_tension: f32,
-}
+/// The shared AHDSR envelope (`crates/envelope`), re-exported so voice
+/// users need only this crate.
+pub use envelope::{envelope_curve, AdsrParams};
 
-impl Default for AdsrParams {
-    fn default() -> Self {
-        Self {
-            attack_secs: 0.005,
-            attack_tension: 0.0,
-            hold_secs: 0.0,
-            decay_secs: 0.05,
-            decay_tension: 0.0,
-            sustain_level: 1.0,
-            release_secs: 0.05,
-            release_tension: 0.0,
-        }
-    }
-}
-
-/// Bends a linear ramp `t` into a power curve via `tension` (clamped to
-/// -1..=1): 0 is linear, positive starts slow and finishes fast,
-/// negative the reverse. An ease-in/ease-out split, `t^k` or
-/// `1-(1-t)^k` with `k = 2^(3|tension|)` never below 1, rather than one
-/// `t^k` with `k` allowed below 1, whose derivative is infinite at
-/// `t == 0` (heard and seen as a hard corner at the start of a stage).
-/// The Sampler and the Triadic Synth both use this one function, and
-/// the host's envelope widgets draw it.
-#[inline]
-pub fn envelope_curve(t: f32, tension: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let tension = tension.clamp(-1.0, 1.0);
-    let exponent = 2f32.powf(tension.abs() * 3.0);
-    if tension >= 0.0 {
-        t.powf(exponent)
-    } else {
-        1.0 - (1.0 - t).powf(exponent)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum AdsrStage {
-    Attack,
-    Hold,
-    Decay,
-    Sustain,
-    Release,
-    /// Envelope has fully decayed to silence after Release — the voice
-    /// that owns it is done and should be removed from its pool.
-    Idle,
-}
-
+/// An [`envelope::Envelope`] with its settings fixed at note-on and
+/// advanced one sample at a time.
 #[derive(Clone, Copy, Debug)]
 pub struct AdsrEnvelope {
     params: AdsrParams,
-    /// Seconds per sample; a stage's shape depends on elapsed time via
-    /// [`envelope_curve`].
+    /// Seconds per sample.
     dt: f32,
-    stage: AdsrStage,
-    elapsed: f32,
-    level: f32,
-    /// The level Release started from, so a note-off mid-Attack/Hold/Decay
-    /// releases from where it actually was.
-    release_start_level: f32,
+    env: envelope::Envelope,
 }
 
 impl AdsrEnvelope {
@@ -385,80 +317,23 @@ impl AdsrEnvelope {
         Self {
             params,
             dt: 1.0 / sample_rate.max(1.0),
-            stage: AdsrStage::Attack,
-            elapsed: 0.0,
-            level: 0.0,
-            release_start_level: 0.0,
+            env: envelope::Envelope::triggered(),
         }
     }
 
-    /// Enters Release from wherever the envelope currently is, with no
-    /// discontinuity.
+    /// Enters Release; see [`envelope::Envelope::release`].
     pub fn note_off(&mut self) {
-        if self.stage != AdsrStage::Idle {
-            self.release_start_level = self.level;
-            self.stage = AdsrStage::Release;
-            self.elapsed = 0.0;
-        }
+        self.env.release();
     }
 
     pub fn is_finished(&self) -> bool {
-        self.stage == AdsrStage::Idle
+        self.env.is_idle()
     }
 
     /// Advances the envelope by one sample and returns its new level.
     #[inline]
     pub fn advance(&mut self) -> f32 {
-        match self.stage {
-            AdsrStage::Idle => {
-                self.level = 0.0;
-            }
-            AdsrStage::Attack => {
-                let attack_s = self.params.attack_secs.max(0.001);
-                self.elapsed += self.dt;
-                let t = (self.elapsed / attack_s).min(1.0);
-                self.level = envelope_curve(t, self.params.attack_tension);
-                if self.elapsed >= attack_s {
-                    self.stage = AdsrStage::Hold;
-                    self.elapsed = 0.0;
-                }
-            }
-            AdsrStage::Hold => {
-                self.level = 1.0;
-                self.elapsed += self.dt;
-                if self.elapsed >= self.params.hold_secs {
-                    self.stage = AdsrStage::Decay;
-                    self.elapsed = 0.0;
-                }
-            }
-            AdsrStage::Decay => {
-                let decay_s = self.params.decay_secs.max(0.001);
-                let sustain = self.params.sustain_level.clamp(0.0, 1.0);
-                self.elapsed += self.dt;
-                let t = (self.elapsed / decay_s).min(1.0);
-                let shaped = envelope_curve(t, self.params.decay_tension);
-                self.level = 1.0 - shaped * (1.0 - sustain);
-                if self.elapsed >= decay_s {
-                    self.stage = AdsrStage::Sustain;
-                    self.elapsed = 0.0;
-                }
-            }
-            AdsrStage::Sustain => {
-                self.level = self.params.sustain_level.clamp(0.0, 1.0);
-            }
-            AdsrStage::Release => {
-                let release_s = self.params.release_secs.max(0.001);
-                self.elapsed += self.dt;
-                let t = (self.elapsed / release_s).min(1.0);
-                let shaped = envelope_curve(t, self.params.release_tension);
-                self.level = self.release_start_level * (1.0 - shaped);
-                if self.elapsed >= release_s {
-                    self.stage = AdsrStage::Idle;
-                    self.level = 0.0;
-                }
-            }
-        }
-        self.level
+        self.env.advance(self.dt, &self.params)
     }
 }
 
@@ -1070,46 +945,6 @@ mod tests {
     }
 
     // --- ADSR envelope ---------------------------------------------------
-
-    #[test]
-    fn envelope_curve_is_identity_at_zero_tension() {
-        for i in 0..=10 {
-            let t = i as f32 / 10.0;
-            assert!((envelope_curve(t, 0.0) - t).abs() < 1e-5, "t={t}");
-        }
-    }
-
-    #[test]
-    fn envelope_curve_hits_the_formula_at_extremes() {
-        // exponent = 2^(|tension|*3): 8 at tension +-1. Positive tension
-        // is the unchanged t^exponent half; negative is its 1-(1-t)^exponent
-        // mirror.
-        assert!((envelope_curve(0.5, 1.0) - 0.5f32.powf(8.0)).abs() < 1e-4);
-        assert!((envelope_curve(0.5, -1.0) - (1.0 - 0.5f32.powf(8.0))).abs() < 1e-4);
-    }
-
-    #[test]
-    fn envelope_curve_has_no_singular_derivative_at_either_end() {
-        // The bug this whole formula exists to fix: the old t^exponent
-        // (exponent < 1 for any negative tension) had an infinite slope
-        // at t == 0. A finite forward-difference slope at both ends,
-        // across the full tension range, confirms that's gone.
-        const EPS: f32 = 1e-4;
-        for i in 0..=20 {
-            let tension = -1.0 + 2.0 * i as f32 / 20.0;
-            let slope_at_0 = (envelope_curve(EPS, tension) - envelope_curve(0.0, tension)) / EPS;
-            let slope_at_1 =
-                (envelope_curve(1.0, tension) - envelope_curve(1.0 - EPS, tension)) / EPS;
-            assert!(
-                slope_at_0.is_finite() && slope_at_0.abs() < 1000.0,
-                "tension={tension}: slope at t=0 blew up: {slope_at_0}"
-            );
-            assert!(
-                slope_at_1.is_finite() && slope_at_1.abs() < 1000.0,
-                "tension={tension}: slope at t=1 blew up: {slope_at_1}"
-            );
-        }
-    }
 
     #[test]
     fn adsr_hold_stage_keeps_full_level_before_decay_starts() {

@@ -3492,21 +3492,24 @@ pub(crate) fn envelope_curve_points(
         (attack + hold, decay, &decay_shape),
         (attack + hold + decay, f32::INFINITY, &sustain_shape),
     ];
-    // The level at the note-off, so Release starts where the held part
-    // actually was (a note-off mid-Attack releases from there).
-    let release_from = held
-        .iter()
-        .find(|(start, len, _)| release_at < start + len)
-        .map(|(start, len, shape)| {
-            let u = if *len > 0.0 {
-                (release_at - start) / len
-            } else {
-                1.0
-            };
-            shape(u)
-        })
-        .unwrap_or(sustain);
-    let release_shape = |u: f32| release_from * (1.0 - envelope_curve(u, params.release_tension));
+    // The held part's level at `t`, as if the key stayed down.
+    let held_at = |t: f32| {
+        held.iter()
+            .find(|(start, len, _)| t < start + len)
+            .map(|(start, len, shape)| {
+                let u = if *len > 0.0 { (t - start) / len } else { 1.0 };
+                shape(u)
+            })
+            .unwrap_or(sustain)
+    };
+    // Release starts where the held part actually was (a note-off
+    // mid-Attack releases from there) and, like `envelope::Envelope`,
+    // never rises above the held curve.
+    let release_from = held_at(release_at);
+    let release_shape = |u: f32| {
+        let released = release_from * (1.0 - envelope_curve(u, params.release_tension));
+        released.min(held_at(release_at + u * release))
+    };
     let silence = |_: f32| 0.0;
     let after: [(f32, f32, Shape); 2] = [
         (release_at, release, &release_shape),

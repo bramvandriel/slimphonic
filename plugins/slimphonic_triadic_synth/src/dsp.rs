@@ -1,11 +1,11 @@
 //! The Triadic Synth's per-sample building blocks: oscillators, the
-//! filter, the pan law, the amplitude envelope and the cutoff fade.
+//! filter, the pan law and the cutoff fade (the amplitude envelope is
+//! the shared `envelope` crate).
 //!
 //! Every function keeps a fixed operation order and the same `f64`/`f32`
 //! split throughout, so a render is reproducible bit for bit across
 //! builds (`plugin_tests::render_is_deterministic`).
 
-use resampling::envelope_curve;
 use std::f64::consts::PI;
 
 pub const WAVE_SINE: i32 = 1;
@@ -177,133 +177,6 @@ impl Svf {
     }
 }
 
-/// The amplitude envelope's settings, read live every block, so a knob
-/// moved during a held note is heard at once.
-pub struct AdsrValues {
-    pub attack_ms: f64,
-    pub attack_tension: f64,
-    pub hold_ms: f64,
-    pub decay_ms: f64,
-    pub decay_tension: f64,
-    pub sustain: f64,
-    pub release_ms: f64,
-    pub release_tension: f64,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub enum Stage {
-    #[default]
-    Idle,
-    Attack,
-    Hold,
-    Decay,
-    Sustain,
-    Release,
-}
-
-/// AHDSR with per-stage tension ([`envelope_curve`], the curve the host's
-/// envelope widgets draw). Unlike `resampling::AdsrEnvelope`, whose
-/// settings are fixed at note-on, this one takes them on every advance,
-/// and a retrigger keeps the old level until the first advance.
-#[derive(Clone, Copy, Default)]
-pub struct Envelope {
-    pub stage: Stage,
-    elapsed: f32,
-    level: f32,
-    release_start_level: f32,
-}
-
-impl Envelope {
-    pub fn trigger(&mut self) {
-        self.stage = Stage::Attack;
-        self.elapsed = 0.0;
-    }
-
-    /// Enters Release from the current level, so a note-off mid-stage has
-    /// no jump.
-    pub fn release(&mut self) {
-        if self.stage != Stage::Idle {
-            self.release_start_level = self.level;
-            self.stage = Stage::Release;
-            self.elapsed = 0.0;
-        }
-    }
-
-    /// Advances by `dt` seconds and returns the new level (0..1).
-    pub fn advance(&mut self, dt: f32, a: &AdsrValues) -> f32 {
-        match self.stage {
-            Stage::Idle => self.level = 0.0,
-            Stage::Attack => {
-                let attack_s = min_stage_secs((a.attack_ms / 1000.0) as f32);
-                self.elapsed += dt;
-                let t = at_most_one(self.elapsed / attack_s);
-                self.level = envelope_curve(t, a.attack_tension as f32);
-                if self.elapsed >= attack_s {
-                    self.stage = Stage::Hold;
-                    self.elapsed = 0.0;
-                }
-            }
-            Stage::Hold => {
-                // Zero by default, which passes in well under a sample.
-                let hold_s = (a.hold_ms / 1000.0) as f32;
-                self.level = 1.0;
-                self.elapsed += dt;
-                if self.elapsed >= hold_s {
-                    self.stage = Stage::Decay;
-                    self.elapsed = 0.0;
-                }
-            }
-            Stage::Decay => {
-                let decay_s = min_stage_secs((a.decay_ms / 1000.0) as f32);
-                let sustain = clamp_unit(a.sustain as f32);
-                self.elapsed += dt;
-                let t = at_most_one(self.elapsed / decay_s);
-                let shaped = envelope_curve(t, a.decay_tension as f32);
-                self.level = 1.0 - shaped * (1.0 - sustain);
-                if self.elapsed >= decay_s {
-                    self.stage = Stage::Sustain;
-                    self.elapsed = 0.0;
-                }
-            }
-            Stage::Sustain => self.level = clamp_unit(a.sustain as f32),
-            Stage::Release => {
-                let release_s = min_stage_secs((a.release_ms / 1000.0) as f32);
-                self.elapsed += dt;
-                let t = at_most_one(self.elapsed / release_s);
-                let shaped = envelope_curve(t, a.release_tension as f32);
-                self.level = self.release_start_level * (1.0 - shaped);
-                if self.elapsed >= release_s {
-                    self.stage = Stage::Idle;
-                    self.level = 0.0;
-                }
-            }
-        }
-        self.level
-    }
-}
-
-/// A stage lasts at least 1 ms, so a zero time can't divide by zero.
-fn min_stage_secs(s: f32) -> f32 {
-    if s < 0.001 {
-        0.001
-    } else {
-        s
-    }
-}
-
-/// `t` capped at 1 (a NaN stays NaN, unlike `f32::min`).
-fn at_most_one(t: f32) -> f32 {
-    if t > 1.0 {
-        1.0
-    } else {
-        t
-    }
-}
-
-fn clamp_unit(x: f32) -> f32 {
-    x.clamp(0.0, 1.0)
-}
-
 /// The far ends a Fade In/Out Amount reaches: the filter's own 20 Hz
 /// floor (a geometric sweep can't start at 0 Hz) and the top of hearing.
 const FADE_RANGE_BOTTOM_HZ: f64 = 20.0;
@@ -419,32 +292,5 @@ mod tests {
         assert_eq!(fade_target_hz(1000.0, 0.0), 1000.0);
         assert_eq!(fade_target_hz(1000.0, 1.0), FADE_RANGE_TOP_HZ);
         assert_eq!(fade_target_hz(1000.0, -1.0), FADE_RANGE_BOTTOM_HZ);
-    }
-
-    #[test]
-    fn envelope_runs_attack_to_sustain_then_releases_to_idle() {
-        let a = AdsrValues {
-            attack_ms: 1.0,
-            attack_tension: 0.0,
-            hold_ms: 0.0,
-            decay_ms: 1.0,
-            decay_tension: 0.0,
-            sustain: 0.5,
-            release_ms: 1.0,
-            release_tension: 0.0,
-        };
-        let mut env = Envelope::default();
-        env.trigger();
-        let dt = 1.0 / 48_000.0;
-        for _ in 0..500 {
-            env.advance(dt, &a);
-        }
-        assert_eq!(env.stage, Stage::Sustain);
-        assert_eq!(env.advance(dt, &a), 0.5);
-        env.release();
-        for _ in 0..500 {
-            env.advance(dt, &a);
-        }
-        assert_eq!(env.stage, Stage::Idle);
     }
 }
