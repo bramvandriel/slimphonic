@@ -1567,7 +1567,18 @@ fn draw_effect_chain_ui(
                                                 .max(0.0),
                                         )
                                         .show(ui, |ui| {
-                                            for (p, control) in slot.controls.iter().enumerate() {
+                                            // Each knob in its panel's format: a knob
+                                            // declares its taper as it draws, and the
+                                            // editor window may draw the same control
+                                            // this frame (`declare_knob_taper`).
+                                            let formats = panel_knob_formats(
+                                                slot.source.plugin_id(),
+                                                false,
+                                                &slot.controls,
+                                            );
+                                            for (p, (control, format)) in
+                                                slot.controls.iter().zip(formats).enumerate()
+                                            {
                                                 right_aligned_knob(
                                                     ui,
                                                     &control.name,
@@ -1579,10 +1590,10 @@ fn draw_effect_chain_ui(
                                                     ),
                                                     control,
                                                     KnobSize::S,
-                                                    KnobFormat::Raw {
+                                                    format.unwrap_or(KnobFormat::Raw {
                                                         decimals: 2,
                                                         suffix: "",
-                                                    },
+                                                    }),
                                                 );
                                             }
                                         });
@@ -3064,6 +3075,130 @@ mod knob_taper_tests {
         assert_eq!(
             seeded(None, true, &["Attack", "Release"]),
             [Taper::Linear; 2]
+        );
+    }
+
+    /// Every bundled effect in the Filters & Effects pane: its knobs keep
+    /// the tapers the plugin's panel declared at load.
+    #[test]
+    fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
+        let effects: Vec<_> = crate::clap_host::scan_plugins()
+            .into_iter()
+            .filter(|p| !p.is_instrument && p.plugin_id.starts_with("com.slimphonic."))
+            .collect();
+        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        let handle = app.tracks[idx].track.clone();
+        for info in effects {
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
+        }
+        let tapers = || -> Vec<(String, Taper)> {
+            handle
+                .effects
+                .snapshot()
+                .iter()
+                .flat_map(|slot| {
+                    slot.controls
+                        .iter()
+                        .map(|c| {
+                            (
+                                format!("{}: {}", slot.display_name, c.name),
+                                c.range.taper(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let seeded = tapers();
+        if !seeded.iter().any(|(_, taper)| *taper != Taper::Linear) {
+            eprintln!("skipping: no bundled effect with a tapered knob loaded");
+            return;
+        }
+        let _ = egui::Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_effect_chain_ui(
+                    ui,
+                    &handle.effects,
+                    &mut None,
+                    egui::Color32::WHITE,
+                    None,
+                    None,
+                    false,
+                    &[],
+                );
+            });
+        });
+        assert_eq!(tapers(), seeded);
+    }
+
+    /// The Filters & Effects pane draws every parameter of a slot as a
+    /// small knob while the slot's editor window draws the plugin's panel.
+    /// Both declare the knob's taper as they draw, so a pane knob in a
+    /// format of its own flipped the Freq knob's taper twice a frame, and
+    /// automation, which maps its percent through the taper every block,
+    /// jumped between two values.
+    #[test]
+    fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
+        let Some(info) = crate::clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
+        else {
+            eprintln!("skipping: parametric_eq.clap not found");
+            return;
+        };
+        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        let handle = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
+        let slot = handle.effects.snapshot()[0].clone();
+        let seeded: Vec<Taper> = slot.controls.iter().map(|c| c.range.taper()).collect();
+        let freq = slot
+            .controls
+            .iter()
+            .find(|c| c.name == "Band 1 Freq")
+            .expect("Band 1 Freq")
+            .clone();
+        let at_20_percent = Taper::Log.value_at(0.2, freq.min(), freq.max());
+        let automate = || {
+            freq.apply_automated_percent(20.0);
+            freq.value.get()
+        };
+        let editor = egui::Context::default();
+        let pane = egui::Context::default();
+        for frame in 0..3 {
+            let _ = editor.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::super::parametric_eq_ui::draw_panel(
+                        ui,
+                        slot.id,
+                        &slot.controls,
+                        48_000,
+                        None,
+                    );
+                });
+            });
+            assert_eq!(automate(), at_20_percent, "frame {frame}, after the editor");
+            let _ = pane.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_effect_chain_ui(
+                        ui,
+                        &handle.effects,
+                        &mut None,
+                        egui::Color32::WHITE,
+                        None,
+                        None,
+                        false,
+                        &[],
+                    );
+                });
+            });
+            assert_eq!(automate(), at_20_percent, "frame {frame}, after the pane");
+        }
+        let drawn: Vec<Taper> = slot.controls.iter().map(|c| c.range.taper()).collect();
+        assert_eq!(
+            drawn, seeded,
+            "no knob changed the taper the panel declared"
         );
     }
 

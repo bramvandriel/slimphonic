@@ -287,7 +287,10 @@ pub(crate) fn commit_control_edit(
 /// automation (`EffectControl::apply_automated_percent`) moves the knob
 /// the way a hand does. A panel's knob is the source of truth for its
 /// parameter's taper; `ui::seed_control_tapers` declares the same thing
-/// at load, before the panel has ever been drawn.
+/// at load, before the panel has ever been drawn. Any other knob on the
+/// same control must use the panel's format too (`effects_ui::
+/// panel_knob_formats`): two knobs in different formats on screen at once
+/// flip the taper every frame, and automation jumps between two values.
 pub(crate) fn declare_knob_taper(control: &effects::EffectControl, format: KnobFormat) {
     if control.range.declared_taper() != Some(format.taper()) {
         control.range.set_taper(format.taper());
