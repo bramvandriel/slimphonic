@@ -169,8 +169,7 @@ fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
     Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
 }
 
-/// The loaded file's stem, for `clap.note-name`, so the piano roll shows
-/// "Kick" rather than a pad number.
+/// The loaded file's stem, a pad's name until the user renames it.
 fn sample_display_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
@@ -257,11 +256,34 @@ impl PadParams {
 #[derive(Default)]
 struct PadInfo {
     sample_path: Option<String>,
-    sample_name: String,
+    /// The name the user (or a kit's `.idf`) gave the pad; `None` shows
+    /// the sample's file stem. Loading a sample resets it.
+    custom_name: Option<String>,
     /// The path the last state load couldn't load onto this pad (see
     /// `get_unloaded_path`); cleared by any later load or clear. Saved
     /// back in its place, so the reference survives; the pad stays silent.
     unloaded_path: Option<String>,
+}
+
+impl PadInfo {
+    /// The pad's name exactly as set, else its sample's (or its missing
+    /// sample's) file stem; `None` for an empty, unrenamed pad, which
+    /// `clap.note-name` leaves out so the piano roll only names real pads.
+    fn display_name(&self) -> Option<String> {
+        self.custom_name.clone().or_else(|| {
+            self.sample_path
+                .as_deref()
+                .or(self.unloaded_path.as_deref())
+                .map(sample_display_name)
+        })
+    }
+}
+
+/// The pads `clap.note-name` reports, in pad order: `(pad index, name)`.
+fn named_pads(info: &[PadInfo]) -> impl Iterator<Item = (usize, String)> + '_ {
+    info.iter()
+        .enumerate()
+        .filter_map(|(pad, info)| info.display_name().map(|name| (pad, name)))
 }
 
 /// A pad's playing state; audio thread only (see `Instance::audio_of`).
@@ -416,12 +438,13 @@ impl Shared {
         true
     }
 
-    /// Empties `pad_index` if it holds a sample (main thread only), so a
-    /// loaded state with no sample on that pad really has none.
+    /// Returns `pad_index` to its fresh state (main thread only): no
+    /// sample, no name, so a loaded state with neither really has neither.
     fn clear_pad(&self, pad_index: usize) {
         if self.pad_info()[pad_index].sample_path.is_some() {
             self.offer_pad(pad_index, None);
         }
+        self.pad_info()[pad_index] = PadInfo::default();
     }
 
     /// Hands `pad_index` its new sample (or none) through its mailbox and
@@ -438,19 +461,20 @@ impl Shared {
             voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
         }));
         let mut info = self.pad_info();
-        info[pad_index].sample_name = path.map(sample_display_name).unwrap_or_default();
+        info[pad_index].custom_name = None;
         info[pad_index].sample_path = path.map(str::to_string);
         info[pad_index].unloaded_path = None;
     }
 
     /// Overrides `pad_index`'s display name (see `set_pad_name` in
-    /// `crates/clap_abi`); `note_name_get` reads it fresh. Main thread.
+    /// `crates/clap_abi`), kept exactly as given; an empty name goes back
+    /// to the sample's. `note_name_get` reads it fresh. Main thread.
     fn set_pad_name(&self, pad_index: usize, name: &str) -> bool {
         let mut info = self.pad_info();
         let Some(pad) = info.get_mut(pad_index) else {
             return false;
         };
-        pad.sample_name = name.to_string();
+        pad.custom_name = (!name.is_empty()).then(|| name.to_string());
         true
     }
 
@@ -872,10 +896,13 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
     get: note_ports_get,
 };
 
-// clap.note-name: every pad reports its name at its trigger key.
+// clap.note-name: every pad with a sample or a name of its own reports
+// that name at its trigger key; an empty, unrenamed pad is left out.
 
-unsafe extern "C" fn note_name_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || PAD_COUNT as u32)
+unsafe extern "C" fn note_name_count(plugin: *const ClapPlugin) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        named_pads(&Plugin::shared_of(plugin).pad_info()).count() as u32
+    })
 }
 
 unsafe extern "C" fn note_name_get(
@@ -885,24 +912,19 @@ unsafe extern "C" fn note_name_get(
 ) -> bool {
     clap_abi::ffi_guard(false, || {
         let info = Plugin::shared_of(plugin).pad_info();
-        let Some(pad) = info.get(index as usize) else {
+        let Some((pad, name)) = named_pads(&info).nth(index as usize) else {
             return false;
         };
         if out.is_null() {
             return false;
         }
-        let name = if pad.sample_name.is_empty() {
-            format!("Pad {}", index + 1)
-        } else {
-            pad.sample_name.clone()
-        };
         let out = &mut *out;
         write_c_string(
             std::slice::from_raw_parts_mut(out.name.as_mut_ptr(), out.name.len()),
             &name,
         );
         out.port = -1;
-        out.key = FIRST_PAD_NOTE as i16 + index as i16;
+        out.key = FIRST_PAD_NOTE as i16 + pad as i16;
         out.channel = -1;
         true
     })
@@ -912,6 +934,24 @@ static NOTE_NAME_EXT: ClapPluginNoteName = ClapPluginNoteName {
     count: note_name_count,
     get: note_name_get,
 };
+
+/// Tells the host (`clap.note-name`'s `changed`, main thread) to re-read
+/// the names after a load, clear or rename.
+fn note_names_changed(plugin: *const ClapPlugin) {
+    // SAFETY: `plugin` is live; the host outlives it, and every caller
+    // runs on the main thread, as `changed` requires.
+    unsafe {
+        let host = Plugin::host_of(plugin);
+        if host.is_null() {
+            return;
+        }
+        let ext = ((*host).get_extension)(host, CLAP_EXT_NOTE_NAME.as_ptr().cast())
+            as *const ClapHostNoteName;
+        if !ext.is_null() {
+            ((*ext).changed)(host);
+        }
+    }
+}
 
 // com.slimphonic.drumkit.pad: load a file onto one pad
 
@@ -929,7 +969,11 @@ unsafe extern "C" fn drumkit_pad_load(
         let Ok(path) = std::str::from_utf8(bytes) else {
             return false;
         };
-        Plugin::shared_of(plugin).load_pad(pad_index as usize, path)
+        let loaded = Plugin::shared_of(plugin).load_pad(pad_index as usize, path);
+        if loaded {
+            note_names_changed(plugin);
+        }
+        loaded
     })
 }
 
@@ -947,7 +991,11 @@ unsafe extern "C" fn drumkit_pad_set_name(
         let Ok(name) = std::str::from_utf8(bytes) else {
             return false;
         };
-        Plugin::shared_of(plugin).set_pad_name(pad_index as usize, name)
+        let renamed = Plugin::shared_of(plugin).set_pad_name(pad_index as usize, name);
+        if renamed {
+            note_names_changed(plugin);
+        }
+        renamed
     })
 }
 
@@ -984,11 +1032,36 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // clap.state: magic + version + every param's f64 in id order + each
-// pad's sample path (empty = none).
+// pad's sample path then its own name (each a u32 length + UTF-8, empty =
+// none). Version 2 had no names; it still loads, so older projects keep
+// their kits.
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                       // recognizable, unlikely-to-collide tag
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
+const STATE_VERSION_WITHOUT_NAMES: u32 = 2;
+
+/// Writes `text` as a u32 length plus its UTF-8 bytes.
+///
+/// # Safety
+/// `stream` must be a live host stream, as for `stream_write_all`.
+unsafe fn write_state_string(stream: *const ClapOStream, text: &str) -> bool {
+    stream_write_all(stream, &(text.len() as u32).to_le_bytes())
+        && stream_write_all(stream, text.as_bytes())
+}
+
+/// Reads what `write_state_string` wrote, as raw bytes.
+///
+/// # Safety
+/// `stream` must be a live host stream, as for `stream_read_exact`.
+unsafe fn read_state_bytes(stream: *const ClapIStream) -> Option<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut len_buf) {
+        return None;
+    }
+    let mut buf = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+    stream_read_exact(stream, &mut buf).then_some(buf)
+}
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -1008,9 +1081,8 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
             // A pad whose file was missing at load keeps its reference, so
             // saving before the file is back doesn't lose it.
             let path = pad.sample_path.as_deref().or(pad.unloaded_path.as_deref());
-            let path_bytes = path.unwrap_or("").as_bytes();
-            if !stream_write_all(stream, &(path_bytes.len() as u32).to_le_bytes())
-                || !stream_write_all(stream, path_bytes)
+            if !write_state_string(stream, path.unwrap_or(""))
+                || !write_state_string(stream, pad.custom_name.as_deref().unwrap_or(""))
             {
                 return false;
             }
@@ -1031,7 +1103,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         }
         let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
         let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        if magic != STATE_MAGIC || version != STATE_VERSION {
+        if magic != STATE_MAGIC
+            || (version != STATE_VERSION && version != STATE_VERSION_WITHOUT_NAMES)
+        {
             return false; // an unrecognized/future format — decline rather than misread it
         }
         for id in 0..TOTAL_PARAM_COUNT {
@@ -1042,15 +1116,17 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             inst.set_value(id, f64::from_le_bytes(buf));
         }
         for pad_index in 0..PAD_COUNT {
-            let mut len_buf = [0u8; 4];
-            if !stream_read_exact(stream, &mut len_buf) {
+            let Some(path_buf) = read_state_bytes(stream) else {
                 return false;
-            }
-            let len = u32::from_le_bytes(len_buf) as usize;
-            let mut path_buf = vec![0u8; len];
-            if !stream_read_exact(stream, &mut path_buf) {
-                return false;
-            }
+            };
+            let name = if version == STATE_VERSION {
+                let Some(name) = read_state_bytes(stream) else {
+                    return false;
+                };
+                String::from_utf8_lossy(&name).into_owned()
+            } else {
+                String::new()
+            };
             // A pad with no sample, or one whose file can't be decoded, ends
             // up empty, as on a fresh instance.
             let path = String::from_utf8_lossy(&path_buf).into_owned();
@@ -1062,7 +1138,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
                 // After `clear_pad`, which resets it.
                 inst.pad_info()[pad_index].unloaded_path = (!path.is_empty()).then_some(path);
             }
+            inst.set_pad_name(pad_index, &name);
         }
+        note_names_changed(plugin);
         true
     })
 }
@@ -1291,19 +1369,39 @@ mod handoff_tests {
             unsafe { drumkit_pad_load(self.ptr, pad, path.as_ptr(), path.len() as u32) }
         }
 
-        fn note_name(&self, index: u32) -> String {
-            let mut out = ClapNoteName {
-                name: [0; 256],
-                port: 0,
-                key: 0,
-                channel: 0,
-            };
-            unsafe {
-                assert!(note_name_get(self.ptr, index, &mut out));
-                CStr::from_ptr(out.name.as_ptr())
-                    .to_string_lossy()
-                    .into_owned()
-            }
+        /// Every `clap.note-name` entry, as `(key, name)`.
+        fn note_names(&self) -> Vec<(i16, String)> {
+            let count = unsafe { note_name_count(self.ptr) };
+            (0..count)
+                .map(|index| {
+                    let mut out = ClapNoteName {
+                        name: [0; 256],
+                        port: 0,
+                        key: 0,
+                        channel: 0,
+                    };
+                    unsafe {
+                        assert!(note_name_get(self.ptr, index, &mut out));
+                        let name = CStr::from_ptr(out.name.as_ptr())
+                            .to_string_lossy()
+                            .into_owned();
+                        (out.key, name)
+                    }
+                })
+                .collect()
+        }
+
+        /// Pad `pad`'s reported name; `None` when it isn't reported.
+        fn note_name(&self, pad: u32) -> Option<String> {
+            let key = FIRST_PAD_NOTE as i16 + pad as i16;
+            self.note_names()
+                .into_iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, name)| name)
+        }
+
+        fn set_pad_name(&self, pad: u32, name: &str) -> bool {
+            unsafe { drumkit_pad_set_name(self.ptr, pad, name.as_ptr(), name.len() as u32) }
         }
 
         /// A full `clap.state` blob with default params and `paths` per pad.
@@ -1317,6 +1415,7 @@ mod handoff_tests {
             for path in paths {
                 bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
                 bytes.extend_from_slice(path.as_bytes());
+                bytes.extend_from_slice(&0u32.to_le_bytes()); // no name
             }
             bytes
         }
@@ -1409,6 +1508,72 @@ mod handoff_tests {
         dir
     }
 
+    /// `clap.note-name` reports only pads with a sample or a name of their
+    /// own, at their own key, with the name exactly as set.
+    #[test]
+    fn note_names_list_only_loaded_or_renamed_pads() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("names");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 2_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+
+        assert!(plugin.note_names().is_empty(), "a fresh kit names no pad");
+
+        assert!(plugin.load_pad(4, &kick));
+        assert!(plugin.set_pad_name(1, "2"));
+        assert_eq!(
+            plugin.note_names(),
+            vec![
+                (FIRST_PAD_NOTE as i16 + 1, "2".to_string()),
+                (FIRST_PAD_NOTE as i16 + 4, "kick".to_string()),
+            ],
+            "the renamed empty pad keeps its name as typed, no prefix"
+        );
+
+        assert!(plugin.set_pad_name(4, "Big Kick"));
+        assert_eq!(plugin.note_name(4).as_deref(), Some("Big Kick"));
+        assert!(plugin.set_pad_name(4, ""));
+        assert_eq!(
+            plugin.note_name(4).as_deref(),
+            Some("kick"),
+            "an empty name falls back to the sample's"
+        );
+        assert!(plugin.set_pad_name(1, ""));
+        assert_eq!(plugin.note_name(1), None, "no sample, no name: hidden");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pad's own name survives a state save and load, sample or not.
+    #[test]
+    fn pad_names_round_trip_through_state() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("name_state");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 2_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+        assert!(plugin.load_pad(0, &kick));
+        assert!(plugin.set_pad_name(0, "Boom"));
+        assert!(plugin.set_pad_name(7, "Clap"));
+        let saved = plugin.save_state();
+
+        let reloaded = Plugin::new();
+        assert!(reloaded.state_load(&saved));
+        assert_eq!(
+            reloaded.note_names(),
+            vec![
+                (FIRST_PAD_NOTE as i16, "Boom".to_string()),
+                (FIRST_PAD_NOTE as i16 + 7, "Clap".to_string()),
+            ]
+        );
+        // A state without names clears the old ones.
+        assert!(reloaded.state_load(&reloaded.state_blob(&[""; PAD_COUNT])));
+        assert!(reloaded.note_names().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A loaded state with no sample on a pad, or a sample file that can't
     /// be decoded, empties that pad (as on a fresh instance), so the kit
     /// saved afterwards is the kit that was loaded.
@@ -1437,8 +1602,12 @@ mod handoff_tests {
         plugin.on_main_thread();
         assert_eq!(plugin.pad_frames(3), None, "no sample in the state");
         assert_eq!(plugin.pad_frames(5), None, "an undecodable sample file");
-        assert_eq!(plugin.note_name(3), "Pad 4", "back to its default name");
-        assert_eq!(plugin.note_name(5), "Pad 6", "back to its default name");
+        assert_eq!(plugin.note_name(3), None, "empty again, so unnamed");
+        assert_eq!(
+            plugin.note_name(5).as_deref(),
+            Some("missing"),
+            "a missing sample keeps its file's name"
+        );
 
         // The host reads back what couldn't be loaded, to report it.
         assert_eq!(plugin.unloaded_path(3), None, "empty in the state");
@@ -1575,8 +1744,8 @@ mod handoff_tests {
         );
         assert!(loads > 10, "the main thread really loaded ({loads} loads)");
         assert_eq!(plugin.pad_frames(3), Some(4_000), "the last load won");
-        assert_eq!(plugin.note_name(3), "Big Kick");
-        assert_eq!(plugin.note_name(15), "Pad 16");
+        assert_eq!(plugin.note_name(3).as_deref(), Some("Big Kick"));
+        assert_eq!(plugin.note_name(15), None, "an empty, unrenamed pad");
 
         drop(plugin);
         assert_eq!(

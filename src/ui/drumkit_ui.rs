@@ -596,7 +596,7 @@ fn pad_settings_contents(
         }
         ui.separator();
 
-        let sample_name = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
+        let sample_name = pad_name(pad, names).unwrap_or("(empty)");
         draw_pad_sample_loader(ui, track, pad, sample_name);
     });
 }
@@ -961,14 +961,19 @@ fn draw_sample_browser_button(
     }
 }
 
-/// The grid tile's label for `pad`: a plain number while unconfigured
-/// (`note_names` defaults to "Pad N", which is redundant), else the real
-/// name truncated hard. Pure, for a direct test.
+/// `pad`'s name from the kit's `clap.note-name` list, looked up by its
+/// trigger key: the kit lists only pads with a sample or a name of their
+/// own, so an empty, unrenamed pad has none.
+fn pad_name(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> Option<&str> {
+    crate::midi_clip::note_name_override(FIRST_PAD_NOTE + pad as u8, names)
+}
+
+/// The grid tile's label for `pad`: its name truncated hard, else a plain
+/// number. Pure, for a direct test.
 fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> String {
-    let default_name = format!("Pad {}", pad + 1);
-    match names.get(pad).map(|e| e.name.as_str()) {
-        Some(name) if name != default_name => truncate_label(name, 6),
-        _ => (pad + 1).to_string(),
+    match pad_name(pad, names) {
+        Some(name) => truncate_label(name, 6),
+        None => (pad + 1).to_string(),
     }
 }
 
@@ -1105,7 +1110,7 @@ fn draw_pad(
             load_pad(track, pad, &path.display().to_string());
         }
     }
-    let sample_hint = names.get(pad).map(|e| e.name.as_str()).unwrap_or("(empty)");
+    let sample_hint = pad_name(pad, names).unwrap_or("(empty)");
     let response = response.on_hover_text(format!(
         "Pad {} — {sample_hint}\nClick to select, Shift-click to rename. Drag a sample file here to load it.",
         pad + 1
@@ -1118,7 +1123,7 @@ fn draw_pad(
         // The pad's real current name, not `sample_hint` -- that falls
         // back to the literal string "(empty)" for an unloaded pad, which
         // would otherwise seed the rename field with text to delete.
-        let current_name = names.get(pad).map(|e| e.name.clone()).unwrap_or_default();
+        let current_name = pad_name(pad, names).unwrap_or_default().to_string();
         ui.memory_mut(|m| {
             m.data.insert_temp(renaming_id, pad);
             m.data.insert_temp(buffer_id, current_name);
@@ -1516,9 +1521,27 @@ mod pad_grid_label_tests {
 
     #[test]
     fn unconfigured_pad_shows_a_plain_number() {
-        let names = [entry(0, "Pad 1"), entry(1, "Pad 2")];
+        // The kit leaves empty, unrenamed pads out of its list.
+        let names = [entry(2, "Snare")];
         assert_eq!(pad_grid_label(0, &names), "1");
         assert_eq!(pad_grid_label(1, &names), "2");
+    }
+
+    #[test]
+    fn names_are_found_by_key_not_list_position() {
+        // A sparse list: only pads 3 and 6 are named.
+        let names = [entry(2, "Snare"), entry(5, "Hat")];
+        assert_eq!(pad_grid_label(2, &names), "Snare");
+        assert_eq!(pad_grid_label(5, &names), "Hat");
+        assert_eq!(pad_grid_label(0, &names), "1");
+        assert_eq!(pad_name(1, &names), None);
+    }
+
+    #[test]
+    fn a_pad_renamed_to_a_number_shows_that_number_as_given() {
+        let names = [entry(1, "2"), entry(4, "Pad 5")];
+        assert_eq!(pad_grid_label(1, &names), "2");
+        assert_eq!(pad_grid_label(4, &names), "Pad 5");
     }
 
     #[test]

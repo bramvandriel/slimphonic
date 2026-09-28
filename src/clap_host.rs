@@ -1315,7 +1315,7 @@ pub(crate) enum ClapMenuItem {
 }
 
 /// A `clap.note-name` entry; `port`/`key`/`channel` of `-1` mean "any".
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ClapNoteNameEntry {
     pub name: String,
     #[allow(dead_code)]

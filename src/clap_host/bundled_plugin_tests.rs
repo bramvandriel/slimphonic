@@ -688,7 +688,7 @@ mod drumkit_hosting_tests {
     }
 
     #[test]
-    fn note_names_default_to_plain_pad_labels() {
+    fn a_fresh_kit_names_no_pad() {
         let Some(info) = find_drum_kit() else {
             eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
             return;
@@ -700,13 +700,10 @@ mod drumkit_hosting_tests {
             .downcast_mut::<ClapInstrument>()
             .expect("the Drum Kit hosts through ClapInstrument");
         let names = clap_instrument.main_thread_mut().unwrap().note_names();
-        assert_eq!(names.len(), 16);
-        assert_eq!(names[0].name, "Pad 1");
-        assert_eq!(
-            names[0].key, 36,
-            "pad 1 should trigger on MIDI note 36 (this app's own MPC-style low-note convention)"
+        assert!(
+            names.is_empty(),
+            "empty, unrenamed pads leave the piano roll's labels alone: {names:?}"
         );
-        assert_eq!(names[15].key, 51);
     }
 
     #[test]
@@ -731,8 +728,23 @@ mod drumkit_hosting_tests {
                 .load_drum_pad(2, &wav.display().to_string()),
             "load_drum_pad should succeed for a real WAV file"
         );
-        let names = clap_instrument.main_thread_mut().unwrap().note_names();
-        assert_eq!(names[2].name, expected_stem, "pad 3's own note name should reflect the loaded sample's own file stem, not stay \"Pad 3\"");
+        let main = clap_instrument.main_thread_mut().unwrap();
+        let names = main.note_names();
+        assert_eq!(names.len(), 1, "only the loaded pad is named: {names:?}");
+        assert_eq!(
+            names[0].key, 38,
+            "pad 3 triggers on MIDI note 38 (pad 1 = 36, MPC-style)"
+        );
+        assert_eq!(names[0].name, expected_stem);
+
+        // A rename replaces the list the host caches, exactly as typed.
+        assert!(main.set_drum_pad_name(5, "6"));
+        let names = main.note_names();
+        assert_eq!(
+            crate::midi_clip::note_name_override(41, &names),
+            Some("6"),
+            "a pad renamed to a number keeps just that number"
+        );
 
         std::fs::remove_file(&wav).ok();
     }

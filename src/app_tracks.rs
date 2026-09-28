@@ -2953,7 +2953,11 @@ mod undo_reuse_tests {
             assert_eq!(clap_handle(&app, idx).plugin_id, crate::BUNDLED_DRUMKIT_ID);
             assert!(Arc::ptr_eq(&app.tracks[idx].track, &track_handle));
             let names = app.tracks[idx].track.note_names_cached();
-            assert_eq!(names[2].name, stem, "round {round}: pad 3 keeps its sample");
+            assert_eq!(
+                crate::midi_clip::note_name_override(38, &names),
+                Some(stem.as_str()),
+                "round {round}: pad 3 keeps its sample"
+            );
             assert!(!app.tracks[idx].show_editor, "undo never opens an editor");
 
             app.redo();

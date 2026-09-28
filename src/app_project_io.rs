@@ -1580,7 +1580,11 @@ mod clap_state_project_tests {
             let dir = empty_dir("drumkit");
             let reopened = save_and_reopen(&mut app, &dir);
             let names = reopened.tracks[0].track.note_names_cached();
-            assert_eq!(names[2].name, stem, "pad 3 must still hold its sample");
+            assert_eq!(
+                crate::midi_clip::note_name_override(38, &names),
+                Some(stem.as_str()),
+                "pad 3 must still hold its sample"
+            );
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&wav).ok();
         });
@@ -1615,7 +1619,11 @@ mod clap_state_project_tests {
 
             let names = reopened.tracks[0].track.note_names_cached();
             let kept_stem = kept.file_stem().unwrap().to_string_lossy();
-            assert_eq!(names[0].name, kept_stem, "pad 1 still loads");
+            assert_eq!(
+                crate::midi_clip::note_name_override(36, &names),
+                Some(&*kept_stem),
+                "pad 1 still loads"
+            );
             let msg = reopened.status_message.as_deref().unwrap_or_default();
             assert!(
                 msg.contains(&format!(
