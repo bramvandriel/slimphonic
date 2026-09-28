@@ -2438,6 +2438,9 @@ struct ClapGui {
     /// The size actually applied last time (post-`adjust_size`), returned
     /// on a repeated identical request.
     last_applied_size: Option<(u32, u32)>,
+    /// The plugin was last told `show` (by `embed` or `show`), not `hide`:
+    /// the wrapper calls `show` every frame, the plugin hears it once.
+    visible: bool,
 }
 
 impl ClapGui {
@@ -2472,6 +2475,7 @@ impl ClapGui {
             resize_confirmed_unsupported: false,
             last_size: None,
             last_applied_size: None,
+            visible: false,
         }
     }
 
@@ -2533,15 +2537,17 @@ impl ClapGui {
             api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
             handle: x11_window,
         };
-        unsafe {
+        let embedded = unsafe {
             let gui = &*gui_ext;
             (gui.set_parent)(plugin_ptr, &window) && (gui.show)(plugin_ptr)
-        }
+        };
+        self.visible = embedded;
+        embedded
     }
 
     /// Re-shows a hidden GUI; idempotent, no-op if never created.
     fn show(&mut self, plugin_ptr: *const ClapPlugin) {
-        if !self.created {
+        if !self.created || self.visible {
             return;
         }
         if let Some(gui_ext) = self.gui_ext {
@@ -2550,12 +2556,13 @@ impl ClapGui {
                 let _ = (gui.show)(plugin_ptr);
             }
         }
+        self.visible = true;
     }
 
     /// Hides without releasing resources: reopening is a cheap `show`. A
     /// fast destroy+create cycle crashed Vital's EGL surface setup.
     fn hide(&mut self, plugin_ptr: *const ClapPlugin) {
-        if !self.created {
+        if !self.created || !self.visible {
             return;
         }
         if let Some(gui_ext) = self.gui_ext {
@@ -2564,6 +2571,7 @@ impl ClapGui {
                 let _ = (gui.hide)(plugin_ptr);
             }
         }
+        self.visible = false;
     }
 
     /// Tells the plugin its container size changed; returns the size
@@ -2643,6 +2651,7 @@ impl ClapGui {
         self.resize_confirmed_unsupported = false;
         self.last_size = None;
         self.last_applied_size = None;
+        self.visible = false;
     }
 }
 

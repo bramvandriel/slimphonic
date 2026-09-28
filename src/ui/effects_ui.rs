@@ -258,67 +258,39 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
     }
 }
 
-/// What a plugin wrapper needs to know about the main window.
-#[derive(Clone, Copy)]
-pub(crate) struct MainWindowView {
-    pub focused: bool,
-    /// Outer rect in the same global coordinates every viewport reports.
-    pub rect: Option<egui::Rect>,
-}
-
-struct CompanionState {
-    wrapper_focused: bool,
-    gui_has_focus: bool,
-    wrapper_moving: bool,
-    wrapper_pinned_on_top: bool,
-    main_focused: bool,
-    main_overlaps_wrapper: bool,
-}
-
-/// Whether a native plugin GUI's companion window may stay mapped. It's
-/// override-redirect, so the window manager never restacks it: while
-/// shown it floats above everything. That's right while its wrapper is
-/// in use, and wrong once another window is raised over the wrapper --
-/// another application, or this app's own main window clicked while it
-/// overlaps the wrapper (the GUI then floated over the main window with
-/// its own wrapper stuck underneath). A main window beside the wrapper
-/// leaves it visible, and a Browser drag's `AlwaysOnTop` wrapper stays
-/// above the main window.
-fn companion_may_show(s: CompanionState) -> bool {
-    s.wrapper_focused
-        || s.gui_has_focus
-        || s.wrapper_moving
-        || (s.main_focused && (s.wrapper_pinned_on_top || !s.main_overlaps_wrapper))
+/// A plugin wrapper viewport's builder: its title plus the app id that lets
+/// `EmbeddedPluginGui::try_dock` find its X11 window
+/// (`embedded_gui::wrapper_app_id`). Both wrappers start from this.
+fn plugin_wrapper_builder(
+    viewport_id: egui::ViewportId,
+    title: impl Into<String>,
+) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_app_id(crate::embedded_gui::wrapper_app_id(viewport_id))
 }
 
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to
 /// `draw_fallback`: the create/embed/resize-follow/destroy-cooldown
 /// dance shared by the instrument and effect wrappers. `embedded_gui`/
-/// `gui_hidden_since`/`last_wrapper_pos` are the caller's per-slot
-/// storage.
+/// `gui_hidden_since` are the caller's per-slot storage. Must run inside
+/// a viewport built by `plugin_wrapper_builder`.
+///
+/// Once docked (`EmbeddedPluginGui::try_dock`), the GUI is shown exactly
+/// while its wrapper is: the X server maps and unmaps it with the
+/// wrapper, so nothing here reacts to focus or window moves.
 ///
 /// `any_gui_destroyed_at`: a fast destroy-then-recreate crashed Vital's
 /// EGL surface setup (`abort()`), so a global cooldown follows any
 /// plugin's destroy; plugin libraries share process-wide driver state.
-///
-/// `main` plus this viewport's own focus decide whether the companion
-/// window may float above other windows (`companion_may_show`);
-/// `wrapper_pinned_on_top` is set while a Browser drag holds the wrapper
-/// at `AlwaysOnTop`; `last_wrapper_pos` detects a window drag, during
-/// which many window managers report the window as unfocused (the WM
-/// owns the pointer grab) and the GUI would otherwise go black for the
-/// whole drag.
 #[allow(clippy::too_many_arguments)]
 fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     active_tab_is_native: bool,
-    main: MainWindowView,
-    wrapper_pinned_on_top: bool,
     gui: &dyn PluginGuiAccess,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
     gui_hidden_since: &mut Option<f64>,
-    last_wrapper_pos: &mut Option<(f32, f32)>,
     any_gui_destroyed_at: Option<f64>,
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
@@ -394,115 +366,70 @@ fn draw_native_gui_or_fallback(
     }
 
     if let Some(win) = embedded_gui.as_mut() {
-        // Actively shown this frame: tell the plugin (idempotent) and
-        // clear the hidden-since timestamp.
+        // Actively shown this frame: tell the plugin (a no-op unless it
+        // was hidden) and clear the hidden-since timestamp.
         gui.gui_show();
         *gui_hidden_since = None;
 
-        // A moving window is in use regardless of the OS focus flag.
-        let current_pos = ctx
-            .input(|i| i.viewport().inner_rect)
-            .map(|r| (r.min.x, r.min.y));
-        let window_is_moving = matches!((last_wrapper_pos.as_ref(), current_pos.as_ref()), (Some(last), Some(current)) if last != current);
-        if let Some(pos) = current_pos {
-            *last_wrapper_pos = Some(pos);
+        // Docked before the first map, so the GUI never shows floating
+        // first; the lookup is by this viewport's unique app id.
+        let ppp = ctx.pixels_per_point();
+        let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
+
+        // Drain a plugin-initiated resize before computing this frame's
+        // target size, so `content_rect` reflects it next frame instead
+        // of fighting it.
+        if let Some((w, h)) = gui.gui_take_pending_resize() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                w as f32 / ppp,
+                h as f32 / ppp + WRAPPER_BAR_HEIGHT,
+            )));
         }
 
-        // Docked inside the wrapper's own X11 window, the GUI is stacked,
-        // moved and hidden with it by the X server, so none of the
-        // focus heuristics below apply: it stays visible while the wrapper
-        // is merely unfocused, and a drag can't make it flicker.
-        let ppp = ctx.pixels_per_point();
-        let docked = win.is_docked() || {
-            let (title, inner) =
-                ctx.input(|i| (i.viewport().title.clone(), i.viewport().inner_rect));
-            match (title, inner) {
-                (Some(title), Some(inner)) => win.try_dock(
-                    &title,
-                    (
-                        (inner.min.x * ppp).round() as i32,
-                        (inner.min.y * ppp).round() as i32,
-                    ),
-                ),
-                _ => false,
-            }
-        };
-        // `win.has_input_focus()`: X11 focus can sit inside the companion
-        // window's subtree without the wrapper reading as focused; without
-        // this the first click inside a plugin GUI unmapped it.
-        let may_show = docked
-            || companion_may_show(CompanionState {
-                wrapper_focused: ctx.input(|i| i.focused),
-                gui_has_focus: win.has_input_focus(),
-                wrapper_moving: window_is_moving,
-                wrapper_pinned_on_top,
-                main_focused: main.focused,
-                main_overlaps_wrapper: match (main.rect, ctx.input(|i| i.viewport().outer_rect)) {
-                    (Some(main_rect), Some(wrapper_rect)) => main_rect.intersects(wrapper_rect),
-                    // Unknown geometry: assume the worst, hide.
-                    _ => true,
-                },
-            });
-        if !may_show {
-            // An override-redirect window floats above every normal
-            // window -- the main window raised over the wrapper, or
-            // another application once the user switches away -- and
-            // the WM never restacks it; unmapping is the only fix. Lighter than
-            // `gui_hide`: the plugin isn't told, no reclaim timer starts,
-            // and `hide_for_focus_loss` keeps the reshow from stealing
-            // focus back (a flicker loop otherwise).
-            win.hide_for_focus_loss();
+        // Always try to follow the wrapper's content rect: the spec doesn't
+        // gate `set_size()` on resizability and Vital honors it anyway.
+        // Sync the companion window to the size the plugin actually
+        // applied (after `adjust_size`), not the requested one; the
+        // mismatch left it fighting the plugin's layout every frame.
+        // Clamped to the content rect either way. Both calls are no-ops
+        // while the size is unchanged, so a wrapper drag sends nothing.
+        let native_size = gui.gui_create();
+        let content_w = (content_rect.width() * ppp).round() as u32;
+        let content_h = (content_rect.height() * ppp).round() as u32;
+        let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
+        let (mut target_w, mut target_h) =
+            applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
+        target_w = target_w.min(content_w.max(1));
+        target_h = target_h.min(content_h.max(1));
+        // Docked, the companion sits inside the wrapper; floating, it
+        // tracks the wrapper's screen position.
+        let origin = if docked {
+            Some(egui::Pos2::ZERO)
         } else {
-            // Drain a plugin-initiated resize before computing this frame's
-            // target size, so `content_rect` reflects it next frame instead
-            // of fighting it.
-            if let Some((w, h)) = gui.gui_take_pending_resize() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                    w as f32 / ppp,
-                    h as f32 / ppp + WRAPPER_BAR_HEIGHT,
-                )));
-            }
-
-            // Always try to follow the wrapper's content rect: the spec doesn't
-            // gate `set_size()` on resizability and Vital honors it anyway.
-            // Sync the companion window to the size the plugin actually
-            // applied (after `adjust_size`), not the requested one; the
-            // mismatch left it fighting the plugin's layout every frame.
-            // Clamped to the content rect either way: a companion window is a
-            // separate top-level window nothing else clips.
-            let native_size = gui.gui_create();
-            if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
-                let content_w = (content_rect.width() * ppp).round() as u32;
-                let content_h = (content_rect.height() * ppp).round() as u32;
-                let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
-                let (mut target_w, mut target_h) =
-                    applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
-                target_w = target_w.min(content_w.max(1));
-                target_h = target_h.min(content_h.max(1));
-                // Docked, the companion is positioned inside the wrapper.
-                let origin = if docked { egui::Pos2::ZERO } else { inner.min };
-                let x = ((origin.x + content_rect.min.x) * ppp).round() as i32;
-                let y = ((origin.y + content_rect.min.y) * ppp).round() as i32;
-                win.sync_rect(x, y, target_w, target_h);
-                // The plugin didn't honor the resize and overflows: a visible
-                // hint rather than silently missing controls.
-                if applied_size.is_none() {
-                    if let Some(native) = native_size {
-                        if native.0 > content_w || native.1 > content_h {
-                            let msg = format!("{slot_label} needs at least {}x{} — enlarge this window to see all of it", native.0, native.1);
-                            egui::Area::new(egui::Id::new((
-                                "gui_overflow_hint",
-                                overflow_hint_salt,
-                            )))
-                            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
-                            .order(egui::Order::Foreground)
-                            .show(ctx, |ui| {
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.colored_label(theme::palette().status_error, msg);
-                                });
+            ctx.input(|i| i.viewport().inner_rect).map(|r| r.min)
+        };
+        if let Some(origin) = origin {
+            let x = ((origin.x + content_rect.min.x) * ppp).round() as i32;
+            let y = ((origin.y + content_rect.min.y) * ppp).round() as i32;
+            win.sync_rect(x, y, target_w, target_h);
+        }
+        // The plugin didn't honor the resize and overflows: a visible
+        // hint rather than silently missing controls.
+        if applied_size.is_none() {
+            if let Some(native) = native_size {
+                if native.0 > content_w || native.1 > content_h {
+                    let msg = format!(
+                        "{slot_label} needs at least {}x{} — enlarge this window to see all of it",
+                        native.0, native.1
+                    );
+                    egui::Area::new(egui::Id::new(("gui_overflow_hint", overflow_hint_salt)))
+                        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(6.0, -6.0))
+                        .order(egui::Order::Foreground)
+                        .show(ctx, |ui| {
+                            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                ui.colored_label(theme::palette().status_error, msg);
                             });
-                        }
-                    }
+                        });
                 }
             }
         }
@@ -1079,7 +1006,6 @@ fn draw_effect_editor_window(
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
-    main: MainWindowView,
     // `None` for a slot on Master's chain (no Routing tab there).
     owner_track_id: Option<u64>,
     track_picker: &[SidechainPick],
@@ -1121,9 +1047,8 @@ fn draw_effect_editor_window(
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let builder = egui::ViewportBuilder::default()
-        .with_title(slot.display_name.clone())
-        .with_inner_size(size);
+    let builder =
+        plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_inner_size(size);
     let mut close_requested = false;
     let mut space_toggled = false;
     let mut recorder_action = None;
@@ -1213,17 +1138,13 @@ fn draw_effect_editor_window(
             }
             let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
             let mut gui_hidden_since = slot.gui_hidden_since.lock_ignore_poison();
-            let mut last_wrapper_pos = slot.last_wrapper_pos.lock_ignore_poison();
             draw_native_gui_or_fallback(
                 ctx,
                 ui,
                 effective_tab == crate::WrapperTab::Native && gui_supported,
-                main,
-                false,
                 &access,
                 &mut embedded_gui,
                 &mut gui_hidden_since,
-                &mut last_wrapper_pos,
                 any_gui_destroyed_at,
                 viewport_id,
                 &slot.display_name,
@@ -2121,10 +2042,6 @@ impl SlimphonicApp {
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
-                    MainWindowView {
-                        focused: self.main_window_focused,
-                        rect: self.main_window_rect,
-                    },
                     Some(track.id),
                     &track_picker,
                 );
@@ -2147,10 +2064,6 @@ impl SlimphonicApp {
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
-                    MainWindowView {
-                        focused: self.main_window_focused,
-                        rect: self.main_window_rect,
-                    },
                     None,
                     &track_picker,
                 );
@@ -2416,11 +2329,11 @@ impl SlimphonicApp {
             };
             // `with_drag_and_drop(true)`: off by default per viewport, needed
             // for the Drum Kit's pad drag-and-drop.
-            let mut builder = egui::ViewportBuilder::default()
-                .with_title(format!("{} — {}", track.name, slot_label))
-                .with_inner_size(default_size)
-                .with_visible(editor_visible_now)
-                .with_drag_and_drop(true);
+            let mut builder =
+                plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
+                    .with_inner_size(default_size)
+                    .with_visible(editor_visible_now)
+                    .with_drag_and_drop(true);
             // The comment above always said "only the initial position",
             // but nothing actually enforced that: this ran (and set
             // `with_position`) on *every* frame the editor was open, not
@@ -2459,10 +2372,6 @@ impl SlimphonicApp {
             }
 
             let main_window_focused = self.main_window_focused;
-            let main_view = MainWindowView {
-                focused: self.main_window_focused,
-                rect: self.main_window_rect,
-            };
             // The editor window's own parameter undo, over the panel it
             // draws (never a plugin's own native GUI: that has its own).
             let controls: &[effects::EffectControl] = match &track.slot {
@@ -2483,7 +2392,6 @@ impl SlimphonicApp {
             let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
             let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
             let gui_hidden_since = &mut track.gui_hidden_since;
-            let last_wrapper_pos = &mut track.last_wrapper_pos;
             // The engine's handle, named apart from the GUI-side `track`.
             let track_handle = &track.track;
             let mut close_requested = false;
@@ -2756,12 +2664,9 @@ impl SlimphonicApp {
                                     ctx,
                                     ui,
                                     effective_tab == crate::WrapperTab::Native && gui_supported,
-                                    main_view,
-                                    level == egui::WindowLevel::AlwaysOnTop,
                                     &access,
                                     embedded_gui,
                                     gui_hidden_since,
-                                    last_wrapper_pos,
                                     any_gui_destroyed_at,
                                     viewport_id,
                                     &slot_label,
@@ -2794,12 +2699,9 @@ impl SlimphonicApp {
                                     ctx,
                                     ui,
                                     effective_tab == crate::WrapperTab::Native && gui_supported,
-                                    main_view,
-                                    level == egui::WindowLevel::AlwaysOnTop,
                                     &access,
                                     embedded_gui,
                                     gui_hidden_since,
-                                    last_wrapper_pos,
                                     any_gui_destroyed_at,
                                     viewport_id,
                                     &slot_label,
@@ -2947,76 +2849,9 @@ impl SlimphonicApp {
     }
 }
 
-#[cfg(test)]
-mod companion_visibility_tests {
-    use super::*;
-
-    fn state() -> CompanionState {
-        CompanionState {
-            wrapper_focused: false,
-            gui_has_focus: false,
-            wrapper_moving: false,
-            wrapper_pinned_on_top: false,
-            main_focused: false,
-            main_overlaps_wrapper: false,
-        }
-    }
-
-    /// The reported bug: clicking the main window over the wrapper must
-    /// hide the plugin GUI, not leave it floating above the main window.
-    #[test]
-    fn main_window_raised_over_the_wrapper_hides_the_gui() {
-        let s = CompanionState {
-            main_focused: true,
-            main_overlaps_wrapper: true,
-            ..state()
-        };
-        assert!(!companion_may_show(s));
-    }
-
-    #[test]
-    fn main_window_beside_the_wrapper_keeps_the_gui() {
-        let s = CompanionState {
-            main_focused: true,
-            ..state()
-        };
-        assert!(companion_may_show(s));
-    }
-
-    /// A Browser drag pins the wrapper above the main window, so its GUI
-    /// must stay up to receive the drop.
-    #[test]
-    fn a_wrapper_pinned_on_top_keeps_the_gui_over_the_main_window() {
-        let s = CompanionState {
-            main_focused: true,
-            main_overlaps_wrapper: true,
-            wrapper_pinned_on_top: true,
-            ..state()
-        };
-        assert!(companion_may_show(s));
-    }
-
-    #[test]
-    fn another_application_focused_hides_the_gui_and_the_wrapper_or_gui_shows_it() {
-        assert!(!companion_may_show(state()));
-        for s in [
-            CompanionState {
-                wrapper_focused: true,
-                ..state()
-            },
-            CompanionState {
-                gui_has_focus: true,
-                ..state()
-            },
-            CompanionState {
-                wrapper_moving: true,
-                ..state()
-            },
-        ] {
-            assert!(companion_may_show(s));
-        }
-    }
-}
+#[cfg(all(test, target_os = "linux"))]
+#[path = "native_gui_live_tests.rs"]
+mod native_gui_live_tests;
 
 #[cfg(test)]
 mod sidechain_candidate_tests {

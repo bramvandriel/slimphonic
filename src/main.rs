@@ -717,9 +717,6 @@ struct Track {
     /// When the GUI was soft-hidden; `destroy_long_hidden_editors`
     /// reclaims it after a while.
     gui_hidden_since: Option<f64>,
-    /// The wrapper window's last position, to tell a window drag from
-    /// switching away.
-    last_wrapper_pos: Option<(f32, f32)>,
     /// VU-meter ballistics for the mixer strip's Pan (left channel) and
     /// Gain (right channel) knobs -- independent so one channel's decay
     /// never drags the other's reading down with it.
@@ -792,7 +789,6 @@ impl Track {
             wrapper_keyboard_held_notes: Default::default(),
             param_undo: Default::default(),
             gui_hidden_since: None,
-            last_wrapper_pos: None,
             vu_peak_hold_l: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
@@ -955,14 +951,11 @@ struct SlimphonicApp {
     retired_tracks: Vec<Track>,
     /// `ctx.input(|i| i.time)`, cached at the top of `update`.
     ui_time: f64,
-    /// Whether the main window has OS focus (one frame behind). An
-    /// embedded plugin window is `override_redirect` and floats above
-    /// everything, so it must stop asserting itself once the user
-    /// switches away.
+    /// Whether the main window has OS focus (one frame behind): a plugin
+    /// wrapper's computer-keyboard grab lets go once the user switches to
+    /// another application, and a Browser drag pins wrappers on top only
+    /// while this app is in front.
     main_window_focused: bool,
-    /// The main window's outer rect, for telling whether it covers a
-    /// plugin wrapper (`ui::effects_ui::MainWindowView`).
-    main_window_rect: Option<egui::Rect>,
     /// The piano roll's standalone clip audition, if running (see
     /// `step_clip_preview`).
     clip_preview: Option<ClipPreview>,
@@ -1246,7 +1239,6 @@ impl SlimphonicApp {
             retired_tracks: Vec::new(),
             ui_time: 0.0,
             main_window_focused: true,
-            main_window_rect: None,
             clip_preview: None,
             piano_keys_held: std::collections::HashMap::new(),
             any_gui_destroyed_at: None,
@@ -1501,7 +1493,6 @@ impl eframe::App for SlimphonicApp {
         self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
-        self.main_window_rect = ctx.input(|i| i.viewport().outer_rect);
         self.step_clip_preview(ctx);
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();

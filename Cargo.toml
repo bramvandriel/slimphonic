@@ -59,6 +59,12 @@ libpulse-simple-binding = "2.29"
 [dev-dependencies]
 clap_test_host = { path = "crates/clap_test_host" }
 
+# The live native-GUI test (src/ui/native_gui_live_tests.rs) runs eframe
+# off the main thread, which needs winit's X11 `with_any_thread`; the
+# same winit eframe already builds, not a new one.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+
 [profile.release]
 opt-level = 2
 lto = true

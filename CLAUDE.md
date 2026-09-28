@@ -62,10 +62,14 @@ instead of SDK crates) exist specifically to keep that true.
     special-cased Rust DSP. Implements notes, per-parameter automation,
     raw MIDI CC/pitch-bend passthrough, `clap.gui` (embedded via
     `embedded_gui.rs`'s own X11 companion window, reparented into the
-    wrapper viewport's X11 window once it is found through
-    `_NET_CLIENT_LIST`, so it stacks, moves and hides with the wrapper
-    whatever has focus; `SLIMPHONIC_FLOATING_PLUGIN_GUI=1` keeps the old
-    floating, focus-gated companion — see that module's doc comment),
+    wrapper viewport's X11 window on its first frame, found by the
+    unique WM_CLASS every wrapper gets (`embedded_gui::wrapper_app_id`
+    via `with_app_id`; a title can't work, winit's X11 `title()` is
+    always empty). Docked, the wrapper's visibility alone shows and
+    hides the GUI, whatever has focus; a failed dock is logged and
+    floats. `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
+    `#[ignore]`d `native_gui_live` test checks it all with Vital on the
+    real display — see that module's doc comment),
     `clap.timer-
     support`, and `clap.state` (used by the bundled Sampler to persist
     which sample it's playing).
