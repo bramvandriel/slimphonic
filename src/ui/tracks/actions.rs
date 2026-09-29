@@ -11,8 +11,8 @@ use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::ui::TimelineView;
 use crate::{
-    instrument_viewport_id, snap_beat, AnyPluginInfo, ArmState, ClipKind, ClipRef, DragPayload,
-    InstrumentKind, InstrumentSlot, SampleClipInstance, SlimphonicApp,
+    snap_beat, AnyPluginInfo, ArmState, ClipKind, ClipRef, DragPayload, InstrumentKind,
+    InstrumentSlot, SampleClipInstance, SlimphonicApp,
 };
 
 #[derive(Default)]
@@ -376,7 +376,7 @@ impl SlimphonicApp {
             }
             if let Some(c) = self.tracks.get(idx) {
                 if !matches!(c.slot, InstrumentSlot::Empty) {
-                    focus_viewport = Some(instrument_viewport_id(c.id));
+                    focus_viewport = Some(c.editor_viewport_id());
                 }
             }
         }

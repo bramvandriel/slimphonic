@@ -75,9 +75,9 @@ pub struct TrackHandle {
     /// it, as a percentage of the block's real-time budget.
     pub(super) instrument_cpu_load: AtomicF32,
     /// Whether the instrument implements a native GUI, cached after the
-    /// first check: a transient `try_lock` miss used to read as "no GUI"
-    /// and hide an embedded window for a frame.
-    pub(super) gui_supported_cache: std::sync::OnceLock<bool>,
+    /// first check (VST3 answers by creating a view). Reset by
+    /// `set_instrument`: the answer belongs to one plugin, not the track.
+    pub(super) gui_supported_cache: crate::plugin_gui::GuiSupportedCache,
     /// The instrument's main-thread half (`plugin_gui::NativeGui`; a CLAP
     /// `ClapMainThread` or a VST3 `Vst3Gui`), behind its own mutex so GUI
     /// upkeep and state saves never contend with `process()`. Replaced
@@ -207,7 +207,7 @@ impl TrackHandle {
                 MAX_COMPENSATION_SAMPLES + 8,
             )),
             instrument_cpu_load: AtomicF32::new(0.0),
-            gui_supported_cache: std::sync::OnceLock::new(),
+            gui_supported_cache: Default::default(),
             native_gui: Mutex::new(None),
             live_events: crate::live_events::LiveEventQueue::new(),
             readouts: Mutex::new(Arc::new(Default::default())),
@@ -424,7 +424,13 @@ impl TrackHandle {
         // Before the instrument is published, so compensation never sees it
         // with the old instrument's latency for longer than one block.
         self.instrument_latency.store(latency, Ordering::Relaxed);
-        let old_gui = std::mem::replace(&mut *self.native_gui.lock_ignore_poison(), native_gui);
+        let old_gui = {
+            let mut guard = self.native_gui.lock_ignore_poison();
+            // Under the same lock as the swap: the old plugin's answer
+            // (a GUI-less Triadic Synth's "no") never describes the new one.
+            self.gui_supported_cache.reset();
+            std::mem::replace(&mut *guard, native_gui)
+        };
         let old_instrument = {
             let mut guard = self.instrument.lock_structural();
             // Holding `instrument`, this thread is the queue's consumer —
@@ -734,7 +740,7 @@ impl TrackHandle {
     }
 
     /// See `gui_supported_cache`'s own field doc comment.
-    pub fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
+    pub fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache {
         &self.gui_supported_cache
     }
 

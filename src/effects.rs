@@ -408,7 +408,7 @@ pub struct EffectSlot {
     /// Whether the plugin implements `clap.gui` x11 embedding, cached after
     /// the first check: a transient `try_lock` miss used to read as "no
     /// GUI" and hide a native window for a frame (Vital flickered).
-    pub gui_supported_cache: std::sync::OnceLock<bool>,
+    pub gui_supported_cache: crate::plugin_gui::GuiSupportedCache,
     /// Meter/recorder values the audio thread publishes after each
     /// `process()` — the GUI reads these instead of locking `processor`
     /// every frame (see `plugin_readouts`).
@@ -496,7 +496,7 @@ impl EffectSlot {
             cpu_load: AtomicF32::new(0.0),
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
             sidechain_source_cleared: AtomicBool::new(false),
-            gui_supported_cache: std::sync::OnceLock::new(),
+            gui_supported_cache: Default::default(),
             readouts,
             has_sidechain_port,
             preset_load_supported,

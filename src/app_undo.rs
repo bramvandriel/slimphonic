@@ -278,14 +278,12 @@ impl SlimphonicApp {
                     } else {
                         stash_outgoing(cs.id, self.capture_instrument_state(&track));
                         // Plugin GUI first, then its companion window
-                        // (`Track::close_editor`); the swap never leaves an
+                        // (`Track::reset_editor_for_new_instrument`); the swap never leaves an
                         // editor open on a plugin nobody picked.
-                        if track.embedded_gui.is_some() {
+                        if track.reset_editor_for_new_instrument() {
                             self.any_gui_destroyed_at = Some(self.ui_time);
                         }
-                        track.close_editor();
-                        track.wrapper_tab = None;
-                        track.loaded_sample_id = None;
+                        track.show_editor = false;
                         track.track.set_instrument(None);
                         track.slot = InstrumentSlot::Empty;
                         if !matches!(cs.slot, SlotSnap::Empty) {

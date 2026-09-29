@@ -77,6 +77,41 @@ pub(crate) trait NativeGui: Send {
     }
 }
 
+/// `NativeGui::supported`, asked once per plugin and remembered. Resettable
+/// (unlike a `OnceLock`) because a track's instrument slot outlives its
+/// plugin: `TrackHandle::set_instrument` forgets the answer, so a swap from
+/// a GUI-less instrument to one with a GUI (or back) is asked afresh.
+/// GUI-thread only in practice; atomic so it can sit in a shared handle.
+#[derive(Default)]
+pub(crate) struct GuiSupportedCache(std::sync::atomic::AtomicU8);
+
+impl GuiSupportedCache {
+    const UNKNOWN: u8 = 0;
+    const NO: u8 = 1;
+    const YES: u8 = 2;
+
+    /// The remembered answer, else `ask()`'s, remembered.
+    pub(crate) fn get_or_init(&self, ask: impl FnOnce() -> bool) -> bool {
+        use std::sync::atomic::Ordering;
+        match self.0.load(Ordering::Relaxed) {
+            Self::NO => false,
+            Self::YES => true,
+            _ => {
+                let supported = ask();
+                let v = if supported { Self::YES } else { Self::NO };
+                self.0.store(v, Ordering::Relaxed);
+                supported
+            }
+        }
+    }
+
+    /// Forgets the answer; the next `get_or_init` asks again.
+    pub(crate) fn reset(&self) {
+        self.0
+            .store(Self::UNKNOWN, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// What kind of channel a plugin is on, for `NativeGui::set_track_info`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackRole {

@@ -20,7 +20,7 @@ use x11rb::protocol::Event;
 
 struct TestOwner {
     instrument: Mutex<Box<dyn Instrument>>,
-    supported: std::sync::OnceLock<bool>,
+    supported: crate::plugin_gui::GuiSupportedCache,
 }
 
 impl NativeGuiOwner for TestOwner {
@@ -35,7 +35,7 @@ impl NativeGuiOwner for TestOwner {
             .main_thread_mut()?;
         Some(f(main))
     }
-    fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
+    fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache {
         &self.supported
     }
 }
@@ -409,7 +409,7 @@ fn native_gui_live_docks_and_stays_visible() {
     let app = LiveApp {
         owner: TestOwner {
             instrument: Mutex::new(instrument),
-            supported: std::sync::OnceLock::new(),
+            supported: Default::default(),
         },
         embedded: None,
         hidden_since: None,
@@ -440,6 +440,210 @@ fn native_gui_live_docks_and_stays_visible() {
     };
     eframe::run_native(
         "slimphonic-live-test",
+        options,
+        Box::new(|_| Ok(Box::new(app))),
+    )
+    .expect("eframe runs");
+    let failures = failures.lock_ignore_poison();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The real instrument editor (`SlimphonicApp::draw_instrument_windows`)
+/// through a swap, as a plugin drop does it (`change_instrument_to_clap_
+/// plugin`): Triadic Synth with its editor open, then Vital (its own GUI
+/// docks and shows), then Surge XT (same), then back to the Triadic Synth
+/// (our panel, nothing embedded). Run alone (one event loop per process):
+/// `cargo test instrument_swap_live -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn instrument_swap_live_gives_each_plugin_its_own_view() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let vital = home.join(".clap/Vital.clap");
+    let surge = std::path::PathBuf::from("/usr/lib/clap/Surge XT.clap");
+    if !vital.exists() {
+        eprintln!("skipping: Vital not installed in ~/.clap");
+        return;
+    }
+    let mut steps: Vec<std::path::PathBuf> = vec![vital];
+    if surge.exists() {
+        steps.push(surge);
+    } else {
+        eprintln!("Surge XT not installed: that step is skipped");
+    }
+    let (conn, screen) = x11rb::connect(None).expect("X server");
+    let root = conn.setup().roots[screen].root;
+    let failures = std::sync::Arc::new(Mutex::new(Vec::new()));
+
+    struct SwapApp {
+        app: Option<SlimphonicApp>,
+        probe: Probe,
+        frame: u32,
+        /// The step running: `steps[step]` is loaded; `steps.len()` is the
+        /// return to the Triadic Synth.
+        step: usize,
+        step_start: u32,
+        steps: Vec<std::path::PathBuf>,
+        failures: std::sync::Arc<Mutex<Vec<String>>>,
+        done: bool,
+    }
+
+    impl SwapApp {
+        fn fail(&self, msg: String) {
+            eprintln!("[live] FAIL {msg}");
+            self.failures.lock_ignore_poison().push(msg);
+        }
+        fn swap_to(&mut self, path: &std::path::Path) {
+            let app = self.app.as_mut().unwrap();
+            let info = plugins_in_file(path)
+                .into_iter()
+                .find(|i| i.is_instrument)
+                .expect("an instrument");
+            eprintln!("[live] frame {}: swap to {}", self.frame, info.name);
+            app.change_instrument_to_clap_plugin(0, &info.path, &info.plugin_id, &info.name);
+            self.step_start = self.frame;
+        }
+    }
+
+    /// Frames a new native GUI gets (past the 0.5 s recreate cooldown) to
+    /// dock and show.
+    const SWAP_FRAMES: u32 = 150;
+
+    impl eframe::App for SwapApp {
+        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+            self.frame += 1;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("Slimphonic instrument swap live test");
+            });
+            if self.done {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if self.app.is_none() {
+                let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+                app.add_track_with_clap_plugin(
+                    std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+                    crate::BUNDLED_TRIADIC_SYNTH_ID,
+                    "Slim Triadic Synth",
+                );
+                self.app = Some(app);
+                self.step_start = self.frame;
+            }
+            {
+                let app = self.app.as_mut().unwrap();
+                app.ui_time = ctx.input(|i| i.time);
+                app.draw_instrument_windows(ctx);
+            }
+            let since = self.frame - self.step_start;
+            let app = self.app.as_ref().unwrap();
+            let track = &app.tracks[0];
+            let view = instrument_editor_view(track);
+            let companion = track.embedded_gui.as_ref().map(|w| w.window_id() as u32);
+            let seen = companion.map(|id| self.probe.seen(id));
+            if self.frame == 1 || since == 0 {
+                eprintln!("[live] frame {}: view {view:?}", self.frame);
+            }
+            // `step` 0 is the Triadic Synth before any swap; past the last
+            // third-party step it is the Triadic Synth again.
+            let on_triadic = self.step == 0 || self.step > self.steps.len();
+            if on_triadic {
+                if companion.is_some() {
+                    self.fail(format!(
+                        "frame {}: Triadic Synth has a companion",
+                        self.frame
+                    ));
+                }
+                if view.bundled_kind != Some(BundledInstrumentKind::TriadicSynth)
+                    || view.effective_tab != crate::WrapperTab::Native
+                {
+                    self.fail(format!("frame {}: Triadic view {view:?}", self.frame));
+                }
+            }
+            if self.step == 0 {
+                if since >= 30 {
+                    self.step = 1;
+                    let path = self.steps[0].clone();
+                    self.swap_to(&path);
+                }
+            } else if self.step <= self.steps.len() {
+                if !view.gui_supported || view.effective_tab != crate::WrapperTab::Native {
+                    self.fail(format!("step {}: view {view:?}", self.step));
+                    self.done = true;
+                } else if seen == Some(DOCKED_AND_VIEWABLE) && since >= 20 {
+                    eprintln!(
+                        "[live] step {}: docked and viewable {since} frames after the swap",
+                        self.step
+                    );
+                    self.step += 1;
+                    if self.step <= self.steps.len() {
+                        let path = self.steps[self.step - 1].clone();
+                        self.swap_to(&path);
+                    } else {
+                        let app = self.app.as_mut().unwrap();
+                        eprintln!("[live] frame {}: swap back to Triadic Synth", self.frame);
+                        app.change_instrument_to_clap_plugin(
+                            0,
+                            std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+                            crate::BUNDLED_TRIADIC_SYNTH_ID,
+                            "Slim Triadic Synth",
+                        );
+                        self.step_start = self.frame;
+                        self.step += 1;
+                    }
+                } else if since >= SWAP_FRAMES {
+                    self.fail(format!(
+                        "step {}: not docked+viewable {SWAP_FRAMES} frames after the swap: {seen:?}",
+                        self.step
+                    ));
+                    self.done = true;
+                }
+            } else if since >= 30 {
+                eprintln!(
+                    "[live] frame {}: back on Triadic Synth, view {view:?}",
+                    self.frame
+                );
+                self.done = true;
+            }
+            if self.done {
+                // Plugin GUI before its X window, as on app exit.
+                self.app.as_mut().unwrap().graceful_shutdown_plugins();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    let app = SwapApp {
+        app: None,
+        probe: Probe {
+            conn,
+            root,
+            watched: None,
+            unmaps: 0,
+            maps: 0,
+        },
+        frame: 0,
+        step: 0,
+        step_start: 0,
+        steps,
+        failures: failures.clone(),
+        done: false,
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Slimphonic swap live test")
+            .with_inner_size([500.0, 300.0])
+            .with_position([100.0, 100.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "slimphonic-swap-live-test",
         options,
         Box::new(|_| Ok(Box::new(app))),
     )

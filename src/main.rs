@@ -541,8 +541,10 @@ enum InstrumentSlot {
     Vst3(Arc<Vst3InstrumentHandle>),
 }
 
-fn instrument_viewport_id(track_id: u64) -> egui::ViewportId {
-    egui::ViewportId::from_hash_of(("instrument_editor", track_id))
+/// A track's instrument editor viewport; `editor_generation` changes with
+/// every instrument swap (`Track::reset_editor_for_new_instrument`).
+fn instrument_viewport_id(track_id: u64, editor_generation: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("instrument_editor", track_id, editor_generation))
 }
 
 fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
@@ -717,6 +719,10 @@ struct Track {
     /// When the GUI was soft-hidden; `destroy_long_hidden_editors`
     /// reclaims it after a while.
     gui_hidden_since: Option<f64>,
+    /// Bumped on every instrument swap, so the new instrument's editor is
+    /// a fresh viewport (`instrument_viewport_id`): opened at its own size,
+    /// with its own app id for docking, never the old plugin's window.
+    editor_generation: u64,
     /// VU-meter ballistics for the mixer strip's Pan (left channel) and
     /// Gain (right channel) knobs -- independent so one channel's decay
     /// never drags the other's reading down with it.
@@ -789,6 +795,7 @@ impl Track {
             wrapper_keyboard_held_notes: Default::default(),
             param_undo: Default::default(),
             gui_hidden_since: None,
+            editor_generation: 0,
             vu_peak_hold_l: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
@@ -827,6 +834,37 @@ impl Track {
         self.gui_hidden_since = None;
     }
 
+    /// Forgets everything the instrument editor knew about the outgoing
+    /// plugin; every instrument swap calls this before the new one (or
+    /// none) goes in. The plugin's native GUI is destroyed before its
+    /// companion window (X11 destroys a window's children with it, and
+    /// Vital crashed with `BadWindow` when its window vanished first). The
+    /// view choice (`wrapper_tab`) and the plugin-specific caches start
+    /// over, so the new plugin gets its own default view: native GUI if it
+    /// has one, our panel if bundled, Generic otherwise. `show_editor` is
+    /// the caller's call. Returns whether a live GUI was torn down (the
+    /// caller starts the recreate cooldown, `any_gui_destroyed_at`).
+    fn reset_editor_for_new_instrument(&mut self) -> bool {
+        self.track.with_native_gui_mut(|gui| gui.destroy());
+        let destroyed = self.embedded_gui.take().is_some();
+        self.gui_hidden_since = None;
+        self.wrapper_tab = None;
+        self.wrapper_keys_to_daw = true;
+        self.wrapper_keyboard_held_notes = Default::default();
+        self.test_note_held = false;
+        self.sampler_waveform_cache = Default::default();
+        self.param_undo = Default::default();
+        // The new instrument has none of the library samples loaded.
+        self.loaded_sample_id = None;
+        self.editor_generation += 1;
+        destroyed
+    }
+
+    /// This track's instrument editor viewport, for its current instrument.
+    fn editor_viewport_id(&self) -> egui::ViewportId {
+        instrument_viewport_id(self.id, self.editor_generation)
+    }
+
     /// Closes the editor window without destroying the native GUI, so
     /// reopening is a re-show. A fast destroy+create cycle crashed Vital's
     /// EGL surface setup; `destroy_long_hidden_editors` reclaims a GUI
@@ -844,7 +882,7 @@ impl Track {
 }
 
 /// The instrument editor wrapper window's two tabs — see `Track::wrapper_tab`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WrapperTab {
     /// The plugin's own native GUI, embedded via `clap.gui`.
     Native,

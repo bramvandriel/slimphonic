@@ -19,8 +19,8 @@ use super::widgets::{
 use crate::clap_host::ClapMenuItem;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
-    blend_color, effects, instrument_viewport_id, name_color, parameters, theme, truncate_label,
-    AnyPluginInfo, ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
+    blend_color, effects, name_color, parameters, theme, truncate_label, AnyPluginInfo,
+    ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
     Vst3InstrumentHandle,
 };
 
@@ -181,7 +181,7 @@ trait NativeGuiOwner {
         f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
     ) -> Option<R>;
     /// Whether the plugin can embed a GUI, cached after the first check.
-    fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool>;
+    fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache;
 }
 
 impl NativeGuiOwner for crate::audio::TrackHandle {
@@ -191,7 +191,7 @@ impl NativeGuiOwner for crate::audio::TrackHandle {
     ) -> Option<R> {
         self.with_native_gui_mut(f)
     }
-    fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
+    fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache {
         crate::audio::TrackHandle::gui_supported_cache(self)
     }
 }
@@ -203,7 +203,7 @@ impl NativeGuiOwner for effects::EffectSlot {
     ) -> Option<R> {
         self.with_native_gui_mut(f)
     }
-    fn gui_supported_cache(&self) -> &std::sync::OnceLock<bool> {
+    fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache {
         &self.gui_supported_cache
     }
 }
@@ -215,7 +215,7 @@ struct NativeGuiAccess<'a, O: NativeGuiOwner>(&'a O);
 impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
     // Cached: a plugin's GUI support never changes after the first check.
     fn gui_supported(&self) -> bool {
-        *self.0.gui_supported_cache().get_or_init(|| {
+        self.0.gui_supported_cache().get_or_init(|| {
             self.0
                 .with_native_gui(|gui| gui.supported())
                 .unwrap_or(false)
@@ -530,7 +530,7 @@ pub(crate) struct AppDrag<'a> {
 /// four separate copies of the identical check, meaning a fourth
 /// bundled dedicated-panel instrument would have needed updating in
 /// several places to stay in sync.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BundledInstrumentKind {
     TriadicSynth,
     Sampler,
@@ -1802,6 +1802,49 @@ pub(crate) fn effects_pane_height(ctx: &egui::Context) -> f32 {
         + HORIZONTAL_SCROLLBAR_ROOM
 }
 
+/// What an instrument editor shows for its track's current plugin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InstrumentEditorView {
+    /// The plugin embeds a native GUI (`clap.gui`, VST3 `IPlugView`).
+    pub gui_supported: bool,
+    /// One of our bundled instruments, drawn with its own panel.
+    pub bundled_kind: Option<BundledInstrumentKind>,
+    /// The tab showing: the user's pick, else Native (the plugin's GUI, or
+    /// our panel for a bundled one) when there is one, else Generic.
+    pub effective_tab: crate::WrapperTab,
+}
+
+/// `InstrumentEditorView` for `track`. `gui_supported` is asked of the
+/// current plugin once and cached until its next swap
+/// (`TrackHandle::set_instrument`).
+pub(crate) fn instrument_editor_view(track: &crate::Track) -> InstrumentEditorView {
+    let gui_supported = track.track.gui_supported_cache().get_or_init(|| {
+        track
+            .track
+            .with_native_gui_mut(|gui| gui.supported())
+            .unwrap_or(false)
+    });
+    // Real native embedding or one of our own bundled instruments'
+    // dedicated panel: either way the wrapper offers a real two-tab choice
+    // (`BundledInstrumentKind`). Only `gui_supported` governs sizing and
+    // embedding; a dedicated panel is drawn in-process, never embedded.
+    let bundled_kind = match &track.slot {
+        InstrumentSlot::Clap(handle) => BundledInstrumentKind::from_plugin_id(&handle.plugin_id),
+        InstrumentSlot::Vst3(_) | InstrumentSlot::Empty => None,
+    };
+    let has_preferred_view = gui_supported || bundled_kind.is_some();
+    let effective_tab = track.wrapper_tab.unwrap_or(if has_preferred_view {
+        crate::WrapperTab::Native
+    } else {
+        crate::WrapperTab::Generic
+    });
+    InstrumentEditorView {
+        gui_supported,
+        bundled_kind,
+        effective_tab,
+    }
+}
+
 impl SlimphonicApp {
     fn draw_bottom_panel_inner(&mut self, ctx: &egui::Context) {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
@@ -2265,7 +2308,7 @@ impl SlimphonicApp {
             // against a mid-teardown wrapper produced a `BadWindow` panic.
             // The wrapper closes only once `embedded_gui` is `None` too.
             let editor_visible_now = track.show_editor;
-            let viewport_id = instrument_viewport_id(track.id);
+            let viewport_id = track.editor_viewport_id();
             let visible_sent_id = egui::Id::new("instrument_window_visible_sent").with(viewport_id);
             if !editor_visible_now && track.embedded_gui.is_none() {
                 // The viewport closes; a new one starts from its builder.
@@ -2287,32 +2330,12 @@ impl SlimphonicApp {
             };
             // Checked up front (cached) so the default size and tab strip
             // can be decided before the viewport opens.
-            let gui_supported = *track.track.gui_supported_cache().get_or_init(|| {
-                track
-                    .track
-                    .with_native_gui_mut(|gui| gui.supported())
-                    .unwrap_or(false)
-            });
-            // Real `clap.gui` embedding (`gui_supported`) or one of our
-            // own bundled instruments' dedicated panel -- either way,
-            // the wrapper offers a real two-tab choice; see
-            // `BundledInstrumentKind`'s own doc comment. Only `gui_
-            // supported` itself (not this) governs `native_size_hint`/
-            // `default_size` below or `draw_native_gui_or_fallback`'s
-            // embedding attempt further down -- a dedicated panel is
-            // drawn in-process, never embedded.
-            let bundled_kind = match &track.slot {
-                InstrumentSlot::Clap(handle) => {
-                    BundledInstrumentKind::from_plugin_id(&handle.plugin_id)
-                }
-                InstrumentSlot::Vst3(_) | InstrumentSlot::Empty => None,
-            };
+            let InstrumentEditorView {
+                gui_supported,
+                bundled_kind,
+                effective_tab,
+            } = instrument_editor_view(track);
             let has_preferred_view = gui_supported || bundled_kind.is_some();
-            let effective_tab = track.wrapper_tab.unwrap_or(if has_preferred_view {
-                crate::WrapperTab::Native
-            } else {
-                crate::WrapperTab::Generic
-            });
 
             let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
             // `gui_create` takes no window handle, so it can run before
@@ -2411,8 +2434,16 @@ impl SlimphonicApp {
             let already_positioned = ctx
                 .memory(|m| m.data.get_temp::<bool>(positioned_once_id))
                 .unwrap_or(false);
+            // Where this track's previous editor window last was (the
+            // viewport is new after an instrument swap), so a swap
+            // doesn't move the window.
+            let last_pos_id = egui::Id::new("instrument_editor_last_pos").with(track.id);
+            let last_pos = ctx.memory(|m| m.data.get_temp::<egui::Pos2>(last_pos_id));
             if !already_positioned {
-                if let Some(main_rect) = main_window_rect {
+                if let Some(pos) = last_pos {
+                    builder = builder.with_position(pos);
+                    ctx.memory_mut(|m| m.data.insert_temp(positioned_once_id, true));
+                } else if let Some(main_rect) = main_window_rect {
                     let cascade = egui::vec2(
                         (track_index % 6) as f32 * 24.0,
                         (track_index % 6) as f32 * 24.0,
@@ -2485,6 +2516,11 @@ impl SlimphonicApp {
                 if !editor_visible_now {
                     // Hidden but alive: nothing else to do this frame.
                     return;
+                }
+                if let Some(pos) = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min) {
+                    if last_pos != Some(pos) {
+                        ctx.memory_mut(|m| m.data.insert_temp(last_pos_id, pos));
+                    }
                 }
                 // Re-evaluated from *this* viewport's own frame, not the
                 // root window's: if the main window goes idle (loses
