@@ -17,13 +17,17 @@ use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
 #[cfg(test)]
 use eframe::egui;
 
-/// Round-robin parameter polls per frame (`poll_plugin_params`): the
-/// idle budget keeps a 39-parameter EQ fully refreshed in well under a
-/// second; the playing one keeps the GUI thread's time in third-party
-/// `get_value` small, and a VST3 plugin's adoption still `try_lock`s its
-/// processor.
-const PARAM_POLL_BUDGET_IDLE: usize = 8;
+/// Round-robin parameter polls per share (`poll_plugin_params`), one
+/// share per `PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS`: the idle budget keeps
+/// a 39-parameter EQ fully refreshed in about a quarter second; the
+/// playing one keeps the GUI thread's time in third-party `get_value`
+/// small, and a VST3 plugin's adoption still `try_lock`s its processor.
+pub(crate) const PARAM_POLL_BUDGET_IDLE: usize = 8;
 const PARAM_POLL_BUDGET_PLAYING: usize = 2;
+/// The round-robin share runs on a clock, not per frame: the frame rate
+/// follows the display (240 Hz on some laptops) and whatever repaints, so
+/// per frame it asked an idle plugin for thousands of values a second.
+pub(crate) const PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS: f64 = 0.05;
 /// Reads per frame, across every instance, for plugins that reported
 /// their own param changes: `get_value` is third-party code and Vital has
 /// about 700 params. See `ClapMainThread::next_dirty_param`.
@@ -1047,7 +1051,7 @@ impl SlimphonicApp {
     /// the last-touched-parameter readout follow. A CLAP instance that
     /// pushed a param event (`params_dirty`) is read in full passes first,
     /// `PARAM_POLL_DIRTY_BUDGET` reads per frame in total; the rest share a
-    /// small round-robin budget per frame, smaller while playing. CLAP
+    /// small round-robin budget 20 times a second, smaller while playing. CLAP
     /// reads go through the main-thread half; a VST3 adoption `try_lock`s
     /// its processor, and a miss just waits for the next frame. Returns
     /// how many parameters were read.
@@ -1077,6 +1081,10 @@ impl SlimphonicApp {
             self.param_poll_cursor = 0;
             return polled;
         }
+        if self.ui_time - self.param_poll_last_round_robin < PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS {
+            return polled;
+        }
+        self.param_poll_last_round_robin = self.ui_time;
         let budget = if self.playing {
             PARAM_POLL_BUDGET_PLAYING
         } else {
@@ -2244,6 +2252,7 @@ mod track_kind_tests {
         // this exercises the plain round-robin path.
         slot.readouts.take_params_dirty();
         for _ in 0..64 {
+            app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
             app.poll_plugin_params();
             if (slot.controls[1].value.get() - target).abs() < 1.0 {
                 break;
@@ -2356,10 +2365,36 @@ mod track_kind_tests {
         };
         app.playing = false;
         for _ in 0..20 {
+            app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
             assert!(app.poll_plugin_params() <= PARAM_POLL_BUDGET_IDLE);
         }
         app.playing = true;
+        app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
         assert!(app.poll_plugin_params() <= PARAM_POLL_BUDGET_PLAYING);
+    }
+
+    /// Frames faster than the round-robin clock read nothing from a plugin
+    /// that reported no change of its own, however many frames there are.
+    #[test]
+    pub(crate) fn the_round_robin_share_runs_on_a_clock_not_per_frame() {
+        let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
+            return;
+        };
+        slot.readouts.take_params_dirty();
+        app.tracks[idx]
+            .track
+            .instrument_readouts()
+            .take_params_dirty();
+        app.playing = false;
+        app.ui_time = 10.0;
+        assert_eq!(app.poll_plugin_params(), PARAM_POLL_BUDGET_IDLE);
+        // A 240 Hz display's frames within one interval.
+        for _ in 0..10 {
+            app.ui_time += 1.0 / 240.0;
+            assert_eq!(app.poll_plugin_params(), 0, "an idle plugin isn't asked");
+        }
+        app.ui_time = 11.0;
+        assert_eq!(app.poll_plugin_params(), PARAM_POLL_BUDGET_IDLE);
     }
 
     #[test]

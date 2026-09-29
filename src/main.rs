@@ -888,6 +888,8 @@ struct SlimphonicApp {
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
     /// Round-robin position of `poll_plugin_params`.
     param_poll_cursor: usize,
+    /// `ui_time` of `poll_plugin_params`' last round-robin share.
+    param_poll_last_round_robin: f64,
     project_name: String,
     tempo_bpm: f32,
     time_sig_num: u32,
@@ -1065,6 +1067,10 @@ struct SlimphonicApp {
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
     last_dirty_check: f64,
     dirty: bool,
+    /// The main window title last sent (`update`): a viewport command
+    /// also requests a repaint, so sending it every frame kept the whole
+    /// app repainting at the display's full rate forever.
+    sent_window_title: String,
 
     /// Index of the track currently being renamed in-place, if any.
     renaming_track: Option<usize>,
@@ -1191,6 +1197,7 @@ impl SlimphonicApp {
         Self {
             last_touched_parameter: None,
             param_poll_cursor: 0,
+            param_poll_last_round_robin: f64::NEG_INFINITY,
             project_name: "Untitled Project".to_string(),
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -1289,6 +1296,7 @@ impl SlimphonicApp {
             folder_picker: None,
             last_saved_snapshot: None,
             last_dirty_check: f64::NEG_INFINITY,
+            sent_window_title: String::new(),
             dirty: false,
             renaming_track: None,
             rename_buffer: String::new(),
@@ -1600,7 +1608,10 @@ impl eframe::App for SlimphonicApp {
             ),
             None => "Slimphonic".to_string(),
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if title != self.sent_window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.sent_window_title = title;
+        }
 
         // Clicking back onto the main window hides open piano rolls (a
         // focus rising edge, so a just-opened window isn't closed).

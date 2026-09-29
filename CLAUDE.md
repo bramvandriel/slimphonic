@@ -69,7 +69,10 @@ instead of SDK crates) exist specifically to keep that true.
     hides the GUI, whatever has focus; a failed dock is logged and
     floats. `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
     `#[ignore]`d `native_gui_live` test checks it all with Vital on the
-    real display — see that module's doc comment),
+    real display — see that module's doc comment; an open GUI gets a
+    frame only when its timers are due, `NativeGui::pump` returning the
+    wait, or a grabbed key arrives, a waker thread polling the
+    companion's X11 connection: never at the display's rate),
     `clap.timer-
     support`, and `clap.state` (used by the bundled Sampler to persist
     which sample it's playing).
@@ -408,16 +411,20 @@ mechanism (see `plans/D.Automation.md` for the full design):
   once per frame from `update()`), adopted into the shared
   `EffectControl.value` and reported as a last-touched-parameter touch,
   so automation binding and the DAW's own panels follow it. Cheap by
-  construction: a small round-robin budget of reads per frame (smaller
-  while playing). A read goes through the plugin's main-thread half
-  (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`), never an audio
-  mutex. CLAP
+  construction: a small round-robin budget of reads 20 times a second
+  (on a clock, not per frame: frames follow the display, up to 240 Hz;
+  smaller while playing). A read goes through the plugin's main-thread
+  half (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`), never an
+  audio mutex. CLAP
   additionally jumps the queue: the plugin's own `CLAP_EVENT_
   PARAM_VALUE` output events (`clap_host::out_events_try_push`, which
-  carries the instance's `PluginReadouts` as its context) set a
-  per-instance dirty bit that makes that instance read in full passes
-  (`ClapMainThread::next_dirty_param`, 256 reads per frame in total),
-  ahead of the round-robin share. VST3 has no equivalent
+  carries the instance's `PluginReadouts` as its context) queue that
+  param's id in a small wait-free ring (`PluginReadouts::param_changed`),
+  and `ClapMainThread::next_dirty_param` reads just those params first;
+  only a full ring sets the per-instance dirty bit, a full pass (256
+  reads per frame in total). The audio thread records only the id: the
+  value is still read and adopted on the main thread, by the rule
+  below. VST3 has no equivalent
   per-block signal (this host doesn't wire an output parameter-changes
   queue for it), so a VST3 target's dirty bit never lights up and it
   always falls to the plain round-robin share — real coverage, just

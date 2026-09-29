@@ -186,6 +186,36 @@ static FAKE_TIMER_HANDLER_VTBL: ITimerHandlerVtbl = ITimerHandlerVtbl {
     on_timer: fth_on_timer,
 };
 
+/// The wrapper's next frame: the earliest timer, capped by the fd poll
+/// interval while an fd is registered, and nothing with neither.
+#[test]
+fn the_run_loop_asks_for_service_at_its_earliest_timer_or_fd_poll() {
+    let now = Instant::now();
+    let timer = |ms| RegisteredTimer {
+        handler: std::ptr::null_mut(),
+        interval: Duration::from_millis(ms),
+        next_due: now + Duration::from_millis(ms),
+    };
+    assert_eq!(next_service_in(now, &[], false), None);
+    assert_eq!(
+        next_service_in(now, &[timer(50), timer(30)], false),
+        Some(Duration::from_millis(30))
+    );
+    assert_eq!(
+        next_service_in(now, &[timer(50)], true),
+        Some(RUN_LOOP_FD_POLL_INTERVAL)
+    );
+    assert_eq!(
+        next_service_in(now, &[], true),
+        Some(RUN_LOOP_FD_POLL_INTERVAL)
+    );
+    assert_eq!(
+        next_service_in(now + Duration::from_millis(80), &[timer(50)], false),
+        Some(Duration::ZERO),
+        "an overdue timer is due now"
+    );
+}
+
 #[test]
 fn due_timers_fires_two_different_periods_the_right_number_of_times() {
     let now = Instant::now();

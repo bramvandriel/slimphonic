@@ -161,9 +161,90 @@ mod linux {
         /// see `take_alphanumeric_events`. Only populated while
         /// `alphanumeric_grabbed`.
         alphanumeric_events: Vec<(egui::Key, bool)>,
+        /// The last `has_input_focus` answer and when it was asked.
+        focus_checked: Option<(std::time::Instant, bool)>,
+        /// Wakes the GUI thread when a grabbed key arrives; see
+        /// `set_waker`.
+        waker: Option<EventWaker>,
+    }
+
+    /// How long a `has_input_focus` answer is reused: it costs a few X11
+    /// round trips, and only has to notice the user switching to another
+    /// application (to release keys held for the computer-keyboard MIDI).
+    const FOCUS_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// How long the waker thread's `poll` blocks before rechecking its stop
+    /// flag, and how long it waits after a wake for the GUI thread to read.
+    const WAKER_POLL_TIMEOUT_MS: i32 = 250;
+    const WAKER_REARM: std::time::Duration = std::time::Duration::from_millis(5);
+
+    /// A thread that asks for a repaint of the root viewport (which draws
+    /// every wrapper) whenever the companion's X11 connection has input:
+    /// the grabbed Space and alphanumeric keys arrive there, and an open
+    /// plugin GUI no longer repaints the app every frame to look for them.
+    struct EventWaker {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl EventWaker {
+        fn spawn(fd: std::os::fd::RawFd, ctx: egui::Context) -> Option<Self> {
+            // Its own descriptor for the same socket, so the thread never
+            // polls a number the connection closed and something reused.
+            let fd = unsafe { libc::dup(fd) };
+            if fd < 0 {
+                return None;
+            }
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let thread_stop = stop.clone();
+            let spawned = std::thread::Builder::new()
+                .name("plugin-gui-waker".into())
+                .spawn(move || {
+                    use std::sync::atomic::Ordering;
+                    while !thread_stop.load(Ordering::Acquire) {
+                        let mut pfd = libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        let ready = unsafe { libc::poll(&mut pfd, 1, WAKER_POLL_TIMEOUT_MS) };
+                        if ready < 0 || pfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                            break;
+                        }
+                        if ready > 0 && !thread_stop.load(Ordering::Acquire) {
+                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            // Still readable until the GUI thread drains it.
+                            std::thread::sleep(WAKER_REARM);
+                        }
+                    }
+                    unsafe { libc::close(fd) };
+                });
+            if spawned.is_err() {
+                unsafe { libc::close(fd) };
+                return None;
+            }
+            Some(Self { stop })
+        }
+    }
+
+    impl Drop for EventWaker {
+        fn drop(&mut self) {
+            // Not joined: it notices within `WAKER_POLL_TIMEOUT_MS` and
+            // closes its own descriptor.
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     impl EmbeddedPluginGui {
+        /// Starts waking `ctx` when this window's grabbed keys arrive
+        /// (once; later calls do nothing). Without it, they're read on
+        /// whatever frame comes next.
+        pub fn set_waker(&mut self, ctx: &egui::Context) {
+            if self.waker.is_none() {
+                use std::os::fd::AsRawFd as _;
+                self.waker = EventWaker::spawn(self.conn.stream().as_raw_fd(), ctx.clone());
+            }
+        }
+
         /// Creates the (unmapped, 1x1) companion window; placement happens
         /// on the first `sync_rect`.
         pub fn new() -> Result<Self, String> {
@@ -235,6 +316,8 @@ mod linux {
                 alphanumeric_keycodes,
                 alphanumeric_grabbed: true,
                 alphanumeric_events: Vec::new(),
+                focus_checked: None,
+                waker: None,
             })
         }
 
@@ -268,9 +351,26 @@ mod linux {
 
         /// Whether real X11 keyboard focus is inside this window's subtree
         /// (usually on the plugin's reparented child): the user is typing
-        /// into the plugin GUI rather than into another application. Walks
-        /// up a bounded ancestor chain.
-        pub fn has_input_focus(&self) -> bool {
+        /// into the plugin GUI rather than into another application. Asked
+        /// of the server at most every `FOCUS_RECHECK`; events that arrive
+        /// during the round trips are collected (`pump`) so this frame
+        /// still sees them.
+        pub fn has_input_focus(&mut self) -> bool {
+            let now = std::time::Instant::now();
+            if let Some((at, focused)) = self.focus_checked {
+                if now.duration_since(at) < FOCUS_RECHECK {
+                    return focused;
+                }
+            }
+            let focused = self.query_input_focus();
+            self.focus_checked = Some((now, focused));
+            self.pump();
+            focused
+        }
+
+        /// `has_input_focus`'s server query: walks up a bounded ancestor
+        /// chain from the focus window.
+        fn query_input_focus(&self) -> bool {
             let Ok(focus_cookie) = self.conn.get_input_focus() else {
                 return false;
             };
@@ -400,6 +500,11 @@ mod linux {
             true
         }
 
+        /// Not docked yet, with `try_dock` attempts left.
+        pub fn docking(&self) -> bool {
+            self.docked_in.is_none() && self.dock_attempts < MAX_DOCK_ATTEMPTS
+        }
+
         /// The window with WM_CLASS class `class` among the root's
         /// descendants down to `MAX_CLIENT_DEPTH`, one pipelined round trip
         /// per level. Only windows without a WM_CLASS (window-manager
@@ -445,6 +550,11 @@ mod linux {
         /// Unmaps without destroying, so a re-show is cheap. Only for the
         /// wrapper itself going away (closed, Generic tab, teardown).
         pub fn hide(&mut self) {
+            // Already hidden and undocked: the Generic tab calls this
+            // every frame.
+            if !self.shown && self.docked_in.is_none() && self.dock_attempts == 0 {
+                return;
+            }
             gui_debug!("companion {:#x}: unmap (wrapper hidden)", self.win_id);
             let _ = self.conn.unmap_window(self.win_id);
             // Undocked while hidden: an effect wrapper's viewport closes on
@@ -674,12 +784,16 @@ impl EmbeddedPluginGui {
     pub fn window_id(&self) -> u64 {
         0
     }
-    pub fn has_input_focus(&self) -> bool {
+    pub fn has_input_focus(&mut self) -> bool {
         false
     }
+    pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
     pub fn try_dock(&mut self, _wm_class: &str) -> bool {
+        false
+    }
+    pub fn docking(&self) -> bool {
         false
     }
     pub fn pump(&mut self) {}

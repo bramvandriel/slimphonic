@@ -400,6 +400,21 @@ the panel's own knobs were tuned narrower). Instead:
   the primary button explicitly** — scoping only the cursor-icon check,
   or only the drag-start memory write, and missing a later plain
   `.dragged()` read of the same gesture, leaves the bug half-fixed.
+- **Two silent repaint loops.** (a) Every `send_viewport_cmd`/
+  `send_viewport_cmd_to` also requests an immediate repaint of that
+  viewport, so a command sent every frame (the main window's `Title`,
+  a wrapper's `Visible`) keeps the whole app repainting at the
+  display's full rate, 240 Hz on Bram's laptop, forever. Send a
+  viewport command only when its value changes (`sent_window_title`,
+  `instrument_window_visible_sent`). (b) `request_repaint_after(d)`
+  is brought forward by the viewport's predicted frame time (about
+  17 ms), so any `d` below that is an immediate repaint: the plugin
+  wrapper's old fixed 16 ms "service the timers" request was a loop at
+  the display rate. For a frame at a real time, add `predicted_dt`
+  back (`effects_ui::repaint_delay_for`). To find what keeps a window
+  repainting, `ctx.repaint_causes()` names the file and line of every
+  request (only those; a viewport command's shows egui's own
+  `context.rs`).
 
 ## 7. Reuse before building — the standing rule
 

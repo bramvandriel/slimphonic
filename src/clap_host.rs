@@ -372,6 +372,32 @@ fn indication_updates(
     updates
 }
 
+/// Per-thread counts of the per-frame host services' calls into plugins,
+/// so a test can prove an idle frame makes none.
+#[cfg(test)]
+pub(crate) mod plugin_calls {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GET_VALUE: Cell<usize> = const { Cell::new(0) };
+        static TRACK_INFO_CHANGED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn note_get_value() {
+        GET_VALUE.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn note_track_info_changed() {
+        TRACK_INFO_CHANGED.with(|c| c.set(c.get() + 1));
+    }
+    /// (`params.get_value`, `track-info.changed`) calls on this thread.
+    pub(crate) fn counts() -> (usize, usize) {
+        (
+            GET_VALUE.with(|c| c.get()),
+            TRACK_INFO_CHANGED.with(|c| c.get()),
+        )
+    }
+}
+
 /// Sends `updates` through the plugin's `set_automation`, addressing each
 /// param index by its CLAP id. `[main-thread]`.
 unsafe fn send_indications(
@@ -969,9 +995,10 @@ unsafe extern "C" fn events_get(
 }
 /// `ctx` is the instance's `PluginReadouts`. A plugin-originated
 /// parameter change (a knob dragged in its native GUI, a context-menu
-/// action) only sets the instance's dirty flag; the value itself is read
-/// back on the main thread by `SlimphonicApp::poll_plugin_params`, so
-/// nothing here parses a payload or crosses threads beyond one bit.
+/// action) only queues the param's id (`PluginReadouts::param_changed`,
+/// wait-free); the value itself is read back on the main thread by
+/// `SlimphonicApp::poll_plugin_params`, which reads just that param, so a
+/// drag costs one read per frame rather than a pass over every param.
 /// Note-end and other events are still discarded.
 unsafe extern "C" fn out_events_try_push(
     list: *const ClapOutputEvents,
@@ -986,7 +1013,11 @@ unsafe extern "C" fn out_events_try_push(
     }
     let header = &*event;
     if header.space_id == CLAP_CORE_EVENT_SPACE_ID && header.event_type == CLAP_EVENT_PARAM_VALUE {
-        (*ctx).mark_params_dirty();
+        if header.size as usize >= std::mem::size_of::<ClapEventParamValue>() {
+            (*ctx).param_changed((*(event as *const ClapEventParamValue)).param_id);
+        } else {
+            (*ctx).mark_params_dirty();
+        }
     }
     true
 }
@@ -1661,6 +1692,8 @@ impl ClapPluginCore {
             return None;
         }
         let mut out = 0.0f64;
+        #[cfg(test)]
+        plugin_calls::note_get_value();
         let ok = unsafe { ((*self.params_ext).get_value)(self.plugin_ptr, id, &mut out) };
         ok.then_some(out as f32)
     }
@@ -2634,6 +2667,18 @@ impl ClapGui {
         (due, count)
     }
 
+    /// How long from `now` until the earliest timer is due (zero if one is
+    /// overdue); `None` without timers.
+    fn next_timer_in(
+        timers: &[ClapHostTimer],
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        timers
+            .iter()
+            .map(|t| t.next_due.saturating_duration_since(now))
+            .min()
+    }
+
     /// Frees the GUI resources; safe if never created. The caller clears
     /// the host-side timers and pending resize afterwards.
     fn destroy(&mut self, plugin_ptr: *const ClapPlugin) {
@@ -2681,6 +2726,9 @@ pub struct ClapMainThread {
     /// `next_dirty_param`.
     dirty_resume_index: usize,
     dirty_pass_remaining: usize,
+    /// Param index by CLAP id, for the ids the plugin's own param events
+    /// name (`PluginReadouts::take_changed_param`).
+    param_index_by_id: std::collections::HashMap<u32, usize>,
     /// When `latency.get` last ran; see `latency_if_due`.
     last_latency_query: Option<std::time::Instant>,
     /// `clap.voice-info`, read at load and again after the plugin's
@@ -2719,7 +2767,14 @@ impl ClapMainThread {
     ) -> Self {
         let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
         let voice_info = core.read_voice_info();
+        let param_index_by_id = core
+            .param_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, index))
+            .collect();
         Self {
+            param_index_by_id,
             core,
             gui,
             param_atomics,
@@ -2782,15 +2837,18 @@ impl ClapMainThread {
     pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui.set_size(self.core.plugin_ptr, width, height)
     }
-    /// Fires due timers; once per frame while open.
-    pub fn gui_pump(&mut self) {
-        let Some(timer_ext) = self.gui.timer_ext else {
-            return;
-        };
+    /// Fires due timers; returns how long until the next one is due.
+    pub fn gui_pump(&mut self) -> Option<std::time::Duration> {
+        let timer_ext = self.gui.timer_ext?;
         let (due, count) = ClapGui::collect_due(unsafe { self.core.gui_host() });
         for &id in &due[..count] {
             unsafe { ((*timer_ext).on_timer)(self.core.plugin_ptr, id) };
         }
+        // Read after the calls: `on_timer` may (un)register timers.
+        ClapGui::next_timer_in(
+            &unsafe { self.core.gui_host() }.timers,
+            std::time::Instant::now(),
+        )
     }
     /// A size the plugin requested via `request_resize`, once.
     pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
@@ -2875,9 +2933,11 @@ impl ClapMainThread {
     }
 
     /// The next param to read back for a plugin that reported its own
-    /// param changes (`PluginReadouts::take_params_dirty`), or `None` once
-    /// nothing is dirty. A pass covers every param once, starting where
-    /// the last read left off, so a frame's read budget
+    /// param changes, or `None` once nothing is left. The params its events
+    /// named come first, one read each (`PluginReadouts::
+    /// take_changed_param`). A full pass (`take_params_dirty`, when more
+    /// changed than that queue holds) covers every param once, starting
+    /// where the last read left off, so a frame's read budget
     /// (`SlimphonicApp::poll_plugin_params`) never leaves the high params
     /// of a large plugin unread. The dirty bit is taken when a pass starts,
     /// so a change reported mid-pass starts another pass after it.
@@ -2885,6 +2945,13 @@ impl ClapMainThread {
         let count = self.core.param_ids.len();
         if count == 0 {
             return None;
+        }
+        if self.dirty_pass_remaining == 0 {
+            while let Some(id) = self.core.host_data.readouts.take_changed_param() {
+                if let Some(&index) = self.param_index_by_id.get(&id) {
+                    return Some(index);
+                }
+            }
         }
         if self.dirty_pass_remaining == 0 {
             if !self.core.host_data.readouts.take_params_dirty() {
@@ -3144,7 +3211,7 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui_set_size(width, height)
     }
-    fn pump(&mut self) {
+    fn pump(&mut self) -> Option<std::time::Duration> {
         self.gui_pump()
     }
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
@@ -3167,6 +3234,9 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         if !store_track_info(&mut state.track_info, info) {
             return;
         }
+        // Counted whether or not this plugin has the extension.
+        #[cfg(test)]
+        plugin_calls::note_track_info_changed();
         if let Some(ext) = self.core.track_info_ext {
             unsafe { ((*ext).changed)(self.core.plugin_ptr) };
         }
@@ -3901,7 +3971,7 @@ mod plugin_param_drift_tests {
     }
 
     #[test]
-    fn a_param_event_the_plugin_pushes_marks_the_instance_dirty() {
+    fn a_param_event_the_plugin_pushes_queues_that_param() {
         let readouts = Arc::new(crate::plugin_readouts::PluginReadouts::default());
         let list = ClapOutputEvents {
             ctx: Arc::as_ptr(&readouts) as *mut c_void,
@@ -3915,7 +3985,7 @@ mod plugin_param_drift_tests {
                 event_type: CLAP_EVENT_PARAM_VALUE,
                 flags: 0,
             },
-            param_id: 0,
+            param_id: 42,
             cookie: std::ptr::null_mut(),
             note_id: -1,
             port_index: -1,
@@ -3924,11 +3994,17 @@ mod plugin_param_drift_tests {
             value: 0.5,
         };
         assert!(unsafe { out_events_try_push(&list, &event.header) });
-        assert!(readouts.take_params_dirty());
+        assert_eq!(readouts.take_changed_param(), Some(42));
+        assert!(!readouts.take_params_dirty(), "one param, not a full pass");
 
         event.header.event_type = CLAP_EVENT_NOTE_END;
         assert!(unsafe { out_events_try_push(&list, &event.header) });
-        assert!(!readouts.take_params_dirty(), "only parameter events count");
+        assert_eq!(
+            readouts.take_changed_param(),
+            None,
+            "only parameter events count"
+        );
+        assert!(!readouts.take_params_dirty());
 
         let null_ctx = ClapOutputEvents {
             ctx: std::ptr::null_mut(),
@@ -3936,6 +4012,33 @@ mod plugin_param_drift_tests {
         };
         event.header.event_type = CLAP_EVENT_PARAM_VALUE;
         assert!(unsafe { out_events_try_push(&null_ctx, &event.header) });
+    }
+}
+
+#[cfg(test)]
+mod timer_service_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The wrapper's next frame is the earliest timer; none without timers.
+    #[test]
+    fn the_next_service_is_the_earliest_timer() {
+        let now = Instant::now();
+        let timer = |id, ms| ClapHostTimer {
+            id,
+            period: Duration::from_millis(ms),
+            next_due: now + Duration::from_millis(ms),
+        };
+        assert_eq!(ClapGui::next_timer_in(&[], now), None);
+        assert_eq!(
+            ClapGui::next_timer_in(&[timer(1, 20), timer(2, 50)], now),
+            Some(Duration::from_millis(20))
+        );
+        assert_eq!(
+            ClapGui::next_timer_in(&[timer(1, 20)], now + Duration::from_millis(30)),
+            Some(Duration::ZERO),
+            "an overdue timer is due now"
+        );
     }
 }
 

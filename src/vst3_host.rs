@@ -1401,11 +1401,16 @@ static RUN_LOOP_VTBL: IRunLoopVtbl = IRunLoopVtbl {
     unregister_timer: rl_unregister_timer,
 };
 
-/// Services every registered fd (zero-timeout poll) and due timer, once
-/// per GUI frame -- the VST3/Linux counterpart of `ClapGui::pump`'s
-/// `clap.timer-support` service, same "collect due timers first, a
-/// handler may re-register" shape.
-unsafe fn pump_host_frame(frame_ptr: *mut c_void) {
+/// How often a registered fd is polled: nothing wakes the GUI thread when
+/// one becomes readable (it's the plugin's own X11 connection, so its
+/// mouse and keyboard input), so it's checked at a steady frame rate.
+const RUN_LOOP_FD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// Services every registered fd (zero-timeout poll) and due timer -- the
+/// VST3/Linux counterpart of `ClapGui::pump`'s `clap.timer-support`
+/// service, same "collect due timers first, a handler may re-register"
+/// shape. Returns how soon it next needs to run (`next_service_in`).
+unsafe fn pump_host_frame(frame_ptr: *mut c_void) -> Option<std::time::Duration> {
     let outer = &mut *frame_outer(frame_ptr);
     if !outer.event_handlers.is_empty() {
         let mut fds: Vec<libc::pollfd> = outer
@@ -1431,6 +1436,32 @@ unsafe fn pump_host_frame(frame_ptr: *mut c_void) {
     for handler in due {
         let vtbl = &*(*(handler as *const *const ITimerHandlerVtbl));
         (vtbl.on_timer)(handler);
+    }
+    // Re-borrowed: a handler may have (un)registered a timer or fd.
+    let outer = &*frame_outer(frame_ptr);
+    next_service_in(
+        std::time::Instant::now(),
+        &outer.timers,
+        !outer.event_handlers.is_empty(),
+    )
+}
+
+/// How long from `now` until the run loop next needs servicing: the
+/// earliest timer, or the fd poll interval if any fd is registered;
+/// `None` if neither.
+fn next_service_in(
+    now: std::time::Instant,
+    timers: &[RegisteredTimer],
+    has_fds: bool,
+) -> Option<std::time::Duration> {
+    let timer = timers
+        .iter()
+        .map(|t| t.next_due.saturating_duration_since(now))
+        .min();
+    let fds = has_fds.then_some(RUN_LOOP_FD_POLL_INTERVAL);
+    match (timer, fds) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -1981,11 +2012,12 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         }
     }
 
-    fn pump(&mut self) {
+    fn pump(&mut self) -> Option<std::time::Duration> {
         unsafe {
-            pump_host_frame(self.host_frame_ptr);
+            let next = pump_host_frame(self.host_frame_ptr);
             self.apply_pending_component_edits();
             self.sync_controls_to_editor();
+            next
         }
     }
 

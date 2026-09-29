@@ -237,6 +237,44 @@ mod tests {
         app.sync_automation_indications();
     }
 
+    /// A second of idle frames on a 240 Hz display, with a synth loaded:
+    /// the per-frame host services tell the plugin nothing new and read
+    /// its parameters only on the round-robin clock, never once per frame.
+    #[test]
+    fn idle_frames_ask_a_plugin_only_for_its_round_robin_share() {
+        use crate::app_tracks::{PARAM_POLL_BUDGET_IDLE, PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS};
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        app.tracks[idx]
+            .track
+            .instrument_readouts()
+            .take_params_dirty();
+        let frame = |app: &mut SlimphonicApp| {
+            app.refresh_latency_caches();
+            app.service_plugin_callbacks();
+            app.poll_plugin_params();
+            app.sync_plugin_track_info();
+            app.sync_automation_indications();
+        };
+        app.ui_time = 1.0;
+        // The first frame tells the new plugin its track.
+        frame(&mut app);
+        let (reads_before, infos_before) = clap_host::plugin_calls::counts();
+        for _ in 0..240 {
+            app.ui_time += 1.0 / 240.0;
+            frame(&mut app);
+        }
+        let (reads, infos) = clap_host::plugin_calls::counts();
+        assert_eq!(infos - infos_before, 0, "nothing about the track changed");
+        let shares = (1.0 / PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS).round() as usize;
+        let reads = reads - reads_before;
+        assert!(
+            reads > 0 && reads <= shares * PARAM_POLL_BUDGET_IDLE,
+            "{reads} param reads in 240 idle frames"
+        );
+    }
+
     /// The instrument and an effect on the same track are told its name
     /// and color after the per-frame sync, and again after a rename or a
     /// recolor.

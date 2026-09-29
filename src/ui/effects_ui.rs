@@ -167,7 +167,7 @@ trait PluginGuiAccess {
     fn gui_show(&self);
     fn gui_hide(&self);
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)>;
-    fn gui_pump(&self);
+    fn gui_pump(&self) -> Option<std::time::Duration>;
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)>;
     fn gui_was_closed(&self) -> bool;
     fn gui_destroy(&self);
@@ -240,8 +240,8 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
             .with_native_gui(|gui| gui.set_size(width, height))
             .flatten()
     }
-    fn gui_pump(&self) {
-        let _ = self.0.with_native_gui(|gui| gui.pump());
+    fn gui_pump(&self) -> Option<std::time::Duration> {
+        self.0.with_native_gui(|gui| gui.pump()).flatten()
     }
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)> {
         self.0
@@ -255,6 +255,38 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
     }
     fn gui_destroy(&self) {
         let _ = self.0.with_native_gui(|gui| gui.destroy());
+    }
+}
+
+/// While a wrapper is hidden but its native GUI still exists, the GUI is
+/// serviced at most this often: enough to keep a VST3 view's X11 queue
+/// and a CLAP plugin's message loop drained, without frames at its
+/// timers' full rate for a window nobody sees.
+const HIDDEN_GUI_SERVICE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How soon the next frame comes while a companion window is still
+/// looking for its wrapper to dock into.
+const DOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// The repaint delay that makes the next frame land `wait` from now.
+/// egui brings every delayed repaint forward by its predicted frame time
+/// (`InputState::predicted_dt`, about 17 ms): a request for less than that
+/// becomes "right now", and a GUI asking to be serviced every 16 ms kept
+/// the app repainting at the display's full rate.
+fn repaint_delay_for(wait: std::time::Duration, predicted_dt: f32) -> std::time::Duration {
+    wait + std::time::Duration::try_from_secs_f32(predicted_dt).unwrap_or_default()
+}
+
+/// Schedules the frame that next services a native GUI, `next` from its
+/// `pump` (nothing if it has nothing scheduled), no sooner than `floor`.
+fn schedule_native_gui_service(
+    ctx: &egui::Context,
+    next: Option<std::time::Duration>,
+    floor: std::time::Duration,
+) {
+    if let Some(wait) = next {
+        let predicted_dt = ctx.input(|i| i.predicted_dt);
+        ctx.request_repaint_after(repaint_delay_for(wait.max(floor), predicted_dt));
     }
 }
 
@@ -304,7 +336,8 @@ fn draw_native_gui_or_fallback(
                 win.hide();
             }
             gui.gui_hide();
-            *gui_hidden_since = Some(ctx.input(|i| i.time));
+            // Once: this runs every frame the Generic tab shows.
+            gui_hidden_since.get_or_insert(ctx.input(|i| i.time));
             // Keep servicing the plugin's own event loop while merely
             // hidden, not just while fully destroyed: a VST3 view's
             // `Linux::IRunLoop` fds are its own X11 connection, and
@@ -318,8 +351,8 @@ fn draw_native_gui_or_fallback(
             // while `embedded_gui` is still `Some`, and the long-hidden
             // reclaim path (`destroy_long_hidden_editors`) eventually
             // destroys it, at which point this stops on its own.
-            gui.gui_pump();
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            let next = gui.gui_pump();
+            schedule_native_gui_service(ctx, next, HIDDEN_GUI_SERVICE_INTERVAL);
         }
         draw_fallback(ui);
         return;
@@ -343,6 +376,8 @@ fn draw_native_gui_or_fallback(
             if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
                 let ok = gui.gui_embed(win.window_id());
                 if ok {
+                    let mut win = win;
+                    win.set_waker(ctx);
                     *embedded_gui = Some(win);
                     // Snap to the plugin's preferred size once; a fixed
                     // literal on later frames doesn't fight a manual resize
@@ -434,10 +469,15 @@ fn draw_native_gui_or_fallback(
             }
         }
         win.pump();
-        gui.gui_pump();
-        // Keep repainting while a native GUI is open so its
-        // `clap.timer-support` heartbeat is serviced.
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // The next frame comes when the plugin's own timers (or a VST3
+        // view's fd poll) are due, and a grabbed key wakes one sooner
+        // (`set_waker`); nothing else about an open GUI needs a frame.
+        let next = gui.gui_pump();
+        schedule_native_gui_service(ctx, next, std::time::Duration::ZERO);
+        if win.docking() {
+            // `try_dock` retries once per frame.
+            schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
+        }
     } else {
         draw_fallback(ui);
     }
@@ -2225,7 +2265,11 @@ impl SlimphonicApp {
             // against a mid-teardown wrapper produced a `BadWindow` panic.
             // The wrapper closes only once `embedded_gui` is `None` too.
             let editor_visible_now = track.show_editor;
+            let viewport_id = instrument_viewport_id(track.id);
+            let visible_sent_id = egui::Id::new("instrument_window_visible_sent").with(viewport_id);
             if !editor_visible_now && track.embedded_gui.is_none() {
+                // The viewport closes; a new one starts from its builder.
+                ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
                 continue;
             }
             // This instrument's own accent is its owning track's color
@@ -2270,7 +2314,6 @@ impl SlimphonicApp {
                 crate::WrapperTab::Generic
             });
 
-            let viewport_id = instrument_viewport_id(track.id);
             let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
             // `gui_create` takes no window handle, so it can run before
             // the viewport exists purely to learn the preferred size; it's
@@ -2429,8 +2472,16 @@ impl SlimphonicApp {
             // see `root_global_cursor_pos`'s own doc comment above.
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-                // `with_visible` only sets the initial state; keep it in sync.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
+                // `with_visible` only sets the initial state; keep it in
+                // sync, sending only a change: every viewport command also
+                // requests a repaint, so a per-frame send kept the app
+                // repainting at the display's full rate.
+                if ctx.memory(|m| m.data.get_temp::<bool>(visible_sent_id))
+                    != Some(editor_visible_now)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
+                    ctx.memory_mut(|m| m.data.insert_temp(visible_sent_id, editor_visible_now));
+                }
                 if !editor_visible_now {
                     // Hidden but alive: nothing else to do this frame.
                     return;
@@ -2863,6 +2914,41 @@ impl SlimphonicApp {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "native_gui_live_tests.rs"]
 mod native_gui_live_tests;
+
+#[cfg(test)]
+mod native_gui_service_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A plugin timer 20 ms out gets its frame 20 ms out, not "now": egui
+    /// subtracts its predicted frame time from every delayed repaint.
+    #[test]
+    fn a_timer_wait_survives_egui_bringing_the_repaint_forward() {
+        let predicted_dt = 1.0 / 60.0;
+        let wait = Duration::from_millis(20);
+        let asked = repaint_delay_for(wait, predicted_dt);
+        let egui_waits = asked.saturating_sub(Duration::try_from_secs_f32(predicted_dt).unwrap());
+        assert_eq!(egui_waits, wait);
+        // The old fixed 16 ms request became an immediate repaint.
+        assert_eq!(
+            Duration::from_millis(16)
+                .saturating_sub(Duration::try_from_secs_f32(predicted_dt).unwrap()),
+            Duration::ZERO
+        );
+    }
+
+    /// A viewport command asks for a repaint of its viewport, so sending
+    /// one every frame is a repaint loop; the wrapper and the main window
+    /// send theirs only on a change.
+    #[test]
+    fn a_viewport_command_requests_a_repaint() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("x".into()));
+        });
+        assert!(ctx.has_requested_repaint());
+    }
+}
 
 #[cfg(test)]
 mod sidechain_candidate_tests {

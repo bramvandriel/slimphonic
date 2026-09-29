@@ -32,9 +32,11 @@ pub(crate) trait NativeGui: Send {
     /// Tells the plugin its container size changed; returns the size
     /// actually applied (which may differ from the request).
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)>;
-    /// Services whatever this GUI needs once per GUI frame while open
-    /// (CLAP timers; a VST3 view's run-loop fds/timers).
-    fn pump(&mut self);
+    /// Services whatever this GUI needs now (CLAP timers; a VST3 view's
+    /// run-loop fds/timers) and returns how soon it next needs servicing,
+    /// `None` if nothing is scheduled. The wrapper schedules its next
+    /// frame from this, so an open GUI costs frames at its timers' rate.
+    fn pump(&mut self) -> Option<std::time::Duration>;
     /// A size the plugin itself requested, once.
     fn take_pending_resize(&mut self) -> Option<(u32, u32)>;
     /// Whether the plugin reported its own GUI closed.

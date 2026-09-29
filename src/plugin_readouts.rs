@@ -39,11 +39,14 @@ pub struct PluginReadouts {
     /// `LuthierReadout`'s counts, in `LuthierReadout::counts` order.
     luthier_counts: [AtomicU32; LUTHIER_COUNTS],
     luthier_key_vel_share: [AtomicF32; LUTHIER_KEY_VEL_SLIDERS],
-    /// Set by the audio thread when the plugin pushed a parameter event
-    /// of its own (a knob dragged in its native GUI); the GUI's parameter
-    /// poll (`SlimphonicApp::poll_plugin_params`) then asks this instance
-    /// first instead of waiting for its round-robin turn.
+    /// Set when every parameter should be read back (more of the plugin's
+    /// own parameter events than `changed_params` holds); the GUI's
+    /// parameter poll (`SlimphonicApp::poll_plugin_params`) then reads
+    /// this instance in a full pass ahead of its round-robin turn.
     params_dirty: AtomicBool,
+    /// The params the plugin's own parameter events named (a knob dragged
+    /// in its native GUI), read back one by one ahead of anything else.
+    changed_params: ChangedParams,
     /// Set by the host's `request_callback` (any thread, the plugin's
     /// choice); the GUI's per-frame pass (`SlimphonicApp::
     /// service_plugin_callbacks`) then calls the plugin's
@@ -53,6 +56,66 @@ pub struct PluginReadouts {
     /// bundled plugin does so for good once it panicked), for the panel's
     /// "plugin error" line.
     process_failed: AtomicBool,
+}
+
+/// Room for this many parameter ids between two GUI frames; a plugin
+/// moving more at once gets a full pass instead.
+const CHANGED_PARAMS_CAPACITY: u32 = 64;
+
+/// A wait-free single-producer, single-consumer ring of CLAP param ids:
+/// the producer is whoever calls the plugin's `process` or `flush` (never
+/// two at once), the consumer the GUI's parameter poll.
+struct ChangedParams {
+    ids: [AtomicU32; CHANGED_PARAMS_CAPACITY as usize],
+    /// Ids pushed so far (wrapping); written by the producer only.
+    head: AtomicU32,
+    /// Ids popped so far (wrapping); written by the consumer only.
+    tail: AtomicU32,
+}
+
+impl Default for ChangedParams {
+    fn default() -> Self {
+        Self {
+            ids: std::array::from_fn(|_| AtomicU32::new(0)),
+            head: AtomicU32::new(0),
+            tail: AtomicU32::new(0),
+        }
+    }
+}
+
+impl ChangedParams {
+    /// Queues `id`; `false` if the ring is full. An id equal to the last
+    /// one still queued isn't queued again (a drag reports every block),
+    /// since the poll reads the value current when it gets there.
+    fn push(&self, id: u32) -> bool {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        let queued = head.wrapping_sub(tail);
+        if queued > 0
+            && self.ids[(head.wrapping_sub(1) % CHANGED_PARAMS_CAPACITY) as usize]
+                .load(Ordering::Relaxed)
+                == id
+        {
+            return true;
+        }
+        if queued >= CHANGED_PARAMS_CAPACITY {
+            return false;
+        }
+        self.ids[(head % CHANGED_PARAMS_CAPACITY) as usize].store(id, Ordering::Relaxed);
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    fn pop(&self) -> Option<u32> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        let id = self.ids[(tail % CHANGED_PARAMS_CAPACITY) as usize].load(Ordering::Relaxed);
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(id)
+    }
 }
 
 /// An `AtomicF32` whose NaN means "no value".
@@ -131,6 +194,20 @@ pub struct RecorderReadout {
 impl PluginReadouts {
     pub fn mark_params_dirty(&self) {
         self.params_dirty.store(true, Ordering::Release);
+    }
+
+    /// The plugin reported a new value for param `id` itself (audio
+    /// thread, from its output events): the poll reads that one param.
+    /// Wait-free; a full ring marks every param dirty instead.
+    pub fn param_changed(&self, id: u32) {
+        if !self.changed_params.push(id) {
+            self.mark_params_dirty();
+        }
+    }
+
+    /// The next param id `param_changed` queued, oldest first.
+    pub fn take_changed_param(&self) -> Option<u32> {
+        self.changed_params.pop()
     }
 
     pub fn request_main_thread_callback(&self) {
@@ -281,6 +358,35 @@ mod tests {
         r.mark_params_dirty();
         assert!(r.take_params_dirty());
         assert!(!r.take_params_dirty());
+    }
+
+    /// Ids come out in order, a repeat of the last queued id is folded
+    /// into it, and a full ring falls back to a full pass.
+    #[test]
+    fn changed_params_queue_in_order_fold_repeats_and_overflow_to_dirty() {
+        let r = PluginReadouts::default();
+        assert_eq!(r.take_changed_param(), None);
+        r.param_changed(7);
+        r.param_changed(7);
+        r.param_changed(9);
+        r.param_changed(7);
+        assert_eq!(r.take_changed_param(), Some(7));
+        assert_eq!(r.take_changed_param(), Some(9));
+        assert_eq!(r.take_changed_param(), Some(7));
+        assert_eq!(r.take_changed_param(), None);
+        assert!(!r.take_params_dirty());
+
+        for id in 0..CHANGED_PARAMS_CAPACITY {
+            r.param_changed(id);
+        }
+        assert!(!r.take_params_dirty(), "exactly full still fits");
+        r.param_changed(CHANGED_PARAMS_CAPACITY);
+        assert!(r.take_params_dirty(), "one more asks for a full pass");
+        let drained: Vec<u32> = std::iter::from_fn(|| r.take_changed_param()).collect();
+        assert_eq!(drained, (0..CHANGED_PARAMS_CAPACITY).collect::<Vec<_>>());
+        // The indices wrap: it keeps working past its capacity.
+        r.param_changed(1000);
+        assert_eq!(r.take_changed_param(), Some(1000));
     }
 
     #[test]
