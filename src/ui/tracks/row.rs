@@ -29,6 +29,9 @@ pub(super) struct RowCtx<'a> {
     pub tempo_bpm: f32,
     pub pointer_pos: Option<egui::Pos2>,
     pub pointer_released: bool,
+    /// The x of the header/lane separator (every lane's left edge), for
+    /// [`tracks_drop_zone`].
+    pub header_split_x: f32,
     /// The dragged clip's length and grab offset, for the landing preview.
     pub dragging_clip_len: Option<f32>,
     pub dragging_grab_offset_beats: f32,
@@ -1486,97 +1489,111 @@ fn draw_lane_contents(
         );
         ui.ctx().request_repaint();
     }
-
-    let dragging_accepted_here = row
-        .dragging
-        .as_ref()
-        .is_some_and(|payload| track_accepts_clip_drop(track.kind, payload));
-    if dragging_accepted_here {
-        if let Some(pos) = row.pointer_pos {
-            if lane_rect.contains(pos) {
-                ui.painter().rect_stroke(
-                    lane_rect,
-                    2.0,
-                    egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-                );
-                // The dragged clip's exact landing spot, computed
-                // as `move_midi_clip` will on release.
-                if let Some(len) = row.dragging_clip_len {
-                    // Keep the grab point under the cursor.
-                    let raw_beat =
-                        row.view.x_to_beat(lane_rect, pos.x) - row.dragging_grab_offset_beats;
-                    let snapped =
-                        snap_beat(raw_beat.max(0.0), row.grid_division, row.effective_snap);
-                    let x0 = row.view.beat_to_x(lane_rect, snapped);
-                    let x1 = row.view.beat_to_x(lane_rect, snapped + len);
-                    let preview_rect = egui::Rect::from_min_max(
-                        egui::pos2(x0, lane_rect.top() + 2.0),
-                        egui::pos2(x1, lane_rect.bottom() - 1.0),
-                    );
-                    let preview_painter = ui.painter().with_clip_rect(lane_rect);
-                    preview_painter.rect_filled(
-                        preview_rect,
-                        2.0,
-                        theme::palette().midi_clip_fill.gamma_multiply(0.55),
-                    );
-                    preview_painter.rect_stroke(
-                        preview_rect,
-                        2.0,
-                        egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
-                    );
-                }
-                if row.pointer_released {
-                    row.actions.drop_target = Some((i, lane_rect));
-                }
-            }
-        }
-    }
 }
 
-/// A sample/instrument/effect drop lands anywhere on the row, not just
-/// the lane (handled in `draw_track_lane`); a track reorder applies live
-/// as the drag crosses rows.
+/// Every drop onto one track row, resolved through [`tracks_drop_zone`]:
+/// a clip (or anything else a lane accepts) dropped on the lane side, a
+/// sample/instrument/effect dropped on the header side, and a track
+/// reorder, which applies live as the drag crosses rows.
+///
+/// Both zones still do exactly what the whole row always did; the
+/// header side (`TracksDropZone::Header`) is where the next step makes
+/// dropping behave differently from the lane.
 pub(super) fn draw_row_drop_targets(
     ui: &mut egui::Ui,
     i: usize,
+    track_kind: crate::TrackKind,
     row_rect: egui::Rect,
-    lane_rect_for_row: Option<egui::Rect>,
+    lane_rect: egui::Rect,
     row: &mut RowCtx<'_>,
 ) {
-    // A sample/instrument/effect drop lands anywhere on the row,
-    // not just the lane; the lane itself is handled above.
-    if let Some(payload) = row.dragging.as_ref() {
-        let wants_whole_row = matches!(payload, DragPayload::Wav(_) | DragPayload::Plugin(_));
+    let Some(pos) = row.pointer_pos else {
+        return;
+    };
+    let zone = tracks_drop_zone(
+        pos,
+        TracksRow::Track(i),
+        row_rect,
+        row.header_split_x,
+        row.view,
+        lane_rect,
+    );
+    let Some(zone) = zone else {
+        return;
+    };
+
+    // The lane side: a Bus has no lane, so nothing lands there.
+    let lane_beat = match zone {
+        TracksDropZone::Lane { beat, .. } if track_kind != crate::TrackKind::Bus => Some(beat),
+        _ => None,
+    };
+    let dragging_accepted_here = row
+        .dragging
+        .as_ref()
+        .is_some_and(|payload| track_accepts_clip_drop(track_kind, payload));
+    if let (Some(beat), true) = (lane_beat, dragging_accepted_here) {
+        ui.painter().rect_stroke(
+            lane_rect,
+            2.0,
+            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+        );
+        // The dragged clip's exact landing spot, computed
+        // as `move_midi_clip` will on release.
+        if let Some(len) = row.dragging_clip_len {
+            // Keep the grab point under the cursor.
+            let raw_beat = beat - row.dragging_grab_offset_beats;
+            let snapped = snap_beat(raw_beat.max(0.0), row.grid_division, row.effective_snap);
+            let x0 = row.view.beat_to_x(lane_rect, snapped);
+            let x1 = row.view.beat_to_x(lane_rect, snapped + len);
+            let preview_rect = egui::Rect::from_min_max(
+                egui::pos2(x0, lane_rect.top() + 2.0),
+                egui::pos2(x1, lane_rect.bottom() - 1.0),
+            );
+            let preview_painter = ui.painter().with_clip_rect(lane_rect);
+            preview_painter.rect_filled(
+                preview_rect,
+                2.0,
+                theme::palette().midi_clip_fill.gamma_multiply(0.55),
+            );
+            preview_painter.rect_stroke(
+                preview_rect,
+                2.0,
+                egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
+            );
+        }
+        if row.pointer_released {
+            row.actions.drop_target = Some((i, lane_rect));
+        }
+    }
+
+    // The header side: a sample/instrument/effect lands on the track
+    // just as it does on the lane.
+    if let TracksDropZone::Header { .. } = zone {
+        let wants_whole_row = matches!(
+            row.dragging.as_ref(),
+            Some(DragPayload::Wav(_) | DragPayload::Plugin(_))
+        );
         if wants_whole_row {
-            if let Some(pos) = row.pointer_pos {
-                let in_lane = lane_rect_for_row.is_some_and(|r| r.contains(pos));
-                if row_rect.contains(pos) && !in_lane {
-                    ui.painter().rect_stroke(
-                        row_rect,
-                        2.0,
-                        egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-                    );
-                    if row.pointer_released {
-                        row.actions.drop_target = Some((i, lane_rect_for_row.unwrap_or(row_rect)));
-                    }
-                }
+            ui.painter().rect_stroke(
+                row_rect,
+                2.0,
+                egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+            );
+            if row.pointer_released {
+                row.actions.drop_target = Some((i, lane_rect));
             }
         }
     }
 
-    // Track reordering applies live as the drag crosses rows.
+    // Either side: track reordering applies live as the drag crosses rows.
     if let Some(DragPayload::TrackReorder { from_idx }) = row.dragging.as_ref() {
-        if let Some(pos) = row.pointer_pos {
-            if row_rect.contains(pos) {
-                ui.painter().rect_stroke(
-                    row_rect,
-                    2.0,
-                    egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-                );
-                if *from_idx != i {
-                    row.actions.reorder_target = Some((*from_idx, i));
-                }
-            }
+        ui.painter().rect_stroke(
+            row_rect,
+            2.0,
+            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+        );
+        if *from_idx != i {
+            row.actions.reorder_target = Some((*from_idx, i));
         }
     }
 }

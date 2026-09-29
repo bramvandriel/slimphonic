@@ -27,6 +27,7 @@ struct RawPalette {
     selected_note: String,
     ghost_note: String,
     loop_point: String,
+    tracks_separator: String,
 
     daw_panel_fill: String,
     daw_window_fill: String,
@@ -52,6 +53,8 @@ pub struct Palette {
     pub selected_note: Color32,
     pub ghost_note: Color32,
     pub loop_point: Color32,
+    /// The Tracks pane's header/lane split (`ui::tracks`).
+    pub tracks_separator: Color32,
 
     pub daw_panel_fill: Color32,
     pub daw_window_fill: Color32,
@@ -88,6 +91,7 @@ fn load() -> Palette {
         selected_note: hex_to_color32(&raw.selected_note),
         ghost_note: hex_to_color32(&raw.ghost_note),
         loop_point: hex_to_color32(&raw.loop_point),
+        tracks_separator: hex_to_color32(&raw.tracks_separator),
 
         daw_panel_fill: hex_to_color32(&raw.daw_panel_fill),
         daw_window_fill: hex_to_color32(&raw.daw_window_fill),

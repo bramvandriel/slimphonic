@@ -70,6 +70,114 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
     }
 }
 
+/// Width of the dark line between the Tracks pane's headers and its
+/// lanes. Drawn just left of the split, so it never covers beat 0 of a lane.
+const TRACKS_SEPARATOR_WIDTH: f32 = 2.0;
+
+/// The separator's rect: `width` px ending exactly at `split_x` (rounded
+/// to a physical pixel so both edges are crisp), spanning `y`.
+fn tracks_separator_rect(
+    split_x: f32,
+    y: egui::Rangef,
+    width: f32,
+    pixels_per_point: f32,
+) -> egui::Rect {
+    let right = (split_x * pixels_per_point).round() / pixels_per_point;
+    egui::Rect::from_x_y_ranges(right - width..=right, y)
+}
+
+/// Last frame's measured Tracks-pane layout, for tests only.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct TracksLayoutProbe {
+    pub split_x: f32,
+    pub separator: egui::Rect,
+    pub ruler: egui::Rect,
+    /// `(row_rect, lane_rect)` per track.
+    pub rows: Vec<(egui::Rect, egui::Rect)>,
+    pub add_slot: egui::Rect,
+}
+
+#[cfg(test)]
+impl Default for TracksLayoutProbe {
+    fn default() -> Self {
+        Self {
+            split_x: 0.0,
+            separator: egui::Rect::NOTHING,
+            ruler: egui::Rect::NOTHING,
+            rows: Vec::new(),
+            add_slot: egui::Rect::NOTHING,
+        }
+    }
+}
+
+#[cfg(test)]
+impl TracksLayoutProbe {
+    const ID: &'static str = "tracks_layout_probe";
+    pub(crate) fn last(ctx: &egui::Context) -> Self {
+        ctx.data(|d| d.get_temp(egui::Id::new(Self::ID)))
+            .expect("the Tracks pane was drawn")
+    }
+}
+
+/// Which Tracks-pane row a `row_rect` given to [`tracks_drop_zone`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TracksRow {
+    Track(usize),
+    /// The "+ Add track" row right after the last track.
+    AddSlot,
+}
+
+/// Where a drag over the Tracks pane would land: which row, and which
+/// side of the dark separator (`header_split_x`, the lanes' left edge).
+///
+/// Every drop site maps both sides of a row to the same action today
+/// (a Browser sample or plugin loads onto the track; a clip is placed on
+/// the lane; a reorder moves the track; the add slot creates a track).
+/// The header side is where drag-and-drop is meant to diverge next:
+/// `row::draw_row_drop_targets` (track rows) and the add-slot check in
+/// `draw_central_panel` are the two places to change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum TracksDropZone {
+    /// Left of the separator: reorder handle, knob, name, mute/solo.
+    Header { track_idx: usize },
+    /// Right of it: the track's lane, at `beat` on the song timeline.
+    Lane { track_idx: usize, beat: f32 },
+    /// The add-track row, left of the separator.
+    AddSlotHeader,
+    /// The add-track row, right of the separator.
+    AddSlotLane { beat: f32 },
+}
+
+/// Classifies `pos` against one Tracks-pane row. `None` when `pos` is
+/// outside `row_rect` (rects are inclusive on both ends, like
+/// `Rect::contains`); the split itself counts as the lane side, as the
+/// lane rect's own left edge does. `timeline` is any rect with the lanes'
+/// x-range (a lane or the ruler), for the beat under the pointer.
+pub(crate) fn tracks_drop_zone(
+    pos: egui::Pos2,
+    row: TracksRow,
+    row_rect: egui::Rect,
+    header_split_x: f32,
+    view: TimelineView,
+    timeline: egui::Rect,
+) -> Option<TracksDropZone> {
+    if !row_rect.contains(pos) {
+        return None;
+    }
+    let lane_side = pos.x >= header_split_x;
+    let beat = || view.x_to_beat(timeline, pos.x);
+    Some(match (row, lane_side) {
+        (TracksRow::Track(track_idx), false) => TracksDropZone::Header { track_idx },
+        (TracksRow::Track(track_idx), true) => TracksDropZone::Lane {
+            track_idx,
+            beat: beat(),
+        },
+        (TracksRow::AddSlot, false) => TracksDropZone::AddSlotHeader,
+        (TracksRow::AddSlot, true) => TracksDropZone::AddSlotLane { beat: beat() },
+    })
+}
+
 /// What part of an instance the pointer landed on — decides whether a
 /// drag moves the whole instance or trims one of its edges.
 #[derive(Debug)]
@@ -1838,7 +1946,7 @@ impl SlimphonicApp {
             // to the pane's floor rather than sitting under the last row.
             const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
             const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
-            egui::TopBottomPanel::bottom("tracks_scrollbar_panel")
+            let footer_rect = egui::TopBottomPanel::bottom("tracks_scrollbar_panel")
                 .exact_height(TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0)
                 .frame(egui::Frame::none())
                 .show_separator_line(false)
@@ -1869,8 +1977,17 @@ impl SlimphonicApp {
                             &mut self.tracks_scroll_beats,
                         );
                     });
-                });
+                })
+                .response
+                .rect;
 
+            // The lanes' left edge, measured from the ruler (laid out with
+            // the same `row_prefix_spacer` columns as every row's header),
+            // so the separator and drop zones follow any column or width
+            // change. Unscrolled, it is exactly beat 0.
+            let mut header_split_x: Option<f32> = None;
+            #[cfg(test)]
+            let mut layout_probe = TracksLayoutProbe::default();
             let scroll_output =
                 egui::ScrollArea::vertical()
                     .id_salt("tracks_scroll")
@@ -1882,6 +1999,7 @@ impl SlimphonicApp {
 
                         // Ruler: reserves the same knob/name/mute width as the
                         // rows below so its timeline starts at the same x.
+                        let mut ruler = egui::Rect::NOTHING;
                         row_frame(ui, RULER_HEIGHT, |ui| {
                             row_prefix_spacer(ui, RULER_HEIGHT);
                             let (ruler_rect, _) = ui.allocate_exact_size(
@@ -1898,7 +2016,14 @@ impl SlimphonicApp {
                                 self.playing,
                                 &visuals,
                             );
+                            ruler = ruler_rect;
                         });
+                        let split_x = ruler.left();
+                        header_split_x = Some(split_x);
+                        #[cfg(test)]
+                        {
+                            layout_probe.ruler = ruler;
+                        }
 
                         let selected = self.selected_track;
                         let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
@@ -1919,6 +2044,7 @@ impl SlimphonicApp {
                             tempo_bpm: self.tempo_bpm,
                             pointer_pos,
                             pointer_released,
+                            header_split_x: split_x,
                             dragging_clip_len,
                             dragging_grab_offset_beats,
                             next_midi_instance_id: self.next_midi_instance_id,
@@ -1947,12 +2073,11 @@ impl SlimphonicApp {
                                 lane_rect_for_row =
                                     Some(row::draw_track_lane(ui, i, track, &mut row));
                             });
+                            let lane_rect = lane_rect_for_row.unwrap_or(row_rect);
+                            #[cfg(test)]
+                            layout_probe.rows.push((row_rect, lane_rect));
                             row::draw_row_drop_targets(
-                                ui,
-                                i,
-                                row_rect,
-                                lane_rect_for_row,
-                                &mut row,
+                                ui, i, track.kind, row_rect, lane_rect, &mut row,
                             );
                         }
 
@@ -1999,10 +2124,27 @@ impl SlimphonicApp {
                             });
                         });
 
+                        #[cfg(test)]
+                        {
+                            layout_probe.add_slot = add_rect;
+                        }
                         // Still a full-row drop target; only the static border went.
+                        // Both sides act the same (see `TracksDropZone`).
                         if self.dragging.is_some() {
                             if let Some(pos) = pointer_pos {
-                                if add_rect.contains(pos) {
+                                let zone = tracks_drop_zone(
+                                    pos,
+                                    TracksRow::AddSlot,
+                                    add_rect,
+                                    split_x,
+                                    view,
+                                    ruler,
+                                );
+                                if let Some(
+                                    TracksDropZone::AddSlotHeader
+                                    | TracksDropZone::AddSlotLane { .. },
+                                ) = zone
+                                {
                                     ui.painter().rect_stroke(
                                         add_rect.shrink(3.0),
                                         4.0,
@@ -2019,6 +2161,29 @@ impl SlimphonicApp {
                         }
                     });
             self.tracks_scroll_y = scroll_output.state.offset.y;
+
+            // The dark header/lane separator, over the whole pane height
+            // from the ruler through the footer. Painted after the rows, on
+            // the panel's own layer: above row tints and lanes, below every
+            // popup and window. Paint only, so it never takes input.
+            if let Some(split_x) = header_split_x {
+                let separator = tracks_separator_rect(
+                    split_x,
+                    egui::Rangef::new(scroll_output.inner_rect.top(), footer_rect.bottom()),
+                    TRACKS_SEPARATOR_WIDTH,
+                    ctx.pixels_per_point(),
+                );
+                ui.painter()
+                    .rect_filled(separator, 0.0, theme::palette().tracks_separator);
+                #[cfg(test)]
+                {
+                    layout_probe.split_x = split_x;
+                    layout_probe.separator = separator;
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe)
+                    });
+                }
+            }
 
             focus_viewport =
                 self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
@@ -3380,6 +3545,139 @@ mod central_panel_smoke_tests {
         assert!(app.loaded_clip.is_some(), "no click landed on a clip");
         let _ = std::fs::remove_file(path);
     }
+
+    /// Draws the pane at `width` and returns its measured layout.
+    fn layout_at(app: &mut SlimphonicApp, ctx: &egui::Context, width: f32) -> TracksLayoutProbe {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+        // Twice: the first frame of a fresh context has no layout memory yet.
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.draw_central_panel(ctx);
+            });
+        }
+        TracksLayoutProbe::last(ctx)
+    }
+
+    fn view_of(app: &SlimphonicApp) -> TimelineView {
+        TimelineView::new(
+            app.tracks_visible_bars,
+            app.tracks_scroll_beats,
+            app.time_sig_num as f32,
+        )
+    }
+
+    /// Unscrolled, the separator's right edge is beat 0 of every lane and
+    /// of the ruler, at any pane width and zoom, and it spans the pane
+    /// from the ruler past the add-track row.
+    #[test]
+    fn the_separator_ends_exactly_at_beat_zero_of_every_lane() {
+        let (mut app, path) = populated_app();
+        for width in [800.0, 1200.0, 1920.0] {
+            for visible_bars in [2.0, 8.0, 32.0] {
+                app.tracks_visible_bars = visible_bars;
+                app.tracks_scroll_beats = 0.0;
+                let ctx = egui::Context::default();
+                let probe = layout_at(&mut app, &ctx, width);
+                let view = view_of(&app);
+                assert_eq!(probe.rows.len(), app.tracks.len());
+                assert_eq!(probe.split_x, probe.split_x.round(), "on a pixel boundary");
+                assert_eq!(probe.separator.right(), probe.split_x);
+                assert_eq!(probe.separator.width(), TRACKS_SEPARATOR_WIDTH);
+                assert_eq!(view.beat_to_x(probe.ruler, 0.0), probe.split_x);
+                assert!(probe.separator.top() <= probe.ruler.top());
+                assert!(probe.separator.bottom() > probe.add_slot.bottom());
+                for (row_rect, lane_rect) in &probe.rows {
+                    assert_eq!(view.beat_to_x(*lane_rect, 0.0), probe.split_x);
+                    assert!(row_rect.x_range().contains(probe.split_x));
+                    // The lane fills the row right of the split, so the
+                    // lane zone is exactly the old lane-rect hit test.
+                    assert_eq!(lane_rect.y_range(), row_rect.y_range());
+                    assert_eq!(lane_rect.right(), row_rect.right());
+                }
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Scrolled right, beat 0 leaves the view but the separator stays on
+    /// the lanes' left edge: it marks the header/lane boundary.
+    #[test]
+    fn scrolled_the_separator_stays_on_the_lane_edge() {
+        let (mut app, path) = populated_app();
+        app.tracks_visible_bars = 2.0;
+        app.tracks_scroll_beats = 4.0;
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        assert_eq!(
+            app.tracks_scroll_beats, 4.0,
+            "the scroll was not clamped away"
+        );
+        let view = view_of(&app);
+        for (_, lane_rect) in &probe.rows {
+            assert_eq!(lane_rect.left(), probe.split_x);
+            assert!(view.beat_to_x(*lane_rect, 0.0) < probe.split_x);
+            assert_eq!(view.beat_to_x(*lane_rect, 4.0), probe.split_x);
+        }
+        assert_eq!(probe.separator.right(), probe.split_x);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// On the real layout, each zone is exactly what the drop sites used
+    /// to test: the lane side is the lane rect, the header side the rest
+    /// of the row, the add slot its own row, and nothing between rows.
+    #[test]
+    fn the_zones_match_the_old_row_and_lane_hit_tests() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let mut sides = (0, 0);
+        for y in (0..700).step_by(3) {
+            for x in (0..1200).step_by(7) {
+                let pos = egui::pos2(x as f32, y as f32);
+                for (i, (row_rect, lane_rect)) in probe.rows.iter().enumerate() {
+                    let zone = tracks_drop_zone(
+                        pos,
+                        TracksRow::Track(i),
+                        *row_rect,
+                        probe.split_x,
+                        view,
+                        *lane_rect,
+                    );
+                    match zone {
+                        Some(TracksDropZone::Lane { track_idx, beat }) => {
+                            assert_eq!(track_idx, i);
+                            assert!(lane_rect.contains(pos));
+                            assert_eq!(beat, view.x_to_beat(*lane_rect, pos.x));
+                            sides.1 += 1;
+                        }
+                        Some(TracksDropZone::Header { track_idx }) => {
+                            assert_eq!(track_idx, i);
+                            assert!(row_rect.contains(pos) && !lane_rect.contains(pos));
+                            sides.0 += 1;
+                        }
+                        None => assert!(!row_rect.contains(pos)),
+                        Some(other) => panic!("a track row gave {other:?}"),
+                    }
+                }
+                let add = tracks_drop_zone(
+                    pos,
+                    TracksRow::AddSlot,
+                    probe.add_slot,
+                    probe.split_x,
+                    view,
+                    probe.ruler,
+                );
+                assert_eq!(add.is_some(), probe.add_slot.contains(pos));
+            }
+        }
+        assert!(sides.0 > 0 && sides.1 > 0, "both sides were hit: {sides:?}");
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -3409,5 +3707,121 @@ mod voice_info_readout_tests {
         assert_eq!(readout(0, 16).as_deref(), Some("16 voices"));
         assert_eq!(readout(9, 8).as_deref(), Some("8 voices"));
         assert_eq!(readout(0, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod tracks_drop_zone_tests {
+    use super::*;
+
+    const SPLIT: f32 = 200.0;
+
+    /// Three stacked rows (with a gap) and the add slot below them.
+    fn rows() -> (Vec<egui::Rect>, egui::Rect) {
+        let row = |top: f32| {
+            egui::Rect::from_min_size(egui::pos2(10.0, top), egui::vec2(900.0, ROW_HEIGHT))
+        };
+        let rows: Vec<_> = (0..3)
+            .map(|i| row(30.0 + i as f32 * (ROW_HEIGHT + ROW_GAP)))
+            .collect();
+        let add = row(30.0 + 3.0 * (ROW_HEIGHT + ROW_GAP));
+        (rows, add)
+    }
+
+    fn lane_of(row: egui::Rect) -> egui::Rect {
+        egui::Rect::from_x_y_ranges(SPLIT..=row.right(), row.y_range())
+    }
+
+    fn view() -> TimelineView {
+        TimelineView::new(4.0, 0.0, 4.0)
+    }
+
+    /// Which zone, if any, `pos` lands in over every row plus the add slot.
+    fn classify(pos: egui::Pos2) -> Vec<TracksDropZone> {
+        let (rows, add) = rows();
+        let mut zones: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                tracks_drop_zone(pos, TracksRow::Track(i), *r, SPLIT, view(), lane_of(*r))
+            })
+            .collect();
+        zones.extend(tracks_drop_zone(
+            pos,
+            TracksRow::AddSlot,
+            add,
+            SPLIT,
+            view(),
+            lane_of(add),
+        ));
+        zones
+    }
+
+    #[test]
+    fn each_row_splits_into_header_and_lane_at_the_separator() {
+        let (rows, _) = rows();
+        for (i, r) in rows.iter().enumerate() {
+            let y = r.center().y;
+            assert_eq!(
+                classify(egui::pos2(SPLIT - 0.5, y)),
+                [TracksDropZone::Header { track_idx: i }]
+            );
+            assert_eq!(
+                classify(egui::pos2(20.0, y)),
+                [TracksDropZone::Header { track_idx: i }]
+            );
+            // The split itself is the lane's first pixel: beat 0.
+            assert_eq!(
+                classify(egui::pos2(SPLIT, y)),
+                [TracksDropZone::Lane {
+                    track_idx: i,
+                    beat: 0.0
+                }]
+            );
+            let lane = lane_of(*r);
+            let x = view().beat_to_x(lane, 6.0);
+            assert_eq!(
+                classify(egui::pos2(x, y)),
+                [TracksDropZone::Lane {
+                    track_idx: i,
+                    beat: view().x_to_beat(lane, x)
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn below_the_last_track_is_the_add_slot_on_either_side() {
+        let (_, add) = rows();
+        let y = add.center().y;
+        assert_eq!(
+            classify(egui::pos2(50.0, y)),
+            [TracksDropZone::AddSlotHeader]
+        );
+        assert_eq!(
+            classify(egui::pos2(SPLIT, y)),
+            [TracksDropZone::AddSlotLane { beat: 0.0 }]
+        );
+        // Past the add slot, and in the gap between two rows: nothing.
+        assert!(classify(egui::pos2(50.0, add.bottom() + 20.0)).is_empty());
+        assert!(classify(egui::pos2(500.0, add.bottom() + 20.0)).is_empty());
+        let (rows, _) = rows();
+        let gap_y = (rows[0].bottom() + rows[1].top()) / 2.0;
+        assert!(classify(egui::pos2(500.0, gap_y)).is_empty());
+        // Outside the pane horizontally.
+        assert!(classify(egui::pos2(5.0, rows[0].center().y)).is_empty());
+    }
+
+    #[test]
+    fn the_separator_rect_is_pixel_aligned_and_ends_at_the_split() {
+        let y = egui::Rangef::new(0.0, 100.0);
+        let r = tracks_separator_rect(200.0, y, 2.0, 1.0);
+        assert_eq!((r.left(), r.right()), (198.0, 200.0));
+        assert_eq!(r.y_range(), y);
+        // A fractional split rounds to the nearest physical pixel.
+        let r = tracks_separator_rect(200.3, y, 2.0, 1.0);
+        assert_eq!(r.right(), 200.0);
+        let r = tracks_separator_rect(200.3, y, 2.0, 2.0);
+        assert_eq!(r.right(), 200.5);
     }
 }

@@ -12,6 +12,7 @@
   "selected_note": "#FFD24C",
   "ghost_note": "#8A8A9A",
   "loop_point": "#FF9F40",
+  "tracks_separator": "#000000",
 
   "daw_panel_fill": "#1B1B1B",
   "daw_window_fill": "#1B1B1B",
