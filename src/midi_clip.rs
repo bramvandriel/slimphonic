@@ -188,8 +188,9 @@ impl MidiClip {
     }
 }
 
-/// The shortest loop the markers allow, in bars.
-pub(crate) const MIN_LOOP_BARS: f32 = 1.0;
+/// The shortest loop the markers allow, in beats: short enough that a
+/// handle drag doesn't jump in whole bars.
+pub(crate) const MIN_LOOP_BEATS: f32 = 1.0;
 
 /// A clip's loop `[start, end)` in content beats. A placed instance
 /// plays its content once up to `end`, then repeats `[start, end)` for
@@ -374,21 +375,19 @@ pub(crate) fn expand_notes(
 
 /// Where a dragged loop-end marker lands: `raw` (already snapped) back at
 /// or before the clip's start removes the loop (returns `0.0`); anywhere
-/// else it stays at least [`MIN_LOOP_BARS`] from the clip's start and
+/// else it stays at least [`MIN_LOOP_BEATS`] from the clip's start and
 /// from `loop_start`.
-pub(crate) fn constrain_loop_end(raw: f32, loop_start: f32, beats_per_bar: f32) -> f32 {
+pub(crate) fn constrain_loop_end(raw: f32, loop_start: f32) -> f32 {
     if raw <= 0.0 {
         return 0.0;
     }
-    let min_len = MIN_LOOP_BARS * beats_per_bar.max(1.0);
-    raw.max(loop_start.max(0.0) + min_len)
+    raw.max(loop_start.max(0.0) + MIN_LOOP_BEATS)
 }
 
 /// Where a dragged loop-start marker lands: between the clip's start and
-/// [`MIN_LOOP_BARS`] before `loop_end`.
-pub(crate) fn constrain_loop_start(raw: f32, loop_end: f32, beats_per_bar: f32) -> f32 {
-    let min_len = MIN_LOOP_BARS * beats_per_bar.max(1.0);
-    raw.clamp(0.0, (loop_end - min_len).max(0.0))
+/// [`MIN_LOOP_BEATS`] before `loop_end`.
+pub(crate) fn constrain_loop_start(raw: f32, loop_end: f32) -> f32 {
+    raw.clamp(0.0, (loop_end - MIN_LOOP_BEATS).max(0.0))
 }
 
 /// One undo entry: the notes and the selection. Restoring only the notes
@@ -677,24 +676,23 @@ mod loop_tests {
     }
 
     #[test]
-    fn the_shortest_loop_is_one_bar() {
-        // 4/4: loopStart stays at least a bar before loopEnd.
-        assert_eq!(constrain_loop_start(7.0, 8.0, 4.0), 4.0);
-        assert_eq!(constrain_loop_start(-2.0, 8.0, 4.0), 0.0);
-        assert_eq!(constrain_loop_start(2.0, 8.0, 4.0), 2.0);
+    fn the_shortest_loop_is_one_beat() {
+        // loopStart stays at least a beat before loopEnd.
+        assert_eq!(constrain_loop_start(7.5, 8.0), 7.0);
+        assert_eq!(constrain_loop_start(-2.0, 8.0), 0.0);
+        assert_eq!(constrain_loop_start(2.0, 8.0), 2.0);
         assert_eq!(
-            constrain_loop_start(2.0, 4.0, 4.0),
+            constrain_loop_start(0.5, 1.0),
             0.0,
-            "a 1-bar loop pins the start"
+            "a 1-beat loop pins the start"
         );
-        // loopEnd stays a bar past the start and the clip's start.
-        assert_eq!(constrain_loop_end(1.0, 0.0, 4.0), 4.0);
-        assert_eq!(constrain_loop_end(5.0, 2.0, 4.0), 6.0);
-        assert_eq!(constrain_loop_end(12.0, 2.0, 4.0), 12.0);
+        // loopEnd stays a beat past the start and the clip's start.
+        assert_eq!(constrain_loop_end(0.25, 0.0), 1.0);
+        assert_eq!(constrain_loop_end(2.5, 2.0), 3.0);
+        assert_eq!(constrain_loop_end(3.0, 2.0), 3.0);
+        assert_eq!(constrain_loop_end(12.0, 2.0), 12.0);
         // Dragged back to the margin, the loop goes away.
-        assert_eq!(constrain_loop_end(0.0, 2.0, 4.0), 0.0);
-        // 3/4 bars.
-        assert_eq!(constrain_loop_start(5.0, 6.0, 3.0), 3.0);
+        assert_eq!(constrain_loop_end(0.0, 2.0), 0.0);
     }
 
     #[test]

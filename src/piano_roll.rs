@@ -143,6 +143,11 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
+/// How far the pointer must travel on empty grid space before a press
+/// becomes a box-select. egui's own click/drag split (6 px, or any press
+/// held past 0.8 s) turned a slightly sloppy click into a box-select that
+/// placed nothing; anything shorter than this still places a note.
+const BOX_SELECT_MIN_TRAVEL: f32 = 8.0;
 /// Velocity units per wheel notch (`velocity_scroll_targets`'s own
 /// callers). `1` read as sluggish against a 0-127 range -- reported
 /// live, asking for "5 times more responsive" against that original
@@ -165,6 +170,12 @@ const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
 
 fn is_black_key(note: u8) -> bool {
     matches!(note % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+/// Whether a primary drag on empty grid space from `press` to `cur` has
+/// travelled far enough to be a box-select rather than a click.
+fn is_box_select(press: egui::Pos2, cur: egui::Pos2) -> bool {
+    press.distance(cur) >= BOX_SELECT_MIN_TRAVEL
 }
 
 /// `notes` reordered so every selected note is drawn last -- an
@@ -675,7 +686,6 @@ struct LoopRulerCtx<'a> {
     loop_end: &'a mut f32,
     grid_division: u32,
     snap_enabled: bool,
-    beats_per_bar: f32,
 }
 
 /// One round handle on the loop ruler at `beat`, pinned to the ruler's
@@ -742,7 +752,7 @@ fn loop_handle(
 /// they're reachable at any vertical scroll. The loop-end handle waits on
 /// the left margin until dragged out; once a loop end exists, a darker
 /// loop-start handle waits there too. Both snap to the grid (Alt: free)
-/// and keep the loop at least `MIN_LOOP_BARS` long. Returns the ruler's
+/// and keep the loop at least `MIN_LOOP_BEATS` long. Returns the ruler's
 /// rect past the key column (where the zoom/pan area starts) and, on the
 /// frame a handle drag starts, the markers from before it for the undo
 /// history.
@@ -757,7 +767,6 @@ fn draw_loop_ruler(
         loop_end,
         grid_division,
         snap_enabled,
-        beats_per_bar,
     } = ctx;
     let ruler_height = 14.0_f32;
     let (ruler_rect, _) = ui.allocate_exact_size(
@@ -791,8 +800,7 @@ fn draw_loop_ruler(
         );
         drag_started |= response.drag_started_by(egui::PointerButton::Primary);
         if let Some(beat) = pointer_beat {
-            *loop_start =
-                crate::midi_clip::constrain_loop_start(snapped(beat), *loop_end, beats_per_bar);
+            *loop_start = crate::midi_clip::constrain_loop_start(snapped(beat), *loop_end);
         }
         if *loop_start > 0.0 && !pinned {
             ui.painter().text(
@@ -808,9 +816,9 @@ fn draw_loop_ruler(
         }
         response.on_hover_text(format!(
             "Loop start: {:.2} beats. Drag right to play the part before it once, then loop \
-             from here to the loop end (at least {} bar)",
+             from here to the loop end (at least {} beat)",
             loop_start,
-            crate::midi_clip::MIN_LOOP_BARS
+            crate::midi_clip::MIN_LOOP_BEATS
         ));
     }
 
@@ -825,7 +833,7 @@ fn draw_loop_ruler(
     );
     drag_started |= response.drag_started_by(egui::PointerButton::Primary);
     if let Some(beat) = pointer_beat {
-        *loop_end = crate::midi_clip::constrain_loop_end(snapped(beat), *loop_start, beats_per_bar);
+        *loop_end = crate::midi_clip::constrain_loop_end(snapped(beat), *loop_start);
         if *loop_end == 0.0 {
             *loop_start = 0.0;
         }
@@ -1410,7 +1418,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         if let Some(Some(anchor)) =
             ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id))
         {
-            if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
+            if let Some(cur) = ui
+                .input(|i| i.pointer.interact_pos())
+                .filter(|cur| is_box_select(anchor, *cur))
+            {
                 let box_rect = egui::Rect::from_two_pos(anchor, cur);
                 let highlight = crate::theme::palette().drag_drop_highlight;
                 grid_painter.rect_filled(box_rect, 0.0, highlight.gamma_multiply(0.15));
@@ -1419,6 +1430,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
     }
 
+    // A press on empty grid space that ends as a click, by egui's rules or
+    // by not travelling far enough for a box-select.
+    let mut empty_space_click: Option<egui::Pos2> = None;
     if response.drag_stopped() {
         if let Some(Some(DragState::Resize { anchor_id, .. })) =
             ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
@@ -1439,7 +1453,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         if let Some(Some(anchor)) =
             ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id))
         {
-            if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
+            let cur = ui.input(|i| i.pointer.interact_pos());
+            if cur.is_some_and(|cur| !is_box_select(anchor, cur)) {
+                // Too short for a box: it was a click on empty space.
+                empty_space_click = Some(anchor);
+            } else if let Some(cur) = cur {
                 let box_rect = egui::Rect::from_two_pos(anchor, cur);
                 // Any overlap with a note's rect selects it, not just its
                 // start point.
@@ -1491,36 +1509,36 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                         selected_notes.insert(id);
                     }
                 } else {
-                    // One click on empty space both drops any selection
-                    // and places a note (with the last-used length and
-                    // velocity) -- requested live over the earlier
-                    // "first click only deselects" behavior. The undo
-                    // snapshot is taken first, so one Undo restores the
-                    // selection too.
-                    let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
-                    let note = y_to_note(pos.y);
-                    push_undo(notes, selected_notes, history);
-                    selected_notes.clear();
-                    let id = *next_note_id;
-                    *next_note_id += 1;
-                    notes.push(MidiNote {
-                        id,
-                        note,
-                        start_beat: beat,
-                        length_beats: *default_length,
-                        velocity: *default_velocity,
-                    });
-                    apply_preview(
-                        &[note],
-                        *default_velocity,
-                        sounding,
-                        &mut preview_note_on,
-                        &mut preview_note_off,
-                    );
-                    *release_at = now + PREVIEW_HOLD_SECS;
+                    empty_space_click = Some(pos);
                 }
             }
         }
+    }
+    // One click on empty space both drops any selection and places a note
+    // (with the last-used length and velocity). The undo snapshot is taken
+    // first, so one Undo restores the selection too.
+    if let Some(pos) = empty_space_click {
+        let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
+        let note = y_to_note(pos.y);
+        push_undo(notes, selected_notes, history);
+        selected_notes.clear();
+        let id = *next_note_id;
+        *next_note_id += 1;
+        notes.push(MidiNote {
+            id,
+            note,
+            start_beat: beat,
+            length_beats: *default_length,
+            velocity: *default_velocity,
+        });
+        apply_preview(
+            &[note],
+            *default_velocity,
+            sounding,
+            &mut preview_note_on,
+            &mut preview_note_off,
+        );
+        *release_at = now + PREVIEW_HOLD_SECS;
     }
 
     // Right button: an eraser that deletes every note it drags over;
@@ -2277,7 +2295,6 @@ pub fn draw_panel(
             loop_end,
             grid_division: *grid_division,
             snap_enabled: *snap_enabled,
-            beats_per_bar: beats_per_bar_f,
         },
     );
     if let Some(markers) = loop_drag_started_from {
@@ -2970,13 +2987,13 @@ mod pointer_and_key_tests {
                 egui::pos2(600.0, y),
             );
             let end = clip.loop_end;
-            assert!(end >= 4.0, "at least one bar: {end}");
+            assert!(end >= 1.0, "at least one beat: {end}");
             let step = 1.0 / clip.grid_division as f32;
             assert_eq!((end / step).fract(), 0.0, "snapped to the grid: {end}");
             assert_eq!(clip.loop_start, 0.0);
 
             // The darker start handle now waits on the same margin; drag
-            // it far past the end: it stops a bar before it.
+            // it far past the end: it stops a beat before it.
             drag(
                 &mut h,
                 &mut clip,
@@ -2984,7 +3001,7 @@ mod pointer_and_key_tests {
                 egui::pos2(880.0, y),
             );
             assert_eq!(clip.loop_end, end, "the end handle stays put");
-            assert_eq!(clip.loop_start, end - 4.0, "one bar before the loop end");
+            assert_eq!(clip.loop_start, end - 1.0, "one beat before the loop end");
 
             // One undo per marker drag, newest first.
             undo(&mut clip);
@@ -3030,6 +3047,47 @@ mod pointer_and_key_tests {
 
     fn pitches(clip: &MidiClip) -> Vec<u8> {
         clip.notes.iter().map(|n| n.note).collect()
+    }
+
+    /// Presses at `from`, moves to `to` over a few frames, releases.
+    fn press_move_release(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from), button(true, from)],
+        );
+        for t in [0.5, 1.0] {
+            h.frame(
+                clip,
+                vec![egui::Event::PointerMoved(from + (to - from) * t)],
+            );
+        }
+        h.frame(clip, vec![button(false, to)]);
+    }
+
+    #[test]
+    fn a_short_drag_on_empty_space_is_still_a_click() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+        // Past egui's own 6 px click distance, short of the box threshold.
+        let from = egui::pos2(300.0, 320.0);
+        press_move_release(&mut h, &mut clip, from, from + egui::vec2(7.0, 0.0));
+        assert_eq!(clip.notes.len(), 3, "the sloppy click places a note");
+        assert_eq!(clip.selected_notes.len(), 0, "and clears the selection");
+    }
+
+    #[test]
+    fn a_long_drag_on_empty_space_box_selects() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        press_move_release(
+            &mut h,
+            &mut clip,
+            egui::pos2(450.0, 180.0),
+            egui::pos2(600.0, 280.0),
+        );
+        assert_eq!(clip.notes.len(), 2, "a box-select places nothing");
+        assert_eq!(clip.selected_notes.len(), 2, "both notes caught");
     }
 
     #[test]
