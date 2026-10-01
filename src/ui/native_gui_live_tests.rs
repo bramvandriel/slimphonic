@@ -6,9 +6,10 @@
 //! application, is activated, or while the wrapper moves; hiding the
 //! wrapper hides it and showing the wrapper again brings it back docked.
 //! `#[ignore]`d: it opens real windows for a few seconds. Run with
-//! `cargo test native_gui_live -- --ignored --nocapture`; it skips itself
-//! without `DISPLAY` or Vital. One test only: winit allows one event loop
-//! per process.
+//! `cargo test native_gui_live_docks -- --ignored --nocapture`; it skips
+//! itself without `DISPLAY` or Vital. One test per run (each test here
+//! names its own filter): winit allows one event loop per process, and
+//! this module's name matches every test in it.
 
 use super::*;
 use crate::clap_host::{instantiate_instrument, plugins_in_file, ClapInstrument};
@@ -189,7 +190,6 @@ const DOCK_FRAMES: u32 = 10;
 struct LiveApp {
     owner: TestOwner,
     embedded: Option<crate::embedded_gui::EmbeddedPluginGui>,
-    hidden_since: Option<f64>,
     probe: Probe,
     frame: u32,
     phase: Phase,
@@ -241,7 +241,6 @@ impl eframe::App for LiveApp {
         }
         let access = NativeGuiAccess(&self.owner);
         let embedded = &mut self.embedded;
-        let hidden_since = &mut self.hidden_since;
         let mut wrapper_pos = None;
         // Kept alive while hidden, as the instrument editor does.
         ctx.show_viewport_immediate(viewport_id, builder, |ctx, _| {
@@ -257,7 +256,6 @@ impl eframe::App for LiveApp {
                     true,
                     &access,
                     embedded,
-                    hidden_since,
                     None,
                     "live",
                     "Vital",
@@ -412,7 +410,6 @@ fn native_gui_live_docks_and_stays_visible() {
             supported: Default::default(),
         },
         embedded: None,
-        hidden_since: None,
         probe: Probe {
             conn,
             root,
@@ -644,6 +641,280 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
     };
     eframe::run_native(
         "slimphonic-swap-live-test",
+        options,
+        Box::new(|_| Ok(Box::new(app))),
+    )
+    .expect("eframe runs");
+    let failures = failures.lock_ignore_poison();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A hidden editor stays alive however long it is hidden: Vital, then
+/// Surge XT, each opened through the real instrument editor
+/// (`SlimphonicApp::draw_instrument_windows`), hidden for a few seconds
+/// with the app clock pushed an hour ahead, then reopened: the same
+/// companion window and the same plugin window come back, docked and
+/// viewable (a GUI torn down while hidden and rebuilt on reopen came back
+/// dead or black). Run alone (one event loop per process):
+/// `cargo test hidden_editor_live -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn hidden_editor_live_reopens_the_same_gui() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let mut plugins: Vec<std::path::PathBuf> = Vec::new();
+    for path in [
+        home.join(".clap/Vital.clap"),
+        std::path::PathBuf::from("/usr/lib/clap/Surge XT.clap"),
+    ] {
+        if path.exists() {
+            plugins.push(path);
+        } else {
+            eprintln!("{} not installed: that step is skipped", path.display());
+        }
+    }
+    if plugins.is_empty() {
+        eprintln!("skipping: neither Vital nor Surge XT installed");
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).expect("X server");
+    let root = conn.setup().roots[screen].root;
+    let failures = std::sync::Arc::new(Mutex::new(Vec::new()));
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Step {
+        /// Waiting for the freshly loaded plugin's GUI to dock and show.
+        Open,
+        /// Hidden; the app clock jumps an hour ahead early in this step.
+        Hidden,
+        /// Reopened: must be the same windows, docked and viewable.
+        Reopened,
+    }
+
+    struct HideApp {
+        app: Option<SlimphonicApp>,
+        probe: Probe,
+        frame: u32,
+        step: Step,
+        step_start: u32,
+        plugins: Vec<std::path::PathBuf>,
+        /// Index into `plugins` of the one under test.
+        current: usize,
+        /// Added to the real clock, standing in for a long absence.
+        clock_offset: f64,
+        /// The companion and the plugin's own window when first shown.
+        opened: Option<(u32, u32)>,
+        /// egui's clock when the editor was hidden.
+        hidden_at: f64,
+        failures: std::sync::Arc<Mutex<Vec<String>>>,
+        done: bool,
+    }
+
+    impl HideApp {
+        fn fail(&mut self, msg: String) {
+            eprintln!("[live] FAIL {msg}");
+            self.failures.lock_ignore_poison().push(msg);
+            self.done = true;
+        }
+        fn info(path: &std::path::Path) -> crate::clap_host::ClapPluginInfo {
+            plugins_in_file(path)
+                .into_iter()
+                .find(|i| i.is_instrument)
+                .expect("an instrument")
+        }
+        /// The plugin's own window inside the companion: its first
+        /// viewable child.
+        fn plugin_window(&self, companion: u32) -> Option<u32> {
+            let children = self
+                .probe
+                .conn
+                .query_tree(companion)
+                .ok()?
+                .reply()
+                .ok()?
+                .children;
+            children.into_iter().find(|&w| {
+                self.probe
+                    .conn
+                    .get_window_attributes(w)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|a| a.map_state == MapState::VIEWABLE)
+            })
+        }
+        fn go(&mut self, step: Step) {
+            eprintln!("[live] frame {}: {:?} -> {step:?}", self.frame, self.step);
+            self.step = step;
+            self.step_start = self.frame;
+        }
+    }
+
+    /// Frames a GUI gets to dock and show (a fresh one waits out the
+    /// 0.5 s recreate cooldown after a swap).
+    const SHOW_FRAMES: u32 = 150;
+    /// Real seconds the editor stays hidden.
+    const HIDDEN_SECS: f64 = 5.0;
+    /// How far the app clock jumps while hidden: an hour.
+    const LONG_ABSENCE_SECS: f64 = 3600.0;
+
+    impl eframe::App for HideApp {
+        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+            self.frame += 1;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("Slimphonic hidden editor live test");
+            });
+            if self.done {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if self.app.is_none() {
+                let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+                let info = Self::info(&self.plugins[0]);
+                eprintln!("[live] load {}", info.name);
+                app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                app.open_editor_exclusively(0);
+                self.app = Some(app);
+                self.step_start = self.frame;
+            }
+            {
+                let app = self.app.as_mut().unwrap();
+                app.ui_time = ctx.input(|i| i.time) + self.clock_offset;
+                app.draw_instrument_windows(ctx);
+            }
+            let since = self.frame - self.step_start;
+            let track = &self.app.as_ref().unwrap().tracks[0];
+            let show_editor = track.show_editor;
+            let companion = track.embedded_gui.as_ref().map(|w| w.window_id() as u32);
+            let seen = companion.map(|id| self.probe.seen(id));
+            match self.step {
+                Step::Open => {
+                    if seen == Some(DOCKED_AND_VIEWABLE) && since >= 20 {
+                        let companion = companion.unwrap();
+                        let Some(plugin) = self.plugin_window(companion) else {
+                            self.fail(format!(
+                                "plugin {}: no viewable plugin window",
+                                self.current
+                            ));
+                            return;
+                        };
+                        eprintln!(
+                            "[live] shown {since} frames after loading: companion \
+                             {companion:#x}, plugin window {plugin:#x}"
+                        );
+                        self.opened = Some((companion, plugin));
+                        self.app.as_mut().unwrap().hide_all_instrument_editors();
+                        self.hidden_at = ctx.input(|i| i.time);
+                        self.go(Step::Hidden);
+                    } else if since >= SHOW_FRAMES {
+                        self.fail(format!(
+                            "plugin {}: not docked+viewable after {SHOW_FRAMES} frames: {seen:?}",
+                            self.current
+                        ));
+                    }
+                }
+                Step::Hidden => {
+                    if show_editor {
+                        self.fail("hidden editor reports show_editor".into());
+                    } else if companion != self.opened.map(|o| o.0) {
+                        self.fail(format!("hidden editor lost its companion: {companion:?}"));
+                    } else if seen.is_some_and(|s| s.viewable) {
+                        self.fail(format!("Hidden frame +{since}: still viewable"));
+                    } else if since == 10 {
+                        // Far past any idle teardown a clock could trigger.
+                        self.clock_offset += LONG_ABSENCE_SECS;
+                    } else if ctx.input(|i| i.time) - self.hidden_at >= HIDDEN_SECS {
+                        self.app.as_mut().unwrap().open_editor_exclusively(0);
+                        self.go(Step::Reopened);
+                    }
+                }
+                Step::Reopened => {
+                    let (old_companion, old_plugin) = self.opened.unwrap();
+                    if companion != Some(old_companion) {
+                        self.fail(format!(
+                            "reopened with companion {companion:?}, not {old_companion:#x}"
+                        ));
+                    } else if seen == Some(DOCKED_AND_VIEWABLE) && since >= 20 {
+                        let plugin = self.plugin_window(old_companion);
+                        if plugin != Some(old_plugin) {
+                            self.fail(format!(
+                                "reopened with plugin window {plugin:?}, not {old_plugin:#x}"
+                            ));
+                            return;
+                        }
+                        eprintln!("[live] reopened the same GUI, shown after {since} frames");
+                        self.current += 1;
+                        if self.current < self.plugins.len() {
+                            let info = Self::info(&self.plugins[self.current]);
+                            eprintln!("[live] frame {}: swap to {}", self.frame, info.name);
+                            // Back on egui's clock first: the swap starts
+                            // the recreate cooldown at `ui_time`, and the
+                            // cooldown is checked against egui's clock.
+                            self.clock_offset = 0.0;
+                            let app = self.app.as_mut().unwrap();
+                            app.ui_time = ctx.input(|i| i.time);
+                            app.change_instrument_to_clap_plugin(
+                                0,
+                                &info.path,
+                                &info.plugin_id,
+                                &info.name,
+                            );
+                            self.opened = None;
+                            self.go(Step::Open);
+                        } else {
+                            self.done = true;
+                        }
+                    } else if since >= SHOW_FRAMES {
+                        self.fail(format!(
+                            "reopened editor not docked+viewable after {SHOW_FRAMES} frames: \
+                             {seen:?}"
+                        ));
+                    }
+                }
+            }
+            if self.done {
+                // Plugin GUI before its X window, as on app exit.
+                self.app.as_mut().unwrap().graceful_shutdown_plugins();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    let app = HideApp {
+        app: None,
+        probe: Probe {
+            conn,
+            root,
+            watched: None,
+            unmaps: 0,
+            maps: 0,
+        },
+        frame: 0,
+        step: Step::Open,
+        step_start: 0,
+        plugins,
+        current: 0,
+        clock_offset: 0.0,
+        opened: None,
+        hidden_at: 0.0,
+        failures: failures.clone(),
+        done: false,
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Slimphonic hidden editor live test")
+            .with_inner_size([500.0, 300.0])
+            .with_position([100.0, 100.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "slimphonic-hidden-editor-live-test",
         options,
         Box::new(|_| Ok(Box::new(app))),
     )

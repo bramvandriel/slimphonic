@@ -72,8 +72,10 @@ instead of SDK crates) exist specifically to keep that true.
     real display — see that module's doc comment; an open GUI gets a
     frame only when its timers are due, `NativeGui::pump` returning the
     wait, or a grabbed key arrives, a waker thread polling the
-    companion's X11 connection: never at the display's rate),
-    `clap.timer-
+    companion's X11 connection: never at the display's rate; a closed
+    editor is only hidden, never destroyed, so it reopens as the same
+    GUI however long it was away, `hidden_editor_live` checking that
+    with Vital and Surge XT), `clap.timer-
     support`, and `clap.state` (used by the bundled Sampler to persist
     which sample it's playing).
   - **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
@@ -236,8 +238,8 @@ Three layers, cleanly separated:
    - `app_tracks.rs` — track/instrument/effect lifecycle: add/remove/
      reorder a track, load a CLAP/VST3 instrument or effect onto one,
      change an existing track's instrument, and the instrument-editor
-     GUI lifecycle (exclusive-open, long-hidden-editor teardown,
-     latency-cache refresh).
+     GUI lifecycle (exclusive-open, a closed editor only hidden,
+     never destroyed, so it reopens as it was; latency-cache refresh).
    - `app_midi.rs` — the MIDI clip/instance lifecycle (create, import,
      rename, clone, delete, place, move, remove) for `midi_clip::
      MidiClip`/`MidiClipInstance`. Also `first_instance_of`/

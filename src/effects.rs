@@ -388,9 +388,6 @@ pub struct EffectSlot {
     pub wrapper_tab: Mutex<Option<crate::WrapperTab>>,
     /// The Native tab's embedded companion window, if open. GUI-thread only.
     pub embedded_gui: Mutex<Option<crate::embedded_gui::EmbeddedPluginGui>>,
-    /// When the native GUI was last hidden, for the reclaim timer.
-    /// GUI-thread only.
-    pub gui_hidden_since: Mutex<Option<f64>>,
     /// The editor window's own undo of this slot's parameters. GUI-thread
     /// only.
     pub param_undo: Mutex<crate::param_undo::ParamUndo>,
@@ -491,7 +488,6 @@ impl EffectSlot {
             spectrum_tap,
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
-            gui_hidden_since: Mutex::new(None),
             param_undo: Mutex::default(),
             cpu_load: AtomicF32::new(0.0),
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
@@ -601,20 +597,16 @@ impl EffectSlot {
         }
         *self.embedded_gui.lock_ignore_poison() = None;
         self.show_editor.store(false, Ordering::Relaxed);
-        *self.gui_hidden_since.lock_ignore_poison() = None;
     }
 
     /// Closes the editor window without destroying the native GUI (mirrors
     /// `Track::hide_editor`).
-    pub fn hide_editor(&self, now: f64) {
+    pub fn hide_editor(&self) {
         if let Some(win) = self.embedded_gui.lock_ignore_poison().as_mut() {
             win.hide();
         }
         self.with_native_gui_mut(|gui| gui.hide());
         self.show_editor.store(false, Ordering::Relaxed);
-        if self.embedded_gui.lock_ignore_poison().is_some() {
-            *self.gui_hidden_since.lock_ignore_poison() = Some(now);
-        }
     }
 }
 

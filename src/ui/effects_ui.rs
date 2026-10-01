@@ -306,8 +306,8 @@ fn plugin_wrapper_builder(
 
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to
 /// `draw_fallback`: the create/embed/resize-follow/destroy-cooldown
-/// dance shared by the instrument and effect wrappers. `embedded_gui`/
-/// `gui_hidden_since` are the caller's per-slot storage. Must run inside
+/// dance shared by the instrument and effect wrappers. `embedded_gui` is
+/// the caller's per-slot storage. Must run inside
 /// a viewport built by `plugin_wrapper_builder`.
 ///
 /// Once docked (`EmbeddedPluginGui::try_dock`), the GUI is shown exactly
@@ -324,7 +324,6 @@ fn draw_native_gui_or_fallback(
     active_tab_is_native: bool,
     gui: &dyn PluginGuiAccess,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
-    gui_hidden_since: &mut Option<f64>,
     any_gui_destroyed_at: Option<f64>,
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
@@ -332,27 +331,16 @@ fn draw_native_gui_or_fallback(
 ) {
     if !active_tab_is_native {
         // Switched away from the Native tab while embedded: hide, don't
-        // destroy, and start the reclaim clock.
-        if embedded_gui.is_some() {
-            if let Some(win) = embedded_gui.as_mut() {
-                win.hide();
-            }
+        // destroy.
+        if let Some(win) = embedded_gui.as_mut() {
+            win.hide();
             gui.gui_hide();
-            // Once: this runs every frame the Generic tab shows.
-            gui_hidden_since.get_or_insert(ctx.input(|i| i.time));
             // Keep servicing the plugin's own event loop while merely
-            // hidden, not just while fully destroyed: a VST3 view's
-            // `Linux::IRunLoop` fds are its own X11 connection, and
-            // going unserviced for as long as the reclaim timer allows
-            // (potentially minutes) would let that queue back up --
-            // `plans/20260920.Vst3Gui.md`'s own risk callout ("a hidden
-            // wrapper that stops repainting would stall the plugin's
-            // X11 queue"). CLAP's timers tolerate this better (no
-            // backing fd to starve), but there's no reason to skip it
-            // there either. Bounded by construction: this only runs
-            // while `embedded_gui` is still `Some`, and the long-hidden
-            // reclaim path (`destroy_long_hidden_editors`) eventually
-            // destroys it, at which point this stops on its own.
+            // hidden: a VST3 view's `Linux::IRunLoop` fds are its own X11
+            // connection, and going unserviced while this tab shows would
+            // let that queue back up (`plans/20260920.Vst3Gui.md`'s risk
+            // callout). CLAP's timers tolerate this better, but there's no
+            // reason to skip it there either.
             let next = gui.gui_pump();
             schedule_native_gui_service(ctx, next, HIDDEN_GUI_SERVICE_INTERVAL);
         }
@@ -399,14 +387,12 @@ fn draw_native_gui_or_fallback(
     if plugin_closed_its_gui {
         gui.gui_destroy();
         *embedded_gui = None;
-        *gui_hidden_since = None;
     }
 
     if let Some(win) = embedded_gui.as_mut() {
         // Actively shown this frame: tell the plugin (a no-op unless it
-        // was hidden) and clear the hidden-since timestamp.
+        // was hidden).
         gui.gui_show();
-        *gui_hidden_since = None;
 
         // Docked before the first map, so the GUI never shows floating
         // first; the lookup is by this viewport's unique app id.
@@ -1190,14 +1176,12 @@ fn draw_effect_editor_window(
                 return;
             }
             let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
-            let mut gui_hidden_since = slot.gui_hidden_since.lock_ignore_poison();
             draw_native_gui_or_fallback(
                 ctx,
                 ui,
                 effective_tab == crate::WrapperTab::Native && gui_supported,
                 &access,
                 &mut embedded_gui,
-                &mut gui_hidden_since,
                 any_gui_destroyed_at,
                 viewport_id,
                 &slot.display_name,
@@ -1280,7 +1264,7 @@ fn draw_effect_editor_window(
     drop(param_undo);
     if close_requested {
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
-        slot.hide_editor(ctx.input(|i| i.time));
+        slot.hide_editor();
     }
     // Re-send Focus for a short window after (re)opening: a single
     // request on the opening frame isn't reliable.
@@ -2467,7 +2451,6 @@ impl SlimphonicApp {
             let embedded_gui = &mut track.embedded_gui;
             let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
             let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
-            let gui_hidden_since = &mut track.gui_hidden_since;
             // The engine's handle, named apart from the GUI-side `track`.
             let track_handle = &track.track;
             let mut close_requested = false;
@@ -2754,7 +2737,6 @@ impl SlimphonicApp {
                                     effective_tab == crate::WrapperTab::Native && gui_supported,
                                     &access,
                                     embedded_gui,
-                                    gui_hidden_since,
                                     any_gui_destroyed_at,
                                     viewport_id,
                                     &slot_label,
@@ -2789,7 +2771,6 @@ impl SlimphonicApp {
                                     effective_tab == crate::WrapperTab::Native && gui_supported,
                                     &access,
                                     embedded_gui,
-                                    gui_hidden_since,
                                     any_gui_destroyed_at,
                                     viewport_id,
                                     &slot_label,
@@ -2907,7 +2888,7 @@ impl SlimphonicApp {
 
             if close_requested {
                 // The window's [X]: a hide, see `Track::hide_editor`.
-                track.hide_editor(self.ui_time);
+                track.hide_editor();
             }
             any_drumkit_drag_resolved |= drumkit_drag_resolved;
             if let Some(path) = generic_drag_resolved {

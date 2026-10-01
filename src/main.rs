@@ -728,9 +728,6 @@ struct Track {
     /// across closing and reopening the window, emptied when the
     /// instrument is replaced (`ParamUndo::bind`).
     param_undo: param_undo::ParamUndo,
-    /// When the GUI was soft-hidden; `destroy_long_hidden_editors`
-    /// reclaims it after a while.
-    gui_hidden_since: Option<f64>,
     /// Bumped on every instrument swap, so the new instrument's editor is
     /// a fresh viewport (`instrument_viewport_id`): opened at its own size,
     /// with its own app id for docking, never the old plugin's window.
@@ -806,7 +803,6 @@ impl Track {
             wrapper_keys_to_daw: true,
             wrapper_keyboard_held_notes: Default::default(),
             param_undo: Default::default(),
-            gui_hidden_since: None,
             editor_generation: 0,
             vu_peak_hold_l: metering::PeakHold::new(
                 metering::VU_HOLD_SECONDS,
@@ -835,15 +831,13 @@ impl Track {
     }
 
     /// Destroys the native GUI for good; only when it isn't coming back
-    /// (instrument change, track removal, exit, or after being hidden a
-    /// long while). Everything else uses `hide_editor`.
+    /// (track removal, exit). Everything else uses `hide_editor`.
     fn close_editor(&mut self) {
         if self.embedded_gui.is_some() {
             self.track.with_native_gui_mut(|gui| gui.destroy());
         }
         self.embedded_gui = None;
         self.show_editor = false;
-        self.gui_hidden_since = None;
     }
 
     /// Forgets everything the instrument editor knew about the outgoing
@@ -859,7 +853,6 @@ impl Track {
     fn reset_editor_for_new_instrument(&mut self) -> bool {
         self.track.with_native_gui_mut(|gui| gui.destroy());
         let destroyed = self.embedded_gui.take().is_some();
-        self.gui_hidden_since = None;
         self.wrapper_tab = None;
         self.wrapper_keys_to_daw = true;
         self.wrapper_keyboard_held_notes = Default::default();
@@ -878,18 +871,15 @@ impl Track {
     }
 
     /// Closes the editor window without destroying the native GUI, so
-    /// reopening is a re-show. A fast destroy+create cycle crashed Vital's
-    /// EGL surface setup; `destroy_long_hidden_editors` reclaims a GUI
-    /// that stays hidden.
-    fn hide_editor(&mut self, now: f64) {
+    /// reopening is a re-show, however long it stayed hidden: a GUI torn
+    /// down while hidden and rebuilt on reopen came back dead (Vital) or
+    /// black (Surge XT).
+    fn hide_editor(&mut self) {
         if let Some(win) = self.embedded_gui.as_mut() {
             win.hide();
         }
         self.track.with_native_gui_mut(|gui| gui.hide());
         self.show_editor = false;
-        if self.embedded_gui.is_some() {
-            self.gui_hidden_since = Some(now);
-        }
     }
 }
 
@@ -1570,7 +1560,6 @@ impl eframe::App for SlimphonicApp {
         self.poll_input_sources();
         self.poll_pending_input_connects();
         self.update_recording();
-        self.destroy_long_hidden_editors(self.ui_time);
         // Resolve a pending last-touched-parameter signal (see
         // `parameters.rs`).
         if let Some(pending) = parameters::take_pending_touch() {

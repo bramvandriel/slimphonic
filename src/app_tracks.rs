@@ -274,12 +274,11 @@ impl SlimphonicApp {
     /// Opens `idx`'s instrument editor and hides every other track's (the
     /// "one instrument editor open at a time" rule).
     pub(crate) fn open_editor_exclusively(&mut self, idx: usize) {
-        let now = self.ui_time;
         for (j, track) in self.tracks.iter_mut().enumerate() {
             if j == idx {
                 track.show_editor = true;
             } else if track.show_editor {
-                track.hide_editor(now);
+                track.hide_editor();
             }
         }
         // Opening a synth leaves the Tracks pane: drop the clip cursor.
@@ -290,10 +289,9 @@ impl SlimphonicApp {
     /// click back to the main window; only opening another editor or
     /// leaving the Tracks pane for an edit screen hides it.
     pub(crate) fn hide_all_instrument_editors(&mut self) {
-        let now = self.ui_time;
         for track in &mut self.tracks {
             if track.show_editor {
-                track.hide_editor(now);
+                track.hide_editor();
             }
         }
     }
@@ -930,52 +928,6 @@ impl SlimphonicApp {
             for slot in slots {
                 slot.close_editor();
                 std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-    }
-
-    /// Once a frame: destroys any editor hidden for at least
-    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` (5 minutes), at most one per call
-    /// so several timers expiring together don't tear down back to back
-    /// (see `graceful_shutdown_plugins`).
-    pub(crate) fn destroy_long_hidden_editors(&mut self, now: f64) {
-        const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 5.0 * 60.0;
-        if let Some(track) = self.tracks.iter_mut().find(|c| {
-            c.gui_hidden_since
-                .is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)
-        }) {
-            track.close_editor();
-            self.any_gui_destroyed_at = Some(now);
-            return;
-        }
-        // Effect slots' GUIs, same timer and pacing.
-        let is_overdue = |slot: &Arc<effects::EffectSlot>| {
-            slot.gui_hidden_since
-                .lock_ignore_poison()
-                .is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)
-        };
-        for track in &self.tracks {
-            if let Some(slot) = track
-                .track
-                .effects
-                .snapshot()
-                .iter()
-                .find(|s| is_overdue(s))
-            {
-                slot.close_editor();
-                self.any_gui_destroyed_at = Some(now);
-                return;
-            }
-        }
-        if let Some(audio) = &self.audio {
-            if let Some(slot) = audio
-                .master_effects
-                .snapshot()
-                .iter()
-                .find(|s| is_overdue(s))
-            {
-                slot.close_editor();
-                self.any_gui_destroyed_at = Some(now);
             }
         }
     }
@@ -2669,73 +2621,14 @@ mod instrument_editor_lifecycle_tests {
     use super::*;
 
     #[test]
-    pub(crate) fn destroy_long_hidden_editors_waits_out_the_cooldown() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sampler);
-        app.tracks[idx].gui_hidden_since = Some(100.0);
-
-        app.destroy_long_hidden_editors(200.0); // 100s elapsed — below the 5-minute threshold
-        assert!(
-            app.tracks[idx].gui_hidden_since.is_some(),
-            "shouldn't be destroyed yet"
-        );
-        assert!(app.any_gui_destroyed_at.is_none());
-
-        app.destroy_long_hidden_editors(401.0); // 301s elapsed — past it
-        assert!(
-            app.tracks[idx].gui_hidden_since.is_none(),
-            "close_editor clears this"
-        );
-        assert_eq!(
-            app.any_gui_destroyed_at,
-            Some(401.0),
-            "so the recreate-cooldown guard has something to check"
-        );
-    }
-
-    #[test]
-    pub(crate) fn destroy_long_hidden_editors_only_destroys_one_per_call() {
-        // Several timers expiring in one frame must not all tear down at
-        // once.
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let idx_a = app.add_track(InstrumentKind::Sampler);
-        let idx_b = app.add_track(InstrumentKind::TriadicSynth);
-        app.tracks[idx_a].gui_hidden_since = Some(100.0);
-        app.tracks[idx_b].gui_hidden_since = Some(100.0);
-
-        app.destroy_long_hidden_editors(401.0);
-        let still_pending = [
-            app.tracks[idx_a].gui_hidden_since.is_some(),
-            app.tracks[idx_b].gui_hidden_since.is_some(),
-        ];
-        assert_eq!(still_pending.iter().filter(|&&pending| pending).count(), 1, "expected exactly one of the two still waiting its turn, not zero or both handled at once");
-    }
-
-    #[test]
-    pub(crate) fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sampler);
-        assert!(app.tracks[idx].gui_hidden_since.is_none());
-
-        app.destroy_long_hidden_editors(1000.0);
-        assert!(
-            app.any_gui_destroyed_at.is_none(),
-            "nothing was ever hidden, so nothing should get destroyed"
-        );
-    }
-
-    #[test]
     pub(crate) fn hide_editor_is_a_no_op_when_there_was_never_a_native_gui_to_hide() {
-        // The Sampler has no `clap.gui`: hiding must not panic or start the
-        // timer.
+        // The Sampler has no `clap.gui`: hiding must not panic.
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
-        app.tracks[idx].hide_editor(42.0);
-        assert!(app.tracks[idx].gui_hidden_since.is_none());
+        app.tracks[idx].hide_editor();
+        assert!(app.tracks[idx].embedded_gui.is_none());
+        assert!(!app.tracks[idx].show_editor);
     }
 }
 
@@ -3060,7 +2953,6 @@ mod instrument_swap_editor_tests {
         track.wrapper_tab = Some(WrapperTab::Generic);
         track.wrapper_keys_to_daw = false;
         track.test_note_held = true;
-        track.gui_hidden_since = Some(1.0);
         track.loaded_sample_id = Some(7);
         let old_viewport = track.editor_viewport_id();
 
@@ -3069,7 +2961,6 @@ mod instrument_swap_editor_tests {
         assert_eq!(track.wrapper_tab, None);
         assert!(track.wrapper_keys_to_daw);
         assert!(!track.test_note_held);
-        assert_eq!(track.gui_hidden_since, None);
         assert_eq!(track.loaded_sample_id, None);
         assert!(track.embedded_gui.is_none());
         assert!(!track.param_undo.can_undo());

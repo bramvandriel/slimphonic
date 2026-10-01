@@ -237,7 +237,6 @@ impl SlimphonicApp {
             // Opening a synth leaves the Tracks pane: drop the clip cursor.
             self.loaded_clip = None;
             self.select_track(idx);
-            let now = self.ui_time;
             for (j, c) in self.tracks.iter_mut().enumerate() {
                 let want_open = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
                 if want_open {
@@ -245,7 +244,7 @@ impl SlimphonicApp {
                 } else if c.show_editor {
                     // Only one instrument editor at a time; a hide, not a
                     // destroy, since switching back is ordinary.
-                    c.hide_editor(now);
+                    c.hide_editor();
                 }
             }
             if let Some(c) = self.tracks.get(idx) {
