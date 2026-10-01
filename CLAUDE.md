@@ -782,8 +782,12 @@ Letters are chronological. **Done** (`plans/done/`):
   the pass, not just the drag), and two never-merged
   binding mechanisms (track-bound vs clip-bound).
 - **P. Sidechain** — real sidechain routing for CLAP effects (a tap, not
-  a route; the Routing tab; a deletion warning). Deferred: VST3 and
-  Master-chain sidechain.
+  a route; a deletion warning). Since 2026-10-02 the source is a
+  "Sidechain:" dropdown in the effect editor's bar (no Routing tab),
+  listing only the tracks routed into that track at any gain (the Mixer's
+  "Sidechain to this track" is a gain-0 route); a source whose cable is
+  removed stays selected, marked "(not routed)". Deferred: VST3 and
+  Master-chain sidechain (no dropdown on Master).
 - **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
   a free-drawn level curve (2-16 points), stored as plain params ("Shape
   Points" plus a Time/Level/Tension triple per slot) and edited on the

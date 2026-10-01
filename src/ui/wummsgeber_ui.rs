@@ -664,9 +664,9 @@ fn draw_trigger_pane(
                 }
                 let audio = pill_button_sized(ui, TRIGGER_LABELS[1], audio_mode, width)
                     .on_hover_text(
-                        "Duck on each hit in the Routing tab's sidechain source (or this \
+                    "Duck on each hit in the Sidechain source picked in the bar above (or this \
                          track's own input, if none is set)",
-                    );
+                );
                 if audio.clicked() {
                     parameters::apply_user_edit(ctrl, 1.0);
                 }

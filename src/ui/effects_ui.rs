@@ -1037,7 +1037,8 @@ fn draw_effect_editor_window(
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
-    // `None` for a slot on Master's chain (no Routing tab there).
+    // `None` for a slot on Master's chain: the audio path feeds Master's
+    // inserts no sidechain, so no picker there.
     owner_track_id: Option<u64>,
     track_picker: &[SidechainPick],
     window_placements: &mut WindowPlacements,
@@ -1051,8 +1052,6 @@ fn draw_effect_editor_window(
     // decided before the viewport opens.
     let access = NativeGuiAccess(&**slot);
     let gui_supported = access.gui_supported();
-    // Master's chain never offers a sidechain.
-    let has_sidechain_port = owner_track_id.is_some() && slot.has_sidechain_port;
     let effective_tab = slot
         .wrapper_tab
         .lock_ignore_poison()
@@ -1091,9 +1090,8 @@ fn draw_effect_editor_window(
     let mut space_toggled = false;
     let mut recorder_action = None;
     // The editor window's own parameter undo, over the panel it draws.
-    let host_panel_shown = !(effective_tab == crate::WrapperTab::Native && gui_supported)
-        && !(effective_tab == crate::WrapperTab::Routing && has_sidechain_port)
-        && !slot.controls.is_empty();
+    let host_panel_shown =
+        !(effective_tab == crate::WrapperTab::Native && gui_supported) && !slot.controls.is_empty();
     let mut param_undo = slot.param_undo.lock_ignore_poison();
     let mut undo_step = None;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
@@ -1115,19 +1113,13 @@ fn draw_effect_editor_window(
                         if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
                             *wrapper_tab = Some(crate::WrapperTab::Generic);
                         }
-                    } else if wrapper_tab_button(ui, effective_tab != crate::WrapperTab::Routing, "Generic").clicked() {
+                    } else if wrapper_tab_button(ui, true, "Generic").clicked() {
                         *wrapper_tab = Some(crate::WrapperTab::Generic);
                     }
-                    if has_sidechain_port {
-                        // ⚠ while this slot's sidechain source was just cleared
-                        // (its track was deleted); cleared on opening the tab.
-                        let cleared = slot.sidechain_source_cleared.load(Ordering::Relaxed);
-                        let label = if cleared { "Routing ⚠" } else { "Routing" };
-                        if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Routing, label).clicked() {
-                            *wrapper_tab = Some(crate::WrapperTab::Routing);
-                            slot.sidechain_source_cleared.store(false, Ordering::Relaxed);
-                        }
-                    }
+                }
+                if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
+                    ui.separator();
+                    draw_sidechain_picker(ui, slot, owner, track_picker);
                 }
 
                     // `clap.preset-load`: a path field plus Load button (no
@@ -1174,10 +1166,6 @@ fn draw_effect_editor_window(
             ui.scope(|ui| {
             *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
             draw_plugin_error(ui, &slot.readouts);
-            if effective_tab == crate::WrapperTab::Routing && has_sidechain_port {
-                draw_sidechain_routing_panel(ui, slot, owner_track_id, track_picker);
-                return;
-            }
             let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
             draw_native_gui_or_fallback(
                 ctx,
@@ -1284,73 +1272,191 @@ fn draw_effect_editor_window(
     (space_toggled, recorder_action)
 }
 
-/// The Routing tab: one dropdown picking which other track feeds this
-/// slot's sidechain. Every track qualifies; tracks with their output
-/// fader at zero (the conventional dedicated sidechain feed) sort first
-/// with a "(likely candidate)" hint.
-fn draw_sidechain_routing_panel(
+/// The wrapper bar's "Sidechain: [source]" dropdown: which track routed
+/// into `owner` feeds this slot's sidechain. A source that is no longer
+/// routed in stays selected (it still feeds the detector, so a removed
+/// cable never silently changes the sound, and undoing the removal
+/// restores it), marked "(not routed)"; picking None or a routed track
+/// replaces it.
+fn draw_sidechain_picker(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
-    owner_track_id: Option<u64>,
-    track_picker: &[SidechainPick],
+    owner: u64,
+    picks: &[SidechainPick],
 ) {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label("Sidechain source:");
-        let current = slot.sidechain_source();
-        let current_label = current
-            .and_then(|id| track_picker.iter().find(|t| t.id == id))
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| "None".to_string());
-        egui::ComboBox::from_id_salt(("sidechain_source", slot.id))
-            .selected_text(current_label)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), "None").clicked() {
-                    slot.set_sidechain_source(None);
+    let options = sidechain_options(picks, owner);
+    let current = slot.sidechain_source();
+    let selection = sidechain_selection(picks, &options, current);
+    let warn = ui.visuals().warn_fg_color;
+    let pick_text = |t: &SidechainPick| {
+        let text = egui::RichText::new(&t.name);
+        match t.color {
+            Some(color) => text.color(color),
+            None => text,
+        }
+    };
+    let not_routed_text =
+        |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
+    let selected_text = match selection {
+        SidechainSelection::None => egui::RichText::new("None"),
+        SidechainSelection::Routed(t) => pick_text(t),
+        SidechainSelection::NotRouted(t) => not_routed_text(t),
+    };
+    ui.label("Sidechain:");
+    let combo = egui::ComboBox::from_id_salt(("sidechain_source", slot.id))
+        .width(SIDECHAIN_COMBO_WIDTH)
+        .truncate()
+        .selected_text(selected_text)
+        .show_ui(ui, |ui| {
+            let none = ui.selectable_label(current.is_none(), "None");
+            #[cfg(test)]
+            record_sidechain_probe(ui.ctx(), None, none.rect);
+            if none.clicked() {
+                slot.set_sidechain_source(None);
+            }
+            for t in &options {
+                let entry = ui.selectable_label(current == Some(t.id), pick_text(t));
+                #[cfg(test)]
+                record_sidechain_probe(ui.ctx(), Some(t.id), entry.rect);
+                if entry.clicked() {
+                    slot.set_sidechain_source(Some(t.id));
                 }
-                let mut candidates = match owner_track_id {
-                    Some(owner) => sidechain_candidates(track_picker, owner),
-                    None => Vec::new(),
-                };
-                candidates.sort_by(|a, b| {
-                    (a.volume > 0.0)
-                        .cmp(&(b.volume > 0.0))
-                        .then_with(|| a.name.cmp(&b.name))
-                });
-                for t in candidates {
-                    let label = if t.volume <= 0.0 {
-                        format!("{} (likely candidate)", t.name)
-                    } else {
-                        t.name.clone()
-                    };
-                    if ui.selectable_label(current == Some(t.id), label).clicked() {
-                        slot.set_sidechain_source(Some(t.id));
-                    }
-                }
-            });
-    });
-    ui.add_space(6.0);
-    ui.weak("Any track producing audio can be a sidechain source. A track\nwith its own Volume fader pulled to 0 is usually one dedicated to\nfeeding this — it still renders, it's just not heard on its own.");
+            }
+            if let SidechainSelection::NotRouted(t) = selection {
+                let _ = ui.selectable_label(true, not_routed_text(t));
+            }
+            if options.is_empty() {
+                ui.weak("No track is routed into this one.");
+            }
+        });
+    let hover = match selection {
+        SidechainSelection::NotRouted(t) => format!(
+            "{} still feeds this sidechain but is no longer routed into this \
+             track. Route it in again in the Mixer, or pick another source.",
+            t.name
+        ),
+        _ => "Tracks routed into this one, at any level. To feed the sidechain \
+              without hearing the source, select the source track, then \
+              right-click this track's connector in the Mixer: \"Sidechain to \
+              this track\"."
+            .to_string(),
+    };
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID), combo.response.rect));
+    let combo_response = combo.response.on_hover_text(hover);
+    // The source was cleared because its track was deleted; the badge
+    // stays until the dropdown is next opened.
+    if slot.sidechain_source_cleared.load(Ordering::Relaxed) {
+        if combo_response.clicked() {
+            slot.sidechain_source_cleared
+                .store(false, Ordering::Relaxed);
+        } else {
+            ui.colored_label(warn, "⚠")
+                .on_hover_text("The sidechain source track was deleted.");
+        }
+    }
 }
 
-/// One track as the Routing tab's source list sees it.
+/// Tests only: where the dropdown and each of its entries (`None` = the
+/// "None" entry) were drawn last frame, so a test can click them.
+#[cfg(test)]
+const SIDECHAIN_COMBO_PROBE_ID: &str = "sidechain_combo_probe";
+#[cfg(test)]
+const SIDECHAIN_ENTRY_PROBE_ID: &str = "sidechain_entry_probe";
+
+#[cfg(test)]
+fn record_sidechain_probe(ctx: &egui::Context, entry: Option<u64>, rect: egui::Rect) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(
+            SIDECHAIN_ENTRY_PROBE_ID,
+        ))
+        .push((entry, rect))
+    });
+}
+
+/// The sidechain dropdown's fixed width, so a long track name can't widen
+/// the wrapper bar past a narrow panel.
+const SIDECHAIN_COMBO_WIDTH: f32 = 110.0;
+
+/// One track as the sidechain dropdown sees it.
 pub(crate) struct SidechainPick {
     pub id: u64,
     pub name: String,
-    /// The track's own output-fader volume; `<= 0` marks a likely
-    /// dedicated sidechain feed.
-    pub volume: f32,
+    /// `Track::color`, what the Tracks pane draws.
+    pub color: Option<egui::Color32>,
     pub kind: crate::TrackKind,
-    /// The tracks (not Master) this one's output is routed into.
+    /// The tracks (not Master) this one's output is routed into, at any
+    /// gain: the Mixer's "Sidechain to this track" is a gain-0 route.
     pub routes_to: Vec<u64>,
 }
 
-/// The tracks that can feed `owner`'s sidechain: every track producing
-/// audio except `owner` itself, leaving out an Automation track (never
-/// audio), a Bus nothing is routed into (silent), and any track `owner`
-/// feeds, directly or through buses -- tapping one would loop `owner`'s
-/// own output back into its detector.
-fn sidechain_candidates(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPick> {
+/// Every track as the sidechain dropdowns see it, in track order.
+pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
+    tracks
+        .iter()
+        .map(|t| SidechainPick {
+            id: t.id,
+            name: t.name.clone(),
+            color: t.color(),
+            kind: t.kind,
+            routes_to: t
+                .route_targets
+                .iter()
+                .filter_map(|edge| match edge.target {
+                    crate::RouteTarget::Track(id) => Some(id),
+                    crate::RouteTarget::Master => None,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// What the sidechain dropdown shows as selected.
+#[derive(Debug, PartialEq)]
+enum SidechainSelection<'a> {
+    None,
+    Routed(&'a SidechainPick),
+    /// Selected, but no longer among `sidechain_options`.
+    NotRouted(&'a SidechainPick),
+}
+
+impl std::fmt::Debug for SidechainPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SidechainPick({})", self.id)
+    }
+}
+
+impl PartialEq for SidechainPick {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+fn sidechain_selection<'a>(
+    picks: &'a [SidechainPick],
+    options: &[&'a SidechainPick],
+    current: Option<u64>,
+) -> SidechainSelection<'a> {
+    let Some(id) = current else {
+        return SidechainSelection::None;
+    };
+    if let Some(t) = options.iter().find(|t| t.id == id) {
+        return SidechainSelection::Routed(t);
+    }
+    // A deleted source track was already cleared on deletion.
+    match picks.iter().find(|t| t.id == id) {
+        Some(t) => SidechainSelection::NotRouted(t),
+        None => SidechainSelection::None,
+    }
+}
+
+/// The sources the dropdown offers an effect on `owner`: the tracks routed
+/// into `owner` (any gain), in track order, except an Automation track
+/// (never audio) and any track `owner` also feeds, directly or through
+/// buses -- a routing cycle that would loop `owner`'s own output back
+/// into its detector.
+fn sidechain_options(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPick> {
     let mut downstream = vec![owner];
     let mut i = 0;
     while let Some(&id) = downstream.get(i) {
@@ -1363,12 +1469,11 @@ fn sidechain_candidates(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPi
         }
         i += 1;
     }
-    let has_input = |id: u64| picks.iter().any(|t| t.routes_to.contains(&id));
     picks
         .iter()
+        .filter(|t| t.routes_to.contains(&owner))
         .filter(|t| !downstream.contains(&t.id))
         .filter(|t| t.kind != crate::TrackKind::Automation)
-        .filter(|t| t.kind != crate::TrackKind::Bus || has_input(t.id))
         .collect()
 }
 
@@ -2112,25 +2217,8 @@ impl SlimphonicApp {
         let mut recorder_actions = Vec::new();
         // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
-        // The Routing tab's source list, built once.
-        let track_picker: Vec<SidechainPick> = self
-            .tracks
-            .iter()
-            .map(|t| SidechainPick {
-                id: t.id,
-                name: t.name.clone(),
-                volume: t.track.output_gain(),
-                kind: t.kind,
-                routes_to: t
-                    .route_targets
-                    .iter()
-                    .filter_map(|edge| match edge.target {
-                        crate::RouteTarget::Track(id) => Some(id),
-                        crate::RouteTarget::Master => None,
-                    })
-                    .collect(),
-            })
-            .collect();
+        // The sidechain dropdowns' source list, built once.
+        let track_picker = sidechain_picks(&self.tracks);
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
         // one frame: visible flicker).
@@ -2961,66 +3049,204 @@ mod native_gui_service_tests {
 }
 
 #[cfg(test)]
-mod sidechain_candidate_tests {
+mod sidechain_picker_tests {
     use super::*;
-    use crate::TrackKind;
+    use crate::{RouteEdge, RouteTarget, SlimphonicApp, TrackKind};
 
     fn pick(id: u64, kind: TrackKind, routes_to: &[u64]) -> SidechainPick {
         SidechainPick {
             id,
             name: format!("t{id}"),
-            volume: 100.0,
+            color: None,
             kind,
             routes_to: routes_to.to_vec(),
         }
     }
 
     fn ids(picks: &[SidechainPick], owner: u64) -> Vec<u64> {
-        sidechain_candidates(picks, owner)
+        sidechain_options(picks, owner)
             .iter()
             .map(|t| t.id)
             .collect()
     }
 
-    /// The owner itself, an Automation track, and a Bus nothing feeds are
-    /// never offered; an ordinary audio track always is.
+    fn route(app: &mut SlimphonicApp, from: usize, to: usize, gain: f32) {
+        let target = RouteTarget::Track(app.tracks[to].id);
+        app.tracks[from]
+            .route_targets
+            .push(RouteEdge { target, gain });
+    }
+
+    /// Bram's example: Kick feeds Bass through a Mixer "Sidechain to this
+    /// track" (a gain-0 route), Pad through an ordinary route; Hats only
+    /// goes to Master. Bass's dropdown offers Kick and Pad, never Hats.
     #[test]
-    fn only_tracks_that_produce_audio_are_offered() {
+    fn only_tracks_routed_in_are_offered_at_any_gain() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let kick = app.add_track_with_name("Kick".into());
+        let bass = app.add_track_with_name("Bass".into());
+        let hats = app.add_track_with_name("Hats".into());
+        let pad = app.add_track_with_name("Pad".into());
+        route(&mut app, kick, bass, 0.0);
+        route(&mut app, pad, bass, 100.0);
+        let picks = sidechain_picks(&app.tracks);
+        let bass_id = app.tracks[bass].id;
+        assert_eq!(
+            ids(&picks, bass_id),
+            vec![app.tracks[kick].id, app.tracks[pad].id]
+        );
+        assert!(!ids(&picks, bass_id).contains(&app.tracks[hats].id));
+        // Nothing is routed into Kick, so its dropdown has only None.
+        assert!(ids(&picks, app.tracks[kick].id).is_empty());
+    }
+
+    /// A track the owner also feeds (a routing cycle) would loop the
+    /// owner's own output into its detector; an Automation track is never
+    /// audio.
+    #[test]
+    fn a_cycle_and_an_automation_track_are_not_offered() {
         let picks = [
+            pick(1, TrackKind::Instrument, &[2]),
+            pick(2, TrackKind::Bus, &[1]),
+            pick(3, TrackKind::Automation, &[1]),
+            pick(4, TrackKind::Sample, &[1]),
+        ];
+        assert_eq!(ids(&picks, 1), vec![4]);
+    }
+
+    /// Removing the cable keeps the source selected (and feeding), shown
+    /// as "not routed" rather than silently swapped or dropped.
+    #[test]
+    fn a_source_no_longer_routed_in_stays_selected_and_is_marked() {
+        let routed = [
+            pick(1, TrackKind::Instrument, &[2]),
+            pick(2, TrackKind::Instrument, &[]),
+        ];
+        let options = sidechain_options(&routed, 2);
+        assert_eq!(
+            sidechain_selection(&routed, &options, Some(1)),
+            SidechainSelection::Routed(&routed[0])
+        );
+        let unrouted = [
             pick(1, TrackKind::Instrument, &[]),
             pick(2, TrackKind::Instrument, &[]),
-            pick(3, TrackKind::Automation, &[]),
-            pick(4, TrackKind::Bus, &[]),
-            pick(5, TrackKind::Sample, &[]),
         ];
-        assert_eq!(ids(&picks, 1), vec![2, 5]);
+        let options = sidechain_options(&unrouted, 2);
+        assert!(options.is_empty());
+        assert_eq!(
+            sidechain_selection(&unrouted, &options, Some(1)),
+            SidechainSelection::NotRouted(&unrouted[0])
+        );
+        assert_eq!(
+            sidechain_selection(&unrouted, &options, None),
+            SidechainSelection::None
+        );
+        // A source id with no track left reads as None, never a stray name.
+        assert_eq!(
+            sidechain_selection(&unrouted, &options, Some(99)),
+            SidechainSelection::None
+        );
     }
 
-    /// A Bus fed by other tracks is a valid source even with no link of
-    /// its own to the owner -- picking it is what makes the sidechain.
-    #[test]
-    fn a_fed_bus_is_offered() {
-        let picks = [
-            pick(1, TrackKind::Instrument, &[]),
-            pick(2, TrackKind::Instrument, &[4]),
-            pick(4, TrackKind::Bus, &[]),
-        ];
-        assert_eq!(ids(&picks, 1), vec![2, 4]);
+    fn click_frames(ctx: &egui::Context, pos: egui::Pos2, mut frame: impl FnMut(&egui::Context)) {
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| frame(ctx));
+        }
     }
 
-    /// Anything the owner feeds, directly or through a chain of buses,
-    /// would loop the owner's output back into its own detector.
+    /// The whole editor window: a track's Wummsgeber shows the dropdown in
+    /// its bar and picking Kick sets the slot's `sidechain_source`; the
+    /// same plugin on Master shows none (Master's inserts get no
+    /// sidechain signal).
     #[test]
-    fn tracks_downstream_of_the_owner_are_not_offered() {
-        let picks = [
-            pick(1, TrackKind::Instrument, &[4]),
-            pick(2, TrackKind::Instrument, &[4]),
-            pick(4, TrackKind::Bus, &[6]),
-            pick(6, TrackKind::Bus, &[]),
-        ];
-        assert_eq!(ids(&picks, 1), vec![2]);
-        // The same buses are fine for a track that doesn't feed them.
-        assert_eq!(ids(&picks, 2), vec![1]);
+    fn picking_a_source_in_the_editor_bar_sets_it_and_master_has_no_picker() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .into_iter()
+            .next()
+            .expect("the bundled Wummsgeber");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let kick = app.add_track_with_name("Kick".into());
+        let bass = app.add_track_with_name("Bass".into());
+        let hats = app.add_track_with_name("Hats".into());
+        route(&mut app, kick, bass, 0.0);
+        let handle = app.tracks[bass].track.clone();
+        app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::Clap(Arc::new(info)),
+            None,
+        );
+        let slot = handle.effects.snapshot()[0].clone();
+        assert!(slot.has_sidechain_port);
+        slot.show_editor.store(true, Ordering::Relaxed);
+        let picks = sidechain_picks(&app.tracks);
+        let bass_id = app.tracks[bass].id;
+        let kick_id = app.tracks[kick].id;
+        let hats_id = app.tracks[hats].id;
+        let mut placements = WindowPlacements::default();
+
+        let ctx = egui::Context::default();
+        let mut draw = |ctx: &egui::Context, owner: Option<u64>| {
+            ctx.data_mut(|d| {
+                d.remove::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID));
+                d.remove::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(SIDECHAIN_ENTRY_PROBE_ID));
+            });
+            let _ = draw_effect_editor_window(
+                ctx,
+                &slot,
+                48_000,
+                None,
+                120.0,
+                4,
+                0.0,
+                false,
+                None,
+                owner,
+                &picks,
+                &mut placements,
+            );
+        };
+        let combo_rect = |ctx: &egui::Context| {
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID)))
+        };
+        let entries = |ctx: &egui::Context| {
+            ctx.data(|d| {
+                d.get_temp::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(
+                    SIDECHAIN_ENTRY_PROBE_ID,
+                ))
+            })
+            .unwrap_or_default()
+        };
+
+        let _ = ctx.run(Default::default(), |ctx| draw(ctx, None));
+        assert!(combo_rect(&ctx).is_none(), "no sidechain picker on Master");
+
+        let _ = ctx.run(Default::default(), |ctx| draw(ctx, Some(bass_id)));
+        let combo = combo_rect(&ctx).expect("the picker in the wrapper bar");
+        click_frames(&ctx, combo.center(), |ctx| draw(ctx, Some(bass_id)));
+        // A popup's first frame is an invisible sizing pass; read the
+        // entries where the next one draws them.
+        let _ = ctx.run(Default::default(), |ctx| draw(ctx, Some(bass_id)));
+        let listed = entries(&ctx);
+        let listed_ids: Vec<Option<u64>> = listed.iter().map(|(id, _)| *id).collect();
+        assert_eq!(listed_ids, vec![None, Some(kick_id)]);
+        assert!(!listed_ids.contains(&Some(hats_id)));
+        let kick_entry = listed[1].1;
+        click_frames(&ctx, kick_entry.center(), |ctx| draw(ctx, Some(bass_id)));
+        assert_eq!(slot.sidechain_source(), Some(kick_id));
     }
 }
 

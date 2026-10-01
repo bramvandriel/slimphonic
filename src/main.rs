@@ -890,9 +890,6 @@ pub(crate) enum WrapperTab {
     Native,
     /// The generic knob/slider panel; always available.
     Generic,
-    /// Sidechain source picker; effect wrappers only, and only with a
-    /// second input port.
-    Routing,
 }
 
 /// Which measure the Master loudness chart shows; clicking cycles and

@@ -2093,7 +2093,7 @@ fn render_master(
     } = *clock;
     // Master inserts, on the summed mix. No sidechain here: the per-track
     // taps live under the `tracks` lock already released above, and the
-    // UI hides the Routing tab for Master slots.
+    // UI offers no sidechain picker on Master slots.
     let missed = master_effects.process(
         output,
         out_channels,

@@ -400,7 +400,7 @@ pub struct EffectSlot {
     /// `NO_SIDECHAIN_SOURCE`. Read every block.
     pub sidechain_source: AtomicU64,
     /// Set when the sidechain source was cleared because its track was
-    /// deleted (drives the Routing tab's warning badge).
+    /// deleted (drives the sidechain dropdown's warning badge).
     pub sidechain_source_cleared: AtomicBool,
     /// Whether the plugin implements `clap.gui` x11 embedding, cached after
     /// the first check: a transient `try_lock` miss used to read as "no

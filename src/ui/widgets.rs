@@ -2243,7 +2243,7 @@ pub(crate) fn scale_keyboard_picker_button(
 /// A tab-strip button: flat, only its top corners rounded, no visible
 /// border, with a thin accent underline while selected -- reads as an
 /// actual tab rather than a toggle-button pill (a plain `SelectableLabel`,
-/// what the instrument/effect wrapper's Native/Generic/Routing strip
+/// what the instrument/effect wrapper's Native/Generic strip
 /// used before). Used only for that strip; not a general replacement
 /// for `SelectableLabel` elsewhere.
 /// An abstracted, flat take on the classic notebook-tab look (requested
