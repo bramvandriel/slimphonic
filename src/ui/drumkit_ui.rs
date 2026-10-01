@@ -14,8 +14,8 @@ use eframe::egui;
 
 use super::effects_ui::AppDrag;
 use super::widgets::{
-    checkbox_ui, pan_right_aligned_knob, pane_title, right_aligned_knob, styled_pane, KnobFormat,
-    KnobSize, PILL_HEIGHT,
+    checkbox_ui, pan_right_aligned_knob, right_aligned_knob, titled_pane, KnobFormat, KnobSize,
+    PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
@@ -527,9 +527,17 @@ fn draw_pad_settings_pane(
     pad: usize,
     names: &[crate::clap_host::ClapNoteNameEntry],
 ) {
-    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OPTIONS_PANE_WIDTH), |ui| {
-        pad_settings_contents(ui, handle, track, pad, names)
-    });
+    titled_pane(
+        ui,
+        &pad_settings_title(pad),
+        SIDE_PANE_HEIGHT,
+        Some(OPTIONS_PANE_WIDTH),
+        |ui| pad_settings_contents(ui, handle, track, pad, names),
+    );
+}
+
+fn pad_settings_title(pad: usize) -> String {
+    format!("Pad {} settings", pad + 1)
 }
 
 /// Split out so the height probe measures this exact content.
@@ -540,65 +548,118 @@ fn pad_settings_contents(
     pad: usize,
     names: &[crate::clap_host::ClapNoteNameEntry],
 ) {
-    // `ui.vertical` is load-bearing: `styled_pane`'s content `Ui` inherits
-    // the caller's layout direction, and this pane is built inside a
-    // `ui.horizontal`, so without it every row stacks left-to-right.
-    ui.vertical(|ui| {
-        pane_title(ui, format!("Pad {} settings", pad + 1));
+    right_aligned_knob(
+        ui,
+        "volume",
+        ("drumkit_pad_vol", pad),
+        &handle.controls[pad * SLOTS_PER_PAD],
+        KnobSize::M,
+        KnobFormat::Raw {
+            decimals: 1,
+            suffix: " dB",
+        },
+    );
+    pan_right_aligned_knob(
+        ui,
+        "pan",
+        ("drumkit_pad_pan", pad),
+        &handle.controls[pad * SLOTS_PER_PAD + 1],
+        KnobSize::M,
+        KnobFormat::Raw {
+            decimals: 2,
+            suffix: "",
+        },
+    );
+    // `pan_right_aligned_knob`, not the plain one: -24..24 semitones,
+    // symmetric around a 0 = "no tuning" default, the same reasoning
+    // as Pan itself -- an untouched pad should show an empty ring,
+    // not a misleading half-swept arc.
+    pan_right_aligned_knob(
+        ui,
+        "tune",
+        ("drumkit_pad_tune", pad),
+        &handle.controls[pad * SLOTS_PER_PAD + 2],
+        KnobSize::M,
+        KnobFormat::Raw {
+            decimals: 0,
+            suffix: " st",
+        },
+    );
+    ui.separator();
 
-        right_aligned_knob(ui, "volume", ("drumkit_pad_vol", pad), &handle.controls[pad * SLOTS_PER_PAD], KnobSize::M, KnobFormat::Raw { decimals: 1, suffix: " dB" });
-        pan_right_aligned_knob(ui, "pan", ("drumkit_pad_pan", pad), &handle.controls[pad * SLOTS_PER_PAD + 1], KnobSize::M, KnobFormat::Raw { decimals: 2, suffix: "" });
-        // `pan_right_aligned_knob`, not the plain one: -24..24 semitones,
-        // symmetric around a 0 = "no tuning" default, the same reasoning
-        // as Pan itself -- an untouched pad should show an empty ring,
-        // not a misleading half-swept arc.
-        pan_right_aligned_knob(ui, "tune", ("drumkit_pad_tune", pad), &handle.controls[pad * SLOTS_PER_PAD + 2], KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: " st" });
-        ui.separator();
-
-        let choke_group = choke_group_of(handle, pad);
-        ui.label("choke group");
-        // None, then the groups in use, then one square for the next unused
-        // letter (clicking it mints a new group); not all 16 slots.
-        let mut used: Vec<u8> = (0..PAD_COUNT).map(|p| choke_group_of(handle, p)).filter(|&g| g > 0).collect();
-        used.sort_unstable();
-        used.dedup();
-        let next_enabled = next_choke_group_selectable(handle, pad, &used);
-        ui.horizontal_wrapped(|ui| {
-            if choke_group_button(ui, name_color::choke_group_color(0), 'X', choke_group == 0).on_hover_text("None").clicked() {
-                crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], 0.0);
-            }
-            for g in &used {
-                if choke_group_button(ui, name_color::choke_group_color(*g), name_color::choke_group_letter(*g), choke_group == *g).on_hover_text(name_color::choke_group_label(*g)).clicked() {
-                    crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], *g as f32);
-                }
-            }
-            if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
-                let hover = if next_enabled {
-                    format!("New: {}", name_color::choke_group_label(next))
-                } else {
-                    format!(
-                        "{} needs another pad in it before a new group can start",
-                        used.last().map(|&g| name_color::choke_group_label(g)).unwrap_or_default()
-                    )
-                };
-                ui.add_enabled_ui(next_enabled, |ui| {
-                    if choke_group_button(ui, name_color::choke_group_color(next), name_color::choke_group_letter(next), false).on_hover_text(hover).clicked() {
-                        crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], next as f32);
-                    }
-                });
-            }
-        });
-        ui.separator();
-
-        let choke_on_release = choke_on_release_of(handle, pad);
-        if checkbox_ui(ui, &mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
-            crate::parameters::apply_user_edit(&handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad], if choke_on_release { 0.0 } else { 1.0 });
+    let choke_group = choke_group_of(handle, pad);
+    ui.label("choke group");
+    // None, then the groups in use, then one square for the next unused
+    // letter (clicking it mints a new group); not all 16 slots.
+    let mut used: Vec<u8> = (0..PAD_COUNT)
+        .map(|p| choke_group_of(handle, p))
+        .filter(|&g| g > 0)
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    let next_enabled = next_choke_group_selectable(handle, pad, &used);
+    ui.horizontal_wrapped(|ui| {
+        if choke_group_button(ui, name_color::choke_group_color(0), 'X', choke_group == 0)
+            .on_hover_text("None")
+            .clicked()
+        {
+            crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], 0.0);
         }
-        ui.separator();
-
-        let sample_name = pad_name(pad, names).unwrap_or("(empty)");
-        draw_pad_sample_loader(ui, track, pad, sample_name);
+        for g in &used {
+            if choke_group_button(
+                ui,
+                name_color::choke_group_color(*g),
+                name_color::choke_group_letter(*g),
+                choke_group == *g,
+            )
+            .on_hover_text(name_color::choke_group_label(*g))
+            .clicked()
+            {
+                crate::parameters::apply_user_edit(
+                    &handle.controls[pad * SLOTS_PER_PAD + 3],
+                    *g as f32,
+                );
+            }
+        }
+        if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
+            let hover = if next_enabled {
+                format!("New: {}", name_color::choke_group_label(next))
+            } else {
+                format!(
+                    "{} needs another pad in it before a new group can start",
+                    used.last()
+                        .map(|&g| name_color::choke_group_label(g))
+                        .unwrap_or_default()
+                )
+            };
+            ui.add_enabled_ui(next_enabled, |ui| {
+                if choke_group_button(
+                    ui,
+                    name_color::choke_group_color(next),
+                    name_color::choke_group_letter(next),
+                    false,
+                )
+                .on_hover_text(hover)
+                .clicked()
+                {
+                    crate::parameters::apply_user_edit(
+                        &handle.controls[pad * SLOTS_PER_PAD + 3],
+                        next as f32,
+                    );
+                }
+            });
+        }
     });
+    ui.separator();
+
+    let choke_on_release = choke_on_release_of(handle, pad);
+    if checkbox_ui(ui, &mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
+        crate::parameters::apply_user_edit(&handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad], if choke_on_release { 0.0 } else { 1.0 });
+    }
+    ui.separator();
+
+    let sample_name = pad_name(pad, names).unwrap_or("(empty)");
+    draw_pad_sample_loader(ui, track, pad, sample_name);
 }
 
 /// "Load Sample…" and its file-browser dialog, a separate window like
@@ -1159,10 +1220,12 @@ const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
 /// The third column: Glue and Warmth, one `right_aligned_knob` row each.
 fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
-    styled_pane(ui, SIDE_PANE_HEIGHT, Some(OUTPUT_PANE_WIDTH), |ui| {
-        // `ui.vertical` is load-bearing; see `pad_settings_contents`.
-        ui.vertical(|ui| {
-            pane_title(ui, "Output");
+    titled_pane(
+        ui,
+        "Output",
+        SIDE_PANE_HEIGHT,
+        Some(OUTPUT_PANE_WIDTH),
+        |ui| {
             right_aligned_knob(
                 ui,
                 "glue",
@@ -1183,8 +1246,8 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
                     hundred_percent_at: 100.0,
                 },
             );
-        });
-    });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1377,6 +1440,21 @@ mod pad_rename_tests {
             "a plain click must never enter rename mode"
         );
     }
+
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, &handle, &track, None);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
+        assert_eq!(rules, 2);
+    }
 }
 
 #[cfg(test)]
@@ -1422,9 +1500,13 @@ mod pad_settings_height_check {
                         .max_rect(ui.available_rect_before_wrap())
                         .invisible(),
                 );
-                let (r, ()) = styled_pane(&mut probe, 0.0, Some(OPTIONS_PANE_WIDTH), |ui| {
-                    pad_settings_contents(ui, &handle, &track, 0, &[])
-                });
+                let (r, ()) = titled_pane(
+                    &mut probe,
+                    &pad_settings_title(0),
+                    0.0,
+                    Some(OPTIONS_PANE_WIDTH),
+                    |ui| pad_settings_contents(ui, &handle, &track, 0, &[]),
+                );
                 rect = r;
             });
         });
