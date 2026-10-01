@@ -20,9 +20,10 @@ use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
-    pan_knob_control_ui, pane_title, percent_of_control, push_to_floor, right_aligned_knob,
-    step_fine_knobs, styled_pane, AdsrLabels, KnobFormat, KnobSize, KNOB_SPACING, PANE_LEFT_MARGIN,
-    PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    pan_knob_control_ui, pane_heading, pane_heading_width, percent_of_control, push_to_floor,
+    right_aligned_knob, step_fine_knobs, styled_pane, AdsrLabels, KnobFormat, KnobSize,
+    PaneHeading, KNOB_SPACING, PANE_LEFT_MARGIN, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING,
+    PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
 
@@ -1094,33 +1095,6 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
     });
 }
 
-/// Measures "Mod -> Osc N"'s own natural single-line width, using
-/// `pane_title`'s exact text styling (upper-cased, strong,
-/// `extra_letter_spacing`) — `mod_unison_column_width` needs this
-/// because the pills+knob content alone can be narrower than the
-/// title, which then wraps onto a second line (reported live).
-/// `TextWrapMode::Extend` plus an effectively unbounded `available_
-/// width` forces a genuine single-line measurement rather than an
-/// estimate, the same reasoning `draw_triadic_synth_panel`'s own
-/// invisible width-measuring probe pass already relies on elsewhere in
-/// this file.
-fn mod_title_width(ui: &egui::Ui, text: &str) -> f32 {
-    let widget_text: egui::WidgetText = egui::RichText::new(text.to_uppercase())
-        .strong()
-        .size(crate::UI_FONT_SIZE)
-        .extra_letter_spacing(1.1)
-        .into();
-    widget_text
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Body,
-        )
-        .size()
-        .x
-}
-
 /// The Mod/Unison column's shared width: wide enough for the pills+
 /// knob content (`MOD_CONTENT_WIDTH`) *or* the wider of the two "Mod ->
 /// Osc N" titles, whichever needs more room, plus the pane's own
@@ -1130,7 +1104,8 @@ fn mod_title_width(ui: &egui::Ui, text: &str) -> f32 {
 /// instead, the same way `envelope_width` already is elsewhere in this
 /// file.
 fn mod_unison_column_width(ui: &egui::Ui) -> f32 {
-    let title_width = mod_title_width(ui, "Mod -> Osc 2").max(mod_title_width(ui, "Mod -> Osc 3"));
+    let title_width =
+        pane_heading_width(ui, "Mod -> Osc 2").max(pane_heading_width(ui, "Mod -> Osc 3"));
     MOD_CONTENT_WIDTH.max(title_width) + PANE_LEFT_MARGIN + PANE_MARGIN
 }
 
@@ -1153,12 +1128,10 @@ fn mod_contents(
     };
     ui.vertical(|ui| {
         ui.set_width(mod_unison_column_width(ui));
-        // Plain `pane_title`, matching `unison_contents`' own call
-        // exactly (same function, same shared column width) so the two
-        // accent rules are guaranteed the same width rather than each
-        // computed separately (requested live: they read as different
-        // widths, and should be identical).
-        pane_title(ui, format!("Mod -> Osc {target}"));
+        // Ruled across the column exactly like `unison_contents`' heading
+        // (same shared column width), so the two accent rules are the
+        // same width (requested live: they read as different widths).
+        pane_heading(ui, format!("Mod -> Osc {target}")).finish(ui, ui.max_rect().right());
         // Off/FM/AM/RM as a 2x2 matrix (was a single row of four) so it
         // lines up with the waveform grid's own lowest two rows.
         // `egui::Grid`'s own real height lands a shade taller than this
@@ -1312,7 +1285,7 @@ fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> eg
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
         ui.set_width(mod_unison_column_width(ui));
-        pane_title(ui, "Unison");
+        pane_heading(ui, "Unison").finish(ui, ui.max_rect().right());
         if let Some(ctrl) = find(c, &format!("Osc {osc_num} Unison Voices")) {
             right_aligned_knob(
                 ui,
@@ -1372,7 +1345,7 @@ fn draw_output_box(
     fixed_width: f32,
     envelope_height: f32,
 ) {
-    styled_pane(ui, min_height, Some(fixed_width), |ui| {
+    let (rect, headings) = styled_pane(ui, min_height, Some(fixed_width), |ui| {
         // `styled_pane`'s own `content_ui` inherits the *layout
         // direction* of whatever `Ui` built it, never resets to a fresh
         // top-down default (`StyleGuideAndTips.md`'s own documented
@@ -1384,30 +1357,34 @@ fn draw_output_box(
         // Filter draws as the horizontal rule it should be, not a
         // stray vertical one.
         ui.vertical(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), envelope_height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt);
-                },
-            );
+            let envelope = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), envelope_height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt),
+                )
+                .inner;
             ui.separator();
-            filter_contents(ui, c, salt);
-        });
+            [envelope, filter_contents(ui, c, salt)]
+        })
+        .inner
     });
+    for heading in headings {
+        heading.finish_in_pane(ui, rect);
+    }
 }
 
 /// One AHDSR cluster's contents, shared by the real boxes and the width
-/// probe.
+/// probe; its heading's rule is the pane's to finish.
 fn envelope_contents(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
     title: &str,
     names: &[&str; 8],
     salt: usize,
-) {
+) -> PaneHeading {
     ui.vertical(|ui| {
-        pane_title(ui, title);
+        let heading = pane_heading(ui, title);
         if let Some(indices) = adsr_indices(&handle.controls, names) {
             // No more floor-push: that anchored the knobs to the bottom
             // of a short, standalone Envelope pane so they lined up with
@@ -1417,7 +1394,9 @@ fn envelope_contents(
             // title, with the ordinary pane spacing between them.
             draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
         }
-    });
+        heading
+    })
+    .inner
 }
 
 /// Filter controls: the title, the Off/LP/HP/BP pills under it, the
@@ -1425,9 +1404,9 @@ fn envelope_contents(
 /// cutoff Fade in / Fade out rows -- the last three all `knob_row`s.
 /// Content only (no pane wrapper), same shape as `envelope_contents`,
 /// shared by the real Output pane and the width probe.
-fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> PaneHeading {
     ui.vertical(|ui| {
-        pane_title(ui, "Filter");
+        let heading = pane_heading(ui, "Filter");
         if let Some(ty) = find(c, "Filter Type") {
             wide_pill_row(ui, ty, &FILTER_TYPE_LABELS, WIDE_PILL_SPACING);
         }
@@ -1473,7 +1452,9 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         ui.separator();
         fade_row(ui, c, salt, "fade in", "In");
         fade_row(ui, c, salt, "fade out", "Out");
-    });
+        heading
+    })
+    .inner
 }
 
 /// One unlabeled mid-sized knob in a `knob_row`. `centered`: a bipolar
@@ -1904,6 +1885,27 @@ mod measure_panel_size_regression {
     /// drag-onto-a-track takes (`add_track` -> `open_editor_exclusively`),
     /// with a real loaded TriadicSynth handle rather than a synthetic
     /// fixture, so this exercises the Mod/Unison controls for real.
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let track = app.tracks[idx].track.clone();
+        let ctx = eframe::egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                super::draw_triadic_synth_panel(ui, handle, &track, &mut false);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
+        // Mod -> Osc 2, Mod -> Osc 3, Unison, Amp Envelope, Filter.
+        assert_eq!(rules, 5);
+    }
+
     #[test]
     fn measured_size_is_finite_and_sane() {
         let ctx = eframe::egui::Context::default();

@@ -2662,6 +2662,12 @@ impl PaneHeading {
             ),
         );
     }
+
+    /// Paints the rule to the inner right edge of `pane`, the rect of the
+    /// [`styled_pane`] this heading sits in.
+    pub(crate) fn finish_in_pane(self, ui: &egui::Ui, pane: egui::Rect) {
+        self.finish(ui, pane.max.x - PANE_MARGIN);
+    }
 }
 
 /// A [`styled_pane`] headed by `title`, whose accent rule spans exactly
@@ -2691,7 +2697,7 @@ pub(crate) fn titled_pane<R>(
         })
         .inner
     });
-    heading.finish(ui, rect.max.x - PANE_MARGIN);
+    heading.finish_in_pane(ui, rect);
     (rect, ret)
 }
 
