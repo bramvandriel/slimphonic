@@ -109,7 +109,7 @@ pub(crate) fn row_drop_target(
 
 /// Width of the dark line between the Tracks pane's headers and its
 /// lanes. Drawn just left of the split, so it never covers beat 0 of a lane.
-const TRACKS_SEPARATOR_WIDTH: f32 = 2.0;
+const TRACKS_SEPARATOR_WIDTH: f32 = 1.0;
 
 /// The separator's rect: `width` px ending exactly at `split_x` (rounded
 /// to a physical pixel so both edges are crisp), spanning `y`.
@@ -145,6 +145,7 @@ pub(crate) struct TracksLayoutProbe {
     /// `(row_rect, lane_rect)` per track.
     pub rows: Vec<(egui::Rect, egui::Rect)>,
     pub add_slot: egui::Rect,
+    pub footer: egui::Rect,
 }
 
 #[cfg(test)]
@@ -156,6 +157,7 @@ impl Default for TracksLayoutProbe {
             ruler: egui::Rect::NOTHING,
             rows: Vec::new(),
             add_slot: egui::Rect::NOTHING,
+            footer: egui::Rect::NOTHING,
         }
     }
 }
@@ -2395,14 +2397,14 @@ impl SlimphonicApp {
                     ));
             }
 
-            // The dark header/lane separator, over the whole pane height
-            // from the ruler through the footer. Painted after the rows, on
+            // The dark header/lane separator, from the ruler down to the
+            // top of the footer (it stops short of the scrollbar strip). Painted after the rows, on
             // the panel's own layer: above row tints and lanes, below every
             // popup and window. Paint only, so it never takes input.
             if let Some(split_x) = header_split_x {
                 let separator = tracks_separator_rect(
                     split_x,
-                    egui::Rangef::new(scroll_output.inner_rect.top(), footer_rect.bottom()),
+                    egui::Rangef::new(scroll_output.inner_rect.top(), footer_rect.top()),
                     TRACKS_SEPARATOR_WIDTH,
                     ctx.pixels_per_point(),
                 );
@@ -2412,6 +2414,7 @@ impl SlimphonicApp {
                 {
                     layout_probe.split_x = split_x;
                     layout_probe.separator = separator;
+                    layout_probe.footer = footer_rect;
                     ctx.data_mut(|d| {
                         d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe)
                     });
@@ -3941,6 +3944,11 @@ mod central_panel_smoke_tests {
                 assert_eq!(view.beat_to_x(probe.ruler, 0.0), probe.split_x);
                 assert!(probe.separator.top() <= probe.ruler.top());
                 assert!(probe.separator.bottom() > probe.add_slot.bottom());
+                assert_eq!(
+                    probe.separator.bottom(),
+                    probe.footer.top(),
+                    "stops at the scrollbar strip"
+                );
                 for (row_rect, lane_rect) in &probe.rows {
                     assert_eq!(view.beat_to_x(*lane_rect, 0.0), probe.split_x);
                     assert!(row_rect.x_range().contains(probe.split_x));
