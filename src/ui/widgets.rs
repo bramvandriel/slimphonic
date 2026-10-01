@@ -2567,40 +2567,14 @@ mod pane_fill_rect_tests {
     }
 }
 
-/// A plugin pane's own heading — uppercase, letter-spaced, with a thin
-/// accent-colored rule underneath — in place of a bare `ui.strong(title)`
-/// as the first line inside a pane's content closure (the rule's width is
-/// read off `ui.available_width()` at that point, so it assumes that
-/// context — a `styled_pane` content closure's own fixed/min-width child
-/// `Ui` — rather than an arbitrary, unconstrained one). The rule's color
-/// is the same accent every knob ring and `styled_pane`'s own left edge
-/// already use, so a pane's title reads as belonging to it. Same size as
-/// every other label (`crate::UI_FONT_SIZE`) — was a smaller `10.5`, a
-/// deliberate small-caps-style choice that read as a mismatched font
-/// size once seen next to regular body text and was asked to unify.
-///
-/// In a content-sized pane `available_width()` is the window's, so the
-/// rule overruns the pane: new panes use [`titled_pane`] instead.
-pub(crate) fn pane_title(ui: &mut egui::Ui, text: impl Into<String>) {
-    let accent = ui.visuals().selection.bg_fill;
-    let resp = ui.label(pane_heading_text(text));
-    let rule_width = ui.available_width().max(resp.rect.width());
-    let y = resp.rect.bottom() + PANE_HEADING_RULE_OFFSET;
-    ui.painter().hline(
-        resp.rect.left()..=resp.rect.left() + rule_width,
-        y,
-        egui::Stroke::new(1.0_f32, accent),
-    );
-    ui.add_space(PANE_HEADING_GAP);
-}
-
 /// The gap between a pane heading's accent rule and the pane's content.
 const PANE_HEADING_GAP: f32 = 5.0;
 /// How far below the heading text its accent rule sits.
 const PANE_HEADING_RULE_OFFSET: f32 = 2.0;
 
-/// A pane heading's text: uppercase, strong, letter-spaced, at the body
-/// size.
+/// A pane heading's text: uppercase, strong, letter-spaced, at the same
+/// size as every other label (`crate::UI_FONT_SIZE`), so it differs from
+/// body text by weight only.
 fn pane_heading_text(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text.into().to_uppercase())
         .strong()
@@ -2633,11 +2607,13 @@ pub(crate) struct PaneHeading {
     y: f32,
 }
 
-/// Draws a pane heading's text and reserves its accent rule, to be
-/// finished at the pane's own inner right edge. Unlike [`pane_title`],
-/// whose rule reads `available_width()` and so runs across the whole
-/// window in a content-sized pane, this rule can never be wider than
-/// the pane it heads.
+/// Draws a pane heading — uppercase, letter-spaced, with a thin rule in
+/// the accent every knob ring and `styled_pane`'s left edge use, so the
+/// heading reads as belonging to its pane — and reserves the rule, to be
+/// finished once the width it spans is known. Never read that width off
+/// `available_width()`: in a content-sized pane that is the window's,
+/// and the rule runs across the whole window. [`titled_pane`] heads a
+/// whole pane; a section inside one finishes its heading itself.
 pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
     let resp = ui.label(pane_heading_text(text));
     let rule = ui.painter().add(egui::Shape::Noop);
@@ -2837,8 +2813,8 @@ mod titled_pane_tests {
         (out.shapes, ctx.style().visuals.selection.bg_fill)
     }
 
-    /// The bug this widget fixes: in a content-sized pane, `pane_title`'s
-    /// rule ran on to the window's edge.
+    /// The bug this widget fixes: in a content-sized pane, a rule as wide
+    /// as `available_width()` ran on to the window's edge.
     #[test]
     fn the_rule_spans_a_content_sized_pane_not_the_window() {
         let mut rect = egui::Rect::NOTHING;
@@ -2861,13 +2837,16 @@ mod titled_pane_tests {
         assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 2);
     }
 
-    /// The old heading is what the checker exists to catch.
+    /// A rule run on past its pane is what the checker exists to catch.
     #[test]
     #[should_panic(expected = "fits no pane")]
-    fn the_old_pane_title_overruns_a_content_sized_pane() {
+    fn a_rule_overrunning_its_pane_is_caught() {
         let (shapes, accent) = shapes_of(|ui| {
             styled_pane(ui, 0.0, None, |ui| {
-                ui.vertical(|ui| pane_title(ui, "Space"));
+                ui.vertical(|ui| {
+                    let right = ui.available_rect_before_wrap().right();
+                    pane_heading(ui, "Space").finish(ui, right);
+                });
             });
         });
         assert_heading_rules_fit_their_panes(&shapes, accent);

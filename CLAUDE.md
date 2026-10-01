@@ -1078,7 +1078,7 @@ Letters are chronological. **Done** (`plans/done/`):
   UntrustedInputHardening.md` has the full design and findings.
 - **2026-PluginLayout (+ 20260921.PluginLayoutReview)** — the
   plugin-panel accent restyle: accent-lined panes with measured titles
-  (`widgets::pane_title`), accent passed explicitly rather than through
+  (`widgets::titled_pane`), accent passed explicitly rather than through
   repurposed `Visuals` fields, and the "measure, don't guess" layout
   technique now in `StyleGuideAndTips.md` section 2.
 - **20260924. Audio real-time hardening** — real-time priority that

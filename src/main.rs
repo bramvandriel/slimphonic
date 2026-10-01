@@ -95,7 +95,7 @@ const REORDER_HANDLE_WIDTH: f32 = 16.0;
 /// Ruler height; the mixer reserves the same space above its rows.
 const RULER_HEIGHT: f32 = 20.0;
 /// One text size everywhere; headings differ by weight only. `pub(crate)`
-/// so plugin-panel code (`ui/widgets.rs`'s `pane_title`, etc.) can read
+/// so plugin-panel code (`ui/widgets.rs`'s `pane_heading`, etc.) can read
 /// the exact same value rather than duplicating the literal.
 pub(crate) const UI_FONT_SIZE: f32 = 13.0;
 
