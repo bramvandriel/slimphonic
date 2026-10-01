@@ -737,7 +737,11 @@ Letters are chronological. **Done** (`plans/done/`):
   (`biquad::eq_q_range`: pass 0.5-6 resonant, shelves 0.4-2, bells 0.1-18),
   slopes are true Butterworth cascades (-3 dB at the handle), the drawn
   curve comes from the exact sections the audio uses
-  (`eq_band_response_db`), and the heatmap always shows Post.
+  (`eq_band_response_db`), and the heatmap always shows Post. Since
+  2026-10-02 the analyzer draws 1/24-octave band power (tones read their
+  true level, pink noise reads flat, tilt 1.5 dB/oct) with its long and
+  short FFTs cross-faded over 300-800 Hz: a hard switch at 250 Hz drew a
+  seam there (`parametric_eq_ui/analyzer_tests.rs`).
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and

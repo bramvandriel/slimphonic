@@ -122,10 +122,25 @@ pub fn magnitude_spectrum_db_with_twiddles(
     window: &[f32],
     twiddles: &[(f32, f32)],
 ) -> Vec<f32> {
+    power_spectrum_with_twiddles(samples, window, twiddles)
+        .into_iter()
+        .map(|power| 10.0 * power.max(1e-18).log10())
+        .collect()
+}
+
+/// [`magnitude_spectrum_db_with_twiddles`] as linear power (magnitude
+/// squared, same normalization: a full-scale sinusoid's bin is ~1), for a
+/// caller summing bins, which would otherwise convert each one back from
+/// dB.
+pub fn power_spectrum_with_twiddles(
+    samples: &[f32],
+    window: &[f32],
+    twiddles: &[(f32, f32)],
+) -> Vec<f32> {
     assert_eq!(
         samples.len(),
         window.len(),
-        "magnitude_spectrum_db: samples/window length mismatch"
+        "power_spectrum: samples/window length mismatch"
     );
     let n = samples.len();
     let mut re: Vec<f32> = samples.iter().zip(window).map(|(s, w)| s * w).collect();
@@ -135,13 +150,21 @@ pub fn magnitude_spectrum_db_with_twiddles(
     let coherent_gain = window.iter().sum::<f32>() / n as f32;
     // A single-bin sinusoid peaks at `amplitude * n * coherent_gain / 2`.
     let normalization = (n as f32 * coherent_gain / 2.0).max(f32::EPSILON);
+    let scale = 1.0 / (normalization * normalization);
 
     (0..=n / 2)
-        .map(|i| {
-            let magnitude = (re[i] * re[i] + im[i] * im[i]).sqrt() / normalization;
-            20.0 * magnitude.max(1e-9).log10()
-        })
+        .map(|i| (re[i] * re[i] + im[i] * im[i]) * scale)
         .collect()
+}
+
+/// A window's equivalent noise bandwidth in bins (1.5 for Hann): the
+/// number of bins one sinusoid's power spreads over, so a band's summed
+/// power spectrum divided by this is the band's actual power, for a tone
+/// and for noise alike.
+pub fn equivalent_noise_bandwidth_bins(window: &[f32]) -> f32 {
+    let sum: f32 = window.iter().sum();
+    let sum_sq: f32 = window.iter().map(|w| w * w).sum();
+    window.len() as f32 * sum_sq / (sum * sum).max(f32::EPSILON)
 }
 
 /// The real part of the inverse FFT of `(re, im)`, written into `re`
@@ -299,6 +322,26 @@ mod tests {
             "expected ~0dB at the tone's own bin, got {:.2}dB",
             spectrum_db[bin]
         );
+    }
+
+    /// Hann spreads a tone over 1.5 bins of power, so the summed power
+    /// spectrum over ENBW is the tone's power (1 for full scale) whether
+    /// it sits on a bin or between two.
+    #[test]
+    fn summed_power_over_enbw_is_a_tones_power_wherever_it_falls() {
+        let n = 2048;
+        let window = hann_window(n);
+        let enbw = equivalent_noise_bandwidth_bins(&window);
+        assert!((enbw - 1.5).abs() < 1e-3, "Hann ENBW {enbw}");
+        let twiddles = precompute_twiddles(n);
+        for cycles in [100.0, 100.25, 100.5] {
+            let samples: Vec<f32> = (0..n)
+                .map(|i| (std::f32::consts::TAU * cycles * i as f32 / n as f32).sin())
+                .collect();
+            let power = power_spectrum_with_twiddles(&samples, &window, &twiddles);
+            let total: f32 = power.iter().sum::<f32>() / enbw;
+            assert!((total - 1.0).abs() < 0.01, "{cycles} cycles: {total}");
+        }
     }
 
     #[test]

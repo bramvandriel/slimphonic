@@ -90,40 +90,52 @@ const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
 
 /// The analyzer runs two FFTs per frame over the same ring of recent
-/// samples, the way multi-resolution analyzers do: a short one whose
-/// bins are fine enough from `SPECTRUM_LOW_SPLIT_HZ` up (and quick to
-/// react), and a long one for the bass below it, where the short FFT's
-/// bins are octaves apart on a log axis and the curve read as coarse
-/// steps. Both feed `DISPLAY_COLUMNS` log-spaced columns through a
-/// 1/24-octave smoother (`smoothed_db`), which is what every display
-/// mode draws.
+/// samples, the way multi-resolution analyzers do: a short one, fine
+/// enough above the crossover and quick to react, and a long one for the
+/// bass, where the short FFT's bins are too coarse for a 1/24-octave
+/// column. Both feed `DISPLAY_COLUMNS` log-spaced columns as band powers
+/// (`BandPowers`), which is what every display mode draws.
+///
+/// The two are cross-faded in power over `CROSSOVER_LOW_HZ`..
+/// `CROSSOVER_HIGH_HZ` rather than switched at one frequency: the long
+/// window moves four times slower and averages four times as many
+/// independent values per band, so a hard switch (it used to sit at
+/// 250 Hz) drew a visible seam in movement and, through the instant-
+/// attack ballistics, in height. The fade starts where the short FFT can
+/// resolve a column on its own (`MIN_BAND_BINS` bins).
 const SPECTRUM_FFT_SIZE: usize = 8192;
 const SPECTRUM_LOW_FFT_SIZE: usize = 32_768;
-const SPECTRUM_LOW_SPLIT_HZ: f32 = 250.0;
+const CROSSOVER_LOW_HZ: f32 = 300.0;
+const CROSSOVER_HIGH_HZ: f32 = 800.0;
 const _: () = assert!(SPECTRUM_LOW_FFT_SIZE <= crate::effects::SPECTRUM_RING_CAPACITY);
 /// Log-spaced display columns across the graph, the analyzer's own
 /// resolution: one every ~1.5 px at the panel width.
 const DISPLAY_COLUMNS: usize = 512;
-/// Each column averages the bin power within this band around its
-/// frequency (a Pro-Q-style 1/24-octave smoothing); where the band holds
-/// fewer than two bins the dB curve is interpolated between bins instead.
+/// Each column shows the power in this band around its frequency (a
+/// Pro-Q-style 1/24-octave smoothing).
 const DISPLAY_SMOOTHING_OCTAVES: f32 = 1.0 / 24.0;
+/// The narrowest band a column integrates, in bins, where 1/24 octave
+/// is narrower than the FFT can resolve: wide enough to take in a tone's
+/// whole Hann main lobe wherever it falls between bins, so a tone reads
+/// its true level there too, not one bin's scalloped share of it.
+const MIN_BAND_BINS: f32 = 3.0;
 /// The Histogram's bars sit on semitones tuned to this A4. The DAW has no
 /// tuning setting yet; this is the one place to plug it in.
 const A4_HZ: f32 = 440.0;
 /// The analyzer's own vertical scale, independent of the EQ's gain axis:
-/// a full-scale sine's bin (0 dBFS, see `fft::magnitude_spectrum_db`)
-/// sits at the top of the graph, `ANALYZER_BOTTOM_DB` at the bottom. It
-/// used to be a flat +36 dB offset onto the ±dB gain axis, tuned so
-/// broadband material read mid-graph -- but a kick's fundamental is
-/// nearly a sine, so it read at 0 dBFS + 36 and shot off the top.
+/// a full-scale sine (0 dBFS of band power, `BandPowers`) sits at the
+/// top of the graph, `ANALYZER_BOTTOM_DB` at the bottom. Not an offset
+/// onto the ±dB gain axis: a kick's fundamental is nearly a sine and
+/// would shoot off the top.
 const ANALYZER_TOP_DB: f32 = 0.0;
 const ANALYZER_BOTTOM_DB: f32 = -84.0;
-/// Per-bin magnitude falls with frequency for any natural signal (pink-
-/// ish spectra: -3 dB/oct); tilting the display up by this much around
-/// 1 kHz makes music read roughly level across the graph instead of
-/// bass-heavy. 4.5 dB/oct is the usual analyzer default.
-const ANALYZER_TILT_DB_PER_OCT: f32 = 4.5;
+/// Music falls with frequency even per 1/24-octave band (pink noise is
+/// flat per band, most mixes fall ~1.5 dB/oct faster); tilting the
+/// display up by this much around 1 kHz makes music read roughly level
+/// across the graph. 1.5 dB/oct on band power is the familiar 4.5 dB/oct
+/// of a per-bin analyzer (SPAN, Pro-Q), whose bins don't widen with
+/// frequency the way a band does (+3 dB/oct).
+const ANALYZER_TILT_DB_PER_OCT: f32 = 1.5;
 const ANALYZER_TILT_PIVOT_HZ: f32 = 1_000.0;
 /// Instant attack, timed release for the displayed spectrum.
 const SPECTRUM_DECAY_DB_PER_SECOND: f32 = 20.0;
@@ -407,19 +419,82 @@ fn display_mode_id(slot_id: u64) -> egui::Id {
 struct FftPlan {
     window: Vec<f32>,
     twiddles: Vec<(f32, f32)>,
+    enbw_bins: f32,
 }
 
 impl FftPlan {
     fn new(n: usize) -> Self {
+        let window = fft::hann_window(n);
         Self {
-            window: fft::hann_window(n),
+            enbw_bins: fft::equivalent_noise_bandwidth_bins(&window),
             twiddles: fft::precompute_twiddles(n),
+            window,
         }
     }
 
-    fn magnitude_db(&self, samples: &[f32]) -> Vec<f32> {
-        fft::magnitude_spectrum_db_with_twiddles(samples, &self.window, &self.twiddles)
+    fn band_powers(&self, samples: &[f32], sample_rate: f32) -> BandPowers {
+        let power = fft::power_spectrum_with_twiddles(samples, &self.window, &self.twiddles);
+        let mut cumulative = Vec::with_capacity(power.len() + 1);
+        let mut sum = 0.0f64;
+        cumulative.push(0.0);
+        for &p in &power {
+            sum += p as f64;
+            cumulative.push(sum);
+        }
+        BandPowers {
+            cumulative,
+            bin_hz: sample_rate / samples.len() as f32,
+            enbw_bins: self.enbw_bins,
+        }
     }
+}
+
+/// One FFT's power spectrum, ready to read the power in any band in
+/// O(1). A band's power is its bins' summed power over the window's
+/// ENBW: the same number for a tone (whose power spreads over ENBW bins)
+/// and for noise (whose per-bin power grows with bin width), so both FFT
+/// sizes agree on any material and pink noise reads flat.
+struct BandPowers {
+    /// Running sum of bin powers, `f64` so a quiet treble band isn't lost
+    /// subtracting two large sums that include a loud bass.
+    cumulative: Vec<f64>,
+    bin_hz: f32,
+    enbw_bins: f32,
+}
+
+impl BandPowers {
+    /// The summed power up to `bin` (fractional; bin `k` spans
+    /// `k - 0.5..k + 0.5`), linear within a bin so a band edge sliding
+    /// across one changes the total smoothly.
+    fn cumulative_at(&self, bin: f32) -> f64 {
+        let bins = self.cumulative.len() - 1;
+        let u = (bin + 0.5).clamp(0.0, bins as f32);
+        let k = (u.floor() as usize).min(bins - 1);
+        let below = self.cumulative[k];
+        below + (self.cumulative[k + 1] - below) * (u - k as f32) as f64
+    }
+
+    /// The power in the `DISPLAY_SMOOTHING_OCTAVES` band around
+    /// `freq_hz`, widened evenly to `MIN_BAND_BINS` where it's narrower.
+    fn around(&self, freq_hz: f32) -> f32 {
+        let half = 2f32.powf(DISPLAY_SMOOTHING_OCTAVES / 2.0);
+        let mut lo = freq_hz / half / self.bin_hz;
+        let mut hi = freq_hz * half / self.bin_hz;
+        let pad = (MIN_BAND_BINS - (hi - lo)) / 2.0;
+        if pad > 0.0 {
+            lo -= pad;
+            hi += pad;
+        }
+        ((self.cumulative_at(hi) - self.cumulative_at(lo)) / self.enbw_bins as f64) as f32
+    }
+}
+
+/// How much of a column at `freq_hz` comes from the short FFT: none
+/// below the crossover, all above, a smoothstep in log frequency between.
+fn short_fft_weight(freq_hz: f32) -> f32 {
+    let t = ((freq_hz / CROSSOVER_LOW_HZ).log2() / (CROSSOVER_HIGH_HZ / CROSSOVER_LOW_HZ).log2())
+        .clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn fft_plan() -> &'static FftPlan {
@@ -458,42 +533,10 @@ fn column_value_at(columns: &[f32], freq_hz: f32) -> f32 {
     columns[lo] * (1.0 - frac) + columns[hi] * frac
 }
 
-/// The level at `freq_hz` from one FFT's bins: the mean power over a
-/// `DISPLAY_SMOOTHING_OCTAVES` band when at least two bins fall in it,
-/// else a Catmull-Rom interpolation of the dB curve through the four
-/// bins around it, so the sparse bass end reads as a curve, not steps.
-fn smoothed_db(spectrum_db: &[f32], fft_size: usize, sample_rate: f32, freq_hz: f32) -> f32 {
-    let bin_hz = sample_rate / fft_size as f32;
-    let half = DISPLAY_SMOOTHING_OCTAVES / 2.0;
-    let first = (freq_hz * 2f32.powf(-half) / bin_hz).ceil() as usize;
-    let last = ((freq_hz * 2f32.powf(half) / bin_hz).floor() as usize).min(spectrum_db.len() - 1);
-    if last > first {
-        let mean_power = (first..=last)
-            .map(|b| 10f32.powf(spectrum_db[b] / 10.0))
-            .sum::<f32>()
-            / (last - first + 1) as f32;
-        return 10.0 * mean_power.max(1e-12).log10();
-    }
-    let pos = (freq_hz / bin_hz).clamp(0.0, (spectrum_db.len() - 1) as f32);
-    let i1 = pos.floor() as usize;
-    let t = pos - i1 as f32;
-    let at = |i: isize| spectrum_db[i.clamp(0, spectrum_db.len() as isize - 1) as usize];
-    let (p0, p1, p2, p3) = (
-        at(i1 as isize - 1),
-        at(i1 as isize),
-        at(i1 as isize + 1),
-        at(i1 as isize + 2),
-    );
-    0.5 * (2.0 * p1
-        + (-p0 + p2) * t
-        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t
-        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t)
-}
-
 /// One frame's display spectrum from the first `n` of `samples` (a
 /// `SPECTRUM_LOW_FFT_SIZE` buffer `SpectrumTap::copy_latest` fills
-/// oldest-first from the start): both FFTs, then every column smoothed
-/// and tilted (`analyzer_display_db`). `None` until a short FFT's worth
+/// oldest-first from the start): both FFTs' band powers, cross-faded,
+/// then tilted (`analyzer_display_db`). `None` until a short FFT's worth
 /// has arrived; the long FFT joins in once the buffer is full, the short
 /// one covering the bass until then.
 fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Option<Vec<f32>> {
@@ -502,19 +545,26 @@ fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Opti
     }
     // The newest `SPECTRUM_FFT_SIZE` samples end at `n`, not at the
     // buffer's end, until the tap has filled it.
-    let high = fft_plan().magnitude_db(&samples[n - SPECTRUM_FFT_SIZE..n]);
-    let low = (n >= SPECTRUM_LOW_FFT_SIZE).then(|| low_fft_plan().magnitude_db(samples));
+    let short = fft_plan().band_powers(&samples[n - SPECTRUM_FFT_SIZE..n], sample_rate);
+    let long =
+        (n >= SPECTRUM_LOW_FFT_SIZE).then(|| low_fft_plan().band_powers(samples, sample_rate));
     Some(
         (0..DISPLAY_COLUMNS)
             .map(|i| {
                 let f = column_freq(i);
-                let raw = match &low {
-                    Some(low) if f < SPECTRUM_LOW_SPLIT_HZ => {
-                        smoothed_db(low, SPECTRUM_LOW_FFT_SIZE, sample_rate, f)
-                    }
-                    _ => smoothed_db(&high, SPECTRUM_FFT_SIZE, sample_rate, f),
+                let w = if long.is_some() {
+                    short_fft_weight(f)
+                } else {
+                    1.0
                 };
-                analyzer_display_db(raw, f)
+                let mut power = 0.0;
+                if w > 0.0 {
+                    power += w * short.around(f);
+                }
+                if let Some(long) = long.as_ref().filter(|_| w < 1.0) {
+                    power += (1.0 - w) * long.around(f);
+                }
+                analyzer_display_db(10.0 * power.max(1e-12).log10(), f)
             })
             .collect(),
     )
@@ -522,7 +572,7 @@ fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Opti
 
 /// Folds this frame's display spectrum into `smoothed` with the
 /// ballistics (instant attack, `SPECTRUM_DECAY_DB_PER_SECOND` release);
-/// untouched until the tap has filled.
+/// untouched until there is a spectrum.
 fn update_smoothed_spectrum(
     samples: &[f32],
     n: usize,
@@ -530,9 +580,13 @@ fn update_smoothed_spectrum(
     dt: f32,
     sample_rate: f32,
 ) {
-    let Some(raw) = compute_display_spectrum(samples, n, sample_rate) else {
-        return;
-    };
+    if let Some(raw) = compute_display_spectrum(samples, n, sample_rate) {
+        apply_ballistics(smoothed, raw, dt);
+    }
+}
+
+/// One frame of the display ballistics, the same for every column.
+fn apply_ballistics(smoothed: &mut Vec<f32>, raw: Vec<f32>, dt: f32) {
     if smoothed.len() != raw.len() {
         *smoothed = raw;
         return;
@@ -1542,6 +1596,9 @@ mod band_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod analyzer_tests;
 
 #[cfg(test)]
 mod panel_height_probe {
