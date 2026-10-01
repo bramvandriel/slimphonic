@@ -1181,6 +1181,8 @@ struct SlimphonicApp {
 
     /// Shared scroll offset of the track list and the mixer.
     tracks_scroll_y: f32,
+    /// Where editor windows open and were moved to, this session only.
+    window_placements: ui::window_placement::WindowPlacements,
     /// Horizontal zoom/pan of the lanes and ruler.
     tracks_visible_bars: f32,
     tracks_scroll_beats: f32,
@@ -1378,6 +1380,7 @@ impl SlimphonicApp {
             browser_scroll_to_selection: false,
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
+            window_placements: Default::default(),
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
@@ -1551,6 +1554,8 @@ impl eframe::App for SlimphonicApp {
         self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
+        self.window_placements
+            .begin_frame(ui::window_placement::RootFrame::read(ctx));
         self.step_clip_preview(ctx);
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();

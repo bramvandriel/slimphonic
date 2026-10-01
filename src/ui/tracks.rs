@@ -15,6 +15,7 @@ use super::timeline::{
     TimelineView, OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
+use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
@@ -1623,6 +1624,7 @@ impl SlimphonicApp {
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
         let piano_keys_held = &mut self.piano_keys_held;
+        let window_placements = &mut self.window_placements;
         let mut drawn_ids: Vec<u64> = Vec::new();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
@@ -1641,10 +1643,15 @@ impl SlimphonicApp {
             // `with_active(true)`: without it a fresh piano roll window
             // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
             // right after opening read as a plain scroll.
-            let builder = egui::ViewportBuilder::default()
+            let size = egui::vec2(700.0, 560.0);
+            let mut builder = egui::ViewportBuilder::default()
                 .with_title(format!("MIDI — {}", clip.name))
-                .with_inner_size([700.0, 560.0])
+                .with_inner_size(size)
                 .with_active(true);
+            let placement_key = EditorWindow::PianoRoll(midi_id);
+            if let Some(pos) = window_placements.position_for(placement_key, viewport_id, size) {
+                builder = builder.with_position(pos);
+            }
 
             let mut close_requested = false;
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
@@ -1658,6 +1665,10 @@ impl SlimphonicApp {
                 .map(|(_, beat)| beat);
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                window_placements.observe(
+                    placement_key,
+                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+                );
                 // Keep redrawing while open so notes lighting up from
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
@@ -2216,6 +2227,14 @@ impl SlimphonicApp {
                         }
                     });
             self.tracks_scroll_y = scroll_output.state.offset.y;
+            // Editor windows open halfway between the click and this area.
+            if let Some(split_x) = header_split_x {
+                self.window_placements
+                    .set_lane_area(egui::Rect::from_min_max(
+                        egui::pos2(split_x, scroll_output.inner_rect.top()),
+                        egui::pos2(scroll_output.inner_rect.right(), footer_rect.bottom()),
+                    ));
+            }
 
             // The dark header/lane separator, over the whole pane height
             // from the ruler through the footer. Painted after the rows, on

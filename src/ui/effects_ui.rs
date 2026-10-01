@@ -17,6 +17,7 @@ use super::widgets::{
     picker_popup, right_aligned_knob, wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize,
     ADSR_PARAM_NAMES, PILL_HEIGHT,
 };
+use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
@@ -1050,6 +1051,7 @@ fn draw_effect_editor_window(
     // `None` for a slot on Master's chain (no Routing tab there).
     owner_track_id: Option<u64>,
     track_picker: &[SidechainPick],
+    window_placements: &mut WindowPlacements,
 ) -> (bool, Option<crate::RecorderPanelAction>) {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return (false, None);
@@ -1088,8 +1090,14 @@ fn draw_effect_editor_window(
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let builder =
+    let mut builder =
         plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_inner_size(size);
+    let placement_key = EditorWindow::Effect(slot.id);
+    if let Some(pos) =
+        window_placements.position_for(placement_key, viewport_id, egui::vec2(size[0], size[1]))
+    {
+        builder = builder.with_position(pos);
+    }
     let mut close_requested = false;
     let mut space_toggled = false;
     let mut recorder_action = None;
@@ -1100,6 +1108,10 @@ fn draw_effect_editor_window(
     let mut param_undo = slot.param_undo.lock_ignore_poison();
     let mut undo_step = None;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+        window_placements.observe(
+            placement_key,
+            ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+        );
             // The same wrapper bar every editor gets, Generic permanently
             // active when there's no Native option.
         egui::TopBottomPanel::top("effect_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
@@ -2149,6 +2161,7 @@ impl SlimphonicApp {
                     any_gui_destroyed_at,
                     Some(track.id),
                     &track_picker,
+                    &mut self.window_placements,
                 );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
@@ -2171,6 +2184,7 @@ impl SlimphonicApp {
                     any_gui_destroyed_at,
                     None,
                     &track_picker,
+                    &mut self.window_placements,
                 );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
@@ -2196,10 +2210,6 @@ impl SlimphonicApp {
         let keyboard_as_midi_enabled = self.keyboard_as_midi_enabled;
         let keyboard_root = self.keyboard_root;
         let keyboard_scale = self.keyboard_scale;
-        // The main window's outer rect (this runs from `update`, so `ctx`
-        // is the root viewport), for an explicit starting position instead
-        // of the window manager's guess.
-        let main_window_rect = ctx.input(|i| i.viewport().outer_rect);
         // `inner_rect`, not `outer_rect`, for the drag-position math below:
         // `outer_rect` is "the content rectangle *plus decoration chrome*"
         // (egui's own doc comment on `ViewportInfo::outer_rect`) -- window-
@@ -2260,7 +2270,7 @@ impl SlimphonicApp {
         // whole gesture). `hover_pos` here is ROOT's own window-local
         // pointer position, translated to screen space via its own
         // *content* rect (`main_window_inner_rect`, not the decorated
-        // `main_window_rect` used for positioning above); the Drum
+        // outer rect); the Drum
         // Kit's own viewport later re-translates this into *its* local
         // space the same way, via its own content rect, known only
         // from inside its own `show_viewport_immediate` closure.
@@ -2300,6 +2310,7 @@ impl SlimphonicApp {
         let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
+        let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
             // `with_native_gui_mut`: a blocking lock is fine, the audio
             // thread never touches this mutex. `clap.undo` has no VST3
@@ -2422,48 +2433,17 @@ impl SlimphonicApp {
                     .with_inner_size(default_size)
                     .with_visible(editor_visible_now)
                     .with_drag_and_drop(true);
-            // The comment above always said "only the initial position",
-            // but nothing actually enforced that: this ran (and set
-            // `with_position`) on *every* frame the editor was open, not
-            // only its first. If `main_window_rect` has any frame-to-
-            // frame jitter at all (window managers commonly report an
-            // outer rect that isn't perfectly stable), that kept
-            // snapping the window back to its computed centered spot —
-            // fighting a manual drag away from it, and, worse, a real,
-            // reported bug: at the app's own default sizes (1100px main
-            // window, 200px Browser pane, a ~600px-wide Drum Kit editor)
-            // that centered position sits only ~50px clear of the
-            // Browser's right edge, well within jitter/resize range of
-            // actually overlapping it -- which would silently swallow
-            // every click meant for a Browser row underneath, in a way
-            // no `WindowLevel` change could ever fix, since ordinary
-            // window stacking already puts a just-opened window above
-            // the one it was opened from. Positioned once now, tracked
-            // in `ctx.memory()` by this viewport's own id.
-            let positioned_once_id =
-                egui::Id::new("instrument_editor_positioned_once").with(viewport_id);
-            let already_positioned = ctx
-                .memory(|m| m.data.get_temp::<bool>(positioned_once_id))
-                .unwrap_or(false);
-            // Where this track's previous editor window last was (the
-            // viewport is new after an instrument swap), so a swap
-            // doesn't move the window.
-            let last_pos_id = egui::Id::new("instrument_editor_last_pos").with(track.id);
-            let last_pos = ctx.memory(|m| m.data.get_temp::<egui::Pos2>(last_pos_id));
-            if !already_positioned {
-                if let Some(pos) = last_pos {
+            // Placed on opening (and on reappearing after being hidden), or
+            // where the user last moved this track's editor; keyed by track,
+            // so an instrument swap's new viewport keeps the spot.
+            let placement_key = EditorWindow::Instrument(track.id);
+            if editor_visible_now {
+                if let Some(pos) = window_placements.position_for(
+                    placement_key,
+                    viewport_id,
+                    egui::vec2(default_size[0], default_size[1]),
+                ) {
                     builder = builder.with_position(pos);
-                    ctx.memory_mut(|m| m.data.insert_temp(positioned_once_id, true));
-                } else if let Some(main_rect) = main_window_rect {
-                    let cascade = egui::vec2(
-                        (track_index % 6) as f32 * 24.0,
-                        (track_index % 6) as f32 * 24.0,
-                    );
-                    let top_left = main_rect.center()
-                        - egui::vec2(default_size[0], default_size[1]) / 2.0
-                        + cascade;
-                    builder = builder.with_position(top_left);
-                    ctx.memory_mut(|m| m.data.insert_temp(positioned_once_id, true));
                 }
             }
 
@@ -2528,11 +2508,10 @@ impl SlimphonicApp {
                     // Hidden but alive: nothing else to do this frame.
                     return;
                 }
-                if let Some(pos) = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min) {
-                    if last_pos != Some(pos) {
-                        ctx.memory_mut(|m| m.data.insert_temp(last_pos_id, pos));
-                    }
-                }
+                window_placements.observe(
+                    placement_key,
+                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+                );
                 // Re-evaluated from *this* viewport's own frame, not the
                 // root window's: if the main window goes idle (loses
                 // focus, stops repainting -- ordinary reactive-GUI

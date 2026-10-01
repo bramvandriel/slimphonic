@@ -32,6 +32,7 @@ mod top_bar;
 pub(crate) mod tracks;
 mod triadic_synth_ui;
 mod widgets;
+pub(crate) mod window_placement;
 mod wummsgeber_ui;
 
 pub(crate) use file_browser::{

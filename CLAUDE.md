@@ -634,7 +634,11 @@ a generic slider panel instead of getting one of these). Plus
 `automation_ui.rs` (the automation-lane editor, not a plugin panel)
 and `timeline.rs` (the shared waveform/timeline-view widget the
 Sampler/Recorder waveform editors and the track lanes are all built
-from).
+from), and `window_placement.rs` (where every editor window opens:
+halfway between the opening click and the Tracks pane's lane area, on
+screen, or where the user last moved it this session; one
+`WindowPlacements` on `SlimphonicApp`, keyed per track instrument,
+effect slot, piano roll and automation clip).
 
 **The rest of `src/`** not named above: `effects.rs` (the `Effect`
 trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted

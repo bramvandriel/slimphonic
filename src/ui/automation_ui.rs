@@ -15,6 +15,7 @@ use eframe::egui;
 
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
+use crate::ui::window_placement::EditorWindow;
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     grid_snap_controls, non_primary_button_held, TimelineView, OVERSCROLL_BARS,
@@ -82,6 +83,7 @@ impl SlimphonicApp {
         // `AutomationLibraryClip::focus_until`.
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
+        let window_placements = &mut self.window_placements;
         for clip in &mut self.automation_library {
             if !clip.show_editor {
                 continue;
@@ -98,16 +100,25 @@ impl SlimphonicApp {
                 }
             }
             let viewport_id = egui::ViewportId::from_hash_of(("automation_editor", clip.id));
-            let builder = egui::ViewportBuilder::default()
+            let size = egui::vec2(700.0, 320.0);
+            let mut builder = egui::ViewportBuilder::default()
                 .with_title(format!("Automation — {}", clip.name))
-                .with_inner_size([700.0, 320.0])
+                .with_inner_size(size)
                 .with_active(true);
+            let placement_key = EditorWindow::Automation(clip.id);
+            if let Some(pos) = window_placements.position_for(placement_key, viewport_id, size) {
+                builder = builder.with_position(pos);
+            }
             let mut close_requested = false;
             let target_name = target_names
                 .iter()
                 .find(|(id, _)| *id == clip.id)
                 .map(|(_, name)| name.as_str());
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                window_placements.observe(
+                    placement_key,
+                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+                );
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name);
