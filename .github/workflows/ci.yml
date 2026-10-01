@@ -63,7 +63,6 @@ jobs:
             crates/resampling
             crates/rt_handoff
             crates/sample_asset
-            crates/saturation
             crates/sfz
             crates/vst3_abi
             crates/warmth

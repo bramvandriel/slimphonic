@@ -131,8 +131,8 @@ impl Waveshaper for SoftClipCubic {
     }
 }
 
-/// Plain `tanh(x)`, a neutral default. `crates/saturation::warm` is a
-/// narrower tanh curve with pre/post gain baked in for the Drum Kit.
+/// Plain `tanh(x)`, a neutral default. `crates/warmth` is a level-matched
+/// biased-tanh stage of its own for the Drum Kit and future instruments.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TanhSaturate;
 

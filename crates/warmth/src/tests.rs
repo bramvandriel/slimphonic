@@ -200,7 +200,8 @@ fn sine(freq: f32, peak: f32, frames: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The old Drum Kit warmth (`crates/saturation::warm`), for the report.
+/// The Drum Kit warmth this crate replaced (`saturation::warm`), for the
+/// report.
 fn legacy_warm(x: f32, amount: f32) -> f32 {
     if amount <= 0.0 {
         return x;

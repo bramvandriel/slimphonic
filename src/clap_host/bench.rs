@@ -330,6 +330,70 @@ fn sampler_subject(path: &Path) -> Subject<'static> {
     })
 }
 
+/// The Drum Kit playing a sixteenth-note pattern over three pads (a
+/// 70 Hz kick, a noise snare, a short hat), its bus stages set by
+/// `preset` (Glue, Warmth), so the bus cost shows against the voices'.
+fn drumkit_subject(path: &Path, preset: &[(&str, f32)]) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut kit, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("kit loads");
+    for &(name, value) in preset {
+        set_control(&controls, name, value);
+    }
+    let dir = std::env::temp_dir().join(format!("slim_bench_kit_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut noise_buf = vec![0.0f32; 24_000];
+    noise(3, &mut noise_buf);
+    let pads: [Vec<f32>; 3] = [
+        (0..24_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                (std::f32::consts::TAU * 70.0 * t).sin() * (-t / 0.15).exp()
+            })
+            .collect(),
+        noise_buf
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * (-(i as f32) / 6_000.0).exp())
+            .collect(),
+        noise_buf[..4_800]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * 0.5 * (-(i as f32) / 900.0).exp())
+            .collect(),
+    ];
+    let main = kit
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|k| k.main_thread_mut())
+        .expect("the kit's main-thread half");
+    for (pad, mono) in pads.iter().enumerate() {
+        let wav = dir.join(format!("pad{pad}.wav"));
+        let interleaved: Vec<f32> = mono.iter().flat_map(|&s| [s, s]).collect();
+        crate::audio::write_wav_stereo_f32(&wav, 48_000, &interleaved).unwrap();
+        assert!(
+            main.load_drum_pad(pad as u32, &wav.to_string_lossy()),
+            "pad {pad} loads"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let transport = transport();
+    Box::new(move |block, out| {
+        // A sixteenth at 120 BPM is ~23 blocks; kick on 1 and 3, snare on
+        // 2 and 4, a hat on every sixteenth.
+        if block % 23 == 0 {
+            let step = block / 23;
+            kit.note_on_at(38, 100, 0);
+            if step % 8 == 0 {
+                kit.note_on_at(36, 110, 0);
+            } else if step % 8 == 4 {
+                kit.note_on_at(37, 100, 0);
+            }
+        }
+        out.fill(0.0);
+        kit.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
 /// The Vital parameters `vital_subject` automates when `moving`: continuous
 /// ones a typical automation lane would drive.
 const VITAL_MOVING: [&str; 8] = [
@@ -507,6 +571,12 @@ fn bench_clap_host() {
     report("triadic_synth", "full", &m);
     let m = pair("slimphonic_sampler", "sampler.clap", &sampler_subject);
     report("sampler", "arpegg", &m);
+    for (label, warmth) in [("dry", 0.0), ("warmth", 70.0)] {
+        let m = pair("slimphonic_drumkit", "drumkit.clap", &|p| {
+            drumkit_subject(p, &[("Warmth", warmth)])
+        });
+        report("drumkit", label, &m);
+    }
 
     // Vital, if installed: no baseline (not ours), one line per block size,
     // voice count and automation, with its share of the block's budget.

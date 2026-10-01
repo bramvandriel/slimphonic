@@ -1,6 +1,6 @@
 //! The bundled Drum Kit, a CLAP instrument in Rust: 16 one-shot sample
 //! pads (MIDI notes 36..=51, pad 1 = note 36), each with volume/pan/
-//! tune/choke group, summed through Warmth (`saturation::warm`) then
+//! tune/choke group, summed through Warmth (`warmth::Warmth`, level-matched) then
 //! Glue (`compressor`). No native GUI; `ui/drumkit_ui.rs` draws the
 //! panel. One sample per pad, no velocity layers (deferred). Note-off
 //! is per pad: a one-shot by default, or "Note-off stops sample" chokes
@@ -370,6 +370,7 @@ struct AudioState {
     sample_rate: f64,
     pads: Vec<PadVoice>, // len == PAD_COUNT
     compressor: compressor::Compressor,
+    warmth: warmth::Warmth,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
     /// Per-block scratch for `plugin_process` -- persisted and fully
@@ -403,6 +404,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
                 })
                 .collect(),
             compressor: compressor::Compressor::new(sample_rate as f32),
+            warmth: warmth::Warmth::new(sample_rate as f32),
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
             scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
             segments: Vec::new(),
@@ -608,6 +610,7 @@ unsafe extern "C" fn plugin_activate(
             pad.voice_pool = VoicePool::new(PAD_VOICE_CAPACITY, audio.sample_rate as f32);
         }
         audio.compressor = compressor::Compressor::new(audio.sample_rate as f32);
+        audio.warmth.set_sample_rate(audio.sample_rate as f32);
         // Pads loaded before activation; main thread, so collected at once.
         inst.install_pending_swaps(audio);
         inst.collect_retired();
@@ -622,6 +625,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
             pad.choke();
         }
         audio.compressor.reset();
+        audio.warmth.reset();
     })
 }
 
@@ -754,13 +758,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // builds on today's capacity instead of starting from zero.
         inst.segments = segments;
 
-        let warmth = (shared.warmth_amount.get() / 100.0).clamp(0.0, 1.0);
-        if warmth > 0.0 {
-            for i in 0..frame_count {
-                out_l[i] = saturation::warm(out_l[i], warmth);
-                out_r[i] = saturation::warm(out_r[i], warmth);
-            }
-        }
+        // Smoothed inside, so a block-granular param step doesn't click;
+        // 0 is an exact bypass.
+        let warmth = shared.warmth_amount.get() / 100.0;
+        inst.warmth.process_stereo(out_l, out_r, warmth);
 
         let glue = (shared.glue_amount.get() / 100.0).clamp(0.0, 1.0);
         if glue > 0.0 {
@@ -1482,7 +1483,12 @@ mod handoff_tests {
 
     /// A mono 16-bit WAV of `frames` samples at `value`.
     fn write_wav(path: &std::path::Path, frames: u32, value: i16) {
-        let data_len = frames * 2;
+        write_wav_samples(path, &vec![value; frames as usize]);
+    }
+
+    /// A mono 16-bit 48 kHz WAV holding `samples`.
+    fn write_wav_samples(path: &std::path::Path, samples: &[i16]) {
+        let data_len = samples.len() as u32 * 2;
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
         bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -1496,7 +1502,7 @@ mod handoff_tests {
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
         bytes.extend_from_slice(&data_len.to_le_bytes());
-        for _ in 0..frames {
+        for value in samples {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         std::fs::write(path, bytes).unwrap();
@@ -1756,8 +1762,59 @@ mod handoff_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Warmth colours the kit without turning it up: a kick-like hit
+    /// every quarter second, Warmth 0 against 100, matches in level
+    /// within 1 dB once the stage's level follower has settled.
+    #[test]
+    fn warmth_changes_the_tone_but_not_the_level() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("warmth");
+        let kick = dir.join("kick.wav");
+        let samples: Vec<i16> = (0..14_400)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                let s = (std::f32::consts::TAU * 70.0 * t).sin() * (-t / 0.08).exp();
+                (s * 0.9 * i16::MAX as f32) as i16
+            })
+            .collect();
+        write_wav_samples(&kick, &samples);
+
+        let render = |warmth: f64| {
+            let plugin = Plugin::new();
+            assert!(plugin.load_pad(0, kick.to_str().unwrap()));
+            unsafe { super::Plugin::shared_of(plugin.ptr).set_value(WARMTH_PARAM_ID, warmth) };
+            let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let mut out = Vec::new();
+            for block in 0..750 {
+                let keys: &[i16] = if block % 47 == 0 {
+                    &[FIRST_PAD_NOTE as i16]
+                } else {
+                    &[]
+                };
+                plugin.process_into(&mut l, &mut r, keys);
+                plugin.on_main_thread();
+                out.extend(l.iter().zip(&r).map(|(a, b)| (*a, *b)));
+            }
+            out
+        };
+        let rms_db = |x: &[(f32, f32)]| {
+            let e: f64 = x.iter().map(|(a, b)| (a * a + b * b) as f64).sum();
+            10.0 * (e / x.len() as f64).log10()
+        };
+        let dry = render(0.0);
+        let warm = render(100.0);
+        let settled = dry.len() / 2;
+        let delta = rms_db(&warm[settled..]) - rms_db(&dry[settled..]);
+        assert!(
+            delta.abs() < 1.0,
+            "Warmth 100 moved the level {delta:+.2} dB"
+        );
+        assert!(dry != warm, "Warmth 100 changed nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Installing a pad sample in `process`, and `reset`, neither allocate
-    /// nor free on the processing thread.
+    /// nor free on the processing thread (Warmth and Glue on).
     #[test]
     fn a_pad_swap_install_and_a_reset_neither_allocate_nor_free() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1765,6 +1822,11 @@ mod handoff_tests {
         let long = dir.join("long.wav");
         write_wav(&long, 48_000, 10_000);
         let plugin = Plugin::new();
+        unsafe {
+            let shared = super::Plugin::shared_of(plugin.ptr);
+            shared.set_value(WARMTH_PARAM_ID, 80.0);
+            shared.set_value(GLUE_PARAM_ID, 50.0);
+        }
         let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         assert!(plugin.load_pad(0, long.to_str().unwrap()));
         plugin.process_into(&mut l, &mut r, &[FIRST_PAD_NOTE as i16]);

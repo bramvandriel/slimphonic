@@ -121,6 +121,8 @@ impl Coeffs {
 struct Channel {
     tilt_lp: f32,
     u_prev: f64,
+    /// `residual_antiderivative(u_prev)`, so each sample evaluates it once.
+    anti_prev: f64,
     primed: bool,
     dc_x1: f32,
     dc_y1: f32,
@@ -137,19 +139,17 @@ impl Channel {
 
         let drive = MAX_DRIVE * amount as f64;
         let u = drive * t as f64;
+        let anti = residual_antiderivative(u, c.tanh_bias, c.slope);
+        let delta = u - self.u_prev;
         let r = if !self.primed {
             residual(u, c.tanh_bias, c.slope)
+        } else if delta.abs() > ADAA_MIN_DELTA {
+            (anti - self.anti_prev) / delta
         } else {
-            let delta = u - self.u_prev;
-            if delta.abs() > ADAA_MIN_DELTA {
-                (residual_antiderivative(u, c.tanh_bias, c.slope)
-                    - residual_antiderivative(self.u_prev, c.tanh_bias, c.slope))
-                    / delta
-            } else {
-                residual(0.5 * (u + self.u_prev), c.tanh_bias, c.slope)
-            }
+            residual(0.5 * (u + self.u_prev), c.tanh_bias, c.slope)
         };
         self.u_prev = u;
+        self.anti_prev = anti;
         self.primed = true;
         // `f(u) / (drive·slope) == t + residual / (drive·slope)`.
         let shaped = if drive > 1e-9 {
