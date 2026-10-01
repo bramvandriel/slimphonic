@@ -13,8 +13,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    commit_control_edit, knob_control_ui, knob_ui, labeled_knob_control_sized, pane_title,
-    pill_button_sized, pill_row, styled_pane, KnobFormat, KnobSize,
+    commit_control_edit, knob_control_ui, knob_ui, labeled_knob_control_sized, pill_button_sized,
+    pill_row, titled_pane, KnobFormat, KnobSize,
 };
 use crate::effects;
 
@@ -131,7 +131,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                 .max_rect(ui.available_rect_before_wrap())
                 .invisible(),
         );
-        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
+        let (rect, ()) = titled_pane(&mut probe, "Character", 0.0, None, |ui| {
             character_contents(ui, c_probe, salt.wrapping_add(PROBE_SALT))
         });
         rect.height()
@@ -158,25 +158,22 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 /// Sync (Free/Synced pill), then one knob per channel driving either the
 /// ms Time param or the stepped Div param depending on Sync.
 fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Time");
-            let Some(sync) = find(c, "Sync") else { return };
-            pill_row(ui, sync, &["Free", "Sync"]);
-            let is_synced = sync.value.get() >= 0.5;
+    titled_pane(ui, "Time", 0.0, None, |ui| {
+        let Some(sync) = find(c, "Sync") else { return };
+        pill_row(ui, sync, &["Free", "Sync"]);
+        let is_synced = sync.value.get() >= 0.5;
 
-            let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (
-                find(c, "Time L"),
-                find(c, "Div L"),
-                find(c, "Time R"),
-                find(c, "Div R"),
-            ) else {
-                return;
-            };
-            ui.horizontal(|ui| {
-                time_knob(ui, "Time L", (salt, "time_l"), time_l, div_l, is_synced);
-                time_knob(ui, "Time R", (salt, "time_r"), time_r, div_r, is_synced);
-            });
+        let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (
+            find(c, "Time L"),
+            find(c, "Div L"),
+            find(c, "Time R"),
+            find(c, "Div R"),
+        ) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            time_knob(ui, "Time L", (salt, "time_l"), time_l, div_l, is_synced);
+            time_knob(ui, "Time R", (salt, "time_r"), time_r, div_r, is_synced);
         });
     })
     .0
@@ -253,39 +250,36 @@ fn draw_feedback_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    styled_pane(ui, min_height, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Feedback");
-            if let Some(ctrl) = find(c, "Ping-Pong") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button_sized(ui, "Ping-Pong", on, PING_PONG_PILL_WIDTH).clicked() {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+    titled_pane(ui, "Feedback", min_height, None, |ui| {
+        if let Some(ctrl) = find(c, "Ping-Pong") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button_sized(ui, "Ping-Pong", on, PING_PONG_PILL_WIDTH).clicked() {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Feedback L") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "L",
-                        (salt, "fb_l"),
-                        ctrl,
-                        KnobSize::L,
-                        percent_format(),
-                        FEEDBACK_KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Feedback R") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "R",
-                        (salt, "fb_r"),
-                        ctrl,
-                        KnobSize::L,
-                        percent_format(),
-                        FEEDBACK_KNOB_WIDTH_FACTOR,
-                    );
-                }
-            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Feedback L") {
+                labeled_knob_control_sized(
+                    ui,
+                    "L",
+                    (salt, "fb_l"),
+                    ctrl,
+                    KnobSize::L,
+                    percent_format(),
+                    FEEDBACK_KNOB_WIDTH_FACTOR,
+                );
+            }
+            if let Some(ctrl) = find(c, "Feedback R") {
+                labeled_knob_control_sized(
+                    ui,
+                    "R",
+                    (salt, "fb_r"),
+                    ctrl,
+                    KnobSize::L,
+                    percent_format(),
+                    FEEDBACK_KNOB_WIDTH_FACTOR,
+                );
+            }
         });
     })
     .0
@@ -299,32 +293,29 @@ fn draw_filter_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    styled_pane(ui, min_height, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Filter");
-            if let Some(ctrl) = find(c, "High Cut") {
-                labeled_knob_control_sized(
-                    ui,
-                    "High Cut",
-                    (salt, "highcut"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Frequency,
-                    FILTER_KNOB_WIDTH_FACTOR,
-                );
-            }
-            if let Some(ctrl) = find(c, "Low Cut") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Low Cut",
-                    (salt, "lowcut"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Frequency,
-                    FILTER_KNOB_WIDTH_FACTOR,
-                );
-            }
-        });
+    titled_pane(ui, "Filter", min_height, None, |ui| {
+        if let Some(ctrl) = find(c, "High Cut") {
+            labeled_knob_control_sized(
+                ui,
+                "High Cut",
+                (salt, "highcut"),
+                ctrl,
+                KnobSize::M,
+                KnobFormat::Frequency,
+                FILTER_KNOB_WIDTH_FACTOR,
+            );
+        }
+        if let Some(ctrl) = find(c, "Low Cut") {
+            labeled_knob_control_sized(
+                ui,
+                "Low Cut",
+                (salt, "lowcut"),
+                ctrl,
+                KnobSize::M,
+                KnobFormat::Frequency,
+                FILTER_KNOB_WIDTH_FACTOR,
+            );
+        }
     })
     .0
 }
@@ -338,67 +329,64 @@ fn draw_character_pane(
     min_height: f32,
     width: f32,
 ) {
-    styled_pane(ui, min_height, Some(width), |ui| {
+    titled_pane(ui, "Character", min_height, Some(width), |ui| {
         character_contents(ui, c, salt)
     });
 }
 
 /// Split out so the height probe measures this exact content.
 fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    ui.vertical(|ui| {
-        pane_title(ui, "Character");
-        // A 2x2 grid: "Mod Depth" alone needs a ~76px column.
-        ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Drive") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Drive",
-                    (salt, "drive"),
-                    ctrl,
-                    KnobSize::M,
-                    percent_format(),
-                    CHARACTER_KNOB_WIDTH_FACTOR,
-                );
-            }
-            if let Some(ctrl) = find(c, "Diffusion") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Diffusion",
-                    (salt, "diffusion"),
-                    ctrl,
-                    KnobSize::M,
-                    percent_format(),
-                    CHARACTER_KNOB_WIDTH_FACTOR,
-                );
-            }
-        });
-        ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Mod Rate") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Mod Rate",
-                    (salt, "modrate"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 2,
-                        suffix: " Hz",
-                    },
-                    CHARACTER_KNOB_WIDTH_FACTOR,
-                );
-            }
-            if let Some(ctrl) = find(c, "Mod Depth") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Mod Depth",
-                    (salt, "moddepth"),
-                    ctrl,
-                    KnobSize::M,
-                    percent_format(),
-                    CHARACTER_KNOB_WIDTH_FACTOR,
-                );
-            }
-        });
+    // A 2x2 grid: "Mod Depth" alone needs a ~76px column.
+    ui.horizontal(|ui| {
+        if let Some(ctrl) = find(c, "Drive") {
+            labeled_knob_control_sized(
+                ui,
+                "Drive",
+                (salt, "drive"),
+                ctrl,
+                KnobSize::M,
+                percent_format(),
+                CHARACTER_KNOB_WIDTH_FACTOR,
+            );
+        }
+        if let Some(ctrl) = find(c, "Diffusion") {
+            labeled_knob_control_sized(
+                ui,
+                "Diffusion",
+                (salt, "diffusion"),
+                ctrl,
+                KnobSize::M,
+                percent_format(),
+                CHARACTER_KNOB_WIDTH_FACTOR,
+            );
+        }
+    });
+    ui.horizontal(|ui| {
+        if let Some(ctrl) = find(c, "Mod Rate") {
+            labeled_knob_control_sized(
+                ui,
+                "Mod Rate",
+                (salt, "modrate"),
+                ctrl,
+                KnobSize::M,
+                KnobFormat::Raw {
+                    decimals: 2,
+                    suffix: " Hz",
+                },
+                CHARACTER_KNOB_WIDTH_FACTOR,
+            );
+        }
+        if let Some(ctrl) = find(c, "Mod Depth") {
+            labeled_knob_control_sized(
+                ui,
+                "Mod Depth",
+                (salt, "moddepth"),
+                ctrl,
+                KnobSize::M,
+                percent_format(),
+                CHARACTER_KNOB_WIDTH_FACTOR,
+            );
+        }
     });
 }
 
@@ -410,25 +398,22 @@ fn draw_output_pane(
     min_height: f32,
     width: f32,
 ) {
-    styled_pane(ui, min_height, Some(width), |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Output");
-            if let Some(ctrl) = find(c, "Mix") {
-                // Center the knob column within the pane's wider width; the
-                // title stays left-aligned.
-                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Mix",
-                        (salt, "mix"),
-                        ctrl,
-                        KnobSize::L,
-                        percent_format(),
-                        1.0,
-                    );
-                });
-            }
-        });
+    titled_pane(ui, "Output", min_height, Some(width), |ui| {
+        if let Some(ctrl) = find(c, "Mix") {
+            // Center the knob column within the pane's wider width; the
+            // title stays left-aligned.
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                labeled_knob_control_sized(
+                    ui,
+                    "Mix",
+                    (salt, "mix"),
+                    ctrl,
+                    KnobSize::L,
+                    percent_format(),
+                    1.0,
+                );
+            });
+        }
     });
 }
 
@@ -544,7 +529,7 @@ mod width_ballooning_regression_probe {
             draw_filter_pane(ui, &controls, 1, 0.0);
         });
         assert!(filter_width < 300.0, "Filter pane ballooned to {filter_width}px in an ultra-wide row instead of sizing to its own content");
-        // Character/Output take a `fixed_width`; `styled_pane` must report
+        // Character/Output take a `fixed_width`; `titled_pane` must report
         // exactly that, not the row's 3000px.
         for (name, min_height, pane_width) in [("Character", 0.0, 100.0), ("Output", 0.0, 100.0)] {
             let width = width_in_ultra_wide_row(|ui| {
@@ -685,5 +670,19 @@ mod taper_tests {
                 draw_panel_contents(ui, &controls, 1);
             },
         );
+    }
+
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let controls = probe_controls();
+        let ctx = egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel_contents(ui, &controls, 1);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
+        assert_eq!(rules, 5);
     }
 }
