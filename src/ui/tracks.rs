@@ -952,6 +952,13 @@ pub(crate) enum AutomationPointEdit {
     },
 }
 
+/// What a placed clip's content (a MIDI clip's notes, an automation
+/// clip's curve) is drawn in on a Tracks-pane lane: near-white, so it reads
+/// on any clip colour.
+pub(crate) fn clip_content_color() -> egui::Color32 {
+    egui::Color32::from_white_alpha(190)
+}
+
 /// Draws every placed automation instance in `automation_instances` into
 /// `rect`: the dashed "held value" carry-over line between clips (see
 /// `automation::evaluate_track`), then each instance's own dimmed,
@@ -961,7 +968,9 @@ pub(crate) enum AutomationPointEdit {
 /// and the piano roll's clip-bound automation lane (`piano_roll.rs`'s
 /// `draw_panel`) -- both call this with their own `rect`/`view`, which is
 /// all the geometry this needs (`AutomationLaneMap`'s own doc comment
-/// explains why that's enough to make it height-agnostic).
+/// explains why that's enough to make it height-agnostic). `curve_color`
+/// draws the curve and its dots: [`clip_content_color`] on a Tracks-pane
+/// lane, the accent in the piano roll's own lane.
 pub(crate) fn draw_automation_instances(
     painter: &egui::Painter,
     view: TimelineView,
@@ -969,6 +978,7 @@ pub(crate) fn draw_automation_instances(
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
     pointer_pos: Option<egui::Pos2>,
+    curve_color: egui::Color32,
 ) {
     // Between clips, and after the last one, an Automation track holds
     // the value the preceding clip ended on (see
@@ -1052,7 +1062,7 @@ pub(crate) fn draw_automation_instances(
             );
             let beat_to_x = |t: f32| map.beat_to_x(t);
             let value_to_y = |v: f32| map.value_to_y(v);
-            let preview_color = theme::palette().waveform_selected;
+            let preview_color = curve_color;
             let clipped = painter.with_clip_rect(clip_rect);
             for w in clip.points.windows(2) {
                 let pts = super::automation_ui::segment_screen_points(
@@ -1263,7 +1273,7 @@ fn draw_lane(
                 let top = clip_rect.top() + pad;
                 let bottom = clip_rect.bottom() - pad;
                 let usable_height = (bottom - top).max(1.0);
-                let note_color = egui::Color32::from_white_alpha(190);
+                let note_color = clip_content_color();
                 for note in &notes {
                     let nx0 = view.beat_to_x(rect, note.start_beat).max(clip_rect.left());
                     let nx1 = view
@@ -1374,6 +1384,7 @@ fn draw_lane(
         automation_instances,
         automation_library,
         pointer_pos,
+        clip_content_color(),
     );
 
     // The selected placement: outlined in the piano roll's "selected"
