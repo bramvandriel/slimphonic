@@ -10,6 +10,10 @@ use crate::{
 };
 
 use super::tracks::track_color;
+
+/// Where the last frame drew each track's routing endpoint, for tests.
+#[cfg(test)]
+const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
 use super::widgets::{vu_knob_ui, KnobSize};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
@@ -77,7 +81,7 @@ enum EndpointVisual {
 /// `CABLE_PULL_RADIUS` adjusts it; farther (if `allow_cable_pull`, never
 /// for Master or a `Knob`) pulls a cable out. `already_pulling` keeps
 /// that decision sticky for the drag. `send_color` only matters for
-/// `SendDot`. Returns `(rect, pulling_cable)`.
+/// `SendDot`. Returns `(response, pulling_cable)`.
 #[allow(clippy::too_many_arguments)]
 fn routing_endpoint_ui(
     ui: &mut egui::Ui,
@@ -88,7 +92,7 @@ fn routing_endpoint_ui(
     editable: bool,
     visual: EndpointVisual,
     send_color: egui::Color32,
-) -> (egui::Rect, bool) {
+) -> (egui::Response, bool) {
     const CABLE_PULL_RADIUS: f32 = 16.0;
     let size = KnobSize::S.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -148,7 +152,7 @@ fn routing_endpoint_ui(
         }
     }
 
-    (rect, pulling_cable)
+    (response, pulling_cable)
 }
 
 /// The damped spring a plucked or freshly connected rope relaxes
@@ -499,7 +503,7 @@ impl SlimphonicApp {
                                 .map(|idx| selected_edges[idx].gain)
                                 .unwrap_or(100.0);
                             // Never `SendDot`, so `send_color` is unused.
-                            let (endpoint_rect, _) = routing_endpoint_ui(
+                            let (endpoint_response, _) = routing_endpoint_ui(
                                 ui,
                                 egui::Id::new("master_endpoint"),
                                 &mut endpoint_value,
@@ -509,6 +513,7 @@ impl SlimphonicApp {
                                 master_visual,
                                 egui::Color32::WHITE,
                             );
+                            let endpoint_rect = endpoint_response.rect;
                             master_endpoint_pos = Some(endpoint_rect.center());
                             master_endpoint_rect = endpoint_rect;
                             if editable {
@@ -640,6 +645,7 @@ impl SlimphonicApp {
                                     // Hoisted out of the row closure for the context
                                     // menu.
                                     let mut endpoint_rect = egui::Rect::NOTHING;
+                                    let mut endpoint_clicked = false;
                                     let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                                         // Both knobs read/write through
                                         // `parameters::Parameter`; the widgets need a local
@@ -721,17 +727,19 @@ impl SlimphonicApp {
                                         }
 
                                         let already_pulling = dragging_source_id == Some(track.id);
-                                        let pulling_cable;
-                                        (endpoint_rect, pulling_cable) = routing_endpoint_ui(
-                                            ui,
-                                            egui::Id::new(("mixer_endpoint", i)),
-                                            &mut endpoint_value,
-                                            already_pulling,
-                                            allow_cable_pull,
-                                            editable,
-                                            visual,
-                                            track_color(track),
-                                        );
+                                        let (endpoint_response, pulling_cable) =
+                                            routing_endpoint_ui(
+                                                ui,
+                                                egui::Id::new(("mixer_endpoint", i)),
+                                                &mut endpoint_value,
+                                                already_pulling,
+                                                allow_cable_pull,
+                                                editable,
+                                                visual,
+                                                track_color(track),
+                                            );
+                                        endpoint_rect = endpoint_response.rect;
+                                        endpoint_clicked = endpoint_response.clicked();
                                         if pulling_cable {
                                             self.dragging = Some(DragPayload::RouteConnection {
                                                 source_track_id: track.id,
@@ -779,6 +787,7 @@ impl SlimphonicApp {
                                             egui::Sense::click(),
                                         )
                                         .clicked()
+                                        || endpoint_clicked
                                     {
                                         select_track_idx = Some(i);
                                     }
@@ -790,12 +799,18 @@ impl SlimphonicApp {
                                         && matches!(visual, EndpointVisual::EmptyCircle)
                                     {
                                         if let Some(source_id) = selected_source_id {
-                                            ui.interact(
+                                            let ctx_response = ui.interact(
                                                 endpoint_rect,
                                                 egui::Id::new(("mixer_endpoint_ctx", i)),
                                                 egui::Sense::click(),
-                                            )
-                                            .context_menu(|ui| {
+                                            );
+                                            // Added last, this catches the
+                                            // connector's left click too: it
+                                            // selects the track, as the row does.
+                                            if ctx_response.clicked() {
+                                                select_track_idx = Some(i);
+                                            }
+                                            ctx_response.context_menu(|ui| {
                                                 if ui.button("Route to this track").clicked() {
                                                     new_connection = Some((
                                                         source_id,
@@ -853,6 +868,14 @@ impl SlimphonicApp {
                 }
             }
         }
+
+        #[cfg(test)]
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new(ENDPOINT_PROBE_ID),
+                track_endpoint_positions.clone(),
+            )
+        });
 
         // Ropes only while a real track is selected, plus the live cable
         // being pulled; on an unclipped layer.
@@ -1159,4 +1182,76 @@ fn draw_master_loudness_chart(
         color,
     );
     response.clicked()
+}
+
+#[cfg(test)]
+mod endpoint_click_tests {
+    use super::*;
+    use crate::InstrumentKind;
+
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw_mixer(ctx));
+    }
+
+    fn click(app: &mut SlimphonicApp, ctx: &egui::Context, track_idx: usize) {
+        let id = app.tracks[track_idx].id;
+        let pos = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .and_then(|m| m.get(&id).copied())
+            .expect("the endpoint was drawn");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(app, ctx, vec![button(false)]);
+        frame(app, ctx, Vec::new());
+    }
+
+    /// An unconnected connector (with its right-click menu on top) and a
+    /// receiving one (a gain knob) both select their track on a click.
+    #[test]
+    fn clicking_a_connector_selects_its_track() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let c = app.add_track(InstrumentKind::Bus);
+        let b_id = app.tracks[b].id;
+        app.tracks[a].route_targets.push(RouteEdge {
+            target: RouteTarget::Track(b_id),
+            gain: 50.0,
+        });
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+
+        click(&mut app, &ctx, c);
+        assert_eq!(app.selected_track, Some(c), "an empty connector");
+
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        click(&mut app, &ctx, b);
+        assert_eq!(app.selected_track, Some(b), "a receiving gain knob");
+        let edge = app.tracks[a]
+            .route_targets
+            .iter()
+            .find(|e| e.target == RouteTarget::Track(b_id))
+            .expect("the edge survives");
+        assert_eq!(edge.gain, 50.0, "a click edits nothing");
+    }
 }
