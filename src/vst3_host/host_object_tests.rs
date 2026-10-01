@@ -469,7 +469,7 @@ fn synthetic_gui(
     controller_obj: Option<*mut c_void>,
 ) -> Box<Vst3Gui> {
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
-    let last_sent = last_sent_for(&last_synced);
+    let controller_seen = last_synced.clone();
     let info_listener = controller_obj.and_then(|c| unsafe { qi(c, &IID_IINFO_LISTENER) });
     Box::new(Vst3Gui {
         info_listener,
@@ -484,6 +484,7 @@ fn synthetic_gui(
         param_ids,
         controls,
         last_synced,
+        controller_seen,
         view: None,
         created: false,
         platform_type_confirmed: false,
@@ -493,7 +494,6 @@ fn synthetic_gui(
         last_applied_size: None,
         last_latency_query: None,
         latency_dirty: false,
-        last_sent,
         core: None,
     })
 }
@@ -748,56 +748,50 @@ fn gain(value: f32) -> EffectControl {
 }
 
 #[test]
-fn adopt_plugin_param_value_adopts_a_genuine_plugin_side_change() {
-    let controls = [gain(0.3)];
-    let last_sent = last_sent_for(&[0.3]);
-    // The plugin's own controller now reports 0.7; nothing local is
-    // still pending (the atomic still equals what was last sent).
-    let adopted = adopt_plugin_param_value(0.7, &controls, &last_sent, 0, 1e-6);
-    assert_eq!(adopted, Some(0.7));
-    assert_eq!(controls[0].value.get(), 0.7);
-    assert_eq!(last_sent[0].get(), 0.7);
+fn reconcile_adopts_a_genuine_plugin_side_change() {
+    let control = gain(0.3);
+    let (mut synced, mut seen) = (0.3, 0.3);
+    // The controller now reports 0.7; the host has written nothing since
+    // the last sync.
+    let result = reconcile_with_controller(0.7, &control, &mut synced, &mut seen, 1e-6);
+    assert_eq!(result, ControllerSync::Adopted(0.7));
+    assert_eq!(control.value.get(), 0.7);
+    assert_eq!((synced, seen), (0.7, 0.7));
     assert!(
-        controls[0].is_automation_overridden(),
+        control.is_automation_overridden(),
         "an adopted plugin-side change is a user edit"
     );
 }
 
+/// A knob or automation write the controller hasn't been given yet: the
+/// controller's stale value is not the plugin's own change, and the write
+/// goes to the controller instead.
 #[test]
-fn adopt_plugin_param_value_declines_when_a_local_write_is_still_pending() {
-    let controls = [gain(0.9)]; // e.g. a knob drag or automation write
-    let last_sent = last_sent_for(&[0.3]); // ...not yet delivered to the plugin
-    let stale_live = 0.3; // the plugin still reports the pre-write value
-    let adopted = adopt_plugin_param_value(stale_live, &controls, &last_sent, 0, 1e-6);
-    assert_eq!(
-        adopted, None,
-        "must not clobber a local write the plugin hasn't processed yet"
-    );
-    assert_eq!(
-        controls[0].value.get(),
-        0.9,
-        "the pending local value must survive untouched"
-    );
-    assert_eq!(last_sent[0].get(), 0.3);
-    assert!(!controls[0].is_automation_overridden());
+fn reconcile_pushes_a_host_write_instead_of_adopting_the_stale_value() {
+    let control = gain(0.9);
+    let (mut synced, mut seen) = (0.3, 0.3);
+    let result = reconcile_with_controller(0.3, &control, &mut synced, &mut seen, 1e-6);
+    assert_eq!(result, ControllerSync::PushToController(0.9));
+    assert_eq!(control.value.get(), 0.9, "the host write survives");
+    assert_eq!(synced, 0.9);
+    assert!(!control.is_automation_overridden());
 }
 
 #[test]
-fn adopt_plugin_param_value_is_a_no_op_when_nothing_actually_changed() {
-    let controls = [gain(0.5)];
-    let last_sent = last_sent_for(&[0.5]);
-    let adopted = adopt_plugin_param_value(0.5, &controls, &last_sent, 0, 1e-6);
-    assert_eq!(adopted, None);
+fn reconcile_is_a_no_op_when_nothing_changed() {
+    let control = gain(0.5);
+    let (mut synced, mut seen) = (0.5, 0.5);
+    let result = reconcile_with_controller(0.5, &control, &mut synced, &mut seen, 1e-6);
+    assert_eq!(result, ControllerSync::InSync);
 }
 
 /// The whole main-thread path: `Vst3Gui` reads the controller and
-/// adopts into the control and the shared `last_sent`, with no audio
-/// half involved.
+/// adopts into the control, with no audio half involved.
 #[test]
-fn vst3_gui_adopts_a_controller_side_change_into_the_shared_last_sent() {
+fn vst3_gui_adopts_a_controller_side_change() {
     let controller = new_fake_edit_controller();
     let control = gain(0.3);
-    let gui = synthetic_gui(vec![control.clone()], vec![5], Some(controller));
+    let mut gui = synthetic_gui(vec![control.clone()], vec![5], Some(controller));
     unsafe {
         let c = &*(controller as *const FakeEditController);
         c.set_calls.borrow_mut().push((5, 0.7));
@@ -805,25 +799,57 @@ fn vst3_gui_adopts_a_controller_side_change_into_the_shared_last_sent() {
     let adopted = gui.adopt_plugin_param_value(0, 1e-6);
     assert!(adopted.is_some_and(|v| (v - 0.7).abs() < 1e-6));
     assert!((control.value.get() - 0.7).abs() < 1e-6);
-    assert!((gui.last_sent[0].get() - 0.7).abs() < 1e-6);
     assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None, "adopted once");
 }
 
-/// The audio half's per-block diff sends only what moved, and records
-/// it in `last_sent`, so an adoption right after sees it as delivered.
+/// A host write (a knob, automation) with the editor closed: the audio
+/// half delivers it to the processor, but the controller only learns it
+/// from the host. A poll in between must not read the controller's old
+/// value as the plugin's own change (that reverted the knob and latched
+/// the override); it hands the controller the write instead.
 #[test]
-fn push_param_changes_sends_only_moved_params_and_records_them() {
-    let atomics = [Arc::new(AtomicF32::new(0.2)), Arc::new(AtomicF32::new(0.4))];
-    let last_sent = last_sent_for(&[0.2, 0.1]);
+fn a_host_write_the_controller_has_not_seen_is_pushed_not_adopted() {
+    let controller = new_fake_edit_controller();
+    unsafe {
+        let c = &*(controller as *const FakeEditController);
+        c.set_calls.borrow_mut().push((5, 0.3));
+    }
+    let control = gain(0.3);
+    let mut gui = synthetic_gui(vec![control.clone()], vec![5], Some(controller));
+    control.value.set(0.9);
+    let atomics = [control.value.clone()];
+    let mut last_sent = vec![0.3];
     let mut changes = ParamChangesObj {
         vtbl: &PARAM_CHANGES_VTBL,
         queues: Vec::new(),
     };
-    push_param_changes(&mut changes, &[10, 11], &atomics, &last_sent);
+    push_param_changes(&mut changes, &[5], &atomics, &mut last_sent);
+    assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None);
+    assert_eq!(control.value.get(), 0.9, "the host write survives");
+    assert!(!control.is_automation_overridden());
+    assert_eq!(
+        gui.live_param_value(0),
+        Some(0.9f32 as f64),
+        "the controller now has it"
+    );
+    assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None, "in sync");
+}
+
+/// The audio half's per-block diff sends only what moved, and records
+/// it in `last_sent`.
+#[test]
+fn push_param_changes_sends_only_moved_params_and_records_them() {
+    let atomics = [Arc::new(AtomicF32::new(0.2)), Arc::new(AtomicF32::new(0.4))];
+    let mut last_sent = vec![0.2, 0.1];
+    let mut changes = ParamChangesObj {
+        vtbl: &PARAM_CHANGES_VTBL,
+        queues: Vec::new(),
+    };
+    push_param_changes(&mut changes, &[10, 11], &atomics, &mut last_sent);
     assert_eq!(changes.queues.len(), 1);
     assert_eq!(changes.queues[0].param_id, 11);
-    assert_eq!(last_sent[1].get(), 0.4);
-    push_param_changes(&mut changes, &[10, 11], &atomics, &last_sent);
+    assert_eq!(last_sent[1], 0.4);
+    push_param_changes(&mut changes, &[10, 11], &atomics, &mut last_sent);
     assert!(changes.queues.is_empty(), "nothing moved since");
 }
 

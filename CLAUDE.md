@@ -428,18 +428,25 @@ mechanism (see `plans/D.Automation.md` for the full design):
   per-block signal (this host doesn't wire an output parameter-changes
   queue for it), so a VST3 target's dirty bit never lights up and it
   always falls to the plain round-robin share — real coverage, just
-  never prioritized. The subtle rule shared by both formats' own
-  `adopt_plugin_param_value` (`clap_host.rs`/`vst3_host.rs`, two
-  parallel copies of the same pure logic, not shared code — see
-  `vst3_host.rs`'s own top-of-file doc comment on why the two host
-  files stay independent): the live value is compared against what the
-  host *last delivered* (`last_sent`, shared by both halves), never
-  against `EffectControl.value`, so a knob drag or automation write the
-  audio thread hasn't processed yet is never overwritten; the adoption
-  is a compare-exchange, since the audio half runs concurrently (see
-  `clap_host::adopt_plugin_param_value`). A VST3 read comes off the
-  controller (`Vst3Gui::live_param_value`), whether or not a view is
-  open. LADSPA has no GUI at all, so nothing to poll.
+  never prioritized. The subtle rule behind adoption (CLAP's
+  `clap_host::adopt_plugin_param_value`): the live value is compared
+  against what the host *last delivered* (`last_sent`, shared by both
+  halves), never against `EffectControl.value`, so a knob drag or
+  automation write the audio thread hasn't processed yet is never
+  overwritten; the adoption is a compare-exchange, since the audio half
+  runs concurrently. The audio half records a value in `last_sent` only
+  once `process`/`flush` has applied it (`commit_param_changes`), so a
+  read in between, which still sees the plugin's old value, declines
+  rather than adopting it and latching the override. A VST3 read comes
+  off the controller (`Vst3Gui::live_param_value`), whether or not a
+  view is open, and the controller never sees what the processor is
+  sent, so VST3's counterpart (`vst3_host::reconcile_with_controller`,
+  a parallel copy, not shared code — see `vst3_host.rs`'s own
+  top-of-file doc comment on why the two host files stay independent)
+  compares against the host's own controller mirror (`last_synced`,
+  plus `controller_seen` for what the controller reported back) and
+  pushes a host write the controller hasn't had yet to it instead.
+  LADSPA has no GUI at all, so nothing to poll.
 - **Clip-bound** (`midi_clip::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
   the piano roll's own "Vel" pane once it isn't showing Velocity)

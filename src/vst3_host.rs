@@ -1516,6 +1516,10 @@ pub(crate) struct Vst3Gui {
     /// Host -> editor mirror: the value each control held as of the
     /// last `setParamNormalized` push, so `pump` only pushes changes.
     last_synced: Vec<f32>,
+    /// What the controller itself reported at that sync (a plugin may
+    /// quantize what it is given): a later read that differs from this is
+    /// a change of the plugin's own; see `reconcile_with_controller`.
+    controller_seen: Vec<f32>,
     view: Option<*mut c_void>,
     created: bool,
     platform_type_confirmed: bool,
@@ -1528,9 +1532,6 @@ pub(crate) struct Vst3Gui {
     /// `restartComponent(kLatencyChanged)` arrived; `latency_if_due`
     /// re-queries on its next call instead of waiting for the poll.
     latency_dirty: bool,
-    /// What the audio half last delivered for each control, shared with it;
-    /// see `adopt_plugin_param_value`.
-    last_sent: Arc<[AtomicF32]>,
     /// The controller's `ChannelContext::IInfoListener`, if it has one
     /// (our own reference, released in `Drop`), and the track info last
     /// passed to it; see `set_track_info`.
@@ -1838,6 +1839,7 @@ impl Vst3Gui {
                     let v = value as f32;
                     crate::parameters::apply_user_edit(&self.controls[index], v);
                     self.last_synced[index] = v;
+                    self.controller_seen[index] = v;
                 }
                 PendingComponentEditKind::Restart(_) => unreachable!(),
             }
@@ -1849,6 +1851,7 @@ impl Vst3Gui {
                     let v = (controller_vtbl.get_param_normalized)(controller, id) as f32;
                     self.controls[index].value.set(v);
                     self.last_synced[index] = v;
+                    self.controller_seen[index] = v;
                 }
             }
         }
@@ -1871,6 +1874,8 @@ impl Vst3Gui {
             if (current - self.last_synced[index]).abs() > f32::EPSILON {
                 (controller_vtbl.set_param_normalized)(controller, *id, current as f64);
                 self.last_synced[index] = current;
+                self.controller_seen[index] =
+                    (controller_vtbl.get_param_normalized)(controller, *id) as f32;
             }
         }
     }
@@ -1900,11 +1905,33 @@ impl Vst3Gui {
     }
 
     /// Reads control `index` from the controller and adopts it if the
-    /// plugin changed it on its own; see the free function of the same
-    /// name. Takes no audio lock.
-    pub(crate) fn adopt_plugin_param_value(&self, index: usize, epsilon: f32) -> Option<f32> {
+    /// plugin changed it on its own, or else hands the controller a host
+    /// write it hasn't had yet; see `reconcile_with_controller`. Takes no
+    /// audio lock. Returns the adopted value.
+    pub(crate) fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
         let live = self.live_param_value(index)? as f32;
-        adopt_plugin_param_value(live, &self.controls, &self.last_sent, index, epsilon)
+        let control = self.controls.get(index)?;
+        match reconcile_with_controller(
+            live,
+            control,
+            &mut self.last_synced[index],
+            &mut self.controller_seen[index],
+            epsilon,
+        ) {
+            ControllerSync::Adopted(value) => Some(value),
+            ControllerSync::PushToController(value) => {
+                let controller = self.controller_obj?;
+                let id = self.param_ids[index];
+                unsafe {
+                    let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                    (vtbl.set_param_normalized)(controller, id, value as f64);
+                    self.controller_seen[index] =
+                        (vtbl.get_param_normalized)(controller, id) as f32;
+                }
+                None
+            }
+            ControllerSync::InSync => None,
+        }
     }
 
     /// `IEditController::getState`, `[main-thread]`. `None` when there's
@@ -2096,7 +2123,6 @@ unsafe fn build_vst3_gui(
     host_app_ptr: *mut c_void,
     param_ids: Vec<u32>,
     controls: Vec<EffectControl>,
-    last_sent: Arc<[AtomicF32]>,
 ) -> Box<Vst3Gui> {
     let component_obj = core.component_obj;
     let mut component_connection = None;
@@ -2121,7 +2147,8 @@ unsafe fn build_vst3_gui(
         (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
     }
     let host_frame_ptr = new_host_frame_raw();
-    let last_synced = controls.iter().map(|c| c.value.get()).collect();
+    let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
+    let controller_seen = last_synced.clone();
     let info_listener = controller.and_then(|c| qi(c, &IID_IINFO_LISTENER));
     Box::new(Vst3Gui {
         info_listener,
@@ -2136,6 +2163,7 @@ unsafe fn build_vst3_gui(
         param_ids,
         controls,
         last_synced,
+        controller_seen,
         view: None,
         created: false,
         platform_type_confirmed: false,
@@ -2145,7 +2173,6 @@ unsafe fn build_vst3_gui(
         last_applied_size: None,
         last_latency_query: None,
         latency_dirty: false,
-        last_sent,
         core: Some(core),
     })
 }
@@ -2415,7 +2442,6 @@ pub fn instantiate(
             _lib: lib,
         });
         core.warm_up(sample_rate, max_block);
-        let last_sent = last_sent_for(&last_values);
         let gui = build_vst3_gui(
             core.clone(),
             controller,
@@ -2423,7 +2449,6 @@ pub fn instantiate(
             host_app_ptr,
             param_ids.clone(),
             controls.clone(),
-            last_sent.clone(),
         );
 
         let effect = Vst3Effect {
@@ -2438,7 +2463,7 @@ pub fn instantiate(
             out_r: vec![0.0; max_block],
             param_ids,
             param_atomics,
-            last_sent,
+            last_sent: last_values,
             // Sized so a block's diff never grows it on the audio thread.
             param_changes: Box::new(ParamChangesObj {
                 vtbl: &PARAM_CHANGES_VTBL,
@@ -2449,50 +2474,61 @@ pub fn instantiate(
     }
 }
 
-/// The values each control last delivered to the plugin, shared by the
-/// audio half (which writes it every block) and `Vst3Gui`.
-fn last_sent_for(values: &[f32]) -> Arc<[AtomicF32]> {
-    values.iter().map(|&v| AtomicF32::new(v)).collect()
+/// What `Vst3Gui::adopt_plugin_param_value` does with one control.
+#[derive(Debug, PartialEq)]
+enum ControllerSync {
+    /// The plugin changed it on its own: the host control now holds it.
+    Adopted(f32),
+    /// The host changed it since the last sync: the controller gets it.
+    PushToController(f32),
+    InSync,
 }
 
-/// A parallel copy of `clap_host`'s function of the same name (the two
+/// The VST3 counterpart of `clap_host::adopt_plugin_param_value` (the two
 /// host files stay independent below the `Effect`/`Instrument` trait
-/// line). Adopts `live` (the controller's current value, read on the main
-/// thread) into control `index` if the plugin changed it on its own:
-/// `live` differs from what the host last delivered (`last_sent`) by more
-/// than `epsilon`, and the host has no write of its own waiting for the
-/// next block (the atomic still equals `last_sent`). The atomic takes
-/// `live` by compare-exchange from the value just checked, then
-/// `last_sent` does, so the next block doesn't send the old value back.
-/// The control's automation override is latched before the exchange (see
-/// `EffectControl::latched_for`).
+/// line), with one difference: the value read is the *controller's*,
+/// which never sees what the audio half sends the processor, so it is
+/// compared against the controller's own mirror (`last_synced`, the host
+/// value last pushed to it, and `seen`, what the controller reported
+/// then), never against what the processor was sent. A host write (knob,
+/// automation) leaves the controller stale until it is pushed here or by
+/// `sync_controls_to_editor`, and must not read as the plugin's own change.
 ///
-/// Races with the audio half, which reads the atomic and writes
-/// `last_sent` every block:
-/// - It reads the new atomic before `last_sent` is stored, and sends
-///   `live`, which the plugin already has. Harmless.
-/// - A knob or automation write between the check and the exchange makes
-///   the exchange fail, so nothing is adopted and the write wins.
-/// - An ABA case (`S`, a write of `X` delivered, back to `S`, then the
-///   exchange `S -> L`) leaves the plugin at `X` while the host shows `L`;
-///   the next poll sees `live = X != last_sent = L` and adopts `X`.
-///   Accepted rather than guarded against.
-fn adopt_plugin_param_value(
+/// - `live` differs from `seen` by more than `epsilon` and the host has no
+///   unsynced write (the control still equals `last_synced`): adopted.
+///   The automation override is latched before the compare-exchange (see
+///   `EffectControl::latched_for`); the audio half then sends the value
+///   to the processor, as it does for any host-side change.
+/// - Otherwise a host write not yet synced is pushed to the controller
+///   (the host wins over a simultaneous plugin change), unless the editor
+///   is mid-drag on it.
+///
+/// Main thread only; the audio half never touches either mirror.
+fn reconcile_with_controller(
     live: f32,
-    controls: &[EffectControl],
-    last_sent: &[AtomicF32],
-    index: usize,
+    control: &EffectControl,
+    last_synced: &mut f32,
+    seen: &mut f32,
     epsilon: f32,
-) -> Option<f32> {
-    let sent = last_sent.get(index)?.get();
-    let control = controls.get(index)?;
+) -> ControllerSync {
     let current = control.value.get();
-    if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
-        return None;
+    let host_moved = (current - *last_synced).abs() > f32::EPSILON;
+    if !host_moved && (live - *seen).abs() > epsilon {
+        if control
+            .latched_for(|| control.value.compare_exchange(current, live).ok())
+            .is_none()
+        {
+            return ControllerSync::InSync;
+        }
+        *last_synced = live;
+        *seen = live;
+        return ControllerSync::Adopted(live);
     }
-    control.latched_for(|| control.value.compare_exchange(current, live).ok())?;
-    last_sent[index].set(live);
-    Some(live)
+    if host_moved && !control.is_user_controlled() {
+        *last_synced = current;
+        return ControllerSync::PushToController(current);
+    }
+    ControllerSync::InSync
 }
 
 /// Diffs every param against `last_sent` into `changes` (block-granular,
@@ -2501,18 +2537,18 @@ fn push_param_changes(
     changes: &mut ParamChangesObj,
     param_ids: &[u32],
     param_atomics: &[Arc<AtomicF32>],
-    last_sent: &[AtomicF32],
+    last_sent: &mut [f32],
 ) {
     changes.queues.clear();
     for (i, &param_id) in param_ids.iter().enumerate() {
         let current = param_atomics[i].get();
-        if (current - last_sent[i].get()).abs() > f32::EPSILON {
+        if (current - last_sent[i]).abs() > f32::EPSILON {
             changes.queues.push(ParamValueQueueObj {
                 vtbl: &PARAM_VALUE_QUEUE_VTBL,
                 param_id,
                 value: current as f64,
             });
-            last_sent[i].set(current);
+            last_sent[i] = current;
         }
     }
 }
@@ -2537,8 +2573,10 @@ pub struct Vst3Effect {
     out_r: Vec<f32>,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
-    /// Shared with `Vst3Gui`; see `adopt_plugin_param_value`.
-    last_sent: Arc<[AtomicF32]>,
+    /// What each param last delivered to the processor; see
+    /// `push_param_changes`. Audio half only: `Vst3Gui` reads the
+    /// controller, which the host keeps in step on the main thread.
+    last_sent: Vec<f32>,
     param_changes: Box<ParamChangesObj>,
 }
 
@@ -2604,7 +2642,7 @@ impl Effect for Vst3Effect {
             &mut self.param_changes,
             &self.param_ids,
             &self.param_atomics,
-            &self.last_sent,
+            &mut self.last_sent,
         );
 
         let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
@@ -2917,7 +2955,6 @@ pub fn instantiate_instrument(
             _lib: lib,
         });
         core.warm_up(sample_rate, max_block);
-        let last_sent = last_sent_for(&last_values);
         let gui = build_vst3_gui(
             core.clone(),
             controller,
@@ -2925,7 +2962,6 @@ pub fn instantiate_instrument(
             host_app_ptr,
             param_ids.clone(),
             controls.clone(),
-            last_sent.clone(),
         );
 
         let instrument = Vst3Instrument {
@@ -2939,7 +2975,7 @@ pub fn instantiate_instrument(
             param_ids,
             param_atomics,
             param_cells,
-            last_sent,
+            last_sent: last_values,
             // All sized so a block never grows them on the audio thread:
             // every param changed plus pitch bend; up to `NOTE_HEADROOM`
             // notes queued, delivered and held per block.
@@ -2980,7 +3016,7 @@ pub struct Vst3Instrument {
     /// See `ClapInstrument::param_cells`.
     param_cells: Vec<crate::effects::ParamCell>,
     /// See `Vst3Effect::last_sent`.
-    last_sent: Arc<[AtomicF32]>,
+    last_sent: Vec<f32>,
     param_changes: Box<ParamChangesObj>,
     event_list: Box<EventListObj>,
     /// Notes queued since the last `render`; only reached under the outer
@@ -3076,7 +3112,7 @@ impl Instrument for Vst3Instrument {
             &mut self.param_changes,
             &self.param_ids,
             &self.param_atomics,
-            &self.last_sent,
+            &mut self.last_sent,
         );
         // Pitch bend rides the same parameter queue on the mapped `ParamID`.
         if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take())

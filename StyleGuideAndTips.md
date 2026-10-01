@@ -668,7 +668,14 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   drag or automation write the callback hasn't delivered yet, and
   clobbering it loses a user gesture. Adopt by compare-exchange on the
   atomic, then set `last_sent`, or the next block sends the old value
-  straight back to the plugin.
+  straight back to the plugin. The audio half writes `last_sent` only
+  after `process`/`flush` has applied the events (`commit_param_changes`):
+  set before, a read in between sees the plugin's old value, adopts it
+  and latches the automation override. VST3 reads the *controller*,
+  which never sees what the processor is sent, so its adoption compares
+  against the host's own controller mirror (`last_synced`/
+  `controller_seen`) and pushes an unsynced host write to the controller
+  instead (`vst3_host::reconcile_with_controller`).
 - **A main-thread plugin call never takes an audio mutex.** Every
   hosted plugin is split into a main-thread half (`clap_host::
   ClapMainThread`, `vst3_host::Vst3Gui`, behind `native_gui`) and an

@@ -1046,6 +1046,9 @@ pub struct ClapEffect {
     param_atomics: Vec<Arc<AtomicF32>>,
     /// What the plugin last received per param; see `push_param_changes`.
     last_sent: Arc<[AtomicF32]>,
+    /// This block's queued param values, committed to `last_sent` once
+    /// the plugin has processed them; see `commit_param_changes`.
+    in_flight: Vec<(usize, f32)>,
     steady_time: i64,
     max_block: usize,
     /// Transport state set by `Effect::set_transport` each block and
@@ -1218,6 +1221,7 @@ impl Effect for ClapEffect {
             &self.core.param_ids,
             &self.param_atomics,
             &self.last_sent,
+            &mut self.in_flight,
         );
         let in_events = ClapInputEvents {
             ctx: &mut self.pending_events as *mut EventList as *mut c_void,
@@ -1291,6 +1295,7 @@ impl Effect for ClapEffect {
             self.readouts
                 .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
+        commit_param_changes(&mut self.in_flight, &self.last_sent);
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
 
@@ -1462,6 +1467,7 @@ impl ClapEffect {
                 &self.core,
                 &self.param_atomics,
                 &self.last_sent,
+                &mut self.in_flight,
                 &mut self.pending_events,
                 &self.readouts,
             )
@@ -2214,16 +2220,21 @@ fn param_pending(param_atomics: &[Arc<AtomicF32>], last_sent: &[AtomicF32], i: u
 }
 
 /// Queues a `CLAP_EVENT_PARAM_VALUE` at time 0 for every pending param
-/// (`param_pending`), and records it as delivered. Audio half only: it
-/// is the one writer of `last_sent` besides the main thread's adoption
-/// and state load (see `adopt_plugin_param_value`). Returns whether it
-/// queued anything.
+/// (`param_pending`), and lists it in `in_flight` (capacity: one per
+/// param, so it never allocates). Not yet in `last_sent`: until the
+/// plugin has processed the event, a main-thread read still returns its
+/// old value, and with `last_sent` already updated, adoption would take
+/// that old value for a change of the plugin's own and latch the
+/// automation override. The caller commits after `process`/`flush`
+/// (`commit_param_changes`). Returns whether it queued anything.
 fn push_param_changes(
     events: &mut EventList,
     param_ids: &[u32],
     param_atomics: &[Arc<AtomicF32>],
     last_sent: &[AtomicF32],
+    in_flight: &mut Vec<(usize, f32)>,
 ) -> bool {
+    in_flight.clear();
     let mut any = false;
     for (i, &param_id) in param_ids.iter().enumerate() {
         if !param_pending(param_atomics, last_sent, i) {
@@ -2246,10 +2257,21 @@ fn push_param_changes(
             key: -1,
             value: current as f64,
         });
-        last_sent[i].set(current);
+        in_flight.push((i, current));
         any = true;
     }
     any
+}
+
+/// Records the values `push_param_changes` queued as delivered, once the
+/// plugin has processed them. Audio half only: the one writer of
+/// `last_sent` besides the main thread's adoption and state load (see
+/// `adopt_plugin_param_value`).
+fn commit_param_changes(in_flight: &mut Vec<(usize, f32)>, last_sent: &[AtomicF32]) {
+    for &(i, value) in in_flight.iter() {
+        last_sent[i].set(value);
+    }
+    in_flight.clear();
 }
 
 /// Delivers every pending host-side param change through
@@ -2262,6 +2284,7 @@ unsafe fn flush_pending_param_changes(
     core: &ClapPluginCore,
     param_atomics: &[Arc<AtomicF32>],
     last_sent: &[AtomicF32],
+    in_flight: &mut Vec<(usize, f32)>,
     events: &mut EventList,
     readouts: &Arc<crate::plugin_readouts::PluginReadouts>,
 ) {
@@ -2269,7 +2292,7 @@ unsafe fn flush_pending_param_changes(
         return;
     }
     events.clear();
-    if !push_param_changes(events, &core.param_ids, param_atomics, last_sent) {
+    if !push_param_changes(events, &core.param_ids, param_atomics, last_sent, in_flight) {
         return;
     }
     let in_events = ClapInputEvents {
@@ -2282,6 +2305,7 @@ unsafe fn flush_pending_param_changes(
         try_push: out_events_try_push,
     };
     ((*core.params_ext).flush)(core.plugin_ptr, &in_events, &out_events);
+    commit_param_changes(in_flight, last_sent);
 }
 
 /// Adopts `live` (the plugin's own value, read on the main thread) into
@@ -2296,8 +2320,10 @@ unsafe fn flush_pending_param_changes(
 /// `EffectControl::latched_for`), so automation can't overwrite the
 /// adopted value before the latch lands.
 ///
-/// Races with the audio half, which reads the atomic and writes
-/// `last_sent` every block:
+/// Races with the audio half, which reads the atomic every block and
+/// writes `last_sent` only after the plugin has processed what it sent
+/// (`commit_param_changes`), so a read while a host write is in flight
+/// sees the atomic differ from `last_sent` and declines:
 /// - It reads the new atomic before `last_sent` is stored, and sends
 ///   `live`, which the plugin already has. Harmless.
 /// - A knob or automation write between the check and the exchange makes
@@ -2436,6 +2462,7 @@ pub fn instantiate(
             in_ptrs: vec![std::ptr::null_mut(); in_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
             pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
+            in_flight: Vec::with_capacity(param_atomics.len()),
             param_atomics,
             last_sent,
             steady_time: 0,
@@ -3288,6 +3315,8 @@ pub struct ClapInstrument {
     param_names: Vec<String>,
     /// See `ClapEffect::last_sent`.
     last_sent: Arc<[AtomicF32]>,
+    /// See `ClapEffect::in_flight`.
+    in_flight: Vec<(usize, f32)>,
     /// Note and raw-MIDI events queued since the last `render` call,
     /// each with the intra-block sample offset it should land on (see
     /// `Instrument::note_on_at`). Plain unsynchronized state: every
@@ -3465,6 +3494,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             &self.core.param_ids,
             &self.param_atomics,
             &self.last_sent,
+            &mut self.in_flight,
         );
         // A MIDI-dialect port gets raw `CLAP_EVENT_MIDI` bytes instead of
         // `ClapEventNote`.
@@ -3607,6 +3637,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.readouts
                 .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
+        commit_param_changes(&mut self.in_flight, &self.last_sent);
         self.core.acknowledge_flush(flush_request);
         if self.core.sampler_playhead_ext.is_some() {
             let playhead = self.sampler_playhead();
@@ -3721,6 +3752,7 @@ impl ClapInstrument {
                 &self.core,
                 &self.param_atomics,
                 &self.last_sent,
+                &mut self.in_flight,
                 &mut self.pending_events,
                 &self.readouts,
             )
@@ -3852,6 +3884,7 @@ pub fn instantiate_instrument(
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
             pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
             pending: Vec::with_capacity(EVENT_HEADROOM),
+            in_flight: Vec::with_capacity(param_atomics.len()),
             param_atomics,
             param_cells,
             param_names,
@@ -3968,6 +4001,86 @@ mod plugin_param_drift_tests {
             !controls[1].is_automation_overridden(),
             "a declined adoption takes its latch back"
         );
+    }
+
+    /// The steps of one block interleaved with a main-thread poll: the
+    /// audio half queues a host write, the poll reads the plugin before it
+    /// has processed that event (so it still reports its old value), then
+    /// the block finishes. The read in that gap must not adopt the old
+    /// value or latch the override; nothing on the audio side allocates.
+    #[test]
+    fn a_read_while_a_host_write_is_in_flight_does_not_adopt() {
+        let control = EffectControl::new(
+            "Gain".to_string(),
+            Arc::new(AtomicF32::new(0.3)),
+            0.0,
+            1.0,
+            0.0,
+        );
+        let atomics = vec![control.value.clone()];
+        let last_sent: Arc<[AtomicF32]> = vec![AtomicF32::new(0.3)].into();
+        let mut events = EventList::with_capacity(4);
+        let mut in_flight = Vec::with_capacity(atomics.len());
+        control.value.set(0.9); // a knob drag or an automation write
+
+        let counts = || {
+            (
+                crate::alloc_tracking::thread_alloc_count(),
+                crate::alloc_tracking::thread_dealloc_count(),
+            )
+        };
+        let before = counts();
+        assert!(push_param_changes(
+            &mut events,
+            &[7],
+            &atomics,
+            &last_sent,
+            &mut in_flight
+        ));
+        let after_push = counts();
+        assert_eq!(after_push, before, "queueing neither allocates nor frees");
+
+        assert_eq!(
+            adopt_plugin_param_value(0.3, &control, &last_sent, 0, 1e-6),
+            None,
+            "the plugin's pre-event value is not a change of its own"
+        );
+        assert_eq!(control.value.get(), 0.9);
+        assert!(!control.is_automation_overridden());
+
+        let before = counts();
+        commit_param_changes(&mut in_flight, &last_sent);
+        assert_eq!(counts(), before, "committing neither allocates nor frees");
+        assert_eq!(last_sent[0].get(), 0.9);
+        assert_eq!(
+            adopt_plugin_param_value(0.9, &control, &last_sent, 0, 1e-6),
+            None,
+            "processed: the plugin agrees with the host"
+        );
+        events.clear();
+        assert!(
+            !push_param_changes(&mut events, &[7], &atomics, &last_sent, &mut in_flight),
+            "delivered once"
+        );
+    }
+
+    /// A real plugin's own change still gets through after the commit.
+    #[test]
+    fn a_plugin_side_change_after_a_committed_block_is_adopted() {
+        let control = EffectControl::new(
+            "Gain".to_string(),
+            Arc::new(AtomicF32::new(0.9)),
+            0.0,
+            1.0,
+            0.0,
+        );
+        let last_sent: Arc<[AtomicF32]> = vec![AtomicF32::new(0.9)].into();
+        assert_eq!(
+            adopt_plugin_param_value(0.5, &control, &last_sent, 0, 1e-6),
+            Some(0.5)
+        );
+        assert_eq!(last_sent[0].get(), 0.5);
+        assert!(control.is_automation_overridden());
     }
 
     #[test]
