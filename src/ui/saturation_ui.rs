@@ -1,8 +1,8 @@
 //! The Saturation's dedicated editor panel; params are looked up by
 //! name. Top: the Character band, one equal-width pill per curve type
 //! spanning the panel, Custom last. Middle: the curve view and the
-//! waveform, side by side at one height. Bottom: the Character, Output
-//! and Advanced panes.
+//! waveform, side by side at one height. Bottom: the Character,
+//! Oversampling and Output panes, one height, contents on one floor.
 //!
 //! The curve view draws the real curve: the app depends on
 //! `crates/waveshaping`/`curve` directly, so the preview runs the same
@@ -22,13 +22,15 @@ use super::automation_ui::{
     edit_curve_points, paint_curve, CurveEditRules, CurveMapping, EndPointTimes,
 };
 use super::widgets::{
-    dynamics_waveform_overlay_ui, labeled_knob_control_sized, pane_title, pill_button_sized,
-    pill_width_for, styled_pane, KnobFormat, KnobSize, PILL_SPACING,
+    dynamics_waveform_overlay_ui, labeled_knob_control_sized, pill_button_sized, pill_width_for,
+    titled_pane, KnobFormat, KnobSize, PILL_SPACING,
 };
 use crate::automation::AutomationPoint;
 use crate::{effects, parameters, theme};
 
 const ROW_GAP: f32 = 3.0;
+/// Room between two panes of the controls row.
+const PANE_GAP: f32 = ROW_GAP + 4.0;
 /// The curve view's width; its height is `VIEW_HEIGHT`, shared with the
 /// waveform beside it so the two line up.
 const GRAPH_WIDTH: f32 = 220.0;
@@ -126,7 +128,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         .response
         .rect;
     let panes = ui
-        .horizontal(|ui| draw_controls_row(ui, c, salt))
+        .horizontal(|ui| draw_controls_row(ui, c, salt, Some(width)))
         .response
         .rect;
     band.union(views).union(panes).size()
@@ -156,10 +158,13 @@ fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: 
     }
 }
 
-/// The panel's width: the controls row's, measured once on a throwaway
+/// The panel's width: the controls row's natural width, or the Character
+/// band's narrowest, whichever is wider, measured once on a throwaway
 /// context, since `available_width()` is unbounded while the panel's
 /// own size is measured (`StyleGuideAndTips.md` section 1).
 fn panel_width() -> f32 {
+    /// Room either side of a Character band label inside its pill.
+    const BAND_PILL_TEXT_PADDING: f32 = 3.0;
     static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *WIDTH.get_or_init(|| {
         let controls = probe_controls();
@@ -168,21 +173,29 @@ fn panel_width() -> f32 {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-                width = ui
-                    .horizontal(|ui| draw_controls_row(ui, &controls, 0))
+                let row = ui
+                    .horizontal(|ui| draw_controls_row(ui, &controls, 0, None))
                     .response
                     .rect
                     .width();
+                let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+                let widest_label = CHARACTER_LABELS
+                    .iter()
+                    .map(|label| {
+                        ui.painter()
+                            .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0, f32::max);
+                let pill = widest_label + 2.0 * BAND_PILL_TEXT_PADDING;
+                let band = pill * CHARACTER_LABELS.len() as f32
+                    + PILL_SPACING * (CHARACTER_LABELS.len() - 1) as f32;
+                width = row.max(band);
             });
         });
         width.ceil().max(GRAPH_WIDTH + ROW_GAP + MIN_WAVEFORM_WIDTH)
     })
-}
-
-fn draw_controls_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    draw_character_pane(ui, c, salt);
-    draw_output_pane(ui, c, salt);
-    draw_advanced_pane(ui, c);
 }
 
 /// The curve view: the Character's real curve, or the editable Custom
@@ -401,130 +414,226 @@ fn draw_custom_curve(
     result.response.on_hover_text(CUSTOM_HINT);
 }
 
-/// A pill toggle for a 0/1 param at `TOGGLE_LABELS`' shared width.
-fn toggle_pill(ui: &mut egui::Ui, ctrl: &effects::EffectControl, label: &str, hint: &str) {
+/// A pill toggle for a 0/1 param, `width` wide (never narrower than its
+/// label needs).
+fn toggle_pill(
+    ui: &mut egui::Ui,
+    ctrl: &effects::EffectControl,
+    label: &str,
+    hint: &str,
+    width: f32,
+) -> egui::Rect {
     let on = ctrl.value.get() >= 0.5;
-    let width = pill_width_for(ui, &TOGGLE_LABELS);
-    if pill_button_sized(ui, label, on, width)
-        .on_hover_text(hint)
-        .clicked()
-    {
+    let width = width.max(pill_width_for(ui, &TOGGLE_LABELS));
+    let response = pill_button_sized(ui, label, on, width).on_hover_text(hint);
+    if response.clicked() {
         parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+    }
+    response.rect
+}
+
+/// How one pane of the controls row is drawn: `height` tall (`0.0`
+/// sizes to content), `floor_gap` left under its heading so its content
+/// sits on the row's shared floor, and `width` wide (`None` sizes to
+/// content).
+#[derive(Clone, Copy, Default)]
+struct PaneSize {
+    height: f32,
+    floor_gap: f32,
+    width: Option<f32>,
+}
+
+type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize, PaneSize) -> egui::Rect;
+
+/// The controls row's panes, left to right.
+const PANES: [PaneFn; 3] = [
+    draw_character_pane,
+    draw_oversampling_pane,
+    draw_output_pane,
+];
+
+/// Offsets the height probes' widget ids from the real draw's
+/// (`StyleGuideAndTips.md` section 3).
+const PROBE_SALT: usize = 0x5a7;
+
+/// Character, Oversampling and Output, all as tall as the tallest, each
+/// with its content on the shared floor; every pane's natural size comes
+/// from an invisible probe. Given `row_width`, the last pane widens to
+/// end the row there, flush with the band and the views above.
+fn draw_controls_row(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    row_width: Option<f32>,
+) {
+    ui.spacing_mut().item_spacing.x = PANE_GAP;
+    let natural = PANES.map(|draw| {
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("saturation_pane_probe", draw as usize))
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        draw(
+            &mut probe,
+            c,
+            salt.wrapping_add(PROBE_SALT),
+            PaneSize::default(),
+        )
+        .size()
+    });
+    let height = natural.iter().map(|size| size.y).fold(0.0, f32::max);
+    let row_right = row_width.map(|w| ui.cursor().left() + w);
+    let last = PANES.len() - 1;
+    for (i, (draw, own)) in PANES.into_iter().zip(natural).enumerate() {
+        let width = match row_right {
+            Some(right) if i == last => Some((right - ui.cursor().left()).max(own.x)),
+            _ => None,
+        };
+        draw(
+            ui,
+            c,
+            salt,
+            PaneSize {
+                height,
+                floor_gap: height - own.y,
+                width,
+            },
+        );
     }
 }
 
-fn draw_character_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Character");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Drive") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Drive",
-                        (salt, "drive"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                        2.4,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Tone") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Tone",
-                        (salt, "tone"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "",
-                        },
-                        2.0,
-                    );
-                }
-            });
-            if let Some(ctrl) = find(c, "Punish") {
-                toggle_pill(
+fn draw_character_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    size: PaneSize,
+) -> egui::Rect {
+    titled_pane(ui, "Character", size.height, size.width, |ui| {
+        ui.add_space(size.floor_gap);
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Drive") {
+                labeled_knob_control_sized(
                     ui,
+                    "Drive",
+                    (salt, "drive"),
                     ctrl,
-                    "Punish",
-                    "A fixed extra chunk of drive, for when Drive alone isn't enough",
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.4,
+                );
+            }
+            if let Some(ctrl) = find(c, "Tone") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Tone",
+                    (salt, "tone"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: "",
+                    },
+                    2.0,
                 );
             }
         });
-    });
+        if let Some(ctrl) = find(c, "Punish") {
+            // As wide as the heading and the knobs above: the pane's
+            // content width so far.
+            let width = ui.min_rect().width();
+            toggle_pill(
+                ui,
+                ctrl,
+                "Punish",
+                "A fixed extra chunk of drive, for when Drive alone isn't enough",
+                width,
+            );
+        }
+    })
+    .0
 }
 
-fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Output");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Mix") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Mix",
-                        (salt, "mix"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "%",
-                        },
-                        2.0,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Output") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Output",
-                        (salt, "output"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                        2.4,
-                    );
-                }
-            });
-            if let Some(ctrl) = find(c, "Auto-Gain") {
-                toggle_pill(
+fn draw_output_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    size: PaneSize,
+) -> egui::Rect {
+    titled_pane(ui, "Output", size.height, size.width, |ui| {
+        ui.add_space(size.floor_gap);
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Mix") {
+                labeled_knob_control_sized(
                     ui,
+                    "Mix",
+                    (salt, "mix"),
                     ctrl,
-                    "Auto-Gain",
-                    "Compensate output level as Drive changes, so a louder setting doesn't \
-                     just sound \"better\" from being louder",
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: "%",
+                    },
+                    2.0,
+                );
+            }
+            if let Some(ctrl) = find(c, "Output") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Output",
+                    (salt, "output"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.4,
                 );
             }
         });
-    });
+        if let Some(ctrl) = find(c, "Auto-Gain") {
+            let width = ui.min_rect().width();
+            toggle_pill(
+                ui,
+                ctrl,
+                "Auto-Gain",
+                "Compensate output level as Drive changes, so a louder setting doesn't \
+                 just sound \"better\" from being louder",
+                width,
+            );
+        }
+    })
+    .0
 }
 
-fn draw_advanced_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Advanced");
-            ui.label("Oversampling");
-            if let Some(ctrl) = find(c, "Oversampling") {
-                let current = ctrl.value.get().round() as i32;
-                let width = pill_width_for(ui, &OVERSAMPLING_LABELS);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                    for (value, label) in OVERSAMPLING_LABELS.iter().enumerate() {
-                        if pill_button_sized(ui, label, current == value as i32, width).clicked() {
-                            parameters::apply_user_edit(ctrl, value as f32);
-                        }
-                    }
-                });
+/// Off, Light and Heavy stacked, all as wide as the heading.
+fn draw_oversampling_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    _salt: usize,
+    size: PaneSize,
+) -> egui::Rect {
+    titled_pane(ui, "Oversampling", size.height, size.width, |ui| {
+        ui.add_space(size.floor_gap);
+        if let Some(ctrl) = find(c, "Oversampling") {
+            let current = ctrl.value.get().round() as i32;
+            let width = ui
+                .min_rect()
+                .width()
+                .max(pill_width_for(ui, &OVERSAMPLING_LABELS));
+            ui.spacing_mut().item_spacing.y = PILL_SPACING;
+            for (value, label) in OVERSAMPLING_LABELS.iter().enumerate() {
+                if pill_button_sized(ui, label, current == value as i32, width).clicked() {
+                    parameters::apply_user_edit(ctrl, value as f32);
+                }
             }
-        });
-    });
+        }
+    })
+    .0
 }
 
 /// This panel's real measured content size.
@@ -616,9 +725,10 @@ mod tests {
     use super::*;
 
     /// The pre-band panel's content height (measured on the old layout:
-    /// pills, 190 px curve view, panes), which the new layout must not
-    /// exceed.
-    const OLD_CONTENT_HEIGHT: f32 = 318.0;
+    /// pills, 190 px curve view, panes), plus the 2 px the stacked
+    /// Oversampling pills add to the controls row; the layout must not
+    /// grow past it.
+    const OLD_CONTENT_HEIGHT: f32 = 318.0 + 2.0;
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
         let mut size = egui::Vec2::ZERO;
@@ -662,6 +772,27 @@ mod tests {
         assert_eq!(content.x, panel_width());
     }
 
+    /// The controls row ends where the band and views do: the Output
+    /// pane widens to the panel's width.
+    #[test]
+    fn the_controls_row_ends_flush_with_the_panel() {
+        let painted = Painted::of_the_panel();
+        let right = painted
+            .panes
+            .iter()
+            .map(|p| p.right())
+            .fold(f32::MIN, f32::max);
+        let left = painted
+            .panes
+            .iter()
+            .map(|p| p.left())
+            .fold(f32::MAX, f32::min);
+        assert!(
+            (right - left - panel_width()).abs() < 0.5,
+            "{left}..{right}"
+        );
+    }
+
     #[test]
     fn the_character_band_spans_the_panel_and_fits_every_label() {
         let width = panel_width();
@@ -687,6 +818,174 @@ mod tests {
                 assert!(over >= label_width("Heavy") + 8.0);
             });
         });
+    }
+
+    /// What one frame of the real panel painted: the panes (accent
+    /// plates), the pills (by label) and the pane headings (by text).
+    struct Painted {
+        shapes: Vec<egui::epaint::ClippedShape>,
+        accent: egui::Color32,
+        panes: Vec<egui::Rect>,
+        pills: Vec<(String, egui::Rect)>,
+        headings: Vec<(String, egui::Rect)>,
+    }
+
+    impl Painted {
+        fn of_the_panel() -> Self {
+            let slot = probe_slot(probe_controls());
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_panel(ui, &slot);
+                });
+            });
+            let accent = ctx.style().visuals.selection.bg_fill;
+            let mut panes = Vec::new();
+            let mut fills = Vec::new();
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                match &clipped.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == accent && r.rect.height() > PILL_HEIGHT + 1.0 =>
+                    {
+                        panes.push(r.rect)
+                    }
+                    egui::Shape::Rect(r)
+                        if r.fill != egui::Color32::TRANSPARENT
+                            && (r.rect.height() - PILL_HEIGHT).abs() < 0.01 =>
+                    {
+                        fills.push(r.rect)
+                    }
+                    egui::Shape::Text(t) => {
+                        texts.push((t.galley.text().to_string(), t.visual_bounding_rect()))
+                    }
+                    _ => {}
+                }
+            }
+            panes.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            let pills = texts
+                .iter()
+                .filter_map(|(text, rect)| {
+                    let pill = fills.iter().find(|f| f.contains(rect.center()))?;
+                    Some((text.clone(), *pill))
+                })
+                .collect();
+            let mut headings: Vec<(String, egui::Rect)> = texts
+                .into_iter()
+                .filter(|(text, _)| {
+                    ["CHARACTER", "OVERSAMPLING", "OUTPUT"].contains(&text.as_str())
+                })
+                .collect();
+            headings.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+            Self {
+                shapes: out.shapes,
+                accent,
+                panes,
+                pills,
+                headings,
+            }
+        }
+
+        /// The pill labelled `label` (the Character band's pills sit
+        /// above the panes, so the lowest match is the pane's).
+        fn pill(&self, label: &str) -> egui::Rect {
+            self.pills
+                .iter()
+                .filter(|(text, _)| text == label)
+                .map(|(_, rect)| *rect)
+                .max_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap_or_else(|| panic!("no {label} pill"))
+        }
+
+        /// The pane whose rect holds `rect`.
+        fn pane_of(&self, rect: egui::Rect) -> egui::Rect {
+            *self.panes.iter().find(|p| p.contains_rect(rect)).unwrap()
+        }
+    }
+
+    /// A pane's content area: inside its margins.
+    fn inner(pane: egui::Rect) -> std::ops::RangeInclusive<f32> {
+        use super::super::widgets::{PANE_LEFT_MARGIN, PANE_MARGIN};
+        pane.left() + PANE_LEFT_MARGIN..=pane.right() - PANE_MARGIN
+    }
+
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let painted = Painted::of_the_panel();
+        assert_eq!(
+            super::super::widgets::assert_heading_rules_fit_their_panes(
+                &painted.shapes,
+                painted.accent
+            ),
+            3
+        );
+    }
+
+    /// Character, Oversampling, Output; one height, one floor, `PANE_GAP`
+    /// apart.
+    #[test]
+    fn the_panes_run_character_oversampling_output_at_one_height() {
+        let painted = Painted::of_the_panel();
+        let titles: Vec<&str> = painted.headings.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(titles, ["CHARACTER", "OVERSAMPLING", "OUTPUT"]);
+        let panes: Vec<egui::Rect> = painted
+            .headings
+            .iter()
+            .map(|(_, rect)| painted.pane_of(*rect))
+            .collect();
+        for pair in panes.windows(2) {
+            assert!(
+                (pair[0].height() - pair[1].height()).abs() < 0.01,
+                "{panes:?}"
+            );
+            assert!(
+                (pair[0].bottom() - pair[1].bottom()).abs() < 0.01,
+                "{panes:?}"
+            );
+            let gap = pair[1].left() - pair[0].right();
+            assert!((gap - PANE_GAP).abs() < 0.5, "gap {gap}: {panes:?}");
+        }
+    }
+
+    /// Punish and Auto-Gain span their pane's content width (the heading
+    /// rule's); the Oversampling pills are stacked, one width, the same
+    /// span; all contents end on one floor.
+    #[test]
+    fn the_buttons_span_their_panes_and_share_one_floor() {
+        let painted = Painted::of_the_panel();
+        for label in ["Punish", "Auto-Gain", "Off", "Light", "Heavy"] {
+            let pill = painted.pill(label);
+            let inner = inner(painted.pane_of(pill));
+            assert!(
+                (pill.left() - inner.start()).abs() < 0.5,
+                "{label}: {pill:?} in {inner:?}"
+            );
+            assert!(
+                (pill.right() - inner.end()).abs() < 0.5,
+                "{label}: {pill:?} in {inner:?}"
+            );
+        }
+        let (off, light, heavy) = (
+            painted.pill("Off"),
+            painted.pill("Light"),
+            painted.pill("Heavy"),
+        );
+        assert!(off.bottom() < light.top() && light.bottom() < heavy.top());
+        assert_eq!(off.width(), heavy.width());
+        let floor = heavy.bottom();
+        for label in ["Punish", "Auto-Gain"] {
+            assert!(
+                (painted.pill(label).bottom() - floor).abs() < 0.5,
+                "{label}"
+            );
+        }
+        // The floor is the panes' content floor.
+        let pane = painted.pane_of(heavy);
+        assert!(pane.bottom() - floor <= super::super::widgets::PANE_MARGIN + 1.0);
+        assert!(
+            !painted.pills.iter().any(|(t, _)| t == "Oversampling"),
+            "the grey sub-heading is gone"
+        );
     }
 
     #[test]
