@@ -715,23 +715,11 @@ impl SlimphonicApp {
         let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
         let cpu_overloaded = held_cpu_load >= 100.0;
 
-        // With the dropout details inside the popup, the button itself is
-        // the only hint on the Top menu that something was lost.
-        let has_dropouts = self
-            .audio
-            .as_ref()
-            .is_some_and(|a| a.dropouts().snapshot().iter().any(|(_, n)| *n > 0));
-        let label = if has_dropouts {
-            egui::RichText::new("CPU ⚠").color(ui.visuals().warn_fg_color)
-        } else {
-            egui::RichText::new("CPU")
-        };
-        let hover = if has_dropouts {
-            "Audio dropouts occurred; click for details and the load per plugin"
-        } else {
-            "Click to break this down by plugin"
-        };
-        let button = ui.button(label).on_hover_text(hover);
+        // The dropout counters live in the popup only: they are debug
+        // detail, not something the button itself should alarm users with.
+        let button = ui
+            .button("CPU")
+            .on_hover_text("Click to break this down by plugin and see audio dropouts");
         if button.clicked() {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));
             ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -1021,7 +1009,7 @@ mod transport_button_glyph_tests {
     #[test]
     fn every_transport_glyph_has_real_font_coverage() {
         let ctx = egui::Context::default();
-        // ⚠ is the dropout indicator next to the CPU light.
+        // ⚠ marks a missing audio device.
         let glyphs = ['⏹', '▶', '⏺', '♩', '⚠'];
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |_ui| {
