@@ -292,10 +292,11 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // always lands the popup open (never toggles
         // it closed), a click-again-once-selected
         // toggles it, same as before.
-        match select_or_open(&name_response, row.selected == Some(i)) {
+        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        match select_or_open(click, row.selected == Some(i)) {
             SelectOpen::Open => {
                 row.actions.select_track_idx = Some(i);
-                if name_response.double_clicked() {
+                if click.is_double() {
                     ui.memory_mut(|m| m.open_popup(popup_id));
                 } else {
                     ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -363,11 +364,12 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
         // `select_or_open` helper.
-        match select_or_open(&name_response, row.selected == Some(i)) {
+        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        match select_or_open(click, row.selected == Some(i)) {
             SelectOpen::Open => {
                 row.actions.select_track_idx = Some(i);
                 row.actions.refresh_sources_requested = true;
-                if name_response.double_clicked() {
+                if click.is_double() {
                     ui.memory_mut(|m| m.open_popup(input_popup_id));
                 } else {
                     ui.memory_mut(|m| m.toggle_popup(input_popup_id));
@@ -494,21 +496,22 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             *row.rename_needs_focus = true;
             row.actions.select_track_idx = Some(i);
         } else if is_empty_instrument {
-            if name_response.clicked() || name_response.double_clicked() {
+            if name_response.clicked() {
                 row.actions.select_track_idx = Some(i);
                 ui.memory_mut(|m| m.open_popup(instrument_popup_id));
             }
         } else if track.kind != crate::TrackKind::Instrument {
             // Bus has no user-facing editor: a
             // click just selects.
-            if name_response.clicked() || name_response.double_clicked() {
+            if name_response.clicked() {
                 row.actions.select_track_idx = Some(i);
             }
         } else {
             // The reference select-then-open shape
             // every other track kind's name button
             // now also goes through.
-            match select_or_open(&name_response, row.selected == Some(i)) {
+            let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+            match select_or_open(click, row.selected == Some(i)) {
                 SelectOpen::Open => {
                     row.actions.select_track_idx = Some(i);
                     row.actions.open_and_focus = Some(i);

@@ -326,6 +326,18 @@ impl PartialEq for AnyPluginInfo {
     }
 }
 
+/// Hashes the same identity `eq` compares.
+impl std::hash::Hash for AnyPluginInfo {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            AnyPluginInfo::Ladspa(p) => (&p.path, p.index).hash(state),
+            AnyPluginInfo::Clap(p) => (&p.path, &p.plugin_id).hash(state),
+            AnyPluginInfo::Vst3(p) => (&p.so_path, &p.class_id).hash(state),
+        }
+    }
+}
+
 impl AnyPluginInfo {
     fn name(&self) -> &str {
         match self {

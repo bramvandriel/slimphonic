@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::list_click::list_click;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, commit_control_edit, draw_adsr_knob_cluster, knob_ui, percent_of_control,
@@ -1498,7 +1499,12 @@ fn draw_effect_chain_ui(
                         // SelectThenOpenPattern.md): a click selects; a
                         // click on an already-selected slot opens it; a
                         // double-click opens it directly either way.
-                        match select_or_open(&drag_response, *selected_slot == Some(slot.id)) {
+                        let click = list_click(
+                            ui,
+                            egui::Id::new(("effect_slot", slot.id)),
+                            &drag_response,
+                        );
+                        match select_or_open(click, *selected_slot == Some(slot.id)) {
                             SelectOpen::Open => {
                                 *selected_slot = Some(slot.id);
                                 open_slot_editor(ui, slot);
@@ -1556,7 +1562,12 @@ fn draw_effect_chain_ui(
                                                 "{} — click to select, click again (or double-click) to edit parameters",
                                                 slot.display_name
                                             ));
-                                        match select_or_open(&label, *selected_slot == Some(slot.id)) {
+                                        let click = list_click(
+                                            ui,
+                                            egui::Id::new(("effect_slot", slot.id)),
+                                            &label,
+                                        );
+                                        match select_or_open(click, *selected_slot == Some(slot.id)) {
                                             SelectOpen::Open => {
                                                 *selected_slot = Some(slot.id);
                                                 open_slot_editor(ui, slot);

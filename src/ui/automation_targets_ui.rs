@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
+use super::list_click::{list_click, ListClick};
 use super::widgets::picker_popup_with;
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
 use crate::truncate_label;
@@ -264,11 +265,15 @@ fn draw_tree(
                 let response = tree_row(ui, TREE_INDENT * 2.0, None, &p.name, selected);
                 if already {
                     response.clone().on_hover_text("Already a target");
-                } else if response.double_clicked() {
-                    state.selected_new = Some(p.id);
-                    action = Some(AutomationTargetsAction::Add(p.id));
-                } else if response.clicked() {
-                    state.selected_new = Some(p.id);
+                } else {
+                    match list_click(ui, egui::Id::new(("automation_target", p.id)), &response) {
+                        ListClick::Double => {
+                            state.selected_new = Some(p.id);
+                            action = Some(AutomationTargetsAction::Add(p.id));
+                        }
+                        ListClick::Single => state.selected_new = Some(p.id),
+                        ListClick::None => {}
+                    }
                 }
             }
         }

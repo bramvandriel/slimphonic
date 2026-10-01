@@ -9,6 +9,7 @@ mod actions;
 mod row;
 
 use super::audio_input_ui::{self, InputDialogAction};
+use super::list_click::{list_click, ListClick};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
@@ -510,7 +511,9 @@ fn draw_track_name_button(
 /// The outcome of a "select, or select-then-open, or double-click-to-
 /// open-directly" gesture: a click on an unselected object selects it;
 /// a click on an already-selected object opens it; a double-click opens
-/// it directly regardless of prior selection. Shared by every track-
+/// it directly regardless of prior selection (a double-click on that
+/// one object, per [`list_click`](super::list_click::list_click), so a
+/// quick click on A then B never opens B). Shared by every track-
 /// name button and an effect slot (`plans/done/20260923.
 /// SelectThenOpenPattern.md`) -- previously four independent copies of
 /// the same `if/else` across the four track kinds.
@@ -520,17 +523,12 @@ pub(crate) enum SelectOpen {
     Open,
 }
 
-pub(crate) fn select_or_open(response: &egui::Response, already_selected: bool) -> SelectOpen {
-    if response.double_clicked() {
-        SelectOpen::Open
-    } else if response.clicked() {
-        if already_selected {
-            SelectOpen::Open
-        } else {
-            SelectOpen::Select
-        }
-    } else {
-        SelectOpen::None
+pub(crate) fn select_or_open(click: ListClick, already_selected: bool) -> SelectOpen {
+    match click {
+        ListClick::Double => SelectOpen::Open,
+        ListClick::Single if already_selected => SelectOpen::Open,
+        ListClick::Single => SelectOpen::Select,
+        ListClick::None => SelectOpen::None,
     }
 }
 

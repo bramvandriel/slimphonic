@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use super::list_click::{list_click, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::{
@@ -832,10 +833,10 @@ pub(crate) fn draw_file_picker(
                     );
                 }
                 if pick_on_double_click {
-                    if response.double_clicked() {
-                        picked = Some(file.clone());
-                    } else if response.clicked() {
-                        *selected = Some(file.clone());
+                    match list_click(ui, egui::Id::new(("file_picker", file)), &response) {
+                        ListClick::Double => picked = Some(file.clone()),
+                        ListClick::Single => *selected = Some(file.clone()),
+                        ListClick::None => {}
                     }
                 } else if response.clicked() {
                     picked = Some(file.clone());
@@ -990,10 +991,10 @@ pub(crate) fn draw_folder_browser(
                     };
                     if pickable(&d) {
                         let row = ui.selectable_label(selected == Some(d.as_path()), label);
-                        if row.double_clicked() {
-                            result = FolderPick::Confirmed(d);
-                        } else if row.clicked() {
-                            result = FolderPick::Select(d);
+                        match list_click(ui, egui::Id::new(("folder_browser", &d)), &row) {
+                            ListClick::Double => result = FolderPick::Confirmed(d),
+                            ListClick::Single => result = FolderPick::Select(d),
+                            ListClick::None => {}
                         }
                     } else if ui.selectable_label(false, label).clicked() {
                         result = FolderPick::BrowseInto(d);
@@ -1147,7 +1148,8 @@ fn truncating_label(
 
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
-/// the caller checks `double_clicked()` for the tab's own action.
+/// the caller classifies the click with `list_click` for the tab's own
+/// double-click action.
 fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,
@@ -1228,10 +1230,10 @@ fn draw_plugin_list_section(
                 order.push(NavItem::Item(plugin.clone()));
                 let is_selected = selected == Some(&plugin);
                 let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging);
-                if response.double_clicked() {
-                    *activate = Some(plugin);
-                } else if response.clicked() {
-                    *select = Some(plugin);
+                match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
+                    ListClick::Double => *activate = Some(plugin),
+                    ListClick::Single => *select = Some(plugin),
+                    ListClick::None => {}
                 }
             }
         });
@@ -1484,10 +1486,11 @@ impl SlimphonicApp {
                 self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
             }
             let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-            if response.double_clicked() {
+            let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
+            if click.is_double() {
                 self.browser_selected_sample = Some(wav.to_path_buf());
                 self.add_instrument_track_with_sample(wav);
-            } else if response.clicked() && !shift_clicked {
+            } else if click.is_single() && !shift_clicked {
                 self.browser_selected_sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
             }
@@ -1675,10 +1678,10 @@ impl SlimphonicApp {
                         self.browser_active,
                         &mut self.dragging,
                     );
-                    if response.double_clicked() {
-                        *activate = Some(plugin);
-                    } else if response.clicked() {
-                        *select = Some(plugin);
+                    match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
+                        ListClick::Double => *activate = Some(plugin),
+                        ListClick::Single => *select = Some(plugin),
+                        ListClick::None => {}
                     }
                 }
             });
@@ -2283,9 +2286,10 @@ impl SlimphonicApp {
                                         self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
                                     }
                                     let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                                    if response.double_clicked() {
+                                    let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
+                                    if click.is_double() {
                                         open_id = Some(midi_id);
-                                    } else if response.clicked() && !shift_clicked {
+                                    } else if click.is_single() && !shift_clicked {
                                         self.browser_selected_midi_clip = Some(midi_id);
                                         self.browser_selected_midi_browse = None;
                                         self.browser_selected_automation_clip = None;
@@ -2416,9 +2420,10 @@ impl SlimphonicApp {
                                     self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
                                 }
                                 let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                                if response.double_clicked() {
+                                let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
+                                if click.is_double() {
                                     open_automation_id = Some(clip_id);
-                                } else if response.clicked() && !shift_clicked {
+                                } else if click.is_single() && !shift_clicked {
                                     self.browser_selected_automation_clip = Some(clip_id);
                                     self.browser_selected_midi_clip = None;
                                     self.browser_selected_midi_browse = None;
