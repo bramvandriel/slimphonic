@@ -10,8 +10,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pane_title,
-    pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
+    titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
 };
 use crate::effects;
 use dynamics_core::{GainComputer, GainMode};
@@ -112,179 +112,183 @@ fn draw_graph_and_meter(
 }
 
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Shape");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Threshold") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Threshold",
-                        (salt, "threshold"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                        2.4,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Ratio") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Ratio",
-                        (salt, "ratio"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: ":1",
-                        },
-                        2.0,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Knee") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Knee",
-                        (salt, "knee"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                        2.0,
-                    );
-                }
-            });
+    titled_pane(ui, "Shape", 0.0, None, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Threshold") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Threshold",
+                    (salt, "threshold"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.4,
+                );
+            }
+            if let Some(ctrl) = find(c, "Ratio") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Ratio",
+                    (salt, "ratio"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: ":1",
+                    },
+                    2.0,
+                );
+            }
+            if let Some(ctrl) = find(c, "Knee") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Knee",
+                    (salt, "knee"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.0,
+                );
+            }
         });
     });
 }
 
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Envelope");
-            if let Some(ctrl) = find(c, "Auto Release") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Auto", on).on_hover_text("Program-dependent release — faster for light reduction, slower once heavily engaged").clicked() {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+    titled_pane(ui, "Envelope", 0.0, None, |ui| {
+        if let Some(ctrl) = find(c, "Auto Release") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button(ui, "Auto", on).on_hover_text("Program-dependent release — faster for light reduction, slower once heavily engaged").clicked() {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Attack") {
-                    labeled_knob_control_sized(ui, "Attack", (salt, "attack"), ctrl, KnobSize::M, ms_format(1), 2.4);
-                }
-                if let Some(ctrl) = find(c, "Release") {
-                    labeled_knob_control_sized(ui, "Release", (salt, "release"), ctrl, KnobSize::M, ms_format(0), 2.4);
-                }
-            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Attack") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Attack",
+                    (salt, "attack"),
+                    ctrl,
+                    KnobSize::M,
+                    ms_format(1),
+                    2.4,
+                );
+            }
+            if let Some(ctrl) = find(c, "Release") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Release",
+                    (salt, "release"),
+                    ctrl,
+                    KnobSize::M,
+                    ms_format(0),
+                    2.4,
+                );
+            }
         });
     });
 }
 
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Output");
-            if let Some(ctrl) = find(c, "Auto Makeup") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Auto", on)
-                    .on_hover_text("Compensate makeup gain automatically from Threshold/Ratio")
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+    titled_pane(ui, "Output", 0.0, None, |ui| {
+        if let Some(ctrl) = find(c, "Auto Makeup") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button(ui, "Auto", on)
+                .on_hover_text("Compensate makeup gain automatically from Threshold/Ratio")
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Makeup Gain") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Makeup",
-                        (salt, "makeup"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                        2.4,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Mix") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Mix",
-                        (salt, "mix"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "%",
-                        },
-                        2.0,
-                    );
-                }
-            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Makeup Gain") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Makeup",
+                    (salt, "makeup"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.4,
+                );
+            }
+            if let Some(ctrl) = find(c, "Mix") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Mix",
+                    (salt, "mix"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: "%",
+                    },
+                    2.0,
+                );
+            }
         });
     });
 }
 
 fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Sidechain");
-            if let Some(ctrl) = find(c, "External Sidechain") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Ext", on)
-                    .on_hover_text(
-                        "Detect from the external sidechain input instead of the main signal",
-                    )
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+    titled_pane(ui, "Sidechain", 0.0, None, |ui| {
+        if let Some(ctrl) = find(c, "External Sidechain") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button(ui, "Ext", on)
+                .on_hover_text(
+                    "Detect from the external sidechain input instead of the main signal",
+                )
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Sidechain HP") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "HP",
-                        (salt, "sc_hp"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Frequency,
-                        2.6,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Sidechain LP") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "LP",
-                        (salt, "sc_lp"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Frequency,
-                        2.6,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Stereo Link") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Link",
-                        (salt, "link"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "%",
-                        },
-                        2.2,
-                    );
-                }
-            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Sidechain HP") {
+                labeled_knob_control_sized(
+                    ui,
+                    "HP",
+                    (salt, "sc_hp"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Frequency,
+                    2.6,
+                );
+            }
+            if let Some(ctrl) = find(c, "Sidechain LP") {
+                labeled_knob_control_sized(
+                    ui,
+                    "LP",
+                    (salt, "sc_lp"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Frequency,
+                    2.6,
+                );
+            }
+            if let Some(ctrl) = find(c, "Stereo Link") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Link",
+                    (salt, "link"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: "%",
+                    },
+                    2.2,
+                );
+            }
         });
     });
 }
@@ -382,5 +386,19 @@ mod taper_tests {
                 draw_panel(ui, &slot);
             },
         );
+    }
+
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let slot = probe_slot(probe_controls());
+        let ctx = egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, &slot);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
+        assert_eq!(rules, 4);
     }
 }

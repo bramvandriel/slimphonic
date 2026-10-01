@@ -10,8 +10,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pane_title,
-    pill_button, styled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
+    titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
 };
 use crate::effects;
 use crate::theme;
@@ -200,128 +200,130 @@ fn draw_lufs_meter(
 }
 
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Ceiling");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Ceiling") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Ceiling",
-                        (salt, "ceiling"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 2,
-                            suffix: " dB",
-                        },
-                        2.6,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Knee") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Knee",
-                        (salt, "knee"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                        2.0,
-                    );
-                }
-            });
+    titled_pane(ui, "Ceiling", 0.0, None, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Ceiling") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Ceiling",
+                    (salt, "ceiling"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 2,
+                        suffix: " dB",
+                    },
+                    2.6,
+                );
+            }
+            if let Some(ctrl) = find(c, "Knee") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Knee",
+                    (salt, "knee"),
+                    ctrl,
+                    KnobSize::M,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    2.0,
+                );
+            }
         });
     });
 }
 
 fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Release");
-            if let Some(ctrl) = find(c, "Auto Release") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Auto", on)
-                    .on_hover_text(
-                        "Program-dependent release, adapting to transient vs. sustained material",
-                    )
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+    titled_pane(ui, "Release", 0.0, None, |ui| {
+        if let Some(ctrl) = find(c, "Auto Release") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button(ui, "Auto", on)
+                .on_hover_text(
+                    "Program-dependent release, adapting to transient vs. sustained material",
+                )
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Release") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Release",
-                        (salt, "release"),
-                        ctrl,
-                        KnobSize::M,
-                        ms_format(0),
-                        2.4,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Lookahead") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "L.Ahead",
-                        (salt, "lookahead"),
-                        ctrl,
-                        KnobSize::M,
-                        ms_format(1),
-                        2.2,
-                    );
-                }
-            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Release") {
+                labeled_knob_control_sized(
+                    ui,
+                    "Release",
+                    (salt, "release"),
+                    ctrl,
+                    KnobSize::M,
+                    ms_format(0),
+                    2.4,
+                );
+            }
+            if let Some(ctrl) = find(c, "Lookahead") {
+                labeled_knob_control_sized(
+                    ui,
+                    "L.Ahead",
+                    (salt, "lookahead"),
+                    ctrl,
+                    KnobSize::M,
+                    ms_format(1),
+                    2.2,
+                );
+            }
         });
     });
 }
 
 fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Detection");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "True Peak") {
-                    let on = ctrl.value.get() >= 0.5;
-                    if pill_button(ui, "TP", on).on_hover_text("True Peak (inter-sample) detection — costs a little CPU, catches overs a sample-peak reading would miss").clicked() {
-                        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                    }
+    titled_pane(ui, "Detection", 0.0, None, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "True Peak") {
+                let on = ctrl.value.get() >= 0.5;
+                if pill_button(ui, "TP", on).on_hover_text("True Peak (inter-sample) detection — costs a little CPU, catches overs a sample-peak reading would miss").clicked() {
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
-                if let Some(ctrl) = find(c, "Delta Monitor") {
-                    let on = ctrl.value.get() >= 0.5;
-                    if pill_button(ui, "Δ", on).on_hover_text("Delta Monitor — listen to only what's being removed").clicked() {
-                        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                    }
+            }
+            if let Some(ctrl) = find(c, "Delta Monitor") {
+                let on = ctrl.value.get() >= 0.5;
+                if pill_button(ui, "Δ", on).on_hover_text("Delta Monitor — listen to only what's being removed").clicked() {
+                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
                 }
-            });
-            if let Some(ctrl) = find(c, "Stereo Link") {
-                labeled_knob_control_sized(ui, "Link", (salt, "link"), ctrl, KnobSize::M, KnobFormat::Raw { decimals: 0, suffix: "%" }, 2.2);
             }
         });
+        if let Some(ctrl) = find(c, "Stereo Link") {
+            labeled_knob_control_sized(
+                ui,
+                "Link",
+                (salt, "link"),
+                ctrl,
+                KnobSize::M,
+                KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: "%",
+                },
+                2.2,
+            );
+        }
     });
 }
 
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Dither");
-            if let Some(ctrl) = find(c, "Dither") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "On", on).on_hover_text("TPDF dither, added just before output — relevant right before a final bit-depth-reducing export").clicked() {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+    titled_pane(ui, "Dither", 0.0, None, |ui| {
+        if let Some(ctrl) = find(c, "Dither") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button(ui, "On", on).on_hover_text("TPDF dither, added just before output — relevant right before a final bit-depth-reducing export").clicked() {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            if let Some(ctrl) = find(c, "Dither Bit Depth") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, if on { "24-bit" } else { "16-bit" }, on).on_hover_text("Target bit depth the dither noise is shaped for").clicked() {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+        }
+        if let Some(ctrl) = find(c, "Dither Bit Depth") {
+            let on = ctrl.value.get() >= 0.5;
+            if pill_button(ui, if on { "24-bit" } else { "16-bit" }, on)
+                .on_hover_text("Target bit depth the dither noise is shaped for")
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-        });
+        }
     });
 }
 
@@ -392,3 +394,22 @@ impl effects::Effect for NoopEffect {
 }
 
 const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let slot = probe_slot(probe_controls());
+        let ctx = egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, &slot, 48_000);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
+        assert_eq!(rules, 4);
+    }
+}
