@@ -101,10 +101,52 @@ const CHARACTER_KNOBS: [Knob; 6] = [
 
 const SHIMMER_KNOB: Knob = knob("Shimmer", "Shimmer", "shimmer", PERCENT);
 
+const DUCK_ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
+    decimals: 1,
+    suffix: " ms",
+};
+const DUCK_RELEASE_FORMAT: KnobFormat = KnobFormat::LogRaw {
+    decimals: 0,
+    suffix: " ms",
+};
+
 /// The Output pane's middle section, between its two separators: the
-/// ducking knobs go here once the plugin has them. Empty until then, and
-/// the section (with its second separator) is left out while it is.
-const DUCKING_KNOBS: [Knob; 0] = [];
+/// automatic ducking of the wet by the dry input. Left out (with its
+/// second separator) for a plugin build without these params.
+const DUCKING_KNOBS: [Knob; 3] = [
+    knob(
+        "Duck Amount",
+        "Duck Amount",
+        "duckamount",
+        KnobFormat::Raw {
+            decimals: 1,
+            suffix: " dB",
+        },
+    ),
+    knob(
+        "Duck Attack",
+        "Duck Attack",
+        "duckattack",
+        DUCK_ATTACK_FORMAT,
+    ),
+    knob(
+        "Duck Release",
+        "Duck Release",
+        "duckrelease",
+        DUCK_RELEASE_FORMAT,
+    ),
+];
+
+/// The panel's non-linear knobs by param name, for
+/// `effects_ui::panel_knob_formats`; must match the knobs drawn above
+/// (`tapered_knobs_match_the_panel` checks it).
+pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
+    match name {
+        "Duck Attack" => Some(DUCK_ATTACK_FORMAT),
+        "Duck Release" => Some(DUCK_RELEASE_FORMAT),
+        _ => None,
+    }
+}
 
 const MIX_KNOB: Knob = Knob {
     param: "Mix",
@@ -135,7 +177,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANE_GAP, ROW_GAP);
             let layout = PaneLayout::new(ui);
-            let height = character_pane_height(ui, c, salt, &layout);
+            let height = tallest_pane_height(ui, c, salt, &layout);
             ui.horizontal_top(|ui| {
                 draw_space_pane(ui, c, salt, &layout, height);
                 draw_character_pane(ui, c, salt, &layout, height);
@@ -199,21 +241,32 @@ fn knob_row(
     true
 }
 
-/// Character's real height, the tallest pane's, from an invisible probe.
-fn character_pane_height(
+/// The taller of Character and Output (Space has the fewest rows), each
+/// measured with an invisible probe.
+fn tallest_pane_height(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     layout: &PaneLayout,
 ) -> f32 {
-    let mut probe = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("reverb_height_probe")
-            .max_rect(ui.available_rect_before_wrap())
-            .invisible(),
-    );
-    draw_character_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), layout, 0.0).height()
+    let probe_salt = salt.wrapping_add(PROBE_SALT);
+    let mut height = 0.0_f32;
+    for (name, draw) in [
+        ("character", draw_character_pane as PaneFn),
+        ("output", draw_output_pane),
+    ] {
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("reverb_height_probe", name))
+                .max_rect(ui.available_rect_before_wrap())
+                .invisible(),
+        );
+        height = height.max(draw(&mut probe, c, probe_salt, layout, 0.0).height());
+    }
+    height
 }
+
+type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize, &PaneLayout, f32) -> egui::Rect;
 
 fn draw_space_pane(
     ui: &mut egui::Ui,
@@ -245,8 +298,8 @@ fn draw_character_pane(
     .0
 }
 
-/// Shimmer, the ducking section (once there is one), then Mix, each part
-/// set off by a separator.
+/// Shimmer, the ducking section, then Mix, each part set off by a
+/// separator.
 fn draw_output_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -287,6 +340,9 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("LF Damping", 0.0, 100.0, 15.0),
         ("Shimmer", 0.0, 100.0, 0.0),
         ("Mix", 0.0, 100.0, 30.0),
+        ("Duck Amount", 0.0, 40.0, 0.0),
+        ("Duck Attack", 0.5, 200.0, 5.0),
+        ("Duck Release", 20.0, 3000.0, 300.0),
     ]
     .into_iter()
     .map(|(name, min, max, default)| {
@@ -325,8 +381,6 @@ mod tests {
     use super::super::widgets::{assert_heading_rules_fit_their_panes, LabelKnobRow};
     use super::*;
 
-    type PaneFn =
-        fn(&mut egui::Ui, &[effects::EffectControl], usize, &PaneLayout, f32) -> egui::Rect;
     const PANES: [(&str, PaneFn); 3] = [
         ("Space", draw_space_pane),
         ("Character", draw_character_pane),
@@ -384,7 +438,7 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = PANE_GAP;
                 let l = PaneLayout::new(ui);
-                let height = character_pane_height(ui, &controls, 1, &l);
+                let height = tallest_pane_height(ui, &controls, 1, &l);
                 rects = ui
                     .horizontal_top(|ui| {
                         PANES
@@ -461,6 +515,78 @@ mod tests {
             .filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() > 32))
             .count();
         assert_eq!(curves, 0);
+    }
+
+    /// The Output pane: Shimmer, separator, the three ducking knobs,
+    /// separator, Mix, top to bottom.
+    #[test]
+    fn output_pane_holds_shimmer_ducking_and_mix_in_order() {
+        let labels: Vec<&str> = std::iter::once(&SHIMMER_KNOB)
+            .chain(&DUCKING_KNOBS)
+            .chain(std::iter::once(&MIX_KNOB))
+            .map(|k| k.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Shimmer",
+                "Duck Amount",
+                "Duck Attack",
+                "Duck Release",
+                "Mix"
+            ]
+        );
+        let ctx = egui::Context::default();
+        let controls = probe_controls();
+        let out = run_panel(&ctx, &controls);
+        // Two separators (Shimmer | ducking | Mix), none elsewhere.
+        let separator = ctx.style().visuals.widgets.noninteractive.bg_stroke.color;
+        let separators = out
+            .shapes
+            .iter()
+            .filter(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke } => {
+                    stroke.color == egui::epaint::ColorMode::Solid(separator)
+                        && (points[0].y - points[1].y).abs() < 0.01
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(separators, 2);
+    }
+
+    /// The Output pane, now the tallest, sets every pane's height, and
+    /// fits inside it.
+    #[test]
+    fn every_pane_is_as_tall_as_the_output_pane_needs() {
+        let controls = probe_controls();
+        let ctx = egui::Context::default();
+        let mut natural = 0.0;
+        let mut shared = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let l = PaneLayout::new(ui);
+                natural = ui
+                    .horizontal_top(|ui| draw_output_pane(ui, &controls, 7, &l, 0.0))
+                    .inner
+                    .height();
+                shared = tallest_pane_height(ui, &controls, 1, &l);
+            });
+        });
+        assert!((natural - shared).abs() < 0.5, "{natural} vs {shared}");
+    }
+
+    #[test]
+    fn tapered_knobs_match_the_panel() {
+        let controls = probe_controls();
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_REVERB_ID,
+            false,
+            &controls,
+            |ui| {
+                draw_panel_contents(ui, &controls, 1);
+            },
+        );
     }
 
     #[test]
