@@ -595,11 +595,18 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
   UI all actually edit.
-- `saturation` (lowercase — not `plugins/slimphonic_saturation`) — an
-  older, small tape-warmth waveshaper; `waveshaping` (below) is the
-  newer, bigger library the actual Saturation plugin is built from —
-  the two coexist deliberately, see that plugin's own doc comment for
-  which does what.
+- `warmth` — the one-knob, level-matched Warmth stage (the Drum Kit's
+  bus; meant for any synth that wants one): biased-tanh saturation
+  normalized to unity small-signal gain, a blended treble shelf, ADAA
+  on the nonlinear residual only, and a slow, stereo-linked,
+  loudness-weighted level follower (no pumping: dry and wet energies
+  decay together between hits), so the knob stays within 1 dB of the
+  dry loudness on pink noise and drums. Amount 0 is a bit-identical
+  bypass. To reuse it: own a `warmth::Warmth` in the plugin's audio
+  state, `set_sample_rate` at activate, `reset` in `reset`, and call
+  `process_stereo`/`process_mono(.., amount 0..1)` once per block (it
+  smooths the amount itself); draw the param with `ui/widgets.rs`'s
+  `warmth_knob` (label, 0-100 % of the control's range, hover help).
 - `waveshaping` — the Saturation plugin's own ADAA/oversampled curve
   library (hard clip, soft clip, tanh, tube, diode, bitcrusher,
   custom-curve).
@@ -747,7 +754,9 @@ Letters are chronological. **Done** (`plans/done/`):
   process, same-or-split controller, one stereo bus, notes and pitch
   bend; no GUI or state persistence yet).
 - **N. Drum Kit** — 16 pads, choke groups, Glue/Warmth bus, SFZ/IDF
-  import. One sample per pad, no velocity layers.
+  import. One sample per pad, no velocity layers. Since 2026-10-01 the
+  Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
+  got up to +13 dB louder on pink noise).
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (auto release) and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and

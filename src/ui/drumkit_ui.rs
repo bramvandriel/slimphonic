@@ -14,8 +14,8 @@ use eframe::egui;
 
 use super::effects_ui::AppDrag;
 use super::widgets::{
-    checkbox_ui, pan_right_aligned_knob, right_aligned_knob, titled_pane, KnobFormat, KnobSize,
-    PILL_HEIGHT,
+    checkbox_ui, pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob, KnobFormat,
+    KnobSize, PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
@@ -1218,7 +1218,8 @@ const OPTIONS_PANE_WIDTH: f32 = 190.0;
 
 const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
-/// The third column: Glue and Warmth, one `right_aligned_knob` row each.
+/// The third column: Glue (`right_aligned_knob`) and the shared
+/// `warmth_knob`, one row each.
 fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
     titled_pane(
         ui,
@@ -1236,16 +1237,7 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
                     hundred_percent_at: 100.0,
                 },
             );
-            right_aligned_knob(
-                ui,
-                "warmth",
-                "drumkit_warmth",
-                &handle.controls[65],
-                KnobSize::M,
-                KnobFormat::Percent {
-                    hundred_percent_at: 100.0,
-                },
-            );
+            warmth_knob(ui, "drumkit_warmth", &handle.controls[65], KnobSize::M);
         },
     );
 }

@@ -3037,6 +3037,32 @@ pub(crate) fn right_aligned_knob(
     });
 }
 
+/// What the Warmth knob's hover text says it does.
+pub(crate) const WARMTH_HELP: &str =
+    "Warmth: soft tape/tube saturation and a gentle treble roll-off, level-matched so \
+     turning it up colours the sound without making it louder.";
+
+/// The one Warmth knob for a plugin built on `crates/warmth`: a
+/// `right_aligned_knob` row labelled "warmth", shown as 0-100 % of the
+/// control's own range (whatever range the plugin stores it in), with
+/// `WARMTH_HELP` on hover. Every instrument that adds the stage calls this,
+/// so they all read and behave the same.
+pub(crate) fn warmth_knob(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+) {
+    ui.horizontal(|ui| {
+        ui.label("warmth").on_hover_text(WARMTH_HELP);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let format = percent_of_control(control);
+            knob_control_ui(ui, egui::Id::new(salt), control, size, format)
+                .on_hover_text(WARMTH_HELP);
+        });
+    });
+}
+
 /// `right_aligned_knob`, but for a bipolar (pan-like) control —
 /// `pan_knob_control_ui`'s centered-arc geometry instead of the ordinary
 /// sweep. Same layout, same empty-label-means-no-space convention.
