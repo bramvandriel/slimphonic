@@ -277,8 +277,9 @@ pub(crate) enum NewTrackDrop {
 /// does; `None` means the zone neither lights up nor accepts it. The "+
 /// Add track" side takes only what loads onto a new track (an instrument,
 /// a sample for a Sampler); the empty lanes also take a library clip,
-/// placed on a new track of its kind. An effect needs an existing track's
-/// chain, and a placed instance or a reorder only moves things around, so
+/// placed on a new track of its kind, and a clip already placed on a
+/// track, moved (or, Ctrl-dragged, copied) onto one. An effect needs an
+/// existing track's chain and a reorder only moves tracks around, so
 /// neither creates a track.
 pub(crate) fn below_tracks_drop(
     zone: TracksDropZone,
@@ -295,6 +296,11 @@ pub(crate) fn below_tracks_drop(
         DragPayload::Wav(_) => Some(NewTrackDrop::SamplerWithSample),
         DragPayload::MidiFromLibrary(_) if lanes => Some(NewTrackDrop::EmptyInstrumentWithClip),
         DragPayload::AutomationFromLibrary(_) if lanes => Some(NewTrackDrop::AutomationWithClip),
+        DragPayload::Instance { kind, .. } if lanes => Some(match kind {
+            ClipKind::Midi => NewTrackDrop::EmptyInstrumentWithClip,
+            ClipKind::Sample => NewTrackDrop::SamplesTrackWithClip,
+            ClipKind::Automation => NewTrackDrop::AutomationWithClip,
+        }),
         _ => None,
     }
 }
@@ -4100,6 +4106,50 @@ mod central_panel_smoke_tests {
         assert_eq!(track.automation_instances.len(), 1);
         assert_eq!(track.automation_instances[0].start_beat, 4.0);
     }
+
+    /// Through the real layout: a placed MIDI clip released on the "+ Add
+    /// track" side stays where it was; released in the empty lanes it
+    /// moves to a new, empty Instrument track at the snapped beat, as one
+    /// undo step.
+    #[test]
+    fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let source = app.add_empty_instrument_track();
+        app.grid_division = 1;
+        app.snap_enabled = true;
+        let midi_id = app.create_midi_clip(Some(source));
+        app.create_midi_instance(source, midi_id, 0.0);
+        let instance_id = app.tracks[source].midi_instances[0].id;
+        let payload = DragPayload::Instance {
+            kind: ClipKind::Midi,
+            source_track_idx: source,
+            instance_id,
+            grab_offset_beats: 0.0,
+        };
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let undo_depth = app.app_undo_stack.len();
+
+        let header = egui::pos2(probe.add_slot.left() + 5.0, probe.add_slot.center().y);
+        release_drag_at(&mut app, &ctx, payload.clone(), header);
+        assert_eq!(app.tracks.len(), 1, "the add side takes no clip");
+        assert_eq!(app.tracks[source].midi_instances.len(), 1);
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
+
+        let x = view.beat_to_x(probe.ruler, 4.3);
+        let below = egui::pos2(x, probe.add_slot.bottom() + 100.0);
+        release_drag_at(&mut app, &ctx, payload, below);
+        assert_eq!(app.tracks.len(), 2);
+        assert!(app.tracks[source].midi_instances.is_empty());
+        let track = &app.tracks[1];
+        assert_eq!(track.kind, crate::TrackKind::Instrument);
+        assert!(matches!(track.slot, crate::InstrumentSlot::Empty));
+        assert_eq!(track.midi_instances.len(), 1);
+        assert_eq!(track.midi_instances[0].id, instance_id);
+        assert_eq!(track.midi_instances[0].start_beat, 4.0);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+    }
 }
 
 #[cfg(test)]
@@ -4298,7 +4348,13 @@ mod tracks_drop_zone_tests {
         let wav = DragPayload::Wav("a.wav".into());
         let midi = DragPayload::MidiFromLibrary(1);
         let automation = DragPayload::AutomationFromLibrary(1);
-        let cases: [(&DragPayload, Option<N>, Option<N>); 5] = [
+        let placed = |kind| DragPayload::Instance {
+            kind,
+            source_track_idx: 0,
+            instance_id: 1,
+            grab_offset_beats: 0.0,
+        };
+        let cases: [(&DragPayload, Option<N>, Option<N>); 8] = [
             (&plugin(true), Some(N::Instrument), Some(N::Instrument)),
             (&plugin(false), None, None),
             (
@@ -4308,25 +4364,31 @@ mod tracks_drop_zone_tests {
             ),
             (&midi, None, Some(N::EmptyInstrumentWithClip)),
             (&automation, None, Some(N::AutomationWithClip)),
+            // A placed clip only lands on the empty lanes.
+            (
+                &placed(ClipKind::Midi),
+                None,
+                Some(N::EmptyInstrumentWithClip),
+            ),
+            (
+                &placed(ClipKind::Sample),
+                None,
+                Some(N::SamplesTrackWithClip),
+            ),
+            (
+                &placed(ClipKind::Automation),
+                None,
+                Some(N::AutomationWithClip),
+            ),
         ];
         for (i, (payload, on_header, on_lanes)) in cases.into_iter().enumerate() {
             assert_eq!(below_tracks_drop(header, payload), on_header, "case {i}");
             assert_eq!(below_tracks_drop(lanes, payload), on_lanes, "case {i}");
         }
-        // Moving things around never creates a track.
-        let others = [
-            DragPayload::Instance {
-                kind: ClipKind::Midi,
-                source_track_idx: 0,
-                instance_id: 1,
-                grab_offset_beats: 0.0,
-            },
-            DragPayload::TrackReorder { from_idx: 0 },
-        ];
-        for payload in &others {
-            assert_eq!(below_tracks_drop(header, payload), None);
-            assert_eq!(below_tracks_drop(lanes, payload), None);
-        }
+        // A reorder never creates a track.
+        let reorder = DragPayload::TrackReorder { from_idx: 0 };
+        assert_eq!(below_tracks_drop(header, &reorder), None);
+        assert_eq!(below_tracks_drop(lanes, &reorder), None);
         // A track row's own zones are never "below the tracks".
         let row = TracksDropZone::Lane {
             track_idx: 0,

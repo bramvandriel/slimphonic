@@ -1100,6 +1100,10 @@ struct SlimphonicApp {
     /// Nesting depth of `as_one_undo_step`; above 0, checkpoints are folded
     /// into the group's own.
     app_undo_group_depth: u32,
+    /// The copy a Ctrl+drag made at this gesture's press, whose checkpoint
+    /// already covers its drop (`drop_on_track`, `drop_below_tracks`), so
+    /// a duplicate-and-move is one undo step. Cleared on every release.
+    duplicating_instance: Option<(ClipKind, u64)>,
 
     /// The open project folder; `None` = scratch.
     project_dir: Option<PathBuf>,
@@ -1338,6 +1342,7 @@ impl SlimphonicApp {
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             app_undo_group_depth: 0,
+            duplicating_instance: None,
             project_dir: None,
             folder_picker: None,
             last_saved_snapshot: None,
@@ -1842,6 +1847,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_instrument_windows(ctx);
         if ctx.input(|i| i.pointer.any_released()) {
             self.dragging = None;
+            self.duplicating_instance = None;
         }
 
         if let Some(id) = focus_viewport {

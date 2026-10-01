@@ -351,12 +351,20 @@ impl SlimphonicApp {
         }
     }
 
+    /// A Ctrl+drag's copy, made at the press; the drag then moves it.
     pub(crate) fn finish_duplicate_clip_instance(
         &mut self,
         track_idx: usize,
         new_id: u64,
         copy: ClipInstanceCopy,
     ) {
+        let kind = match copy {
+            ClipInstanceCopy::Midi(_) => ClipKind::Midi,
+            ClipInstanceCopy::Sample(_) => ClipKind::Sample,
+            ClipInstanceCopy::Automation(_) => ClipKind::Automation,
+        };
+        // Its drop, later in this gesture, joins this undo step.
+        self.duplicating_instance = Some((kind, new_id));
         match copy {
             ClipInstanceCopy::Midi(dup) => {
                 self.finish_duplicate_midi_instance(track_idx, new_id, dup)

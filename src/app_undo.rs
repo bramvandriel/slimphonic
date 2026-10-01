@@ -220,6 +220,14 @@ impl SlimphonicApp {
     /// their own, like creating a track and placing a clip on it.
     pub(crate) fn as_one_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.push_app_undo();
+        self.within_last_undo_step(f)
+    }
+
+    /// Runs `f` as part of the undo step already on top: every
+    /// `push_app_undo` inside it does nothing. For the rest of a gesture
+    /// whose first action already checkpointed (a Ctrl+drag's copy, then
+    /// its drop).
+    pub(crate) fn within_last_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.app_undo_group_depth += 1;
         let result = f(self);
         self.app_undo_group_depth -= 1;

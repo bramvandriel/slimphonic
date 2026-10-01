@@ -411,28 +411,34 @@ impl SlimphonicApp {
                 grab_offset_beats,
             } => {
                 let beat = beat - grab_offset_beats;
-                match kind {
-                    ClipKind::Midi => self.move_midi_instance(
+                let move_it = |app: &mut Self| match kind {
+                    ClipKind::Midi => app.move_midi_instance(
                         source_track_idx,
                         instance_id,
                         idx,
                         beat,
                         effective_snap,
                     ),
-                    ClipKind::Sample => self.move_sample_instance(
+                    ClipKind::Sample => app.move_sample_instance(
                         source_track_idx,
                         instance_id,
                         idx,
                         beat,
                         effective_snap,
                     ),
-                    ClipKind::Automation => self.move_automation_instance(
+                    ClipKind::Automation => app.move_automation_instance(
                         source_track_idx,
                         instance_id,
                         idx,
                         beat,
                         effective_snap,
                     ),
+                };
+                // A Ctrl+drag's copy checkpointed at the press: one step.
+                if self.duplicating_instance.take() == Some((kind, instance_id)) {
+                    self.within_last_undo_step(move_it);
+                } else {
+                    move_it(self);
                 }
             }
             DragPayload::MidiFromLibrary(midi_id) => {
@@ -483,8 +489,9 @@ impl SlimphonicApp {
 
     /// A drop released below the last track: creates the track `drop`
     /// names, as one undo step, then lands `payload` on it exactly as a
-    /// drop on that track's own lane would at `beat`. A sample that fails
-    /// to load takes its new track away again.
+    /// drop on that track's own lane would at `beat` (a clip already
+    /// placed moves there; a Ctrl+drag's copy joins its press's undo
+    /// step). A sample that fails to load takes its new track away again.
     pub(crate) fn drop_below_tracks(
         &mut self,
         drop: NewTrackDrop,
@@ -492,8 +499,27 @@ impl SlimphonicApp {
         beat: f32,
         effective_snap: bool,
     ) {
+        let mut continues_duplicate = false;
+        if let DragPayload::Instance {
+            kind,
+            source_track_idx,
+            instance_id,
+            ..
+        } = payload
+        {
+            // Never a new track without a clip to move onto it.
+            let exists = self
+                .tracks
+                .get(source_track_idx)
+                .and_then(|t| t.clip_instance_copy(kind, instance_id))
+                .is_some();
+            if !exists {
+                return;
+            }
+            continues_duplicate = self.duplicating_instance == Some((kind, instance_id));
+        }
         let undo_depth = self.app_undo_stack.len();
-        let placed = self.as_one_undo_step(|app| {
+        let create_and_drop = |app: &mut Self| {
             let idx = match (drop, &payload) {
                 (NewTrackDrop::Instrument, DragPayload::Plugin(AnyPluginInfo::Clap(info))) => {
                     app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
@@ -507,15 +533,30 @@ impl SlimphonicApp {
                     app.add_instrument_track_with_sample(path);
                     return true;
                 }
-                (NewTrackDrop::SamplesTrackWithClip, DragPayload::Wav(_)) => {
-                    app.add_track(InstrumentKind::Sample)
-                }
-                (NewTrackDrop::EmptyInstrumentWithClip, DragPayload::MidiFromLibrary(_)) => {
-                    app.add_empty_instrument_track()
-                }
-                (NewTrackDrop::AutomationWithClip, DragPayload::AutomationFromLibrary(_)) => {
-                    app.add_automation_track()
-                }
+                (
+                    NewTrackDrop::SamplesTrackWithClip,
+                    DragPayload::Wav(_)
+                    | DragPayload::Instance {
+                        kind: ClipKind::Sample,
+                        ..
+                    },
+                ) => app.add_track(InstrumentKind::Sample),
+                (
+                    NewTrackDrop::EmptyInstrumentWithClip,
+                    DragPayload::MidiFromLibrary(_)
+                    | DragPayload::Instance {
+                        kind: ClipKind::Midi,
+                        ..
+                    },
+                ) => app.add_empty_instrument_track(),
+                (
+                    NewTrackDrop::AutomationWithClip,
+                    DragPayload::AutomationFromLibrary(_)
+                    | DragPayload::Instance {
+                        kind: ClipKind::Automation,
+                        ..
+                    },
+                ) => app.add_automation_track(),
                 // `below_tracks_drop` never pairs anything else.
                 _ => return false,
             };
@@ -525,7 +566,12 @@ impl SlimphonicApp {
                     && t.midi_instances.is_empty()
                     && t.automation_instances.is_empty())
             })
-        });
+        };
+        let placed = if continues_duplicate {
+            self.within_last_undo_step(create_and_drop)
+        } else {
+            self.as_one_undo_step(create_and_drop)
+        };
         // Nothing placed: undo the new track too, keeping the reason.
         if !placed && self.app_undo_stack.len() > undo_depth {
             let status = self.status_message.take();
@@ -540,6 +586,7 @@ impl SlimphonicApp {
 mod drop_below_tracks_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::clip_placement::{Placement, PlacementLength};
     use crate::{TrackKind, BUNDLED_TRIADIC_SYNTH_ID, BUNDLED_TRIADIC_SYNTH_PATH};
 
     fn app() -> SlimphonicApp {
@@ -679,6 +726,271 @@ mod drop_below_tracks_tests {
         assert_eq!(track.kind, TrackKind::Instrument);
         assert!(matches!(track.slot, InstrumentSlot::Clap(_)));
         undo_removes_it(&mut app, idx);
+    }
+
+    /// A clip of `kind` placed on a track of its own at beat 1, trimmed and
+    /// pinned like an edge-dragged one: `(its track, the instance id)`.
+    fn placed_clip(app: &mut SlimphonicApp, kind: ClipKind, name: &str) -> (usize, u64) {
+        let (idx, id) = match kind {
+            ClipKind::Midi => {
+                let idx = app.add_empty_instrument_track();
+                let midi_id = app.create_midi_clip(Some(idx));
+                app.create_midi_instance(idx, midi_id, 1.0);
+                (idx, app.tracks[idx].midi_instances[0].id)
+            }
+            ClipKind::Sample => {
+                let idx = app.add_track(InstrumentKind::Sample);
+                let path = temp_wav(name, 44100, 44100);
+                app.create_sample_instance(idx, &path, 1.0);
+                std::fs::remove_file(&path).ok();
+                (idx, app.tracks[idx].sample_instances[0].id)
+            }
+            ClipKind::Automation => {
+                let idx = app.add_automation_track();
+                let clip_id = app.create_automation_clip(4.0);
+                app.create_automation_instance(idx, clip_id, 1.0);
+                (idx, app.tracks[idx].automation_instances[0].id)
+            }
+        };
+        let placement = placement_of(app, idx, kind, id).expect("placed");
+        let trimmed = Placement {
+            trim_start: 0.5,
+            length: PlacementLength::Pinned(1.5),
+            ..placement
+        };
+        set_placement(app, idx, kind, id, trimmed);
+        (idx, id)
+    }
+
+    fn placement_of(app: &SlimphonicApp, idx: usize, kind: ClipKind, id: u64) -> Option<Placement> {
+        let track = app.tracks.get(idx)?;
+        match kind {
+            ClipKind::Midi => track
+                .midi_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.placement),
+            ClipKind::Sample => track
+                .sample_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.placement),
+            ClipKind::Automation => track
+                .automation_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.placement),
+        }
+    }
+
+    fn set_placement(app: &mut SlimphonicApp, idx: usize, kind: ClipKind, id: u64, p: Placement) {
+        let track = &mut app.tracks[idx];
+        let slot = match kind {
+            ClipKind::Midi => {
+                &mut track
+                    .midi_instances
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .unwrap()
+                    .placement
+            }
+            ClipKind::Sample => {
+                &mut track
+                    .sample_instances
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .unwrap()
+                    .placement
+            }
+            ClipKind::Automation => {
+                &mut track
+                    .automation_instances
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .unwrap()
+                    .placement
+            }
+        };
+        *slot = p;
+    }
+
+    /// Every placement on track `idx`, of any kind.
+    fn instance_count(app: &SlimphonicApp, idx: usize) -> usize {
+        let t = &app.tracks[idx];
+        t.midi_instances.len() + t.sample_instances.len() + t.automation_instances.len()
+    }
+
+    const KINDS: [(ClipKind, TrackKind, NewTrackDrop); 3] = [
+        (
+            ClipKind::Midi,
+            TrackKind::Instrument,
+            NewTrackDrop::EmptyInstrumentWithClip,
+        ),
+        (
+            ClipKind::Sample,
+            TrackKind::Sample,
+            NewTrackDrop::SamplesTrackWithClip,
+        ),
+        (
+            ClipKind::Automation,
+            TrackKind::Automation,
+            NewTrackDrop::AutomationWithClip,
+        ),
+    ];
+
+    /// A placed clip dragged onto the empty lanes moves to a new track of
+    /// its kind at the snapped beat (grab offset kept), trim and length
+    /// unchanged, as one undo step that puts it back.
+    #[test]
+    fn a_placed_clip_on_the_empty_lanes_moves_to_a_new_track_of_its_kind() {
+        for (kind, track_kind, drop) in KINDS {
+            let mut app = app();
+            let (source, id) = placed_clip(&mut app, kind, "below_tracks_move");
+            let before = placement_of(&app, source, kind, id).unwrap();
+            let payload = DragPayload::Instance {
+                kind,
+                source_track_idx: source,
+                instance_id: id,
+                grab_offset_beats: 0.5,
+            };
+            let idx = drop_as_one_step(&mut app, drop, payload, 6.8, true);
+            assert_eq!(app.tracks[idx].kind, track_kind, "{kind:?}");
+            if kind == ClipKind::Midi {
+                assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+            }
+            if kind == ClipKind::Automation {
+                assert!(app.tracks[idx].automation_targets.is_empty());
+            }
+            assert_eq!(instance_count(&app, source), 0, "{kind:?}: moved away");
+            assert_eq!(instance_count(&app, idx), 1, "{kind:?}");
+            let moved = placement_of(&app, idx, kind, id).expect("same instance");
+            // 6.8 - 0.5 = 6.3, snapped to the quarter grid.
+            assert_eq!(moved.start_beat, 6.25, "{kind:?}");
+            assert_eq!(moved.trim_start, before.trim_start, "{kind:?}");
+            assert_eq!(moved.length, before.length, "{kind:?}");
+
+            undo_removes_it(&mut app, idx);
+            assert_eq!(
+                placement_of(&app, source, kind, id),
+                Some(before),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// Alt (snap off) lands it on the exact beat.
+    #[test]
+    fn a_placed_clip_on_the_empty_lanes_unsnapped_keeps_the_exact_beat() {
+        let mut app = app();
+        let (source, id) = placed_clip(&mut app, ClipKind::Midi, "below_tracks_alt");
+        let payload = DragPayload::Instance {
+            kind: ClipKind::Midi,
+            source_track_idx: source,
+            instance_id: id,
+            grab_offset_beats: 0.5,
+        };
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::EmptyInstrumentWithClip,
+            payload,
+            6.8,
+            false,
+        );
+        let moved = placement_of(&app, idx, ClipKind::Midi, id).unwrap();
+        assert!((moved.start_beat - 6.3).abs() < 1e-5);
+    }
+
+    /// Ctrl+drag: the copy made at the press goes to the new track, the
+    /// original stays, and press plus drop are one undo step.
+    #[test]
+    fn a_ctrl_dragged_copy_on_the_empty_lanes_leaves_the_original_in_one_undo_step() {
+        for (kind, track_kind, drop) in KINDS {
+            let mut app = app();
+            let (source, id) = placed_clip(&mut app, kind, "below_tracks_dup");
+            let original = placement_of(&app, source, kind, id).unwrap();
+            let tracks = app.tracks.len();
+            let undo_depth = app.app_undo_stack.len();
+            let copy_id = match kind {
+                ClipKind::Midi => app.next_midi_instance_id,
+                ClipKind::Sample => app.next_sample_instance_id,
+                ClipKind::Automation => app.next_automation_instance_id,
+            };
+            let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
+            app.finish_duplicate_clip_instance(source, copy_id, copy);
+            app.drop_below_tracks(
+                drop,
+                DragPayload::Instance {
+                    kind,
+                    source_track_idx: source,
+                    instance_id: copy_id,
+                    grab_offset_beats: 0.0,
+                },
+                8.1,
+                true,
+            );
+            assert_eq!(app.tracks.len(), tracks + 1, "{kind:?}");
+            assert_eq!(
+                app.app_undo_stack.len(),
+                undo_depth + 1,
+                "{kind:?}: one step"
+            );
+            let idx = tracks;
+            assert_eq!(app.tracks[idx].kind, track_kind);
+            assert_eq!(placement_of(&app, source, kind, id), Some(original));
+            assert_eq!(instance_count(&app, source), 1, "{kind:?}: original stays");
+            let moved = placement_of(&app, idx, kind, copy_id).expect("the copy moved");
+            assert_eq!(moved.start_beat, 8.0);
+            assert_eq!(moved.length, original.length);
+
+            app.undo();
+            assert_eq!(app.tracks.len(), tracks, "{kind:?}");
+            assert_eq!(instance_count(&app, source), 1, "{kind:?}: no copy left");
+        }
+    }
+
+    /// The same press-then-drop on an existing lane is one step too; a
+    /// later plain move of the copy is its own step again.
+    #[test]
+    fn a_ctrl_dragged_copy_onto_a_lane_is_one_undo_step() {
+        let mut app = app();
+        let (source, id) = placed_clip(&mut app, ClipKind::Midi, "lane_dup");
+        let undo_depth = app.app_undo_stack.len();
+        let copy_id = app.next_midi_instance_id;
+        let copy = app.tracks[source]
+            .clip_instance_copy(ClipKind::Midi, id)
+            .unwrap();
+        app.finish_duplicate_clip_instance(source, copy_id, copy);
+        let payload = DragPayload::Instance {
+            kind: ClipKind::Midi,
+            source_track_idx: source,
+            instance_id: copy_id,
+            grab_offset_beats: 0.0,
+        };
+        app.drop_on_track(source, payload.clone(), 9.0, true);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(instance_count(&app, source), 2);
+        app.drop_on_track(source, payload, 12.0, true);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 2);
+    }
+
+    /// A placed clip that no longer exists creates no track.
+    #[test]
+    fn a_missing_placed_clip_creates_nothing() {
+        let mut app = app();
+        let undo_depth = app.app_undo_stack.len();
+        app.drop_below_tracks(
+            NewTrackDrop::EmptyInstrumentWithClip,
+            DragPayload::Instance {
+                kind: ClipKind::Midi,
+                source_track_idx: 0,
+                instance_id: 42,
+                grab_offset_beats: 0.0,
+            },
+            0.0,
+            true,
+        );
+        assert!(app.tracks.is_empty());
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
     }
 
     /// A sample that can't be read leaves no empty track and no undo step
