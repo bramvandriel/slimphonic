@@ -2365,6 +2365,7 @@ impl SlimphonicApp {
                         }
 
                         let mut open_automation_id: Option<u64> = None;
+                        let mut delete_automation_id: Option<u64> = None;
                         // A "Change color" pick on a sample or automation
                         // clip, applied once the rows are drawn.
                         let mut color_pick: Option<(ClipRef, ColorPick)> = None;
@@ -2411,7 +2412,7 @@ impl SlimphonicApp {
                                 let is_selected = self.browser_selected_automation_clip == Some(clip_id);
                                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                                 let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename. Long-press or shift-click: rename.");
+                                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.");
                                 if is_selected {
                                     ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
                                 }
@@ -2445,6 +2446,10 @@ impl SlimphonicApp {
                                         self.renaming_automation = Some(clip_id);
                                         self.automation_rename_buffer = name.clone();
                                         self.automation_rename_needs_focus = true;
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Delete").clicked() {
+                                        delete_automation_id = Some(clip_id);
                                         ui.close_menu();
                                     }
                                 });
@@ -2563,6 +2568,9 @@ impl SlimphonicApp {
                             if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
                                 clip.open_editor(self.ui_time);
                             }
+                        }
+                        if let Some(id) = delete_automation_id {
+                            self.delete_automation_clip(id);
                         }
                     }
                 }
@@ -3058,8 +3066,9 @@ mod clip_context_menu_tests {
     }
 
     /// The Clips tab lists the project's sample clips too; right-clicking
-    /// a sample or automation clip offers "Change color" then "Rename", a
-    /// MIDI clip (drawn in its track's colour) keeps Clone/Rename/Delete.
+    /// a sample or automation clip offers "Change color" then "Rename" (an
+    /// automation clip also "Delete"), a MIDI clip (drawn in its track's
+    /// colour) keeps Clone/Rename/Delete.
     #[test]
     fn library_clips_offer_change_color_in_the_browser() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -3083,6 +3092,8 @@ mod clip_context_menu_tests {
             assert!(color.is_some(), "{name}: {shown:?}");
             assert!(color < rename, "{name}: Change color comes first");
         }
+        let shown = right_click_row(&mut app, "Sweep");
+        assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
         let shown = right_click_row(&mut app, "Keys");
         assert!(!shown.iter().any(|t| t == "Change color"), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Clone"), "{shown:?}");

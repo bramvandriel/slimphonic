@@ -4,7 +4,9 @@
 
 use crate::app_midi::make_unique_name;
 use crate::ui::automation_ui;
-use crate::{automation, midi_clip, AutomationClipInstance, DragPayload, SlimphonicApp, TrackKind};
+use crate::{
+    automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
+};
 #[cfg(test)]
 use crate::{
     clap_host, ladspa, parameters, vst3_host, AnyPluginInfo, InstrumentKind, InstrumentSlot,
@@ -152,6 +154,33 @@ impl SlimphonicApp {
             for lane in &mut clip.automation_lanes {
                 lane.instances.retain(|inst| inst.id != instance_id);
             }
+        }
+    }
+
+    /// The Clips browser's "Delete": removes the library clip and every
+    /// placement of it, on Automation tracks and in MIDI clips' own lanes,
+    /// as one undo step (like `delete_midi_clip`, no confirmation).
+    pub(crate) fn delete_automation_clip(&mut self, clip_id: u64) {
+        self.push_app_undo();
+        self.automation_library.retain(|c| c.id != clip_id);
+        for track in &mut self.tracks {
+            track
+                .automation_instances
+                .retain(|inst| inst.clip_id != clip_id);
+        }
+        for clip in &mut self.midi_library {
+            for lane in &mut clip.automation_lanes {
+                lane.instances.retain(|inst| inst.clip_id != clip_id);
+            }
+        }
+        if self.loaded_clip == Some(ClipRef::Automation(clip_id)) {
+            self.loaded_clip = None;
+        }
+        if self.renaming_automation == Some(clip_id) {
+            self.renaming_automation = None;
+        }
+        if self.browser_selected_automation_clip == Some(clip_id) {
+            self.browser_selected_automation_clip = None;
         }
     }
 
@@ -496,6 +525,62 @@ impl SlimphonicApp {
         if !deleted {
             self.app_undo_stack.pop();
         }
+    }
+}
+
+#[cfg(test)]
+mod delete_automation_clip_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_clip_removes_every_placement_in_one_undo_step() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let a = app.add_automation_track();
+        let b = app.add_automation_track();
+        let gone = app.create_automation_clip(4.0);
+        let kept = app.create_automation_clip(4.0);
+        app.create_automation_instance(a, gone, 0.0);
+        app.create_automation_instance(b, gone, 8.0);
+        app.create_automation_instance(b, kept, 16.0);
+        let midi_id = app.create_midi_clip(None);
+        let target = crate::midi_clip::MidiAutomationTarget::ModWheel;
+        app.add_midi_clip_automation_at(midi_id, target, 0.0, 4.0);
+        let lane_clip = app.midi_library[0].automation_lanes[0].instances[0].clip_id;
+        app.loaded_clip = Some(ClipRef::Automation(lane_clip));
+
+        let count = |app: &SlimphonicApp, id: u64| {
+            app.tracks
+                .iter()
+                .flat_map(|t| &t.automation_instances)
+                .chain(
+                    app.midi_library
+                        .iter()
+                        .flat_map(|c| &c.automation_lanes)
+                        .flat_map(|l| &l.instances),
+                )
+                .filter(|i| i.clip_id == id)
+                .count()
+        };
+        let library_len = app.automation_library.len();
+
+        app.delete_automation_clip(gone);
+        assert!(!app.automation_library.iter().any(|c| c.id == gone));
+        assert_eq!(count(&app, gone), 0, "every track placement goes");
+        assert_eq!(count(&app, kept), 1, "another clip's placement stays");
+
+        app.delete_automation_clip(lane_clip);
+        assert_eq!(
+            count(&app, lane_clip),
+            0,
+            "a MIDI clip's lane placement goes"
+        );
+        assert_eq!(app.loaded_clip, None, "the cursor no longer stamps it");
+
+        app.undo();
+        app.undo();
+        assert_eq!(app.automation_library.len(), library_len);
+        assert_eq!(count(&app, gone), 2, "one undo per delete restores it");
+        assert_eq!(count(&app, lane_clip), 1);
     }
 }
 
