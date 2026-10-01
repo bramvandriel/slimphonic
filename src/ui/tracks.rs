@@ -47,12 +47,12 @@ pub(crate) fn hit_test_body<T: PlacedClip>(
         .map(|c| c.id())
 }
 
-/// Whether `track_kind` accepts a lane-drop of `payload`: Sample clips
-/// on Sample or Recording tracks, MIDI clips on Instrument tracks,
-/// Automation clips on Automation tracks. Any other drag kind is
-/// governed elsewhere and reads as accepted here.
-fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) -> bool {
-    match payload {
+/// Whether `track_kind` accepts a lane-drop of clip `payload`: Sample
+/// clips on Sample or Recording tracks, MIDI clips on Instrument tracks,
+/// Automation clips on Automation tracks. `None` for a payload that isn't
+/// a clip.
+fn track_accepts_clip(track_kind: crate::TrackKind, payload: &DragPayload) -> Option<bool> {
+    Some(match payload {
         DragPayload::Instance {
             kind: ClipKind::Midi,
             ..
@@ -67,7 +67,42 @@ fn track_accepts_clip_drop(track_kind: crate::TrackKind, payload: &DragPayload) 
             ..
         }
         | DragPayload::AutomationFromLibrary(_) => track_kind == crate::TrackKind::Automation,
-        _ => true,
+        _ => return None,
+    })
+}
+
+/// What a drag over one track row lights up, and where its drop lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowDropTarget {
+    /// The lane alone: a clip (or sample) placed at the pointer's beat.
+    Lane,
+    /// The whole row: something that loads onto the track itself.
+    WholeRow,
+}
+
+/// The one rule for dropping `payload` on a `track_kind` row, on its lane
+/// side (`on_lane`) or its header side; `None` means the row neither lights
+/// up nor accepts it. An Automation track takes only automation clips: it
+/// has no instrument and no effect chain. Every other kind takes an effect
+/// (or instrument plugin) anywhere on the row; a Bus has no lane, so a clip
+/// or sample never lands on its lane side. A reorder or routing cable is
+/// handled elsewhere.
+pub(crate) fn row_drop_target(
+    track_kind: crate::TrackKind,
+    payload: &DragPayload,
+    on_lane: bool,
+) -> Option<RowDropTarget> {
+    let automation = track_kind == crate::TrackKind::Automation;
+    let bus = track_kind == crate::TrackKind::Bus;
+    if let Some(accepted) = track_accepts_clip(track_kind, payload) {
+        return (on_lane && !bus && accepted).then_some(RowDropTarget::Lane);
+    }
+    match payload {
+        DragPayload::Plugin(_) => (!automation).then_some(RowDropTarget::WholeRow),
+        DragPayload::Wav(_) if automation => None,
+        DragPayload::Wav(_) if !on_lane => Some(RowDropTarget::WholeRow),
+        DragPayload::Wav(_) => (!bus).then_some(RowDropTarget::Lane),
+        _ => None,
     }
 }
 
@@ -2259,6 +2294,109 @@ impl SlimphonicApp {
 
 /// Regression coverage for lane instance interactions (position/grow/
 /// shrink via drag), added alongside the bugs they caught.
+#[cfg(test)]
+mod row_drop_target_tests {
+    use super::*;
+    use crate::TrackKind;
+
+    const EVERY_KIND: [TrackKind; 5] = [
+        TrackKind::Instrument,
+        TrackKind::Bus,
+        TrackKind::Sample,
+        TrackKind::Recording,
+        TrackKind::Automation,
+    ];
+
+    fn effect() -> DragPayload {
+        DragPayload::Plugin(crate::AnyPluginInfo::Clap(std::sync::Arc::new(
+            crate::clap_host::ClapPluginInfo {
+                path: "x.clap".into(),
+                plugin_id: "x".into(),
+                name: "X".into(),
+                vendor: String::new(),
+                is_instrument: false,
+            },
+        )))
+    }
+
+    #[test]
+    fn an_effect_lights_every_track_but_automation_on_both_sides() {
+        for kind in EVERY_KIND {
+            for on_lane in [false, true] {
+                let expected = (kind != TrackKind::Automation).then_some(RowDropTarget::WholeRow);
+                assert_eq!(
+                    row_drop_target(kind, &effect(), on_lane),
+                    expected,
+                    "{kind:?}, lane side {on_lane}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_automation_track_takes_only_automation_clips() {
+        let a = TrackKind::Automation;
+        assert_eq!(
+            row_drop_target(a, &DragPayload::AutomationFromLibrary(1), true),
+            Some(RowDropTarget::Lane)
+        );
+        assert_eq!(
+            row_drop_target(a, &DragPayload::AutomationFromLibrary(1), false),
+            None
+        );
+        for on_lane in [false, true] {
+            assert_eq!(
+                row_drop_target(a, &DragPayload::Wav("a.wav".into()), on_lane),
+                None
+            );
+            assert_eq!(
+                row_drop_target(a, &DragPayload::MidiFromLibrary(1), on_lane),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn clips_land_on_their_own_kind_of_lane_only() {
+        let midi = DragPayload::MidiFromLibrary(1);
+        assert_eq!(
+            row_drop_target(TrackKind::Instrument, &midi, true),
+            Some(RowDropTarget::Lane)
+        );
+        assert_eq!(row_drop_target(TrackKind::Instrument, &midi, false), None);
+        assert_eq!(row_drop_target(TrackKind::Sample, &midi, true), None);
+        let sample = DragPayload::Instance {
+            kind: ClipKind::Sample,
+            source_track_idx: 0,
+            instance_id: 1,
+            grab_offset_beats: 0.0,
+        };
+        assert_eq!(
+            row_drop_target(TrackKind::Recording, &sample, true),
+            Some(RowDropTarget::Lane)
+        );
+        assert_eq!(row_drop_target(TrackKind::Bus, &sample, true), None);
+    }
+
+    #[test]
+    fn a_browser_sample_keeps_its_lane_and_header_behaviour() {
+        let wav = DragPayload::Wav("a.wav".into());
+        assert_eq!(
+            row_drop_target(TrackKind::Sample, &wav, true),
+            Some(RowDropTarget::Lane)
+        );
+        assert_eq!(
+            row_drop_target(TrackKind::Instrument, &wav, false),
+            Some(RowDropTarget::WholeRow)
+        );
+        assert_eq!(row_drop_target(TrackKind::Bus, &wav, true), None);
+        assert_eq!(
+            row_drop_target(TrackKind::Bus, &wav, false),
+            Some(RowDropTarget::WholeRow)
+        );
+    }
+}
+
 #[cfg(test)]
 mod timeline_span_tests {
     use super::*;

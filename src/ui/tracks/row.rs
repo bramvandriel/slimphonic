@@ -1494,14 +1494,9 @@ fn draw_lane_contents(
     }
 }
 
-/// Every drop onto one track row, resolved through [`tracks_drop_zone`]:
-/// a clip (or anything else a lane accepts) dropped on the lane side, a
-/// sample/instrument/effect dropped on the header side, and a track
-/// reorder, which applies live as the drag crosses rows.
-///
-/// Both zones still do exactly what the whole row always did; the
-/// header side (`TracksDropZone::Header`) is where the next step makes
-/// dropping behave differently from the lane.
+/// Every drop onto one track row, resolved through [`tracks_drop_zone`]
+/// and [`row_drop_target`], plus a track reorder, which applies live as
+/// the drag crosses rows.
 pub(super) fn draw_row_drop_targets(
     ui: &mut egui::Ui,
     i: usize,
@@ -1525,67 +1520,60 @@ pub(super) fn draw_row_drop_targets(
         return;
     };
 
-    // The lane side: a Bus has no lane, so nothing lands there.
-    let lane_beat = match zone {
-        TracksDropZone::Lane { beat, .. } if track_kind != crate::TrackKind::Bus => Some(beat),
-        _ => None,
+    // One rule for both sides (`row_drop_target`): a clip or sample
+    // lights the lane and lands at the pointer's beat; an effect or
+    // instrument lights the whole row; an Automation track takes neither.
+    let (on_lane, lane_beat) = match zone {
+        TracksDropZone::Lane { beat, .. } => (true, beat),
+        _ => (false, 0.0),
     };
-    let dragging_accepted_here = row
+    let target = row
         .dragging
         .as_ref()
-        .is_some_and(|payload| track_accepts_clip_drop(track_kind, payload));
-    if let (Some(beat), true) = (lane_beat, dragging_accepted_here) {
-        ui.painter().rect_stroke(
-            lane_rect,
-            2.0,
-            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-        );
-        // The dragged clip's exact landing spot, computed
-        // as `move_midi_clip` will on release.
-        if let Some(len) = row.dragging_clip_len {
-            // Keep the grab point under the cursor.
-            let raw_beat = beat - row.dragging_grab_offset_beats;
-            let snapped = snap_beat(raw_beat.max(0.0), row.grid_division, row.effective_snap);
-            let x0 = row.view.beat_to_x(lane_rect, snapped);
-            let x1 = row.view.beat_to_x(lane_rect, snapped + len);
-            let preview_rect = egui::Rect::from_min_max(
-                egui::pos2(x0, lane_rect.top() + 2.0),
-                egui::pos2(x1, lane_rect.bottom() - 1.0),
-            );
-            let preview_painter = ui.painter().with_clip_rect(lane_rect);
-            preview_painter.rect_filled(
-                preview_rect,
+        .and_then(|payload| row_drop_target(track_kind, payload, on_lane));
+    match target {
+        Some(RowDropTarget::Lane) => {
+            ui.painter().rect_stroke(
+                lane_rect,
                 2.0,
-                theme::palette().midi_clip_fill.gamma_multiply(0.55),
+                egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
             );
-            preview_painter.rect_stroke(
-                preview_rect,
-                2.0,
-                egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
-            );
+            // The dragged clip's exact landing spot, computed
+            // as `move_midi_clip` will on release.
+            if let Some(len) = row.dragging_clip_len {
+                // Keep the grab point under the cursor.
+                let raw_beat = lane_beat - row.dragging_grab_offset_beats;
+                let snapped = snap_beat(raw_beat.max(0.0), row.grid_division, row.effective_snap);
+                let x0 = row.view.beat_to_x(lane_rect, snapped);
+                let x1 = row.view.beat_to_x(lane_rect, snapped + len);
+                let preview_rect = egui::Rect::from_min_max(
+                    egui::pos2(x0, lane_rect.top() + 2.0),
+                    egui::pos2(x1, lane_rect.bottom() - 1.0),
+                );
+                let preview_painter = ui.painter().with_clip_rect(lane_rect);
+                preview_painter.rect_filled(
+                    preview_rect,
+                    2.0,
+                    theme::palette().midi_clip_fill.gamma_multiply(0.55),
+                );
+                preview_painter.rect_stroke(
+                    preview_rect,
+                    2.0,
+                    egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
+                );
+            }
         }
-        if row.pointer_released {
-            row.actions.drop_target = Some((i, lane_rect));
-        }
-    }
-
-    // The header side: a sample/instrument/effect lands on the track
-    // just as it does on the lane.
-    if let TracksDropZone::Header { .. } = zone {
-        let wants_whole_row = matches!(
-            row.dragging.as_ref(),
-            Some(DragPayload::Wav(_) | DragPayload::Plugin(_))
-        );
-        if wants_whole_row {
+        Some(RowDropTarget::WholeRow) => {
             ui.painter().rect_stroke(
                 row_rect,
                 2.0,
                 egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
             );
-            if row.pointer_released {
-                row.actions.drop_target = Some((i, lane_rect));
-            }
         }
+        None => {}
+    }
+    if target.is_some() && row.pointer_released {
+        row.actions.drop_target = Some((i, lane_rect));
     }
 
     // Either side: track reordering applies live as the drag crosses rows.
