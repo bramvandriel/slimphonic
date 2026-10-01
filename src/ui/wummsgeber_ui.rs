@@ -15,8 +15,8 @@ use super::automation_ui::{
     EndPointTimes,
 };
 use super::widgets::{
-    gain_reduction_meter, knob_control_ui, pane_title, pill_button_sized, pill_width_for,
-    styled_pane, waveform_peaks_ui, KnobFormat, KnobSize, PILL_HEIGHT, PILL_SPACING,
+    gain_reduction_meter, knob_control_ui, pill_button_sized, pill_width_for, titled_pane,
+    waveform_peaks_ui, KnobFormat, KnobSize, PILL_HEIGHT, PILL_SPACING,
 };
 use crate::automation::AutomationPoint;
 use crate::{effects, name_color, parameters, theme};
@@ -129,7 +129,7 @@ fn draw_controls_row(
     ]
 }
 
-/// How a pane is sized: `styled_pane`'s own two knobs.
+/// How a pane is sized: `titled_pane`'s own two knobs.
 #[derive(Clone, Copy, Default)]
 struct PaneSize {
     min_height: f32,
@@ -650,77 +650,71 @@ fn draw_trigger_pane(
     salt: usize,
     size: PaneSize,
 ) -> egui::Rect {
-    styled_pane(ui, size.min_height, size.width, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Trigger");
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                let mut audio_mode = false;
-                if let Some(ctrl) = find(c, "Trigger Mode") {
-                    audio_mode = ctrl.value.get() >= 0.5;
-                    let width = pill_width_for(ui, &TRIGGER_LABELS);
-                    let sync = pill_button_sized(ui, TRIGGER_LABELS[0], !audio_mode, width)
-                        .on_hover_text("Duck on every Rate period, locked to the song");
-                    if sync.clicked() {
-                        parameters::apply_user_edit(ctrl, 0.0);
-                    }
-                    let audio = pill_button_sized(ui, TRIGGER_LABELS[1], audio_mode, width)
-                        .on_hover_text(
-                            "Duck on each hit in the Routing tab's sidechain source (or this \
-                             track's own input, if none is set)",
-                        );
-                    if audio.clicked() {
-                        parameters::apply_user_edit(ctrl, 1.0);
-                    }
+    titled_pane(ui, "Trigger", size.min_height, size.width, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let mut audio_mode = false;
+            if let Some(ctrl) = find(c, "Trigger Mode") {
+                audio_mode = ctrl.value.get() >= 0.5;
+                let width = pill_width_for(ui, &TRIGGER_LABELS);
+                let sync = pill_button_sized(ui, TRIGGER_LABELS[0], !audio_mode, width)
+                    .on_hover_text("Duck on every Rate period, locked to the song");
+                if sync.clicked() {
+                    parameters::apply_user_edit(ctrl, 0.0);
                 }
-                if let Some(ctrl) = find(c, "Sensitivity") {
-                    let knob = KnobSize::M.px();
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(knob, PILL_HEIGHT.max(knob)),
-                        egui::Sense::hover(),
+                let audio = pill_button_sized(ui, TRIGGER_LABELS[1], audio_mode, width)
+                    .on_hover_text(
+                        "Duck on each hit in the Routing tab's sidechain source (or this \
+                         track's own input, if none is set)",
                     );
-                    if audio_mode {
-                        let mut knob_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(rect)
-                                .layout(egui::Layout::top_down(egui::Align::Center)),
-                        );
-                        knob_control_ui(
-                            &mut knob_ui,
-                            egui::Id::new((salt, "sensitivity")),
-                            ctrl,
-                            KnobSize::M,
-                            KnobFormat::Raw {
-                                decimals: 1,
-                                suffix: " dB",
-                            },
-                        )
-                        .on_hover_text(SENSITIVITY_HINT);
-                    }
+                if audio.clicked() {
+                    parameters::apply_user_edit(ctrl, 1.0);
                 }
-            });
+            }
+            if let Some(ctrl) = find(c, "Sensitivity") {
+                let knob = KnobSize::M.px();
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(knob, PILL_HEIGHT.max(knob)),
+                    egui::Sense::hover(),
+                );
+                if audio_mode {
+                    let mut knob_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::Center)),
+                    );
+                    knob_control_ui(
+                        &mut knob_ui,
+                        egui::Id::new((salt, "sensitivity")),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                    )
+                    .on_hover_text(SENSITIVITY_HINT);
+                }
+            }
         });
     })
     .0
 }
 
 fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], size: PaneSize) -> egui::Rect {
-    styled_pane(ui, size.min_height, size.width, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Rate");
-            if let Some(ctrl) = find(c, "Rate") {
-                let current = ctrl.value.get().round() as i32;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                    for (value, label) in RATE_PILLS {
-                        let selected = current == value as i32;
-                        if pill_button_sized(ui, label, selected, RATE_PILL_WIDTH).clicked() {
-                            parameters::apply_user_edit(ctrl, value as f32);
-                        }
+    titled_pane(ui, "Rate", size.min_height, size.width, |ui| {
+        if let Some(ctrl) = find(c, "Rate") {
+            let current = ctrl.value.get().round() as i32;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                for (value, label) in RATE_PILLS {
+                    let selected = current == value as i32;
+                    if pill_button_sized(ui, label, selected, RATE_PILL_WIDTH).clicked() {
+                        parameters::apply_user_edit(ctrl, value as f32);
                     }
-                });
-            }
-        });
+                }
+            });
+        }
     })
     .0
 }
@@ -738,23 +732,20 @@ fn draw_output_pane(
     salt: usize,
     size: PaneSize,
 ) -> egui::Rect {
-    styled_pane(ui, size.min_height, size.width, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Output");
-            if let Some(ctrl) = find(c, "Mix") {
-                ui.horizontal(|ui| {
-                    ui.label("Mix");
-                    knob_control_ui(
-                        ui,
-                        egui::Id::new((salt, "mix")),
-                        ctrl,
-                        KnobSize::M,
-                        MIX_FORMAT,
-                    )
-                    .on_hover_text("How deep the curve's lowest level ducks");
-                });
-            }
-        });
+    titled_pane(ui, "Output", size.min_height, size.width, |ui| {
+        if let Some(ctrl) = find(c, "Mix") {
+            ui.horizontal(|ui| {
+                ui.label("Mix");
+                knob_control_ui(
+                    ui,
+                    egui::Id::new((salt, "mix")),
+                    ctrl,
+                    KnobSize::M,
+                    MIX_FORMAT,
+                )
+                .on_hover_text("How deep the curve's lowest level ducks");
+            });
+        }
     })
     .0
 }
@@ -1046,6 +1037,20 @@ mod pane_layout_tests {
                 preset.name
             );
         }
+    }
+
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let slot = probe_slot(probe_controls());
+        let ctx = egui::Context::default();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, &slot);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
+        assert_eq!(rules, 3);
     }
 }
 
