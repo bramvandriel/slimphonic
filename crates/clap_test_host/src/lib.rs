@@ -397,7 +397,9 @@ unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n
 
 /// The shared concurrency test. One thread runs `process` (a decaying
 /// noise input for an effect, a note every few blocks for an instrument,
-/// a `reset` now and then) for `duration`, asserting every output sample
+/// a `reset` now and then) for `duration` (and on until at least
+/// `MIN_BLOCKS` blocks and `MIN_LOADS` loads are done, whatever the CPU
+/// speed), asserting every output sample
 /// is finite. Meanwhile this thread alternates between two states — the
 /// defaults, and every parameter moved to 70 % of its range — loaded with
 /// `state_load` (or, for a plugin without `clap.state`, applied with
@@ -415,6 +417,13 @@ pub fn process_while_loading_states(
 ) {
     process_while_main_thread_runs(entry, plugin_id, is_instrument, duration, |_, _| {});
 }
+
+/// The least work [`process_while_main_thread_runs_normalized`] waits for
+/// on each thread, past its `duration`, before it counts as a real run.
+const MIN_BLOCKS: u64 = 50;
+const MIN_LOADS: u32 = 10;
+/// Only a hang trips this: the run normally ends right after `duration`.
+const HANG_GUARD: Duration = Duration::from_secs(30);
 
 /// [`process_while_loading_states`], plus `extra(plugin, round)` on the
 /// main thread every round, between the state loads: a plugin's own
@@ -482,8 +491,9 @@ pub fn process_while_main_thread_runs_normalized(
     };
 
     let stop = Arc::new(AtomicBool::new(false));
+    let blocks_done = Arc::new(AtomicU64::new(0));
     let audio = {
-        let (plugin, stop) = (plugin.clone(), stop.clone());
+        let (plugin, stop, blocks_done) = (plugin.clone(), stop.clone(), blocks_done.clone());
         let (flush_request, flush_ack) = (flush_request.clone(), flush_ack.clone());
         let (defaults, moved) = (defaults.clone(), moved.clone());
         std::thread::spawn(move || {
@@ -521,14 +531,27 @@ pub fn process_while_main_thread_runs_normalized(
                     plugin.reset();
                 }
                 blocks += 1;
+                blocks_done.store(blocks, Ordering::Relaxed);
             }
             blocks
         })
     };
 
-    let deadline = Instant::now() + duration;
+    // Run for `duration`, then on until both threads have done enough
+    // work to prove anything: on a loaded machine (a full parallel test
+    // run) a fixed window alone can end before they have.
+    let started = Instant::now();
+    let min_until = started + duration;
     let mut loads = 0u32;
-    while Instant::now() < deadline {
+    while Instant::now() < min_until
+        || blocks_done.load(Ordering::Relaxed) < MIN_BLOCKS
+        || loads < MIN_LOADS
+    {
+        assert!(
+            started.elapsed() < HANG_GUARD,
+            "no progress in {HANG_GUARD:?}: {} blocks, {loads} loads",
+            blocks_done.load(Ordering::Relaxed)
+        );
         load(loads.is_multiple_of(2));
         loads += 1;
         let _ = plugin.save();
@@ -543,7 +566,7 @@ pub fn process_while_main_thread_runs_normalized(
     let waiting_since = Instant::now();
     while flush_ack.load(Ordering::Acquire) < flush_seq {
         assert!(
-            waiting_since.elapsed() < Duration::from_secs(5),
+            waiting_since.elapsed() < HANG_GUARD,
             "the process thread never flushed the last params"
         );
         std::thread::yield_now();
@@ -553,10 +576,13 @@ pub fn process_while_main_thread_runs_normalized(
     plugin.on_main_thread();
 
     assert!(
-        blocks > 50,
+        blocks >= MIN_BLOCKS,
         "the process thread really ran ({blocks} blocks)"
     );
-    assert!(loads > 10, "the main thread really loaded ({loads} loads)");
+    assert!(
+        loads >= MIN_LOADS,
+        "the main thread really loaded ({loads} loads)"
+    );
     match &moved_state {
         Some(moved_state) => assert!(
             normalize(&plugin.save().expect("save")) == normalize(moved_state),
