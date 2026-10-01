@@ -81,6 +81,7 @@ impl SlimphonicApp {
         // Sent after the loop, once each viewport exists this frame; see
         // `AutomationLibraryClip::focus_until`.
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
+        let mut space_pressed_for: Option<u64> = None;
         for clip in &mut self.automation_library {
             if !clip.show_editor {
                 continue;
@@ -114,12 +115,21 @@ impl SlimphonicApp {
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }
+                // Its own OS window, so the main window's Space check never
+                // sees this; Space plays the song from this clip, as in the
+                // piano roll.
+                if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                    space_pressed_for = Some(clip.id);
+                }
             });
             if close_requested {
                 closed_ids.push(clip.id);
             }
         }
         self.snap_enabled = snap_enabled;
+        if let Some(id) = space_pressed_for {
+            self.toggle_song_from_automation_clip(id);
+        }
         for id in closed_ids {
             self.close_automation_editor(id);
         }

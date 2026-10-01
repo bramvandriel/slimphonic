@@ -88,12 +88,9 @@ impl SlimphonicApp {
     /// resolved track and play; falls back to `start_clip_preview` if that
     /// combination isn't placed.
     pub(crate) fn toggle_song_from_clip(&mut self, clip_id: u64) {
-        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
-        if self.playing || counting_in {
-            self.toggle_playback();
+        if self.stop_song_if_playing() {
             return;
         }
-        self.stop_clip_preview();
         let target = self
             .resolved_preview_track_id(clip_id)
             .and_then(|track_id| {
@@ -109,17 +106,44 @@ impl SlimphonicApp {
                     .map(|inst| inst.start_beat)
             });
         match target {
-            Some(start_beat) => {
-                if let Some(audio) = &self.audio {
-                    audio.seek(start_beat);
-                    self.playhead_beats = start_beat;
-                    if !self.playing {
-                        audio.set_playing(true);
-                        self.playing = true;
-                    }
-                }
-            }
+            Some(start_beat) => self.play_song_from(start_beat),
             None => self.start_clip_preview(clip_id),
+        }
+    }
+
+    /// Space in an automation clip editor: stop the song if it plays, else
+    /// play it from the clip's earliest placement on any track, or from
+    /// the song's start when it isn't placed.
+    pub(crate) fn toggle_song_from_automation_clip(&mut self, clip_id: u64) {
+        if self.stop_song_if_playing() {
+            return;
+        }
+        let start_beat = first_automation_placement(&self.tracks, clip_id).unwrap_or(0.0);
+        self.play_song_from(start_beat);
+    }
+
+    /// The Space-in-an-editor stop half: stops the song if it plays or
+    /// counts in, and says whether it did.
+    fn stop_song_if_playing(&mut self) -> bool {
+        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+        if self.playing || counting_in {
+            self.toggle_playback();
+            return true;
+        }
+        false
+    }
+
+    /// Seeks the song transport to `start_beat` and plays, ending any clip
+    /// preview first.
+    fn play_song_from(&mut self, start_beat: f32) {
+        self.stop_clip_preview();
+        if let Some(audio) = &self.audio {
+            audio.seek(start_beat);
+            self.playhead_beats = start_beat;
+            if !self.playing {
+                audio.set_playing(true);
+                self.playing = true;
+            }
         }
     }
 
@@ -234,6 +258,17 @@ pub(crate) fn step_held_piano_key<T>(
     }
 }
 
+/// Where the earliest placement of automation clip `clip_id` starts on any
+/// track's lane, if it is placed at all.
+fn first_automation_placement(tracks: &[crate::Track], clip_id: u64) -> Option<f32> {
+    tracks
+        .iter()
+        .flat_map(|t| &t.automation_instances)
+        .filter(|inst| inst.clip_id == clip_id)
+        .map(|inst| inst.start_beat)
+        .min_by(f32::total_cmp)
+}
+
 #[cfg(test)]
 mod held_piano_key_tests {
     use super::step_held_piano_key;
@@ -328,5 +363,22 @@ mod clip_preview_transport_tests {
         app.start_clip_preview(midi_id);
         assert!(!app.playing);
         assert!(app.clip_preview.is_some());
+    }
+
+    /// Space in an automation editor plays from the clip's earliest
+    /// placement on any track, or from the song's start if unplaced.
+    #[test]
+    fn an_automation_clip_plays_from_its_earliest_placement() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let a = app.add_automation_track();
+        let b = app.add_automation_track();
+        let placed = app.create_automation_clip(4.0);
+        let unplaced = app.create_automation_clip(4.0);
+        app.create_automation_instance(a, placed, 12.0);
+        app.create_automation_instance(b, placed, 6.0);
+        app.create_automation_instance(a, placed, 20.0);
+        assert_eq!(first_automation_placement(&app.tracks, placed), Some(6.0));
+        assert_eq!(first_automation_placement(&app.tracks, unplaced), None);
     }
 }
