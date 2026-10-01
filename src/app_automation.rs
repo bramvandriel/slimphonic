@@ -53,19 +53,24 @@ impl SlimphonicApp {
         }
     }
 
-    /// Clicking empty automation-lane space: a one-bar clip, placed there
-    /// and opened. One gesture, since an automation clip is never "empty".
+    /// Double-clicking empty automation-lane space: a one-bar clip, placed
+    /// there and opened, as one undo step. Closing that first editor without
+    /// touching the curve or the name takes it away again
+    /// (`close_automation_editor`).
     pub(crate) fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
+        self.push_app_undo();
         let length_beats = self.time_sig_num.max(1) as f32;
         let clip_id = self.create_automation_clip(length_beats);
         // A flat line at the track's first target's current value, so
         // placing the clip changes nothing until the curve is edited.
-        if let Some(percent) = self.first_target_percent(track_idx) {
-            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+        let percent = self.first_target_percent(track_idx);
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            if let Some(percent) = percent {
                 for p in &mut clip.points {
                     p.value = percent;
                 }
             }
+            clip.discard_if_closed_untouched = Some(automation::UntouchedClip::of(clip));
         }
         self.create_automation_instance(track_idx, clip_id, start_beat);
     }
@@ -162,6 +167,12 @@ impl SlimphonicApp {
     /// as one undo step (like `delete_midi_clip`, no confirmation).
     pub(crate) fn delete_automation_clip(&mut self, clip_id: u64) {
         self.push_app_undo();
+        self.remove_automation_clip_everywhere(clip_id);
+    }
+
+    /// Removes the library clip, every placement of it and every reference
+    /// to it; no undo entry.
+    fn remove_automation_clip_everywhere(&mut self, clip_id: u64) {
         self.automation_library.retain(|c| c.id != clip_id);
         for track in &mut self.tracks {
             track
@@ -184,12 +195,52 @@ impl SlimphonicApp {
         }
     }
 
-    /// Closes a library automation clip's editor; never discards the clip
-    /// (it always has at least two points).
+    /// Closes a library automation clip's editor. A clip made by
+    /// double-clicking a lane whose first editor closes with the curve and
+    /// name untouched, still placed just that once, is discarded with its
+    /// placement and the undo step that made it, like an empty new MIDI
+    /// clip; any later close keeps it.
     pub(crate) fn close_automation_editor(&mut self, clip_id: u64) {
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.show_editor = false;
+        let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) else {
+            return;
+        };
+        clip.show_editor = false;
+        let untouched = clip
+            .discard_if_closed_untouched
+            .take()
+            .is_some_and(|made| made.matches(clip));
+        if !untouched || self.automation_placement_count(clip_id) > 1 {
+            return;
         }
+        self.remove_automation_clip_everywhere(clip_id);
+        // Every checkpoint since the clip was made holds it, so one without
+        // it on top is the one its creation pushed.
+        if self
+            .app_undo_stack
+            .last()
+            .is_some_and(|snapshot| !snapshot.has_automation_clip(clip_id))
+        {
+            self.app_undo_stack.pop();
+        }
+    }
+
+    /// How many times `clip_id` is placed, on Automation tracks and in MIDI
+    /// clips' own lanes.
+    fn automation_placement_count(&self, clip_id: u64) -> usize {
+        let on_tracks = self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.automation_instances)
+            .filter(|inst| inst.clip_id == clip_id)
+            .count();
+        let in_midi_clips = self
+            .midi_library
+            .iter()
+            .flat_map(|c| &c.automation_lanes)
+            .flat_map(|lane| &lane.instances)
+            .filter(|inst| inst.clip_id == clip_id)
+            .count();
+        on_tracks + in_midi_clips
     }
 
     /// Flattens every automation track's placements into
@@ -581,6 +632,104 @@ mod delete_automation_clip_tests {
         assert_eq!(app.automation_library.len(), library_len);
         assert_eq!(count(&app, gone), 2, "one undo per delete restores it");
         assert_eq!(count(&app, lane_clip), 1);
+    }
+}
+
+/// Q5: a clip made by double-clicking an Automation track's lane goes
+/// away again if its editor is closed untouched.
+#[cfg(test)]
+mod untouched_new_clip_tests {
+    use super::*;
+
+    /// An app with one Automation track and a clip just double-clicked
+    /// onto its lane: `(app, track_idx, clip_id, undo depth before)`.
+    fn with_new_clip() -> (SlimphonicApp, usize, u64, usize) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_automation_track();
+        let undo_depth = app.app_undo_stack.len();
+        app.add_automation_clip_at(idx, 4.0);
+        let clip_id = app.tracks[idx].automation_instances[0].clip_id;
+        assert!(
+            app.automation_library
+                .iter()
+                .any(|c| c.id == clip_id && c.show_editor),
+            "the new clip's editor opens"
+        );
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        (app, idx, clip_id, undo_depth)
+    }
+
+    fn clip(app: &mut SlimphonicApp, clip_id: u64) -> &mut automation::AutomationLibraryClip {
+        app.automation_library
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .expect("the clip is still there")
+    }
+
+    #[test]
+    fn closing_it_untouched_removes_the_clip_and_its_undo_step_but_keeps_the_track() {
+        let (mut app, idx, clip_id, undo_depth) = with_new_clip();
+        app.close_automation_editor(clip_id);
+        assert!(app.automation_library.iter().all(|c| c.id != clip_id));
+        assert!(app.tracks[idx].automation_instances.is_empty());
+        assert_eq!(
+            app.tracks[idx].kind,
+            TrackKind::Automation,
+            "the track stays"
+        );
+        assert_eq!(app.app_undo_stack.len(), undo_depth, "no undo step left");
+    }
+
+    #[test]
+    fn a_changed_curve_keeps_it() {
+        let (mut app, idx, clip_id, _) = with_new_clip();
+        clip(&mut app, clip_id).points[1].value = 75.0;
+        app.close_automation_editor(clip_id);
+        assert!(app.automation_library.iter().any(|c| c.id == clip_id));
+        assert_eq!(app.tracks[idx].automation_instances.len(), 1);
+    }
+
+    #[test]
+    fn a_new_name_keeps_it() {
+        let (mut app, idx, clip_id, _) = with_new_clip();
+        clip(&mut app, clip_id).name = "Filter sweep".into();
+        app.close_automation_editor(clip_id);
+        assert!(app.automation_library.iter().any(|c| c.id == clip_id));
+        assert_eq!(app.tracks[idx].automation_instances.len(), 1);
+    }
+
+    /// A lane edit while the editor is open changes the curve too, and its
+    /// own undo step stays.
+    #[test]
+    fn a_point_added_on_the_lane_keeps_it() {
+        let (mut app, _, clip_id, undo_depth) = with_new_clip();
+        app.insert_automation_point(clip_id, 2.0, 80.0);
+        app.close_automation_editor(clip_id);
+        assert!(app.automation_library.iter().any(|c| c.id == clip_id));
+        assert!(app.app_undo_stack.len() > undo_depth);
+    }
+
+    /// Only the first editor counts: a kept clip reopened and closed
+    /// untouched stays.
+    #[test]
+    fn a_later_close_never_discards_it() {
+        let (mut app, _, clip_id, _) = with_new_clip();
+        clip(&mut app, clip_id).name = "Kept".into();
+        app.close_automation_editor(clip_id);
+        clip(&mut app, clip_id).name = "Automation 1".into();
+        let now = app.ui_time;
+        clip(&mut app, clip_id).open_editor(now);
+        app.close_automation_editor(clip_id);
+        assert!(app.automation_library.iter().any(|c| c.id == clip_id));
+    }
+
+    /// Stamped elsewhere with the clip cursor before closing: it is in use.
+    #[test]
+    fn a_clip_placed_again_is_kept() {
+        let (mut app, idx, clip_id, _) = with_new_clip();
+        app.create_automation_instance(idx, clip_id, 12.0);
+        app.close_automation_editor(clip_id);
+        assert_eq!(app.tracks[idx].automation_instances.len(), 2);
     }
 }
 

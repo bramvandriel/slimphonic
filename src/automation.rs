@@ -88,6 +88,37 @@ pub(crate) struct AutomationLibraryClip {
     /// The user's "Change color" pick; `None` = derived from the name.
     /// Every placement follows it.
     pub color_override: Option<eframe::egui::Color32>,
+    /// A clip just made by double-clicking an Automation track's lane, as
+    /// it was made: closing its first editor with the curve and name still
+    /// like this discards it, as an empty new MIDI clip is
+    /// (`close_automation_editor`). `None` for every other clip.
+    pub discard_if_closed_untouched: Option<UntouchedClip>,
+}
+
+/// What a new automation clip looked like when it was made (see
+/// `AutomationLibraryClip::discard_if_closed_untouched`).
+#[derive(Clone)]
+pub(crate) struct UntouchedClip {
+    name: String,
+    points: Vec<AutomationPoint>,
+    length_beats: f32,
+}
+
+impl UntouchedClip {
+    pub fn of(clip: &AutomationLibraryClip) -> Self {
+        Self {
+            name: clip.name.clone(),
+            points: clip.points.clone(),
+            length_beats: clip.length_beats,
+        }
+    }
+
+    /// Whether `clip`'s curve and name are still exactly as made.
+    pub fn matches(&self, clip: &AutomationLibraryClip) -> bool {
+        self.name == clip.name
+            && self.points == clip.points
+            && self.length_beats == clip.length_beats
+    }
 }
 
 impl AutomationLibraryClip {
@@ -137,6 +168,7 @@ impl AutomationLibraryClip {
             history: crate::edit_history::EditHistory::new(),
             focus_until: None,
             color_override: None,
+            discard_if_closed_untouched: None,
         }
     }
 }

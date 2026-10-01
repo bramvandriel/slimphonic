@@ -395,6 +395,7 @@ impl SlimphonicApp {
                     grid_seeded: false,
                     history: crate::edit_history::EditHistory::new(),
                     focus_until: None,
+                    discard_if_closed_untouched: None,
                 });
         }
         self.next_automation_clip_id = max_automation_clip_id;

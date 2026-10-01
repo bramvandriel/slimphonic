@@ -125,6 +125,14 @@ enum SlotSnap {
     },
 }
 
+impl AppSnapshot {
+    /// Whether the library automation clip `clip_id` existed at this
+    /// checkpoint.
+    pub(crate) fn has_automation_clip(&self, clip_id: u64) -> bool {
+        self.automation_library.iter().any(|c| c.id == clip_id)
+    }
+}
+
 impl SlimphonicApp {
     /// Every track's structural state, restorable.
     pub(crate) fn snapshot_tracks(&self) -> AppSnapshot {
