@@ -175,9 +175,9 @@ impl TracksLayoutProbe {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TracksRow {
     Track(usize),
-    /// The "+ Add track" row right after the last track. Its lane side
-    /// reaches on down to `lanes_bottom`, the top of the pane's footer, so
-    /// all the empty space below the tracks is one drop zone.
+    /// The "+ Add track" row right after the last track. Both its sides
+    /// reach on down to `lanes_bottom`, the top of the pane's footer, so
+    /// the empty space below the tracks is one drop zone on each side.
     BelowTracks {
         lanes_bottom: f32,
     },
@@ -194,8 +194,9 @@ pub(crate) enum TracksDropZone {
     Header { track_idx: usize },
     /// Right of it: the track's lane, at `beat` on the song timeline.
     Lane { track_idx: usize, beat: f32 },
-    /// The "+ Add track" button's side of the row below the last track.
-    AddTrackHeader,
+    /// The empty headers below the last track: the "+ Add track" row's
+    /// header side and everything under it.
+    EmptyHeaders,
     /// The empty lanes below the last track (the add row's lane side and
     /// everything under it), at `beat` on the song timeline.
     EmptyLanes { beat: f32 },
@@ -206,8 +207,8 @@ pub(crate) enum TracksDropZone {
 /// `Rect::contains`); the split itself counts as the lane side, as the
 /// lane rect's own left edge does. `timeline` is any rect with the lanes'
 /// x-range (a lane or the ruler), for the beat under the pointer. Below
-/// the tracks, `row_rect` is the add row, whose header side reaches the
-/// split and whose lane side is [`below_tracks_lanes_rect`].
+/// the tracks, `row_rect` is the add row, whose sides are
+/// [`below_tracks_headers_rect`] and [`below_tracks_lanes_rect`].
 pub(crate) fn tracks_drop_zone(
     pos: egui::Pos2,
     row: TracksRow,
@@ -222,9 +223,8 @@ pub(crate) fn tracks_drop_zone(
         TracksRow::BelowTracks { lanes_bottom } if lane_side => {
             below_tracks_lanes_rect(row_rect, header_split_x, timeline.right(), lanes_bottom)
         }
-        // The add row's own frame ends at its button.
-        TracksRow::BelowTracks { .. } => {
-            egui::Rect::from_x_y_ranges(row_rect.left()..=header_split_x, row_rect.y_range())
+        TracksRow::BelowTracks { lanes_bottom } => {
+            below_tracks_headers_rect(row_rect, header_split_x, lanes_bottom)
         }
     };
     if !hit_rect.contains(pos) {
@@ -237,7 +237,7 @@ pub(crate) fn tracks_drop_zone(
             track_idx,
             beat: beat(),
         },
-        (TracksRow::BelowTracks { .. }, false) => TracksDropZone::AddTrackHeader,
+        (TracksRow::BelowTracks { .. }, false) => TracksDropZone::EmptyHeaders,
         (TracksRow::BelowTracks { .. }, true) => TracksDropZone::EmptyLanes { beat: beat() },
     })
 }
@@ -254,6 +254,19 @@ pub(crate) fn below_tracks_lanes_rect(
     egui::Rect::from_min_max(
         egui::pos2(header_split_x, add_row.top()),
         egui::pos2(lanes_right, lanes_bottom.max(add_row.bottom())),
+    )
+}
+
+/// The empty-headers drop zone, the empty lanes' mirror image: from the
+/// add row's left edge to the split, same vertical extent.
+pub(crate) fn below_tracks_headers_rect(
+    add_row: egui::Rect,
+    header_split_x: f32,
+    lanes_bottom: f32,
+) -> egui::Rect {
+    egui::Rect::from_min_max(
+        add_row.left_top(),
+        egui::pos2(header_split_x, lanes_bottom.max(add_row.bottom())),
     )
 }
 
@@ -276,8 +289,8 @@ pub(crate) enum NewTrackDrop {
 }
 
 /// What dropping `payload` on one of the two zones below the last track
-/// does; `None` means the zone neither lights up nor accepts it. The "+
-/// Add track" side takes only what loads onto a new track (an instrument,
+/// does; `None` means the zone neither lights up nor accepts it. The
+/// empty headers take only what loads onto a new track (an instrument,
 /// a sample for a Sampler); the empty lanes also take a library clip,
 /// placed on a new track of its kind, and a clip already placed on a
 /// track, moved (or, Ctrl-dragged, copied) onto one. An effect needs an
@@ -288,7 +301,7 @@ pub(crate) fn below_tracks_drop(
     payload: &DragPayload,
 ) -> Option<NewTrackDrop> {
     let lanes = match zone {
-        TracksDropZone::AddTrackHeader => false,
+        TracksDropZone::EmptyHeaders => false,
         TracksDropZone::EmptyLanes { .. } => true,
         TracksDropZone::Header { .. } | TracksDropZone::Lane { .. } => return None,
     };
@@ -322,17 +335,72 @@ struct BelowTracksLayout {
 
 /// The hint drawn in the empty lanes below the last track.
 const EMPTY_LANES_HINT: &str = "Drop instruments, samples or clips here";
+/// The hint drawn in the empty headers below the "+ Add track" button
+/// (see [`below_tracks_drop`] for why it lists less).
+const EMPTY_HEADERS_HINT: &str = "Drop instruments or samples here";
 
-/// The hint's rect when it fits inside `zone` with some margin, `None`
-/// when there is no room for it.
-fn empty_lanes_hint_rect(zone: egui::Rect, text_size: egui::Vec2) -> Option<egui::Rect> {
-    const MARGIN: f32 = 8.0;
-    let fits = zone.width() >= text_size.x + 2.0 * MARGIN && zone.height() >= text_size.y + MARGIN;
+/// Space kept around a drop hint inside its zone.
+const DROP_HINT_MARGIN: f32 = 8.0;
+
+/// A drop hint's rect, centred in `zone`, when it fits there with some
+/// margin; `None` when there is no room for it.
+fn drop_hint_rect(zone: egui::Rect, text_size: egui::Vec2) -> Option<egui::Rect> {
+    let fits = zone.width() >= text_size.x + 2.0 * DROP_HINT_MARGIN
+        && zone.height() >= text_size.y + DROP_HINT_MARGIN;
     fits.then(|| egui::Rect::from_center_size(zone.center(), text_size))
 }
 
-/// The "+ Add track" side and the empty lanes below the last track: the
-/// lanes' hint text (always, when it fits), the highlight of whichever
+/// The empty headers' hint rect: centred in the part of `zone` below the
+/// add row, so it never covers the "+ Add track" button.
+fn empty_headers_hint_rect(
+    zone: egui::Rect,
+    add_row: egui::Rect,
+    text_size: egui::Vec2,
+) -> Option<egui::Rect> {
+    let below_button = egui::Rect::from_x_y_ranges(
+        zone.x_range(),
+        zone.top().max(add_row.bottom())..=zone.bottom(),
+    );
+    drop_hint_rect(below_button, text_size)
+}
+
+/// A drop hint's text: lines centred, wrapped at `wrap_width`.
+fn drop_hint_job(
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    wrap_width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, wrap_width);
+    job.halign = egui::Align::Center;
+    job
+}
+
+/// Paints `text` as a dim drop hint, its lines centred and wrapped at
+/// `wrap_width`, wherever `place` puts its rect.
+fn draw_drop_hint(
+    ui: &egui::Ui,
+    wrap_width: f32,
+    text: &str,
+    place: impl FnOnce(egui::Vec2) -> Option<egui::Rect>,
+) {
+    let color = ui.visuals().weak_text_color();
+    let job = drop_hint_job(
+        text,
+        egui::TextStyle::Body.resolve(ui.style()),
+        color,
+        wrap_width,
+    );
+    let galley = ui.painter().layout_job(job);
+    if let Some(rect) = place(galley.size()) {
+        // A centred galley's rect does not start at its origin.
+        let origin = rect.min - galley.rect.min.to_vec2();
+        ui.painter().galley(origin, galley, color);
+    }
+}
+
+/// The empty headers and the empty lanes below the last track: each
+/// side's hint text (always, when it fits), the highlight of whichever
 /// zone a droppable payload hovers, and the drop itself.
 fn draw_below_tracks_drop_zones(
     ui: &egui::Ui,
@@ -352,19 +420,20 @@ fn draw_below_tracks_drop_zones(
     let lanes_bottom = visible.bottom();
     let lanes =
         below_tracks_lanes_rect(add_row, split_x, ruler.right(), lanes_bottom).intersect(visible);
-    let header =
-        egui::Rect::from_x_y_ranges(add_row.left()..=split_x, add_row.y_range()).intersect(visible);
+    let header = below_tracks_headers_rect(add_row, split_x, lanes_bottom).intersect(visible);
 
     if lanes.is_positive() {
-        let galley = ui.painter().layout_no_wrap(
-            EMPTY_LANES_HINT.to_string(),
-            egui::TextStyle::Body.resolve(ui.style()),
-            ui.visuals().weak_text_color(),
-        );
-        if let Some(rect) = empty_lanes_hint_rect(lanes, galley.size()) {
-            ui.painter()
-                .galley(rect.min, galley, ui.visuals().weak_text_color());
-        }
+        // The lanes are wide: one line, or none.
+        draw_drop_hint(ui, f32::INFINITY, EMPTY_LANES_HINT, |size| {
+            drop_hint_rect(lanes, size)
+        });
+    }
+    if header.is_positive() {
+        // The header column is narrow: wrap to it, inside the margins.
+        let wrap_width = (header.width() - 2.0 * DROP_HINT_MARGIN).max(0.0);
+        draw_drop_hint(ui, wrap_width, EMPTY_HEADERS_HINT, |size| {
+            empty_headers_hint_rect(header, add_row, size)
+        });
     }
 
     let (Some(payload), Some(pos)) = (dragging, pointer_pos) else {
@@ -3987,8 +4056,8 @@ mod central_panel_smoke_tests {
 
     /// On the real layout, each zone is exactly what the drop sites used
     /// to test: the lane side is the lane rect, the header side the rest
-    /// of the row, the add slot its own row (with the empty lanes cut off
-    /// at its bottom), and nothing between rows.
+    /// of the row, nothing between rows, and below the tracks both sides
+    /// reach from the add row's top down to the footer.
     #[test]
     fn the_zones_match_the_old_row_and_lane_hit_tests() {
         let (mut app, path) = populated_app();
@@ -4024,23 +4093,29 @@ mod central_panel_smoke_tests {
                         Some(other) => panic!("a track row gave {other:?}"),
                     }
                 }
-                let add = tracks_drop_zone(
+                let below = tracks_drop_zone(
                     pos,
                     TracksRow::BelowTracks {
-                        lanes_bottom: probe.add_slot.bottom(),
+                        lanes_bottom: probe.footer.top(),
                     },
                     probe.add_slot,
                     probe.split_x,
                     view,
                     probe.ruler,
                 );
-                // The add row's header side reaches the split, its lane
-                // side the ruler's (the lanes') right edge.
-                let add_row = egui::Rect::from_x_y_ranges(
+                // From the add row's left edge to the ruler's (the lanes')
+                // right edge, split at the separator.
+                let area = egui::Rect::from_x_y_ranges(
                     probe.add_slot.left()..=probe.ruler.right(),
-                    probe.add_slot.y_range(),
+                    probe.add_slot.top()..=probe.footer.top(),
                 );
-                assert_eq!(add.is_some(), add_row.contains(pos));
+                assert_eq!(below.is_some(), area.contains(pos), "{pos:?}");
+                match below {
+                    Some(TracksDropZone::EmptyHeaders) => assert!(pos.x < probe.split_x),
+                    Some(TracksDropZone::EmptyLanes { .. }) => assert!(pos.x >= probe.split_x),
+                    Some(other) => panic!("below the tracks gave {other:?}"),
+                    None => {}
+                }
             }
         }
         assert!(sides.0 > 0 && sides.1 > 0, "both sides were hit: {sides:?}");
@@ -4092,15 +4167,15 @@ mod central_panel_smoke_tests {
                 is_instrument: false,
             },
         )));
-        release_drag_at(&mut app, &ctx, effect, below);
+        release_drag_at(&mut app, &ctx, effect.clone(), below);
         let header = egui::pos2(probe.add_slot.left() + 5.0, probe.add_slot.center().y);
-        release_drag_at(
-            &mut app,
-            &ctx,
-            DragPayload::AutomationFromLibrary(clip_id),
-            header,
-        );
-        assert_eq!(app.tracks.len(), 1, "neither drop created a track");
+        let below_header = egui::pos2(probe.add_slot.left() + 5.0, below.y);
+        for pos in [header, below_header] {
+            let clip = DragPayload::AutomationFromLibrary(clip_id);
+            release_drag_at(&mut app, &ctx, clip, pos);
+            release_drag_at(&mut app, &ctx, effect.clone(), pos);
+        }
+        assert_eq!(app.tracks.len(), 1, "no drop created a track");
 
         release_drag_at(
             &mut app,
@@ -4115,8 +4190,52 @@ mod central_panel_smoke_tests {
         assert_eq!(track.automation_instances[0].start_beat, 4.0);
     }
 
+    /// On the real layout, with room below the last track, the empty
+    /// headers' hint shows, inside its zone, clear of the "+ Add track"
+    /// row.
+    #[test]
+    fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let zone = below_tracks_headers_rect(probe.add_slot, probe.split_x, probe.footer.top());
+        let font = egui::TextStyle::Body.resolve(&ctx.style());
+        let wrap = zone.width() - 2.0 * DROP_HINT_MARGIN;
+        let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
+        let size = ctx.fonts(|f| f.layout_job(job)).size();
+        let rect = empty_headers_hint_rect(zone, probe.add_slot, size).expect("it fits");
+        assert!(zone.contains_rect(rect));
+        assert!(rect.top() >= probe.add_slot.bottom());
+        assert!(rect.right() <= probe.split_x - DROP_HINT_MARGIN);
+    }
+
+    /// Through the real layout: a sample released well below the "+ Add
+    /// track" button, left of the separator, makes a new Instrument track
+    /// whose Sampler holds it.
+    #[test]
+    fn a_sample_released_below_the_add_button_makes_a_sampler_track() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let pos = egui::pos2(
+            (probe.add_slot.left() + probe.split_x) / 2.0,
+            probe.add_slot.bottom() + 150.0,
+        );
+        assert!(pos.y < probe.footer.top());
+        let path = temp_wav("below_add_button", 44100, 4410);
+        release_drag_at(&mut app, &ctx, DragPayload::Wav(path.clone()), pos);
+        assert_eq!(app.tracks.len(), 2);
+        let track = &app.tracks[1];
+        assert_eq!(track.kind, crate::TrackKind::Instrument);
+        assert!(matches!(track.slot, crate::InstrumentSlot::Clap(_)));
+        assert!(track.sample_instances.is_empty(), "nothing on the lane");
+        let _ = std::fs::remove_file(path);
+    }
+
     /// Through the real layout: a placed MIDI clip released on the "+ Add
-    /// track" side stays where it was; released in the empty lanes it
+    /// track" side (on its row or below it) stays where it was; released in the empty lanes it
     /// moves to a new, empty Instrument track at the snapped beat, as one
     /// undo step.
     #[test]
@@ -4140,8 +4259,11 @@ mod central_panel_smoke_tests {
         let undo_depth = app.app_undo_stack.len();
 
         let header = egui::pos2(probe.add_slot.left() + 5.0, probe.add_slot.center().y);
-        release_drag_at(&mut app, &ctx, payload.clone(), header);
-        assert_eq!(app.tracks.len(), 1, "the add side takes no clip");
+        let below_header = egui::pos2(header.x, probe.add_slot.bottom() + 100.0);
+        for pos in [header, below_header] {
+            release_drag_at(&mut app, &ctx, payload.clone(), pos);
+        }
+        assert_eq!(app.tracks.len(), 1, "the header side takes no clip");
         assert_eq!(app.tracks[source].midi_instances.len(), 1);
         assert_eq!(app.app_undo_stack.len(), undo_depth);
 
@@ -4276,19 +4398,22 @@ mod tracks_drop_zone_tests {
     }
 
     #[test]
-    fn below_the_last_track_the_add_button_and_the_empty_lanes_split_at_the_separator() {
+    fn below_the_last_track_the_empty_headers_and_lanes_split_at_the_separator() {
         let (_, add) = rows();
         let y = add.center().y;
         assert_eq!(
             classify(egui::pos2(50.0, y)),
-            [TracksDropZone::AddTrackHeader]
+            [TracksDropZone::EmptyHeaders]
+        );
+        assert_eq!(
+            classify(egui::pos2(SPLIT - 0.5, y)),
+            [TracksDropZone::EmptyHeaders]
         );
         assert_eq!(
             classify(egui::pos2(SPLIT, y)),
             [TracksDropZone::EmptyLanes { beat: 0.0 }]
         );
-        // The empty lanes reach on down to the footer; the header side
-        // stops at the add row.
+        // Both sides reach on down to the footer.
         let below = add.bottom() + 20.0;
         let x = view().beat_to_x(lane_of(add), 6.0);
         let beat = view().x_to_beat(lane_of(add), x);
@@ -4301,7 +4426,15 @@ mod tracks_drop_zone_tests {
             [TracksDropZone::EmptyLanes { beat }]
         );
         assert!(classify(egui::pos2(x, LANES_BOTTOM + 1.0)).is_empty());
-        assert!(classify(egui::pos2(50.0, below)).is_empty());
+        for pos in [
+            egui::pos2(50.0, below),
+            egui::pos2(add.left(), LANES_BOTTOM),
+            egui::pos2(SPLIT - 0.5, LANES_BOTTOM),
+        ] {
+            assert_eq!(classify(pos), [TracksDropZone::EmptyHeaders], "{pos:?}");
+        }
+        assert!(classify(egui::pos2(50.0, LANES_BOTTOM + 1.0)).is_empty());
+        assert!(classify(egui::pos2(add.left() - 1.0, below)).is_empty());
         // Past the pane's right edge, and in the gap between two rows:
         // nothing.
         assert!(classify(egui::pos2(add.right() + 1.0, below)).is_empty());
@@ -4315,24 +4448,79 @@ mod tracks_drop_zone_tests {
     /// With the pane full of tracks the footer sits right under the add
     /// row: the empty lanes are just its lane side, never shorter.
     #[test]
-    fn the_empty_lanes_are_never_shorter_than_the_add_row() {
+    fn the_empty_zones_are_never_shorter_than_the_add_row() {
         let (_, add) = rows();
         let lanes = below_tracks_lanes_rect(add, SPLIT, add.right(), add.top() + 2.0);
         assert_eq!(lanes, lane_of(add));
+        let headers = below_tracks_headers_rect(add, SPLIT, add.top() + 2.0);
+        assert_eq!(
+            headers,
+            egui::Rect::from_x_y_ranges(add.left()..=SPLIT, add.y_range())
+        );
+    }
+
+    /// The two zones mirror each other across the split.
+    #[test]
+    fn the_empty_headers_mirror_the_empty_lanes() {
+        let (_, add) = rows();
+        let lanes = below_tracks_lanes_rect(add, SPLIT, add.right(), LANES_BOTTOM);
+        let headers = below_tracks_headers_rect(add, SPLIT, LANES_BOTTOM);
+        assert_eq!(headers.y_range(), lanes.y_range());
+        assert_eq!((headers.left(), headers.right()), (add.left(), SPLIT));
+        assert_eq!(lanes.left(), SPLIT);
     }
 
     #[test]
     fn the_hint_shows_centred_only_where_it_fits() {
         let zone = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(400.0, 200.0));
         let text = egui::vec2(250.0, 14.0);
-        let rect = empty_lanes_hint_rect(zone, text).expect("room enough");
+        let rect = drop_hint_rect(zone, text).expect("room enough");
         assert_eq!(rect.center(), zone.center());
         assert_eq!(rect.size(), text);
         // Too narrow, or too short: no hint.
         let narrow = egui::Rect::from_min_size(zone.min, egui::vec2(255.0, 200.0));
-        assert_eq!(empty_lanes_hint_rect(narrow, text), None);
+        assert_eq!(drop_hint_rect(narrow, text), None);
         let short = egui::Rect::from_min_size(zone.min, egui::vec2(400.0, 15.0));
-        assert_eq!(empty_lanes_hint_rect(short, text), None);
+        assert_eq!(drop_hint_rect(short, text), None);
+    }
+
+    /// The empty headers' hint sits centred under the "+ Add track"
+    /// button, never on it, and only where it fits.
+    #[test]
+    fn the_headers_hint_sits_centred_below_the_add_button() {
+        let (_, add) = rows();
+        let zone = below_tracks_headers_rect(add, SPLIT, LANES_BOTTOM);
+        let text = egui::vec2(150.0, 34.0);
+        let rect = empty_headers_hint_rect(zone, add, text).expect("room enough");
+        assert!(rect.top() >= add.bottom(), "clear of the button");
+        assert_eq!(rect.center().x, zone.center().x);
+        assert_eq!(rect.center().y, (add.bottom() + zone.bottom()) / 2.0);
+        assert_eq!(rect.size(), text);
+        // Only the add row's height below it: no room.
+        let full = below_tracks_headers_rect(add, SPLIT, add.bottom() + 20.0);
+        assert_eq!(empty_headers_hint_rect(full, add, text), None);
+        // Wider than the column less its margins: no hint.
+        let wide = egui::vec2(zone.width() - 2.0 * DROP_HINT_MARGIN + 1.0, 14.0);
+        assert_eq!(empty_headers_hint_rect(zone, add, wide), None);
+        // The add row scrolled out above the zone: centred in all of it.
+        let scrolled = egui::Rect::from_x_y_ranges(zone.x_range(), 300.0..=LANES_BOTTOM);
+        let rect = empty_headers_hint_rect(scrolled, add, text).expect("room enough");
+        assert_eq!(rect.center(), scrolled.center());
+    }
+
+    /// The real text wraps to fit the real header column (no word wider
+    /// than it), and its lines are centred.
+    #[test]
+    fn the_headers_hint_wraps_to_the_header_column() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = egui::TextStyle::Body.resolve(&ctx.style());
+        let wrap = SPLIT - 10.0 - 2.0 * DROP_HINT_MARGIN;
+        let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        assert!(galley.size().x <= wrap, "{:?}", galley.size());
+        let zone = below_tracks_headers_rect(rows().1, SPLIT, LANES_BOTTOM);
+        assert!(drop_hint_rect(zone, galley.size()).is_some());
     }
 
     fn plugin(is_instrument: bool) -> DragPayload {
@@ -4351,7 +4539,7 @@ mod tracks_drop_zone_tests {
     #[test]
     fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
         use NewTrackDrop as N;
-        let header = TracksDropZone::AddTrackHeader;
+        let header = TracksDropZone::EmptyHeaders;
         let lanes = TracksDropZone::EmptyLanes { beat: 3.0 };
         let wav = DragPayload::Wav("a.wav".into());
         let midi = DragPayload::MidiFromLibrary(1);

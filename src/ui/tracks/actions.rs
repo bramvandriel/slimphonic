@@ -637,7 +637,7 @@ mod drop_below_tracks_tests {
     }
 
     #[test]
-    fn a_sample_on_the_add_button_makes_an_instrument_track_whose_sampler_holds_it() {
+    fn a_sample_on_the_empty_headers_makes_an_instrument_track_whose_sampler_holds_it() {
         let path = temp_wav("below_tracks_header", 44100, 4410);
         let mut app = app();
         let idx = drop_as_one_step(
