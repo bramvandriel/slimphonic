@@ -198,8 +198,8 @@ impl SlimphonicApp {
     /// Closes a library automation clip's editor. A clip made by
     /// double-clicking a lane whose first editor closes with the curve and
     /// name untouched, still placed just that once, is discarded with its
-    /// placement and the undo step that made it, like an empty new MIDI
-    /// clip; any later close keeps it.
+    /// placement and the undo step that made it (`forget_discarded_clip`),
+    /// like an empty new MIDI clip; any later close keeps it.
     pub(crate) fn close_automation_editor(&mut self, clip_id: u64) {
         let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) else {
             return;
@@ -213,15 +213,7 @@ impl SlimphonicApp {
             return;
         }
         self.remove_automation_clip_everywhere(clip_id);
-        // Every checkpoint since the clip was made holds it, so one without
-        // it on top is the one its creation pushed.
-        if self
-            .app_undo_stack
-            .last()
-            .is_some_and(|snapshot| !snapshot.has_automation_clip(clip_id))
-        {
-            self.app_undo_stack.pop();
-        }
+        self.forget_discarded_clip(crate::ClipRef::Automation(clip_id));
     }
 
     /// How many times `clip_id` is placed, on Automation tracks and in MIDI

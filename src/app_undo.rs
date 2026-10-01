@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::{
-    audio, automation, midi_clip, parameters, AudioInputBinding, AutomationClipInstance,
+    audio, automation, midi_clip, parameters, AudioInputBinding, AutomationClipInstance, ClipRef,
     InstrumentSlot, MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip,
     SlimphonicApp, Track, TrackKind,
 };
@@ -126,10 +126,42 @@ enum SlotSnap {
 }
 
 impl AppSnapshot {
-    /// Whether the library automation clip `clip_id` existed at this
-    /// checkpoint.
-    pub(crate) fn has_automation_clip(&self, clip_id: u64) -> bool {
-        self.automation_library.iter().any(|c| c.id == clip_id)
+    /// Whether the library clip `clip` existed at this checkpoint.
+    fn has_clip(&self, clip: ClipRef) -> bool {
+        match clip {
+            ClipRef::Midi(id) => self.midi_library.iter().any(|c| c.id == id),
+            ClipRef::Sample(id) => self.sample_library.iter().any(|c| c.id == id),
+            ClipRef::Automation(id) => self.automation_library.iter().any(|c| c.id == id),
+        }
+    }
+
+    /// Removes the library clip `clip` and every placement of it.
+    fn forget_clip(&mut self, clip: ClipRef) {
+        match clip {
+            ClipRef::Midi(id) => {
+                self.midi_library.retain(|c| c.id != id);
+                for track in &mut self.tracks {
+                    track.midi_instances.retain(|i| i.midi_id != id);
+                }
+            }
+            ClipRef::Sample(id) => {
+                self.sample_library.retain(|c| c.id != id);
+                for track in &mut self.tracks {
+                    track.sample_instances.retain(|i| i.sample_id != id);
+                }
+            }
+            ClipRef::Automation(id) => {
+                self.automation_library.retain(|c| c.id != id);
+                for track in &mut self.tracks {
+                    track.automation_instances.retain(|i| i.clip_id != id);
+                }
+                for midi in &mut self.midi_library {
+                    for lane in &mut midi.automation_lanes {
+                        lane.instances.retain(|i| i.clip_id != id);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -232,6 +264,27 @@ impl SlimphonicApp {
         let result = f(self);
         self.app_undo_group_depth -= 1;
         result
+    }
+
+    /// Takes a clip that was made and discarded in one go (an empty new
+    /// MIDI clip, an untouched new automation clip) out of the undo
+    /// history too, as if it had never existed: the checkpoint its
+    /// creation pushed goes, and every later one (and every redo entry)
+    /// forgets the clip and its placements, so no undo or redo brings it
+    /// back or does nothing visible.
+    pub(crate) fn forget_discarded_clip(&mut self, clip: ClipRef) {
+        // Clip ids are never reused, so the last checkpoint without it is
+        // the one taken right before it was made.
+        if let Some(made_at) = self.app_undo_stack.iter().rposition(|s| !s.has_clip(clip)) {
+            self.app_undo_stack.remove(made_at);
+        }
+        for snapshot in self
+            .app_undo_stack
+            .iter_mut()
+            .chain(self.app_redo_stack.iter_mut())
+        {
+            snapshot.forget_clip(clip);
+        }
     }
 
     /// The instrument's whole plugin state, for bringing it back after a

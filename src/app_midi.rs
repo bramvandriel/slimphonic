@@ -210,6 +210,19 @@ impl SlimphonicApp {
         id
     }
 
+    /// Double-clicking empty Instrument-lane space: a new clip placed at
+    /// the start of the bar under `beat`, as one undo step. Returns its
+    /// id, for opening its piano roll; closing that still empty discards
+    /// it again (`close_piano_roll`).
+    pub(crate) fn add_midi_clip_at(&mut self, track_idx: usize, beat: f32) -> u64 {
+        self.as_one_undo_step(|app| {
+            let id = app.create_midi_clip(Some(track_idx));
+            let bar_start = app.floor_to_bar(beat.max(0.0));
+            app.create_midi_instance(track_idx, id, bar_start);
+            id
+        })
+    }
+
     /// Imports a `.mid` file as a new library clip and opens its piano
     /// roll; named after the file (deduped). Never discarded on close, since
     /// it has content. `load_guarded`-wrapped: a genuinely unexpected panic
@@ -281,7 +294,9 @@ impl SlimphonicApp {
     }
 
     /// Closes a clip's piano roll. Every path must use this, not
-    /// `show_piano_roll = false`, so a never-touched empty clip is discarded.
+    /// `show_piano_roll = false`, so a new clip still empty when its first
+    /// piano roll closes is discarded, with every placement of it and the
+    /// undo step that made it (`forget_discarded_clip`).
     pub(crate) fn close_piano_roll(&mut self, midi_id: u64) {
         // A closed window can't keep auditioning through it — see
         // `ClipPreview`.
@@ -294,7 +309,7 @@ impl SlimphonicApp {
         }
         let discard = if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.show_piano_roll = false;
-            clip.discard_if_closed_empty && clip.notes.is_empty()
+            std::mem::take(&mut clip.discard_if_closed_empty) && clip.notes.is_empty()
         } else {
             false
         };
@@ -306,6 +321,7 @@ impl SlimphonicApp {
             if self.renaming_midi == Some(midi_id) {
                 self.renaming_midi = None;
             }
+            self.forget_discarded_clip(crate::ClipRef::Midi(midi_id));
         }
     }
 
@@ -1101,5 +1117,140 @@ mod ghost_note_tests {
             track_placing(2, 2, 20.0, PlacementLength::FollowsClip),
         ];
         assert!(ghost_clips_for(&tracks, &library, 1, 4.0).is_empty());
+    }
+}
+
+/// A new clip made and discarded in one go leaves the undo history as it
+/// was (`forget_discarded_clip`).
+#[cfg(test)]
+mod discarded_new_clip_undo_tests {
+    use super::*;
+
+    /// An app with one empty Instrument track, and its undo depth.
+    fn app() -> (SlimphonicApp, usize, usize) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let depth = app.app_undo_stack.len();
+        (app, idx, depth)
+    }
+
+    fn add_note(app: &mut SlimphonicApp, id: u64) {
+        let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
+        clip.notes.push(midi_clip::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+        });
+    }
+
+    /// Double-click on the lane, close the piano roll empty: clip, its
+    /// placement and its undo step all gone; the next undo is the one
+    /// before (adding the track).
+    #[test]
+    fn an_empty_new_clip_closed_leaves_the_undo_stack_as_it_was() {
+        let (mut app, idx, depth) = app();
+        let id = app.add_midi_clip_at(idx, 5.0);
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "made as one step");
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1);
+        assert_eq!(app.tracks[idx].midi_instances[0].start_beat, 4.0);
+
+        app.close_piano_roll(id);
+        assert!(app.midi_library.iter().all(|c| c.id != id));
+        assert!(app.tracks[idx].midi_instances.is_empty());
+        assert_eq!(app.app_undo_stack.len(), depth, "no ghost step");
+        app.undo();
+        assert!(app.tracks.is_empty(), "undo goes straight to the track add");
+        assert!(app.midi_library.is_empty());
+    }
+
+    /// A second double-click while the first new clip's piano roll is
+    /// still open closes (and so discards) the first one: neither leaves
+    /// a step, and no undo or redo ever brings the first one back.
+    #[test]
+    fn two_empty_new_clips_in_a_row_leave_no_steps() {
+        let (mut app, idx, depth) = app();
+        let first = app.add_midi_clip_at(idx, 0.0);
+        let second = app.add_midi_clip_at(idx, 8.0);
+        app.open_midi_clip_piano_roll(second);
+        assert!(app.midi_library.iter().all(|c| c.id != first));
+        assert_eq!(app.app_undo_stack.len(), depth + 1);
+
+        // Undo the second clip: the first must not reappear.
+        app.undo();
+        assert!(app.midi_library.is_empty());
+        assert!(app.tracks[idx].midi_instances.is_empty());
+        app.redo();
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1);
+
+        app.close_piano_roll(second);
+        assert!(app.midi_library.is_empty());
+        assert_eq!(app.app_undo_stack.len(), depth);
+    }
+
+    /// Steps taken while the new clip's piano roll was open stay, without
+    /// the clip: undoing one never brings it back.
+    #[test]
+    fn a_step_taken_meanwhile_stays_but_forgets_the_clip() {
+        let (mut app, idx, depth) = app();
+        let id = app.add_midi_clip_at(idx, 0.0);
+        let other = app.add_automation_track();
+        app.close_piano_roll(id);
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "the track add stays");
+        app.undo();
+        assert_eq!(app.tracks.len(), other, "the automation track went");
+        assert!(app.midi_library.is_empty(), "the clip stays gone");
+        assert!(app.tracks[idx].midi_instances.is_empty());
+    }
+
+    #[test]
+    fn a_new_clip_with_notes_keeps_its_step() {
+        let (mut app, idx, depth) = app();
+        let id = app.add_midi_clip_at(idx, 0.0);
+        add_note(&mut app, id);
+        app.close_piano_roll(id);
+        assert!(app.midi_library.iter().any(|c| c.id == id));
+        assert_eq!(app.app_undo_stack.len(), depth + 1);
+    }
+
+    /// Only the first close can discard it: emptied later, it stays.
+    #[test]
+    fn a_kept_clip_emptied_later_is_never_discarded() {
+        let (mut app, idx, _) = app();
+        let id = app.add_midi_clip_at(idx, 0.0);
+        add_note(&mut app, id);
+        app.close_piano_roll(id);
+        app.open_midi_clip_piano_roll(id);
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap()
+            .notes
+            .clear();
+        app.close_piano_roll(id);
+        assert!(app.midi_library.iter().any(|c| c.id == id));
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1);
+    }
+
+    /// The automation side shares the mechanism: two untouched new clips
+    /// whose editors are both open, closed in either order, leave nothing.
+    #[test]
+    fn untouched_new_automation_clips_closed_out_of_order_leave_no_steps() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_automation_track();
+        let depth = app.app_undo_stack.len();
+        app.add_automation_clip_at(idx, 0.0);
+        app.add_automation_clip_at(idx, 8.0);
+        let first = app.tracks[idx].automation_instances[0].clip_id;
+        let second = app.tracks[idx].automation_instances[1].clip_id;
+        app.close_automation_editor(first);
+        app.close_automation_editor(second);
+        assert!(app.automation_library.is_empty());
+        assert!(app.tracks[idx].automation_instances.is_empty());
+        assert_eq!(app.app_undo_stack.len(), depth);
+        app.undo();
+        assert!(app.tracks.is_empty(), "undo goes straight to the track add");
+        assert!(app.automation_library.is_empty());
     }
 }

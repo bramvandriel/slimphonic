@@ -62,9 +62,9 @@ pub struct MidiClip {
     /// The loop's start marker, `0.0` (the clip's start) until dragged;
     /// only meaningful while `loop_end` is set.
     pub loop_start: f32,
-    /// Set only by `create_midi_clip`: a still-empty clip is discarded the
-    /// first time its piano roll closes (an accidental click). `false` for
-    /// every other clip, which must never vanish.
+    /// Set only by `create_midi_clip`, cleared when its piano roll first
+    /// closes: a clip still empty then is discarded (an accidental click).
+    /// `false` for every other clip, which must never vanish.
     pub discard_if_closed_empty: bool,
     /// Which track's instrument the editor previews through; `None` means
     /// the first track placing this clip. Not persisted.

@@ -257,10 +257,7 @@ impl SlimphonicApp {
             self.select_track(idx);
         }
         if let Some((idx, beat)) = place_new_midi_at {
-            let new_id = self.create_midi_clip(Some(idx));
-            let bar_start = self.floor_to_bar(beat.max(0.0));
-            self.create_midi_instance(idx, new_id, bar_start);
-            open_piano_roll_for = Some(new_id);
+            open_piano_roll_for = Some(self.add_midi_clip_at(idx, beat));
         }
         // Stamp another instance of the loaded clip, snapped; the clip
         // stays loaded.
