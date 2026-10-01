@@ -1,36 +1,124 @@
-//! The Reverb's dedicated editor panel. Params are looked up by name and
-//! grouped in the plugin's module order: Space, Diffusion, Modulation,
-//! Damping (with a decay-vs-frequency graph), Output. Same conventions
-//! as `delay_ui`, but no pane forces another's size, so no in-frame
-//! probes. The graph's formula and damping constants are a verbatim
-//! mirror of `plugins/slimphonic_reverb/src/dsp.rs` (a cdylib can't be
-//! imported); change both together.
+//! The Reverb's dedicated editor panel: three panes left to right, Space,
+//! Character and Output, each a column of "label ... knob" rows (labels
+//! flush left, knobs flush right). Params are looked up by name. Every
+//! pane is as tall as Character, the tallest, measured with an invisible
+//! same-frame probe.
 
 use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{labeled_knob_control_sized, pane_title, styled_pane, KnobFormat, KnobSize};
+use super::widgets::{
+    label_knob_row, label_knob_row_width, pane_horizontal_margins, titled_pane,
+    titled_pane_inner_width, KnobFormat, KnobSize,
+};
 use crate::effects;
 
 const ROW_GAP: f32 = 3.0;
+/// Room between two panes.
+const PANE_GAP: f32 = 4.0;
+/// Offsets the Character height probe's widget ids from the real draw's
+/// (`StyleGuideAndTips.md` section 3).
+const PROBE_SALT: usize = 0x5ee5;
 
-/// One shared `width_factor` for every knob except Mix; every label here
-/// is one or two short words.
-const KNOB_WIDTH_FACTOR: f32 = 3.8;
+/// One knob row: the param's name, the row's label, its id key, size and
+/// format.
+struct Knob {
+    param: &'static str,
+    label: &'static str,
+    key: &'static str,
+    size: KnobSize,
+    format: KnobFormat,
+}
+
+const fn knob(
+    param: &'static str,
+    label: &'static str,
+    key: &'static str,
+    format: KnobFormat,
+) -> Knob {
+    Knob {
+        param,
+        label,
+        key,
+        size: KnobSize::M,
+        format,
+    }
+}
+
+const PERCENT: KnobFormat = KnobFormat::Raw {
+    decimals: 0,
+    suffix: "%",
+};
+
+const SPACE_KNOBS: [Knob; 4] = [
+    knob(
+        "Predelay",
+        "Predelay",
+        "predelay",
+        KnobFormat::Raw {
+            decimals: 0,
+            suffix: " ms",
+        },
+    ),
+    knob(
+        "Size",
+        "Size",
+        "size",
+        KnobFormat::Raw {
+            decimals: 0,
+            suffix: "",
+        },
+    ),
+    knob(
+        "Decay",
+        "Decay",
+        "decay",
+        KnobFormat::Raw {
+            decimals: 1,
+            suffix: " s",
+        },
+    ),
+    knob("Distance", "Distance", "distance", PERCENT),
+];
+
+const CHARACTER_KNOBS: [Knob; 6] = [
+    knob("Diffusion", "Diffusion", "diffusion", PERCENT),
+    knob("Width", "Width", "width", PERCENT),
+    knob(
+        "Mod Rate",
+        "Mod Rate",
+        "modrate",
+        KnobFormat::Raw {
+            decimals: 2,
+            suffix: " Hz",
+        },
+    ),
+    knob("Mod Depth", "Mod Depth", "moddepth", PERCENT),
+    knob("LF Damping", "LF Damping", "lfdamp", PERCENT),
+    knob("HF Damping", "HF Damping", "hfdamp", PERCENT),
+];
+
+const SHIMMER_KNOB: Knob = knob("Shimmer", "Shimmer", "shimmer", PERCENT);
+
+/// The Output pane's middle section, between its two separators: the
+/// ducking knobs go here once the plugin has them. Empty until then, and
+/// the section (with its second separator) is left out while it is.
+const DUCKING_KNOBS: [Knob; 0] = [];
+
+const MIX_KNOB: Knob = Knob {
+    param: "Mix",
+    label: "Mix",
+    key: "mix",
+    size: KnobSize::L,
+    format: PERCENT,
+};
 
 fn find<'a>(
     controls: &'a [effects::EffectControl],
     name: &str,
 ) -> Option<&'a effects::EffectControl> {
     controls.iter().find(|c| c.name == name)
-}
-
-fn percent_format() -> KnobFormat {
-    KnobFormat::Raw {
-        decimals: 0,
-        suffix: "%",
-    }
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -45,316 +133,140 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
     egui::ScrollArea::both()
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-            ui.horizontal(|ui| {
-                draw_space_pane(ui, c, salt);
-                draw_diffusion_pane(ui, c, salt);
-                draw_modulation_pane(ui, c, salt);
-            });
-            ui.horizontal(|ui| {
-                draw_damping_pane(ui, c, salt);
-                draw_output_pane(ui, c, salt);
+            ui.spacing_mut().item_spacing = egui::vec2(PANE_GAP, ROW_GAP);
+            let layout = PaneLayout::new(ui);
+            let height = character_pane_height(ui, c, salt, &layout);
+            ui.horizontal_top(|ui| {
+                draw_space_pane(ui, c, salt, &layout, height);
+                draw_character_pane(ui, c, salt, &layout, height);
+                draw_output_pane(ui, c, salt, &layout, height);
             });
         })
         .content_size
 }
 
-fn draw_space_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Space");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Predelay") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Predelay",
-                        (salt, "predelay"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: " ms",
-                        },
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Size") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Size",
-                        (salt, "size"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 0,
-                            suffix: "",
-                        },
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Decay") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Decay",
-                        (salt, "decay"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " s",
-                        },
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Distance") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Distance",
-                        (salt, "distance"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-            });
-        });
-    });
+/// The width every pane and row shares, from the panel's widest label
+/// and heading, so the three columns read as one grid.
+struct PaneLayout {
+    row_width: f32,
+    pane_width: f32,
 }
 
-fn draw_diffusion_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Diffusion");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Diffusion") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Diffusion",
-                        (salt, "diffusion"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Width") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Width",
-                        (salt, "width"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-            });
-        });
-    });
+impl PaneLayout {
+    fn new(ui: &egui::Ui) -> Self {
+        let labels: Vec<&str> = all_knobs().map(|k| k.label).collect();
+        let row_width = label_knob_row_width(ui, &labels, KnobSize::M);
+        let inner = ["Space", "Character", "Output"]
+            .into_iter()
+            .map(|title| titled_pane_inner_width(ui, title, row_width))
+            .fold(0.0, f32::max);
+        Self {
+            row_width: inner,
+            pane_width: inner + pane_horizontal_margins(),
+        }
+    }
 }
 
-fn draw_modulation_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Modulation");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Mod Rate") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Mod Rate",
-                        (salt, "modrate"),
-                        ctrl,
-                        KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 2,
-                            suffix: " Hz",
-                        },
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Mod Depth") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Mod Depth",
-                        (salt, "moddepth"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-            });
-        });
-    });
+fn all_knobs() -> impl Iterator<Item = &'static Knob> {
+    SPACE_KNOBS
+        .iter()
+        .chain(&CHARACTER_KNOBS)
+        .chain(std::iter::once(&SHIMMER_KNOB))
+        .chain(&DUCKING_KNOBS)
+        .chain(std::iter::once(&MIX_KNOB))
 }
 
-/// HF/LF Damping knobs plus the decay-vs-frequency graph (a mirror of
-/// the plugin's `dsp::decay_time_at_freq`).
-fn draw_damping_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Damping");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "HF Damping") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "HF Damping",
-                        (salt, "hfdamp"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "LF Damping") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "LF Damping",
-                        (salt, "lfdamp"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-            });
-            let hf = find(c, "HF Damping")
-                .map(|c| c.value.get() / 100.0)
-                .unwrap_or(0.0);
-            let lf = find(c, "LF Damping")
-                .map(|c| c.value.get() / 100.0)
-                .unwrap_or(0.0);
-            let rt60 = find(c, "Decay").map(|c| c.value.get()).unwrap_or(2.5);
-            draw_decay_graph(ui, hf, lf, rt60);
-        });
-    });
+/// Draws `knob`'s row if the plugin has its param; returns whether it did.
+fn knob_row(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    knob: &Knob,
+    width: f32,
+) -> bool {
+    let Some(ctrl) = find(c, knob.param) else {
+        return false;
+    };
+    label_knob_row(
+        ui,
+        knob.label,
+        (salt, knob.key),
+        ctrl,
+        knob.size,
+        knob.format,
+        width,
+    );
+    true
 }
 
-fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    styled_pane(ui, 0.0, None, |ui| {
-        ui.vertical(|ui| {
-            pane_title(ui, "Output");
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, "Shimmer") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Shimmer",
-                        (salt, "shimmer"),
-                        ctrl,
-                        KnobSize::M,
-                        percent_format(),
-                        KNOB_WIDTH_FACTOR,
-                    );
-                }
-                if let Some(ctrl) = find(c, "Mix") {
-                    labeled_knob_control_sized(
-                        ui,
-                        "Mix",
-                        (salt, "mix"),
-                        ctrl,
-                        KnobSize::L,
-                        percent_format(),
-                        1.0,
-                    );
-                }
-            });
-        });
-    });
-}
-
-// Decay-vs-frequency graph: verbatim mirrors of the plugin's dsp.rs.
-
-const HF_DAMPING_FREQ_HZ: f32 = 4_500.0;
-const LF_DAMPING_FREQ_HZ: f32 = 180.0;
-const MAX_DAMPING_CUT_DB: f32 = -22.0;
-/// Mirrors `dsp::BASE_DELAY_MS`'s own average — see `decay_time_at_freq`'s
-/// doc comment for why this matters to the formula.
-const AVG_TANK_DELAY_MS: f32 = (23.0 + 29.0 + 31.0 + 37.0 + 41.0 + 43.0 + 47.0 + 53.0) / 8.0;
-const GRAPH_SAMPLE_RATE_REF: f32 = 48_000.0;
-const GRAPH_FREQ_MIN_HZ: f32 = 20.0;
-const GRAPH_FREQ_MAX_HZ: f32 = 20_000.0;
-
-fn damping_gain_db(amount: f32) -> f32 {
-    amount.clamp(0.0, 1.0) * MAX_DAMPING_CUT_DB
-}
-
-/// Verbatim mirror of `dsp::decay_time_at_freq` — see that function's
-/// own doc comment for the full derivation.
-fn decay_time_at_freq(
-    freq_hz: f32,
-    rt60_seconds: f32,
-    hf_damping: f32,
-    lf_damping: f32,
-    sample_rate: f32,
+/// Character's real height, the tallest pane's, from an invisible probe.
+fn character_pane_height(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    layout: &PaneLayout,
 ) -> f32 {
-    let avg_delay_seconds = AVG_TANK_DELAY_MS / 1000.0;
-    let hf_coeffs = biquad::BiquadCoeffs::from_params(
-        &biquad::FilterParams {
-            kind: biquad::FilterKind::HighShelf,
-            freq_hz: HF_DAMPING_FREQ_HZ,
-            gain_db: damping_gain_db(hf_damping),
-            q: std::f32::consts::FRAC_1_SQRT_2,
-        },
-        sample_rate,
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("reverb_height_probe")
+            .max_rect(ui.available_rect_before_wrap())
+            .invisible(),
     );
-    let lf_coeffs = biquad::BiquadCoeffs::from_params(
-        &biquad::FilterParams {
-            kind: biquad::FilterKind::LowShelf,
-            freq_hz: LF_DAMPING_FREQ_HZ,
-            gain_db: damping_gain_db(lf_damping),
-            q: std::f32::consts::FRAC_1_SQRT_2,
-        },
-        sample_rate,
-    );
-    let shelf_db = hf_coeffs.magnitude_response_db(freq_hz, sample_rate)
-        + lf_coeffs.magnitude_response_db(freq_hz, sample_rate);
-    let base_db_per_sec = 60.0 / rt60_seconds.max(0.01);
-    let extra_db_per_sec = (-shelf_db).max(0.0) / avg_delay_seconds;
-    60.0 / (base_db_per_sec + extra_db_per_sec)
+    draw_character_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), layout, 0.0).height()
 }
 
-/// The graph's fixed size: fits under two knobs, curve still readable.
-const GRAPH_SIZE: egui::Vec2 = egui::vec2(160.0, 64.0);
-const GRAPH_CURVE_SAMPLES: usize = 64;
+fn draw_space_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    layout: &PaneLayout,
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Space", height, Some(layout.pane_width), |ui| {
+        for knob in &SPACE_KNOBS {
+            knob_row(ui, c, salt, knob, layout.row_width);
+        }
+    })
+    .0
+}
 
-fn draw_decay_graph(ui: &mut egui::Ui, hf_damping: f32, lf_damping: f32, rt60_seconds: f32) {
-    let (rect, _response) = ui.allocate_exact_size(GRAPH_SIZE, egui::Sense::hover());
-    let visuals = ui.visuals().clone();
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+fn draw_character_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    layout: &PaneLayout,
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Character", height, Some(layout.pane_width), |ui| {
+        for knob in &CHARACTER_KNOBS {
+            knob_row(ui, c, salt, knob, layout.row_width);
+        }
+    })
+    .0
+}
 
-    // The y-axis scales to the current Decay so a short decay isn't a
-    // sliver at the bottom.
-    let max_decay = (rt60_seconds * 1.3).max(1.0);
-    let log_min = GRAPH_FREQ_MIN_HZ.log10();
-    let log_max = GRAPH_FREQ_MAX_HZ.log10();
-    let points: Vec<egui::Pos2> = (0..GRAPH_CURVE_SAMPLES)
-        .map(|i| {
-            let t = i as f32 / (GRAPH_CURVE_SAMPLES - 1) as f32;
-            let freq = 10f32.powf(log_min + t * (log_max - log_min));
-            let decay = decay_time_at_freq(
-                freq,
-                rt60_seconds,
-                hf_damping,
-                lf_damping,
-                GRAPH_SAMPLE_RATE_REF,
-            )
-            .clamp(0.0, max_decay);
-            let x = rect.left() + t * rect.width();
-            let y = rect.bottom() - (decay / max_decay) * rect.height();
-            egui::pos2(x, y)
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        egui::Stroke::new(1.5_f32, visuals.selection.bg_fill),
-    ));
-    painter.rect_stroke(
-        rect,
-        2.0,
-        egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
-    );
+/// Shimmer, the ducking section (once there is one), then Mix, each part
+/// set off by a separator.
+fn draw_output_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    layout: &PaneLayout,
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Output", height, Some(layout.pane_width), |ui| {
+        knob_row(ui, c, salt, &SHIMMER_KNOB, layout.row_width);
+        ui.separator();
+        let mut ducking = false;
+        for knob in &DUCKING_KNOBS {
+            ducking |= knob_row(ui, c, salt, knob, layout.row_width);
+        }
+        if ducking {
+            ui.separator();
+        }
+        knob_row(ui, c, salt, &MIX_KNOB, layout.row_width);
+    })
+    .0
 }
 
 // Window sizing; `effects_ui.rs` adds `2.0 * CENTRAL_PANEL_MARGIN`.
@@ -410,63 +322,145 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::widgets::{assert_heading_rules_fit_their_panes, LabelKnobRow};
     use super::*;
 
-    type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize);
+    type PaneFn =
+        fn(&mut egui::Ui, &[effects::EffectControl], usize, &PaneLayout, f32) -> egui::Rect;
+    const PANES: [(&str, PaneFn); 3] = [
+        ("Space", draw_space_pane),
+        ("Character", draw_character_pane),
+        ("Output", draw_output_pane),
+    ];
 
-    fn width_in_ultra_wide_row(draw: impl FnOnce(&mut egui::Ui)) -> f32 {
-        let ctx = egui::Context::default();
-        let mut width = 0.0_f32;
-        let mut draw = Some(draw);
-        let _ = ctx.run(Default::default(), |ctx| {
+    fn run_panel(ctx: &egui::Context, c: &[effects::EffectControl]) -> egui::FullOutput {
+        ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.set_width(3000.0);
-                if let Some(draw) = draw.take() {
-                    width = ui.horizontal(draw).response.rect.width();
-                }
+                draw_panel_contents(ui, c, 1);
             });
-        });
-        width
+        })
     }
 
     /// Every pane self-bounds: none reports anywhere near a 3000px row.
     #[test]
     fn no_pane_balloons_in_an_ultra_wide_row() {
         let controls = probe_controls();
-        let panes: [(&str, PaneFn); 5] = [
-            ("Space", draw_space_pane),
-            ("Diffusion", draw_diffusion_pane),
-            ("Modulation", draw_modulation_pane),
-            ("Damping", draw_damping_pane),
-            ("Output", draw_output_pane),
-        ];
-        for (name, draw) in panes {
-            let width = width_in_ultra_wide_row(|ui| {
-                draw(ui, &controls, 1);
+        for (name, draw) in PANES {
+            let ctx = egui::Context::default();
+            let mut width = 0.0;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(3000.0);
+                    let layout = PaneLayout::new(ui);
+                    width = ui
+                        .horizontal(|ui| draw(ui, &controls, 1, &layout, 0.0))
+                        .inner
+                        .width();
+                });
             });
-            assert!(width < 400.0, "{name} pane ballooned to {width}px in an ultra-wide row instead of sizing to its own content");
+            assert!(width < 400.0, "{name} pane ballooned to {width}px");
         }
     }
 
     #[test]
-    fn zero_damping_matches_the_base_rt60_everywhere() {
-        // Mirrors the plugin's own test, so the copied formula can't drift.
-        let rt60 = 3.3;
-        for freq in [60.0, 500.0, 2_000.0, 10_000.0] {
-            let d = decay_time_at_freq(freq, rt60, 0.0, 0.0, 48_000.0);
-            assert!((d - rt60).abs() < 0.05, "with no damping, decay time at {freq}Hz should equal the base RT60 ({rt60}s), got {d}s");
+    fn every_heading_rule_fits_inside_its_pane() {
+        let ctx = egui::Context::default();
+        let out = run_panel(&ctx, &probe_controls());
+        let accent = ctx.style().visuals.selection.bg_fill;
+        assert_eq!(assert_heading_rules_fit_their_panes(&out.shapes, accent), 3);
+    }
+
+    /// Left to right Space, Character, Output, all one size and
+    /// `PANE_GAP` apart; in every row the label sits at the content's
+    /// left edge and the knob at its right edge.
+    #[test]
+    fn panes_line_up_with_labels_left_and_knobs_right() {
+        let controls = probe_controls();
+        let ctx = egui::Context::default();
+        let mut rects: Vec<egui::Rect> = Vec::new();
+        let mut rows: Vec<(&str, LabelKnobRow)> = Vec::new();
+        let mut layout = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.x = PANE_GAP;
+                let l = PaneLayout::new(ui);
+                let height = character_pane_height(ui, &controls, 1, &l);
+                rects = ui
+                    .horizontal_top(|ui| {
+                        PANES
+                            .iter()
+                            .map(|(_, draw)| draw(ui, &controls, 1, &l, height))
+                            .collect()
+                    })
+                    .inner;
+                for knob in all_knobs() {
+                    let ctrl = find(&controls, knob.param).unwrap();
+                    let row = label_knob_row(
+                        ui,
+                        knob.label,
+                        (2, knob.key),
+                        ctrl,
+                        knob.size,
+                        knob.format,
+                        l.row_width,
+                    );
+                    rows.push((knob.label, row));
+                }
+                layout = Some(l);
+            });
+        });
+        let layout = layout.unwrap();
+        for pair in rects.windows(2) {
+            assert!(
+                (pair[1].left() - pair[0].right() - PANE_GAP).abs() < 0.5,
+                "{rects:?}"
+            );
+            assert_eq!(pair[0].size(), pair[1].size(), "{rects:?}");
+            assert_eq!(pair[0].top(), pair[1].top());
         }
+        for (label, row) in rows {
+            assert!(
+                row.label.right() + 4.0 <= row.knob.left(),
+                "{label}: {row:?}"
+            );
+            assert!((row.label.left() - row.rect.left()).abs() < 0.5, "{label}");
+            assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{label}");
+        }
+        // A row spans its pane's content width exactly.
+        assert!((layout.pane_width - layout.row_width - pane_horizontal_margins()).abs() < 0.5);
     }
 
     #[test]
-    fn hf_damping_makes_high_frequencies_decay_faster_than_low() {
-        let rt60 = 2.0;
-        let low = decay_time_at_freq(200.0, rt60, 0.8, 0.0, 48_000.0);
-        let high = decay_time_at_freq(8_000.0, rt60, 0.8, 0.0, 48_000.0);
-        assert!(
-            high < low,
-            "with HF damping applied, 8kHz should decay faster than 200Hz: high={high} low={low}"
+    fn character_lists_its_six_knobs_in_order_and_every_knob_exists() {
+        let labels: Vec<&str> = CHARACTER_KNOBS.iter().map(|k| k.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Diffusion",
+                "Width",
+                "Mod Rate",
+                "Mod Depth",
+                "LF Damping",
+                "HF Damping"
+            ]
         );
+        let controls = probe_controls();
+        for knob in all_knobs() {
+            assert!(find(&controls, knob.param).is_some(), "{}", knob.param);
+        }
+    }
+
+    /// The decay chart is gone: no long polyline is drawn any more.
+    #[test]
+    fn no_curve_is_drawn() {
+        let ctx = egui::Context::default();
+        let out = run_panel(&ctx, &probe_controls());
+        let curves = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() > 32))
+            .count();
+        assert_eq!(curves, 0);
     }
 
     #[test]

@@ -2578,22 +2578,334 @@ mod pane_fill_rect_tests {
 /// every other label (`crate::UI_FONT_SIZE`) — was a smaller `10.5`, a
 /// deliberate small-caps-style choice that read as a mismatched font
 /// size once seen next to regular body text and was asked to unify.
+///
+/// In a content-sized pane `available_width()` is the window's, so the
+/// rule overruns the pane: new panes use [`titled_pane`] instead.
 pub(crate) fn pane_title(ui: &mut egui::Ui, text: impl Into<String>) {
     let accent = ui.visuals().selection.bg_fill;
-    let resp = ui.label(
-        egui::RichText::new(text.into().to_uppercase())
-            .strong()
-            .size(crate::UI_FONT_SIZE)
-            .extra_letter_spacing(1.1),
-    );
+    let resp = ui.label(pane_heading_text(text));
     let rule_width = ui.available_width().max(resp.rect.width());
-    let y = resp.rect.bottom() + 2.0;
+    let y = resp.rect.bottom() + PANE_HEADING_RULE_OFFSET;
     ui.painter().hline(
         resp.rect.left()..=resp.rect.left() + rule_width,
         y,
         egui::Stroke::new(1.0_f32, accent),
     );
-    ui.add_space(5.0);
+    ui.add_space(PANE_HEADING_GAP);
+}
+
+/// The gap between a pane heading's accent rule and the pane's content.
+const PANE_HEADING_GAP: f32 = 5.0;
+/// How far below the heading text its accent rule sits.
+const PANE_HEADING_RULE_OFFSET: f32 = 2.0;
+
+/// A pane heading's text: uppercase, strong, letter-spaced, at the body
+/// size.
+fn pane_heading_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text.into().to_uppercase())
+        .strong()
+        .size(crate::UI_FONT_SIZE)
+        .extra_letter_spacing(1.1)
+}
+
+/// The single-line width a pane heading's text takes in `ui`'s style, so
+/// a fixed-width pane can be made at least that wide.
+pub(crate) fn pane_heading_width(ui: &egui::Ui, text: &str) -> f32 {
+    let widget_text: egui::WidgetText = pane_heading_text(text).into();
+    widget_text
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
+}
+
+/// A pane heading whose accent rule isn't painted yet: its width is the
+/// pane's, known only once the pane's content has been laid out. Made by
+/// [`pane_heading`], finished by [`PaneHeading::finish`]; [`titled_pane`]
+/// does both.
+pub(crate) struct PaneHeading {
+    rule: egui::layers::ShapeIdx,
+    left: f32,
+    y: f32,
+}
+
+/// Draws a pane heading's text and reserves its accent rule, to be
+/// finished at the pane's own inner right edge. Unlike [`pane_title`],
+/// whose rule reads `available_width()` and so runs across the whole
+/// window in a content-sized pane, this rule can never be wider than
+/// the pane it heads.
+pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
+    let resp = ui.label(pane_heading_text(text));
+    let rule = ui.painter().add(egui::Shape::Noop);
+    ui.add_space(PANE_HEADING_GAP);
+    PaneHeading {
+        rule,
+        left: resp.rect.left(),
+        y: resp.rect.bottom() + PANE_HEADING_RULE_OFFSET,
+    }
+}
+
+impl PaneHeading {
+    /// Paints the rule from the heading's left edge to `right`.
+    pub(crate) fn finish(self, ui: &egui::Ui, right: f32) {
+        let accent = ui.visuals().selection.bg_fill;
+        ui.painter().set(
+            self.rule,
+            egui::Shape::hline(
+                self.left..=right.max(self.left),
+                self.y,
+                egui::Stroke::new(1.0_f32, accent),
+            ),
+        );
+    }
+}
+
+/// A [`styled_pane`] headed by `title`, whose accent rule spans exactly
+/// the pane's inner width: from the content's left edge to the right
+/// margin. The content closure runs top-down under the heading (never
+/// inheriting a parent row's horizontal layout, section 6 of
+/// `StyleGuideAndTips.md`), and in it `ui.min_rect().width()` is the
+/// pane's content width so far: a button spanning the pane takes that.
+/// The standard pane for every plugin panel.
+pub(crate) fn titled_pane<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
+    let (rect, (heading, ret)) = styled_pane(ui, min_height, fixed_width, |ui| {
+        ui.vertical(|ui| {
+            // So `ui.min_rect().width()` is the content width in a fixed-
+            // width pane too, for content that spans it.
+            if fixed_width.is_some() {
+                ui.set_min_width(ui.available_width());
+            }
+            let heading = pane_heading(ui, title);
+            let ret = add_contents(ui);
+            (heading, ret)
+        })
+        .inner
+    });
+    heading.finish(ui, rect.max.x - PANE_MARGIN);
+    (rect, ret)
+}
+
+/// The inner width a [`titled_pane`] needs to fit both `title` and
+/// content `content_width` wide; add `pane_horizontal_margins()` for its
+/// `fixed_width`.
+pub(crate) fn titled_pane_inner_width(ui: &egui::Ui, title: &str, content_width: f32) -> f32 {
+    pane_heading_width(ui, title).max(content_width).ceil()
+}
+
+/// A pane's left plus right content margin.
+pub(crate) const fn pane_horizontal_margins() -> f32 {
+    PANE_LEFT_MARGIN + PANE_MARGIN
+}
+
+/// One "label ... knob" row `width` wide: the label flush left, the knob
+/// flush right, both vertically centred on the knob. Self-bounding (an
+/// exact-size allocation, section 1), so it's safe in any pane.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn label_knob_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    width: f32,
+) -> LabelKnobRow {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size.px()), egui::Sense::hover());
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let label = row.label(label).rect;
+    let knob = row
+        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            knob_control_ui(ui, egui::Id::new(salt), control, size, format).rect
+        })
+        .inner;
+    LabelKnobRow { rect, label, knob }
+}
+
+/// Where [`label_knob_row`] put its row, label and knob; read by the
+/// panels' layout tests.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct LabelKnobRow {
+    pub(crate) rect: egui::Rect,
+    pub(crate) label: egui::Rect,
+    pub(crate) knob: egui::Rect,
+}
+
+/// The row width [`label_knob_row`] needs for the widest of `labels`
+/// beside a `size` knob, with a clear gap between them.
+pub(crate) fn label_knob_row_width(ui: &egui::Ui, labels: &[&str], size: KnobSize) -> f32 {
+    const LABEL_KNOB_GAP: f32 = 12.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let widest = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    (widest + LABEL_KNOB_GAP + size.px()).ceil()
+}
+
+/// Test support: every horizontal accent-coloured rule in `shapes` (a
+/// pane heading's underline) lies inside the inner area of some pane,
+/// a pane being an accent-filled rect (`styled_pane`'s plate). Returns
+/// how many rules it checked.
+#[cfg(test)]
+pub(crate) fn assert_heading_rules_fit_their_panes(
+    shapes: &[egui::epaint::ClippedShape],
+    accent: egui::Color32,
+) -> usize {
+    let mut plates = Vec::new();
+    let mut rules = Vec::new();
+    fn walk(
+        shape: &egui::Shape,
+        accent: egui::Color32,
+        plates: &mut Vec<egui::Rect>,
+        rules: &mut Vec<[egui::Pos2; 2]>,
+    ) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, accent, plates, rules)),
+            egui::Shape::Rect(r) if r.fill == accent => plates.push(r.rect),
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == egui::epaint::ColorMode::Solid(accent)
+                    && (points[0].y - points[1].y).abs() < 0.01 =>
+            {
+                rules.push(*points)
+            }
+            _ => {}
+        }
+    }
+    for clipped in shapes {
+        walk(&clipped.shape, accent, &mut plates, &mut rules);
+    }
+    for [a, b] in &rules {
+        let (left, right) = (a.x.min(b.x), a.x.max(b.x));
+        let fits = plates.iter().any(|p| {
+            left >= p.min.x + PANE_LEFT_MARGIN - 0.5
+                && right <= p.max.x - PANE_MARGIN + 0.5
+                && a.y > p.min.y
+                && a.y < p.max.y
+        });
+        assert!(
+            fits,
+            "heading rule {left}..{right} at y={} fits no pane's inner width; panes: {plates:?}",
+            a.y
+        );
+    }
+    rules.len()
+}
+
+#[cfg(test)]
+mod titled_pane_tests {
+    use super::*;
+
+    fn shapes_of(
+        draw: impl FnOnce(&mut egui::Ui),
+    ) -> (Vec<egui::epaint::ClippedShape>, egui::Color32) {
+        let ctx = egui::Context::default();
+        let mut draw = Some(draw);
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(3000.0);
+                if let Some(draw) = draw.take() {
+                    ui.horizontal(draw);
+                }
+            });
+        });
+        (out.shapes, ctx.style().visuals.selection.bg_fill)
+    }
+
+    /// The bug this widget fixes: in a content-sized pane, `pane_title`'s
+    /// rule ran on to the window's edge.
+    #[test]
+    fn the_rule_spans_a_content_sized_pane_not_the_window() {
+        let mut rect = egui::Rect::NOTHING;
+        let (shapes, accent) = shapes_of(|ui| {
+            rect = titled_pane(ui, "Space", 0.0, None, |ui| {
+                ui.allocate_exact_size(egui::vec2(150.0, 20.0), egui::Sense::hover());
+            })
+            .0;
+        });
+        assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 1);
+        assert!(rect.width() < 200.0, "{rect:?}");
+    }
+
+    #[test]
+    fn the_rule_fits_a_fixed_width_pane_with_a_longer_title() {
+        let (shapes, accent) = shapes_of(|ui| {
+            titled_pane(ui, "A rather long heading", 0.0, Some(60.0), |_| {});
+            titled_pane(ui, "Short", 0.0, Some(160.0), |_| {});
+        });
+        assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 2);
+    }
+
+    /// The old heading is what the checker exists to catch.
+    #[test]
+    #[should_panic(expected = "fits no pane")]
+    fn the_old_pane_title_overruns_a_content_sized_pane() {
+        let (shapes, accent) = shapes_of(|ui| {
+            styled_pane(ui, 0.0, None, |ui| {
+                ui.vertical(|ui| pane_title(ui, "Space"));
+            });
+        });
+        assert_heading_rules_fit_their_panes(&shapes, accent);
+    }
+
+    #[test]
+    fn a_label_knob_row_puts_the_label_left_and_the_knob_right() {
+        let control = effects::EffectControl::new(
+            "Size".to_string(),
+            std::sync::Arc::new(crate::atomic_value::AtomicF32::new(1.0)),
+            0.0,
+            2.0,
+            1.0,
+        );
+        let ctx = egui::Context::default();
+        let mut rows = Vec::new();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(3000.0);
+                let width = label_knob_row_width(ui, &["Size", "Modulation"], KnobSize::M);
+                for label in ["Size", "Modulation"] {
+                    rows.push(label_knob_row(
+                        ui,
+                        label,
+                        label,
+                        &control,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "",
+                        },
+                        width,
+                    ));
+                }
+            });
+        });
+        for row in &rows {
+            assert!((row.label.left() - row.rect.left()).abs() < 0.5, "{row:?}");
+            assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{row:?}");
+            assert!(row.label.right() < row.knob.left(), "{row:?}");
+            assert!(row.rect.width() < 200.0, "self-bounded: {row:?}");
+        }
+        assert_eq!(rows[0].knob.left(), rows[1].knob.left(), "knobs line up");
+    }
 }
 
 /// Pushes `add_contents` to the floor of the remaining vertical space
