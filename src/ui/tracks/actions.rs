@@ -6,7 +6,7 @@
 
 use eframe::egui;
 
-use super::{hit_test_body, AutomationPointEdit, ColorPick, PickedInstrument};
+use super::{hit_test_body, AutomationPointEdit, ColorPick, NewTrackDrop, PickedInstrument};
 use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::ui::TimelineView;
@@ -21,7 +21,9 @@ pub(super) struct TracksPaneActions {
     /// A drop released over a row: `(track_idx, lane rect)`.
     pub drop_target: Option<(usize, egui::Rect)>,
     pub new_track_slot: Option<PickedInstrument>,
-    pub drop_on_add_slot: bool,
+    /// A drop released below the last track: the track it creates, and
+    /// the (unsnapped) beat under the pointer.
+    pub drop_below_tracks: Option<(NewTrackDrop, f32)>,
     pub open_and_focus: Option<usize>,
     pub select_track_idx: Option<usize>,
     pub open_piano_roll_for: Option<u64>,
@@ -77,7 +79,7 @@ impl SlimphonicApp {
             seek_to,
             drop_target,
             new_track_slot,
-            drop_on_add_slot,
+            drop_below_tracks,
             open_and_focus,
             select_track_idx,
             mut open_piano_roll_for,
@@ -112,121 +114,11 @@ impl SlimphonicApp {
             }
         }
         if let Some((idx, drop_lane_rect)) = drop_target {
-            match self.dragging.take() {
-                // A Sample track gets a new placed clip at the drop position,
-                // or replaces an existing clip's content if dropped on one.
-                Some(DragPayload::Wav(path)) => {
-                    if let Some(track) = self
-                        .tracks
-                        .get(idx)
-                        .filter(|t| t.kind.supports_sample_clips())
-                    {
-                        let beat = pointer_pos
-                            .map(|p| view.x_to_beat(drop_lane_rect, p.x))
-                            .unwrap_or(0.0);
-                        if let Some(instance_id) = hit_test_body(
-                            &track.sample_instances,
-                            beat,
-                            |inst: &SampleClipInstance| inst.length_beats(&self.sample_library),
-                        ) {
-                            self.replace_sample_instance_content(idx, instance_id, &path);
-                        } else {
-                            let snapped =
-                                snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                            // A dropped clip loads the cursor, same as clicking one.
-                            if let Some(sample_id) =
-                                self.create_sample_instance(idx, &path, snapped)
-                            {
-                                self.loaded_clip = Some(ClipRef::Sample(sample_id));
-                            }
-                        }
-                    } else {
-                        self.load_wav_as_sampler(idx, &path);
-                    }
-                }
-                Some(DragPayload::Instance {
-                    kind,
-                    source_track_idx,
-                    instance_id,
-                    grab_offset_beats,
-                }) => {
-                    let beat = pointer_pos
-                        .map(|p| view.x_to_beat(drop_lane_rect, p.x) - grab_offset_beats)
-                        .unwrap_or(0.0);
-                    match kind {
-                        ClipKind::Midi => self.move_midi_instance(
-                            source_track_idx,
-                            instance_id,
-                            idx,
-                            beat,
-                            effective_snap,
-                        ),
-                        ClipKind::Sample => self.move_sample_instance(
-                            source_track_idx,
-                            instance_id,
-                            idx,
-                            beat,
-                            effective_snap,
-                        ),
-                        ClipKind::Automation => self.move_automation_instance(
-                            source_track_idx,
-                            instance_id,
-                            idx,
-                            beat,
-                            effective_snap,
-                        ),
-                    }
-                }
-                Some(DragPayload::MidiFromLibrary(midi_id)) => {
-                    let beat = pointer_pos
-                        .map(|p| view.x_to_beat(drop_lane_rect, p.x))
-                        .unwrap_or(0.0);
-                    let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                    self.create_midi_instance(idx, midi_id, snapped);
-                    // Same "loads the cursor" convenience as a fresh
-                    // sample drop above — see `loaded_clip`.
-                    self.loaded_clip = Some(ClipRef::Midi(midi_id));
-                }
-                Some(DragPayload::AutomationFromLibrary(clip_id)) => {
-                    let beat = pointer_pos
-                        .map(|p| view.x_to_beat(drop_lane_rect, p.x))
-                        .unwrap_or(0.0);
-                    let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
-                    self.create_automation_instance(idx, clip_id, snapped);
-                    self.loaded_clip = Some(ClipRef::Automation(clip_id));
-                }
-                // An instrument plugin becomes the track's instrument; an
-                // effect selects the track and appends to its chain.
-                Some(DragPayload::Plugin(plugin)) => match &plugin {
-                    AnyPluginInfo::Clap(info) if info.is_instrument => {
-                        self.change_instrument_to_clap_plugin(
-                            idx,
-                            &info.path,
-                            &info.plugin_id,
-                            &info.name,
-                        );
-                    }
-                    AnyPluginInfo::Vst3(info) if info.is_instrument => {
-                        self.change_instrument_to_vst3_plugin(
-                            idx,
-                            &info.so_path,
-                            info.class_id,
-                            &info.name,
-                        );
-                    }
-                    _ => {
-                        self.select_track(idx);
-                        if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
-                            self.add_effect_to_chain(&track.effects, &plugin, None);
-                        }
-                    }
-                },
-                // A routing connection only means anything on a mixer dot.
-                Some(DragPayload::RouteConnection { .. }) => {}
-                // Applied separately, right after each row is drawn
-                // (see `reorder_target`) — nothing left to do here.
-                Some(DragPayload::TrackReorder { .. }) => {}
-                None => {}
+            if let Some(payload) = self.dragging.take() {
+                let beat = pointer_pos
+                    .map(|p| view.x_to_beat(drop_lane_rect, p.x))
+                    .unwrap_or(0.0);
+                self.drop_on_track(idx, payload, beat, effective_snap);
             }
         }
         if let Some(slot) = new_track_slot {
@@ -262,27 +154,9 @@ impl SlimphonicApp {
                 }
             }
         }
-        if drop_on_add_slot {
-            match self.dragging.take() {
-                Some(DragPayload::Wav(path)) => {
-                    let idx = self.add_track(InstrumentKind::Sampler);
-                    self.load_wav_as_sampler(idx, &path);
-                }
-                // No track here yet to receive a clip.
-                Some(DragPayload::Instance { .. }) => {}
-                Some(DragPayload::MidiFromLibrary(_)) => {}
-                Some(DragPayload::AutomationFromLibrary(_)) => {}
-                // An instrument plugin creates a new track.
-                Some(DragPayload::Plugin(AnyPluginInfo::Clap(info))) if info.is_instrument => {
-                    self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                }
-                Some(DragPayload::Plugin(AnyPluginInfo::Vst3(info))) if info.is_instrument => {
-                    self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
-                }
-                Some(DragPayload::Plugin(_)) => {}
-                Some(DragPayload::RouteConnection { .. }) => {}
-                Some(DragPayload::TrackReorder { .. }) => {}
-                None => {}
+        if let Some((drop, beat)) = drop_below_tracks {
+            if let Some(payload) = self.dragging.take() {
+                self.drop_below_tracks(drop, payload, beat, effective_snap);
             }
         }
         if let Some((idx, slot)) = change_instrument_action {
@@ -492,5 +366,337 @@ impl SlimphonicApp {
             self.clip_rename_needs_focus = true;
         }
         focus_viewport
+    }
+}
+
+impl SlimphonicApp {
+    /// A drop released on track `idx`'s row; `beat` is the (unsnapped)
+    /// song beat under the pointer, on the lane's timeline.
+    pub(crate) fn drop_on_track(
+        &mut self,
+        idx: usize,
+        payload: DragPayload,
+        beat: f32,
+        effective_snap: bool,
+    ) {
+        match payload {
+            // A Sample track gets a new placed clip at the drop position,
+            // or replaces an existing clip's content if dropped on one.
+            DragPayload::Wav(path) => {
+                if let Some(track) = self
+                    .tracks
+                    .get(idx)
+                    .filter(|t| t.kind.supports_sample_clips())
+                {
+                    if let Some(instance_id) = hit_test_body(
+                        &track.sample_instances,
+                        beat,
+                        |inst: &SampleClipInstance| inst.length_beats(&self.sample_library),
+                    ) {
+                        self.replace_sample_instance_content(idx, instance_id, &path);
+                    } else {
+                        let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                        // A dropped clip loads the cursor, same as clicking one.
+                        if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
+                            self.loaded_clip = Some(ClipRef::Sample(sample_id));
+                        }
+                    }
+                } else {
+                    self.load_wav_as_sampler(idx, &path);
+                }
+            }
+            DragPayload::Instance {
+                kind,
+                source_track_idx,
+                instance_id,
+                grab_offset_beats,
+            } => {
+                let beat = beat - grab_offset_beats;
+                match kind {
+                    ClipKind::Midi => self.move_midi_instance(
+                        source_track_idx,
+                        instance_id,
+                        idx,
+                        beat,
+                        effective_snap,
+                    ),
+                    ClipKind::Sample => self.move_sample_instance(
+                        source_track_idx,
+                        instance_id,
+                        idx,
+                        beat,
+                        effective_snap,
+                    ),
+                    ClipKind::Automation => self.move_automation_instance(
+                        source_track_idx,
+                        instance_id,
+                        idx,
+                        beat,
+                        effective_snap,
+                    ),
+                }
+            }
+            DragPayload::MidiFromLibrary(midi_id) => {
+                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                self.create_midi_instance(idx, midi_id, snapped);
+                // Same "loads the cursor" convenience as a fresh
+                // sample drop above — see `loaded_clip`.
+                self.loaded_clip = Some(ClipRef::Midi(midi_id));
+            }
+            DragPayload::AutomationFromLibrary(clip_id) => {
+                let snapped = snap_beat(beat.max(0.0), self.grid_division, effective_snap);
+                self.create_automation_instance(idx, clip_id, snapped);
+                self.loaded_clip = Some(ClipRef::Automation(clip_id));
+            }
+            // An instrument plugin becomes the track's instrument; an
+            // effect selects the track and appends to its chain.
+            DragPayload::Plugin(plugin) => match &plugin {
+                AnyPluginInfo::Clap(info) if info.is_instrument => {
+                    self.change_instrument_to_clap_plugin(
+                        idx,
+                        &info.path,
+                        &info.plugin_id,
+                        &info.name,
+                    );
+                }
+                AnyPluginInfo::Vst3(info) if info.is_instrument => {
+                    self.change_instrument_to_vst3_plugin(
+                        idx,
+                        &info.so_path,
+                        info.class_id,
+                        &info.name,
+                    );
+                }
+                _ => {
+                    self.select_track(idx);
+                    if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
+                        self.add_effect_to_chain(&track.effects, &plugin, None);
+                    }
+                }
+            },
+            // A routing connection only means anything on a mixer dot.
+            DragPayload::RouteConnection { .. } => {}
+            // Applied separately, right after each row is drawn
+            // (see `reorder_target`) — nothing left to do here.
+            DragPayload::TrackReorder { .. } => {}
+        }
+    }
+
+    /// A drop released below the last track: creates the track `drop`
+    /// names, as one undo step, then lands `payload` on it exactly as a
+    /// drop on that track's own lane would at `beat`. A sample that fails
+    /// to load takes its new track away again.
+    pub(crate) fn drop_below_tracks(
+        &mut self,
+        drop: NewTrackDrop,
+        payload: DragPayload,
+        beat: f32,
+        effective_snap: bool,
+    ) {
+        let undo_depth = self.app_undo_stack.len();
+        let placed = self.as_one_undo_step(|app| {
+            let idx = match (drop, &payload) {
+                (NewTrackDrop::Instrument, DragPayload::Plugin(AnyPluginInfo::Clap(info))) => {
+                    app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+                    return true;
+                }
+                (NewTrackDrop::Instrument, DragPayload::Plugin(AnyPluginInfo::Vst3(info))) => {
+                    app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+                    return true;
+                }
+                (NewTrackDrop::SamplerWithSample, DragPayload::Wav(path)) => {
+                    app.add_instrument_track_with_sample(path);
+                    return true;
+                }
+                (NewTrackDrop::SamplesTrackWithClip, DragPayload::Wav(_)) => {
+                    app.add_track(InstrumentKind::Sample)
+                }
+                (NewTrackDrop::EmptyInstrumentWithClip, DragPayload::MidiFromLibrary(_)) => {
+                    app.add_empty_instrument_track()
+                }
+                (NewTrackDrop::AutomationWithClip, DragPayload::AutomationFromLibrary(_)) => {
+                    app.add_automation_track()
+                }
+                // `below_tracks_drop` never pairs anything else.
+                _ => return false,
+            };
+            app.drop_on_track(idx, payload, beat, effective_snap);
+            app.tracks.get(idx).is_some_and(|t| {
+                !(t.sample_instances.is_empty()
+                    && t.midi_instances.is_empty()
+                    && t.automation_instances.is_empty())
+            })
+        });
+        // Nothing placed: undo the new track too, keeping the reason.
+        if !placed && self.app_undo_stack.len() > undo_depth {
+            let status = self.status_message.take();
+            self.undo();
+            self.app_redo_stack.pop();
+            self.status_message = status;
+        }
+    }
+}
+
+#[cfg(test)]
+mod drop_below_tracks_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::{TrackKind, BUNDLED_TRIADIC_SYNTH_ID, BUNDLED_TRIADIC_SYNTH_PATH};
+
+    fn app() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.grid_division = 4;
+        app
+    }
+
+    /// Drops `payload` below the tracks and checks it cost exactly one
+    /// undo step. Returns the new track's index.
+    fn drop_as_one_step(
+        app: &mut SlimphonicApp,
+        drop: NewTrackDrop,
+        payload: DragPayload,
+        beat: f32,
+        snap: bool,
+    ) -> usize {
+        let tracks = app.tracks.len();
+        let undo_depth = app.app_undo_stack.len();
+        app.drop_below_tracks(drop, payload, beat, snap);
+        assert_eq!(app.tracks.len(), tracks + 1, "one new track");
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        tracks
+    }
+
+    /// That one undo step takes the new track away again.
+    fn undo_removes_it(app: &mut SlimphonicApp, tracks: usize) {
+        app.undo();
+        assert_eq!(app.tracks.len(), tracks);
+    }
+
+    #[test]
+    fn a_sample_on_the_empty_lanes_makes_a_samples_track_with_it_at_the_snapped_beat() {
+        let path = temp_wav("below_tracks_lanes", 44100, 4410);
+        for (snap, expected) in [(true, 5.25), (false, 5.3)] {
+            let mut app = app();
+            let idx = drop_as_one_step(
+                &mut app,
+                NewTrackDrop::SamplesTrackWithClip,
+                DragPayload::Wav(path.clone()),
+                5.3,
+                snap,
+            );
+            let track = &app.tracks[idx];
+            assert_eq!(track.kind, TrackKind::Sample);
+            assert_eq!(track.sample_instances.len(), 1);
+            assert_eq!(track.sample_instances[0].start_beat, expected);
+            undo_removes_it(&mut app, idx);
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_sample_on_the_add_button_makes_an_instrument_track_whose_sampler_holds_it() {
+        let path = temp_wav("below_tracks_header", 44100, 4410);
+        let mut app = app();
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::SamplerWithSample,
+            DragPayload::Wav(path.clone()),
+            0.0,
+            true,
+        );
+        let track = &app.tracks[idx];
+        assert_eq!(track.kind, TrackKind::Instrument);
+        assert!(matches!(track.slot, InstrumentSlot::Clap(_)));
+        assert!(track.sample_instances.is_empty(), "nothing on the lane");
+        undo_removes_it(&mut app, idx);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_midi_clip_on_the_empty_lanes_makes_an_empty_instrument_track_with_it_placed() {
+        let mut app = app();
+        let midi_id = app.create_midi_clip(None);
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::EmptyInstrumentWithClip,
+            DragPayload::MidiFromLibrary(midi_id),
+            6.1,
+            true,
+        );
+        let track = &app.tracks[idx];
+        assert_eq!(track.kind, TrackKind::Instrument);
+        assert!(
+            matches!(track.slot, InstrumentSlot::Empty),
+            "no instrument yet"
+        );
+        assert_eq!(track.midi_instances.len(), 1);
+        assert_eq!(track.midi_instances[0].midi_id, midi_id);
+        assert_eq!(track.midi_instances[0].start_beat, 6.0);
+        undo_removes_it(&mut app, idx);
+        assert!(
+            app.midi_library.iter().any(|c| c.id == midi_id),
+            "the library clip stays"
+        );
+    }
+
+    #[test]
+    fn an_automation_clip_on_the_empty_lanes_makes_an_automation_track_with_it_placed() {
+        let mut app = app();
+        let clip_id = app.create_automation_clip(4.0);
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::AutomationWithClip,
+            DragPayload::AutomationFromLibrary(clip_id),
+            2.4,
+            true,
+        );
+        let track = &app.tracks[idx];
+        assert_eq!(track.kind, TrackKind::Automation);
+        assert!(track.automation_targets.is_empty(), "no target yet");
+        assert_eq!(track.automation_instances.len(), 1);
+        assert_eq!(track.automation_instances[0].clip_id, clip_id);
+        assert_eq!(track.automation_instances[0].start_beat, 2.5);
+        undo_removes_it(&mut app, idx);
+    }
+
+    #[test]
+    fn an_instrument_plugin_makes_an_instrument_track_with_it() {
+        let mut app = app();
+        let info = crate::clap_host::ClapPluginInfo {
+            path: BUNDLED_TRIADIC_SYNTH_PATH.into(),
+            plugin_id: BUNDLED_TRIADIC_SYNTH_ID.into(),
+            name: "Slim Triadic Synth".into(),
+            vendor: String::new(),
+            is_instrument: true,
+        };
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::Instrument,
+            DragPayload::Plugin(AnyPluginInfo::Clap(std::sync::Arc::new(info))),
+            0.0,
+            true,
+        );
+        let track = &app.tracks[idx];
+        assert_eq!(track.kind, TrackKind::Instrument);
+        assert!(matches!(track.slot, InstrumentSlot::Clap(_)));
+        undo_removes_it(&mut app, idx);
+    }
+
+    /// A sample that can't be read leaves no empty track and no undo step
+    /// behind, only the reason.
+    #[test]
+    fn an_unreadable_sample_on_the_empty_lanes_creates_nothing() {
+        let mut app = app();
+        let undo_depth = app.app_undo_stack.len();
+        app.drop_below_tracks(
+            NewTrackDrop::SamplesTrackWithClip,
+            DragPayload::Wav("/nonexistent/slimphonic_missing.wav".into()),
+            0.0,
+            true,
+        );
+        assert!(app.tracks.is_empty());
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        assert!(app.app_redo_stack.is_empty());
+        assert!(app.status_message.is_some());
     }
 }

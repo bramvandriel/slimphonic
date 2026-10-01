@@ -346,7 +346,7 @@ impl SlimphonicApp {
         if result.is_err() {
             // Nothing actually changed — drop the snapshot we just
             // pushed rather than leaving a no-op step on the undo stack.
-            self.app_undo_stack.pop();
+            self.cancel_pending_undo();
         }
         result
     }

@@ -366,7 +366,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         let result = self.set_automation_clip_name(clip_id, desired);
         if result.is_err() {
-            self.app_undo_stack.pop();
+            self.cancel_pending_undo();
         }
         result
     }
@@ -523,7 +523,7 @@ impl SlimphonicApp {
             None => false,
         };
         if !deleted {
-            self.app_undo_stack.pop();
+            self.cancel_pending_undo();
         }
     }
 }

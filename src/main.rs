@@ -1107,6 +1107,9 @@ struct SlimphonicApp {
     /// App-level undo/redo (structural actions); MIDI clips have their own.
     app_undo_stack: Vec<app_undo::AppSnapshot>,
     app_redo_stack: Vec<app_undo::AppSnapshot>,
+    /// Nesting depth of `as_one_undo_step`; above 0, checkpoints are folded
+    /// into the group's own.
+    app_undo_group_depth: u32,
 
     /// The open project folder; `None` = scratch.
     project_dir: Option<PathBuf>,
@@ -1344,6 +1347,7 @@ impl SlimphonicApp {
             selected_clip_instance: None,
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
+            app_undo_group_depth: 0,
             project_dir: None,
             folder_picker: None,
             last_saved_snapshot: None,

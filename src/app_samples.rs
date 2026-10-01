@@ -110,7 +110,7 @@ impl SlimphonicApp {
             Ok(id) => id,
             Err(e) => {
                 self.status_message = Some(e);
-                self.app_undo_stack.pop(); // nothing actually changed
+                self.cancel_pending_undo(); // nothing actually changed
                 return None;
             }
         };
@@ -376,7 +376,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         let result = self.set_sample_clip_name(sample_id, desired);
         if result.is_err() {
-            self.app_undo_stack.pop();
+            self.cancel_pending_undo();
         }
         result
     }
@@ -402,7 +402,7 @@ impl SlimphonicApp {
             Ok(id) => id,
             Err(e) => {
                 self.status_message = Some(e);
-                self.app_undo_stack.pop(); // nothing actually changed
+                self.cancel_pending_undo(); // nothing actually changed
                 return;
             }
         };

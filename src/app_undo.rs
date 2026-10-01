@@ -184,6 +184,10 @@ impl SlimphonicApp {
     /// Pushes the current state (capped) and clears the redo stack; call
     /// right before a structural mutation.
     pub(crate) fn push_app_undo(&mut self) {
+        // Inside `as_one_undo_step`, its own checkpoint already covers it.
+        if self.app_undo_group_depth > 0 {
+            return;
+        }
         self.app_undo_stack.push(self.snapshot_tracks());
         if self.app_undo_stack.len() > 50 {
             self.app_undo_stack.remove(0);
@@ -193,8 +197,25 @@ impl SlimphonicApp {
 
     /// Pops the most recent `push_app_undo`, for a plugin's `begin_change`
     /// followed by `cancel_change`.
+    /// Every "nothing changed after all" retraction goes through this, so
+    /// one inside `as_one_undo_step` can't pop the group's checkpoint.
     pub(crate) fn cancel_pending_undo(&mut self) {
+        if self.app_undo_group_depth > 0 {
+            return;
+        }
         self.app_undo_stack.pop();
+    }
+
+    /// Runs `f` as a single undo step: one checkpoint first, and every
+    /// `push_app_undo` (or `cancel_pending_undo`) inside it does nothing.
+    /// For a gesture built from several actions that each checkpoint on
+    /// their own, like creating a track and placing a clip on it.
+    pub(crate) fn as_one_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.push_app_undo();
+        self.app_undo_group_depth += 1;
+        let result = f(self);
+        self.app_undo_group_depth -= 1;
+        result
     }
 
     /// The instrument's whole plugin state, for bringing it back after a
