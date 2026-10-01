@@ -1,0 +1,308 @@
+//! A one-knob "warmth" stage for a bus or a synth voice: gentle low-order
+//! saturation plus a soft top-end roll-off, level-matched so the knob
+//! changes the colour, not the volume.
+//!
+//! Per sample, with `a` the smoothed amount (0..1):
+//! 1. **Tilt**: `x - TILT_DEPTH·a·(x - lowpass(x))`, a high shelf made by
+//!    blending a fixed one-pole low-pass, so turning the knob never
+//!    recomputes a coefficient (down to about -4.4 dB above
+//!    [`TILT_HZ`] at full amount).
+//! 2. **Saturation**: a biased `tanh` (odd *and* even harmonics, the
+//!    tape/tube mix "warm" usually means) at drive `d = MAX_DRIVE·a`,
+//!    divided by its own small-signal slope, so a quiet signal passes at
+//!    unity whatever the drive (the analytic half of the compensation;
+//!    the old Drum Kit warmth lacked it and got up to +15 dB louder).
+//!    Only the nonlinear *residual* (curve minus its tangent line) goes
+//!    through first-order ADAA and the DC blocker, so the dry part
+//!    passes undelayed and the stage fades continuously into a bypass.
+//! 3. **Level match**: what saturation takes off a loud signal is put
+//!    back by a slow follower, the ratio of the dry and wet signal's
+//!    smoothed, roughly loudness-weighted energies (both over the same [`LEVEL_MS`] window, so in a
+//!    gap between hits they decay together and the gain holds: no
+//!    pumping). Stereo-linked, so the image doesn't move.
+//!
+//! Amount `0` is an exact bypass (output bit-identical to input). The
+//! amount is smoothed per sample, so a jumping knob or block-granular
+//! parameter events don't click. No allocation, no locks: safe on the
+//! audio thread. Reuse: own one [`Warmth`] per stereo bus (or per mono
+//! voice), call [`Warmth::set_sample_rate`] at activate and
+//! [`Warmth::reset`] on a transport reset, and feed `amount` 0..1 per
+//! block; the host side draws it with `ui::widgets::warmth_knob`.
+
+/// The knob's per-sample smoothing time constant.
+const AMOUNT_SMOOTH_MS: f32 = 20.0;
+/// Pre-gain into the curve at full amount (about +9.5 dB).
+const MAX_DRIVE: f64 = 3.0;
+/// The curve's offset: the even-harmonic share. Fixed, not user-facing.
+const BIAS: f64 = 0.25;
+/// The tilt's one-pole corner and its depth at full amount.
+const TILT_HZ: f32 = 3500.0;
+const TILT_DEPTH: f32 = 0.4;
+/// Removes the DC the biased curve adds (residual path only).
+const DC_BLOCK_HZ: f32 = 10.0;
+/// The level follower's energy window: long enough to average a bar of
+/// drum hits, short enough to settle within about a second of a turn.
+const LEVEL_MS: f32 = 400.0;
+/// The follower hears roughly as the ear does (a crude K-weighting: a
+/// high shelf of about +4 dB above [`DETECTOR_HZ`]), so the tilt's lost
+/// treble isn't made up by louder bass.
+const DETECTOR_HZ: f32 = 1500.0;
+const DETECTOR_BOOST: f32 = 0.6;
+/// Smooths the make-up gain itself, so its target never steps.
+const GAIN_MS: f32 = 80.0;
+/// The make-up range: saturation only removes level, but the tilt and a
+/// pathological input (DC, full-scale square) are kept sane.
+const MIN_MAKEUP: f64 = 0.5;
+const MAX_MAKEUP: f64 = 4.0;
+/// Make-up fades in (smoothstep, so the gain has no kink) over the first
+/// part of the knob, so the stage meets the bypass at unity even when the
+/// follower is holding a stale ratio through silence.
+const MAKEUP_FADE_AMOUNT: f32 = 0.1;
+/// Below this the smoothed amount counts as zero (bypass).
+const SILENT_AMOUNT: f32 = 1e-5;
+/// Keeps the energy ratio defined in silence (`floor/floor == 1`).
+const ENERGY_FLOOR: f64 = 1e-20;
+/// Below this ADAA's finite difference is ill-conditioned; evaluate the
+/// residual at the midpoint instead.
+const ADAA_MIN_DELTA: f64 = 1e-6;
+
+fn time_coeff(ms: f32, sample_rate: f32) -> f32 {
+    1.0 - (-1000.0 / (ms * sample_rate)).exp()
+}
+
+/// `ln(cosh(v))` without overflow for large `|v|`.
+fn ln_cosh(v: f64) -> f64 {
+    let a = v.abs();
+    a + (-2.0 * a).exp().ln_1p() - std::f64::consts::LN_2
+}
+
+/// The curve `tanh(u + BIAS) - tanh(BIAS)` minus its tangent at 0.
+fn residual(u: f64, tanh_bias: f64, slope: f64) -> f64 {
+    (u + BIAS).tanh() - tanh_bias - slope * u
+}
+
+/// The antiderivative of [`residual`].
+fn residual_antiderivative(u: f64, tanh_bias: f64, slope: f64) -> f64 {
+    ln_cosh(u + BIAS) - tanh_bias * u - 0.5 * slope * u * u
+}
+
+/// Sample-rate-derived constants, shared by both channels.
+#[derive(Clone, Copy, Debug)]
+struct Coeffs {
+    amount: f32,
+    tilt: f32,
+    dc_pole: f32,
+    detector: f32,
+    level: f64,
+    gain: f64,
+    tanh_bias: f64,
+    /// The curve's slope at 0, `1 - tanh²(BIAS)`.
+    slope: f64,
+}
+
+impl Coeffs {
+    fn new(sample_rate: f32) -> Self {
+        let tanh_bias = BIAS.tanh();
+        Self {
+            amount: time_coeff(AMOUNT_SMOOTH_MS, sample_rate),
+            tilt: 1.0 - (-std::f32::consts::TAU * TILT_HZ / sample_rate).exp(),
+            dc_pole: (-std::f32::consts::TAU * DC_BLOCK_HZ / sample_rate).exp(),
+            detector: 1.0 - (-std::f32::consts::TAU * DETECTOR_HZ / sample_rate).exp(),
+            level: time_coeff(LEVEL_MS, sample_rate) as f64,
+            gain: time_coeff(GAIN_MS, sample_rate) as f64,
+            tanh_bias,
+            slope: 1.0 - tanh_bias * tanh_bias,
+        }
+    }
+}
+
+/// One channel's filter and ADAA state.
+#[derive(Clone, Copy, Debug, Default)]
+struct Channel {
+    tilt_lp: f32,
+    u_prev: f64,
+    primed: bool,
+    dc_x1: f32,
+    dc_y1: f32,
+    dry_detector_lp: f32,
+    wet_detector_lp: f32,
+}
+
+impl Channel {
+    /// The tilted, saturated sample before make-up.
+    #[inline]
+    fn process(&mut self, x: f32, amount: f32, c: &Coeffs) -> f32 {
+        self.tilt_lp += c.tilt * (x - self.tilt_lp);
+        let t = x - TILT_DEPTH * amount * (x - self.tilt_lp);
+
+        let drive = MAX_DRIVE * amount as f64;
+        let u = drive * t as f64;
+        let r = if !self.primed {
+            residual(u, c.tanh_bias, c.slope)
+        } else {
+            let delta = u - self.u_prev;
+            if delta.abs() > ADAA_MIN_DELTA {
+                (residual_antiderivative(u, c.tanh_bias, c.slope)
+                    - residual_antiderivative(self.u_prev, c.tanh_bias, c.slope))
+                    / delta
+            } else {
+                residual(0.5 * (u + self.u_prev), c.tanh_bias, c.slope)
+            }
+        };
+        self.u_prev = u;
+        self.primed = true;
+        // `f(u) / (drive·slope) == t + residual / (drive·slope)`.
+        let shaped = if drive > 1e-9 {
+            (r / (drive * c.slope)) as f32
+        } else {
+            0.0
+        };
+
+        let blocked = shaped - self.dc_x1 + c.dc_pole * self.dc_y1;
+        self.dc_x1 = shaped;
+        self.dc_y1 = blocked;
+        t + blocked
+    }
+
+    /// The detector-weighted energies of a dry/wet pair.
+    #[inline]
+    fn weighted_energy(&mut self, dry: f32, wet: f32, c: &Coeffs) -> (f64, f64) {
+        self.dry_detector_lp += c.detector * (dry - self.dry_detector_lp);
+        self.wet_detector_lp += c.detector * (wet - self.wet_detector_lp);
+        let d = dry + DETECTOR_BOOST * (dry - self.dry_detector_lp);
+        let w = wet + DETECTOR_BOOST * (wet - self.wet_detector_lp);
+        ((d * d) as f64, (w * w) as f64)
+    }
+}
+
+/// The warmth stage: see the crate docs. Mono or stereo; one instance
+/// per signal path.
+#[derive(Clone, Debug)]
+pub struct Warmth {
+    coeffs: Coeffs,
+    channels: [Channel; 2],
+    /// The smoothed knob, 0..1.
+    amount: f32,
+    dry_energy: f64,
+    wet_energy: f64,
+    makeup: f64,
+    /// Set while bypassed, so the state is reset once on entry.
+    idle: bool,
+}
+
+impl Warmth {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            coeffs: Coeffs::new(sample_rate.max(1.0)),
+            channels: [Channel::default(); 2],
+            amount: 0.0,
+            dry_energy: 0.0,
+            wet_energy: 0.0,
+            makeup: 1.0,
+            idle: true,
+        }
+    }
+
+    /// Re-derives the coefficients; the state is cleared too.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        *self = Self::new(sample_rate);
+    }
+
+    /// Clears the filter, ADAA and follower state, and snaps the smoothed
+    /// amount to 0 (it ramps back to the knob from there).
+    pub fn reset(&mut self) {
+        self.channels = [Channel::default(); 2];
+        self.amount = 0.0;
+        self.dry_energy = 0.0;
+        self.wet_energy = 0.0;
+        self.makeup = 1.0;
+        self.idle = true;
+    }
+
+    /// The make-up gain currently applied (1 = none), for a meter or a
+    /// test.
+    pub fn makeup_gain(&self) -> f32 {
+        self.makeup as f32
+    }
+
+    /// Processes a stereo block in place. `amount` 0..1 is the knob's
+    /// target for this block (non-finite reads as 0).
+    pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], amount: f32) {
+        let target = sanitize(amount);
+        if self.bypassed(target) {
+            return;
+        }
+        let c = self.coeffs;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let a = self.step_amount(target, &c);
+            let (dry_l, dry_r) = (*l, *r);
+            let wet_l = self.channels[0].process(dry_l, a, &c);
+            let wet_r = self.channels[1].process(dry_r, a, &c);
+            let (dry_el, wet_el) = self.channels[0].weighted_energy(dry_l, wet_l, &c);
+            let (dry_er, wet_er) = self.channels[1].weighted_energy(dry_r, wet_r, &c);
+            let g = self.step_makeup(dry_el + dry_er, wet_el + wet_er, a, &c);
+            *l = wet_l * g;
+            *r = wet_r * g;
+        }
+    }
+
+    /// Processes a mono block in place (channel 0's state).
+    pub fn process_mono(&mut self, samples: &mut [f32], amount: f32) {
+        let target = sanitize(amount);
+        if self.bypassed(target) {
+            return;
+        }
+        let c = self.coeffs;
+        for s in samples.iter_mut() {
+            let a = self.step_amount(target, &c);
+            let dry = *s;
+            let wet = self.channels[0].process(dry, a, &c);
+            let (dry_e, wet_e) = self.channels[0].weighted_energy(dry, wet, &c);
+            let g = self.step_makeup(dry_e, wet_e, a, &c);
+            *s = wet * g;
+        }
+    }
+
+    /// True (and the state cleared on entry) while the knob is at 0 and
+    /// the smoothed amount has arrived there.
+    fn bypassed(&mut self, target: f32) -> bool {
+        if target == 0.0 && self.amount <= SILENT_AMOUNT {
+            if !self.idle {
+                self.reset();
+            }
+            return true;
+        }
+        self.idle = false;
+        false
+    }
+
+    #[inline]
+    fn step_amount(&mut self, target: f32, c: &Coeffs) -> f32 {
+        self.amount += c.amount * (target - self.amount);
+        self.amount
+    }
+
+    #[inline]
+    fn step_makeup(&mut self, dry: f64, wet: f64, amount: f32, c: &Coeffs) -> f32 {
+        self.dry_energy += c.level * (dry - self.dry_energy);
+        self.wet_energy += c.level * (wet - self.wet_energy);
+        let target = ((self.dry_energy + ENERGY_FLOOR) / (self.wet_energy + ENERGY_FLOOR))
+            .sqrt()
+            .clamp(MIN_MAKEUP, MAX_MAKEUP);
+        self.makeup += c.gain * (target - self.makeup);
+        let x = (amount / MAKEUP_FADE_AMOUNT).min(1.0) as f64;
+        let fade = x * x * (3.0 - 2.0 * x);
+        (1.0 + (self.makeup - 1.0) * fade) as f32
+    }
+}
+
+fn sanitize(amount: f32) -> f32 {
+    if amount.is_finite() {
+        amount.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests;

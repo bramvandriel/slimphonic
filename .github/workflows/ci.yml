@@ -66,6 +66,7 @@ jobs:
             crates/saturation
             crates/sfz
             crates/vst3_abi
+            crates/warmth
             crates/waveshaping
             crates/wummsgeber_core
       - name: Test every crate on its own
