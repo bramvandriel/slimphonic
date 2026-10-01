@@ -29,6 +29,9 @@ use crate::automation::AutomationPoint;
 use crate::{effects, parameters, theme};
 
 const ROW_GAP: f32 = 3.0;
+/// Gap between the stacked Off/Light/Heavy pills (Bram: 4 px reads
+/// better than the shared pill spacing).
+const STACKED_PILL_GAP: f32 = 4.0;
 /// Room between two panes of the controls row.
 const PANE_GAP: f32 = ROW_GAP + 4.0;
 /// The curve view's width; its height is `VIEW_HEIGHT`, shared with the
@@ -625,7 +628,7 @@ fn draw_oversampling_pane(
                 .min_rect()
                 .width()
                 .max(pill_width_for(ui, &OVERSAMPLING_LABELS));
-            ui.spacing_mut().item_spacing.y = PILL_SPACING;
+            ui.spacing_mut().item_spacing.y = STACKED_PILL_GAP;
             for (value, label) in OVERSAMPLING_LABELS.iter().enumerate() {
                 if pill_button_sized(ui, label, current == value as i32, width).clicked() {
                     parameters::apply_user_edit(ctrl, value as f32);
@@ -725,10 +728,10 @@ mod tests {
     use super::*;
 
     /// The pre-band panel's content height (measured on the old layout:
-    /// pills, 190 px curve view, panes), plus the 2 px the stacked
-    /// Oversampling pills add to the controls row; the layout must not
-    /// grow past it.
-    const OLD_CONTENT_HEIGHT: f32 = 318.0 + 2.0;
+    /// pills, 190 px curve view, panes), plus the 6 px the stacked
+    /// Oversampling pills (4 px apart) add to the controls row; the
+    /// layout must not grow past it.
+    const OLD_CONTENT_HEIGHT: f32 = 318.0 + 6.0;
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
         let mut size = egui::Vec2::ZERO;
@@ -970,7 +973,8 @@ mod tests {
             painted.pill("Light"),
             painted.pill("Heavy"),
         );
-        assert!(off.bottom() < light.top() && light.bottom() < heavy.top());
+        assert!((light.top() - off.bottom() - STACKED_PILL_GAP).abs() < 0.5);
+        assert!((heavy.top() - light.bottom() - STACKED_PILL_GAP).abs() < 0.5);
         assert_eq!(off.width(), heavy.width());
         let floor = heavy.bottom();
         for label in ["Punish", "Auto-Gain"] {
