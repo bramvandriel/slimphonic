@@ -1,6 +1,6 @@
 //! Slim Luthier's dedicated panel (plan `20260925.Luthier.md` section 13;
 //! the canvas is phase 6, so positions and distances are Workshop knobs
-//! until then). TriadicSynth's vocabulary (`styled_pane`, `pane_title`,
+//! until then). TriadicSynth's vocabulary (`titled_pane`,
 //! label-over-knob columns, pills) in a warm variant — walnut pane fill,
 //! brass accent, cream text — applied as a `visuals_mut` override around
 //! just this panel.
@@ -45,9 +45,9 @@
 use eframe::egui;
 
 use super::widgets::{
-    knob_control_ui, pan_knob_control_ui, pane_title, percent_of_control, pill_button_sized,
-    step_fine_knobs, step_fine_width, styled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT,
-    PILL_SPACING, STEP_FORMAT,
+    knob_control_ui, pan_knob_control_ui, percent_of_control, pill_button_sized, step_fine_knobs,
+    step_fine_width, titled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT, PILL_SPACING,
+    STEP_FORMAT,
 };
 use crate::effects;
 use crate::plugin_readouts::{LuthierReadout, LUTHIER_KEY_VEL_SLIDERS};
@@ -1310,7 +1310,6 @@ fn pills_per_string(row: &PillRow) -> bool {
 
 fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Selection) {
     ui.vertical(|ui| {
-        pane_title(ui, pane.title);
         let live = pane
             .greyed_unless
             .is_none_or(|s| selected_exists(s, cx.controls, cx.sel));
@@ -1602,7 +1601,7 @@ fn draw_panel(
                 let pane_height = heights[r];
                 ui.horizontal(|ui| {
                     for pane in row.iter() {
-                        styled_pane(ui, pane_height, None, |ui| {
+                        titled_pane(ui, pane.title, pane_height, None, |ui| {
                             pane_contents(ui, pane, cx, selection)
                         });
                     }
@@ -1671,7 +1670,7 @@ fn pane_heights(ui: &egui::Ui, cx: Ctx<'_>) -> [f32; PANE_ROWS.len()] {
                         // Each pass on its own spot, so it never overlaps
                         // (or clashes with) the last one.
                         ui.push_id((r, e), |ui| {
-                            let (rect, ()) = styled_pane(ui, 0.0, None, |ui| {
+                            let (rect, ()) = titled_pane(ui, pane.title, 0.0, None, |ui| {
                                 pane_contents(ui, pane, probe, &mut scratch)
                             });
                             heights[r] = heights[r].max(rect.height());
@@ -2176,6 +2175,31 @@ mod tests {
     /// fixture above), so a control the fixture lacks can't hide a
     /// ballooning layout. Every control the panel looks up, for every
     /// selection, must exist.
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let ctx = egui::Context::default();
+        let mut app = crate::SlimphonicApp::new(ctx, None, None);
+        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
+        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let panes: usize = PANE_ROWS.iter().map(|row| row.len()).sum();
+        for workshop in [false, true] {
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut shown = workshop;
+                    let mut selection = Selection::default();
+                    draw_panel(ui, &handle.controls, None, 0, &mut shown, &mut selection);
+                });
+            });
+            let rules =
+                crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, BRASS);
+            assert_eq!(rules, panes, "workshop {workshop}");
+        }
+    }
+
     #[test]
     fn measured_size_with_the_real_plugin_is_finite_and_sane() {
         let ctx = egui::Context::default();
