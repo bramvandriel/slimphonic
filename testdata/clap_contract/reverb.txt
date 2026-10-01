@@ -6,7 +6,7 @@ audio_ports in 1
   id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
-params 12
+params 15
   #0 id=0 name="Predelay" module="Space" min=0.0 max=200.0 default=20.0 flags=0x20 value=20.0
      text min/default/max: "0 ms" / "20 ms" / "200 ms"
      text_to_value(text(default)) = 20.0
@@ -43,15 +43,24 @@ params 12
   #11 id=11 name="Mix" module="Output" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
      text min/default/max: "0%" / "30%" / "100%"
      text_to_value(text(default)) = 30.0
-state_default 104 bytes
+  #12 id=12 name="Duck Amount" module="Ducking" min=0.0 max=40.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0.0 dB" / "0.0 dB" / "40.0 dB"
+     text_to_value(text(default)) = 0.0
+  #13 id=13 name="Duck Attack" module="Ducking" min=0.5 max=200.0 default=5.0 flags=0x20 value=5.0
+     text min/default/max: "0.5 ms" / "5.0 ms" / "200.0 ms"
+     text_to_value(text(default)) = 5.0
+  #14 id=14 name="Duck Release" module="Ducking" min=20.0 max=3000.0 default=300.0 flags=0x20 value=300.0
+     text min/default/max: "20 ms" / "300 ms" / "3000 ms"
+     text_to_value(text(default)) = 300.0
+state_default 128 bytes
     56525053010000000000000000003440000000000000f03f0000000000000440
     000000000000344000000000004050400000000000005940000000606666d63f
     0000000000003e4000000000000044400000000000002e400000000000000000
-    0000000000003e40
-state_after_first_min_last_max 104 bytes
+    0000000000003e40000000000000000000000000000014400000000000c07240
+state_after_first_min_last_max 128 bytes
     56525053010000000000000000000000000000000000f03f0000000000000440
     000000000000344000000000004050400000000000005940000000606666d63f
     0000000000003e4000000000000044400000000000002e400000000000000000
-    0000000000005940
+    0000000000003e4000000000000000000000000000001440000000000070a740
 process(silence) 1
 process(silence) after reset 1

@@ -13,19 +13,31 @@
 //! Every parameter is a plain atomic read fresh each block; everything
 //! is sized once in `activate()`. `ui/reverb_ui.rs` is the panel; params
 //! are declared in its Space, Diffusion/Width, Modulation, Damping,
-//! Output order.
+//! Output order, then Ducking (appended last: `clap.state` is positional).
 //!
 //! Main-thread callbacks (`state_load`, `params.*`) touch only the param
 //! atomics; the DSP state is the audio thread's alone (see `Instance`).
 
+#[cfg(test)]
+mod alloc_tracking;
 mod dsp;
+#[cfg(test)]
+mod ducking_tests;
+
+/// `#[cfg(test)]`-only counting allocator, see `alloc_tracking`.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
+    alloc_tracking::CountingAllocator;
 
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 use delay_line::DelayLine;
-use dsp::{EarlyReflections, InputDiffuser, PitchShifterUp, Tank, NUM_CHANNELS};
+use dsp::{
+    DuckSettings, Ducker, EarlyReflections, InputDiffuser, PitchShifterUp, Tank, NUM_CHANNELS,
+};
 use std::ffi::{c_char, c_void, CStr};
 
 // Parameter identity, ranges, defaults
@@ -38,6 +50,11 @@ const DECAY_MIN_S: f64 = 0.2;
 const DECAY_MAX_S: f64 = 30.0;
 const MOD_RATE_MIN_HZ: f64 = 0.02;
 const MOD_RATE_MAX_HZ: f64 = 2.0;
+const DUCK_AMOUNT_MAX_DB: f64 = 40.0;
+const DUCK_ATTACK_MIN_MS: f64 = 0.5;
+const DUCK_ATTACK_MAX_MS: f64 = 200.0;
+const DUCK_RELEASE_MIN_MS: f64 = 20.0;
+const DUCK_RELEASE_MAX_MS: f64 = 3000.0;
 
 /// Every parameter, in `clap.params` order; never reorder once shipped
 /// (`clap.state` is positional).
@@ -53,7 +70,10 @@ const PARAM_HF_DAMPING: u32 = 8;
 const PARAM_LF_DAMPING: u32 = 9;
 const PARAM_SHIMMER: u32 = 10;
 const PARAM_MIX: u32 = 11;
-const TOTAL_PARAM_COUNT: u32 = 12;
+const PARAM_DUCK_AMOUNT_DB: u32 = 12;
+const PARAM_DUCK_ATTACK_MS: u32 = 13;
+const PARAM_DUCK_RELEASE_MS: u32 = 14;
+const TOTAL_PARAM_COUNT: u32 = 15;
 
 /// Every parameter in id order: name, module, range and default, the one
 /// table `clap.params` and the initial values read.
@@ -76,6 +96,27 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
     ParamSpec::in_module("Damping", "LF Damping", 0.0, 100.0, 15.0),
     ParamSpec::in_module("Output", "Shimmer", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Output", "Mix", 0.0, 100.0, 30.0),
+    // Ducking (`dsp::Ducker`): off by default, like the one-knob duckers
+    // it follows (FabFilter Pro-R 2, ValhallaDelay); Attack and Release
+    // default to the compromise for percussion and vocals: 5 ms catches
+    // a hi-hat's transient and stays inside the 20 ms default Predelay,
+    // 300 ms holds the wet down across a syllable or 16th-note gap
+    // (~100-200 ms) and lets it bloom in a phrase gap.
+    ParamSpec::in_module("Ducking", "Duck Amount", 0.0, DUCK_AMOUNT_MAX_DB, 0.0),
+    ParamSpec::in_module(
+        "Ducking",
+        "Duck Attack",
+        DUCK_ATTACK_MIN_MS,
+        DUCK_ATTACK_MAX_MS,
+        5.0,
+    ),
+    ParamSpec::in_module(
+        "Ducking",
+        "Duck Release",
+        DUCK_RELEASE_MIN_MS,
+        DUCK_RELEASE_MAX_MS,
+        300.0,
+    ),
 ];
 
 // Plugin state
@@ -101,6 +142,9 @@ struct Shared {
     lf_damping_pct: AtomicF32,
     shimmer_pct: AtomicF32,
     mix_pct: AtomicF32,
+    duck_amount_db: AtomicF32,
+    duck_attack_ms: AtomicF32,
+    duck_release_ms: AtomicF32,
 }
 
 impl PluginParams for Shared {
@@ -124,6 +168,9 @@ impl PluginParams for Shared {
             PARAM_LF_DAMPING => self.lf_damping_pct.set(value as f32),
             PARAM_SHIMMER => self.shimmer_pct.set(value as f32),
             PARAM_MIX => self.mix_pct.set(value as f32),
+            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.set(value as f32),
+            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.set(value as f32),
+            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.set(value as f32),
             _ => {}
         }
     }
@@ -142,6 +189,9 @@ impl PluginParams for Shared {
             PARAM_LF_DAMPING => self.lf_damping_pct.get() as f64,
             PARAM_SHIMMER => self.shimmer_pct.get() as f64,
             PARAM_MIX => self.mix_pct.get() as f64,
+            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.get() as f64,
+            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.get() as f64,
+            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.get() as f64,
             _ => return None,
         })
     }
@@ -154,6 +204,9 @@ impl PluginParams for Shared {
             PARAM_DISTANCE | PARAM_DIFFUSION | PARAM_WIDTH | PARAM_MOD_DEPTH | PARAM_HF_DAMPING
             | PARAM_LF_DAMPING | PARAM_SHIMMER | PARAM_MIX => format!("{value:.0}%"),
             PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
+            PARAM_DUCK_AMOUNT_DB => format!("{value:.1} dB"),
+            PARAM_DUCK_ATTACK_MS => format!("{value:.1} ms"),
+            PARAM_DUCK_RELEASE_MS => format!("{value:.0} ms"),
             _ => return None,
         })
     }
@@ -175,6 +228,7 @@ struct AudioState {
     /// tank output and injected into this sample's input: a genuine
     /// one-sample feedback loop, inaudible and standard.
     shimmer_feedback: f32,
+    ducker: Ducker,
 
     predelay_smoother: biquad::OnePoleSmoother,
     size_smoother: biquad::OnePoleSmoother,
@@ -194,6 +248,7 @@ impl AudioState {
         self.tank = Tank::new(sr);
         self.pitch_shifter = PitchShifterUp::new(sr);
         self.shimmer_feedback = 0.0;
+        self.ducker = Ducker::new(sr);
         self.predelay_smoother = biquad::OnePoleSmoother::new(
             shared
                 .predelay_ms
@@ -224,6 +279,7 @@ impl AudioState {
         self.early_r.reset();
         self.pitch_shifter.reset();
         self.shimmer_feedback = 0.0;
+        self.ducker.reset();
     }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
@@ -265,6 +321,21 @@ impl AudioState {
         let distance = (shared.distance_pct.get() / 100.0).clamp(0.0, 1.0);
         let width = (shared.width_pct.get() / 100.0).clamp(0.0, 1.0);
         let shimmer_amount = (shared.shimmer_pct.get() / 100.0).clamp(0.0, 1.0);
+        let duck = DuckSettings {
+            amount_db: shared
+                .duck_amount_db
+                .get()
+                .clamp(0.0, DUCK_AMOUNT_MAX_DB as f32),
+            attack_ms: shared
+                .duck_attack_ms
+                .get()
+                .clamp(DUCK_ATTACK_MIN_MS as f32, DUCK_ATTACK_MAX_MS as f32),
+            release_ms: shared
+                .duck_release_ms
+                .get()
+                .clamp(DUCK_RELEASE_MIN_MS as f32, DUCK_RELEASE_MAX_MS as f32),
+        };
+        let duck_ms_to_ticks = Ducker::ms_to_ticks(sr);
 
         // Damping coefficients once per block, a shape control.
         self.tank.set_damping(hf_damping, lf_damping);
@@ -310,8 +381,13 @@ impl AudioState {
             let shimmer_src = (tail_l + tail_r) * 0.5;
             self.shimmer_feedback = self.pitch_shifter.process(shimmer_src) * shimmer_amount;
 
-            let wet_l = er_l + tail_l;
-            let wet_r = er_r + tail_r;
+            // Only the wet output is ducked: the tank keeps building, so
+            // the tail is there in full when the input lets go.
+            let duck_gain = self
+                .ducker
+                .next_gain(in_l[i], in_r[i], duck, duck_ms_to_ticks);
+            let wet_l = (er_l + tail_l) * duck_gain;
+            let wet_r = (er_r + tail_r) * duck_gain;
 
             // `mix_law::dry_wet_gains`, the spillover blend.
             let mix = self.mix_smoother.tick();
@@ -346,6 +422,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             lf_damping_pct: default(PARAM_LF_DAMPING),
             shimmer_pct: default(PARAM_SHIMMER),
             mix_pct: default(PARAM_MIX),
+            duck_amount_db: default(PARAM_DUCK_AMOUNT_DB),
+            duck_attack_ms: default(PARAM_DUCK_ATTACK_MS),
+            duck_release_ms: default(PARAM_DUCK_RELEASE_MS),
         },
         AudioState {
             sample_rate: sample_rate as f64,
@@ -362,6 +441,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             tank: Tank::new(sample_rate),
             pitch_shifter: PitchShifterUp::new(sample_rate),
             shimmer_feedback: 0.0,
+            ducker: Ducker::new(sample_rate),
             predelay_smoother: biquad::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
                 PREDELAY_SMOOTH_MS,
@@ -429,6 +509,19 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
+/// The param event at `index`, if it is one: its frame and its change.
+unsafe fn param_event(events: &ClapInputEvents, index: u32) -> Option<(u32, u32, f64)> {
+    let header = (events.get)(events, index);
+    if header.is_null()
+        || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
+        || (*header).event_type != CLAP_EVENT_PARAM_VALUE
+    {
+        return None;
+    }
+    let ev = &*(header as *const ClapEventParamValue);
+    Some(((*header).time, ev.param_id, ev.value))
+}
+
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
@@ -436,41 +529,61 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
+        let events = proc.in_events.as_ref();
+        let event_count = events.map_or(0, |e| (e.size)(e));
 
-        if !proc.in_events.is_null() {
-            let events = &*proc.in_events;
-            let n = (events.size)(proc.in_events);
-            for i in 0..n {
-                let header = (events.get)(proc.in_events, i);
-                if header.is_null()
-                    || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-                    || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-                {
-                    continue;
+        let has_audio = proc.audio_inputs_count > 0
+            && proc.audio_outputs_count > 0
+            && frame_count > 0
+            && (*proc.audio_inputs).channel_count >= 2
+            && (*proc.audio_outputs).channel_count >= 2
+            && !(*proc.audio_inputs).data32.is_null()
+            && !(*proc.audio_outputs).data32.is_null();
+        if !has_audio {
+            for i in 0..event_count {
+                if let Some((_, id, value)) = events.and_then(|e| param_event(e, i)) {
+                    shared.set_value(id, value);
                 }
-                let ev = &*(header as *const ClapEventParamValue);
-                shared.set_value(ev.param_id, ev.value);
             }
-        }
-
-        if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
             return CLAP_PROCESS_CONTINUE;
         }
         let input = &*proc.audio_inputs;
         let output = &mut *proc.audio_outputs;
-        if input.channel_count < 2
-            || output.channel_count < 2
-            || input.data32.is_null()
-            || output.data32.is_null()
-        {
-            return CLAP_PROCESS_CONTINUE;
-        }
         let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
         let in_r = std::slice::from_raw_parts(*input.data32.add(1), frame_count);
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-        inst.process_block(shared, in_l, in_r, out_l, out_r);
+        // Each param change lands on its own frame: render up to it, apply
+        // it, go on (CLAUDE.md, "The plugin side must honour that frame
+        // offset").
+        let mut rendered = 0;
+        for i in 0..event_count {
+            let Some((time, id, value)) = events.and_then(|e| param_event(e, i)) else {
+                continue;
+            };
+            let at = (time as usize).clamp(rendered, frame_count);
+            if at > rendered {
+                inst.process_block(
+                    shared,
+                    &in_l[rendered..at],
+                    &in_r[rendered..at],
+                    &mut out_l[rendered..at],
+                    &mut out_r[rendered..at],
+                );
+                rendered = at;
+            }
+            shared.set_value(id, value);
+        }
+        if rendered < frame_count {
+            inst.process_block(
+                shared,
+                &in_l[rendered..],
+                &in_r[rendered..],
+                &mut out_l[rendered..],
+                &mut out_r[rendered..],
+            );
+        }
         CLAP_PROCESS_CONTINUE
     })
 }
