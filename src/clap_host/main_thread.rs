@@ -224,8 +224,13 @@ impl ClapMainThread {
         epsilon: f32,
         control: &EffectControl,
     ) -> Option<f32> {
-        let live = self.live_param_value(index)?;
-        adopt_plugin_param_value(live, control, &self.params, index, epsilon)
+        adopt_plugin_param_value(
+            || self.live_param_value(index),
+            control,
+            &self.params,
+            index,
+            epsilon,
+        )
     }
 
     /// The next param to read back for a plugin that reported its own

@@ -67,8 +67,8 @@ pub(super) unsafe fn flush_pending_param_changes(
 }
 
 /// CLAP's adoption rule. Adopts `live` (the plugin's own value, read on
-/// the main thread) into the host's control if the plugin changed it on
-/// its own: `live` differs from what the plugin last applied
+/// the main thread by `read_live`) into the host's control if the plugin
+/// changed it on its own: `live` differs from what the plugin last applied
 /// (`ParamMirror::delivered`) by more than `epsilon`, and the host has no
 /// write of its own waiting for the next block (the atomic still equals
 /// `delivered`). The atomic takes `live` by compare-exchange from the
@@ -81,7 +81,10 @@ pub(super) unsafe fn flush_pending_param_changes(
 /// Races with the audio half, which reads the atomic every block and
 /// records `delivered` only after the plugin has processed what it sent
 /// (`ParamMirror::commit`), so a read while a host write is in flight
-/// sees the atomic differ from `delivered` and declines:
+/// sees the atomic differ from `delivered` and declines. `delivered` and
+/// the atomic are read before `live`: read after it, a whole block could
+/// run in between, sending and committing a host write, and the plugin's
+/// pre-block `live` would look like a change of its own.
 /// - It reads the new atomic before `delivered` is stored, and sends
 ///   `live`, which the plugin already has. Harmless.
 /// - A knob or automation write between the check and the exchange makes
@@ -92,7 +95,7 @@ pub(super) unsafe fn flush_pending_param_changes(
 ///   next poll sees `live = X != delivered = L` and adopts `X`, so it heals
 ///   within a frame or two. Accepted rather than guarded against.
 pub(super) fn adopt_plugin_param_value(
-    live: f32,
+    read_live: impl FnOnce() -> Option<f32>,
     control: &EffectControl,
     params: &ParamMirror,
     index: usize,
@@ -100,6 +103,7 @@ pub(super) fn adopt_plugin_param_value(
 ) -> Option<f32> {
     let sent = params.delivered(index)?;
     let current = control.value.get();
+    let live = read_live()?;
     if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }

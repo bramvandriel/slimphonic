@@ -223,7 +223,7 @@ mod plugin_param_drift_tests {
         assert_eq!(after_push, before, "queueing neither allocates nor frees");
 
         assert_eq!(
-            adopt_plugin_param_value(0.3, &control, &params, 0, 1e-6),
+            adopt_plugin_param_value(|| Some(0.3), &control, &params, 0, 1e-6),
             None,
             "the plugin's pre-event value is not a change of its own"
         );
@@ -235,7 +235,7 @@ mod plugin_param_drift_tests {
         assert_eq!(counts(), before, "committing neither allocates nor frees");
         assert_eq!(params.delivered(0), Some(0.9));
         assert_eq!(
-            adopt_plugin_param_value(0.9, &control, &params, 0, 1e-6),
+            adopt_plugin_param_value(|| Some(0.9), &control, &params, 0, 1e-6),
             None,
             "processed: the plugin agrees with the host"
         );
@@ -244,6 +244,42 @@ mod plugin_param_drift_tests {
             !push_param_changes(&mut events, &[7], &params, &mut in_flight),
             "delivered once"
         );
+    }
+
+    /// The GUI reads the plugin's value, then the audio thread runs a whole
+    /// block before the GUI reads `delivered`: an automation write is sent,
+    /// processed and committed in between. The stale read is the plugin's
+    /// old value, not a change of its own.
+    #[test]
+    fn a_block_committed_while_the_live_value_is_read_does_not_adopt() {
+        let control = EffectControl::new(
+            "Gain".to_string(),
+            Arc::new(AtomicF32::new(0.3)),
+            0.0,
+            1.0,
+            0.0,
+        );
+        let params = ParamMirror::new(vec![control.value.clone()]);
+        let mut events = EventList::with_capacity(4);
+        let mut in_flight = params.in_flight();
+        let read_live_across_a_block = || {
+            let live = 0.3; // the plugin's value before the block
+            control.value.set(0.9); // automation
+            assert!(push_param_changes(
+                &mut events,
+                &[7],
+                &params,
+                &mut in_flight
+            ));
+            params.commit(&mut in_flight);
+            Some(live)
+        };
+        assert_eq!(
+            adopt_plugin_param_value(read_live_across_a_block, &control, &params, 0, 1e-6),
+            None
+        );
+        assert_eq!(control.value.get(), 0.9, "automation's write stands");
+        assert!(!control.is_automation_overridden());
     }
 
     /// A real plugin's own change still gets through after the commit.
@@ -258,7 +294,7 @@ mod plugin_param_drift_tests {
         );
         let params = ParamMirror::new(vec![control.value.clone()]);
         assert_eq!(
-            adopt_plugin_param_value(0.5, &control, &params, 0, 1e-6),
+            adopt_plugin_param_value(|| Some(0.5), &control, &params, 0, 1e-6),
             Some(0.5)
         );
         assert_eq!(params.delivered(0), Some(0.5));
