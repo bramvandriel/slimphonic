@@ -725,7 +725,11 @@ blocks feed a `DeviceTap` per bound track, so tracks on one interface
 are sample-aligned by construction; and `CaptureCore`, a tap's rings,
 loss counters and take window, a range of the device's input frames
 cut from a short history: take audio that overflows the take ring is
-written as silence, so a take never shortens; whole frames only) —
+written as silence, so a take never shortens; whole frames only; its
+monitor ring is read through `monitor_rate::MonitorReader`, a cubic at
+a rate a PI controller on the ring's level steers, so a drifting input
+monitors without the starve/discard clicks, and a locked one, inside
+the controller's deadband, bit for bit at ratio 1) —
 `crates/`-style DSP-adjacent code, but small
 enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
 rs`/`ui/audio_input_ui.rs`, which also reconnects an input whose rate
@@ -733,9 +737,22 @@ no longer matches the engine's), `take_writer.rs` (the writer thread a running
 take drains its capture into, through `wav_writer::WavFile` like the
 Recorder plugin; a
 failed write ends the take at once with its error, and the final
-`fsync` runs on that thread, never the GUI's), `take_timing.rs` (where
+`fsync` runs on that thread, never the GUI's; a take's length once its
+stop is known caps the file, which can otherwise hold frames captured
+while the stop was being resolved), `take_timing.rs` (where
 a take starts and stops: the callback's transport stamps, and mapping an
 output frame to the input frame a device captured while it was heard),
+`clock_drift.rs` (each stream's actual rate: a `DriftEstimator` per
+stream thread fits frames against the wall clock, robust to jitter,
+outliers and xruns, published through `FrameTiming`; the output from
+its heard times, a capture from its read times' lower envelope, since
+libpulse's reported capture latency is a sawtooth that wanders),
+`take_drift.rs` (clock-drift correction for takes on the fallback: one
+`DeviceTakeMap` per device with takes running moves the stop by the
+drift measured between start and stop, and the writer then resamples
+the file onto the output's clock, a Kaiser-windowed sinc, about -100 dB
+to 20 kHz; a device not clearly drifting, at least 8 frames and a
+significant rate the same way, is cut exactly as before),
 `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll,
@@ -1242,9 +1259,17 @@ Letters are chronological. **Done** (`plans/done/`):
   and stop on the same frame and sit on the grid; proven end to end in
   `app_inputs/alignment_tests.rs`, live by `pulse_input.rs`'s ignored
   `live_two_tracks_on_one_source_record_sample_identical_takes`, and by
-  hand with `take_writer/compare.rs` (M4 loopback). Next: the JACK
-  backend, JACK inputs, drift correction for the fallback (two devices,
-  long takes). Windows/macOS later behind the same trait.
+  hand with `take_writer/compare.rs` (M4 loopback). S7 built for the
+  fallback: clock drift measured per device against the output
+  (`clock_drift.rs`; live on this laptop under PipeWire, the MOTU M4 is
+  locked to the output but the onboard input runs +58 ppm, 35 ms per 10
+  minutes; `clock_drift/live_tests.rs`'s ignored `live_input_drift`, and
+  the Audio popup's "Input clocks" row), takes on a drifting device
+  stopped by the measured drift and resampled onto the output's clock
+  after Stop (`take_drift.rs`; two devices at +100/-80 ppm stay within a
+  sample over 10 minutes, `alignment_tests.rs`), and the monitor rate-
+  steered (`monitor_rate.rs`). Next: the JACK backend, JACK inputs.
+  Windows/macOS later behind the same trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
