@@ -816,14 +816,15 @@ fn a_host_write_the_controller_has_not_seen_is_pushed_not_adopted() {
     }
     let control = gain(0.3);
     let mut gui = synthetic_gui(vec![control.clone()], vec![5], Some(controller));
+    let params = ParamMirror::new(vec![control.value.clone()]);
+    let mut in_flight = params.in_flight();
     control.value.set(0.9);
-    let atomics = [control.value.clone()];
-    let mut last_sent = vec![0.3];
     let mut changes = ParamChangesObj {
         vtbl: &PARAM_CHANGES_VTBL,
         queues: Vec::new(),
     };
-    push_param_changes(&mut changes, &[5], &atomics, &mut last_sent);
+    push_param_changes(&mut changes, &[5], &params, &mut in_flight);
+    params.commit(&mut in_flight);
     assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None);
     assert_eq!(control.value.get(), 0.9, "the host write survives");
     assert!(!control.is_automation_overridden());
@@ -835,21 +836,25 @@ fn a_host_write_the_controller_has_not_seen_is_pushed_not_adopted() {
     assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None, "in sync");
 }
 
-/// The audio half's per-block diff sends only what moved, and records
-/// it in `last_sent`.
+/// The audio half's per-block diff sends only what moved, addressed by
+/// `ParamID`, and once committed, not again.
 #[test]
 fn push_param_changes_sends_only_moved_params_and_records_them() {
-    let atomics = [Arc::new(AtomicF32::new(0.2)), Arc::new(AtomicF32::new(0.4))];
-    let mut last_sent = vec![0.2, 0.1];
+    let atomics = vec![Arc::new(AtomicF32::new(0.2)), Arc::new(AtomicF32::new(0.1))];
+    let params = ParamMirror::new(atomics.clone());
+    let mut in_flight = params.in_flight();
+    atomics[1].set(0.4);
     let mut changes = ParamChangesObj {
         vtbl: &PARAM_CHANGES_VTBL,
         queues: Vec::new(),
     };
-    push_param_changes(&mut changes, &[10, 11], &atomics, &mut last_sent);
+    push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
     assert_eq!(changes.queues.len(), 1);
     assert_eq!(changes.queues[0].param_id, 11);
-    assert_eq!(last_sent[1], 0.4);
-    push_param_changes(&mut changes, &[10, 11], &atomics, &mut last_sent);
+    assert_eq!(changes.queues[0].value, 0.4f32 as f64);
+    params.commit(&mut in_flight);
+    assert_eq!(params.delivered(1), Some(0.4));
+    push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
     assert!(changes.queues.is_empty(), "nothing moved since");
 }
 

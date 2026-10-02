@@ -25,17 +25,16 @@ pub struct ClapInstrument {
     out_ptrs: Vec<*mut f32>,
     /// Reused per block.
     pending_events: EventList,
-    param_atomics: Vec<Arc<AtomicF32>>,
+    /// Shared with `ClapMainThread`; see `ParamMirror`.
+    params: ParamMirror,
     /// One `ParamCell` per param so `mix_callback`'s automation pass can
     /// write through `&dyn Instrument`.
     param_cells: Vec<crate::effects::ParamCell>,
     /// Param names, for `set_param_by_name` (the sample-clip scheduler's
     /// "Start Offset").
     param_names: Vec<String>,
-    /// See `ClapEffect::last_sent`.
-    last_sent: Arc<[AtomicF32]>,
     /// See `ClapEffect::in_flight`.
-    in_flight: Vec<(usize, f32)>,
+    in_flight: InFlight,
     /// Note and raw-MIDI events queued since the last `render` call,
     /// each with the intra-block sample offset it should land on (see
     /// `Instrument::note_on_at`). Plain unsynchronized state: every
@@ -211,8 +210,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         push_param_changes(
             &mut self.pending_events,
             &self.core.param_ids,
-            &self.param_atomics,
-            &self.last_sent,
+            &self.params,
             &mut self.in_flight,
         );
         // A MIDI-dialect port gets raw `CLAP_EVENT_MIDI` bytes instead of
@@ -356,7 +354,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.readouts
                 .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
-        commit_param_changes(&mut self.in_flight, &self.last_sent);
+        self.params.commit(&mut self.in_flight);
         self.core.acknowledge_flush(flush_request);
         if self.core.sampler_playhead_ext.is_some() {
             let playhead = self.sampler_playhead();
@@ -469,8 +467,7 @@ impl ClapInstrument {
         unsafe {
             flush_pending_param_changes(
                 &self.core,
-                &self.param_atomics,
-                &self.last_sent,
+                &self.params,
                 &mut self.in_flight,
                 &mut self.pending_events,
                 &self.readouts,
@@ -483,7 +480,7 @@ impl ClapInstrument {
     /// Offset"; `render` emits params before notes so it applies first.
     pub fn set_param_by_name(&mut self, name: &str, value: f32) -> bool {
         if let Some(idx) = self.param_names.iter().position(|n| n == name) {
-            self.param_atomics[idx].set(value);
+            self.params.value(idx).set(value);
             true
         } else {
             false
@@ -538,7 +535,7 @@ pub fn instantiate_instrument(
             }
         }
 
-        let (param_atomics, last_sent, controls) = enumerate_params(&mut core);
+        let (params, controls) = enumerate_params(&mut core);
         let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
         let param_cells: Vec<crate::effects::ParamCell> =
             controls.iter().map(|c| c.cell()).collect();
@@ -569,24 +566,19 @@ pub fn instantiate_instrument(
         let core = Arc::new(core);
 
         let instrument = ClapInstrument {
-            main_thread: Some(Box::new(ClapMainThread::new(
-                core.clone(),
-                param_atomics.clone(),
-                last_sent.clone(),
-            ))),
+            main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
             core,
             note_port_id,
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
-            pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
+            pending_events: EventList::with_capacity(params.len() + EVENT_HEADROOM),
             pending: Vec::with_capacity(EVENT_HEADROOM),
-            in_flight: Vec::with_capacity(param_atomics.len()),
-            param_atomics,
+            in_flight: params.in_flight(),
+            params,
             param_cells,
             param_names,
-            last_sent,
             pending_choke: false,
             steady_time: 0,
             max_block,

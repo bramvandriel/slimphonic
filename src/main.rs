@@ -41,6 +41,7 @@ mod midi_file;
 mod midi_sync;
 mod name_color;
 mod oversampling;
+mod param_mirror;
 mod param_undo;
 mod parameters;
 mod piano_roll;

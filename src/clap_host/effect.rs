@@ -23,12 +23,11 @@ pub struct ClapEffect {
     out_ptrs: Vec<*mut f32>,
     /// Reused per block, see `EventList::clear`.
     pending_events: EventList,
-    param_atomics: Vec<Arc<AtomicF32>>,
-    /// What the plugin last received per param; see `push_param_changes`.
-    last_sent: Arc<[AtomicF32]>,
-    /// This block's queued param values, committed to `last_sent` once
-    /// the plugin has processed them; see `commit_param_changes`.
-    in_flight: Vec<(usize, f32)>,
+    /// Shared with `ClapMainThread`; see `ParamMirror`.
+    params: ParamMirror,
+    /// This block's queued param values, committed once the plugin has
+    /// processed them; see `ParamMirror::commit`.
+    in_flight: InFlight,
     steady_time: i64,
     max_block: usize,
     /// Transport state set by `Effect::set_transport` each block and
@@ -199,8 +198,7 @@ impl Effect for ClapEffect {
         push_param_changes(
             &mut self.pending_events,
             &self.core.param_ids,
-            &self.param_atomics,
-            &self.last_sent,
+            &self.params,
             &mut self.in_flight,
         );
         let in_events = ClapInputEvents {
@@ -275,7 +273,7 @@ impl Effect for ClapEffect {
             self.readouts
                 .set_process_failed(status == CLAP_PROCESS_ERROR);
         }
-        commit_param_changes(&mut self.in_flight, &self.last_sent);
+        self.params.commit(&mut self.in_flight);
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
 
@@ -346,8 +344,7 @@ impl ClapEffect {
         unsafe {
             flush_pending_param_changes(
                 &self.core,
-                &self.param_atomics,
-                &self.last_sent,
+                &self.params,
                 &mut self.in_flight,
                 &mut self.pending_events,
                 &self.readouts,
@@ -455,15 +452,11 @@ pub fn instantiate(
             }
         }
 
-        let (param_atomics, last_sent, controls) = enumerate_params(&mut core);
+        let (params, controls) = enumerate_params(&mut core);
         let readouts = core.host_data.readouts.clone();
         let core = Arc::new(core);
         let effect = ClapEffect {
-            main_thread: Some(Box::new(ClapMainThread::new(
-                core.clone(),
-                param_atomics.clone(),
-                last_sent.clone(),
-            ))),
+            main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
             core,
             in_bufs: vec![vec![0.0f32; max_block]; in_channels],
             out_bufs: vec![vec![0.0f32; max_block]; out_channels],
@@ -471,10 +464,9 @@ pub fn instantiate(
             sidechain_in_ptrs: vec![std::ptr::null_mut(); sidechain_channels],
             in_ptrs: vec![std::ptr::null_mut(); in_channels],
             out_ptrs: vec![std::ptr::null_mut(); out_channels],
-            pending_events: EventList::with_capacity(param_atomics.len() + EVENT_HEADROOM),
-            in_flight: Vec::with_capacity(param_atomics.len()),
-            param_atomics,
-            last_sent,
+            pending_events: EventList::with_capacity(params.len() + EVENT_HEADROOM),
+            in_flight: params.in_flight(),
+            params,
             steady_time: 0,
             max_block,
             transport: None,

@@ -57,8 +57,10 @@ instead of SDK crates) exist specifically to keep that true.
   small and stable enough to bind directly, and doing so keeps the
   dependency tree minimal, which is a stated project goal, not just
   incidental:
-  - **CLAP** (`clap_host.rs`) — the primary format; every bundled
-    instrument (Sampler, TriadicSynth) is itself an ordinary CLAP plugin, not
+  - **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
+    `host_ext`, `scan`, `events`, `plugin_core`, `library`, `params`,
+    `effect`, `instrument`, `main_thread`, `gui`) — the primary format;
+    every bundled instrument (Sampler, TriadicSynth) is itself an ordinary CLAP plugin, not
     special-cased Rust DSP. Implements notes, per-parameter automation,
     raw MIDI CC/pitch-bend passthrough, `clap.gui` (embedded via
     `embedded_gui.rs`'s own X11 companion window, reparented into the
@@ -432,22 +434,25 @@ mechanism (see `plans/D.Automation.md` for the full design):
   always falls to the plain round-robin share — real coverage, just
   never prioritized. The subtle rule behind adoption (CLAP's
   `clap_host::adopt_plugin_param_value`): the live value is compared
-  against what the host *last delivered* (`last_sent`, shared by both
-  halves), never against `EffectControl.value`, so a knob drag or
-  automation write the audio thread hasn't processed yet is never
-  overwritten; the adoption is a compare-exchange, since the audio half
-  runs concurrently. The audio half records a value in `last_sent` only
-  once `process`/`flush` has applied it (`commit_param_changes`), so a
-  read in between, which still sees the plugin's old value, declines
-  rather than adopting it and latching the override. A VST3 read comes
-  off the controller (`Vst3Gui::live_param_value`), whether or not a
-  view is open, and the controller never sees what the processor is
-  sent, so VST3's counterpart (`vst3_host::reconcile_with_controller`,
-  a parallel copy, not shared code — see `vst3_host.rs`'s own
-  top-of-file doc comment on why the two host files stay independent)
-  compares against the host's own controller mirror (`last_synced`,
-  plus `controller_seen` for what the controller reported back) and
-  pushes a host write the controller hasn't had yet to it instead.
+  against what the plugin *last applied* (`ParamMirror::delivered`,
+  shared by both halves), never against `EffectControl.value`, so a
+  knob drag or automation write the audio thread hasn't processed yet
+  is never overwritten; the adoption is a compare-exchange, since the
+  audio half runs concurrently. Delivery itself is one shared piece,
+  `param_mirror::ParamMirror` (the param atomics plus `delivered`),
+  used by the CLAP and VST3 audio halves alike: a block queues every
+  pending value (`queue_pending`) and records it as delivered only once
+  `process`/`flush` has applied it (`commit`), so a read in between,
+  which still sees the plugin's old value, declines rather than
+  adopting it and latching the override. Adoption is not shared: a
+  VST3 read comes off the controller (`Vst3Gui::live_param_value`),
+  whether or not a view is open, and the controller never sees what
+  the processor is sent, so VST3's own rule
+  (`vst3_host::reconcile_with_controller`) compares against the host's
+  controller mirror (`last_synced`, plus `controller_seen` for what the
+  controller reported back) and pushes a host write the controller
+  hasn't had yet to it instead; VST3's `ParamMirror` stays in its audio
+  half.
   LADSPA has no GUI at all, so nothing to poll.
 - **Clip-bound** (`midi_clip::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
@@ -663,6 +668,8 @@ declared by the panel that draws the knob and seeded at plugin load, so
 automation moves the *knob* (0-100 % of its travel, several tracks
 summing in travel), never the raw value.
 Smaller, single-purpose modules:
+`param_mirror.rs` (`ParamMirror`, the per-block param delivery both
+plugin hosts share; see "Automation" above),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_input.rs` (a Sample track's external
 input: the `AudioInputBackend`/`InputCapture` traits and the libpulse

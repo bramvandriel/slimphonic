@@ -13,10 +13,9 @@ use super::*;
 pub struct ClapMainThread {
     pub(super) core: Arc<ClapPluginCore>,
     gui: ClapGui,
-    /// The same atomics the controls and the audio half hold.
-    param_atomics: Vec<Arc<AtomicF32>>,
-    /// Shared with the audio half; see `adopt_plugin_param_value`.
-    last_sent: Arc<[AtomicF32]>,
+    /// Shared with the audio half (the same atomics the controls hold);
+    /// see `ParamMirror` and `adopt_plugin_param_value`.
+    params: ParamMirror,
     /// `clap.note-name`'s list, read once and again only after a change
     /// (a pad edit, a state load, the plugin's own `changed`).
     note_names: Option<Vec<ClapNoteNameEntry>>,
@@ -62,11 +61,7 @@ const PARAM_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_mi
 pub(super) const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl ClapMainThread {
-    pub(super) fn new(
-        core: Arc<ClapPluginCore>,
-        param_atomics: Vec<Arc<AtomicF32>>,
-        last_sent: Arc<[AtomicF32]>,
-    ) -> Self {
+    pub(super) fn new(core: Arc<ClapPluginCore>, params: ParamMirror) -> Self {
         let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
         let voice_info = core.read_voice_info();
         let param_index_by_id = core
@@ -79,8 +74,7 @@ impl ClapMainThread {
             param_index_by_id,
             core,
             gui,
-            param_atomics,
-            last_sent,
+            params,
             note_names: None,
             last_recorder_dir: None,
             dirty_resume_index: 0,
@@ -231,7 +225,7 @@ impl ClapMainThread {
         control: &EffectControl,
     ) -> Option<f32> {
         let live = self.live_param_value(index)?;
-        adopt_plugin_param_value(live, control, &self.last_sent, index, epsilon)
+        adopt_plugin_param_value(live, control, &self.params, index, epsilon)
     }
 
     /// The next param to read back for a plugin that reported its own
@@ -275,9 +269,7 @@ impl ClapMainThread {
     /// it isn't processed. `false` if it gave up; a save then misses only
     /// changes made in that window, which the host's atomics still hold.
     pub fn await_param_delivery(&self, heartbeat: &AtomicU64) -> bool {
-        let pending = (0..self.last_sent.len())
-            .any(|i| param_pending(&self.param_atomics, &self.last_sent, i));
-        if !pending {
+        if !self.params.any_pending() {
             return true;
         }
         let request = self.core.flush_request.fetch_add(1, Ordering::AcqRel) + 1;
@@ -298,10 +290,9 @@ impl ClapMainThread {
     }
 
     /// Restores a `save_state` blob, then re-reads every parameter into
-    /// the host's atomics and `last_sent`: otherwise the next block sends
-    /// the host's pre-load values straight back and undoes the load. The
-    /// audio half may run meanwhile; see `adopt_plugin_param_value` for
-    /// why sharing `last_sent` that way is safe.
+    /// the host's mirror (`ParamMirror::resync`). The audio half may run
+    /// meanwhile; see `adopt_plugin_param_value` for why sharing the
+    /// mirror that way is safe.
     pub fn load_state(&mut self, bytes: &[u8]) -> bool {
         let Some(ext) = self.core.state_ext else {
             return false;
@@ -319,8 +310,7 @@ impl ClapMainThread {
         }
         for i in 0..self.core.param_ids.len() {
             if let Some(live) = self.core.live_param_value(i) {
-                self.param_atomics[i].set(live);
-                self.last_sent[i].set(live);
+                self.params.resync(i, live);
             }
         }
         self.note_names = None;

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::audio;
 use crate::effects::{Effect, EffectControl};
+use crate::param_mirror::{InFlight, ParamMirror};
 
 // Raw FFI layout: `crates/clap_abi`, shared byte-for-byte with the
 // bundled Rust plugins.
@@ -199,10 +200,9 @@ mod plugin_param_drift_tests {
             1.0,
             0.0,
         );
-        let atomics = vec![control.value.clone()];
-        let last_sent: Arc<[AtomicF32]> = vec![AtomicF32::new(0.3)].into();
+        let params = ParamMirror::new(vec![control.value.clone()]);
         let mut events = EventList::with_capacity(4);
-        let mut in_flight = Vec::with_capacity(atomics.len());
+        let mut in_flight = params.in_flight();
         control.value.set(0.9); // a knob drag or an automation write
 
         let counts = || {
@@ -215,15 +215,14 @@ mod plugin_param_drift_tests {
         assert!(push_param_changes(
             &mut events,
             &[7],
-            &atomics,
-            &last_sent,
+            &params,
             &mut in_flight
         ));
         let after_push = counts();
         assert_eq!(after_push, before, "queueing neither allocates nor frees");
 
         assert_eq!(
-            adopt_plugin_param_value(0.3, &control, &last_sent, 0, 1e-6),
+            adopt_plugin_param_value(0.3, &control, &params, 0, 1e-6),
             None,
             "the plugin's pre-event value is not a change of its own"
         );
@@ -231,17 +230,17 @@ mod plugin_param_drift_tests {
         assert!(!control.is_automation_overridden());
 
         let before = counts();
-        commit_param_changes(&mut in_flight, &last_sent);
+        params.commit(&mut in_flight);
         assert_eq!(counts(), before, "committing neither allocates nor frees");
-        assert_eq!(last_sent[0].get(), 0.9);
+        assert_eq!(params.delivered(0), Some(0.9));
         assert_eq!(
-            adopt_plugin_param_value(0.9, &control, &last_sent, 0, 1e-6),
+            adopt_plugin_param_value(0.9, &control, &params, 0, 1e-6),
             None,
             "processed: the plugin agrees with the host"
         );
         events.clear();
         assert!(
-            !push_param_changes(&mut events, &[7], &atomics, &last_sent, &mut in_flight),
+            !push_param_changes(&mut events, &[7], &params, &mut in_flight),
             "delivered once"
         );
     }
@@ -256,12 +255,12 @@ mod plugin_param_drift_tests {
             1.0,
             0.0,
         );
-        let last_sent: Arc<[AtomicF32]> = vec![AtomicF32::new(0.9)].into();
+        let params = ParamMirror::new(vec![control.value.clone()]);
         assert_eq!(
-            adopt_plugin_param_value(0.5, &control, &last_sent, 0, 1e-6),
+            adopt_plugin_param_value(0.5, &control, &params, 0, 1e-6),
             Some(0.5)
         );
-        assert_eq!(last_sent[0].get(), 0.5);
+        assert_eq!(params.delivered(0), Some(0.5));
         assert!(control.is_automation_overridden());
     }
 

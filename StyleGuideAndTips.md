@@ -663,15 +663,16 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   `PluginReadouts::params_dirty`. `SlimphonicApp::poll_plugin_params`
   then calls `clap.params.get_value` (a `[main-thread]` function)
   through the plugin's main-thread half. When adopting the value,
-  compare it with what the host *last sent* (`last_sent`, shared by
-  both halves), not with the shared atomic: the atomic may hold a knob
-  drag or automation write the callback hasn't delivered yet, and
-  clobbering it loses a user gesture. Adopt by compare-exchange on the
-  atomic, then set `last_sent`, or the next block sends the old value
-  straight back to the plugin. The audio half writes `last_sent` only
-  after `process`/`flush` has applied the events (`commit_param_changes`):
-  set before, a read in between sees the plugin's old value, adopts it
-  and latches the automation override. VST3 reads the *controller*,
+  compare it with what the plugin *last applied* (`ParamMirror::
+  delivered`, shared by both halves), not with the shared atomic: the
+  atomic may hold a knob drag or automation write the callback hasn't
+  delivered yet, and clobbering it loses a user gesture. Adopt by
+  compare-exchange on the atomic, then `set_delivered`, or the next
+  block sends the old value straight back to the plugin. The audio half
+  records a value as delivered only after `process`/`flush` has applied
+  it (`ParamMirror::commit`, for CLAP and VST3 alike): recorded before,
+  a read in between sees the plugin's old value, adopts it and latches
+  the automation override. VST3 reads the *controller*,
   which never sees what the processor is sent, so its adoption compares
   against the host's own controller mirror (`last_synced`/
   `controller_seen`) and pushes an unsynced host write to the controller

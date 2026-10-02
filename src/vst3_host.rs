@@ -1,7 +1,8 @@
 //! Hosts VST3 effects (`Vst3Effect`) and instruments (`Vst3Instrument`).
 //! Separate from `clap_host.rs` below the `Effect`/`Instrument` trait
 //! line: VST3's COM/vtable ABI (`crates/vst3_abi`) shares nothing with
-//! CLAP's C structs.
+//! CLAP's C structs. The one shared piece is the per-block param delivery
+//! (`param_mirror::ParamMirror`); adoption stays per format.
 //!
 //! Scope, as of `plans/20260920.Vst3Gui.md`:
 //! - Same-or-split processor/controller classes in one process
@@ -46,6 +47,7 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
+use crate::param_mirror::{InFlight, ParamMirror};
 use vst3_abi::*;
 
 /// `dlopen` with `RTLD_NOW`; see `clap_host::open_library_eager` (lazy
@@ -2405,7 +2407,6 @@ pub fn instantiate(
         // Parameters, if a controller was found.
         let mut param_ids = Vec::new();
         let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
-        let mut last_values = Vec::new();
         let mut controls = Vec::new();
         if let Some(controller_obj) = controller {
             let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
@@ -2420,7 +2421,6 @@ pub fn instantiate(
                 let default = info.default_normalized_value as f32;
                 param_ids.push(info.id);
                 param_atomics.push(Arc::new(AtomicF32::new(default)));
-                last_values.push(default);
                 // VST3 parameters are always normalized 0..=1, exactly what
                 // the generic slider panel expects.
                 controls.push(EffectControl::new(
@@ -2434,6 +2434,7 @@ pub fn instantiate(
         }
 
         let param_count = param_ids.len();
+        let params = ParamMirror::new(param_atomics);
         let core = Arc::new(Vst3Core {
             component_obj,
             processor_obj,
@@ -2462,8 +2463,8 @@ pub fn instantiate(
             out_l: vec![0.0; max_block],
             out_r: vec![0.0; max_block],
             param_ids,
-            param_atomics,
-            last_sent: last_values,
+            in_flight: params.in_flight(),
+            params,
             // Sized so a block's diff never grows it on the audio thread.
             param_changes: Box::new(ParamChangesObj {
                 vtbl: &PARAM_CHANGES_VTBL,
@@ -2484,9 +2485,9 @@ enum ControllerSync {
     InSync,
 }
 
-/// The VST3 counterpart of `clap_host::adopt_plugin_param_value` (the two
-/// host files stay independent below the `Effect`/`Instrument` trait
-/// line), with one difference: the value read is the *controller's*,
+/// The VST3 counterpart of `clap_host::adopt_plugin_param_value` (only
+/// delivery is shared, `ParamMirror`; each format keeps its own adoption
+/// rule), with one difference: the value read is the *controller's*,
 /// which never sees what the audio half sends the processor, so it is
 /// compared against the controller's own mirror (`last_synced`, the host
 /// value last pushed to it, and `seen`, what the controller reported
@@ -2531,26 +2532,23 @@ fn reconcile_with_controller(
     ControllerSync::InSync
 }
 
-/// Diffs every param against `last_sent` into `changes` (block-granular,
-/// one point at offset 0 per changed param), storing what it sends.
+/// Fills `changes` with every pending param (`ParamMirror::
+/// queue_pending`; block-granular, one point at offset 0 per changed
+/// param). The caller commits after `process` (`ParamMirror::commit`).
 fn push_param_changes(
     changes: &mut ParamChangesObj,
     param_ids: &[u32],
-    param_atomics: &[Arc<AtomicF32>],
-    last_sent: &mut [f32],
+    params: &ParamMirror,
+    in_flight: &mut InFlight,
 ) {
     changes.queues.clear();
-    for (i, &param_id) in param_ids.iter().enumerate() {
-        let current = param_atomics[i].get();
-        if (current - last_sent[i]).abs() > f32::EPSILON {
-            changes.queues.push(ParamValueQueueObj {
-                vtbl: &PARAM_VALUE_QUEUE_VTBL,
-                param_id,
-                value: current as f64,
-            });
-            last_sent[i] = current;
-        }
-    }
+    params.queue_pending(in_flight, |i, value| {
+        changes.queues.push(ParamValueQueueObj {
+            vtbl: &PARAM_VALUE_QUEUE_VTBL,
+            param_id: param_ids[i],
+            value: value as f64,
+        });
+    });
 }
 
 // ============================================================
@@ -2572,11 +2570,12 @@ pub struct Vst3Effect {
     out_l: Vec<f32>,
     out_r: Vec<f32>,
     param_ids: Vec<u32>,
-    param_atomics: Vec<Arc<AtomicF32>>,
     /// What each param last delivered to the processor; see
     /// `push_param_changes`. Audio half only: `Vst3Gui` reads the
-    /// controller, which the host keeps in step on the main thread.
-    last_sent: Vec<f32>,
+    /// controller, which the host keeps in step on the main thread
+    /// (`reconcile_with_controller`).
+    params: ParamMirror,
+    in_flight: InFlight,
     param_changes: Box<ParamChangesObj>,
 }
 
@@ -2641,8 +2640,8 @@ impl Effect for Vst3Effect {
         push_param_changes(
             &mut self.param_changes,
             &self.param_ids,
-            &self.param_atomics,
-            &mut self.last_sent,
+            &self.params,
+            &mut self.in_flight,
         );
 
         let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
@@ -2683,6 +2682,7 @@ impl Effect for Vst3Effect {
         };
 
         unsafe { self.core.process(&mut data) };
+        self.params.commit(&mut self.in_flight);
 
         for frame in 0..frame_count {
             let base = frame * channels;
@@ -2896,7 +2896,6 @@ pub fn instantiate_instrument(
 
         let mut param_ids = Vec::new();
         let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
-        let mut last_values = Vec::new();
         let mut controls = Vec::new();
         if let Some(controller_obj) = controller {
             let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
@@ -2911,7 +2910,6 @@ pub fn instantiate_instrument(
                 let default = info.default_normalized_value as f32;
                 param_ids.push(info.id);
                 param_atomics.push(Arc::new(AtomicF32::new(default)));
-                last_values.push(default);
                 controls.push(EffectControl::new(
                     name,
                     param_atomics.last().unwrap().clone(),
@@ -2947,6 +2945,7 @@ pub fn instantiate_instrument(
         }
 
         let param_count = param_ids.len();
+        let params = ParamMirror::new(param_atomics);
         let core = Arc::new(Vst3Core {
             component_obj,
             processor_obj,
@@ -2973,9 +2972,9 @@ pub fn instantiate_instrument(
             out_l: vec![0.0; max_block],
             out_r: vec![0.0; max_block],
             param_ids,
-            param_atomics,
+            in_flight: params.in_flight(),
+            params,
             param_cells,
-            last_sent: last_values,
             // All sized so a block never grows them on the audio thread:
             // every param changed plus pitch bend; up to `NOTE_HEADROOM`
             // notes queued, delivered and held per block.
@@ -3012,11 +3011,11 @@ pub struct Vst3Instrument {
     out_l: Vec<f32>,
     out_r: Vec<f32>,
     param_ids: Vec<u32>,
-    param_atomics: Vec<Arc<AtomicF32>>,
+    /// See `Vst3Effect::params`.
+    params: ParamMirror,
+    in_flight: InFlight,
     /// See `ClapInstrument::param_cells`.
     param_cells: Vec<crate::effects::ParamCell>,
-    /// See `Vst3Effect::last_sent`.
-    last_sent: Vec<f32>,
     param_changes: Box<ParamChangesObj>,
     event_list: Box<EventListObj>,
     /// Notes queued since the last `render`; only reached under the outer
@@ -3111,8 +3110,8 @@ impl Instrument for Vst3Instrument {
         push_param_changes(
             &mut self.param_changes,
             &self.param_ids,
-            &self.param_atomics,
-            &mut self.last_sent,
+            &self.params,
+            &mut self.in_flight,
         );
         // Pitch bend rides the same parameter queue on the mapped `ParamID`.
         if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take())
@@ -3167,6 +3166,7 @@ impl Instrument for Vst3Instrument {
         };
 
         unsafe { self.core.process(&mut data) };
+        self.params.commit(&mut self.in_flight);
 
         for frame in 0..frame_count {
             let base = frame * out_channels;
