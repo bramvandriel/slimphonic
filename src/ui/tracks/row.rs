@@ -779,7 +779,16 @@ fn lane_clicks(
     // never sound, so nothing is placed there.
     let can_place_here =
         lane_kind != ClipKind::Midi || !matches!(track.slot, InstrumentSlot::Empty);
-    if lane_response.double_clicked() {
+    let click = lane_click(
+        ui,
+        ("tracks_lane", track.id),
+        lane_response,
+        row.view,
+        lane_rect,
+        row.grid_division,
+        |beat| row.libs.hit(track, lane_kind, beat).map(|(id, _)| id),
+    );
+    if click.is_double() {
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
             match lane_kind {
@@ -837,7 +846,7 @@ fn lane_clicks(
                 },
             }
         }
-    } else if lane_response.clicked() {
+    } else if click.is_single() {
         // Shift-click a placement: rename its library clip.
         // Click one: select and load it onto the cursor.
         // Click empty space: select, and stamp the loaded

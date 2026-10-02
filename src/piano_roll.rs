@@ -1955,7 +1955,24 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 }
             }
 
-            if lane_response.double_clicked() {
+            let click = crate::ui::tracks::lane_click(
+                ui,
+                lane_response.id,
+                &lane_response,
+                view,
+                lane_grid_rect,
+                *grid_division,
+                |beat| {
+                    crate::ui::tracks::hit_test_body(
+                        instances,
+                        beat,
+                        |inst: &crate::AutomationClipInstance| {
+                            inst.effective_length(automation_library)
+                        },
+                    )
+                },
+            );
+            if click.is_double() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     if let Some((inst, clip, map)) = crate::ui::tracks::automation_instance_at(
                         view,
@@ -1984,7 +2001,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                         }
                     }
                 }
-            } else if lane_response.clicked() {
+            } else if click.is_single() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x).max(0.0);
                     if crate::ui::tracks::hit_test_body(

@@ -50,6 +50,45 @@ pub(crate) fn hit_test_body<T: PlacedClip>(
         .map(|c| c.id())
 }
 
+/// What a lane click landed on, for `lane_click`'s same-target check.
+#[derive(Hash)]
+enum LaneClickTarget {
+    /// A placed clip, by instance id.
+    Clip(u64),
+    /// Empty lane space, by grid cell.
+    EmptyCell(i64),
+}
+
+/// Classifies `response`'s primary click on a clip lane. Like
+/// [`list_click`], a double-click counts only when both clicks hit the
+/// same target: the same placed clip (`hit` names the instance under a
+/// beat), or the same grid cell of empty space. egui's own
+/// `double_clicked` is pointer-global, so a click on one clip then a
+/// quick click elsewhere opened an editor or created a clip there. `lane`
+/// names the lane, unique across lanes.
+pub(crate) fn lane_click(
+    ui: &egui::Ui,
+    lane: impl std::hash::Hash,
+    response: &egui::Response,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    grid_division: u32,
+    hit: impl Fn(f32) -> Option<u64>,
+) -> ListClick {
+    let Some(pos) = response
+        .interact_pointer_pos()
+        .filter(|_| response.clicked())
+    else {
+        return ListClick::None;
+    };
+    let beat = view.x_to_beat(lane_rect, pos.x);
+    let target = match hit(beat) {
+        Some(instance_id) => LaneClickTarget::Clip(instance_id),
+        None => LaneClickTarget::EmptyCell((beat * grid_division.max(1) as f32).floor() as i64),
+    };
+    list_click(ui, egui::Id::new((lane, target)), response)
+}
+
 /// Whether `track_kind` accepts a lane-drop of clip `payload`: Sample
 /// clips on Sample or Recording tracks, MIDI clips on Instrument tracks,
 /// Automation clips on Automation tracks. `None` for a payload that isn't
@@ -3928,15 +3967,32 @@ mod central_panel_smoke_tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
+        // Half a second per click, so neighbouring clicks on one clip or
+        // grid cell stay single clicks rather than pairing into doubles.
+        let mut time = 0.0;
+        let mut timed_frame = |app: &mut SlimphonicApp, events| {
+            time += 0.25;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.draw_central_panel(ctx);
+            });
+        };
         for y in (40..400).step_by(15) {
             for x in (150..1190).step_by(25) {
                 let pos = egui::pos2(x as f32, y as f32);
-                frame(
+                timed_frame(
                     &mut app,
-                    &ctx,
                     vec![egui::Event::PointerMoved(pos), press(true, pos)],
                 );
-                frame(&mut app, &ctx, vec![press(false, pos)]);
+                timed_frame(&mut app, vec![press(false, pos)]);
             }
         }
         assert_eq!(app.tracks.len(), track_count);
@@ -4581,5 +4637,77 @@ mod tracks_drop_zone_tests {
         assert_eq!(r.right(), 200.0);
         let r = tracks_separator_rect(200.3, y, 2.0, 2.0);
         assert_eq!(r.right(), 200.5);
+    }
+}
+
+#[cfg(test)]
+mod lane_click_tests {
+    use super::*;
+
+    /// Clicks at `x` positions on a 100-px, 4-beat lane holding one clip
+    /// over beats 0..1; returns each click's classification.
+    fn clicks(xs: &[f32]) -> Vec<ListClick> {
+        let ctx = egui::Context::default();
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
+        let view = TimelineView::new(1.0, 0.0, 4.0);
+        let hit = |beat: f32| (beat < 1.0).then_some(7);
+        let mut time = 0.0;
+        let mut out = Vec::new();
+        for &x in xs {
+            let pos = egui::pos2(x, 10.0);
+            for button in [None, Some(true), Some(false)] {
+                time += 0.02;
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if let Some(pressed) = button {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let input = egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(200.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let response =
+                            ui.interact(lane, egui::Id::new("lane"), egui::Sense::click());
+                        let click = lane_click(ui, "lane", &response, view, lane, 4, hit);
+                        if button == Some(false) {
+                            out.push(click);
+                        }
+                    });
+                });
+            }
+        }
+        out
+    }
+
+    /// A click on the clip then a quick click on empty space is two single
+    /// clicks, not a double-click that would create a clip there.
+    #[test]
+    fn a_clip_then_empty_space_is_no_double_click() {
+        assert_eq!(
+            clicks(&[10.0, 60.0]),
+            [ListClick::Single, ListClick::Single]
+        );
+    }
+
+    #[test]
+    fn two_clicks_on_one_target_are_a_double_click() {
+        use ListClick::{Double, Single};
+        // On the clip, anywhere on it.
+        assert_eq!(clicks(&[5.0, 20.0]), [Single, Double]);
+        // Empty space within one grid cell (1/4 beat = 6.25 px).
+        assert_eq!(clicks(&[60.0, 61.0]), [Single, Double]);
+        // Empty space a cell apart.
+        assert_eq!(clicks(&[60.0, 70.0]), [Single, Single]);
     }
 }
