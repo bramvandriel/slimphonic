@@ -83,6 +83,8 @@ impl SlimphonicApp {
         // `AutomationLibraryClip::focus_until`.
         let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
+        // Names typed into an editor's Name field, committed after the loop.
+        let mut renames: Vec<(u64, String)> = Vec::new();
         let window_placements = &mut self.window_placements;
         for clip in &mut self.automation_library {
             if !clip.show_editor {
@@ -121,7 +123,11 @@ impl SlimphonicApp {
                 );
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name);
+                    if let Some(name) =
+                        draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name)
+                    {
+                        renames.push((clip.id, name));
+                    }
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
@@ -134,10 +140,18 @@ impl SlimphonicApp {
                 }
             });
             if close_requested {
+                if let Some(name) = uncommitted_name(ctx, clip.id, &clip.name) {
+                    renames.push((clip.id, name));
+                }
                 closed_ids.push(clip.id);
             }
         }
         self.snap_enabled = snap_enabled;
+        for (id, name) in renames {
+            if self.rename_automation_clip(id, &name).is_err() {
+                self.status_message = Some(format!("\"{}\" isn't a usable name.", name.trim()));
+            }
+        }
         if let Some(id) = space_pressed_for {
             self.toggle_song_from_automation_clip(id);
         }
@@ -150,17 +164,64 @@ impl SlimphonicApp {
     }
 }
 
+/// The editor's Name field's widget id.
+fn name_field_id(clip_id: u64) -> egui::Id {
+    egui::Id::new(("automation_editor_name", clip_id))
+}
+
+/// The editor's Name field. Typing edits a buffer kept in egui memory;
+/// Enter or clicking away hands a changed, non-empty name back for the
+/// caller to commit through `rename_automation_clip` (made unique, one
+/// undo step), Escape drops it. Unfocused, the field shows the clip's name.
+fn name_field(ui: &mut egui::Ui, clip_id: u64, name: &str) -> Option<String> {
+    let id = name_field_id(clip_id);
+    let buffer_id = id.with("buffer");
+    let mut buffer = ui
+        .data(|d| d.get_temp::<String>(buffer_id))
+        .unwrap_or_else(|| name.to_string());
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut buffer)
+            .id(id)
+            .desired_width(160.0),
+    );
+    if response.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(buffer_id));
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        return (!escaped).then(|| changed_name(&buffer, name)).flatten();
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(buffer_id, buffer));
+    }
+    None
+}
+
+/// What the Name field holds for `clip_id` while it's still being typed,
+/// if that's a change: for a window closed mid-edit.
+fn uncommitted_name(ctx: &egui::Context, clip_id: u64, name: &str) -> Option<String> {
+    let buffer =
+        ctx.data_mut(|d| d.remove_temp::<String>(name_field_id(clip_id).with("buffer")))?;
+    changed_name(&buffer, name)
+}
+
+/// `typed`, trimmed, if it's a non-empty change from `name`.
+fn changed_name(typed: &str, name: &str) -> Option<String> {
+    let typed = typed.trim();
+    (!typed.is_empty() && typed != name).then(|| typed.to_string())
+}
+
 /// One clip's editor panel: the piano roll's toolbar (name, Grid/Snap,
 /// undo/redo), the beat grid, the curve and point/tension editing.
+/// Returns a name typed into the Name field, for the caller to commit.
 fn draw_automation_clip_editor(
     ui: &mut egui::Ui,
     clip: &mut AutomationLibraryClip,
     snap_enabled: &mut bool,
     target_name: Option<&str>,
-) {
+) -> Option<String> {
+    let mut renamed = None;
     ui.horizontal(|ui| {
         ui.label("Name");
-        ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(160.0));
+        renamed = name_field(ui, clip.id, &clip.name);
         ui.separator();
         grid_snap_controls(
             ui,
@@ -302,6 +363,7 @@ fn draw_automation_clip_editor(
             ui, grid_rect, &view, clip, snap_step, value_to_y, y_to_value,
         );
     });
+    renamed
 }
 
 /// An editable curve as the editors draw it: the line, sampled densely
@@ -1456,5 +1518,63 @@ mod tests {
             p.time_beats != 0.0 && p.time_beats != 16.0 && (p.time_beats, p.value) != (8.0, 50.0)
         });
         assert!(moved, "points after a primary drag: {:?}", clip.points);
+    }
+
+    /// The editor's Name field commits through `rename_automation_clip`:
+    /// a name another clip has is made unique, and the rename is one undo
+    /// step.
+    #[test]
+    fn the_editor_name_field_renames_through_the_app() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let first = app.create_automation_clip(4.0);
+        let second = app.create_automation_clip(4.0);
+        app.automation_library
+            .iter_mut()
+            .for_each(|c| c.show_editor = c.id == first);
+        let name = |app: &SlimphonicApp, id| {
+            app.automation_library
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .name
+                .clone()
+        };
+        let (first_name, taken) = (name(&app, first), name(&app, second));
+        let run = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.draw_automation_editor_windows(ctx));
+        };
+        run(&mut app, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(name_field_id(first)));
+        run(&mut app, Vec::new());
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // "Automation 1" -> "Automation 2", the other clip's name.
+        run(
+            &mut app,
+            vec![key(egui::Key::End), key(egui::Key::Backspace)],
+        );
+        let last = taken.chars().last().unwrap().to_string();
+        run(&mut app, vec![egui::Event::Text(last)]);
+        run(&mut app, vec![key(egui::Key::Enter)]);
+        run(&mut app, Vec::new());
+        let renamed = name(&app, first);
+        assert!(renamed.starts_with(&taken), "{renamed}");
+        assert_ne!(renamed, taken, "made unique");
+        app.undo();
+        assert_eq!(name(&app, first), first_name);
     }
 }
