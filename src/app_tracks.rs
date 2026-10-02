@@ -10,7 +10,7 @@ use crate::app_midi::make_unique_name;
 use crate::{
     audio, clap_host, effects, ladspa, parameters, project, vst3_host, AnyPluginInfo,
     ClapInstrumentHandle, InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track,
-    TrackKind, Vst3InstrumentHandle, BUNDLED_SAMPLER_ID,
+    TrackKind, Vst3InstrumentHandle,
 };
 #[cfg(test)]
 use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
@@ -264,8 +264,9 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(idx) else {
             return;
         };
-        let is_sampler =
-            matches!(&track.slot, InstrumentSlot::Clap(h) if h.plugin_id == BUNDLED_SAMPLER_ID);
+        let is_sampler = matches!(&track.slot, InstrumentSlot::Clap(h)
+                if crate::ui::BundledInstrumentKind::from_plugin_id(&h.plugin_id)
+                    == Some(crate::ui::BundledInstrumentKind::Sampler));
         if is_sampler
             || track.kind.supports_sample_clips()
             || matches!(track.slot, InstrumentSlot::Empty)
@@ -870,19 +871,7 @@ impl SlimphonicApp {
                 }
             }
         }
-        if let Some(audio) = &self.audio {
-            for slot in audio.master_effects.snapshot().iter() {
-                if slot.sidechain_source() == Some(track_id) {
-                    slot.sidechain_source.store(
-                        effects::NO_SIDECHAIN_SOURCE,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    slot.sidechain_source_cleared
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    cleared_sidechain_names.push(slot.display_name.clone());
-                }
-            }
-        }
+        // Master's chain never gets a sidechain source, so only tracks'.
         cleared_sidechain_names
     }
 

@@ -59,6 +59,8 @@ pub(crate) use widgets::{percent_of_control, KnobFormat, KnobSize, HOST_PERCENT_
 // Every control's knob taper, from the panel that draws it, seeded when
 // a plugin loads (`app_tracks.rs`).
 pub(crate) use effects_ui::seed_control_tapers;
+// Which bundled instrument a plugin id names.
+pub(crate) use effects_ui::BundledInstrumentKind;
 // The instrument editor's view choice, checked by the swap tests.
 #[cfg(test)]
-pub(crate) use effects_ui::{instrument_editor_view, BundledInstrumentKind};
+pub(crate) use effects_ui::instrument_editor_view;
