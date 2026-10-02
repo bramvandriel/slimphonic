@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "warmth"
 version = "0.1.0"
+dependencies = [
+ "alloc_counter",
+]

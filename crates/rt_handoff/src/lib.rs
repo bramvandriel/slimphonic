@@ -12,4 +12,5 @@ pub use mailbox::Mailbox;
 pub use spsc_ring::SpscRing;
 
 #[cfg(test)]
-mod alloc_counter;
+#[global_allocator]
+static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;

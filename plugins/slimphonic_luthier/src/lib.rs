@@ -29,15 +29,19 @@ use physmod_core::params::{self, PARAMS};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-#[cfg(test)]
-mod alloc_tracking;
-
-/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
-/// doc comment.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+/// This thread's (allocations, frees) so far.
+#[cfg(test)]
+fn alloc_counts() -> (usize, usize) {
+    (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    )
+}
 
 const PARAM_COUNT: usize = PARAMS.len();
 const KEY_VEL_COUNT: usize = 2 * params::kv::COUNT;
@@ -1126,14 +1130,14 @@ mod tests {
         assert!(voices >= 1);
         let mut peak = first.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         let (mut l, mut r) = (vec![0.0f32; 1_024], vec![0.0f32; 1_024]);
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counts();
         for block in 0..200 {
             let keys = [60, 72];
             plugin.process(None, &mut l, &mut r, &keys[..(block % 7 / 5)]);
             assert!(l.iter().all(|v| v.is_finite()));
             peak = l.iter().fold(peak, |m, v| m.max(v.abs()));
         }
-        assert_eq!(crate::alloc_tracking::thread_alloc_count(), before);
+        assert_eq!(alloc_counts(), before);
         let ext = unsafe {
             plugin
                 .extension::<ClapPluginLuthierReadouts>(CLAP_EXT_LUTHIER_READOUTS)
@@ -1162,13 +1166,13 @@ mod tests {
         let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
         let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         plugin.process(None, &mut l, &mut r, &[]);
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counts();
         for block in 0..200i16 {
             let keys = [40 + block % 40, 45 + block % 30];
             plugin.process(None, &mut l, &mut r, &keys[..(block % 3) as usize]);
         }
-        let after = crate::alloc_tracking::thread_alloc_count();
-        assert_eq!(before, after, "process allocated");
+        let after = alloc_counts();
+        assert_eq!(before, after, "(allocations, frees) in process");
     }
 
     /// A block with no frames (or no outputs) applies its events at

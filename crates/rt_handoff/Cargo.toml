@@ -7,4 +7,7 @@ publish = false
 
 # Standalone workspace root: referenced by path from the main binary and
 # from the bundled plugins, which are separate Cargo projects.
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
+
 [workspace]

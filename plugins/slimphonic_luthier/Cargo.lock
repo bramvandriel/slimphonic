@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -108,6 +112,7 @@ dependencies = [
 name = "slimphonic_luthier"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",

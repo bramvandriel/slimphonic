@@ -1,30 +1,14 @@
 use super::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 
 const SR: f32 = 48_000.0;
 
-// A per-thread counting allocator, so `processing_never_allocates` can
-// prove the hot path allocation-free while other tests run concurrently.
-thread_local! {
-    static ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-struct CountingAllocator;
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.with(|c| c.set(c.get() + 1));
-        System.alloc(layout)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        ALLOCS.with(|c| c.set(c.get() + 1));
-        System.dealloc(ptr, layout);
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+/// This thread's allocations plus frees so far.
+fn alloc_events() -> usize {
+    alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count()
+}
 
 // Test signals
 
@@ -311,13 +295,13 @@ fn processing_never_allocates() {
     let (mut l, mut r) = drum_loop(0.5, 0.0);
     let mut mono = l.clone();
     let mut w = Warmth::new(SR);
-    let before = ALLOCS.with(|c| c.get());
+    let before = alloc_events();
     w.process_stereo(&mut l, &mut r, 0.7);
     w.process_mono(&mut mono, 0.3);
     w.reset();
     w.set_sample_rate(96_000.0);
     w.process_stereo(&mut l, &mut r, 0.0);
-    assert_eq!(ALLOCS.with(|c| c.get()), before);
+    assert_eq!(alloc_events(), before);
 }
 
 /// The largest second difference: a click shows up as a spike in it.

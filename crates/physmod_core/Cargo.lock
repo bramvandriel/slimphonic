@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
@@ -14,6 +18,7 @@ version = "0.1.0"
 name = "physmod_core"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "delay_line",
  "fft",
 ]

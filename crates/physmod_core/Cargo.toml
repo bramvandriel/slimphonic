@@ -13,6 +13,7 @@ publish = false
 delay_line = { path = "../delay_line" }
 
 [dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
 # Spectra for the spike and the aliasing test (in-repo, f32 radix-2).
 fft = { path = "../fft" }
 

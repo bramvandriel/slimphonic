@@ -1,12 +1,7 @@
 //! Test 13: nothing on the per-block path allocates — note-on, note-off,
 //! bow changes and `process`, for every exciter and both string models,
 //! with a sympathetic string, through a network reset and a voice
-//! retiring. A counting global
-//! allocator local to this test binary (the app's `alloc_tracking.rs`
-//! is `pub(crate)`; its pattern is copied here).
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+//! retiring. Counted by `crates/alloc_counter`, frees included.
 
 use physmod_core::bridge::Template;
 use physmod_core::defaults;
@@ -17,31 +12,15 @@ use physmod_core::exciters::bow::FrictionParams;
 use physmod_core::instrument::Instrument;
 use physmod_core::params;
 
-thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-struct CountingAllocator;
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.with(|c| c.set(c.get() + 1));
-        System.alloc(layout)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout);
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.with(|c| c.set(c.get() + 1));
-        System.realloc(ptr, layout, new_size)
-    }
-}
-
 #[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator;
+static GLOBAL: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-fn allocations() -> usize {
-    ALLOCATIONS.with(|c| c.get())
+/// This thread's (allocations, frees) so far.
+fn counts() -> (usize, usize) {
+    (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    )
 }
 
 fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
@@ -118,7 +97,7 @@ fn test_13_process_path_does_not_allocate() {
         ),
     ];
     let mut out = vec![0.0f32; 256];
-    let before = allocations();
+    let before = counts();
     let mut voices = [0usize; 6];
     for (i, n) in notes.iter().enumerate() {
         voices[i] = engine.note_on(n).expect("free voice");
@@ -150,7 +129,11 @@ fn test_13_process_path_does_not_allocate() {
     assert!(out.iter().all(|v| v.is_finite()));
     let _ = engine.stats();
     let _ = engine.total_energy();
-    assert_eq!(allocations() - before, 0, "the per-block path allocated");
+    assert_eq!(
+        counts(),
+        before,
+        "(allocations, frees) on the per-block path"
+    );
 }
 
 /// Test 13 on the plugin's path: after `activate`, notes (past the
@@ -166,7 +149,7 @@ fn test_13_instrument_path_does_not_allocate() {
     // Warm up: the first process after activate touches nothing new, but
     // keep the measurement to steady-state calls.
     inst.process(&mut l, &mut r);
-    let before = allocations();
+    let before = counts();
     for block in 0..200u32 {
         // Strings and sympathetic strings come and go; Played glides.
         if block == 1 {
@@ -247,9 +230,9 @@ fn test_13_instrument_path_does_not_allocate() {
     }
     let _ = inst.readouts();
     assert_eq!(
-        allocations() - before,
-        0,
-        "the instrument's block path allocated"
+        counts(),
+        before,
+        "(allocations, frees) on the instrument's block path"
     );
     assert_eq!(inst.readouts().engine.network_resets, 1);
     assert!(l.iter().all(|v| v.is_finite()));

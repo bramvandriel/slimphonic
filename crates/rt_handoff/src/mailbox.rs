@@ -245,11 +245,17 @@ mod tests {
         let installed = mailbox.take().expect("offered");
         mailbox.offer(Tracked::new(2, &live));
 
-        let before = crate::alloc_counter::counts();
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
         let new = mailbox.take().expect("offered");
         mailbox.retire(installed);
         let none_while_uncollected = mailbox.take();
-        let after = crate::alloc_counter::counts();
+        let after = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
 
         assert_eq!(
             before, after,
