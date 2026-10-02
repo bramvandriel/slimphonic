@@ -714,6 +714,24 @@ pub(crate) fn draw_sample_picker(
     )
 }
 
+/// A folder browser's header row: an up-one-directory button and the
+/// folder's name (its full path on hover).
+fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
+    ui.horizontal(|ui| {
+        if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+            if let Some(parent) = dir.parent() {
+                *dir = parent.to_path_buf();
+            }
+        }
+        let dir_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| dir.display().to_string());
+        truncating_label(ui, dir_name, egui::Sense::hover())
+            .on_hover_text(dir.display().to_string());
+    });
+}
+
 /// The generic form `draw_sample_picker` wraps: a named-library-root row,
 /// an up-one-directory / current-folder row, then a scrollable folder
 /// tree filtered by `is_supported` — every bit of behavior `draw_sample_
@@ -766,19 +784,7 @@ pub(crate) fn draw_file_picker(
             }
         });
     }
-    ui.horizontal(|ui| {
-        if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-            if let Some(parent) = current_dir.parent() {
-                *current_dir = parent.to_path_buf();
-            }
-        }
-        let dir_name = current_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| current_dir.display().to_string());
-        truncating_label(ui, dir_name, egui::Sense::hover())
-            .on_hover_text(current_dir.display().to_string());
-    });
+    dir_up_header(ui, current_dir);
     ui.separator();
 
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -1711,21 +1717,7 @@ impl SlimphonicApp {
         select_dir: &mut Option<PathBuf>,
         activate: &mut Option<AnyPluginInfo>,
     ) {
-        ui.horizontal(|ui| {
-            if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                if let Some(parent) = self.plugin_browser.current_dir.parent() {
-                    self.plugin_browser.current_dir = parent.to_path_buf();
-                }
-            }
-            let dir_name = self
-                .plugin_browser
-                .current_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| self.plugin_browser.current_dir.display().to_string());
-            ui.add(egui::Label::new(dir_name).truncate())
-                .on_hover_text(self.plugin_browser.current_dir.display().to_string());
-        });
+        dir_up_header(ui, &mut self.plugin_browser.current_dir);
 
         if self.plugin_browser_cache.0 != self.plugin_browser.current_dir {
             let (_, files) = self.plugin_browser.plugin_entries();
@@ -1822,21 +1814,7 @@ impl SlimphonicApp {
         order: &mut Vec<ClipsNavItem>,
         select: &mut Option<PathBuf>,
     ) {
-        ui.horizontal(|ui| {
-            if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                if let Some(parent) = self.midi_browser.current_dir.parent() {
-                    self.midi_browser.current_dir = parent.to_path_buf();
-                }
-            }
-            let dir_name = self
-                .midi_browser
-                .current_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| self.midi_browser.current_dir.display().to_string());
-            ui.add(egui::Label::new(dir_name).truncate())
-                .on_hover_text(self.midi_browser.current_dir.display().to_string());
-        });
+        dir_up_header(ui, &mut self.midi_browser.current_dir);
 
         let (dirs, files) = self.midi_browser.midi_entries();
         let files: Vec<PathBuf> =

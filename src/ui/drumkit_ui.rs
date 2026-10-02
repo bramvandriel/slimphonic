@@ -13,7 +13,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::AppDrag;
-use super::widgets::control_checkbox;
+use super::widgets::{control_checkbox, BrowseDialog};
 use super::widgets::{
     pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob, InlineRename, KnobFormat,
     KnobSize, RenameEvent, PILL_HEIGHT,
@@ -68,27 +68,25 @@ fn default_drumkit_browse_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Subdirectories and `.sfz`/`.idf` files directly inside `dir`,
-/// alphabetically — the browser's own one-directory-at-a-time listing.
-fn drumkit_browse_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir(dir) {
-        for entry in read_dir.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if matches!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("sfz") | Some("idf")
-            ) {
-                files.push(path);
-            }
-        }
-    }
-    dirs.sort();
+/// Whether `path` is a kit file: an `.sfz` (samples) or `.idf` (names).
+fn is_kit_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("sfz") | Some("idf")
+    )
+}
+
+/// The kit files directly inside `dir`, sorted.
+fn kit_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_kit_file(path))
+        .collect();
     files.sort();
-    (dirs, files)
+    files
 }
 
 /// Imports a kit from `picked`'s directory: an `.sfz` for samples
@@ -107,7 +105,7 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     let Some(dir) = picked.parent() else {
         return "Couldn't resolve that file's own folder.".to_string();
     };
-    let (_, files) = drumkit_browse_entries(dir);
+    let files = kit_files(dir);
     let sfz_files: Vec<&PathBuf> = files
         .iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sfz"))
@@ -662,9 +660,8 @@ fn pad_settings_contents(
     draw_pad_sample_loader(ui, track, pad, sample_name);
 }
 
-/// "Load Sample…" and its file-browser dialog, a separate window like
-/// `draw_kit_browser_button` (a same-window popup can't grow past this
-/// short editor window) — the picker itself (`file_browser::draw_sample_
+/// "Load Sample…" and its file-browser dialog (`BrowseDialog`) — the
+/// picker itself (`file_browser::draw_sample_
 /// picker`) is the exact same one the top-level "Browse for sample…"
 /// button (below) opens, so both stay automatically in sync with
 /// whatever `is_supported_audio_file` supports and whichever sample
@@ -675,34 +672,17 @@ fn draw_pad_sample_loader(
     pad: usize,
     current_name: &str,
 ) {
-    let open_id = ui.id().with(("drumkit_pad_load_open", pad));
-    let dir_id = ui.id().with(("drumkit_pad_load_dir", pad));
-    let status_id = ui.id().with(("drumkit_pad_load_status", pad));
-    let pos_id = ui.id().with(("drumkit_pad_load_pos", pad));
-    let mut open = ui
-        .memory(|m| m.data.get_temp::<bool>(open_id))
-        .unwrap_or(false);
-
+    let dialog = BrowseDialog::new(ui, ("drumkit_pad_load", pad));
     ui.horizontal(|ui| {
         if ui.button("Load Sample…").clicked() {
-            open = !open;
-            if open {
-                if let Some(pos) = cursor_pos_in_screen_space(ui) {
-                    ui.memory_mut(|m| m.data.insert_temp(pos_id, pos));
-                }
-            }
+            dialog.toggle(ui);
         }
         ui.weak(truncate_label(current_name, 16))
             .on_hover_text(current_name);
     });
-    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
-    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+    if let Some(status) = dialog.status(ui) {
         ui.weak(status);
     }
-    if !open {
-        return;
-    }
-
     // Salted with `track`'s pointer and `pad`, so every open dialog has
     // its own viewport.
     let viewport_id = egui::ViewportId::from_hash_of((
@@ -710,54 +690,37 @@ fn draw_pad_sample_loader(
         Arc::as_ptr(track) as usize,
         pad,
     ));
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(format!("Load Sample — Pad {}", pad + 1))
-        .with_inner_size([380.0, 520.0])
-        .with_window_level(egui::WindowLevel::AlwaysOnTop);
-    if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(pos_id)) {
-        builder = builder.with_position(pos);
-    }
-    let mut current_dir = ui
-        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(super::file_browser::default_sample_browse_dir);
-    let mut picked: Option<PathBuf> = None;
-    let mut close_requested = false;
-
-    ui.ctx()
-        .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                picked = super::file_browser::draw_sample_picker(
-                    ui,
-                    &mut current_dir,
-                    ("drumkit_sample_browse_scroll", pad),
-                );
-            });
-            if ctx.input(|i| i.viewport().close_requested()) {
-                close_requested = true;
-            }
-        });
-
-    ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
+    let title = format!("Load Sample — Pad {}", pad + 1);
+    let dir_id = ui.id().with(("drumkit_pad_load_dir", pad));
+    let picked = dialog.show(ui, viewport_id, &title, |ui| {
+        pick_sample(ui, dir_id, ("drumkit_sample_browse_scroll", pad))
+    });
     if let Some(path) = picked {
         // Surfaced regardless of outcome; a failure used to look like
         // nothing happened.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let status = if load_pad(track, pad, &path.display().to_string()) {
-            format!(
-                "Loaded {}.",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            )
+            format!("Loaded {name}.")
         } else {
-            format!(
-                "Failed to load {}.",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            )
+            format!("Failed to load {name}.")
         };
-        ui.memory_mut(|m| m.data.insert_temp(status_id, status));
-        close_requested = true;
+        dialog.set_status(ui, status);
     }
-    if close_requested {
-        ui.memory_mut(|m| m.data.insert_temp(open_id, false));
-    }
+}
+
+/// `file_browser::draw_sample_picker` with its folder kept in egui memory
+/// under `dir_id`; the file picked this frame, if any.
+fn pick_sample(
+    ui: &mut egui::Ui,
+    dir_id: egui::Id,
+    scroll_salt: impl std::hash::Hash,
+) -> Option<PathBuf> {
+    let mut dir = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+        .unwrap_or_else(super::file_browser::default_sample_browse_dir);
+    let picked = super::file_browser::draw_sample_picker(ui, &mut dir, scroll_salt);
+    ui.memory_mut(|m| m.data.insert_temp(dir_id, dir));
+    picked
 }
 
 /// The wrapper window's default size, from this panel's layout constants
@@ -769,34 +732,6 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     egui::vec2(width, height)
 }
 
-/// The screen-space point a newly opened dialog viewport should appear
-/// near: the mouse cursor's position at the moment its own button was
-/// clicked, converted from this window's own local coordinates to
-/// global screen coordinates (`ViewportBuilder::with_position` is always
-/// screen space, but `ui.ctx().input(|i| i.pointer...)` inside a plugin
-/// editor's own separate OS viewport is local to *that* window). Without
-/// this, a dialog opened from a plugin editor's own window landed
-/// wherever the window manager felt like -- often far from the button
-/// that opened it, since neither viewport's placement has anything to
-/// do with the other's. `None` on the rare frame either isn't known yet.
-fn cursor_pos_in_screen_space(ui: &egui::Ui) -> Option<egui::Pos2> {
-    let local = ui
-        .ctx()
-        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))?;
-    let origin = ui.ctx().input(|i| i.viewport().outer_rect)?.min;
-    Some(origin + local.to_vec2())
-}
-
-/// The "Browse for a Drum Kit…" button and its directory browser, as a
-/// separate dialog window: a same-window `popup_below_widget` can only
-/// grow as tall as the short editor window, so it stayed cramped. State
-/// lives in `ui.memory()` since there's no app-level state here.
-/// `AlwaysOnTop` and a position near the click fix two real, reported
-/// UX bugs: the dialog could open behind the Drum Kit's own window
-/// (both are separate OS windows, and nothing kept this one above the
-/// other), and could land far from the button that opened it (the
-/// window manager's own placement guess, uninformed by either window's
-/// actual position).
 /// A borderless "Browse for..." button at the standard pill height
 /// (`PILL_HEIGHT`, same as TriadicSynth's own pill buttons) with plain
 /// light-grey text rather than the plugin's own accent -- an ordinary
@@ -813,124 +748,44 @@ fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Res
     )
 }
 
+/// The "Browse for a Drum Kit…" button and its folder browser dialog
+/// (`BrowseDialog`): clicking an `.sfz` or `.idf` imports its kit.
 fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>) {
-    let open_id = ui.id().with("drumkit_browser_open");
-    let dir_id = ui.id().with("drumkit_browser_dir");
-    let status_id = ui.id().with("drumkit_browser_status");
-    let pos_id = ui.id().with("drumkit_browser_pos");
-    let mut open = ui
-        .memory(|m| m.data.get_temp::<bool>(open_id))
-        .unwrap_or(false);
-
+    let dialog = BrowseDialog::new(ui, "drumkit_kit_browser");
     ui.horizontal(|ui| {
         if plain_pill_button(ui, "Browse for drum kit", 140.0).clicked() {
-            open = !open;
-            if open {
-                if let Some(pos) = cursor_pos_in_screen_space(ui) {
-                    ui.memory_mut(|m| m.data.insert_temp(pos_id, pos));
-                }
-            }
+            dialog.toggle(ui);
         }
-        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+        if let Some(status) = dialog.status(ui) {
             ui.weak(status);
         }
     });
-    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
-    if !open {
-        return;
-    }
-
     // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
         egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title("Browse for a Drum Kit")
-        .with_inner_size([380.0, 520.0])
-        .with_window_level(egui::WindowLevel::AlwaysOnTop);
-    if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(pos_id)) {
-        builder = builder.with_position(pos);
-    }
-    let mut current_dir = ui
-        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(default_drumkit_browse_dir);
-    let mut new_status: Option<String> = None;
-    let mut close_requested = false;
-
-    ui.ctx()
-        .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("⬆").on_hover_text("Up one directory").clicked() {
-                        if let Some(parent) = current_dir.parent() {
-                            current_dir = parent.to_path_buf();
-                        }
-                    }
-                    let dir_name = current_dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| current_dir.display().to_string());
-                    ui.add(egui::Label::new(dir_name).truncate())
-                        .on_hover_text(current_dir.display().to_string());
-                });
-                ui.separator();
-
-                let (dirs, files) = drumkit_browse_entries(&current_dir);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .id_salt("drumkit_browse_scroll")
-                    .show(ui, |ui| {
-                        for dir in &dirs {
-                            let name = dir
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!("📁 {}", truncate_label(&name, 40)),
-                                )
-                                .on_hover_text(&name)
-                                .clicked()
-                            {
-                                current_dir = dir.clone();
-                            }
-                        }
-                        if dirs.is_empty() && files.is_empty() {
-                            ui.weak("Nothing here.");
-                        }
-                        for file in &files {
-                            let name = file
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
-                            // Either an .sfz or an .idf imports the same kit.
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!("🥁 {}", truncate_label(&name, 40)),
-                                )
-                                .on_hover_text("Click to import the kit this file belongs to")
-                                .clicked()
-                            {
-                                new_status = Some(import_kit_from_dir(track, file));
-                                close_requested = true;
-                            }
-                        }
-                    });
-            });
-            if ctx.input(|i| i.viewport().close_requested()) {
-                close_requested = true;
-            }
-        });
-
-    ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
-    if let Some(status) = new_status {
-        ui.memory_mut(|m| m.data.insert_temp(status_id, status));
-    }
-    if close_requested {
-        ui.memory_mut(|m| m.data.insert_temp(open_id, false));
+    let dir_id = ui.id().with("drumkit_browser_dir");
+    let picked = dialog.show(ui, viewport_id, "Browse for a Drum Kit", |ui| {
+        let mut dir = ui
+            .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+            .unwrap_or_else(default_drumkit_browse_dir);
+        // Either an .sfz or an .idf imports the same kit.
+        let picked = super::file_browser::draw_file_picker(
+            ui,
+            &mut dir,
+            "drumkit_browse_scroll",
+            &[],
+            is_kit_file,
+            "🥁",
+            "Nothing here.",
+            false,
+            false,
+            &mut None,
+        );
+        ui.memory_mut(|m| m.data.insert_temp(dir_id, dir));
+        picked
+    });
+    if let Some(file) = picked {
+        dialog.set_status(ui, import_kit_from_dir(track, &file));
     }
 }
 
@@ -946,79 +801,29 @@ fn draw_sample_browser_button(
     track: &Arc<crate::audio::TrackHandle>,
     selected_pad: usize,
 ) {
-    let open_id = ui.id().with("drumkit_sample_browser_open");
-    let dir_id = ui.id().with("drumkit_sample_browser_dir");
-    let status_id = ui.id().with("drumkit_sample_browser_status");
-    let pos_id = ui.id().with("drumkit_sample_browser_pos");
-    let mut open = ui
-        .memory(|m| m.data.get_temp::<bool>(open_id))
-        .unwrap_or(false);
-
+    let dialog = BrowseDialog::new(ui, "drumkit_sample_browser");
     if plain_pill_button(ui, "Browse for sample", 120.0).clicked() {
-        open = !open;
-        if open {
-            if let Some(pos) = cursor_pos_in_screen_space(ui) {
-                ui.memory_mut(|m| m.data.insert_temp(pos_id, pos));
-            }
-        }
+        dialog.toggle(ui);
     }
-    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
-    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+    if let Some(status) = dialog.status(ui) {
         ui.weak(status);
     }
-    if !open {
-        return;
-    }
-
     // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
         egui::ViewportId::from_hash_of(("drumkit_sample_browser", Arc::as_ptr(track) as usize));
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(format!("Browse for sample — Pad {}", selected_pad + 1))
-        .with_inner_size([380.0, 520.0])
-        .with_window_level(egui::WindowLevel::AlwaysOnTop);
-    if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(pos_id)) {
-        builder = builder.with_position(pos);
-    }
-    let mut current_dir = ui
-        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(super::file_browser::default_sample_browse_dir);
-    let mut picked: Option<PathBuf> = None;
-    let mut close_requested = false;
-
-    ui.ctx()
-        .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                picked = super::file_browser::draw_sample_picker(
-                    ui,
-                    &mut current_dir,
-                    "drumkit_sample_browser_scroll",
-                );
-            });
-            if ctx.input(|i| i.viewport().close_requested()) {
-                close_requested = true;
-            }
-        });
-
-    ui.memory_mut(|m| m.data.insert_temp(dir_id, current_dir));
+    let title = format!("Browse for sample — Pad {}", selected_pad + 1);
+    let dir_id = ui.id().with("drumkit_sample_browser_dir");
+    let picked = dialog.show(ui, viewport_id, &title, |ui| {
+        pick_sample(ui, dir_id, "drumkit_sample_browser_scroll")
+    });
     if let Some(path) = picked {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let status = if load_pad(track, selected_pad, &path.display().to_string()) {
-            format!(
-                "Loaded {} onto pad {}.",
-                path.file_name().unwrap_or_default().to_string_lossy(),
-                selected_pad + 1
-            )
+            format!("Loaded {name} onto pad {}.", selected_pad + 1)
         } else {
-            format!(
-                "Failed to load {}.",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            )
+            format!("Failed to load {name}.")
         };
-        ui.memory_mut(|m| m.data.insert_temp(status_id, status));
-        close_requested = true;
-    }
-    if close_requested {
-        ui.memory_mut(|m| m.data.insert_temp(open_id, false));
+        dialog.set_status(ui, status);
     }
 }
 

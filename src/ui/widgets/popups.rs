@@ -284,3 +284,150 @@ pub(crate) fn scale_keyboard_picker_button(
     ui.memory_mut(|m| m.data.insert_temp(open_id, open));
     response
 }
+
+/// The size a `BrowseDialog` window opens at.
+const BROWSE_DIALOG_SIZE: egui::Vec2 = egui::vec2(380.0, 520.0);
+
+/// A small dialog in its own OS window, opened from a button in a plugin
+/// editor (a same-window popup can't grow past a short editor window).
+/// Its open flag, where it opens and a status line live in egui memory
+/// under one key, since a plugin panel has no app state of its own. It
+/// stays above the editor that opened it (`AlwaysOnTop`) and opens at the
+/// click that opened it, kept on screen.
+pub(crate) struct BrowseDialog {
+    id: egui::Id,
+}
+
+impl BrowseDialog {
+    pub(crate) fn new(ui: &egui::Ui, key: impl std::hash::Hash) -> Self {
+        Self {
+            id: ui.id().with(("browse_dialog", key)),
+        }
+    }
+
+    pub(crate) fn is_open(&self, ui: &egui::Ui) -> bool {
+        ui.memory(|m| m.data.get_temp::<bool>(self.id.with("open")))
+            .unwrap_or(false)
+    }
+
+    /// Opens or closes the dialog; opening records the click's screen
+    /// position as where it appears.
+    pub(crate) fn toggle(&self, ui: &egui::Ui) {
+        let open = !self.is_open(ui);
+        if open {
+            let pos = ui.ctx().input(|i| {
+                let local = i.pointer.interact_pos().or_else(|| i.pointer.hover_pos())?;
+                dialog_top_left(local, i.viewport(), BROWSE_DIALOG_SIZE)
+            });
+            if let Some(pos) = pos {
+                ui.memory_mut(|m| m.data.insert_temp(self.id.with("pos"), pos));
+            }
+        }
+        ui.memory_mut(|m| m.data.insert_temp(self.id.with("open"), open));
+    }
+
+    /// The last outcome this dialog reported (`set_status`).
+    pub(crate) fn status(&self, ui: &egui::Ui) -> Option<String> {
+        ui.memory(|m| m.data.get_temp::<String>(self.id.with("status")))
+    }
+
+    pub(crate) fn set_status(&self, ui: &egui::Ui, status: String) {
+        ui.memory_mut(|m| m.data.insert_temp(self.id.with("status"), status));
+    }
+
+    /// Draws the dialog's window titled `title` while it's open, with
+    /// `add` as its content; `add` returns `Some` once the dialog is done
+    /// (a file picked), which closes it, as does closing the window.
+    pub(crate) fn show<R>(
+        &self,
+        ui: &egui::Ui,
+        viewport_id: egui::ViewportId,
+        title: &str,
+        add: impl FnOnce(&mut egui::Ui) -> Option<R>,
+    ) -> Option<R> {
+        if !self.is_open(ui) {
+            return None;
+        }
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(BROWSE_DIALOG_SIZE)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop);
+        if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(self.id.with("pos"))) {
+            builder = builder.with_position(pos);
+        }
+        let mut add = Some(add);
+        let mut done = None;
+        let mut close_requested = false;
+        ui.ctx()
+            .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(add) = add.take() {
+                        done = add(ui);
+                    }
+                });
+                close_requested = ctx.input(|i| i.viewport().close_requested());
+            });
+        if done.is_some() || close_requested {
+            ui.memory_mut(|m| m.data.insert_temp(self.id.with("open"), false));
+        }
+        done
+    }
+}
+
+/// Where a dialog `size` big opens for a click at `local` in the window
+/// `viewport` describes: the click in screen space, kept on that window's
+/// monitor. `local` is relative to the window's content, so the origin is
+/// its inner rect (the outer one includes the title bar).
+fn dialog_top_left(
+    local: egui::Pos2,
+    viewport: &egui::ViewportInfo,
+    size: egui::Vec2,
+) -> Option<egui::Pos2> {
+    let origin = viewport.inner_rect?.min;
+    let pos = origin + local.to_vec2();
+    let Some(monitor_size) = viewport.monitor_size else {
+        return Some(pos);
+    };
+    let window = viewport.outer_rect?;
+    let monitor = crate::ui::window_placement::monitor_rect(monitor_size, window);
+    Some(crate::ui::window_placement::clamp_on_screen(
+        pos, size, monitor,
+    ))
+}
+
+#[cfg(test)]
+mod browse_dialog_tests {
+    use super::*;
+
+    fn viewport() -> egui::ViewportInfo {
+        egui::ViewportInfo {
+            // A 30 px title bar above the content.
+            outer_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(100.0, 100.0),
+                egui::vec2(600.0, 430.0),
+            )),
+            inner_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(100.0, 130.0),
+                egui::vec2(600.0, 400.0),
+            )),
+            monitor_size: Some(egui::vec2(1920.0, 1080.0)),
+            ..Default::default()
+        }
+    }
+
+    /// The click is content-relative: measured from the outer rect, the
+    /// dialog opened a title bar above it.
+    #[test]
+    fn a_dialog_opens_at_the_click_not_a_title_bar_above() {
+        let size = egui::vec2(380.0, 520.0);
+        let at = dialog_top_left(egui::pos2(50.0, 20.0), &viewport(), size);
+        assert_eq!(at, Some(egui::pos2(150.0, 150.0)));
+    }
+
+    #[test]
+    fn a_dialog_near_the_screen_edge_stays_on_it() {
+        let size = egui::vec2(380.0, 520.0);
+        let at = dialog_top_left(egui::pos2(580.0, 390.0), &viewport(), size).unwrap();
+        assert!(at.y + size.y <= 1080.0, "{at:?}");
+    }
+}
