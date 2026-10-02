@@ -13,6 +13,7 @@
 
 use eframe::egui;
 
+use super::list_click::{list_click, ListClick};
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::window_placement::EditorWindow;
@@ -573,8 +574,16 @@ fn edit_curve_points_with(
         // Double-click *on the line itself* adds a point there; a
         // double-click on an existing point, or anywhere else empty, does
         // nothing (no ambiguity with adding a point on top of one that's
-        // already there).
-        if response.double_clicked() {
+        // already there). Both clicks must land on the same point or grid
+        // cell (`curve_click_target`).
+        let click = response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked())
+            .map(|pos| curve_click_target(points, mapping, rules.snap_step, pos))
+            .map_or(ListClick::None, |target| {
+                list_click(ui, id.with(target), response)
+            });
+        if click.is_double() {
             let room = rules.max_points.is_none_or(|max| points.len() < max);
             if let Some(pos) = response.interact_pointer_pos().filter(|_| room) {
                 let near_point =
@@ -658,6 +667,40 @@ fn edit_curve_points_with(
         return index_of(points, left_id).map(|index| CurveEdit::Bent { index });
     }
     None
+}
+
+/// What a click on a curve grid landed on, for `list_click`'s
+/// same-target check: egui's own `double_clicked` is pointer-global, so a
+/// click anywhere and then a quick click on the line added a point there.
+#[derive(Hash)]
+enum CurveClickTarget {
+    /// The point under the click, by index.
+    Point(usize),
+    /// A grid cell in time (`snap_step` divisions per beat).
+    Cell(i64),
+    /// With no grid, a screen cell twice the point hit radius wide.
+    ScreenCell(i64),
+}
+
+fn curve_click_target(
+    points: &[AutomationPoint],
+    mapping: &CurveMapping,
+    snap_step: Option<u32>,
+    pos: egui::Pos2,
+) -> CurveClickTarget {
+    let (time_to_x, value_to_y) = (mapping.time_to_x, mapping.value_to_y);
+    if let Some(point_id) = point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS) {
+        if let Some(index) = points.iter().position(|p| p.id == point_id) {
+            return CurveClickTarget::Point(index);
+        }
+    }
+    match snap_step {
+        Some(division) => {
+            let time = (mapping.x_to_time)(pos.x);
+            CurveClickTarget::Cell((time * division.max(1) as f32).floor() as i64)
+        }
+        None => CurveClickTarget::ScreenCell((pos.x / (2.0 * POINT_HIT_RADIUS)).floor() as i64),
+    }
 }
 
 /// Bends the segment starting at `left_point_id`'s tension by one
@@ -1518,6 +1561,65 @@ mod tests {
             p.time_beats != 0.0 && p.time_beats != 16.0 && (p.time_beats, p.value) != (8.0, 50.0)
         });
         assert!(moved, "points after a primary drag: {:?}", clip.points);
+    }
+
+    /// Clicks the editor grid at each of `beats` (on a flat line at value
+    /// 50), 0.1 s apart; returns how many points the clip ends with.
+    fn click_line_at(beats: &[f32]) -> usize {
+        let (view, rect) = grid();
+        let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
+        let y_to_value = |y: f32| (rect.bottom() - y) / rect.height() * 100.0;
+        let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
+        clip.points = vec![point(1, 0.0, 50.0), point(2, 16.0, 50.0)];
+        clip.next_point_id = 3;
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        for &beat in beats {
+            let pos = egui::pos2(view.beat_to_x(rect, beat), value_to_y(50.0));
+            for button in [None, Some(true), Some(false)] {
+                time += 0.03;
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if let Some(pressed) = button {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let input = egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        handle_point_and_curve_interaction(
+                            ui,
+                            rect,
+                            &view,
+                            &mut clip,
+                            Some(4),
+                            value_to_y,
+                            y_to_value,
+                        );
+                    });
+                });
+            }
+        }
+        clip.points.len()
+    }
+
+    /// A click on the line, then a quick click on it a few beats away, is
+    /// two single clicks: egui's own double-click is pointer-global.
+    #[test]
+    fn two_quick_clicks_in_different_cells_add_no_point() {
+        assert_eq!(click_line_at(&[2.0, 10.0]), 2);
+    }
+
+    #[test]
+    fn a_double_click_on_the_line_adds_a_point() {
+        assert_eq!(click_line_at(&[10.0, 10.0]), 3);
     }
 
     /// The editor's Name field commits through `rename_automation_clip`:
