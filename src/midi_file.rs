@@ -215,14 +215,18 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     }
     // The 14-byte fixed header is already provably in bounds by the
     // check just above; only the variable-length per-track content
-    // below needs the cursor treatment.
-    let mut pos = 8; // skip "MThd" + 4-byte header length (always 6)
-    let _format = u16::from_be_bytes([data[pos], data[pos + 1]]);
-    pos += 2;
-    let ntrks = u16::from_be_bytes([data[pos], data[pos + 1]]);
-    pos += 2;
-    let division = u16::from_be_bytes([data[pos], data[pos + 1]]).max(1) as u32;
-    pos += 2;
+    // below needs the cursor treatment. The header's own length (6 today,
+    // longer allowed for future fields) says where the tracks start.
+    let header_len = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+    if header_len < 6 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "MIDI header too short",
+        ));
+    }
+    let ntrks = u16::from_be_bytes([data[10], data[11]]);
+    let division = u16::from_be_bytes([data[12], data[13]]).max(1) as u32;
+    let mut pos = 8usize.saturating_add(header_len);
 
     let mut notes = Vec::new();
     let mut tempo_bpm = None;
@@ -252,7 +256,8 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                 truncated = true;
                 break 'events;
             };
-            tick += delta;
+            // Saturating: a crafted file's deltas can sum past `u32::MAX`.
+            tick = tick.saturating_add(delta);
 
             let Some(peek) = cursor.peek_u8() else {
                 truncated = true;
@@ -399,6 +404,55 @@ mod tests {
             }
         }
         value
+    }
+
+    /// A hand-built SMF: `header` as the MThd body, then one track of
+    /// `events`.
+    fn smf(header: &[u8], events: &[u8]) -> std::path::PathBuf {
+        let mut data = b"MThd".to_vec();
+        data.extend_from_slice(&(header.len() as u32).to_be_bytes());
+        data.extend_from_slice(header);
+        data.extend_from_slice(b"MTrk");
+        data.extend_from_slice(&(events.len() as u32).to_be_bytes());
+        data.extend_from_slice(events);
+        let path = std::env::temp_dir().join(format!(
+            "smf_hand_{}_{}.mid",
+            std::process::id(),
+            header.len() * 1000 + events.len()
+        ));
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    /// One note, C4, a beat long at 480 ticks per beat.
+    const ONE_NOTE: [u8; 9] = [0x00, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0];
+
+    /// The header's own length field is honoured: a longer MThd (allowed
+    /// by the spec, for future fields) still finds the track after it.
+    #[test]
+    fn a_longer_header_is_skipped_by_its_own_length() {
+        let header = [0, 0, 0, 1, 0x01, 0xE0, 0xAB, 0xCD];
+        let path = smf(&header, &ONE_NOTE);
+        let (contents, _) = read_smf(&path).unwrap();
+        assert_eq!(contents.notes.len(), 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Delta times summing past `u32::MAX` saturate rather than overflow
+    /// (a panic in a debug build).
+    #[test]
+    fn huge_delta_times_saturate() {
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            // The largest VLQ delta, then a running-status-free no-op
+            // (a zero-length text meta event).
+            events.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0x01, 0x00]);
+        }
+        events.extend_from_slice(&ONE_NOTE);
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (contents, _) = read_smf(&path).unwrap();
+        assert_eq!(contents.notes.len(), 1);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
