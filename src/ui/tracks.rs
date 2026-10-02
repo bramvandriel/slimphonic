@@ -14,7 +14,9 @@ use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
 };
-use super::widgets::{daw_toggle_button, knob_ui, picker_popup, vu_knob_ui};
+use super::widgets::{
+    daw_toggle_button, knob_ui, picker_popup, vu_knob_ui, InlineRename, RenameEvent,
+};
 use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::tracks_placing;
@@ -2365,9 +2367,7 @@ impl SlimphonicApp {
                             dragging: &mut self.dragging,
                             loaded_clip: &mut self.loaded_clip,
                             selected_instance: &mut self.selected_clip_instance,
-                            renaming_track: &mut self.renaming_track,
-                            rename_buffer: &mut self.rename_buffer,
-                            rename_needs_focus: &mut self.rename_needs_focus,
+                            track_rename: &mut self.track_rename,
                             track_long_press: &mut self.track_long_press,
                             actions: &mut actions,
                         };
@@ -2500,12 +2500,12 @@ impl SlimphonicApp {
         focus_viewport
     }
 
-    /// The floating rename dialog for `renaming_clip` (shift-click on a
+    /// The floating rename dialog for `clip_rename` (shift-click on a
     /// placed instance, or a Browser sample clip's Rename). A floating
     /// window because neither has a fixed on-screen slot to edit in and
     /// the rename is a library-level operation.
     fn draw_clip_rename_popup(&mut self, ctx: &egui::Context) {
-        let Some(clip_ref) = self.renaming_clip else {
+        let Some(&clip_ref) = self.clip_rename.target() else {
             return;
         };
         let mut still_open = true;
@@ -2515,40 +2515,20 @@ impl SlimphonicApp {
             .resizable(false)
             .open(&mut still_open)
             .show(ctx, |ui| {
-                let response = ui.add_sized(
-                    [200.0, 20.0],
-                    egui::TextEdit::singleline(&mut self.clip_rename_buffer),
-                );
-                if self.clip_rename_needs_focus {
-                    response.request_focus();
-                    // Select-all so typing replaces the current name.
-                    if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(self.clip_rename_buffer.chars().count()),
-                            )));
-                        egui::TextEdit::store_state(ctx, response.id, state);
-                    }
-                    self.clip_rename_needs_focus = false;
-                }
-                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                if response.lost_focus() && enter {
-                    let desired = self.clip_rename_buffer.clone();
+                let event = self
+                    .clip_rename
+                    .show(ui, |ui, edit| ui.add_sized([200.0, 20.0], edit));
+                if let RenameEvent::Confirmed(desired) = event {
                     let _ = match clip_ref {
                         ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
                         ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
                         ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
                     };
-                    self.renaming_clip = None;
-                } else if escape || (response.lost_focus() && !enter) {
-                    self.renaming_clip = None;
+                    self.clip_rename.finish();
                 }
             });
         if !still_open {
-            self.renaming_clip = None;
+            self.clip_rename.finish();
         }
     }
 }
@@ -3915,15 +3895,13 @@ mod central_panel_smoke_tests {
         let ctx = egui::Context::default();
         select_some_placement(&mut app, &ctx);
         let before = placement_count(&app);
-        app.renaming_track = Some(0);
-        app.rename_buffer = app.tracks[0].name.clone();
-        app.rename_needs_focus = true;
+        app.track_rename.start(0, app.tracks[0].name.clone());
         frame(&mut app, &ctx, Vec::new());
         frame(&mut app, &ctx, key(egui::Key::Backspace));
         frame(&mut app, &ctx, key(egui::Key::Delete));
         assert_eq!(
-            app.renaming_track,
-            Some(0),
+            app.track_rename.target(),
+            Some(&0),
             "the rename field kept the keys"
         );
         assert_eq!(placement_count(&app), before);

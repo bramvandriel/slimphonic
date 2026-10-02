@@ -1113,29 +1113,20 @@ struct SlimphonicApp {
     /// app repainting at the display's full rate forever.
     sent_window_title: String,
 
-    /// Index of the track currently being renamed in-place, if any.
-    renaming_track: Option<usize>,
-    rename_buffer: String,
-    /// One-shot focus request for the rename field.
-    rename_needs_focus: bool,
+    /// In-place rename of a track's name, by track index.
+    track_rename: ui::InlineRename<usize>,
 
-    /// The library MIDI clip being renamed inline, keyed by id.
-    renaming_midi: Option<u64>,
-    midi_rename_buffer: String,
-    midi_rename_needs_focus: bool,
+    /// Inline rename of a library MIDI clip's Browser row, by id.
+    midi_rename: ui::InlineRename<u64>,
 
     /// Inline rename of an Automation browser row.
-    renaming_automation: Option<u64>,
-    automation_rename_buffer: String,
-    automation_rename_needs_focus: bool,
+    automation_rename: ui::InlineRename<u64>,
     /// Same shape as `midi_long_press`, for an Automation browser row.
     automation_long_press: Option<(u64, f64)>,
 
     /// Rename via shift-click on a placed instance (renames the library
     /// entry).
-    renaming_clip: Option<ClipRef>,
-    clip_rename_buffer: String,
-    clip_rename_needs_focus: bool,
+    clip_rename: ui::InlineRename<ClipRef>,
     /// Long-press-to-rename on a MIDI row: clip id and press start time.
     midi_long_press: Option<(u64, f64)>,
 
@@ -1144,9 +1135,7 @@ struct SlimphonicApp {
 
     /// The sample being renamed inline (confirming renames the file on
     /// disk).
-    renaming_sample: Option<PathBuf>,
-    sample_rename_buffer: String,
-    sample_rename_needs_focus: bool,
+    sample_rename: ui::InlineRename<PathBuf>,
     /// Long-press state for a sample row.
     sample_long_press: Option<(PathBuf, f64)>,
 
@@ -1343,24 +1332,14 @@ impl SlimphonicApp {
             last_dirty_check: f64::NEG_INFINITY,
             sent_window_title: String::new(),
             dirty: false,
-            renaming_track: None,
-            rename_buffer: String::new(),
-            rename_needs_focus: false,
-            renaming_midi: None,
-            midi_rename_buffer: String::new(),
-            midi_rename_needs_focus: false,
-            renaming_automation: None,
-            automation_rename_buffer: String::new(),
-            automation_rename_needs_focus: false,
+            track_rename: Default::default(),
+            midi_rename: Default::default(),
+            automation_rename: Default::default(),
             automation_long_press: None,
-            renaming_clip: None,
-            clip_rename_buffer: String::new(),
-            clip_rename_needs_focus: false,
+            clip_rename: Default::default(),
             midi_long_press: None,
             track_long_press: None,
-            renaming_sample: None,
-            sample_rename_buffer: String::new(),
-            sample_rename_needs_focus: false,
+            sample_rename: Default::default(),
             sample_long_press: None,
             browser_selected_sample: None,
             browser_selected_instrument: None,

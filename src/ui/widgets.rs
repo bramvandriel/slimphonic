@@ -15,6 +15,9 @@ use crate::theme;
 use crate::ClapInstrumentHandle;
 use dynamics_core::{GainComputer, GainMode};
 
+mod inline_rename;
+pub(crate) use inline_rename::{InlineRename, RenameEvent};
+
 /// Named knob diameters, so a call site declares intent rather than a
 /// magic fraction of `KNOB_SIZE` (`L` equals it).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

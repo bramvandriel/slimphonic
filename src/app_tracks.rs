@@ -1235,9 +1235,7 @@ impl SlimphonicApp {
         if let Some(sel) = self.selected_track {
             self.selected_track = Some(remap(sel));
         }
-        if let Some(r) = self.renaming_track {
-            self.renaming_track = Some(remap(r));
-        }
+        self.track_rename.map_target(remap);
     }
 }
 
@@ -2382,15 +2380,13 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_b].name, "Triadic Synth 1");
 
         // Frame 1: start renaming; focus lands next frame.
-        app.renaming_track = Some(idx_a);
-        app.rename_buffer = "Triadic Synth".to_string();
-        app.rename_needs_focus = true;
+        app.track_rename.start(idx_a, "Triadic Synth".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
 
         // Frame 2: set a colliding name and press Enter for real.
-        app.rename_buffer = "Triadic Synth 1".to_string();
+        *app.track_rename.buffer_mut() = "Triadic Synth 1".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
             key: egui::Key::Enter,
@@ -2414,7 +2410,7 @@ mod track_kind_tests {
         );
         assert_ne!(app.tracks[idx_a].name, "Triadic Synth 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
         assert!(
-            app.renaming_track.is_none(),
+            app.track_rename.target().is_none(),
             "committing the rename should exit rename mode"
         );
     }
@@ -2427,14 +2423,12 @@ mod track_kind_tests {
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
 
-        app.renaming_track = Some(idx);
-        app.rename_buffer = "Triadic Synth".to_string();
-        app.rename_needs_focus = true;
+        app.track_rename.start(idx, "Triadic Synth".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
 
-        app.rename_buffer = "  Lead Synth 2 (DI)  ".to_string();
+        *app.track_rename.buffer_mut() = "  Lead Synth 2 (DI)  ".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
             key: egui::Key::Enter,
@@ -2448,7 +2442,7 @@ mod track_kind_tests {
         });
 
         assert_eq!(app.tracks[idx].name, "Lead Synth 2 (DI)");
-        assert!(app.renaming_track.is_none());
+        assert!(app.track_rename.target().is_none());
     }
 
     /// Confirming a rename with Enter also activated the Browser's stale
@@ -2473,16 +2467,14 @@ mod track_kind_tests {
         app.browser_active = false;
 
         // Frame 1: start renaming.
-        app.renaming_track = Some(idx_a);
-        app.rename_buffer = "Triadic Synth".to_string();
-        app.rename_needs_focus = true;
+        app.track_rename.start(idx_a, "Triadic Synth".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_file_browser(ctx);
             app.draw_central_panel(ctx);
         });
 
         // Frame 2: confirm with Enter, drawing the Browser too.
-        app.rename_buffer = "Lead".to_string();
+        *app.track_rename.buffer_mut() = "Lead".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
             key: egui::Key::Enter,
@@ -2524,14 +2516,12 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_b].name, "Bus 1");
         let total_before = app.tracks.len();
 
-        app.renaming_track = Some(idx_a);
-        app.rename_buffer = "Bus".to_string();
-        app.rename_needs_focus = true;
+        app.track_rename.start(idx_a, "Bus".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
 
-        app.rename_buffer = "Bus 1".to_string();
+        *app.track_rename.buffer_mut() = "Bus 1".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
             key: egui::Key::Enter,
@@ -2559,7 +2549,7 @@ mod track_kind_tests {
         );
         assert_ne!(app.tracks[idx_a].name, "Bus 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
         assert!(
-            app.renaming_track.is_none(),
+            app.track_rename.target().is_none(),
             "committing the rename should exit rename mode"
         );
     }
@@ -2575,14 +2565,12 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_b].name, "Automation 1");
         let total_before = app.tracks.len();
 
-        app.renaming_track = Some(idx_a);
-        app.rename_buffer = "Automation".to_string();
-        app.rename_needs_focus = true;
+        app.track_rename.start(idx_a, "Automation".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
 
-        app.rename_buffer = "Automation 1".to_string();
+        *app.track_rename.buffer_mut() = "Automation 1".to_string();
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
             key: egui::Key::Enter,
@@ -2610,7 +2598,7 @@ mod track_kind_tests {
         );
         assert_ne!(app.tracks[idx_a].name, "Automation 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
         assert!(
-            app.renaming_track.is_none(),
+            app.track_rename.target().is_none(),
             "committing the rename should exit rename mode"
         );
     }

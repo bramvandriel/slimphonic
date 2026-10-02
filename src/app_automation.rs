@@ -187,9 +187,7 @@ impl SlimphonicApp {
         if self.loaded_clip == Some(ClipRef::Automation(clip_id)) {
             self.loaded_clip = None;
         }
-        if self.renaming_automation == Some(clip_id) {
-            self.renaming_automation = None;
-        }
+        self.automation_rename.finish_if(&clip_id);
         if self.browser_selected_automation_clip == Some(clip_id) {
             self.browser_selected_automation_clip = None;
         }

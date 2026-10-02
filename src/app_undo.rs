@@ -511,7 +511,7 @@ impl SlimphonicApp {
         }
         self.selected_track =
             selected_id.and_then(|id| self.tracks.iter().position(|t| t.id == id));
-        self.renaming_track = None;
+        self.track_rename.finish();
 
         let mut max_instance_id = self.next_midi_instance_id;
         for track in &self.tracks {

@@ -357,9 +357,7 @@ impl SlimphonicApp {
             }
         }
         if let Some((clip_ref, name)) = start_rename_clip {
-            self.renaming_clip = Some(clip_ref);
-            self.clip_rename_buffer = name;
-            self.clip_rename_needs_focus = true;
+            self.clip_rename.start_selecting_all(clip_ref, name);
         }
         focus_viewport
     }

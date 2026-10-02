@@ -44,7 +44,7 @@ pub(crate) use timeline::{
     preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
 };
 pub(crate) use top_bar::FolderPicker;
-pub(crate) use widgets::{draw_drag_ghost, undo_redo_controls};
+pub(crate) use widgets::{draw_drag_ghost, undo_redo_controls, InlineRename};
 // Most `widgets` items are reached by sibling `ui` submodules directly
 // (`super::widgets::{...}`) rather than through this re-export —
 // `KnobSize`/`KnobFormat`/`HOST_PERCENT_FORMAT`/`percent_of_control` are

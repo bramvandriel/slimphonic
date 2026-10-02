@@ -47,9 +47,7 @@ pub(super) struct RowCtx<'a> {
     pub dragging: &'a mut Option<DragPayload>,
     pub loaded_clip: &'a mut Option<ClipRef>,
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
-    pub renaming_track: &'a mut Option<usize>,
-    pub rename_buffer: &'a mut String,
-    pub rename_needs_focus: &'a mut bool,
+    pub track_rename: &'a mut InlineRename<usize>,
     pub track_long_press: &'a mut Option<(usize, f64)>,
     pub actions: &'a mut TracksPaneActions,
 }
@@ -236,30 +234,23 @@ pub(super) fn draw_row_header(
 /// dialog; Instrument/Bus/Samples: select-then-open) with its context
 /// menu and long-press-to-rename.
 fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowCtx<'_>) {
-    if *row.renaming_track == Some(i) {
+    if row.track_rename.is(&i) {
         // `add_sized` centers only the TextEdit's box;
         // the text inside stays top-left unless told
         // otherwise, so the name would jump on rename.
-        let response = ui.add_sized(
-            [NAME_COL_WIDTH, KNOB_SIZE],
-            egui::TextEdit::singleline(&mut *row.rename_buffer)
-                .horizontal_align(egui::Align::Center)
-                .vertical_align(egui::Align::Center),
-        );
-        if *row.rename_needs_focus {
-            response.request_focus();
-            *row.rename_needs_focus = false;
-        }
-        let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-        let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-        if response.lost_focus() && enter {
-            let candidate = row.rename_buffer.trim().to_string();
+        let event = row.track_rename.show(ui, |ui, edit| {
+            ui.add_sized(
+                [NAME_COL_WIDTH, KNOB_SIZE],
+                edit.horizontal_align(egui::Align::Center)
+                    .vertical_align(egui::Align::Center),
+            )
+        });
+        if let RenameEvent::Confirmed(typed) = event {
+            let candidate = typed.trim().to_string();
             if crate::is_reasonable_name(&candidate) {
                 row.actions.rename_commit = Some((i, candidate));
             }
-            *row.renaming_track = None;
-        } else if escape || (response.lost_focus() && !enter) {
-            *row.renaming_track = None;
+            row.track_rename.finish();
         }
     } else if track.kind == crate::TrackKind::Automation {
         // An Automation track's name is its button
@@ -331,9 +322,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
-                *row.renaming_track = Some(i);
-                *row.rename_buffer = track.name.clone();
-                *row.rename_needs_focus = true;
+                row.track_rename.start(i, track.name.clone());
             },
             || row.actions.remove_track_idx = Some(i),
             // No extra options for Automation yet.
@@ -412,9 +401,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
-                *row.renaming_track = Some(i);
-                *row.rename_buffer = track.name.clone();
-                *row.rename_needs_focus = true;
+                row.track_rename.start(i, track.name.clone());
             },
             || row.actions.remove_track_idx = Some(i),
             // Arm-mode/Record now moved to the left-click
@@ -462,9 +449,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             match *row.track_long_press {
                 Some((idx, start)) if idx == i => {
                     if now - start >= LONG_PRESS_SECONDS {
-                        *row.renaming_track = Some(i);
-                        *row.rename_buffer = track.name.clone();
-                        *row.rename_needs_focus = true;
+                        row.track_rename.start(i, track.name.clone());
                         *row.track_long_press = None;
                     }
                 }
@@ -491,9 +476,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
         let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
         if shift_clicked {
-            *row.renaming_track = Some(i);
-            *row.rename_buffer = track.name.clone();
-            *row.rename_needs_focus = true;
+            row.track_rename.start(i, track.name.clone());
             row.actions.select_track_idx = Some(i);
         } else if is_empty_instrument {
             if name_response.clicked() {
@@ -533,9 +516,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
-                *row.renaming_track = Some(i);
-                *row.rename_buffer = track.name.clone();
-                *row.rename_needs_focus = true;
+                row.track_rename.start(i, track.name.clone());
             },
             || row.actions.remove_track_idx = Some(i),
             |ui| match track.kind {
@@ -582,9 +563,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             match *row.track_long_press {
                 Some((idx, start)) if idx == i => {
                     if now - start >= LONG_PRESS_SECONDS {
-                        *row.renaming_track = Some(i);
-                        *row.rename_buffer = track.name.clone();
-                        *row.rename_needs_focus = true;
+                        row.track_rename.start(i, track.name.clone());
                         *row.track_long_press = None;
                     }
                 }

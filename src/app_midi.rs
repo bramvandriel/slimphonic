@@ -318,9 +318,7 @@ impl SlimphonicApp {
             for track in &mut self.tracks {
                 track.midi_instances.retain(|inst| inst.midi_id != midi_id);
             }
-            if self.renaming_midi == Some(midi_id) {
-                self.renaming_midi = None;
-            }
+            self.midi_rename.finish_if(&midi_id);
             self.forget_discarded_clip(crate::ClipRef::Midi(midi_id));
         }
     }
@@ -422,9 +420,7 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             track.midi_instances.retain(|inst| inst.midi_id != midi_id);
         }
-        if self.renaming_midi == Some(midi_id) {
-            self.renaming_midi = None;
-        }
+        self.midi_rename.finish_if(&midi_id);
     }
 
     /// Display name for a dragged MIDI clip; "MIDI clip" if gone. Panics on

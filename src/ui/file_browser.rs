@@ -7,6 +7,7 @@ use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
+use super::widgets::RenameEvent;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::{
     clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
@@ -1430,29 +1431,19 @@ impl SlimphonicApp {
         order.push(wav.to_path_buf());
         ui.horizontal(|ui| {
             ui.add_space(indent);
-            if self.renaming_sample.as_deref() == Some(wav) {
-                let response = ui.add_sized(
-                    [ui.available_width(), 20.0],
-                    egui::TextEdit::singleline(&mut self.sample_rename_buffer),
-                );
-                if self.sample_rename_needs_focus {
-                    response.request_focus();
-                    self.sample_rename_needs_focus = false;
-                }
-                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                if response.lost_focus() && enter {
-                    let desired = self.sample_rename_buffer.clone();
+            if self.sample_rename.target().map(PathBuf::as_path) == Some(wav) {
+                let event = self.sample_rename.show(ui, |ui, edit| {
+                    ui.add_sized([ui.available_width(), 20.0], edit)
+                });
+                if let RenameEvent::Confirmed(desired) = event {
                     match self.rename_sample_file(wav, &desired) {
                         Ok(()) => {
-                            self.renaming_sample = None;
+                            self.sample_rename.finish();
                             self.sample_dir_cache.clear();
                             self.preview_decoder.clear();
                         }
                         Err(e) => self.status_message = Some(e),
                     }
-                } else if escape || (response.lost_focus() && !enter) {
-                    self.renaming_sample = None;
                 }
                 return;
             }
@@ -1495,15 +1486,11 @@ impl SlimphonicApp {
                 self.preview_sample(wav);
             }
             if shift_clicked {
-                self.renaming_sample = Some(wav.to_path_buf());
-                self.sample_rename_buffer = name.clone();
-                self.sample_rename_needs_focus = true;
+                self.sample_rename.start(wav.to_path_buf(), name.clone());
             }
             response.context_menu(|ui| {
                 if ui.button("Rename").clicked() {
-                    self.renaming_sample = Some(wav.to_path_buf());
-                    self.sample_rename_buffer = name.clone();
-                    self.sample_rename_needs_focus = true;
+                    self.sample_rename.start(wav.to_path_buf(), name.clone());
                     ui.close_menu();
                 }
             });
@@ -1515,9 +1502,7 @@ impl SlimphonicApp {
                 match &self.sample_long_press {
                     Some((p, start)) if p.as_path() == wav => {
                         if now - start >= LONG_PRESS_SECONDS {
-                            self.renaming_sample = Some(wav.to_path_buf());
-                            self.sample_rename_buffer = name.clone();
-                            self.sample_rename_needs_focus = true;
+                            self.sample_rename.start(wav.to_path_buf(), name.clone());
                             self.sample_long_press = None;
                         }
                     }
@@ -2247,24 +2232,15 @@ impl SlimphonicApp {
                                 order.push(ClipsNavItem::Midi(midi_id));
                                 let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };
 
-                                if self.renaming_midi == Some(midi_id) {
-                                    let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.midi_rename_buffer));
-                                    if self.midi_rename_needs_focus {
-                                        response.request_focus();
-                                        self.midi_rename_needs_focus = false;
-                                    }
-                                    let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                                    let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                                    if response.lost_focus() && enter {
-                                        let desired = self.midi_rename_buffer.clone();
+                                if self.midi_rename.is(&midi_id) {
+                                    let event = self.midi_rename.show(ui, |ui, edit| ui.add_sized([ui.available_width(), 20.0], edit));
+                                    if let RenameEvent::Confirmed(desired) = event {
                                         match self.rename_midi_clip(midi_id, &desired) {
-                                            Ok(()) => self.renaming_midi = None,
+                                            Ok(()) => self.midi_rename.finish(),
                                             Err(()) => {
                                                 self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
                                             }
                                         }
-                                    } else if escape || (response.lost_focus() && !enter) {
-                                        self.renaming_midi = None;
                                     }
                                     continue;
                                 }
@@ -2295,9 +2271,7 @@ impl SlimphonicApp {
                                         self.browser_selected_automation_clip = None;
                                     }
                                     if shift_clicked {
-                                        self.renaming_midi = Some(midi_id);
-                                        self.midi_rename_buffer = name.clone();
-                                        self.midi_rename_needs_focus = true;
+                                        self.midi_rename.start(midi_id, name.clone());
                                     }
                                     response.context_menu(|ui| {
                                         if ui.button("Clone").clicked() {
@@ -2305,9 +2279,7 @@ impl SlimphonicApp {
                                             ui.close_menu();
                                         }
                                         if ui.button("Rename").clicked() {
-                                            self.renaming_midi = Some(midi_id);
-                                            self.midi_rename_buffer = name.clone();
-                                            self.midi_rename_needs_focus = true;
+                                            self.midi_rename.start(midi_id, name.clone());
                                             ui.close_menu();
                                         }
                                         if ui.button("Delete").clicked() {
@@ -2322,9 +2294,7 @@ impl SlimphonicApp {
                                         match self.midi_long_press {
                                             Some((id, start)) if id == midi_id => {
                                                 if now - start >= LONG_PRESS_SECONDS {
-                                                    self.renaming_midi = Some(midi_id);
-                                                    self.midi_rename_buffer = name.clone();
-                                                    self.midi_rename_needs_focus = true;
+                                                    self.midi_rename.start(midi_id, name.clone());
                                                     self.midi_long_press = None;
                                                 }
                                             }
@@ -2374,24 +2344,15 @@ impl SlimphonicApp {
                             order.push(ClipsNavItem::Automation(clip_id));
                             let Some(name) = self.automation_library.iter().find(|c| c.id == clip_id).map(|c| c.name.clone()) else { continue };
 
-                            if self.renaming_automation == Some(clip_id) {
-                                let response = ui.add_sized([ui.available_width(), 20.0], egui::TextEdit::singleline(&mut self.automation_rename_buffer));
-                                if self.automation_rename_needs_focus {
-                                    response.request_focus();
-                                    self.automation_rename_needs_focus = false;
-                                }
-                                let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                                let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                                if response.lost_focus() && enter {
-                                    let desired = self.automation_rename_buffer.clone();
+                            if self.automation_rename.is(&clip_id) {
+                                let event = self.automation_rename.show(ui, |ui, edit| ui.add_sized([ui.available_width(), 20.0], edit));
+                                if let RenameEvent::Confirmed(desired) = event {
                                     match self.rename_automation_clip(clip_id, &desired) {
-                                        Ok(()) => self.renaming_automation = None,
+                                        Ok(()) => self.automation_rename.finish(),
                                         Err(()) => {
                                             self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
                                         }
                                     }
-                                } else if escape || (response.lost_focus() && !enter) {
-                                    self.renaming_automation = None;
                                 }
                                 continue;
                             }
@@ -2430,9 +2391,7 @@ impl SlimphonicApp {
                                     self.browser_selected_midi_browse = None;
                                 }
                                 if shift_clicked {
-                                    self.renaming_automation = Some(clip_id);
-                                    self.automation_rename_buffer = name.clone();
-                                    self.automation_rename_needs_focus = true;
+                                    self.automation_rename.start(clip_id, name.clone());
                                 }
                                 let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
                                 response.context_menu(|ui| {
@@ -2443,9 +2402,7 @@ impl SlimphonicApp {
                                         ui.separator();
                                     }
                                     if ui.button("Rename").clicked() {
-                                        self.renaming_automation = Some(clip_id);
-                                        self.automation_rename_buffer = name.clone();
-                                        self.automation_rename_needs_focus = true;
+                                        self.automation_rename.start(clip_id, name.clone());
                                         ui.close_menu();
                                     }
                                     if ui.button("Delete").clicked() {
@@ -2459,9 +2416,7 @@ impl SlimphonicApp {
                                     match self.automation_long_press {
                                         Some((id, start)) if id == clip_id => {
                                             if now - start >= LONG_PRESS_SECONDS {
-                                                self.renaming_automation = Some(clip_id);
-                                                self.automation_rename_buffer = name.clone();
-                                                self.automation_rename_needs_focus = true;
+                                                self.automation_rename.start(clip_id, name.clone());
                                                 self.automation_long_press = None;
                                             }
                                         }
@@ -2649,9 +2604,7 @@ impl SlimphonicApp {
                     if ui.button("Rename").clicked() {
                         // The same floating dialog as a shift-click on a
                         // placement.
-                        self.renaming_clip = Some(clip_ref);
-                        self.clip_rename_buffer = name.clone();
-                        self.clip_rename_needs_focus = true;
+                        self.clip_rename.start_selecting_all(clip_ref, name.clone());
                         ui.close_menu();
                     }
                 });

@@ -14,8 +14,8 @@ use eframe::egui;
 
 use super::effects_ui::AppDrag;
 use super::widgets::{
-    checkbox_ui, pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob, KnobFormat,
-    KnobSize, PILL_HEIGHT,
+    checkbox_ui, pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob,
+    InlineRename, KnobFormat, KnobSize, RenameEvent, PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
@@ -1040,14 +1040,23 @@ fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> 
 
 /// Draws pad `pad`'s grid cell (color, press-preview, drag target,
 /// selection ring, tooltip); returns `true` the frame it's clicked.
-/// Which pad (if any) a shift-click is currently renaming, and its
-/// in-progress text -- one shared slot, `ui.memory()`-backed like every
-/// other bit of state in this file (there's no `&mut SlimphonicApp`
-/// reachable from a free function here), and deliberately *not* salted
-/// by `pad`: only one pad can be renamed at a time, the same shape
-/// `draw_panel`'s own `drumkit_selected_pad` already uses.
+/// Where the pad rename (an `InlineRename<usize>`, by pad) lives: one
+/// shared slot, `ui.memory()`-backed like every other bit of state in
+/// this file (there's no `&mut SlimphonicApp` reachable from a free
+/// function here), and deliberately *not* salted by `pad`: only one pad
+/// can be renamed at a time, the same shape `draw_panel`'s own
+/// `drumkit_selected_pad` already uses.
 fn renaming_pad_id(ui: &egui::Ui) -> egui::Id {
     ui.id().with("drumkit_renaming_pad")
+}
+
+fn pad_rename(ui: &egui::Ui) -> InlineRename<usize> {
+    ui.memory(|m| m.data.get_temp(renaming_pad_id(ui)))
+        .unwrap_or_default()
+}
+
+fn store_pad_rename(ui: &egui::Ui, rename: InlineRename<usize>) {
+    ui.memory_mut(|m| m.data.insert_temp(renaming_pad_id(ui), rename));
 }
 
 fn draw_pad(
@@ -1071,41 +1080,25 @@ fn draw_pad(
     // without both, the text would jump top-left the moment editing
     // starts, the exact bug the track name button's own rename already
     // fixed once).
-    let renaming_id = renaming_pad_id(ui);
-    if ui.memory(|m| m.data.get_temp::<usize>(renaming_id)) == Some(pad) {
-        let buffer_id = ui.id().with("drumkit_rename_buffer");
-        let focus_id = ui.id().with("drumkit_rename_needs_focus");
-        let mut buffer = ui
-            .memory(|m| m.data.get_temp::<String>(buffer_id))
-            .unwrap_or_default();
+    let mut rename = pad_rename(ui);
+    if rename.is(&pad) {
         ui.painter().rect_filled(rect, 4.0, color);
-        let text_response = ui.put(
-            rect,
-            egui::TextEdit::singleline(&mut buffer)
-                .horizontal_align(egui::Align::Center)
-                .vertical_align(egui::Align::Center)
-                .font(egui::FontId::proportional(11.0)),
-        );
-        if ui
-            .memory(|m| m.data.get_temp::<bool>(focus_id))
-            .unwrap_or(false)
-        {
-            text_response.request_focus();
-            ui.memory_mut(|m| m.data.insert_temp(focus_id, false));
-        }
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if text_response.lost_focus() && enter {
-            let candidate = buffer.trim().to_string();
+        let event = rename.show(ui, |ui, edit| {
+            ui.put(
+                rect,
+                edit.horizontal_align(egui::Align::Center)
+                    .vertical_align(egui::Align::Center)
+                    .font(egui::FontId::proportional(11.0)),
+            )
+        });
+        if let RenameEvent::Confirmed(typed) = event {
+            let candidate = typed.trim().to_string();
             if crate::is_reasonable_name(&candidate) {
                 set_pad_name(track, pad, &candidate);
             }
-            ui.memory_mut(|m| m.data.remove::<usize>(renaming_id));
-        } else if escape || (text_response.lost_focus() && !enter) {
-            ui.memory_mut(|m| m.data.remove::<usize>(renaming_id));
-        } else {
-            ui.memory_mut(|m| m.data.insert_temp(buffer_id, buffer));
+            rename.finish();
         }
+        store_pad_rename(ui, rename);
         // No note preview, no selection-change signal while renaming.
         return false;
     }
@@ -1179,17 +1172,12 @@ fn draw_pad(
 
     let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
     if shift_clicked {
-        let buffer_id = ui.id().with("drumkit_rename_buffer");
-        let focus_id = ui.id().with("drumkit_rename_needs_focus");
         // The pad's real current name, not `sample_hint` -- that falls
         // back to the literal string "(empty)" for an unloaded pad, which
         // would otherwise seed the rename field with text to delete.
         let current_name = pad_name(pad, names).unwrap_or_default().to_string();
-        ui.memory_mut(|m| {
-            m.data.insert_temp(renaming_id, pad);
-            m.data.insert_temp(buffer_id, current_name);
-            m.data.insert_temp(focus_id, true);
-        });
+        rename.start(pad, current_name);
+        store_pad_rename(ui, rename);
     }
 
     // Press-and-hold preview, keyed through `ui.memory()` since this
@@ -1300,7 +1288,6 @@ mod pad_rename_tests {
         let ctx = egui::Context::default();
         let mut pad_origin = egui::Pos2::ZERO;
         let mut renaming_id = egui::Id::NULL;
-        let mut buffer_id = egui::Id::NULL;
 
         // Frame 1: lay out with no input -- learn pad 0's own rect (its
         // top-left is wherever the fresh `CentralPanel`'s cursor starts)
@@ -1309,7 +1296,6 @@ mod pad_rename_tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 pad_origin = ui.cursor().min;
                 renaming_id = renaming_pad_id(ui);
-                buffer_id = ui.id().with("drumkit_rename_buffer");
                 draw_pad(ui, &handle, &track, 0, &drag, &names, false);
             });
         });
@@ -1362,14 +1348,17 @@ mod pad_rename_tests {
             });
         });
 
+        let rename = ctx
+            .memory(|m| m.data.get_temp::<InlineRename<usize>>(renaming_id))
+            .unwrap_or_default();
         assert_eq!(
-            ctx.memory(|m| m.data.get_temp::<usize>(renaming_id)),
-            Some(0),
+            rename.target(),
+            Some(&0),
             "shift-clicking pad 0 must enter rename mode for pad 0"
         );
         assert_eq!(
-            ctx.memory(|m| m.data.get_temp::<String>(buffer_id)),
-            Some("Kick".to_string()),
+            rename.buffer(),
+            "Kick",
             "the rename field must seed from the pad's real current name"
         );
     }
@@ -1426,9 +1415,9 @@ mod pad_rename_tests {
             });
         });
 
-        assert_eq!(
-            ctx.memory(|m| m.data.get_temp::<usize>(renaming_id)),
-            None,
+        assert!(
+            ctx.memory(|m| m.data.get_temp::<InlineRename<usize>>(renaming_id))
+                .is_none_or(|r| r.target().is_none()),
             "a plain click must never enter rename mode"
         );
     }
