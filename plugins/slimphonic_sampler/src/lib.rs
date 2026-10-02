@@ -1587,6 +1587,10 @@ unsafe fn state_load_raw_pcm(inst: &Shared, stream: *const ClapIStream, frame_co
     true
 }
 
+/// The longest sample path a state load accepts: far above any real one,
+/// far below a corrupt length's gigabytes.
+const MAX_STATE_PATH_BYTES: usize = 1 << 20;
+
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
     clap_abi::ffi_guard(false, || {
         // Main thread, possibly while `process` runs: decodes here and hands
@@ -1619,6 +1623,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             return false;
         }
         let len = u32::from_le_bytes(len_buf) as usize;
+        if len > MAX_STATE_PATH_BYTES {
+            return false;
+        }
         let path = if len > 0 {
             let mut path_buf = vec![0u8; len];
             if !stream_read_exact(stream, &mut path_buf) {
@@ -2446,6 +2453,24 @@ mod voice_info_tests {
         process_block(&plugin, &[]);
         plugin.on_main_thread();
         assert_eq!(plugin.voice_info_changed(), (1, 0), "reported once");
+    }
+
+    /// A corrupt sample-path length can't ask for gigabytes (an abort,
+    /// with overcommit off) before the short read: over 1 MiB is refused,
+    /// even when the stream really holds that many bytes.
+    #[test]
+    fn an_oversized_sample_path_is_refused() {
+        let plugin = sampler();
+        let mut bytes = plugin.save().expect("state saves");
+        let len_at = bytes.len() - 4; // no sample: the length is last
+        let mut with_path = |len: usize| {
+            bytes.truncate(len_at);
+            bytes.extend_from_slice(&(len as u32).to_le_bytes());
+            bytes.resize(len_at + 4 + len, b'a');
+            plugin.load(&bytes)
+        };
+        assert!(with_path(5), "a short (missing) path still loads");
+        assert!(!with_path((1 << 20) + 1));
     }
 
     /// A NaN from another host's flush, or a corrupt saved state, never
