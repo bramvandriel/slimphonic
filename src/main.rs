@@ -1158,15 +1158,10 @@ struct SlimphonicApp {
     audio: Option<audio::AudioEngine>,
     /// Mirror of `audio.buffer_size_frames` for the top bar.
     buffer_size_frames: Option<u32>,
-    /// Audio Settings popup open state, tracked here rather than through
-    /// egui's single global popup slot, which the nested combo boxes
-    /// evict (clicking a combo closed the whole dialog).
+    /// Audio Settings popup open state (`dialog_popup_with`), tracked
+    /// here rather than through egui's single global popup slot, which
+    /// the nested combo boxes evict.
     audio_settings_popup_open: bool,
-    /// The popup's rect as last drawn, for the click-outside check.
-    audio_settings_popup_rect: Option<egui::Rect>,
-    /// Whether a nested combo dropdown was open last frame, so the
-    /// click-outside check doesn't close the popup on an option click.
-    audio_settings_child_combo_open: bool,
     /// Ballistics for the top bar's CPU light.
     cpu_load_peak_hold: metering::PeakHold,
     /// Per-plugin CPU ballistics for the CPU dropdown, keyed by a stable
@@ -1315,8 +1310,6 @@ impl SlimphonicApp {
             tracks_scroll_beats: 0.0,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
-            audio_settings_popup_rect: None,
-            audio_settings_child_combo_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(
                 metering::CPU_LOAD_HOLD_SECONDS,
                 metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,

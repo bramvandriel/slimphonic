@@ -1644,63 +1644,54 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     if mode_button.clicked() {
         ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
     }
-    egui::popup::popup_below_widget(
-        ui,
-        mode_popup_id,
-        &mode_button,
-        egui::popup::PopupCloseBehavior::CloseOnClick,
-        |ui| {
-            ui.set_min_width(120.0);
-            if ui
-                .selectable_label(active_automation_target.is_none(), "Velocity")
-                .clicked()
-            {
-                *active_automation_target = None;
+    crate::ui::picker_popup(ui, mode_popup_id, &mode_button, 120.0, |ui| {
+        if ui
+            .selectable_label(active_automation_target.is_none(), "Velocity")
+            .clicked()
+        {
+            *active_automation_target = None;
+        }
+        if ui
+            .selectable_label(
+                *active_automation_target == Some(MidiAutomationTarget::PitchBend),
+                "Pitch Bend",
+            )
+            .clicked()
+        {
+            *active_automation_target = Some(MidiAutomationTarget::PitchBend);
+            result.newly_selected_automation_target = Some(MidiAutomationTarget::PitchBend);
+        }
+        if ui
+            .selectable_label(
+                *active_automation_target == Some(MidiAutomationTarget::ModWheel),
+                "Mod Wheel",
+            )
+            .clicked()
+        {
+            *active_automation_target = Some(MidiAutomationTarget::ModWheel);
+            result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
+        }
+        ui.separator();
+        // The last selected CC, or 11 (Expression) by default.
+        let mut cc_number = match active_automation_target {
+            Some(MidiAutomationTarget::Cc(n)) => *n,
+            _ => 11,
+        };
+        ui.horizontal(|ui| {
+            let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
+            if ui.selectable_label(is_cc, "CC").clicked() {
+                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
             }
             if ui
-                .selectable_label(
-                    *active_automation_target == Some(MidiAutomationTarget::PitchBend),
-                    "Pitch Bend",
-                )
-                .clicked()
+                .add(egui::DragValue::new(&mut cc_number).range(0..=127))
+                .changed()
             {
-                *active_automation_target = Some(MidiAutomationTarget::PitchBend);
-                result.newly_selected_automation_target = Some(MidiAutomationTarget::PitchBend);
+                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
             }
-            if ui
-                .selectable_label(
-                    *active_automation_target == Some(MidiAutomationTarget::ModWheel),
-                    "Mod Wheel",
-                )
-                .clicked()
-            {
-                *active_automation_target = Some(MidiAutomationTarget::ModWheel);
-                result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
-            }
-            ui.separator();
-            // The last selected CC, or 11 (Expression) by default.
-            let mut cc_number = match active_automation_target {
-                Some(MidiAutomationTarget::Cc(n)) => *n,
-                _ => 11,
-            };
-            ui.horizontal(|ui| {
-                let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
-                if ui.selectable_label(is_cc, "CC").clicked() {
-                    *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
-                    result.newly_selected_automation_target =
-                        Some(MidiAutomationTarget::Cc(cc_number));
-                }
-                if ui
-                    .add(egui::DragValue::new(&mut cc_number).range(0..=127))
-                    .changed()
-                {
-                    *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
-                    result.newly_selected_automation_target =
-                        Some(MidiAutomationTarget::Cc(cc_number));
-                }
-            });
-        },
-    );
+        });
+    });
 
     let lane_painter = ui.painter().with_clip_rect(lane_grid_rect);
     lane_painter.rect_filled(lane_grid_rect, 0.0, visuals.extreme_bg_color);

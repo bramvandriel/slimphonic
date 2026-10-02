@@ -2,12 +2,15 @@
 //! port), the slim feedback row beneath it, and the New/Open folder-picker
 //! window those buttons launch.
 
+use super::widgets::popup_title;
 use std::path::PathBuf;
 
 use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
-use super::widgets::{daw_toggle_button, scale_keyboard_picker_button, vu_light_ui, KnobSize};
+use super::widgets::{
+    daw_toggle_button, dialog_popup_with, scale_keyboard_picker_button, vu_light_ui, KnobSize,
+};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
     audio, metering, name_color, theme, DragPayload, InstrumentSlot, SlimphonicApp,
@@ -64,6 +67,9 @@ enum PickerAction {
     Confirm(PathBuf),
     Cancel,
 }
+
+/// The Audio Settings popup's area id.
+const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 
 impl SlimphonicApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
@@ -511,47 +517,22 @@ impl SlimphonicApp {
         if button.clicked() {
             self.audio_settings_popup_open = !self.audio_settings_popup_open;
         }
-        if self.audio_settings_popup_open {
-            // Suppressed while a nested combo was open last frame: its dropdown
-            // is a separate `Area` outside this panel's rect, so a click on an
-            // option read as "outside" and closed the panel before the combo
-            // applied the value. Escape still always closes.
-            let clicked_outside = !self.audio_settings_child_combo_open
-                && ui.input(|i| {
-                    i.pointer.any_click()
-                        && i.pointer.interact_pos().is_some_and(|pos| {
-                            !button.rect.contains(pos)
-                                && self
-                                    .audio_settings_popup_rect
-                                    .is_none_or(|r| !r.contains(pos))
-                        })
-                });
-            if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.audio_settings_popup_open = false;
-            }
-        }
-        if !self.audio_settings_popup_open {
-            return;
-        }
-        let mut child_combo_open = false;
-        let frame = egui::Frame::popup(ui.style());
-        // `Order::Tooltip`, same reasoning as `widgets::dialog_popup_with`:
-        // the Mixer's own routing-cable painter also uses `Order::
-        // Foreground` and draws after the top bar every frame, so a
-        // same-order top-menu popup could end up drawn under it.
-        let area_response = egui::Area::new(ui.make_persistent_id("audio_settings_popup")).kind(egui::UiKind::Popup).order(egui::Order::Tooltip).fixed_pos(button.rect.left_bottom()).pivot(egui::Align2::LEFT_TOP).show(ui.ctx(), |ui| {
-            frame.show(ui, |ui| {
+        let mut open = self.audio_settings_popup_open;
+        let id = egui::Id::new(AUDIO_SETTINGS_POPUP);
+        dialog_popup_with(ui, id, &mut open, &button, 220.0, |ui| {
+            // The plain theme, not the popup's menu look: these are combos
+            // and labels, not menu entries.
+            *ui.style_mut() = (*ui.ctx().style()).clone();
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
             ui.set_min_width(220.0);
-            ui.strong("Audio Settings");
-            ui.separator();
+            popup_title(ui, "Audio Settings");
 
             egui::Grid::new("audio_settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 // The rate is auto-picked at startup (see
                 // `pick_target_sample_rate`); this is the one user override.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
-                let sr_combo = egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
                     let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
                         Some(a) => {
                             let (min, max) = a.sample_rate_range();
@@ -570,7 +551,6 @@ impl SlimphonicApp {
                         }
                     }
                 });
-                child_combo_open |= egui::ComboBox::is_open(ui.ctx(), sr_combo.response.id);
                 ui.end_row();
 
                 // Headroom per callback; cpal rebuilds the stream but every
@@ -584,7 +564,7 @@ impl SlimphonicApp {
                         None => "Default".to_string(),
                     },
                 };
-                let buf_combo = egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
                     for option in BUFFER_SIZE_OPTIONS {
                         let label = match option {
                             Some(n) => format!("{n}"),
@@ -603,7 +583,6 @@ impl SlimphonicApp {
                         }
                     }
                 });
-                child_combo_open |= egui::ComboBox::is_open(ui.ctx(), buf_combo.response.id);
                 ui.end_row();
 
                 let rt = crate::rt_priority::rt_status();
@@ -617,10 +596,8 @@ impl SlimphonicApp {
                 ui.end_row();
             });
             });
-            });
         });
-        self.audio_settings_popup_rect = Some(area_response.response.rect);
-        self.audio_settings_child_combo_open = child_combo_open;
+        self.audio_settings_popup_open = open;
     }
 
     /// Every loaded plugin's peak CPU load since the last call (instruments,
@@ -747,8 +724,7 @@ impl SlimphonicApp {
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(280.0);
-                ui.strong("CPU load by plugin");
-                ui.separator();
+                popup_title(ui, "CPU load by plugin");
                 let readings = self.take_plugin_cpu_peaks();
                 if readings.is_empty() {
                     ui.weak("No plugins loaded.");
@@ -1047,7 +1023,10 @@ mod audio_settings_popup_tests {
                 "glyph {c:?} has no covering font"
             );
         }
-        let width = app.audio_settings_popup_rect.expect("popup drawn").width();
+        let width = ctx
+            .memory(|m| m.area_rect(egui::Id::new(super::AUDIO_SETTINGS_POPUP)))
+            .expect("popup drawn")
+            .width();
         assert!(
             (220.0..600.0).contains(&width),
             "Audio popup width {width} should fit the row, not stretch"

@@ -7,6 +7,7 @@
 //! The dialog only reports what the user asked for
 //! (`AutomationTargetsAction`); `ui/tracks.rs` applies it to the track.
 
+use super::widgets::popup_title;
 use std::collections::HashSet;
 
 use eframe::egui;
@@ -287,8 +288,7 @@ fn draw_targets_column(
     params: &[Parameter],
     targets: &[ParameterId],
 ) -> Option<AutomationTargetsAction> {
-    ui.strong("Automation targets:");
-    ui.separator();
+    popup_title(ui, "Automation targets:");
     list_then_floor_button(ui, "automation_targets_list", |ui| {
         if targets.is_empty() {
             ui.weak("None yet");

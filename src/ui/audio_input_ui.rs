@@ -8,6 +8,7 @@
 //! reports what the user asked for; `ui/tracks.rs` applies it through
 //! `app_inputs.rs`.
 
+use super::widgets::popup_title;
 use std::collections::HashMap;
 
 use eframe::egui;
@@ -168,8 +169,7 @@ fn draw_source_column(
     bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<InputDialogAction> {
     let mut action = None;
-    ui.strong("Audio source (interface)");
-    ui.separator();
+    popup_title(ui, "Audio source (interface)");
     if sources.is_empty() {
         ui.weak("No input devices found (connecting…)");
     }
@@ -190,8 +190,7 @@ fn draw_source_column(
     }
     if !monitors.is_empty() {
         ui.add_space(6.0);
-        ui.strong("Desktop audio (what the computer plays)");
-        ui.separator();
+        popup_title(ui, "Desktop audio (what the computer plays)");
         for source in monitors {
             if let Some(a) = draw_source_rows(ui, source, this_track_id, current, bound) {
                 action = Some(a);
@@ -259,8 +258,7 @@ fn draw_arm_column(
     current: Option<&AudioInputBinding>,
 ) -> Option<InputDialogAction> {
     let mut action = None;
-    ui.strong("Arm for recording");
-    ui.separator();
+    popup_title(ui, "Arm for recording");
     let connected = current.is_some();
     let arm = current.map(|c| c.arm).unwrap_or_default();
     ui.add_enabled_ui(connected, |ui| {

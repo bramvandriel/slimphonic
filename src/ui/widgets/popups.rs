@@ -50,6 +50,12 @@ pub(crate) fn picker_popup_with<R>(
     })
 }
 
+/// A popup's title: strong text over a separator.
+pub(crate) fn popup_title(ui: &mut egui::Ui, text: &str) {
+    ui.strong(text);
+    ui.separator();
+}
+
 /// A self-contained dialog popup below `anchor`, for content that may
 /// itself open another `egui`-managed popup (a `ComboBox`, in
 /// practice). `egui::Memory` only ever tracks ONE open popup globally
@@ -79,6 +85,10 @@ pub(crate) fn dialog_popup_with<R>(
     if !*open {
         return None;
     }
+    // Before `add_contents`: a nested combo closes its own popup in the
+    // frame its option is clicked, so checked only afterwards, that click
+    // (on a dropdown hanging outside this dialog) would close the dialog.
+    let nested_popup_was_open = ui.ctx().memory(|m| m.any_popup_open());
     let area = egui::Area::new(id)
         .kind(egui::UiKind::Popup)
         // `Order::Tooltip`, not the more usual `Order::Foreground`: the
@@ -123,7 +133,7 @@ pub(crate) fn dialog_popup_with<R>(
     // check while that's the case, since its own dropdown commonly
     // extends past this dialog's own rect, and a click inside IT would
     // otherwise read as "outside" this dialog and close it too.
-    let nested_popup_open = ui.ctx().memory(|m| m.any_popup_open());
+    let nested_popup_open = nested_popup_was_open || ui.ctx().memory(|m| m.any_popup_open());
     if !nested_popup_open && (escape || clicked_outside) {
         *open = false;
     }
@@ -429,5 +439,57 @@ mod browse_dialog_tests {
         let size = egui::vec2(380.0, 520.0);
         let at = dialog_top_left(egui::pos2(580.0, 390.0), &viewport(), size).unwrap();
         assert!(at.y + size.y <= 1080.0, "{at:?}");
+    }
+}
+
+#[cfg(test)]
+mod dialog_popup_tests {
+    use super::*;
+
+    /// A click on a nested combo's option lands outside the dialog (the
+    /// dropdown hangs below it), and the combo closes its own popup in
+    /// the same frame, before the dialog checks: the dialog stays open.
+    #[test]
+    fn picking_a_nested_combo_option_outside_the_dialog_keeps_it_open() {
+        let ctx = egui::Context::default();
+        let outside = egui::pos2(150.0, 380.0);
+        let nested = egui::Id::new("nested_combo");
+        let mut open = true;
+        let frame = |events: Vec<egui::Event>, open: &mut bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let anchor = ui.button("Audio");
+                    dialog_popup_with(ui, egui::Id::new("dialog"), open, &anchor, 100.0, |ui| {
+                        ui.label("content");
+                        // The combo's option click closes its popup.
+                        if ui.input(|i| i.pointer.any_click()) {
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    });
+                });
+            });
+        };
+        frame(Vec::new(), &mut open);
+        ctx.memory_mut(|m| m.open_popup(nested));
+        let press = |pressed| egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            vec![egui::Event::PointerMoved(outside), press(true)],
+            &mut open,
+        );
+        frame(vec![press(false)], &mut open);
+        assert!(open);
     }
 }
