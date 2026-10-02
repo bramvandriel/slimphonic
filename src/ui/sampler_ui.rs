@@ -12,15 +12,15 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
     checkbox_ui, commit_control_edit, compute_waveform_peaks_with, draw_adsr_knob_cluster,
-    draw_tempo_grid, envelope_curve_overlay_ui, envelope_curve_points, labeled_knob_control_sized,
-    pan_knob_control_ui, visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui,
-    waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac,
-    AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    envelope_curve_overlay_ui, envelope_curve_points, labeled_knob_control_sized,
+    pan_knob_control_ui, waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, AdsrLabels,
+    KnobFormat, KnobSize, ADSR_PARAM_NAMES,
 };
-use super::widgets::{control_checkbox, control_combo, control_toggle_button};
+use super::widgets::{
+    control_checkbox, control_combo, control_toggle_button, waveform_scrollbar, WaveView,
+};
 use crate::{effects, name_color, theme, ClapInstrumentHandle};
 
 /// GUI-side decoded copy of `handle.sample_path`, for drawing only;
@@ -50,11 +50,6 @@ pub(crate) struct WaveformCache {
 
 /// Peak buckets per view; enough for a full-width panel.
 const WAVEFORM_BUCKET_COUNT: usize = 512;
-const WAVEFORM_HEIGHT: f32 = 110.0;
-/// The zoom floor in seconds: individual ripples visible, no division
-/// by zero downstream.
-const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
-const WAVEFORM_SCROLLBAR_HEIGHT: f32 = 10.0;
 /// How far (in frames, both directions) zero-crossing snap searches;
 /// about 40ms at typical rates.
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
@@ -336,12 +331,6 @@ fn auto_width_knob(
     });
 }
 
-/// Whether a whole-sample marker is at least partly in the zoom window;
-/// scrolled-out markers are skipped rather than pinned to an edge.
-fn marker_is_visible(visible_frac: f32) -> bool {
-    (-0.02..=1.02).contains(&visible_frac)
-}
-
 /// Rounds a whole-sample position to the nearest tempo-grid beat;
 /// unchanged with nothing loaded or a non-positive tempo.
 fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
@@ -368,49 +357,18 @@ fn draw_waveform_and_loop_section(
     beats_per_bar: u32,
 ) {
     let total_secs = cache_total_secs(cache);
-
-    let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
-    let plot_rect = frame_response.rect;
-
-    // Ctrl+scroll to zoom, middle-drag to pan, in seconds.
-    if total_secs > 0.0 {
-        apply_span_zoom_gesture(
-            ui.ctx(),
-            plot_rect,
-            total_secs,
-            WAVEFORM_MIN_VISIBLE_SECS,
-            &mut cache.visible_secs,
-            &mut cache.scroll_secs,
-        );
-        apply_span_pan_gesture(
-            ui.ctx(),
-            plot_rect,
-            total_secs,
-            cache.visible_secs,
-            &mut cache.scroll_secs,
-        );
-    }
-    let (scroll_secs, visible_secs) = (cache.scroll_secs, cache.visible_secs);
+    let view = WaveView::begin(
+        ui,
+        total_secs,
+        &mut cache.scroll_secs,
+        &mut cache.visible_secs,
+    );
+    let plot_rect = view.rect;
 
     if cache.raw_peaks.is_empty() {
-        let visuals = ui.visuals();
-        ui.painter().text(
-            plot_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "No sample loaded",
-            egui::FontId::default(),
-            visuals.weak_text_color(),
-        );
+        view.empty_text(ui, "No sample loaded");
     } else {
-        // The tempo grid behind the waveform, from the live tempo every frame.
-        draw_tempo_grid(
-            ui,
-            plot_rect,
-            tempo_bpm,
-            beats_per_bar,
-            scroll_secs,
-            visible_secs,
-        );
+        view.tempo_grid(ui, tempo_bpm, beats_per_bar);
         waveform_peaks_ui(
             ui,
             plot_rect,
@@ -432,16 +390,9 @@ fn draw_waveform_and_loop_section(
 
     // The scrollbar/zoom indicator under the waveform.
     if total_secs > 0.0 {
-        let scrollbar_rect = ui
-            .allocate_exact_size(
-                egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
-                egui::Sense::hover(),
-            )
-            .0;
-        draw_span_scrollbar(
+        waveform_scrollbar(
             ui,
             (Arc::as_ptr(handle), "waveform_scrollbar"),
-            scrollbar_rect,
             total_secs,
             cache.visible_secs,
             &mut cache.scroll_secs,
@@ -463,14 +414,11 @@ fn draw_waveform_and_loop_section(
 
     let colors = theme::palette();
     if loop_len > 0.0 && crossfade_frac > 0.0 {
-        let region_start =
-            whole_frac_to_visible_frac(end - crossfade_frac, total_secs, scroll_secs, visible_secs);
-        let region_end = whole_frac_to_visible_frac(end, total_secs, scroll_secs, visible_secs);
         waveform_region_ui(
             ui,
             plot_rect,
-            region_start,
-            region_end,
+            view.visible_frac_of(end - crossfade_frac),
+            view.visible_frac_of(end),
             colors.waveform_selected.gamma_multiply(0.5),
         );
     }
@@ -482,8 +430,12 @@ fn draw_waveform_and_loop_section(
     let envelope_on = control_by_name(handle, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
     if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(handle) {
-            let visible_points =
-                envelope_visible_points(params, scroll_secs, visible_secs, WAVEFORM_BUCKET_COUNT);
+            let visible_points = envelope_visible_points(
+                params,
+                view.scroll_secs,
+                view.visible_secs,
+                WAVEFORM_BUCKET_COUNT,
+            );
             envelope_curve_overlay_ui(
                 ui,
                 plot_rect,
@@ -493,51 +445,29 @@ fn draw_waveform_and_loop_section(
         }
     }
 
-    let start_visible = whole_frac_to_visible_frac(start, total_secs, scroll_secs, visible_secs);
-    let end_visible = whole_frac_to_visible_frac(end, total_secs, scroll_secs, visible_secs);
     let start_id = egui::Id::new((Arc::as_ptr(handle), "loop_start_marker"));
     let end_id = egui::Id::new((Arc::as_ptr(handle), "loop_end_marker"));
-    if marker_is_visible(start_visible) {
-        let mut v = start_visible;
-        if waveform_marker_ui(
-            ui,
-            start_id,
-            plot_rect,
-            &mut v,
-            colors.loop_point,
-            "Loop Start (drag)",
-        ) {
-            start = visible_frac_to_whole_frac(v, total_secs, scroll_secs, visible_secs);
-            if cache.snap_to_grid {
-                start = snap_frac_to_grid(start, total_secs, tempo_bpm);
-            }
-            crate::parameters::apply_user_edit(loop_start, start.min(end));
+    if let Some(dragged) = view.marker(ui, start_id, start, colors.loop_point, "Loop Start (drag)")
+    {
+        start = dragged;
+        if cache.snap_to_grid {
+            start = snap_frac_to_grid(start, total_secs, tempo_bpm);
         }
+        crate::parameters::apply_user_edit(loop_start, start.min(end));
     }
-    if marker_is_visible(end_visible) {
-        let mut v = end_visible;
-        if waveform_marker_ui(
-            ui,
-            end_id,
-            plot_rect,
-            &mut v,
-            colors.loop_point,
-            "Loop End (drag)",
-        ) {
-            end = visible_frac_to_whole_frac(v, total_secs, scroll_secs, visible_secs);
-            if cache.snap_to_grid {
-                end = snap_frac_to_grid(end, total_secs, tempo_bpm);
-            }
-            crate::parameters::apply_user_edit(loop_end, end.max(start));
+    if let Some(dragged) = view.marker(ui, end_id, end, colors.loop_point, "Loop End (drag)") {
+        end = dragged;
+        if cache.snap_to_grid {
+            end = snap_frac_to_grid(end, total_secs, tempo_bpm);
         }
+        crate::parameters::apply_user_edit(loop_end, end.max(start));
     }
 
     // A live playhead from the plugin's playhead extension; repaint
     // continuously while a voice is active.
     if let Some(position) = track.sampler_playhead() {
-        let position_visible =
-            whole_frac_to_visible_frac(position, total_secs, scroll_secs, visible_secs);
-        if marker_is_visible(position_visible) {
+        let position_visible = view.visible_frac_of(position);
+        if WaveView::in_view(position_visible) {
             waveform_playhead_ui(ui, plot_rect, position_visible, colors.playhead);
         }
         ui.ctx()

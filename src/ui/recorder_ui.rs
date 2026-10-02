@@ -15,21 +15,17 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
-    checkbox_ui, compute_waveform_peaks_with, draw_tempo_grid, heat_color,
-    visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
-    waveform_region_ui, whole_frac_to_visible_frac,
+    checkbox_ui, compute_waveform_peaks_with, heat_color, waveform_peaks_ui, waveform_region_ui,
 };
-use super::widgets::{control_checkbox, control_combo, control_drag_value, control_toggle_button};
+use super::widgets::{
+    control_checkbox, control_combo, control_drag_value, control_toggle_button, waveform_scrollbar,
+    WaveView, WAVEFORM_MIN_VISIBLE_SECS,
+};
 use crate::{effects, theme};
 
 const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
-const WAVEFORM_HEIGHT: f32 = 110.0;
 const WAVEFORM_BUCKET_COUNT: usize = 512;
-/// The zoom floor in seconds, as in `sampler_ui`.
-const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
-const WAVEFORM_SCROLLBAR_HEIGHT: f32 = 10.0;
 /// How far a selection must sit from the full range before "Selection"
 /// differs from "Sample"; below this the button stays disabled.
 const FULL_RANGE_EPS: f32 = 0.001;
@@ -99,10 +95,6 @@ struct TakeView {
 /// One global cache, not per slot: two open Recorder panels would share
 /// state. Acceptable for now; a per-slot field would be mechanical.
 static TAKE_VIEW: Mutex<Option<TakeView>> = Mutex::new(None);
-
-fn marker_visible(visible_frac: f32) -> bool {
-    (-0.02..=1.02).contains(&visible_frac)
-}
 
 /// (Re)decodes `path` if it names a different take (discarding edits),
 /// then re-buckets peaks if the view changed.
@@ -755,42 +747,27 @@ fn draw_take_view(
         });
     }
 
-    let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
-    let plot_rect = frame_response.rect;
+    let total = take.as_deref().map_or(0.0, |tv| tv.total_secs);
+    let mut no_take_window = (0.0, 0.0);
+    let (scroll, visible) = match take.as_deref_mut() {
+        Some(tv) => (&mut tv.scroll_secs, &mut tv.visible_secs),
+        None => (&mut no_take_window.0, &mut no_take_window.1),
+    };
+    let view = WaveView::begin(ui, total, scroll, visible);
+    let plot_rect = view.rect;
 
     if let Some(tv) = take {
-        if tv.total_secs > 0.0 {
-            apply_span_zoom_gesture(
-                ui.ctx(),
-                plot_rect,
-                tv.total_secs,
-                WAVEFORM_MIN_VISIBLE_SECS,
-                &mut tv.visible_secs,
-                &mut tv.scroll_secs,
-            );
-            apply_span_pan_gesture(
-                ui.ctx(),
-                plot_rect,
-                tv.total_secs,
-                tv.visible_secs,
-                &mut tv.scroll_secs,
-            );
-        }
         let (scroll_secs, visible_secs, total_secs) =
-            (tv.scroll_secs, tv.visible_secs, tv.total_secs);
+            (view.scroll_secs, view.visible_secs, view.total_secs);
 
         if tv.peaks.is_empty() {
-            let msg = if total_secs > 0.0 {
-                "Couldn't read this take back"
-            } else {
-                "Nothing recorded yet this session"
-            };
-            ui.painter().text(
-                plot_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                msg,
-                egui::FontId::default(),
-                ui.visuals().weak_text_color(),
+            view.empty_text(
+                ui,
+                if total_secs > 0.0 {
+                    "Couldn't read this take back"
+                } else {
+                    "Nothing recorded yet this session"
+                },
             );
         } else if tv.view_mode == ViewMode::Spectrogram {
             if tv.spectrogram.is_none() {
@@ -803,15 +780,7 @@ fn draw_take_view(
                 draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
             }
         } else {
-            // The tempo grid, from the live tempo every frame.
-            draw_tempo_grid(
-                ui,
-                plot_rect,
-                tempo_bpm,
-                beats_per_bar,
-                scroll_secs,
-                visible_secs,
-            );
+            view.tempo_grid(ui, tempo_bpm, beats_per_bar);
             // The whole take dimmed, the selection brighter on top.
             // Plain grey, not the plugin's accent, as in the
             // Sampler: `noninteractive.fg_stroke`, which the accent
@@ -829,20 +798,8 @@ fn draw_take_view(
             );
 
             let (sel_start, sel_end) = tv.selection;
-            let sel_vis_lo = whole_frac_to_visible_frac(
-                sel_start.min(sel_end),
-                total_secs,
-                scroll_secs,
-                visible_secs,
-            )
-            .clamp(0.0, 1.0);
-            let sel_vis_hi = whole_frac_to_visible_frac(
-                sel_start.max(sel_end),
-                total_secs,
-                scroll_secs,
-                visible_secs,
-            )
-            .clamp(0.0, 1.0);
+            let sel_vis_lo = view.visible_frac_of(sel_start.min(sel_end)).clamp(0.0, 1.0);
+            let sel_vis_hi = view.visible_frac_of(sel_start.max(sel_end)).clamp(0.0, 1.0);
             if sel_vis_hi > sel_vis_lo {
                 waveform_region_ui(
                     ui,
@@ -875,8 +832,8 @@ fn draw_take_view(
 
             // Hitpoint ticks, read-only, skipped when out of view.
             for &h in &tv.hitpoints {
-                let vis = whole_frac_to_visible_frac(h, total_secs, scroll_secs, visible_secs);
-                if marker_visible(vis) {
+                let vis = view.visible_frac_of(h);
+                if WaveView::in_view(vis) {
                     let x = plot_rect.left() + vis.clamp(0.0, 1.0) * plot_rect.width();
                     ui.painter().line_segment(
                         [
@@ -888,40 +845,22 @@ fn draw_take_view(
                 }
             }
 
-            let mut start_vis =
-                whole_frac_to_visible_frac(sel_start, total_secs, scroll_secs, visible_secs);
-            let mut end_vis =
-                whole_frac_to_visible_frac(sel_end, total_secs, scroll_secs, visible_secs);
-            let mut changed = false;
-            if marker_visible(start_vis)
-                && waveform_marker_ui(
-                    ui,
-                    egui::Id::new((Arc::as_ptr(slot), "sel_start")),
-                    plot_rect,
-                    &mut start_vis,
-                    colors.playhead,
-                    "Selection start — drag to trim",
-                )
-            {
-                changed = true;
-            }
-            if marker_visible(end_vis)
-                && waveform_marker_ui(
-                    ui,
-                    egui::Id::new((Arc::as_ptr(slot), "sel_end")),
-                    plot_rect,
-                    &mut end_vis,
-                    colors.waveform_selected,
-                    "Selection end — drag to trim",
-                )
-            {
-                changed = true;
-            }
-            if changed {
-                let mut new_sel = (
-                    visible_frac_to_whole_frac(start_vis, total_secs, scroll_secs, visible_secs),
-                    visible_frac_to_whole_frac(end_vis, total_secs, scroll_secs, visible_secs),
-                );
+            let new_start = view.marker(
+                ui,
+                egui::Id::new((Arc::as_ptr(slot), "sel_start")),
+                sel_start,
+                colors.playhead,
+                "Selection start — drag to trim",
+            );
+            let new_end = view.marker(
+                ui,
+                egui::Id::new((Arc::as_ptr(slot), "sel_end")),
+                sel_end,
+                colors.waveform_selected,
+                "Selection end — drag to trim",
+            );
+            if new_start.is_some() || new_end.is_some() {
+                let mut new_sel = (new_start.unwrap_or(sel_start), new_end.unwrap_or(sel_end));
                 if tv.snap_to_zero_crossing {
                     let total_frames = tv.asset.frame_count();
                     let snap_one = |frac: f32| -> f32 {
@@ -944,39 +883,21 @@ fn draw_take_view(
         }
 
         // The scrollbar row is always reserved.
-        let scrollbar_rect = ui
-            .allocate_exact_size(
-                egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
-                egui::Sense::hover(),
-            )
-            .0;
-        if tv.total_secs > 0.0 {
-            draw_span_scrollbar(
-                ui,
-                (Arc::as_ptr(slot), "recorder_waveform_scrollbar"),
-                scrollbar_rect,
-                tv.total_secs,
-                tv.visible_secs,
-                &mut tv.scroll_secs,
-            );
-        }
+        waveform_scrollbar(
+            ui,
+            (Arc::as_ptr(slot), "recorder_waveform_scrollbar"),
+            tv.total_secs,
+            tv.visible_secs,
+            &mut tv.scroll_secs,
+        );
 
         current_selection = tv.selection;
         hitpoint_count = tv.hitpoints.len();
         has_undo = !tv.undo_stack.is_empty();
         is_dirty = tv.dirty;
     } else {
-        ui.painter().text(
-            plot_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Nothing recorded yet this session",
-            egui::FontId::default(),
-            ui.visuals().weak_text_color(),
-        );
-        let _ = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
-            egui::Sense::hover(),
-        );
+        view.empty_text(ui, "Nothing recorded yet this session");
+        waveform_scrollbar(ui, "recorder_no_take_scrollbar", 0.0, 0.0, &mut 0.0);
     }
     TakeViewSummary {
         current_selection,

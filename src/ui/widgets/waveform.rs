@@ -754,3 +754,149 @@ mod waveform_peaks_tests {
         assert!((overall_max - 0.5).abs() < 1e-6);
     }
 }
+
+/// A sample waveform editor's plot height (the Sampler, the Recorder).
+pub(crate) const WAVEFORM_EDITOR_HEIGHT: f32 = 110.0;
+/// The narrowest a waveform editor zooms to, in seconds.
+pub(crate) const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
+/// The scrollbar row under a waveform editor.
+pub(crate) const WAVEFORM_SCROLLBAR_HEIGHT: f32 = 10.0;
+
+/// One frame of a zoomable waveform editor: its plot rect and the window
+/// (`scroll_secs`, `visible_secs`) it shows of a sample `total_secs` long.
+/// Markers and overlays take whole-sample fractions and map through it.
+#[derive(Clone, Copy)]
+pub(crate) struct WaveView {
+    pub(crate) rect: egui::Rect,
+    pub(crate) total_secs: f32,
+    pub(crate) scroll_secs: f32,
+    pub(crate) visible_secs: f32,
+}
+
+impl WaveView {
+    /// Draws the plot frame and applies Ctrl+scroll zoom and middle-drag
+    /// pan to the caller's persisted `scroll_secs`/`visible_secs`.
+    pub(crate) fn begin(
+        ui: &mut egui::Ui,
+        total_secs: f32,
+        scroll_secs: &mut f32,
+        visible_secs: &mut f32,
+    ) -> Self {
+        let rect = waveform_frame_ui(ui, WAVEFORM_EDITOR_HEIGHT).rect;
+        if total_secs > 0.0 {
+            let ctx = ui.ctx();
+            crate::ui::timeline::apply_span_zoom_gesture(
+                ctx,
+                rect,
+                total_secs,
+                WAVEFORM_MIN_VISIBLE_SECS,
+                visible_secs,
+                scroll_secs,
+            );
+            crate::ui::timeline::apply_span_pan_gesture(
+                ctx,
+                rect,
+                total_secs,
+                *visible_secs,
+                scroll_secs,
+            );
+        }
+        Self {
+            rect,
+            total_secs,
+            scroll_secs: *scroll_secs,
+            visible_secs: *visible_secs,
+        }
+    }
+
+    /// A whole-sample fraction as a fraction of the plot's width.
+    pub(crate) fn visible_frac_of(&self, whole_frac: f32) -> f32 {
+        whole_frac_to_visible_frac(
+            whole_frac,
+            self.total_secs,
+            self.scroll_secs,
+            self.visible_secs,
+        )
+    }
+
+    /// A fraction of the plot's width as a whole-sample fraction.
+    pub(crate) fn whole_frac_of(&self, visible_frac: f32) -> f32 {
+        visible_frac_to_whole_frac(
+            visible_frac,
+            self.total_secs,
+            self.scroll_secs,
+            self.visible_secs,
+        )
+    }
+
+    /// Whether a plot-width fraction is at least partly in view: scrolled
+    /// out markers are skipped rather than pinned to an edge.
+    pub(crate) fn in_view(visible_frac: f32) -> bool {
+        (-0.02..=1.02).contains(&visible_frac)
+    }
+
+    /// `text` centred in the empty plot.
+    pub(crate) fn empty_text(&self, ui: &egui::Ui, text: &str) {
+        ui.painter().text(
+            self.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::default(),
+            ui.visuals().weak_text_color(),
+        );
+    }
+
+    /// The tempo grid behind the waveform, from the live tempo.
+    pub(crate) fn tempo_grid(&self, ui: &mut egui::Ui, tempo_bpm: f32, beats_per_bar: u32) {
+        draw_tempo_grid(
+            ui,
+            self.rect,
+            tempo_bpm,
+            beats_per_bar,
+            self.scroll_secs,
+            self.visible_secs,
+        );
+    }
+
+    /// A draggable marker at whole-sample fraction `whole_frac`, if it's
+    /// in view; the new whole-sample fraction while it's dragged.
+    pub(crate) fn marker(
+        &self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        whole_frac: f32,
+        color: egui::Color32,
+        hint: &str,
+    ) -> Option<f32> {
+        let mut visible = self.visible_frac_of(whole_frac);
+        (Self::in_view(visible) && waveform_marker_ui(ui, id, self.rect, &mut visible, color, hint))
+            .then(|| self.whole_frac_of(visible))
+    }
+}
+
+/// The scrollbar row under a waveform editor, `id_salt` naming it: always
+/// reserved, drawn once there's a sample to scroll.
+pub(crate) fn waveform_scrollbar(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    total_secs: f32,
+    visible_secs: f32,
+    scroll_secs: &mut f32,
+) {
+    let rect = ui
+        .allocate_exact_size(
+            egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
+            egui::Sense::hover(),
+        )
+        .0;
+    if total_secs > 0.0 {
+        crate::ui::timeline::draw_span_scrollbar(
+            ui,
+            id_salt,
+            rect,
+            total_secs,
+            visible_secs,
+            scroll_secs,
+        );
+    }
+}
