@@ -47,12 +47,12 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
-use crate::leaked_library::{open_library_eager, LeakedLibrary};
 use crate::param_mirror::{InFlight, ParamMirror};
+use crate::plugin_library::{open_library_eager, LeakedLibrary};
 use vst3_abi::*;
 
 // Library loading is Linux-only (`libloading::os::unix`): `ModuleEntry`
-// needs the raw `dlopen` handle. Opened through `leaked_library`, never
+// needs the raw `dlopen` handle. Opened through `plugin_library`, never
 // closed once a plugin is instantiated (`ModuleExit` is never called
 // either).
 

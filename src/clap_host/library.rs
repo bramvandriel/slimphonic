@@ -1,4 +1,4 @@
-//! CLAP's side of plugin library loading (`leaked_library` opens them):
+//! CLAP's side of plugin library loading (`plugin_library` opens them):
 //! one cached handle per file, and the process-wide entry lock.
 
 use super::*;

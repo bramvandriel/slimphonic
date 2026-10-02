@@ -13,10 +13,10 @@ use crate::effects::{ControlRange, Effect, EffectControl};
 
 type LadspaHandle = *mut c_void;
 
-/// `leaked_library::open_library_eager`, as a plain `Library`: a LADSPA
+/// `plugin_library::open_library_eager`, as a plain `Library`: a LADSPA
 /// library is closed again when its last instance goes.
 fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
-    crate::leaked_library::open_library_eager(path)
+    crate::plugin_library::open_library_eager(path)
         .map(libloading::Library::from)
         .map_err(|e| e.to_string())
 }
