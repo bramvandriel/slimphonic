@@ -16,6 +16,8 @@
 use std::sync::Arc;
 
 use eframe::egui;
+
+use crate::effects::find_control as find;
 use waveshaping::{Waveshaper, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS};
 
 use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTimes};
@@ -62,13 +64,6 @@ const CUSTOM_CHARACTER: i32 = 6;
 const OVERSAMPLING_LABELS: [&str; 3] = ["Off", "Light", "Heavy"];
 /// The two toggles share one width, fitting the longer label.
 const TOGGLE_LABELS: [&str; 2] = ["Punish", "Auto-Gain"];
-
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
 
 fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
     find(c, name)

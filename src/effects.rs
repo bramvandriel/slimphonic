@@ -243,6 +243,15 @@ impl ControlRange {
     }
 }
 
+/// The control named `name`, if `controls` has one: how a panel finds
+/// its plugin's params.
+pub(crate) fn find_control<'a>(
+    controls: &'a [EffectControl],
+    name: &str,
+) -> Option<&'a EffectControl> {
+    controls.iter().find(|c| c.name == name)
+}
+
 /// One editable parameter, shared lock-free between the GUI and the
 /// plugin's processor. `Clone` shares the same live cells.
 #[derive(Clone)]

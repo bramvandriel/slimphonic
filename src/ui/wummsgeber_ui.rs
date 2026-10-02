@@ -8,6 +8,8 @@
 use std::sync::Arc;
 
 use eframe::egui;
+
+use crate::effects::find_control as find;
 use wummsgeber_core::{ShapePreset, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS, PRESETS};
 
 use super::automation_ui::{
@@ -73,13 +75,6 @@ const PRESET_STRIP_HEIGHT: f32 = PRESET_CURVE_HEIGHT + PRESET_NAME_GAP + PRESET_
 const PRESET_INSET: f32 = 3.0;
 /// Within this of every preset value, the current shape is that preset.
 const PRESET_MATCH_EPSILON: f32 = 1e-3;
-
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;

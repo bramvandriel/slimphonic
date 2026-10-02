@@ -11,11 +11,12 @@ use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
-    control_toggle_pill, dynamics_control as find, dynamics_knob as knob, dynamics_top_row,
-    measure_dynamics_panel, ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
-    DYNAMICS_ROW_GAP, PILL_WIDTH,
+    control_toggle_pill, dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel,
+    ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE, DYNAMICS_ROW_GAP,
+    PILL_WIDTH,
 };
 use crate::effects;
+use crate::effects::find_control as find;
 use crate::theme;
 use dynamics_core::GainMode;
 

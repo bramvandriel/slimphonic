@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
+use crate::effects::find_control;
+
 use super::widgets::{
     checkbox_ui, compute_waveform_peaks_with, heat_color, waveform_peaks_ui, waveform_region_ui,
 };
@@ -415,13 +417,6 @@ fn draw_spectrogram(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn find_control<'a>(
-    slot: &'a effects::EffectSlot,
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    slot.controls.iter().find(|c| c.name == name)
-}
-
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
@@ -562,7 +557,7 @@ fn draw_arm_row(
     colors: &theme::Palette,
 ) {
     ui.horizontal(|ui| {
-        if let Some(arm) = find_control(slot, "Arm") {
+        if let Some(arm) = find_control(&slot.controls, "Arm") {
             control_toggle_button(ui, arm, "Armed", "Arm").on_hover_text(
                 "Arm to record whatever's flowing through this chain slot the next time \
                  playback starts (or immediately, if it's already playing). Stays armed across \
@@ -632,7 +627,7 @@ fn draw_level_meter(
 
 /// What the take file records (the pass-through output is always stereo).
 fn draw_input_mode(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
-    if let Some(mode_control) = find_control(slot, "Input Mode") {
+    if let Some(mode_control) = find_control(&slot.controls, "Input Mode") {
         ui.horizontal(|ui| {
             ui.label("Input Mode:");
             control_combo(
@@ -657,10 +652,10 @@ fn beat_drag_value(drag: egui::DragValue<'_>) -> egui::DragValue<'_> {
 fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats: f32) {
     // Punch-in/out: two gates on top of arm+play, plain params.
     if let (Some(pin_en), Some(pin_beat), Some(pout_en), Some(pout_beat)) = (
-        find_control(slot, "Punch In Enabled"),
-        find_control(slot, "Punch In Beat"),
-        find_control(slot, "Punch Out Enabled"),
-        find_control(slot, "Punch Out Beat"),
+        find_control(&slot.controls, "Punch In Enabled"),
+        find_control(&slot.controls, "Punch In Beat"),
+        find_control(&slot.controls, "Punch Out Enabled"),
+        find_control(&slot.controls, "Punch Out Beat"),
     ) {
         ui.horizontal(|ui| {
             control_checkbox(ui, pin_en, "Punch In");

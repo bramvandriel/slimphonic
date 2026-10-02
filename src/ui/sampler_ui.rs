@@ -12,11 +12,13 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::effects::find_control;
+
 use super::widgets::{
-    checkbox_ui, commit_control_edit, compute_waveform_peaks_with, draw_adsr_knob_cluster,
-    envelope_curve_overlay_ui, envelope_curve_points, labeled_knob_control_sized,
-    pan_knob_control_ui, waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, AdsrLabels,
-    KnobFormat, KnobSize, ADSR_PARAM_NAMES,
+    adsr_indices, checkbox_ui, commit_control_edit, compute_waveform_peaks_with,
+    draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points,
+    labeled_knob_control_sized, pan_knob_control_ui, waveform_peaks_ui, waveform_playhead_ui,
+    waveform_region_ui, AdsrLabels, KnobFormat, KnobSize,
 };
 use super::widgets::{
     control_checkbox, control_combo, control_toggle_button, waveform_scrollbar, WaveView,
@@ -70,13 +72,6 @@ const ADSR_CLUSTER_WIDTH: f32 = 264.0;
 /// The single Gain knob's width at `KnobSize::L`.
 const GAIN_KNOB_WIDTH: f32 = 50.4;
 
-fn control_by_name<'a>(
-    handle: &'a ClapInstrumentHandle,
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    handle.controls.iter().find(|c| c.name == name)
-}
-
 /// The edit-control values that change the effective trace, so it's only
 /// re-read through `SampleAsset::read_edited` when one changes. Output
 /// Gain is deliberately not one of these: unlike Reverse/Swap Stereo/
@@ -97,12 +92,13 @@ struct EditsSnapshot {
 }
 
 fn current_edits_snapshot(handle: &ClapInstrumentHandle) -> EditsSnapshot {
-    let flag = |name: &str| control_by_name(handle, name).is_some_and(|c| c.value.get() >= 0.5);
+    let flag =
+        |name: &str| find_control(&handle.controls, name).is_some_and(|c| c.value.get() >= 0.5);
     EditsSnapshot {
         reverse: flag("Reverse"),
         swap_stereo: flag("Swap Stereo"),
         remove_dc: flag("Remove DC Offset"),
-        normalize_mode: control_by_name(handle, "Normalize")
+        normalize_mode: find_control(&handle.controls, "Normalize")
             .map(|c| c.value.get().round() as i32)
             .unwrap_or(0),
     }
@@ -208,14 +204,11 @@ pub(crate) fn draw_sampler_panel(
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
     ensure_waveform_cache(waveform_cache, handle, &sample_path);
 
-    let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES
-        .iter()
-        .map(|want| handle.controls.iter().position(|c| c.name == *want))
-        .collect();
+    let adsr_indices = adsr_indices(&handle.controls);
     let salt = Arc::as_ptr(handle) as usize;
 
-    let gain = control_by_name(handle, "Output Gain");
-    if let Some(envelope_active) = control_by_name(handle, "Envelope") {
+    let gain = find_control(&handle.controls, "Output Gain");
+    if let Some(envelope_active) = find_control(&handle.controls, "Envelope") {
         // A fixed-height row reserved without a visible frame, so toggling
         // Envelope can't reflow anything below.
         let row_size = egui::vec2(ui.available_width(), ADSR_ROW_HEIGHT);
@@ -400,9 +393,9 @@ fn draw_waveform_and_loop_section(
     }
 
     let (Some(loop_start), Some(loop_end), Some(crossfade)) = (
-        control_by_name(handle, "Loop Start"),
-        control_by_name(handle, "Loop End"),
-        control_by_name(handle, "Loop Crossfade"),
+        find_control(&handle.controls, "Loop Start"),
+        find_control(&handle.controls, "Loop End"),
+        find_control(&handle.controls, "Loop Crossfade"),
     ) else {
         return;
     };
@@ -427,7 +420,8 @@ fn draw_waveform_and_loop_section(
     // not stretched to the sample; Release starts as Decay ends since a
     // static preview has no note-off. Anchored at the sample's start and
     // mapped like the grid, so zoom/pan move it in step.
-    let envelope_on = control_by_name(handle, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
+    let envelope_on =
+        find_control(&handle.controls, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
     if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(handle) {
             let visible_points = envelope_visible_points(
@@ -475,7 +469,7 @@ fn draw_waveform_and_loop_section(
     }
 
     ui.horizontal(|ui| {
-        if let Some(loop_mode) = control_by_name(handle, "Loop Mode") {
+        if let Some(loop_mode) = find_control(&handle.controls, "Loop Mode") {
             ui.label("Loop:");
             let labels = ["Off", "Forward", "Ping-Pong", "Until Release"];
             control_combo(
@@ -540,16 +534,16 @@ fn draw_waveform_and_loop_section(
     }
 
     ui.horizontal(|ui| {
-        if let Some(c) = control_by_name(handle, "Reverse") {
+        if let Some(c) = find_control(&handle.controls, "Reverse") {
             control_checkbox(ui, c, "Reverse");
         }
-        if let Some(c) = control_by_name(handle, "Swap Stereo") {
+        if let Some(c) = find_control(&handle.controls, "Swap Stereo") {
             control_checkbox(ui, c, "Swap Stereo");
         }
-        if let Some(c) = control_by_name(handle, "Remove DC Offset") {
+        if let Some(c) = find_control(&handle.controls, "Remove DC Offset") {
             control_checkbox(ui, c, "Remove DC Offset");
         }
-        if let Some(c) = control_by_name(handle, "Normalize") {
+        if let Some(c) = find_control(&handle.controls, "Normalize") {
             // A plain on/off toggle: RMS is hidden; "on" means Peak, and a
             // stored RMS reads as on until toggled.
             control_checkbox(ui, c, "Normalize");
@@ -587,7 +581,7 @@ fn envelope_visible_points(
 /// converted to seconds exactly as the plugin does. `None` if any of the
 /// 8 controls is missing.
 fn read_adsr_params(handle: &ClapInstrumentHandle) -> Option<resampling::AdsrParams> {
-    let get = |name: &str| control_by_name(handle, name).map(|c| c.value.get());
+    let get = |name: &str| find_control(&handle.controls, name).map(|c| c.value.get());
     Some(resampling::AdsrParams {
         attack_secs: get("Attack")? / 1000.0,
         attack_tension: get("Attack Tension")?,
@@ -604,7 +598,7 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
     // Coarse/Fine Tune on their own row above Root Key, via
     // `auto_width_knob` (labels wider than an `M` knob's column).
     ui.horizontal(|ui| {
-        if let Some(c) = control_by_name(handle, "Coarse Tune") {
+        if let Some(c) = find_control(&handle.controls, "Coarse Tune") {
             auto_width_knob(
                 ui,
                 "Coarse",
@@ -617,7 +611,7 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
                 },
             );
         }
-        if let Some(c) = control_by_name(handle, "Fine Tune") {
+        if let Some(c) = find_control(&handle.controls, "Fine Tune") {
             auto_width_knob(
                 ui,
                 "Fine",
@@ -632,7 +626,7 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
         }
     });
     ui.horizontal(|ui| {
-        if let Some(c) = control_by_name(handle, "Root Key") {
+        if let Some(c) = find_control(&handle.controls, "Root Key") {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new("Root Key").truncate());
                 let mut value = c.value.get();
@@ -641,14 +635,14 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
                 }
             });
         }
-        if let Some(c) = control_by_name(handle, "Keyboard Tracking") {
+        if let Some(c) = find_control(&handle.controls, "Keyboard Tracking") {
             control_checkbox(ui, c, "Keyboard Tracking");
         }
     });
     // Polyphony is deliberately not shown: a CPU-safety ceiling, still a
     // real automatable param underneath.
     ui.horizontal(|ui| {
-        if let Some(c) = control_by_name(handle, "Interpolation") {
+        if let Some(c) = find_control(&handle.controls, "Interpolation") {
             ui.vertical(|ui| {
                 ui.label("Interpolation");
                 const INTERPOLATION_COMBO_WIDTH: f32 = 90.0;

@@ -9,11 +9,11 @@ use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
-    dynamics_control as find, dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row,
-    measure_dynamics_panel, ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
-    DYNAMICS_ROW_GAP,
+    dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row, measure_dynamics_panel,
+    ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE, DYNAMICS_ROW_GAP,
 };
 use crate::effects;
+use crate::effects::find_control as find;
 use dynamics_core::GainMode;
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);

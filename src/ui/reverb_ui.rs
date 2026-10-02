@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::effects::find_control as find;
+
 use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
@@ -155,13 +157,6 @@ const MIX_KNOB: Knob = Knob {
     size: KnobSize::L,
     format: PERCENT,
 };
-
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;

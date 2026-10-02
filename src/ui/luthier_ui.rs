@@ -44,6 +44,8 @@
 
 use eframe::egui;
 
+use crate::effects::find_control as find;
+
 use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{control_pill_row, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
@@ -904,13 +906,6 @@ fn pill_rows_shown(pane: &Pane, exciter: usize) -> usize {
         .iter()
         .filter(|row| !row.workshop && row.per_exciter[exciter].is_some())
         .count()
-}
-
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
 }
 
 /// The warm variant's colours, over whatever plugin visuals are in scope.

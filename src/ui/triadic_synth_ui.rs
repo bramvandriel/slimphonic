@@ -16,11 +16,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::effects::find_control as find;
+
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
-    control_choice_pill, control_pill_row, indexed_pills, label_and_right_knobs, PillLook,
+    adsr_indices, control_choice_pill, control_pill_row, indexed_pills, label_and_right_knobs,
+    PillLook,
 };
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
@@ -30,18 +33,6 @@ use super::widgets::{
     PILL_WIDTH,
 };
 use crate::{effects, parameters, presets, settings, ClapInstrumentHandle};
-
-/// `ADSR_PARAM_NAMES`; `draw_adsr_knob_cluster` only cares about order.
-const AMP_ADSR_PARAM_NAMES: [&str; 8] = [
-    "Attack",
-    "Attack Tension",
-    "Hold",
-    "Decay",
-    "Decay Tension",
-    "Sustain",
-    "Release",
-    "Release Tension",
-];
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
@@ -112,22 +103,6 @@ const MOD_WHEEL_TOGGLE_FONT_SIZE: f32 = 9.0;
 const MOD_CONTENT_WIDTH: f32 =
     MOD_PILL_WIDTH * 2.0 + MOD_GRID_SPACING.x + KNOB_SPACING + MOD_WHEEL_TOGGLE_SIZE.x;
 
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
-
-/// All 8 names must resolve, in order, or `None` (nothing drawn rather
-/// than a partial cluster).
-fn adsr_indices(controls: &[effects::EffectControl], names: &[&str; 8]) -> Option<Vec<usize>> {
-    names
-        .iter()
-        .map(|want| controls.iter().position(|c| &c.name == want))
-        .collect()
-}
-
 /// Draws the panel's three rows and returns the real measured size (the
 /// union of what was drawn, not `ui`'s available space), which
 /// `measure_panel_size` uses to size the wrapper window.
@@ -180,7 +155,6 @@ pub(crate) fn draw_triadic_synth_panel(
                 ui,
                 handle,
                 "Amp Envelope",
-                &AMP_ADSR_PARAM_NAMES,
                 salt.wrapping_add(WIDTH_PROBE_SALT),
             );
         });
@@ -1274,7 +1248,7 @@ fn draw_output_box(
                 .allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), envelope_height),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| envelope_contents(ui, handle, "Amp Envelope", &AMP_ADSR_PARAM_NAMES, salt),
+                    |ui| envelope_contents(ui, handle, "Amp Envelope", salt),
                 )
                 .inner;
             ui.separator();
@@ -1293,12 +1267,11 @@ fn envelope_contents(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
     title: &str,
-    names: &[&str; 8],
     salt: usize,
 ) -> PaneHeading {
     ui.vertical(|ui| {
         let heading = pane_heading(ui, title);
-        if let Some(indices) = adsr_indices(&handle.controls, names) {
+        if let Some(indices) = adsr_indices(&handle.controls) {
             // No more floor-push: that anchored the knobs to the bottom
             // of a short, standalone Envelope pane so they lined up with
             // an Osc row's own bottom-aligned knobs beside it. Now that
@@ -1676,7 +1649,7 @@ mod output_pane_regression_probe {
     /// up, at the plugin's own ranges -- one handle for the merged Output
     /// pane, replacing the two separate pre-merge fixtures.
     fn output_controls() -> Vec<effects::EffectControl> {
-        let amp_env = AMP_ADSR_PARAM_NAMES.iter().map(|name| {
+        let amp_env = super::super::widgets::ADSR_PARAM_NAMES.iter().map(|name| {
             effects::EffectControl::new(
                 name.to_string(),
                 Arc::new(crate::atomic_value::AtomicF32::new(0.0)),

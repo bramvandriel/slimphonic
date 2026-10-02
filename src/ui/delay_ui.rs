@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::effects::find_control as find;
+
 use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
@@ -42,13 +44,6 @@ const FILTER_KNOB_WIDTH_FACTOR: f32 = 3.0;
 /// For the Character pane's knobs (`KnobSize::M`, 20px) — fits "Mod
 /// Depth" (~71px measured, the widest of that pane's own four labels).
 const CHARACTER_KNOB_WIDTH_FACTOR: f32 = 3.8;
-
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
 
 fn percent_format() -> KnobFormat {
     KnobFormat::Raw {

@@ -13,9 +13,9 @@ use eframe::egui;
 use super::list_click::list_click;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    adsr_cluster_format, commit_control_edit, draw_adsr_knob_cluster, knob_control_ui,
-    percent_of_control, picker_popup, right_aligned_knob, wrapper_tab_button, AdsrLabels,
-    KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
+    adsr_cluster_format, adsr_indices, commit_control_edit, draw_adsr_knob_cluster,
+    knob_control_ui, percent_of_control, picker_popup, right_aligned_knob, wrapper_tab_button,
+    AdsrLabels, KnobFormat, KnobSize, PILL_HEIGHT,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -641,10 +641,7 @@ pub(crate) fn panel_knob_formats(
             Some(BundledInstrumentKind::DrumKit | BundledInstrumentKind::Luthier)
         );
     if draws_adsr_cluster {
-        let slots: Option<Vec<usize>> = ADSR_PARAM_NAMES
-            .iter()
-            .map(|want| controls.iter().position(|c| c.name == *want))
-            .collect();
+        let slots = adsr_indices(controls);
         for (slot, index) in slots.into_iter().flatten().enumerate() {
             formats[index] = adsr_cluster_format(slot);
         }
@@ -818,10 +815,7 @@ fn draw_generic_instrument_panel(
     });
     ui.separator();
 
-    let adsr_indices: Option<Vec<usize>> = ADSR_PARAM_NAMES
-        .iter()
-        .map(|want| handle.controls.iter().position(|c| c.name == *want))
-        .collect();
+    let adsr_indices = adsr_indices(&handle.controls);
     // Opt-in by name match, like the ADSR cluster: "Osc N Waveform"/
     // "Osc N Level" pairs get the icon-picker-plus-level layout.
     let osc_indices: Vec<(usize, usize)> = (1..=3u32)
@@ -3452,12 +3446,22 @@ mod knob_taper_tests {
             Taper::AdsrTime,
             Taper::Linear,
         ];
-        assert_eq!(seeded(None, true, &ADSR_PARAM_NAMES), want);
         assert_eq!(
-            seeded(Some(crate::BUNDLED_SAMPLER_ID), true, &ADSR_PARAM_NAMES),
+            seeded(None, true, &super::super::widgets::ADSR_PARAM_NAMES),
             want
         );
-        assert_eq!(seeded(None, false, &ADSR_PARAM_NAMES), [Taper::Linear; 8]);
+        assert_eq!(
+            seeded(
+                Some(crate::BUNDLED_SAMPLER_ID),
+                true,
+                &super::super::widgets::ADSR_PARAM_NAMES
+            ),
+            want
+        );
+        assert_eq!(
+            seeded(None, false, &super::super::widgets::ADSR_PARAM_NAMES),
+            [Taper::Linear; 8]
+        );
         // Not the whole set: the generic panel draws sliders.
         assert_eq!(
             seeded(None, true, &["Attack", "Release"]),

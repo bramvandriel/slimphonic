@@ -284,14 +284,6 @@ pub(crate) fn ms_format(decimals: usize) -> KnobFormat {
     }
 }
 
-/// The param `name` of a dynamics panel's controls, if the plugin has it.
-pub(crate) fn dynamics_control<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
-
 /// One `KnobSize::M` knob of a dynamics pane for the param `name`,
 /// labeled `label`, if the plugin has it; `width_factor` as in
 /// `labeled_knob_control_sized`.
@@ -304,7 +296,7 @@ pub(crate) fn dynamics_knob(
     format: KnobFormat,
     width_factor: f32,
 ) {
-    if let Some(ctrl) = dynamics_control(controls, name) {
+    if let Some(ctrl) = effects::find_control(controls, name) {
         labeled_knob_control_sized(
             ui,
             label,
@@ -411,7 +403,7 @@ pub(crate) fn dynamics_sidechain_pane(
     with_link: bool,
 ) {
     titled_pane(ui, "Sidechain", 0.0, None, |ui| {
-        if let Some(ctrl) = dynamics_control(controls, "External Sidechain") {
+        if let Some(ctrl) = effects::find_control(controls, "External Sidechain") {
             control_toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
                 "Detect from the external sidechain input instead of the main signal",
             );

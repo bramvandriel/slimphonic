@@ -1696,6 +1696,16 @@ pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = [
     "Release Tension",
 ];
 
+/// The indices of `ADSR_PARAM_NAMES` in `controls`, in that order, for
+/// `draw_adsr_knob_cluster`; `None` unless all eight are there (nothing
+/// drawn rather than a partial cluster).
+pub(crate) fn adsr_indices(controls: &[effects::EffectControl]) -> Option<Vec<usize>> {
+    ADSR_PARAM_NAMES
+        .iter()
+        .map(|want| controls.iter().position(|c| c.name == *want))
+        .collect()
+}
+
 /// The format `draw_adsr_knob_cluster` draws slot `slot` (an index into
 /// `ADSR_PARAM_NAMES`) with, where it isn't linear: the four time knobs.
 pub(crate) fn adsr_cluster_format(slot: usize) -> Option<KnobFormat> {
