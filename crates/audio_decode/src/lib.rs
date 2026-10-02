@@ -10,8 +10,9 @@
 //!
 //! Every file is foreign input: a truncated trailing packet ends the
 //! decode with what came before it, a single bad packet mid-stream is
-//! skipped, and a file that yields no audio is an error, never an empty
-//! result.
+//! skipped, a file that yields no audio is an error, never an empty
+//! result, and a NaN or infinite sample decodes as silence (counted), so
+//! it can't latch every recursive filter and level follower downstream.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,8 @@ pub struct AudioFileDecoder {
     /// AIFF/MP4 do; a plain MP3/OGG stream usually doesn't) -- lets a
     /// caller get a file's duration without decoding it at all.
     frame_count: Option<u64>,
+    /// Non-finite samples replaced with silence so far.
+    non_finite_samples: u64,
 }
 
 impl AudioFileDecoder {
@@ -96,6 +99,7 @@ impl AudioFileDecoder {
             channels: None,
             header_channels,
             frame_count,
+            non_finite_samples: 0,
         })
     }
 
@@ -115,6 +119,11 @@ impl AudioFileDecoder {
     /// field's doc comment); `None` when only a full decode would know.
     pub fn frame_count(&self) -> Option<u64> {
         self.frame_count
+    }
+
+    /// How many NaN or infinite samples have decoded as silence so far.
+    pub fn non_finite_samples(&self) -> u64 {
+        self.non_finite_samples
     }
 
     /// Decodes the next packet of the track and hands it to `visit`;
@@ -146,6 +155,7 @@ impl AudioFileDecoder {
             self.channels.get_or_insert(spec.channels.count() as u16);
             let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sample_buf.copy_interleaved_ref(decoded);
+            self.non_finite_samples += zero_non_finite(sample_buf.samples_mut());
             return Ok(Some(visit(Packet {
                 samples: sample_buf.samples(),
                 channels: spec.channels.count().max(1),
@@ -175,8 +185,18 @@ impl AudioFileDecoder {
     }
 }
 
-/// Decodes a whole file to interleaved stereo plus its native rate.
-pub fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
+/// Zeroes every NaN or infinite sample in `samples`; returns how many.
+fn zero_non_finite(samples: &mut [f32]) -> u64 {
+    let mut count = 0;
+    for s in samples.iter_mut().filter(|s| !s.is_finite()) {
+        *s = 0.0;
+        count += 1;
+    }
+    count
+}
+
+/// Decodes a whole file to interleaved stereo at its native rate.
+pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, String> {
     decode_audio_file_cancellable(path, None)
 }
 
@@ -186,7 +206,7 @@ pub fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
 pub fn decode_audio_file_cancellable(
     path: &Path,
     cancel: Option<&AtomicBool>,
-) -> Result<(Vec<f32>, u32), String> {
+) -> Result<DecodedAudio, String> {
     let mut decoder = AudioFileDecoder::open(path)?;
     let mut stereo_src: Vec<f32> = Vec::new();
     while let Some(chunk) = decoder.next_chunk()? {
@@ -198,20 +218,28 @@ pub fn decode_audio_file_cancellable(
     let src_rate = decoder
         .sample_rate()
         .ok_or("file contained no decodable audio")?;
-    Ok((stereo_src, src_rate))
+    Ok(DecodedAudio {
+        channels: 2,
+        sample_rate: src_rate,
+        samples: stereo_src,
+        non_finite_samples: decoder.non_finite_samples(),
+    })
 }
 
 /// The error text a cancelled decode returns; callers that cancelled on
 /// purpose match on it to stay quiet.
 pub const DECODE_CANCELLED: &str = "decode cancelled";
 
-/// A whole file as `decode_mono_or_stereo` returns it.
+/// A whole decoded file.
+#[derive(Debug)]
 pub struct DecodedAudio {
-    /// 1 or 2.
+    /// 1 or 2 (always 2 from `decode_audio_file`).
     pub channels: u16,
     pub sample_rate: u32,
-    /// Interleaved at `channels`; never empty.
+    /// Interleaved at `channels`; never empty from `decode_mono_or_stereo`.
     pub samples: Vec<f32>,
+    /// NaN or infinite samples in the file, decoded as silence.
+    pub non_finite_samples: u64,
 }
 
 /// Decodes a whole file keeping a mono file mono; 3+ channels keep only
@@ -250,6 +278,7 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
         channels: channels as u16,
         sample_rate: src_rate,
         samples: interleaved,
+        non_finite_samples: decoder.non_finite_samples(),
     })
 }
 
@@ -277,7 +306,8 @@ mod tests {
             "tone.ogg",
             "tone.m4a",
         ] {
-            let (stereo, rate) = decode_audio_file(&fixture(name)).unwrap();
+            let decoded = decode_audio_file(&fixture(name)).unwrap();
+            let (stereo, rate) = (decoded.samples, decoded.sample_rate);
             assert_eq!(rate, 44_100, "{name}");
             assert!(stereo.iter().any(|s| s.abs() > 0.1), "{name}: silence");
             let mono = decode_mono_or_stereo(&fixture(name)).unwrap();
@@ -294,7 +324,7 @@ mod tests {
         let d = decode_mono_or_stereo(&stereo).unwrap();
         assert_eq!((d.channels, d.sample_rate), (2, 48_000));
         assert_eq!(d.samples, frames);
-        assert_eq!(decode_audio_file(&stereo).unwrap().0, frames);
+        assert_eq!(decode_audio_file(&stereo).unwrap().samples, frames);
 
         let three = temp("three.wav");
         wav_writer::write_wav_f32(&three, 3, 48_000, &frames).unwrap();
@@ -302,7 +332,7 @@ mod tests {
         let d = decode_mono_or_stereo(&three).unwrap();
         assert_eq!(d.channels, 2);
         assert_eq!(d.samples, kept);
-        assert_eq!(decode_audio_file(&three).unwrap().0, kept);
+        assert_eq!(decode_audio_file(&three).unwrap().samples, kept);
         std::fs::remove_file(stereo).ok();
         std::fs::remove_file(three).ok();
     }
@@ -330,6 +360,19 @@ mod tests {
         let d = decode_mono_or_stereo(&path).unwrap();
         assert!(!d.samples.is_empty() && d.samples.len() < frames.len());
         assert_eq!(&d.samples[..], &frames[..d.samples.len()]);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn non_finite_samples_decode_as_silence() {
+        let frames = [0.5, f32::NAN, f32::INFINITY, -0.25, f32::NEG_INFINITY, 0.1];
+        let path = temp("non_finite.wav");
+        wav_writer::write_wav_f32(&path, 2, 48_000, &frames).unwrap();
+        let expected = [0.5, 0.0, 0.0, -0.25, 0.0, 0.1];
+        let d = decode_mono_or_stereo(&path).unwrap();
+        assert_eq!((d.samples, d.non_finite_samples), (expected.to_vec(), 3));
+        let d = decode_audio_file(&path).unwrap();
+        assert_eq!((d.samples, d.non_finite_samples), (expected.to_vec(), 3));
         std::fs::remove_file(path).ok();
     }
 

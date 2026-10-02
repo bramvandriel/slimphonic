@@ -107,8 +107,8 @@ fn marker_visible(visible_frac: f32) -> bool {
 /// then re-buckets peaks if the view changed.
 fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
     if view.as_ref().map(|v| v.path.as_path()) != Some(path) {
-        let (samples, sample_rate) =
-            crate::audio::decode_audio_file(path).unwrap_or((Vec::new(), 48_000));
+        let (samples, sample_rate) = crate::audio::decode_audio_file(path)
+            .map_or((Vec::new(), 48_000), |d| (d.samples, d.sample_rate));
         let asset = sample_asset::SampleAsset::new(2, sample_rate, samples);
         let total_secs = asset.frame_count() as f32 / sample_rate.max(1) as f32;
         *view = Some(TakeView {

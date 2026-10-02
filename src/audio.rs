@@ -2362,7 +2362,34 @@ pub fn load_audio_file_resampled_cancellable(
     target_sample_rate: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<Arc<AudioBuffer>, String> {
-    let (stereo_src, src_rate) = decode_audio_file_cancellable(path, cancel)?;
+    load_resampled(path, target_sample_rate, cancel).map(|(buffer, _)| buffer)
+}
+
+/// `load_audio_file_resampled` for a load the user asked for: the NaN or
+/// infinite samples decoding replaced with silence go into `warnings`.
+pub(crate) fn load_audio_file_resampled_reporting(
+    path: &Path,
+    target_sample_rate: u32,
+    warnings: &mut crate::load_safety::LoadWarnings,
+) -> Result<Arc<AudioBuffer>, String> {
+    let (buffer, non_finite) = load_resampled(path, target_sample_rate, None)?;
+    if non_finite > 0 {
+        warnings.push(format!(
+            "{non_finite} invalid (NaN or infinite) samples play as silence"
+        ));
+    }
+    Ok(buffer)
+}
+
+/// The loaded buffer plus the count of non-finite samples decoding
+/// replaced.
+fn load_resampled(
+    path: &Path,
+    target_sample_rate: u32,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Arc<AudioBuffer>, u64), String> {
+    let decoded = decode_audio_file_cancellable(path, cancel)?;
+    let (stereo_src, src_rate) = (decoded.samples, decoded.sample_rate);
     let frame_count_src = stereo_src.len() / 2;
 
     let resampled = if src_rate == target_sample_rate || frame_count_src == 0 {
@@ -2385,10 +2412,11 @@ pub fn load_audio_file_resampled_cancellable(
     };
 
     let frames = resampled.len() / 2;
-    Ok(Arc::new(AudioBuffer {
+    let buffer = Arc::new(AudioBuffer {
         samples: resampled,
         frames,
-    }))
+    });
+    Ok((buffer, decoded.non_finite_samples))
 }
 
 /// `test_fixtures/` holds one self-generated tone in every supported
@@ -2515,6 +2543,22 @@ mod multi_format_decode_tests {
     }
 
     #[test]
+    fn a_user_load_reports_non_finite_samples_played_as_silence() {
+        let path = std::env::temp_dir().join(format!(
+            "slimphonic_test_non_finite_{}.wav",
+            std::process::id()
+        ));
+        let interleaved = [0.5, f32::NAN, f32::INFINITY, -0.5];
+        wav_writer::write_wav_f32(&path, 2, 44100, &interleaved).unwrap();
+        let mut warnings = crate::load_safety::LoadWarnings::default();
+        let buffer = load_audio_file_resampled_reporting(&path, 44100, &mut warnings).unwrap();
+        assert_eq!(buffer.samples, [0.5, 0.0, 0.0, -0.5]);
+        let message = warnings.into_status_message("Loaded x").unwrap();
+        assert!(message.contains("2 invalid"), "{message}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn write_wav_f32_round_trips_through_decode_audio_file() {
         let path = std::env::temp_dir().join(format!(
             "slimphonic_test_write_wav_{}.wav",
@@ -2523,8 +2567,8 @@ mod multi_format_decode_tests {
         let interleaved: Vec<f32> = vec![0.0, 0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25];
         wav_writer::write_wav_f32(&path, 2, 44100, &interleaved).expect("write_wav_f32 failed");
 
-        let (decoded, sample_rate) =
-            decode_audio_file(&path).expect("decode_audio_file failed to read it back");
+        let decoded = decode_audio_file(&path).expect("decode_audio_file failed to read it back");
+        let (decoded, sample_rate) = (decoded.samples, decoded.sample_rate);
         assert_eq!(sample_rate, 44100);
         assert_eq!(decoded.len(), interleaved.len());
         for (a, b) in decoded.iter().zip(interleaved.iter()) {

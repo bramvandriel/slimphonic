@@ -5,6 +5,7 @@ use crate::lock::LockIgnorePoison;
 use std::path::Path;
 
 use crate::app_midi::make_unique_name;
+use crate::load_safety::LoadWarnings;
 use crate::{
     audio, waveform_overview, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction,
     SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
@@ -157,8 +158,12 @@ impl SlimphonicApp {
         };
         let path = lib_clip.path.clone();
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        match audio::load_audio_file_resampled(&path, sample_rate) {
+        let mut warnings = LoadWarnings::default();
+        match audio::load_audio_file_resampled_reporting(&path, sample_rate, &mut warnings) {
             Ok(buffer) => {
+                if let Some(message) = loaded_with_warnings(&path, warnings) {
+                    self.status_message = Some(message);
+                }
                 let Some(track) = self.tracks.get_mut(track_idx) else {
                     return false;
                 };
@@ -529,13 +534,16 @@ impl SlimphonicApp {
         }
 
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let buffer = match audio::load_audio_file_resampled(path, sample_rate) {
-            Ok(b) => b,
-            Err(e) => {
-                self.status_message = Some(format!("Failed to load {}: {e}", path.display()));
-                return;
-            }
-        };
+        let mut warnings = LoadWarnings::default();
+        let buffer =
+            match audio::load_audio_file_resampled_reporting(path, sample_rate, &mut warnings) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.status_message = Some(format!("Failed to load {}: {e}", path.display()));
+                    return;
+                }
+            };
+        let load_warning = loaded_with_warnings(path, warnings);
 
         let Some(track) = self.tracks.get(idx) else {
             return;
@@ -583,8 +591,13 @@ impl SlimphonicApp {
         }
 
         self.select_track(idx);
-        self.status_message = None;
+        self.status_message = load_warning;
     }
+}
+
+/// The status message for a sample that loaded with `warnings`, if any.
+fn loaded_with_warnings(path: &Path, warnings: LoadWarnings) -> Option<String> {
+    warnings.into_status_message(&format!("Loaded {}", sample_display_name(path)))
 }
 
 #[cfg(test)]
