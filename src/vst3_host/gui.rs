@@ -1,0 +1,595 @@
+//! `Vst3Gui`, the main-thread half: controller, view, and VST3's own
+//! param adoption rule (`reconcile_with_controller`).
+
+use super::*;
+
+// ============================================================
+// Vst3Gui — the GUI-thread-only VST3 side of `plugin_gui::NativeGui`.
+// Owns the controller (moved out of `Vst3Effect`/`Vst3Instrument`,
+// `plans/20260920.Vst3Gui.md`'s own design), the view once created, and
+// every host object above. Never touched by the audio thread.
+// ============================================================
+
+const VIEW_TYPE_EDITOR: &[u8] = b"editor\0";
+
+pub(crate) struct Vst3Gui {
+    pub(super) controller_obj: Option<*mut c_void>,
+    pub(super) controller_is_separate_object: bool,
+    /// `IConnectionPoint*` on each side, only when a split controller
+    /// actually connected (never for a same-object controller, where
+    /// connecting to itself would be meaningless).
+    pub(super) component_connection: Option<*mut c_void>,
+    pub(super) controller_connection: Option<*mut c_void>,
+    pub(super) host_app_ptr: *mut c_void,
+    pub(super) host_handler_ptr: *mut c_void,
+    pub(super) host_frame_ptr: *mut c_void,
+    /// Parallel to `controls`: the controller's own `ParamID` for each,
+    /// what `performEdit`/`getParamNormalized` address by.
+    pub(super) param_ids: Vec<u32>,
+    pub(super) controls: Vec<EffectControl>,
+    /// Host -> editor mirror: the value each control held as of the
+    /// last `setParamNormalized` push, so `pump` only pushes changes.
+    pub(super) last_synced: Vec<f32>,
+    /// What the controller itself reported at that sync (a plugin may
+    /// quantize what it is given): a later read that differs from this is
+    /// a change of the plugin's own; see `reconcile_with_controller`.
+    pub(super) controller_seen: Vec<f32>,
+    pub(super) view: Option<*mut c_void>,
+    pub(super) created: bool,
+    pub(super) platform_type_confirmed: bool,
+    pub(super) native_size: Option<(u32, u32)>,
+    pub(super) resize_confirmed_unsupported: bool,
+    pub(super) last_size: Option<(u32, u32)>,
+    pub(super) last_applied_size: Option<(u32, u32)>,
+    /// When `getLatencySamples` last ran; see `latency_if_due`.
+    pub(super) last_latency_query: Option<std::time::Instant>,
+    /// `restartComponent(kLatencyChanged)` arrived; `latency_if_due`
+    /// re-queries on its next call instead of waiting for the poll.
+    pub(super) latency_dirty: bool,
+    /// The controller's `ChannelContext::IInfoListener`, if it has one
+    /// (our own reference, released in `Drop`), and the track info last
+    /// passed to it; see `set_track_info`.
+    pub(super) info_listener: Option<*mut c_void>,
+    pub(super) last_track_info: Option<crate::plugin_gui::OwnedTrackInfo>,
+    /// The plugin itself, shared with the audio half. Last, so it drops
+    /// after `Drop::drop` has released the controller: the SDK tears the
+    /// controller down before the component. `None` only in a synthetic
+    /// test GUI.
+    pub(super) core: Option<Arc<Vst3Core>>,
+}
+
+/// How often `Vst3Gui::latency_if_due` re-queries without a
+/// `kLatencyChanged`: not every plugin sends one.
+const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+unsafe impl Send for Vst3Gui {}
+
+impl Drop for Vst3Gui {
+    fn drop(&mut self) {
+        unsafe {
+            self.destroy_view();
+            if let (Some(cc), Some(comp_c)) =
+                (self.controller_connection, self.component_connection)
+            {
+                let cc_vtbl = &*(*(cc as *const *const IConnectionPointVtbl));
+                (cc_vtbl.disconnect)(cc, comp_c);
+                let comp_vtbl = &*(*(comp_c as *const *const IConnectionPointVtbl));
+                (comp_vtbl.disconnect)(comp_c, cc);
+            }
+            if let Some(cc) = self.controller_connection {
+                release(cc);
+            }
+            if let Some(comp_c) = self.component_connection {
+                release(comp_c);
+            }
+            if let Some(listener) = self.info_listener.take() {
+                release(listener);
+            }
+            if let Some(controller) = self.controller_obj {
+                let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                (controller_vtbl.set_component_handler)(controller, std::ptr::null_mut());
+                if self.controller_is_separate_object {
+                    (controller_vtbl.terminate)(controller);
+                }
+                release(controller);
+            }
+            release(self.host_handler_ptr);
+            release(self.host_app_ptr);
+        }
+    }
+}
+
+impl Vst3Gui {
+    unsafe fn destroy_view(&mut self) {
+        if let Some(view) = self.view.take() {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            (view_vtbl.removed)(view);
+            release(view);
+        }
+        self.created = false;
+        self.native_size = None;
+        self.resize_confirmed_unsupported = false;
+        self.last_size = None;
+        self.last_applied_size = None;
+    }
+
+    /// Creates the view if it doesn't exist yet and reports whether it
+    /// supports X11 XEmbed -- the one operation that genuinely needs a
+    /// live view to answer at all (unlike CLAP's `is_api_supported`,
+    /// answerable on the plugin itself; see `NativeGui::supported`'s own
+    /// doc comment). Deliberately never queries `IPlugViewContentScale
+    /// Support` here -- see that interface's own doc comment in
+    /// `crates/vst3_abi` for why it has nothing to add on X11.
+    unsafe fn ensure_view(&mut self) -> bool {
+        if self.created {
+            return self.platform_type_confirmed;
+        }
+        let Some(controller) = self.controller_obj else {
+            return false;
+        };
+        let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+        let view_ptr = (controller_vtbl.create_view)(controller, VIEW_TYPE_EDITOR.as_ptr());
+        if view_ptr.is_null() {
+            self.created = true;
+            self.platform_type_confirmed = false;
+            return false;
+        }
+        let view_vtbl = &*(*(view_ptr as *const *const IPlugViewVtbl));
+        let supported = (view_vtbl.is_platform_type_supported)(
+            view_ptr,
+            K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
+        ) == K_RESULT_TRUE;
+        if !supported {
+            release(view_ptr);
+            self.created = true;
+            self.platform_type_confirmed = false;
+            return false;
+        }
+        (view_vtbl.set_frame)(view_ptr, self.host_frame_ptr);
+        let mut rect = ViewRect::default();
+        let size = if (view_vtbl.get_size)(view_ptr, &mut rect) == K_RESULT_OK {
+            (
+                (rect.right - rect.left).max(1) as u32,
+                (rect.bottom - rect.top).max(1) as u32,
+            )
+        } else {
+            (1, 1)
+        };
+        self.view = Some(view_ptr);
+        self.native_size = Some(size);
+        self.created = true;
+        self.platform_type_confirmed = true;
+        true
+    }
+
+    /// Editor -> host, the eager path: drains `HostComponentHandlerObj`'s
+    /// pending edits, applying each to the matching control (by
+    /// `ParamID`) or, for `restartComponent(kParamValuesChanged)`,
+    /// re-reading every control fresh from the controller. See
+    /// `plans/20260920.Vst3Gui.md`'s "Parameters, both directions".
+    unsafe fn apply_pending_component_edits(&mut self) {
+        let pending =
+            std::mem::take(&mut (*(self.host_handler_ptr as *mut HostComponentHandlerObj)).pending);
+        let mut resync_all = false;
+        for edit in pending {
+            if let PendingComponentEditKind::Restart(flags) = edit.kind {
+                if flags & RESTART_PARAM_VALUES_CHANGED != 0 {
+                    resync_all = true;
+                }
+                // TODO(restart): the spec asks the host to deactivate and
+                // reactivate the component for a latency change; this only
+                // re-queries it (and so re-applies compensation). Full
+                // restart handling is its own piece of work.
+                if flags & RESTART_LATENCY_CHANGED != 0 {
+                    self.latency_dirty = true;
+                }
+                continue;
+            }
+            let Some(index) = self.param_ids.iter().position(|&id| id == edit.param_id) else {
+                continue;
+            };
+            match edit.kind {
+                PendingComponentEditKind::Begin => {
+                    self.controls[index].set_user_controlled(true);
+                }
+                PendingComponentEditKind::End => {
+                    self.controls[index].set_user_controlled(false);
+                }
+                PendingComponentEditKind::Perform(value) => {
+                    let v = value as f32;
+                    crate::parameters::apply_user_edit(&self.controls[index], v);
+                    self.last_synced[index] = v;
+                    self.controller_seen[index] = v;
+                }
+                PendingComponentEditKind::Restart(_) => unreachable!(),
+            }
+        }
+        if resync_all {
+            if let Some(controller) = self.controller_obj {
+                let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                for (index, &id) in self.param_ids.iter().enumerate() {
+                    let v = (controller_vtbl.get_param_normalized)(controller, id) as f32;
+                    self.controls[index].value.set(v);
+                    self.last_synced[index] = v;
+                    self.controller_seen[index] = v;
+                }
+            }
+        }
+    }
+
+    /// Host -> editor: pushes any control whose value moved since the
+    /// last sync into the controller, skipping one the editor itself is
+    /// mid-drag on (`user_controlled`) so the eager path above is never
+    /// echoed straight back at it.
+    unsafe fn sync_controls_to_editor(&mut self) {
+        let Some(controller) = self.controller_obj else {
+            return;
+        };
+        let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+        for (index, id) in self.param_ids.iter().enumerate() {
+            if self.controls[index].is_user_controlled() {
+                continue;
+            }
+            let current = self.controls[index].value.get();
+            if (current - self.last_synced[index]).abs() > f32::EPSILON {
+                (controller_vtbl.set_param_normalized)(controller, *id, current as f64);
+                self.last_synced[index] = current;
+                self.controller_seen[index] =
+                    (controller_vtbl.get_param_normalized)(controller, *id) as f32;
+            }
+        }
+    }
+
+    /// The controller's own current value for `index`, `[main-thread]`,
+    /// independent of whether a view is even open -- `poll_plugin_
+    /// params`' catch-all (`app_tracks.rs`) uses this to notice a
+    /// parameter the plugin changed on its own while its editor is
+    /// closed, the one case `sync_controls_to_editor`/`Vst3Gui::pump`
+    /// can't reach (both only run while a view exists and is being
+    /// pumped). `None` only when this instance never had a controller
+    /// at all (no parameters were ever found, so nothing to poll).
+    pub(crate) fn live_param_value(&self, index: usize) -> Option<f64> {
+        let param_id = *self.param_ids.get(index)?;
+        let controller = self.controller_obj?;
+        unsafe {
+            let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+            Some((controller_vtbl.get_param_normalized)(controller, param_id))
+        }
+    }
+
+    /// `IComponent::getState`, `[main-thread]`, allowed while the audio
+    /// thread processes; takes no audio lock. `None` when the plugin
+    /// declines (or in a synthetic test GUI).
+    pub(crate) fn get_component_state(&self) -> Option<Vec<u8>> {
+        self.core.as_ref()?.get_component_state()
+    }
+
+    /// Reads control `index` from the controller and adopts it if the
+    /// plugin changed it on its own, or else hands the controller a host
+    /// write it hasn't had yet; see `reconcile_with_controller`. Takes no
+    /// audio lock. Returns the adopted value.
+    pub(crate) fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
+        let live = self.live_param_value(index)? as f32;
+        let control = self.controls.get(index)?;
+        match reconcile_with_controller(
+            live,
+            control,
+            &mut self.last_synced[index],
+            &mut self.controller_seen[index],
+            epsilon,
+        ) {
+            ControllerSync::Adopted(value) => Some(value),
+            ControllerSync::PushToController(value) => {
+                let controller = self.controller_obj?;
+                let id = self.param_ids[index];
+                unsafe {
+                    let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                    (vtbl.set_param_normalized)(controller, id, value as f64);
+                    self.controller_seen[index] =
+                        (vtbl.get_param_normalized)(controller, id) as f32;
+                }
+                None
+            }
+            ControllerSync::InSync => None,
+        }
+    }
+
+    /// `IEditController::getState`, `[main-thread]`. `None` when there's
+    /// no controller at all, or the plugin declines.
+    pub(crate) fn get_controller_state(&self) -> Option<Vec<u8>> {
+        let controller = self.controller_obj?;
+        unsafe {
+            let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+            let mut state = Box::new(MemBStreamObj {
+                vtbl: &MEM_BSTREAM_VTBL,
+                data: Vec::new(),
+                pos: 0,
+            });
+            let state_ptr = state.as_mut() as *mut MemBStreamObj as *mut c_void;
+            if (controller_vtbl.get_state)(controller, state_ptr) == K_RESULT_OK {
+                Some(state.data)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl crate::plugin_gui::NativeGui for Vst3Gui {
+    fn supported(&mut self) -> bool {
+        unsafe { self.ensure_view() }
+    }
+
+    fn create(&mut self) -> Option<(u32, u32)> {
+        if unsafe { self.ensure_view() } {
+            self.native_size
+        } else {
+            None
+        }
+    }
+
+    fn embed(&mut self, x11_window: u64) -> bool {
+        let Some(view) = self.view else {
+            return false;
+        };
+        unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            (view_vtbl.attached)(
+                view,
+                x11_window as *mut c_void,
+                K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
+            ) == K_RESULT_OK
+        }
+    }
+
+    // No VST3 equivalent for an attached view (`plans/20260920.
+    // Vst3Gui.md`); the run loop keeps ticking regardless (see `pump`),
+    // and the companion window is what actually hides.
+    fn show(&mut self) {}
+    fn hide(&mut self) {}
+
+    fn query_latency(&mut self) -> u32 {
+        self.last_latency_query = Some(std::time::Instant::now());
+        self.latency_dirty = false;
+        let Some(core) = &self.core else {
+            return 0;
+        };
+        unsafe { ((*core.processor_vtbl).get_latency_samples)(core.processor_obj) }
+    }
+
+    fn latency_if_due(&mut self) -> Option<u32> {
+        // `pump` only runs while the editor is open; a `restartComponent`
+        // can arrive at any time, so drain the handler here too.
+        unsafe { self.apply_pending_component_edits() };
+        let due = self
+            .last_latency_query
+            .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
+        (self.latency_dirty || due).then(|| self.query_latency())
+    }
+
+    fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if self.resize_confirmed_unsupported {
+            return None;
+        }
+        if self.last_size == Some((width, height)) {
+            return self.last_applied_size;
+        }
+        let view = self.view?;
+        unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            let mut rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: width as i32,
+                bottom: height as i32,
+            };
+            let _ = (view_vtbl.check_size_constraint)(view, &mut rect);
+            let adjusted = (
+                (rect.right - rect.left).max(1) as u32,
+                (rect.bottom - rect.top).max(1) as u32,
+            );
+            if (view_vtbl.on_size)(view, &mut rect) == K_RESULT_OK {
+                self.last_size = Some((width, height));
+                self.last_applied_size = Some(adjusted);
+                Some(adjusted)
+            } else {
+                self.resize_confirmed_unsupported = true;
+                None
+            }
+        }
+    }
+
+    fn pump(&mut self) -> Option<std::time::Duration> {
+        unsafe {
+            let next = pump_host_frame(self.host_frame_ptr);
+            self.apply_pending_component_edits();
+            self.sync_controls_to_editor();
+            next
+        }
+    }
+
+    fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        unsafe {
+            (*(self.host_frame_ptr as *mut HostFrameObj))
+                .pending_resize
+                .take()
+        }
+    }
+
+    // An attached view has no close button of its own.
+    fn was_closed(&mut self) -> bool {
+        false
+    }
+
+    fn destroy(&mut self) {
+        unsafe { self.destroy_view() }
+    }
+
+    /// `ChannelContext::IInfoListener::setChannelContextInfos` with the
+    /// track's name (and its length) and, when it has one, its color as an
+    /// ARGB `ColorSpec`; only on a change. VST3 has no bus/master flag here.
+    fn set_track_info(&mut self, info: &crate::plugin_gui::PluginTrackInfo) {
+        if self
+            .last_track_info
+            .as_ref()
+            .is_some_and(|t| t.matches(info))
+        {
+            return;
+        }
+        self.last_track_info = Some(info.into());
+        let Some(listener) = self.info_listener else {
+            return;
+        };
+        unsafe {
+            let list = HostAttributeListObj::new_raw();
+            let list_vtbl = &*(*(list as *const *const IAttributeListVtbl));
+            let name: Vec<Char16> = info.name.encode_utf16().chain(std::iter::once(0)).collect();
+            (list_vtbl.set_string)(list, CHANNEL_NAME_KEY.as_ptr(), name.as_ptr());
+            (list_vtbl.set_int)(
+                list,
+                CHANNEL_NAME_LENGTH_KEY.as_ptr(),
+                (name.len() - 1) as i64,
+            );
+            if let Some(color) = info.color {
+                let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
+                let spec = color_spec(alpha, red, green, blue);
+                (list_vtbl.set_int)(list, CHANNEL_COLOR_KEY.as_ptr(), i64::from(spec));
+            }
+            let listener_vtbl = &*(*(listener as *const *const IInfoListenerVtbl));
+            (listener_vtbl.set_channel_context_infos)(listener, list);
+            // The plugin `addRef`s the list if it keeps it.
+            release(list);
+        }
+    }
+
+    fn as_vst3_gui_mut(&mut self) -> Option<&mut Vst3Gui> {
+        Some(self)
+    }
+}
+
+/// Shared GUI-hosting bring-up for both `instantiate` and `instantiate_
+/// instrument`, run once the controller (same-object or separate, or
+/// none) is known and its parameter list has been read: connects a
+/// split controller/component pair (`IConnectionPoint`) -- a no-op a
+/// same-object controller's own `queryInterface` simply declines, not a
+/// case this needs to special-case -- installs the host's
+/// `IComponentHandler`, and packages everything `Vst3Gui` needs.
+/// `host_app_ptr` must already be the context both `initialize()` calls
+/// used; `Vst3Gui` becomes its one remaining owner.
+pub(super) unsafe fn build_vst3_gui(
+    core: Arc<Vst3Core>,
+    controller: Option<*mut c_void>,
+    controller_is_separate_object: bool,
+    host_app_ptr: *mut c_void,
+    param_ids: Vec<u32>,
+    controls: Vec<EffectControl>,
+) -> Box<Vst3Gui> {
+    let component_obj = core.component_obj;
+    let mut component_connection = None;
+    let mut controller_connection = None;
+    if let Some(controller_obj) = controller {
+        if let Some(cc) = qi(component_obj, &IID_ICONNECTION_POINT) {
+            if let Some(cn) = qi(controller_obj, &IID_ICONNECTION_POINT) {
+                let cc_vtbl = &*(*(cc as *const *const IConnectionPointVtbl));
+                let cn_vtbl = &*(*(cn as *const *const IConnectionPointVtbl));
+                (cc_vtbl.connect)(cc, cn);
+                (cn_vtbl.connect)(cn, cc);
+                component_connection = Some(cc);
+                controller_connection = Some(cn);
+            } else {
+                release(cc);
+            }
+        }
+    }
+    let host_handler_ptr = new_component_handler_raw();
+    if let Some(controller_obj) = controller {
+        let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
+        (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
+    }
+    let host_frame_ptr = new_host_frame_raw();
+    let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
+    let controller_seen = last_synced.clone();
+    let info_listener = controller.and_then(|c| qi(c, &IID_IINFO_LISTENER));
+    Box::new(Vst3Gui {
+        info_listener,
+        last_track_info: None,
+        controller_obj: controller,
+        controller_is_separate_object,
+        component_connection,
+        controller_connection,
+        host_app_ptr,
+        host_handler_ptr,
+        host_frame_ptr,
+        param_ids,
+        controls,
+        last_synced,
+        controller_seen,
+        view: None,
+        created: false,
+        platform_type_confirmed: false,
+        native_size: None,
+        resize_confirmed_unsupported: false,
+        last_size: None,
+        last_applied_size: None,
+        last_latency_query: None,
+        latency_dirty: false,
+        core: Some(core),
+    })
+}
+
+/// What `Vst3Gui::adopt_plugin_param_value` does with one control.
+#[derive(Debug, PartialEq)]
+pub(super) enum ControllerSync {
+    /// The plugin changed it on its own: the host control now holds it.
+    Adopted(f32),
+    /// The host changed it since the last sync: the controller gets it.
+    PushToController(f32),
+    InSync,
+}
+
+/// The VST3 counterpart of `clap_host::adopt_plugin_param_value` (only
+/// delivery is shared, `ParamMirror`; each format keeps its own adoption
+/// rule), with one difference: the value read is the *controller's*,
+/// which never sees what the audio half sends the processor, so it is
+/// compared against the controller's own mirror (`last_synced`, the host
+/// value last pushed to it, and `seen`, what the controller reported
+/// then), never against what the processor was sent. A host write (knob,
+/// automation) leaves the controller stale until it is pushed here or by
+/// `sync_controls_to_editor`, and must not read as the plugin's own change.
+///
+/// - `live` differs from `seen` by more than `epsilon` and the host has no
+///   unsynced write (the control still equals `last_synced`): adopted.
+///   The automation override is latched before the compare-exchange (see
+///   `EffectControl::latched_for`); the audio half then sends the value
+///   to the processor, as it does for any host-side change.
+/// - Otherwise a host write not yet synced is pushed to the controller
+///   (the host wins over a simultaneous plugin change), unless the editor
+///   is mid-drag on it.
+///
+/// Main thread only; the audio half never touches either mirror.
+pub(super) fn reconcile_with_controller(
+    live: f32,
+    control: &EffectControl,
+    last_synced: &mut f32,
+    seen: &mut f32,
+    epsilon: f32,
+) -> ControllerSync {
+    let current = control.value.get();
+    let host_moved = (current - *last_synced).abs() > f32::EPSILON;
+    if !host_moved && (live - *seen).abs() > epsilon {
+        if control
+            .latched_for(|| control.value.compare_exchange(current, live).ok())
+            .is_none()
+        {
+            return ControllerSync::InSync;
+        }
+        *last_synced = live;
+        *seen = live;
+        return ControllerSync::Adopted(live);
+    }
+    if host_moved && !control.is_user_controlled() {
+        *last_synced = current;
+        return ControllerSync::PushToController(current);
+    }
+    ControllerSync::InSync
+}

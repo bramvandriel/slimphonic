@@ -84,10 +84,13 @@ instead of SDK crates) exist specifically to keep that true.
     concept), plugged into the same `effects::Effect`/`EffectChain`
     abstraction a CLAP effect uses, so the chain itself never needs to
     know which format backs a given slot.
-  - **VST3** (`vst3_host.rs`, `crates/vst3_abi`) — a genuinely separate
+  - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
+    `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
+    `instrument`; `crates/vst3_abi`) — a genuinely separate
     wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
-    trait line above it. Hosts both effects and instruments (note-on/
+    trait line above it, the param delivery (`param_mirror.rs`) and the
+    library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
     off, pitch bend via `IMidiMapping`), same-or-split processor/
     controller classes (connected through `IConnectionPoint` when
     split), one main stereo bus. Native GUI embedding (`IPlugView`, X11

@@ -1,0 +1,165 @@
+//! `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate`.
+
+use super::*;
+
+/// Loads `info` as an effect (`load_vst3` with its audio input bus).
+pub fn instantiate(
+    info: &Vst3PluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+    saved_state: Option<&Vst3SavedState>,
+) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    // Held for the whole load; see `VST3_ENTRY_LOCK`.
+    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+    unsafe {
+        let loaded = load_vst3(info, sample_rate, max_block, saved_state, BusKind::Audio)?;
+        let stereo_in = loaded.has_input;
+        let parts = loaded.finish(sample_rate, max_block, stereo_in);
+        let param_count = parts.param_ids.len();
+        let effect = Vst3Effect {
+            gui: Some(parts.gui),
+            core: parts.core,
+            sample_rate: sample_rate as f64,
+            max_block,
+            stereo_in,
+            in_l: vec![0.0; max_block],
+            in_r: vec![0.0; max_block],
+            out_l: vec![0.0; max_block],
+            out_r: vec![0.0; max_block],
+            param_ids: parts.param_ids,
+            in_flight: parts.params.in_flight(),
+            params: parts.params,
+            // Sized so a block's diff never grows it on the audio thread.
+            param_changes: Box::new(ParamChangesObj {
+                vtbl: &PARAM_CHANGES_VTBL,
+                queues: Vec::with_capacity(param_count),
+            }),
+        };
+        Ok((Box::new(effect) as Box<dyn Effect>, parts.controls))
+    }
+}
+
+// ============================================================
+// Vst3Effect — the audio-thread side of one instantiated VST3 effect.
+// ============================================================
+
+pub struct Vst3Effect {
+    /// The controller and every GUI-hosting object -- see `Vst3Gui`'s
+    /// own doc comment. `EffectSlot::new` takes it (`take_gui_state`);
+    /// `None` once taken. Before `core`, so an untaken GUI releases the
+    /// controller before the component goes.
+    gui: Option<Box<Vst3Gui>>,
+    core: Arc<Vst3Core>,
+    sample_rate: f64,
+    max_block: usize,
+    stereo_in: bool,
+    in_l: Vec<f32>,
+    in_r: Vec<f32>,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    param_ids: Vec<u32>,
+    /// What each param last delivered to the processor; see
+    /// `push_param_changes`. Audio half only: `Vst3Gui` reads the
+    /// controller, which the host keeps in step on the main thread
+    /// (`reconcile_with_controller`).
+    params: ParamMirror,
+    in_flight: InFlight,
+    param_changes: Box<ParamChangesObj>,
+}
+
+// `ParamChangesObj` holds raw vtable pointers; it is only touched by
+// whichever single thread owns this `Box<dyn Effect>` at a time.
+unsafe impl Send for Vst3Effect {}
+
+impl Vst3Effect {
+    pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
+        self.gui.take()
+    }
+}
+
+impl Effect for Vst3Effect {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.sample_rate = sample_rate as f64;
+        self.core.reactivate(sample_rate, self.max_block)
+    }
+
+    fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
+        if channels == 0 {
+            return;
+        }
+        let frame_count = (buffer.len() / channels).min(self.max_block);
+        if frame_count == 0 {
+            return;
+        }
+
+        for frame in 0..frame_count {
+            let base = frame * channels;
+            self.in_l[frame] = buffer[base];
+            self.in_r[frame] = if channels >= 2 {
+                buffer[base + 1]
+            } else {
+                buffer[base]
+            };
+        }
+
+        // Block-granular parameter diffing (see the module doc).
+        push_param_changes(
+            &mut self.param_changes,
+            &self.param_ids,
+            &self.params,
+            &mut self.in_flight,
+        );
+
+        let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
+        let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
+        let mut in_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: in_ptrs.as_mut_ptr(),
+        };
+        let mut out_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 0,
+            channel_buffers32: out_ptrs.as_mut_ptr(),
+        };
+        let mut ctx = ProcessContext {
+            sample_rate: self.sample_rate,
+            ..Default::default()
+        };
+
+        let mut data = ProcessData {
+            process_mode: 0,
+            symbolic_sample_size: SAMPLE_SIZE_32,
+            num_samples: frame_count as i32,
+            num_inputs: if self.stereo_in { 1 } else { 0 },
+            num_outputs: 1,
+            inputs: if self.stereo_in {
+                &mut in_bus
+            } else {
+                std::ptr::null_mut()
+            },
+            outputs: &mut out_bus,
+            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
+                as *mut c_void,
+            output_parameter_changes: std::ptr::null_mut(),
+            input_events: std::ptr::null_mut(),
+            output_events: std::ptr::null_mut(),
+            process_context: &mut ctx,
+        };
+
+        unsafe { self.core.process(&mut data) };
+        self.params.commit(&mut self.in_flight);
+
+        for frame in 0..frame_count {
+            let base = frame * channels;
+            buffer[base] = self.out_l[frame];
+            if channels >= 2 {
+                buffer[base + 1] = self.out_r[frame];
+            }
+        }
+    }
+}
