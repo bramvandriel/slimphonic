@@ -5,6 +5,13 @@
 //! through `wav_writer::WavFile` (periodic header flush, so a crash
 //! mid-take leaves a playable file), the writer the Recorder plugin uses
 //! too.
+//!
+//! A take ends in three steps, all on the writer thread so the GUI never
+//! waits on the disk: drain the take ring, write the final header (the
+//! take is then *ready*: placeable, its overview known), and `fsync`
+//! (*finished*). A write failure (disk full, disk removed) ends the take
+//! the same way, keeping what reached the file, and is reported through
+//! `error` at once.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -24,6 +31,39 @@ const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 /// One poll's worth of samples, in the take's own channel count.
 const POLL_CHUNK_FRAMES: usize = 2048;
 
+/// Where a take's samples go: the WAV file in practice (`WavSink`), a
+/// scripted fake in tests (a disk that fills up mid-take).
+pub(crate) trait TakeSink: Send {
+    /// Appends interleaved samples in the take's own channel count.
+    fn append(&mut self, samples: &[f32]) -> std::io::Result<()>;
+    /// Rewrites the header for everything appended so far.
+    fn flush_header(&mut self) -> std::io::Result<()>;
+    /// `fsync`.
+    fn sync(&mut self) -> std::io::Result<()>;
+    fn sample_rate(&self) -> u32;
+}
+
+struct WavSink {
+    file: WavFile,
+    /// Reused byte buffer, so appends don't allocate per block.
+    bytes: Vec<u8>,
+}
+
+impl TakeSink for WavSink {
+    fn append(&mut self, samples: &[f32]) -> std::io::Result<()> {
+        self.file.append_samples(samples, &mut self.bytes)
+    }
+    fn flush_header(&mut self) -> std::io::Result<()> {
+        self.file.flush_header()
+    }
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.file.sync()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.file.sample_rate()
+    }
+}
+
 /// A running take: owns the writer thread, shares `frames_written` with
 /// the GUI thread (for the growing placeholder clip) through a plain
 /// atomic -- the same "GUI reads, one background thread writes"
@@ -33,6 +73,14 @@ pub(crate) struct TakeWriter {
     channels: u8,
     frames_written: AtomicU64,
     stop: AtomicBool,
+    /// The writer no longer touches the take ring and the file's final
+    /// header is written: the take can be placed and played.
+    ready: AtomicBool,
+    /// `fsync` done (or failed); the thread is about to exit.
+    finished: AtomicBool,
+    /// Why the take ended early (a failed write) or didn't reach the
+    /// disk (a failed `fsync`), for the status bar. The first one wins.
+    error: Mutex<Option<String>>,
     handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The overview folded so far, appended by the writer thread as it
     /// writes and read by the GUI thread once per frame for the growing
@@ -46,9 +94,8 @@ pub(crate) struct TakeWriter {
     /// cap-coarsening still reports a live waveform at the right time
     /// scale.
     buckets_per_second_bits: AtomicU32,
-    /// Set once, right before the writer thread exits: the finished
-    /// take's own overview, no decode needed (`register_take_sample_
-    /// clip`).
+    /// Set once the take is ready: the finished take's own overview, no
+    /// decode needed (`register_take_sample_clip`).
     finished_overview: Mutex<Option<WaveformOverview>>,
 }
 
@@ -65,11 +112,28 @@ impl TakeWriter {
     ) -> Result<Arc<Self>, String> {
         let file = WavFile::create(&path, channels.max(1) as u16, sample_rate.max(1))
             .map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
+        let sink = WavSink {
+            file,
+            bytes: Vec::new(),
+        };
+        Self::start_with_sink(capture, path, channels, Box::new(sink))
+    }
+
+    /// `start` with any sink; the seam the failure tests use.
+    pub(crate) fn start_with_sink(
+        capture: Arc<dyn InputCapture>,
+        path: PathBuf,
+        channels: u8,
+        sink: Box<dyn TakeSink>,
+    ) -> Result<Arc<Self>, String> {
         let writer = Arc::new(Self {
             path,
             channels,
             frames_written: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            error: Mutex::new(None),
             handle: Mutex::new(None),
             buckets_so_far: Mutex::new(Vec::new()),
             buckets_per_second_bits: AtomicU32::new(
@@ -80,7 +144,7 @@ impl TakeWriter {
         let thread_writer = writer.clone();
         let spawned = std::thread::Builder::new()
             .name("take-writer".to_string())
-            .spawn(move || run_writer(capture, thread_writer, file, channels));
+            .spawn(move || run_writer(capture, thread_writer, sink, channels));
         match spawned {
             Ok(handle) => {
                 *writer.handle.lock_ignore_poison() = Some(handle);
@@ -115,18 +179,51 @@ impl TakeWriter {
     }
 
     /// The finished take's own overview, folded live as it was written;
-    /// only meaningful (and always `Some`) after `stop_and_join` returns.
+    /// `Some` once `is_ready`.
     pub(crate) fn take_overview(&self) -> Option<WaveformOverview> {
         self.finished_overview.lock_ignore_poison().clone()
     }
 
-    /// Signals the writer to drain whatever's left, finalize the file
-    /// and stop; blocks until it has. GUI-thread only -- never called
-    /// from `mix_callback`.
-    pub(crate) fn stop_and_join(&self) {
+    /// Asks the writer to drain what's left and finish; returns at once.
+    pub(crate) fn request_stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// See `ready`.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// See `finished`.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    /// See `error`.
+    pub(crate) fn error(&self) -> Option<String> {
+        self.error.lock_ignore_poison().clone()
+    }
+
+    /// Waits for the writer thread to exit. Instant once `is_finished`;
+    /// before that it blocks on the disk, so only shutdown and tests call
+    /// it early.
+    pub(crate) fn join(&self) {
         if let Some(handle) = self.handle.lock_ignore_poison().take() {
             let _ = handle.join();
+        }
+    }
+
+    /// `request_stop` + `join`: blocks until the file is on disk.
+    #[cfg(test)]
+    pub(crate) fn stop_and_join(&self) {
+        self.request_stop();
+        self.join();
+    }
+
+    fn fail(&self, what: String) {
+        let mut error = self.error.lock_ignore_poison();
+        if error.is_none() {
+            *error = Some(what);
         }
     }
 }
@@ -134,14 +231,21 @@ impl TakeWriter {
 fn run_writer(
     capture: Arc<dyn InputCapture>,
     writer: Arc<TakeWriter>,
-    mut file: WavFile,
+    mut sink: Box<dyn TakeSink>,
     channels: u8,
 ) {
-    let mut scratch = vec![0.0f32; POLL_CHUNK_FRAMES * channels.max(1) as usize];
-    let mut bytes_scratch = Vec::new();
+    let channel_count = channels.max(1) as usize;
+    let mut scratch = vec![0.0f32; POLL_CHUNK_FRAMES * channel_count];
     let mut since_flush = std::time::Instant::now();
     let overview_channels = if channels <= 1 { 1 } else { 2 };
-    let mut fold_state = OverviewFoldState::new(file.sample_rate(), overview_channels);
+    let mut fold_state = OverviewFoldState::new(sink.sample_rate(), overview_channels);
+    let file_name = writer
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut frames_written = 0u64;
+    let mut failed = false;
     // How much of `fold_state.completed()` the shared copy already holds,
     // and at which rate: publishing is append-only per block (a long take
     // must not re-copy its whole overview every 40 ms), except after a
@@ -151,15 +255,15 @@ fn run_writer(
     loop {
         let n = capture.pop_take(&mut scratch);
         if n > 0 {
-            if file
-                .append_samples(&scratch[..n], &mut bytes_scratch)
-                .is_err()
-            {
+            if let Err(e) = sink.append(&scratch[..n]) {
+                writer.fail(format!("couldn't write {file_name}: {e}"));
+                failed = true;
                 break;
             }
+            frames_written += (n / channel_count) as u64;
             writer
                 .frames_written
-                .store(file.frames_written(), Ordering::Relaxed);
+                .store(frames_written, Ordering::Relaxed);
             // Fold this same block into the overview as it's written, so
             // the finished take needs no decode at all and the growing
             // clip has a real live waveform meanwhile.
@@ -187,7 +291,11 @@ fn run_writer(
                 .store(rate.to_bits(), Ordering::Relaxed);
         }
         if since_flush.elapsed() >= HEADER_FLUSH_INTERVAL {
-            let _ = file.flush_header();
+            if let Err(e) = sink.flush_header() {
+                writer.fail(format!("couldn't write {file_name}: {e}"));
+                failed = true;
+                break;
+            }
             since_flush = std::time::Instant::now();
         }
         if writer.stop.load(Ordering::Relaxed) && n == 0 {
@@ -197,8 +305,20 @@ fn run_writer(
             std::thread::sleep(POLL_INTERVAL);
         }
     }
-    file.finalize();
+    // After a failed write the header may fail too; what did reach the
+    // file stays playable up to the last good flush either way.
+    let header = sink.flush_header();
+    if !failed {
+        if let Err(e) = header {
+            writer.fail(format!("couldn't finish {file_name}: {e}"));
+        }
+    }
     *writer.finished_overview.lock_ignore_poison() = Some(fold_state.finish());
+    writer.ready.store(true, Ordering::Release);
+    if let Err(e) = sink.sync() {
+        writer.fail(format!("couldn't save {file_name} to disk: {e}"));
+    }
+    writer.finished.store(true, Ordering::Release);
 }
 
 /// Where a take's clip starts and how much of its front is trimmed, in
@@ -316,7 +436,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A synthetic `InputCapture` for the live-fold test below: `pop_take`
@@ -335,6 +455,9 @@ mod tests {
             out[..n].copy_from_slice(&buf[..n]);
             buf.drain(..n);
             n
+        }
+        fn clear_take(&self) {
+            self.remaining.lock_ignore_poison().clear();
         }
         fn set_recording(&self, _recording: bool) {}
         fn peak(&self) -> f32 {
@@ -397,6 +520,115 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A sink that keeps samples in memory, fails appends past
+    /// `capacity` samples (a disk filling up), and holds `sync` until
+    /// `sync_gate` sends or is dropped (a slow disk).
+    pub(crate) struct ScriptedSink {
+        pub(crate) written: Arc<Mutex<Vec<f32>>>,
+        pub(crate) capacity: usize,
+        pub(crate) sync_gate: Option<std::sync::mpsc::Receiver<()>>,
+    }
+    impl TakeSink for ScriptedSink {
+        fn append(&mut self, samples: &[f32]) -> std::io::Result<()> {
+            let mut written = self.written.lock_ignore_poison();
+            if written.len() + samples.len() > self.capacity {
+                return Err(std::io::Error::other("No space left on device"));
+            }
+            written.extend_from_slice(samples);
+            Ok(())
+        }
+        fn flush_header(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn sync(&mut self) -> std::io::Result<()> {
+            if let Some(gate) = &self.sync_gate {
+                let _ = gate.recv();
+            }
+            Ok(())
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+    }
+
+    /// Polls `done` every 2 ms for up to 5 s.
+    pub(crate) fn wait_for(done: impl Fn() -> bool) -> bool {
+        for _ in 0..2500 {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        done()
+    }
+
+    fn synthetic(samples: usize) -> Arc<SyntheticCapture> {
+        Arc::new(SyntheticCapture {
+            remaining: Mutex::new(vec![0.25; samples]),
+        })
+    }
+
+    /// A full disk ends the take on its own, keeps exactly what was
+    /// written, and says why -- instead of the writer quietly exiting
+    /// while the capture keeps filling a ring nobody drains.
+    #[test]
+    fn a_failed_write_ends_the_take_keeping_what_was_written() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let sink = ScriptedSink {
+            written: written.clone(),
+            capacity: POLL_CHUNK_FRAMES * 2,
+            sync_gate: None,
+        };
+        let writer = TakeWriter::start_with_sink(
+            synthetic(POLL_CHUNK_FRAMES * 5),
+            PathBuf::from("full disk.wav"),
+            1,
+            Box::new(sink),
+        )
+        .unwrap();
+        // No stop request: the failure alone must end it.
+        assert!(
+            wait_for(|| writer.is_finished()),
+            "the writer never gave up"
+        );
+        let error = writer.error().expect("the failure is reported");
+        assert!(
+            error.contains("full disk.wav") && error.contains("No space left"),
+            "{error}"
+        );
+        assert_eq!(writer.frames_written(), (POLL_CHUNK_FRAMES * 2) as u64);
+        assert_eq!(written.lock_ignore_poison().len(), POLL_CHUNK_FRAMES * 2);
+        assert!(writer.take_overview().is_some());
+        writer.join();
+    }
+
+    /// Stopping a take never waits on the `fsync`: the take is ready
+    /// (placeable) while a slow disk still holds the sync.
+    #[test]
+    fn a_take_is_ready_before_its_fsync_finishes() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let sink = ScriptedSink {
+            written: Arc::new(Mutex::new(Vec::new())),
+            capacity: usize::MAX,
+            sync_gate: Some(gate),
+        };
+        let writer = TakeWriter::start_with_sink(
+            synthetic(1000),
+            PathBuf::from("slow.wav"),
+            1,
+            Box::new(sink),
+        )
+        .unwrap();
+        writer.request_stop();
+        assert!(wait_for(|| writer.is_ready()));
+        assert_eq!(writer.frames_written(), 1000);
+        assert!(!writer.is_finished(), "the sync is still held");
+        release.send(()).unwrap();
+        assert!(wait_for(|| writer.is_finished()));
+        assert!(writer.error().is_none());
+        writer.join();
     }
 
     #[test]

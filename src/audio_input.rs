@@ -166,6 +166,9 @@ pub trait InputCapture: Send + Sync {
     /// Consumer (the take writer thread): pops up to `out.len()` samples
     /// in the pick's own channel count (1 for Mono, 2 for Stereo).
     fn pop_take(&self, out: &mut [f32]) -> usize;
+    /// Consumer side too: drops whatever the take ring still holds. Only
+    /// while no take writer drains it (right before a take starts).
+    fn clear_take(&self);
     /// Starts (`true`) or stops (`false`) feeding the take ring; the
     /// monitor ring always runs regardless. Idempotent.
     fn set_recording(&self, recording: bool);

@@ -150,11 +150,18 @@ impl WavFile {
         Ok(())
     }
 
+    /// `fsync`: everything written so far reaches the disk. Slow on a slow
+    /// disk, so a caller that must stay responsive runs it on its own
+    /// thread.
+    pub fn sync(&self) -> std::io::Result<()> {
+        self.file.sync_all()
+    }
+
     /// The final header, then `fsync`. Errors are ignored: there is no
     /// one left to report them to.
     pub fn finalize(mut self) {
         let _ = self.flush_header();
-        let _ = self.file.sync_all();
+        let _ = self.sync();
     }
 }
 

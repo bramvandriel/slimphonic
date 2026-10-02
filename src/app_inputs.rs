@@ -28,6 +28,24 @@ pub(crate) struct ActiveTake {
     pub(crate) start_beat: f32,
     pub(crate) trim_start_beats: f32,
     pub(crate) sample_rate: u32,
+    /// Stop requested: the writer is draining the take ring. The take is
+    /// placed once the writer is ready (`complete_ready_takes`); a new
+    /// take on this track waits until then, so two writers never drain
+    /// one ring.
+    pub(crate) stopping: bool,
+}
+
+/// A placed take whose writer is still `fsync`ing its file. Kept so a
+/// late failure is still reported, and so shutdown can wait for it.
+pub(crate) struct SyncingTake {
+    writer: Arc<TakeWriter>,
+    /// Whether `writer.error()` already reached the status bar.
+    error_reported: bool,
+}
+
+/// The status-bar text for a take that a failed write ended.
+fn take_error_message(track_name: &str, error: &str) -> String {
+    format!("Recording on {track_name} stopped: {error}. The audio recorded until then is kept.")
 }
 
 /// Only backend today; a Windows one would plug in here (`plans/
@@ -398,11 +416,16 @@ impl SlimphonicApp {
                 ArmState::WithDaw => playing && recording_button,
                 ArmState::ArmedForPlay | ArmState::RecordNow => playing,
             };
-            let active = self.active_takes.contains_key(&track.id);
-            if wants && !active {
-                to_start.push(idx);
-            } else if !wants && active {
-                to_stop.push(track.id);
+            // A stopping take finishes first: a new one on this track
+            // starts on a later frame, once the old writer is done with
+            // the ring.
+            if !wants {
+                self.takes_held_off.remove(&track.id);
+            }
+            match self.active_takes.get(&track.id) {
+                None if wants && !self.takes_held_off.contains(&track.id) => to_start.push(idx),
+                Some(take) if !wants && !take.stopping => to_stop.push(track.id),
+                _ => {}
             }
         }
         for idx in to_start {
@@ -412,18 +435,30 @@ impl SlimphonicApp {
             self.finish_take(track_id);
         }
 
-        // A capture that died mid-take (a vanished device) ends its take
-        // rather than spinning forever with nothing feeding it.
-        let died: Vec<u64> = self
-            .active_takes
-            .iter()
-            .filter(|(_, t)| !t.capture.is_alive())
-            .map(|(id, _)| *id)
-            .collect();
-        for track_id in died {
-            self.status_message = Some("Recording input disconnected — take stopped".to_string());
+        // A take that can't go on ends at once, keeping what it has: its
+        // file can't be written (disk full, disk removed), or its capture
+        // died (a vanished device) and nothing feeds it any more.
+        let mut ended: Vec<(u64, Option<String>)> = Vec::new();
+        for (id, take) in &self.active_takes {
+            if take.stopping {
+                continue;
+            }
+            if let Some(error) = take.writer.error() {
+                ended.push((*id, Some(error)));
+            } else if !take.capture.is_alive() {
+                ended.push((*id, None));
+            }
+        }
+        for (track_id, error) in ended {
+            self.takes_held_off.insert(track_id);
+            self.status_message = Some(match error {
+                Some(error) => take_error_message(&self.track_name_of(track_id), &error),
+                None => "Recording input disconnected — take stopped".to_string(),
+            });
             self.finish_take(track_id);
         }
+        self.complete_ready_takes();
+        self.reap_synced_takes();
 
         let transport_running = playing || self.audio.as_ref().is_some_and(|a| a.is_counting_in());
         for track in &mut self.tracks {
@@ -489,6 +524,11 @@ impl SlimphonicApp {
             });
         let path = dir.join(take_writer::take_file_name(&track_name, take_number, &date));
 
+        // A block the capture had in flight when the previous take
+        // stopped can still sit in the ring; it isn't part of this take.
+        // No writer drains this ring now (a stopping take holds off a new
+        // one until its writer is ready), so clearing it here is safe.
+        capture.clear_take();
         capture.set_recording(true);
         match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
             Ok(writer) => {
@@ -501,6 +541,7 @@ impl SlimphonicApp {
                         start_beat,
                         trim_start_beats,
                         sample_rate,
+                        stopping: false,
                     },
                 );
             }
@@ -511,26 +552,62 @@ impl SlimphonicApp {
         }
     }
 
-    /// Ends a running take: stops the writer, registers the file through
-    /// `find_or_create_sample_clip` and places it as an ordinary sample
-    /// clip -- unless the track itself is gone (`app_tracks::
-    /// finish_remove_track`), in which case the audio is still kept in
-    /// the sample library, just not placed anywhere.
+    /// Ends a running take: stops feeding its ring and asks its writer to
+    /// drain and finish, without waiting -- the clip is placed a frame or
+    /// so later, once the writer is ready (`complete_ready_takes`), and
+    /// the `fsync` after that never blocks the GUI. Idempotent.
     pub(crate) fn finish_take(&mut self, track_id: u64) {
+        let Some(take) = self.active_takes.get_mut(&track_id) else {
+            return;
+        };
+        if take.stopping {
+            return;
+        }
+        take.stopping = true;
+        take.capture.set_recording(false);
+        take.writer.request_stop();
+    }
+
+    /// Places every stopping take whose writer is ready.
+    fn complete_ready_takes(&mut self) {
+        let ready: Vec<u64> = self
+            .active_takes
+            .iter()
+            .filter(|(_, t)| t.stopping && t.writer.is_ready())
+            .map(|(id, _)| *id)
+            .collect();
+        for track_id in ready {
+            self.complete_take(track_id);
+        }
+    }
+
+    /// Registers a ready take's file through `register_take_sample_clip`
+    /// and places it as an ordinary sample clip -- unless the track is
+    /// gone (`app_tracks::finish_remove_track`) or no longer takes sample
+    /// clips (`change_instrument`): the audio is then still kept in the
+    /// sample library, just not placed anywhere.
+    fn complete_take(&mut self, track_id: u64) {
         let Some(take) = self.active_takes.remove(&track_id) else {
             return;
         };
-        take.capture.set_recording(false);
-        take.writer.stop_and_join();
+        let error = take.writer.error();
+        self.syncing_takes.push(SyncingTake {
+            writer: take.writer.clone(),
+            error_reported: error.is_some(),
+        });
         let frames = take.writer.frames_written();
         let path = take.writer.path().to_path_buf();
+        let track_idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == track_id && t.kind.supports_sample_clips());
+        if let Some(error) = &error {
+            self.status_message = Some(take_error_message(&self.track_name_of(track_id), error));
+        }
         if frames == 0 {
             let _ = std::fs::remove_file(&path);
             return;
         }
-        let Some(track_idx) = self.tracks.iter().position(|t| t.id == track_id) else {
-            return;
-        };
         self.push_app_undo();
         // The writer already folded this file's overview live, block by
         // block, as it wrote -- register it with that overview directly
@@ -546,6 +623,9 @@ impl SlimphonicApp {
             }
         });
         let sample_id = self.register_take_sample_clip(&path, overview);
+        let Some(track_idx) = track_idx else {
+            return;
+        };
         let total_length_beats =
             take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm);
         let visible_length_beats = (total_length_beats - take.trim_start_beats).max(0.01);
@@ -562,13 +642,59 @@ impl SlimphonicApp {
                 },
             });
         }
-        self.status_message = Some(format!(
-            "Recording finished: {} ({}ch, {frames} frames)",
-            path.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default(),
-            take.writer.channels(),
-        ));
+        if error.is_none() {
+            self.status_message = Some(format!(
+                "Recording finished: {} ({}ch, {frames} frames)",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                take.writer.channels(),
+            ));
+        }
+    }
+
+    /// Drops placed takes whose `fsync` is done, reporting one that failed.
+    fn reap_synced_takes(&mut self) {
+        let mut message = None;
+        self.syncing_takes.retain(|take| {
+            if !take.writer.is_finished() {
+                return true;
+            }
+            take.writer.join();
+            if !take.error_reported {
+                if let Some(error) = take.writer.error() {
+                    message = Some(format!("Recording: {error}"));
+                }
+            }
+            false
+        });
+        if message.is_some() {
+            self.status_message = message;
+        }
+    }
+
+    /// Shutdown: ends every take and waits until its file is on disk, the
+    /// one place a GUI-side caller waits on a writer. Nothing is placed:
+    /// the app is closing.
+    pub(crate) fn finish_takes_for_exit(&mut self) {
+        for take in self.active_takes.values() {
+            take.capture.set_recording(false);
+            take.writer.request_stop();
+        }
+        for (_, take) in self.active_takes.drain() {
+            take.writer.join();
+        }
+        for take in self.syncing_takes.drain(..) {
+            take.writer.join();
+        }
+    }
+
+    fn track_name_of(&self, track_id: u64) -> String {
+        self.tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "a removed track".to_string())
     }
 }
 
@@ -794,5 +920,222 @@ mod tests {
         assert_eq!(channel_name_suffix("In 3"), "3");
         assert_eq!(channel_name_suffix("L"), "L");
         assert_eq!(channel_name_suffix("L+R"), "L+R");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod take_tests {
+    use super::*;
+    use crate::take_writer::tests::{wait_for, ScriptedSink};
+    use eframe::egui;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    /// A capture with a real take ring and nothing behind it: the test
+    /// pushes what the input "hears".
+    pub(crate) struct FakeCapture {
+        pub(crate) take: rt_handoff::SpscRing,
+        pub(crate) recording: AtomicBool,
+        pub(crate) alive: AtomicBool,
+    }
+    impl FakeCapture {
+        pub(crate) fn new() -> Arc<Self> {
+            Arc::new(Self {
+                take: rt_handoff::SpscRing::new(1 << 16),
+                recording: AtomicBool::new(false),
+                alive: AtomicBool::new(true),
+            })
+        }
+    }
+    impl InputCapture for FakeCapture {
+        fn pop_monitor_stereo(&self, _out: &mut [f32]) -> usize {
+            0
+        }
+        fn pop_take(&self, out: &mut [f32]) -> usize {
+            self.take.pop(out)
+        }
+        fn clear_take(&self) {
+            self.take.discard(self.take.queued());
+        }
+        fn set_recording(&self, recording: bool) {
+            self.recording.store(recording, Ordering::Relaxed);
+        }
+        fn peak(&self) -> f32 {
+            0.0
+        }
+        fn latency_frames(&self) -> u32 {
+            0
+        }
+        fn underruns(&self) -> u32 {
+            0
+        }
+        fn is_alive(&self) -> bool {
+            self.alive.load(Ordering::Relaxed)
+        }
+    }
+
+    /// An app with one armed (Armed-for-play) mono Recording track named
+    /// after `tag`, so parallel tests' take files never meet.
+    pub(crate) fn app_with_armed_track(tag: &str) -> (SlimphonicApp, usize) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        app.tracks[idx].name = format!("TakeTest {tag} {}", std::process::id());
+        app.tracks[idx].audio_input = Some(AudioInputBinding {
+            source_id: "fake".to_string(),
+            source_channels: 1,
+            channels: InputChannels::Mono(0),
+            display_name: "Fake".to_string(),
+            arm: ArmState::ArmedForPlay,
+        });
+        (app, idx)
+    }
+
+    /// Runs `update_recording` until no take is active (at most 5 s).
+    pub(crate) fn update_until_no_take(app: &mut SlimphonicApp) {
+        for _ in 0..2500 {
+            app.update_recording();
+            if app.active_takes.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the take never completed");
+    }
+
+    fn insert_take(
+        app: &mut SlimphonicApp,
+        idx: usize,
+        capture: Arc<FakeCapture>,
+        sink: ScriptedSink,
+    ) {
+        capture.set_recording(true);
+        let writer = TakeWriter::start_with_sink(
+            capture.clone(),
+            std::env::temp_dir().join(format!("never-created-{}.wav", app.tracks[idx].id)),
+            1,
+            Box::new(sink),
+        )
+        .unwrap();
+        app.active_takes.insert(
+            app.tracks[idx].id,
+            ActiveTake {
+                writer,
+                capture,
+                start_beat: 4.0,
+                trim_start_beats: 0.0,
+                sample_rate: 48_000,
+                stopping: false,
+            },
+        );
+    }
+
+    fn pinned_length(instance: &SampleClipInstance) -> f32 {
+        match instance.placement.length {
+            crate::clip_placement::PlacementLength::Pinned(v) => v,
+            crate::clip_placement::PlacementLength::FollowsClip => panic!("a take is pinned"),
+        }
+    }
+
+    /// A full disk mid-take: the take stops at once while the transport
+    /// keeps playing, what was written is placed, the status bar says
+    /// why, and the track doesn't retry every frame.
+    #[test]
+    fn a_failed_write_stops_the_take_places_what_was_recorded_and_says_why() {
+        let (mut app, idx) = app_with_armed_track("fail");
+        app.playing = true;
+        let capture = FakeCapture::new();
+        capture.take.push(&[0.5; 6000]);
+        let sink = ScriptedSink {
+            written: Arc::new(Mutex::new(Vec::new())),
+            capacity: 4096,
+            sync_gate: None,
+        };
+        insert_take(&mut app, idx, capture.clone(), sink);
+        update_until_no_take(&mut app);
+
+        assert!(
+            !capture.recording.load(Ordering::Relaxed),
+            "the capture stopped feeding the take"
+        );
+        let message = app.status_message.clone().unwrap_or_default();
+        assert!(
+            message.contains("stopped") && message.contains("No space left"),
+            "{message}"
+        );
+        let placed = &app.tracks[idx].sample_instances;
+        assert_eq!(placed.len(), 1, "what was recorded is placed");
+        assert_eq!(placed[0].placement.start_beat, 4.0);
+        let expected = take_writer::frames_to_beats(4096, 48_000, app.tempo_bpm);
+        assert!((pinned_length(&placed[0]) - expected).abs() < 1e-4);
+
+        // Still playing and armed: no new take until the track stops
+        // wanting one, so no stream of empty files and failures.
+        app.update_recording();
+        assert!(app.active_takes.is_empty());
+        app.playing = false;
+        app.update_recording();
+        assert!(app.takes_held_off.is_empty());
+    }
+
+    /// Stopping places the take as soon as its data is written; a slow
+    /// `fsync` runs on after that without holding the GUI.
+    #[test]
+    fn a_stopped_take_is_placed_while_its_fsync_still_runs() {
+        let (mut app, idx) = app_with_armed_track("sync");
+        app.playing = true;
+        let capture = FakeCapture::new();
+        capture.take.push(&[0.5; 1000]);
+        let (release, gate) = std::sync::mpsc::channel();
+        let sink = ScriptedSink {
+            written: Arc::new(Mutex::new(Vec::new())),
+            capacity: usize::MAX,
+            sync_gate: Some(gate),
+        };
+        insert_take(&mut app, idx, capture, sink);
+        let writer = app.active_takes.values().next().unwrap().writer.clone();
+        assert!(wait_for(|| writer.frames_written() == 1000));
+        app.playing = false;
+        update_until_no_take(&mut app);
+        assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+        assert_eq!(app.syncing_takes.len(), 1, "the fsync is still running");
+        release.send(()).unwrap();
+        assert!(wait_for(|| writer.is_finished()));
+        app.update_recording();
+        assert!(app.syncing_takes.is_empty());
+    }
+
+    /// Audio left in the take ring from before (a block in flight when
+    /// the last take stopped) never lands at the front of the next take.
+    #[test]
+    fn a_new_take_starts_without_leftover_audio() {
+        let (mut app, idx) = app_with_armed_track("leftover");
+        let capture = FakeCapture::new();
+        app.tracks[idx].track.set_input(Some(capture.clone()));
+        capture.take.push(&[9.0; 480]);
+        app.playing = true;
+        app.update_recording();
+        assert_eq!(app.active_takes.len(), 1, "the take started");
+        assert!(capture.recording.load(Ordering::Relaxed));
+        capture.take.push(&[0.5; 960]);
+        let writer = app.active_takes.values().next().unwrap().writer.clone();
+        assert!(wait_for(|| writer.frames_written() == 960));
+        app.playing = false;
+        update_until_no_take(&mut app);
+        app.finish_takes_for_exit();
+
+        let path = writer.path().to_path_buf();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let samples: Vec<f32> = bytes[wav_writer::WAV_HEADER_LEN as usize..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(samples.len(), 960);
+        assert!(
+            samples.iter().all(|&s| s == 0.5),
+            "no leftover audio in the take"
+        );
     }
 }

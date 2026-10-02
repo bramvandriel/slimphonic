@@ -1053,6 +1053,13 @@ struct SlimphonicApp {
     /// One entry per track currently recording a take -- see
     /// `app_inputs::update_recording`/`take_writer.rs`.
     active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
+    /// Placed takes whose writer is still `fsync`ing (`app_inputs::
+    /// SyncingTake`).
+    syncing_takes: Vec<app_inputs::SyncingTake>,
+    /// Tracks whose take a failure ended (a failed write, a dead
+    /// capture): no new take starts there until the track stops wanting
+    /// one (Stop, disarm), or every frame would retry and fail again.
+    takes_held_off: std::collections::HashSet<u64>,
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
     left_tab_prev: ui::LeftTab,
@@ -1263,6 +1270,8 @@ impl SlimphonicApp {
             input_sources_rx: None,
             pending_feedback_confirm: None,
             active_takes: std::collections::HashMap::new(),
+            syncing_takes: Vec::new(),
+            takes_held_off: std::collections::HashSet::new(),
             status_message: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
@@ -1870,6 +1879,7 @@ impl eframe::App for SlimphonicApp {
         if let Some(audio) = &self.audio {
             audio.stop();
         }
+        self.finish_takes_for_exit();
         self.graceful_shutdown_plugins();
         if self.smoke.is_some() {
             eprintln!("[smoke] shutdown done");

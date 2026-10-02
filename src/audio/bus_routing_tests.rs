@@ -842,6 +842,7 @@ impl crate::audio_input::InputCapture for ToneCapture {
     fn pop_take(&self, _out: &mut [f32]) -> usize {
         0
     }
+    fn clear_take(&self) {}
     fn set_recording(&self, _recording: bool) {}
     fn peak(&self) -> f32 {
         self.level

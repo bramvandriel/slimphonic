@@ -41,8 +41,8 @@ const BLOCK_FRAMES: usize = 480;
 const MONITOR_RING_SECONDS: usize = 2;
 /// Take ring headroom: generous, since a disk stall on the writer thread
 /// must not lose audio (`take_writer.rs` drains it, not the audio
-/// thread).
-const TAKE_RING_SECONDS: usize = 10;
+/// thread). 20 s of mono 48 kHz is 3.8 MB per connected input.
+const TAKE_RING_SECONDS: usize = 20;
 /// The most monitor audio allowed to queue ahead of a pop, in frames
 /// (~40 ms at 48 kHz). Anything older is dropped on the next pop: a track
 /// that wasn't drained for a while (muted tracks skip their pops, and
@@ -385,6 +385,10 @@ impl InputCapture for PulseInputCapture {
 
     fn pop_take(&self, out: &mut [f32]) -> usize {
         self.shared.take.pop(out)
+    }
+
+    fn clear_take(&self) {
+        self.shared.take.discard(self.shared.take.queued());
     }
 
     fn set_recording(&self, recording: bool) {
