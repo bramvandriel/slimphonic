@@ -468,7 +468,7 @@ impl SlimphonicApp {
     /// Drops a WAV onto a track: feeds it to the loaded instrument via
     /// `clap.state` if it accepts one, or loads a fresh Sampler into an
     /// empty Instrument track. Any other instrument is left alone with a
-    /// message (this used to silently swap a synth for a Sampler). Only an
+    /// message, never silently swapped for a Sampler. Only an
     /// Instrument track: a Bus or Sample track's empty slot is deliberate,
     /// and dropping content must never change a track's kind.
     /// Auditions `path` through the Browser's preview voice: from the

@@ -9,11 +9,10 @@
 //! Whenever an active band's frequency crosses roughly a quarter of the
 //! session rate the whole cascade runs at 2x (`oversample.rs`); the
 //! added latency is reported via `clap.latency` and `request_restart`
-//! asks the host to re-query. Minimum-phase IIR only: the Linear Phase
-//! FFT path that used to sit beside it (git history, `linear_phase.rs`)
-//! was dropped -- at the 512-2048-tap impulse lengths it could afford it
-//! resolved low bands worse than the biquads, for 5-40 ms of latency
-//! and pre-ringing. Every parameter is a plain atomic read fresh each
+//! asks the host to re-query. Minimum-phase IIR only, no linear-phase
+//! FFT mode: at the 512-2048-tap impulse lengths one could afford, it
+//! resolves low bands worse than the biquads, for 5-40 ms of latency and
+//! pre-ringing. Every parameter is a plain atomic read fresh each
 //! block; nothing allocates on the audio thread.
 //!
 //! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch

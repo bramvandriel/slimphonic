@@ -32,7 +32,7 @@ const PANE_ROUNDING: f32 = 2.0;
 /// faint seam of the plate's own color leaks through a merely-flush
 /// edge, for roughly this many physical pixels. The fill must overlap
 /// the plate by at least this much, converted to *logical points* via
-/// `pixels_per_point` (`styled_pane`'s own `PANE_FILL_OVERLAP` local),
+/// `pixels_per_point` (`styled_pane`'s own `overlap` local),
 /// not a fixed logical-point constant: at 1x scaling one physical pixel
 /// is one point, but on a HiDPI display a fixed 1.0-point overlap is
 /// several physical pixels wider than the seam it's covering, cutting
@@ -66,7 +66,7 @@ mod pill_height_tests {
 /// The shared box for a dedicated plugin panel: the pane's own flat fill
 /// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on
 /// top of a full accent-colored "backing plate". The fill is bigger than
-/// the plate on every side (`PANE_FILL_OVERLAP`) except the left, where
+/// the plate on every side (by `AA_FEATHER_PHYSICAL_PIXELS`) except the left, where
 /// it's inset by `PANE_ACCENT_EDGE_WIDTH` (less that same overlap) so a
 /// rounded accent strip — corners included — shows down that side only;
 /// everywhere else the fill fully swallows the plate, seam included. Both

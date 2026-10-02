@@ -351,14 +351,10 @@ fn derive_worker(shared: Arc<DeriveShared>) {
 /// One bucketed event within a block, kept in event-order alongside its
 /// own sample offset (`AudioState::segments`) so the block renders
 /// in offset-aligned segments: a note starts or stops at its exact
-/// sample. Was a `plugin_process`-local enum; moved to module scope so
-/// `segments` -- previously a local `Vec` rebuilt every block -- can
-/// live on `AudioState` instead and be `clear()`-ed rather than
-/// reallocated (an adversarial performance review flagged this file's
-/// own per-block `Vec::new()`s).
+/// sample. At module scope so `segments` can live on `AudioState` and be
+/// drained rather than reallocated every block.
 enum Pending {
-    // The note's normalized velocity, carried to the voice's gain (this
-    // used to be discarded).
+    // The note's normalized velocity, carried to the voice's gain.
     NoteOn {
         key: u8,
         note_id: i64,

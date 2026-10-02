@@ -11,8 +11,8 @@ set -euo pipefail
 # host already does from plugins/slimphonic_*/ directly.
 #
 # Symlinked, not copied: rebuilding a plugin after an edit (each
-# plugin's own documented "cargo build --release && cp .../libX.so
-# X.clap" rebuild command) is picked up by every CLAP host
+# plugin's own documented "cargo build --release", then copy to
+# X.clap.tmp and mv over X.clap) is picked up by every CLAP host
 # automatically from then on, with no need to re-run this script.
 #
 # This *does* rebuild + overwrite the committed X.clap binary in each

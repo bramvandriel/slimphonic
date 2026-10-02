@@ -554,7 +554,7 @@ impl AudioState {
             .store(self.sample_rate, Ordering::Relaxed);
         shared.capture.frames_captured.store(0, Ordering::Relaxed);
         self.owed_silence = 0;
-        // Reset per take: an old overrun used to stay displayed forever.
+        // Reset per take, so an old take's overrun isn't shown for this one.
         shared.capture.overrun_count.store(0, Ordering::Relaxed);
         shared.capture.start_count.fetch_add(1, Ordering::Release);
     }

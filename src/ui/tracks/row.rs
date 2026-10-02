@@ -1466,7 +1466,7 @@ pub(super) fn draw_row_drop_targets(
                 egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
             );
             // The dragged clip's exact landing spot, computed
-            // as `move_midi_clip` will on release.
+            // as `app_clips::move_placed_clip` will on release.
             if let Some(len) = row.dragging_clip_len {
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;

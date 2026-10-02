@@ -8,10 +8,8 @@
 //! `read_smf` is lenient by design for *malformed* input too, not just
 //! unsupported features: a truncated or corrupted track stops cleanly
 //! and reports what happened via `LoadWarnings` rather than either
-//! panicking (this file's own per-event parsing used to index the raw
-//! byte slice directly, with no bounds check before most reads) or
-//! silently dropping the rest of the file with no indication anything
-//! was wrong. See `plans/20260924.UntrustedInputHardening.md`.
+//! panicking (every read goes through a bounds-checked `Cursor`) or
+//! silently dropping the rest of the file. See `plans/20260924.UntrustedInputHardening.md`.
 
 use crate::load_safety::LoadWarnings;
 use std::io;

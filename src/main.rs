@@ -1377,9 +1377,7 @@ pub(crate) const MAX_NAME_CHARS: usize = 64;
 /// automation clip, or a sample file: anything printable goes (spaces,
 /// digits, punctuation, any script), as long as it isn't blank, holds no
 /// control characters and fits `MAX_NAME_CHARS`. The one rule every
-/// rename goes through; callers `trim()` first. (Track names used to
-/// demand letters and digits only, which silently threw away any name
-/// with a space in it.)
+/// rename goes through; callers `trim()` first.
 pub(crate) fn is_reasonable_name(name: &str) -> bool {
     !name.trim().is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
@@ -1760,13 +1758,9 @@ impl eframe::App for SlimphonicApp {
         // while it's still valid: on the exact frame the button is
         // released, a Drum Kit pad's own cross-window drop resolution
         // (`drumkit_ui::AppDrag::released`) reads it to know a drop just
-        // landed. The unconditional clear below used to run *before*
-        // this call, wiping `self.dragging` on that same release frame
-        // before the Drum Kit ever got to see it -- every hover/lighting-
-        // up frame leading up to the drop worked fine regardless, since
-        // none of that depends on this ordering, which is why only the
-        // final drop itself silently did nothing. Now a plain catch-all
-        // for anything neither `draw_central_panel` (same-window drops,
+        // landed, so the unconditional clear below must run after it (run
+        // first, it wipes the drop before the Drum Kit sees it). It is a
+        // catch-all for anything neither `draw_central_panel` (same-window drops,
         // already resolved by the time it returns) nor `draw_instrument_
         // windows` (clears it itself via `any_drumkit_drag_resolved`
         // when it resolves one) claimed.

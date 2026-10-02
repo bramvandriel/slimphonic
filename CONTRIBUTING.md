@@ -43,10 +43,12 @@ Formatting is `rustfmt` with `max_width = 100` (`rustfmt.toml`); run
 
 Each plugin under `plugins/` is its own Cargo project and its built
 `.clap` binary is committed. After editing one, rebuild it as its
-`src/lib.rs` header says (`cargo build --release` then copy the `.so` to
-the `.clap` name), or run `tools/install_clap_plugins.sh` to rebuild
-them all. The host-side tests in `src/clap_host.rs` load the committed
-binaries, so commit the rebuilt binary together with its source.
+`src/lib.rs` header says (`cargo build --release`, copy the `.so` to
+`X.clap.tmp`, then `mv` it over `X.clap`; never `cp` straight onto the
+`.clap`, which crashes a running host that has it loaded), or run
+`tools/install_clap_plugins.sh` to rebuild them all. The host-side tests
+in `src/clap_host/bundled_plugin_tests.rs` load the committed binaries,
+so commit the rebuilt binary together with its source.
 
 ## Conventions
 

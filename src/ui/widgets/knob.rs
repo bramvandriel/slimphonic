@@ -2035,7 +2035,7 @@ mod width_ballooning_regression_probe {
         })
     }
 
-    /// `labeled_knob_control` used to center inside an unbounded frame,
+    /// `labeled_knob_control_sized` used to center inside an unbounded frame,
     /// so egui's placer reported the container's full width and stretched
     /// TriadicSynth's content-sized Osc cards and window. Fixed by
     /// reserving an explicit column first.
@@ -2069,7 +2069,7 @@ mod width_ballooning_regression_probe {
 /// `Ui`: the knob is added before its label so the label lands above
 /// it. Cross-axis `Align::Center` so a varying-width label sits centered,
 /// bounded via `allocate_ui_with_layout` since an unbounded centering
-/// frame ballooned to the full window (see `labeled_knob_control`).
+/// frame ballooned to the full window (see `knob_column`).
 /// `centered`: `true` for the bipolar knobs (Pan, Step/Coarse, Fine) —
 /// the bipolar knob primitive (`pan_knob_control_ui`), empty exactly at
 /// their own default (each is symmetric around 0) and growing outward

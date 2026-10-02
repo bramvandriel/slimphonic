@@ -1,6 +1,5 @@
-//! The plumbing every bundled Rust CLAP plugin used to carry its own copy
-//! of. `clap_abi` stays the raw ABI; this crate is the thin, plugin-side
-//! layer on top of it:
+//! The plumbing every bundled Rust CLAP plugin shares. `clap_abi` stays
+//! the raw ABI; this crate is the thin, plugin-side layer on top of it:
 //!
 //! - [`write_c_string`] and the stream helpers ([`stream_write_all`],
 //!   [`stream_read_exact`]);

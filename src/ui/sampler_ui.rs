@@ -295,7 +295,7 @@ pub(crate) fn draw_sampler_panel(
 }
 
 /// A labeled knob whose column is as wide as the label or the knob,
-/// unlike `labeled_knob_control`'s knob-bound column. Safe here because
+/// unlike `labeled_knob_control_sized`'s fixed-width column. Safe here because
 /// it always sits in a width-bounded row. Always the bipolar/centered
 /// arc (`pan_knob_ui`), not a flag: its only two callers are Coarse/
 /// Fine Tune, both symmetric around a 0 = "no tuning" default the same

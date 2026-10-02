@@ -28,7 +28,7 @@ drifts further right/center as the window is resized, and the
 surrounding pane balloons to fill the row.
 
 **Where this bit us:**
-- `triwave_ui`'s Osc cards, using the generic ADSR knob helper with a
+- `triadic_synth_ui`'s Osc cards, using the generic ADSR knob helper with a
   bare `ui.with_layout(Align::Center, ...)` — screenshots showed
   "Step"/"Fine" labels wrapping ("Ste"/"p") because the frame was far
   wider than intended, not because of an unrelated wrapping bug.
@@ -152,7 +152,7 @@ seems like something for debug to me, remove."* It's not a stray debug
 flag to strip out — it's a real signal that two widgets in the frame
 share an id, and the actual fix is giving the probe pass its own salt.
 
-**`triwave_ui.rs` already had the right convention** —
+**`triadic_synth_ui.rs` already had the right convention** —
 `HEIGHT_PROBE_SALT`/`WIDTH_PROBE_SALT` constants added to the panel's
 own `salt` before every probe call — but `delay_ui.rs`'s own Character-
 height probe was written without it, reusing the bare `salt`, which is
@@ -216,7 +216,7 @@ because the control then holds the knob's own last write.
 
 ## 5. Sizing a panel/window from its own real layout
 
-Two related patterns, both established by `triwave_ui.rs` first and
+Two related patterns, both established by `triadic_synth_ui.rs` first and
 reused since:
 
 **A. Height/width-matching between panes** (e.g. "make the Output pane
@@ -228,7 +228,7 @@ drift the moment the reference pane's own content changes. If a real
 draw and a probe need to share the exact same content function (not
 just the same size), extract that content into its own `_contents`
 function so both call sites run identically instead of risking two
-copies drifting apart (`triwave_ui`'s `unison_contents`/`envelope_
+copies drifting apart (`triadic_synth_ui`'s `unison_contents`/`envelope_
 contents`, `delay_ui`'s `character_contents`).
 
 **B. Sizing the wrapper window itself**: don't hand-type a window size
@@ -248,7 +248,7 @@ the panel's own knobs were tuned narrower). Instead:
    the result in a `static OnceLock`, since the layout only depends on
    which named controls exist, not their values.
 3. Add a small safety margin (`MEASURED_SIZE_SAFETY_MARGIN`, `4.0px` in
-   both `triwave_ui` and `delay_ui`) — egui's layout has a little
+   both `triadic_synth_ui` and `delay_ui`) — egui's layout has a little
    float-rounding slack frame to frame, and a window sized to the
    *exact* measured content can come up a fraction of a pixel short
    later and trigger `ScrollArea::both()`'s own scrollbars.
@@ -284,14 +284,14 @@ the panel's own knobs were tuned narrower). Instead:
 - **`Layout::bottom_up` measurably over-reports its own height** in
   this egui version — confirmed via a headless probe: a 20px budget
   came back reporting 30px used, a 48px budget came back as 58px (a
-  fixed ~10px overshoot). This is what made `triwave_ui`'s Mod/Envelope
+  fixed ~10px overshoot). This is what made `triadic_synth_ui`'s Mod/Envelope
   panes grow taller than the Osc card they were meant to match. Don't
   use `bottom_up` to bottom-align a single child; use `push_to_floor`
   (`ui/widgets/`) instead — a plain `ui.add_space(gap)` ahead of an
   ordinary top-down child, which only ever reports space actually used.
 - **`bottom_up` flips add order.** If you do need it, the *last* thing
   added ends up visually lowest — write child rows in reverse of how
-  you want them to read top-to-bottom (`triwave_ui::draw_osc_card`'s
+  you want them to read top-to-bottom (`triadic_synth_ui::draw_osc_card`'s
   own comment on this).
 - **Child `Ui`s inherit the parent's `Style` (including
   `spacing_mut().item_spacing`)** at the point `new_child`/`allocate_ui_
@@ -425,7 +425,7 @@ functionality, and then start building") and the saved memory rule
 extract, don't reimplement":
 
 - Before writing a new panel (a new plugin's GUI, a new effect), grep
-  the panel it's visually modeled after (usually `triwave_ui.rs`, the
+  the panel it's visually modeled after (usually `triadic_synth_ui.rs`, the
   most mature one) and `ui/widgets/` for anything already built —
   `styled_pane`, `pill_button`/`pill_row`, `knob_ui`/`labeled_knob_
   control_sized`, `push_to_floor`, `KnobSize`/`KnobFormat`. Don't
@@ -436,7 +436,7 @@ extract, don't reimplement":
   trigger to **extract it into `widgets/`** (as `pub(crate)`), not
   copy-paste it. This happened concretely: `styled_pane`/`pill_button`/
   `pill_row`/`right_aligned_knob`/`push_to_floor` and their spacing
-  constants were pulled out of `triwave_ui.rs` into `widgets/`
+  constants were pulled out of `triadic_synth_ui.rs` into `widgets/`
   specifically so `delay_ui.rs` could reuse them instead of duplicating.
 - Same principle one level up: a genuinely reusable *DSP* building
   block (not just UI) gets its own small crate under `crates/`, not a
@@ -559,7 +559,7 @@ extract, don't reimplement":
 
 ## 10. Quick checklist for a new plugin's dedicated GUI panel
 
-1. Grep the most similar existing panel (usually `triwave_ui.rs`) and
+1. Grep the most similar existing panel (usually `triadic_synth_ui.rs`) and
    `ui/widgets/` first — reuse `styled_pane`, `pill_row`, `knob_ui`/
    `labeled_knob_control_sized`, `KnobSize`/`KnobFormat` rather than
    reinventing them.

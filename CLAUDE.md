@@ -61,7 +61,8 @@ instead of SDK crates) exist specifically to keep that true.
   - **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
     `host_ext`, `scan`, `events`, `plugin_core`, `library`, `params`,
     `effect`, `instrument`, `main_thread`, `gui`) — the primary format;
-    every bundled instrument (Sampler, TriadicSynth) is itself an ordinary CLAP plugin, not
+    every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
+    is itself an ordinary CLAP plugin, not
     special-cased Rust DSP. Implements notes, per-parameter automation,
     raw MIDI CC/pitch-bend passthrough, `clap.gui` (embedded via
     `embedded_gui.rs`'s own X11 companion window, reparented into the
@@ -652,12 +653,14 @@ table and whatever extensions are its own.
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
-`gate_ui.rs`, `limiter_ui.rs`, `parametric_eq_ui.rs`, `recorder_ui.rs`,
-`reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
+`gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs`, `parametric_eq_ui.rs`,
+`recorder_ui.rs`, `reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
 `triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
-id from `effects_ui.rs`'s `is_gate`/`is_compressor`/... branches (a
-hosted third-party plugin, or `slimphonic_portable_gain`, falls back to
-a generic slider panel instead of getting one of these). Plus
+id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
+and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
+or `slimphonic_portable_gain`, falls back to a generic slider panel
+instead of getting one of these). Plus `list_click.rs` (per-item
+double-click for list rows and lanes, and the long-press rename),
 `automation_ui.rs` (the automation-lane editor, not a plugin panel)
 and `timeline.rs` (the shared waveform/timeline-view widget the
 Sampler/Recorder waveform editors and the track lanes are all built
@@ -782,7 +785,8 @@ Letters are chronological. **Done** (`plans/done/`):
   for echo density.
 - **M. VST3 review** — `crates/vst3_abi` + `vst3_host.rs` (single
   process, same-or-split controller, one stereo bus, notes and pitch
-  bend; no GUI or state persistence yet).
+  bend; no GUI or state persistence then; both shipped since, see
+  "20260920. VST3 GUI" below).
 - **N. Drum Kit** — 16 pads, choke groups, Glue/Warmth bus, SFZ/IDF
   import. One sample per pad, no velocity layers. Since 2026-10-01 the
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`

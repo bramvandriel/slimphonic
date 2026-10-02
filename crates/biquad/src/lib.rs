@@ -168,11 +168,11 @@ impl BiquadCoeffs {
         let den_im = self.a1 * im_z1 + self.a2 * im_z2;
 
         let num_mag_sq = num_re * num_re + num_im * num_im;
-        // Guards only a literal divide by zero. `f32::EPSILON` used to sit
-        // here, but that's a relative precision bound: `den_mag_sq`
-        // legitimately runs far below it for a cutoff well below Nyquist
-        // (a 60Hz low-pass at 10Hz is around 4e-9), and the clamp
-        // corrupted the gain to ~-15dB below ~100Hz.
+        // Guards only a literal divide by zero, not `f32::EPSILON`: that's
+        // a relative precision bound, and `den_mag_sq` legitimately runs
+        // far below it for a cutoff well below Nyquist (a 60Hz low-pass at
+        // 10Hz is around 4e-9); clamping there drops the gain ~15dB below
+        // ~100Hz.
         let den_mag_sq = (den_re * den_re + den_im * den_im).max(1e-24);
         10.0 * (num_mag_sq / den_mag_sq).log10()
     }

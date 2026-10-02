@@ -2405,10 +2405,10 @@ impl SlimphonicApp {
         // this frame (track index, dropped path) — applied after the
         // loop via `SlimphonicApp::load_wav_as_sampler`, the same
         // function a same-window drop onto the track's own Tracks-pane
-        // lane already goes through. Deferred for the same reason
-        // `sample_reloads_needed` below is: that call needs `&mut self`
-        // beyond `self.tracks`, which is still borrowed for the
-        // remainder of this loop.
+        // lane already goes through. Deferred, like `main.rs`'s
+        // `sample_reloads_needed`: that call needs `&mut self` beyond
+        // `self.tracks`, which is still borrowed for the remainder of
+        // this loop.
         let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
@@ -2438,7 +2438,7 @@ impl SlimphonicApp {
         if space_toggled {
             self.toggle_playback();
         }
-        // Deferred exactly like `sample_reloads_needed` below: needs
+        // Deferred like `main.rs`'s `sample_reloads_needed`: needs
         // `&mut self` beyond `self.tracks`, which the loop above still
         // had borrowed. In practice at most one editor can plausibly
         // resolve a single in-flight drag, but looping is no more
