@@ -10,7 +10,9 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use crate::app_midi::make_unique_name;
-use crate::audio_input::{self, InputCapture, InputChannels, InputPick, InputSource};
+use crate::audio_input::{
+    self, lost_ms, InputCapture, InputChannels, InputLosses, InputPick, InputSource,
+};
 #[cfg(test)]
 use crate::audio_input::{AudioInputBackend, InputSourceKind};
 use crate::take_writer::{self, TakeWriter};
@@ -31,6 +33,25 @@ pub(crate) struct ActiveTake {
     /// take on this track waits until then, so two writers never drain
     /// one ring.
     pub(crate) stopping: bool,
+    /// The capture's `InputLosses::take_lost_frames` when the take
+    /// started, so only this take's losses are reported.
+    pub(crate) lost_frames_at_start: u64,
+    /// This take's lost frames as last shown in the status bar.
+    pub(crate) lost_frames_reported: u64,
+}
+
+/// What a capture lost since `seen` (the reading last folded into the
+/// dropout counters, and which capture it was, by address), given
+/// `now` from capture `key`. A replaced capture counts from zero.
+fn input_loss_delta(
+    seen: Option<(usize, InputLosses)>,
+    key: usize,
+    now: InputLosses,
+) -> InputLosses {
+    match seen {
+        Some((seen_key, earlier)) if seen_key == key => now.since(earlier),
+        _ => now,
+    }
 }
 
 /// A placed take whose writer is still `fsync`ing its file. Kept so a
@@ -498,6 +519,8 @@ impl SlimphonicApp {
             });
             self.finish_take(track_id);
         }
+        self.collect_input_losses();
+        self.report_take_losses();
         self.complete_ready_takes();
         self.reap_synced_takes();
 
@@ -507,6 +530,50 @@ impl SlimphonicApp {
             if let Some(binding) = &mut track.audio_input {
                 binding.arm = settle_record_now(binding.arm, transport_running, take_running);
             }
+        }
+    }
+
+    /// Folds what every connected input lost since the last frame into
+    /// the engine's dropout counters (CPU popup, smoke line).
+    fn collect_input_losses(&mut self) {
+        let mut seen = std::collections::HashMap::new();
+        for track in &self.tracks {
+            let Some(capture) = track.track.input_capture() else {
+                continue;
+            };
+            let key = Arc::as_ptr(&capture) as *const () as usize;
+            let now = capture.losses();
+            let delta = input_loss_delta(self.input_losses_seen.get(&track.id).copied(), key, now);
+            if let Some(audio) = &self.audio {
+                audio.dropouts().add_input_losses(delta);
+            }
+            seen.insert(track.id, (key, now));
+        }
+        self.input_losses_seen = seen;
+    }
+
+    /// Says in the status bar, as it happens, when a running take lost
+    /// audio (its writer fell behind, the gap filled with silence).
+    fn report_take_losses(&mut self) {
+        let mut grown = None;
+        for (id, take) in self.active_takes.iter_mut() {
+            let lost = take
+                .capture
+                .losses()
+                .take_lost_frames
+                .saturating_sub(take.lost_frames_at_start);
+            if lost > take.lost_frames_reported {
+                take.lost_frames_reported = lost;
+                grown = Some((*id, lost, take.sample_rate));
+            }
+        }
+        if let Some((track_id, lost, rate)) = grown {
+            self.status_message = Some(format!(
+                "Recording: {} ms of audio lost on {} (the disk fell behind; filled with \
+                 silence, so the take stays in time)",
+                lost_ms(lost, rate),
+                self.track_name_of(track_id)
+            ));
         }
     }
 
@@ -577,6 +644,7 @@ impl SlimphonicApp {
         // No writer drains this ring now (a stopping take holds off a new
         // one until its writer is ready), so clearing it here is safe.
         capture.clear_take();
+        let lost_frames_at_start = capture.losses().take_lost_frames;
         capture.set_recording(true);
         match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
             Ok(writer) => {
@@ -590,6 +658,8 @@ impl SlimphonicApp {
                         trim_start_beats,
                         sample_rate,
                         stopping: false,
+                        lost_frames_at_start,
+                        lost_frames_reported: 0,
                     },
                 );
             }
@@ -691,8 +761,16 @@ impl SlimphonicApp {
             });
         }
         if error.is_none() {
+            let lost = if take.lost_frames_reported > 0 {
+                format!(
+                    "; {} ms lost, filled with silence",
+                    lost_ms(take.lost_frames_reported, take.sample_rate)
+                )
+            } else {
+                String::new()
+            };
             self.status_message = Some(format!(
-                "Recording finished: {} ({}ch, {frames} frames)",
+                "Recording finished: {} ({}ch, {frames} frames{lost})",
                 path.file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default(),
@@ -1045,8 +1123,9 @@ pub(crate) mod take_tests {
         fn sample_rate(&self) -> u32 {
             self.rate
         }
-        fn underruns(&self) -> u32 {
-            0
+        fn discard_monitor(&self) {}
+        fn losses(&self) -> crate::audio_input::InputLosses {
+            Default::default()
         }
         fn is_alive(&self) -> bool {
             self.alive.load(Ordering::Relaxed)
@@ -1104,6 +1183,8 @@ pub(crate) mod take_tests {
                 trim_start_beats: 0.0,
                 sample_rate: 48_000,
                 stopping: false,
+                lost_frames_at_start: 0,
+                lost_frames_reported: 0,
             },
         );
     }
@@ -1284,6 +1365,109 @@ pub(crate) mod take_tests {
         assert_eq!(
             u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
             96_000
+        );
+    }
+
+    /// A writer that falls behind until the take ring overflows: the
+    /// status bar says how much was lost on which track while the take
+    /// runs, the take keeps its full length with silence where the audio
+    /// was lost, and the finish message repeats the loss.
+    #[test]
+    fn audio_lost_mid_take_is_reported_and_the_take_keeps_its_length() {
+        use crate::audio_input::{CaptureCore, ProducerState};
+        const BLOCK: usize = 480;
+        let (mut app, idx) = app_with_armed_track("loss");
+        app.playing = true;
+        let pick = InputChannels::Mono(0);
+        // Room for 4 blocks.
+        let core = Arc::new(CaptureCore::with_ring_samples(
+            pick,
+            48_000,
+            1 << 14,
+            BLOCK * 4 + 1,
+        ));
+        let mut state = ProducerState::new(pick, BLOCK);
+        core.set_recording(true);
+        // 6 blocks before the writer drains anything: 2 don't fit.
+        for _ in 0..6 {
+            core.produce(&[0.5; BLOCK], 1, &mut state);
+        }
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let sink = ScriptedSink {
+            written: written.clone(),
+            capacity: usize::MAX,
+            sync_gate: None,
+        };
+        let writer = TakeWriter::start_with_sink(
+            core.clone(),
+            std::env::temp_dir().join("never-created-loss.wav"),
+            1,
+            Box::new(sink),
+        )
+        .unwrap();
+        app.active_takes.insert(
+            app.tracks[idx].id,
+            ActiveTake {
+                writer: writer.clone(),
+                capture: core.clone(),
+                start_beat: 0.0,
+                trim_start_beats: 0.0,
+                sample_rate: 48_000,
+                stopping: false,
+                lost_frames_at_start: 0,
+                lost_frames_reported: 0,
+            },
+        );
+        app.update_recording();
+        let message = app.status_message.clone().unwrap_or_default();
+        let name = app.tracks[idx].name.clone();
+        assert!(
+            message.contains("20 ms of audio lost on") && message.contains(&name),
+            "{message}"
+        );
+
+        // The writer catches up on the 4 blocks that fit; the next block
+        // brings the owed silence along, then one more arrives normally.
+        for (before, after) in [(4, 7), (7, 8)] {
+            assert!(wait_for(
+                || writer.frames_written() as usize == BLOCK * before
+            ));
+            core.produce(&[0.5; BLOCK], 1, &mut state);
+            assert!(wait_for(
+                || writer.frames_written() as usize == BLOCK * after
+            ));
+        }
+        app.playing = false;
+        update_until_no_take(&mut app);
+        let message = app.status_message.clone().unwrap_or_default();
+        assert!(
+            message.contains("20 ms lost, filled with silence"),
+            "{message}"
+        );
+        let expected = take_writer::frames_to_beats((BLOCK * 8) as u64, 48_000, app.tempo_bpm);
+        assert!((pinned_length(&app.tracks[idx].sample_instances[0]) - expected).abs() < 1e-4);
+        let written = written.lock().unwrap();
+        assert!(written[..BLOCK * 4].iter().all(|&s| s == 0.5));
+        assert!(written[BLOCK * 4..BLOCK * 6].iter().all(|&s| s == 0.0));
+        assert!(written[BLOCK * 6..].iter().all(|&s| s == 0.5));
+    }
+
+    /// The dropout counters get each capture's growth once; a replaced
+    /// capture counts from zero.
+    #[test]
+    fn input_loss_delta_counts_growth_and_restarts_for_a_new_capture() {
+        let reading = |starved| InputLosses {
+            monitor_starved: starved,
+            ..Default::default()
+        };
+        assert_eq!(input_loss_delta(None, 1, reading(3)), reading(3));
+        assert_eq!(
+            input_loss_delta(Some((1, reading(3))), 1, reading(5)),
+            reading(2)
+        );
+        assert_eq!(
+            input_loss_delta(Some((1, reading(3))), 2, reading(1)),
+            reading(1)
         );
     }
 

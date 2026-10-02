@@ -853,8 +853,9 @@ impl crate::audio_input::InputCapture for ToneCapture {
     fn latency_frames(&self) -> u32 {
         0
     }
-    fn underruns(&self) -> u32 {
-        0
+    fn discard_monitor(&self) {}
+    fn losses(&self) -> crate::audio_input::InputLosses {
+        Default::default()
     }
     fn is_alive(&self) -> bool {
         true
@@ -1641,6 +1642,82 @@ fn dropout_total_leaves_out_stream_errors_and_breakdown_lists_non_zero_ones() {
     );
     counters.reset();
     assert_eq!(dropout_breakdown(&counters.snapshot()), "");
+}
+
+/// An input's losses land on their own counters and count as dropouts.
+#[test]
+fn input_losses_add_to_their_own_dropout_counters() {
+    let counters = DropoutCounters::default();
+    counters.add_input_losses(crate::audio_input::InputLosses {
+        take_lost_frames: 960,
+        take_loss_blocks: 2,
+        monitor_overflows: 1,
+        monitor_starved: 3,
+    });
+    let snapshot = counters.snapshot();
+    assert_eq!(
+        dropout_breakdown(&snapshot),
+        "take_audio_lost=2 monitor_overflows=1 monitor_starved=3"
+    );
+    assert_eq!(dropout_total(&snapshot), 6);
+}
+
+/// The input monitor path on the audio thread: a muted track's monitor
+/// is drained (so it neither overflows nor counts), an unmuted one that
+/// runs dry counts a starved block, and neither allocates or frees.
+#[test]
+fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_allocates() {
+    use crate::audio_input::{CaptureCore, InputCapture, InputChannels, ProducerState};
+    let pick = InputChannels::Mono(0);
+    let live = Arc::new(CaptureCore::new(pick, 48_000));
+    let muted = Arc::new(CaptureCore::new(pick, 48_000));
+    let live_track = TrackHandle::new(1);
+    live_track.set_input_gain(100.0);
+    live_track.set_routes_to_master(true);
+    live_track.set_input(Some(live.clone()));
+    let muted_track = TrackHandle::new(2);
+    muted_track.set_routes_to_master(true);
+    muted_track.set_muted(true);
+    muted_track.set_input(Some(muted.clone()));
+    let harness = MixHarness::new(vec![live_track, muted_track]);
+    let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
+    let block_frames = crate::effects::MAX_BLOCK_FRAMES;
+    let mut state = ProducerState::new(pick, block_frames);
+    let input = vec![0.25; block_frames];
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+
+    live.produce(&input, 1, &mut state);
+    muted.produce(&input, 1, &mut state);
+    let before = counts();
+    harness.render_into(&mut scratch);
+    assert_eq!(counts(), before, "(allocations, frees) with live input");
+    assert!(
+        scratch.output.iter().any(|&s| s != 0.0),
+        "the input is heard"
+    );
+    assert_eq!(muted.losses(), Default::default());
+
+    // Nothing captured for this block: the running monitor starves once.
+    let before = counts();
+    harness.render_into(&mut scratch);
+    assert_eq!(counts(), before, "(allocations, frees) on a starved block");
+    assert_eq!(live.losses().monitor_starved, 1);
+
+    // Seconds of input on the muted track: drained every block, so its
+    // ring never fills and nothing counts.
+    for _ in 0..(48_000 * 3 / block_frames) {
+        muted.produce(&input, 1, &mut state);
+        harness.render_into(&mut scratch);
+    }
+    assert_eq!(muted.losses(), Default::default());
+    let mut rest = vec![0.0; 64];
+    assert_eq!(muted.pop_monitor_stereo(&mut rest), 0, "drained, not left");
+    harness.collect_retired();
 }
 
 #[test]

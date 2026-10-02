@@ -1859,6 +1859,14 @@ fn render_tracks(
         if track.muted.load(Ordering::Relaxed) {
             // Not processed, but a save may be waiting on its plugins.
             track.deliver_requested_params();
+            // A muted input's monitor is drained and dropped, not left to
+            // fill: a full ring would read as lost audio, and unmuting
+            // would start on stale input.
+            if let Some(input) = track.input.current() {
+                if let Some(capture) = input.as_ref() {
+                    capture.discard_monitor();
+                }
+            }
             continue;
         }
         let in_gain = load_f32(&track.input_gain_bits) / 100.0;

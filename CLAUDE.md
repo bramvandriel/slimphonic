@@ -696,12 +696,18 @@ plugin library is opened through it, bound eagerly; CLAP and VST3 never
 unload one),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_input.rs` (a Sample track's external
-input: the `AudioInputBackend`/`InputCapture` traits and the libpulse
+input: the `AudioInputBackend`/`InputCapture` traits, `CaptureCore`
+(the rings and loss counters any backend's capture thread feeds through
+`produce`: take audio that overflows the take ring is written as
+silence, so a take never shortens; whole frames only) and the libpulse
 backend — `crates/`-style DSP-adjacent code, but small
 enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
-rs`/`ui/audio_input_ui.rs`), `take_writer.rs` (the writer thread a running
+rs`/`ui/audio_input_ui.rs`, which also reconnects an input whose rate
+no longer matches the engine's), `take_writer.rs` (the writer thread a running
 take drains its capture into, through `wav_writer::WavFile` like the
-Recorder plugin, plus the pure latency/pre-zero-trim placement math), `clip_placement.rs` (the shared `Placement`/
+Recorder plugin, plus the pure latency/pre-zero-trim placement math; a
+failed write ends the take at once with its error, and the final
+`fsync` runs on that thread, never the GUI's), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll,
 automation editor and plugin editor windows share; `param_undo.rs` is
@@ -859,8 +865,8 @@ Letters are chronological. **Done** (`plans/done/`):
   Stop, latency- and pre-zero-trim-corrected. Default name "Record";
   "Record now" always starts the transport; a take never stops on a
   song loop. Desktop/application audio (a step 6 the plan documents but
-  doesn't build) is still open, as are a real live waveform while
-  recording (a level bar for now) and status-bar underrun reporting.
+  doesn't build) is still open; the live waveform and loss reporting
+  shipped since (see the JACK entry under Open).
 - **20260919.RecordingTrackSplit** — `TrackKind::Recording` split out
   from `TrackKind::Sample` into its own kind, instead of a Sample track
   that grows recording controls once an input happens to be bound. The
@@ -1175,17 +1181,29 @@ Letters are chronological. **Done** (`plans/done/`):
 
 **Open:**
 
-- **20260927. JACK and recording robustness** — decided, nothing built.
-  An audit found the recording monitor path as safe as playback, but
-  takes not sample-aligned across tracks, lost input shortening takes,
-  losses and writer failures unreported, and one full interface stream
-  per track. Decision (Bram): go all-in on the JACK API, served by
-  PipeWire (`pipewire-jack` required), for playback and recording: one
-  duplex callback behind an `AudioBackend` trait (all inputs and outputs
-  per block on one clock), replacing cpal and the libpulse capture;
-  the engine (`mix_callback` and below) stays. Steps: writer-health
-  quick wins, backend trait + JACK output, recording via JACK inputs,
-  clean-up. Windows/macOS later behind the same trait.
+- **20260927. JACK and recording robustness** — step 1 built. An audit
+  found the recording monitor path as safe as playback, but takes not
+  sample-aligned across tracks, lost input shortening takes, losses and
+  writer failures unreported, and one full interface stream per track.
+  Decision (Bram, revised 2026-10-02): JACK (served by `pipewire-jack`)
+  becomes the primary backend for playback and recording, one duplex
+  callback behind an `AudioBackend` trait, the engine (`mix_callback`
+  and below) unchanged; the cpal output + libpulse capture stays as a
+  permanent fallback when no JACK server answers, so its fixes are
+  permanent too. Built (step 1, the fallback's quick wins): writer
+  health (a failed write stops the take at once, keeps and places what
+  was written, says why; a track then waits for Stop or disarm before
+  retrying; takes finish and `fsync` off the GUI thread; a new take
+  clears leftover ring audio), reconnecting inputs after a rate change
+  (a take's header uses its capture's rate), and silence-fill with loss
+  reporting (dropout counters `take_audio_lost`/`monitor_overflows`/
+  `monitor_starved` in the CPU popup and smoke line, a status-bar line
+  during a take, the track tooltip; a muted track's monitor is drained,
+  not left to overflow). Next: the backend trait with cpal/libpulse as
+  its first implementation, the JACK backend, frame-stamped take timing
+  and one capture per device for the fallback, JACK inputs, drift
+  correction for the fallback. Windows/macOS later behind the same
+  trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs

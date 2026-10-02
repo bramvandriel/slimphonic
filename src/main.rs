@@ -1062,6 +1062,10 @@ struct SlimphonicApp {
     /// capture): no new take starts there until the track stops wanting
     /// one (Stop, disarm), or every frame would retry and fail again.
     takes_held_off: std::collections::HashSet<u64>,
+    /// Per track: which capture (by address) and what it had lost when
+    /// last folded into the dropout counters (`app_inputs::
+    /// collect_input_losses`).
+    input_losses_seen: std::collections::HashMap<u64, (usize, audio_input::InputLosses)>,
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
     left_tab_prev: ui::LeftTab,
@@ -1275,6 +1279,7 @@ impl SlimphonicApp {
             active_takes: std::collections::HashMap::new(),
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
+            input_losses_seen: std::collections::HashMap::new(),
             status_message: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,

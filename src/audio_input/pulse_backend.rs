@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,9 +20,9 @@ use pulse::sample::{Format, Spec};
 use pulse::stream::Direction;
 
 use super::{
-    AudioInputBackend, InputCapture, InputChannels, InputPick, InputSource, InputSourceKind,
+    AudioInputBackend, CaptureCore, InputCapture, InputLosses, InputPick, InputSource,
+    InputSourceKind, ProducerState,
 };
-use crate::atomic_value::AtomicF32;
 use crate::lock::LockIgnorePoison;
 
 /// How long `list_sources` waits for the context to connect, or for the
@@ -36,19 +36,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 /// path's latency low, large enough that the capture thread isn't
 /// spinning on tiny Pulse reads.
 const BLOCK_FRAMES: usize = 480;
-/// Monitor ring headroom, in seconds of stereo audio, ahead of whatever
-/// `mix_callback` drains per block.
-const MONITOR_RING_SECONDS: usize = 2;
-/// Take ring headroom: generous, since a disk stall on the writer thread
-/// must not lose audio (`take_writer.rs` drains it, not the audio
-/// thread). 20 s of mono 48 kHz is 3.8 MB per connected input.
-const TAKE_RING_SECONDS: usize = 20;
-/// The most monitor audio allowed to queue ahead of a pop, in frames
-/// (~40 ms at 48 kHz). Anything older is dropped on the next pop: a track
-/// that wasn't drained for a while (muted tracks skip their pops, and
-/// the capture runs before `TrackHandle::set_input` lands) would
-/// otherwise monitor seconds behind the input, forever.
-const MONITOR_MAX_BACKLOG_FRAMES: usize = 2048;
 
 /// The record stream's `BufferAttr::fragsize`, in bytes: one capture
 /// block (`BLOCK_FRAMES`) of interleaved `f32` samples at the source's
@@ -122,16 +109,16 @@ impl AudioInputBackend for PulseInputBackend {
         )
         .map_err(|e| format!("Failed to open {}: {e}", pick.source_id))?;
 
-        let shared = Arc::new(CaptureShared::new(pick.channels, output_rate));
-        let thread_shared = shared.clone();
+        let core = Arc::new(CaptureCore::new(pick.channels, output_rate));
+        let thread_core = core.clone();
         let handle = std::thread::Builder::new()
             .name("audio-input-capture".to_string())
             .spawn(move || {
-                capture_thread_body(simple, thread_shared, source_channels as usize, output_rate)
+                capture_thread_body(simple, thread_core, source_channels as usize, output_rate)
             })
             .map_err(|e| format!("Failed to start the capture thread: {e}"))?;
         Ok(Arc::new(PulseInputCapture {
-            shared,
+            core,
             handle: Mutex::new(Some(handle)),
         }))
     }
@@ -325,98 +312,53 @@ fn iterate_until(mainloop: &mut Mainloop, done: &Cell<bool>) {
 /// A live Pulse capture, as `TrackHandle::input` holds it. Owns the
 /// capture thread: dropping the last handle stops and joins it, which
 /// is what disconnecting (or undoing past a connect) relies on to close
-/// the Pulse stream.
+/// the Pulse stream. The thread holds its own `Arc` to the core, never
+/// to this, so the owner's drop can run while the thread is still inside
+/// a blocking read.
 pub struct PulseInputCapture {
-    shared: Arc<CaptureShared>,
+    core: Arc<CaptureCore>,
     handle: Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-/// What the capture thread and the consumers share: the two rings
-/// `mix_callback` (monitor) and `take_writer.rs` (take) drain, plus the
-/// readouts. The thread holds its own `Arc` to this, never to
-/// `PulseInputCapture` itself, so the owner's drop can run while the
-/// thread is still inside a blocking read.
-struct CaptureShared {
-    pick: InputChannels,
-    /// The record stream's rate (Pulse resamples to it if the source
-    /// runs at another).
-    sample_rate: u32,
-    monitor: rt_handoff::SpscRing,
-    take: rt_handoff::SpscRing,
-    peak: AtomicF32,
-    latency_frames: AtomicU32,
-    underruns: AtomicU32,
-    recording: AtomicBool,
-    stop: AtomicBool,
-    alive: AtomicBool,
-}
-
-impl CaptureShared {
-    fn new(pick: InputChannels, output_rate: u32) -> Self {
-        let rate = output_rate.max(1) as usize;
-        Self {
-            pick,
-            sample_rate: output_rate.max(1),
-            monitor: rt_handoff::SpscRing::new(rate * MONITOR_RING_SECONDS * 2),
-            take: rt_handoff::SpscRing::new(rate * TAKE_RING_SECONDS * pick.count() as usize),
-            peak: AtomicF32::new(0.0),
-            latency_frames: AtomicU32::new(0),
-            underruns: AtomicU32::new(0),
-            recording: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            alive: AtomicBool::new(true),
-        }
-    }
-
-    /// The monitor pop, with the backlog cap: whatever queued beyond
-    /// `MONITOR_MAX_BACKLOG_FRAMES` plus this block is dropped first, so
-    /// the monitor stays close behind the input however long the
-    /// consumer was away. Wait-free, like the pop itself.
-    fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
-        let max_queued = MONITOR_MAX_BACKLOG_FRAMES * 2 + out.len();
-        let queued = self.monitor.queued();
-        if queued > max_queued {
-            self.monitor.discard(queued - max_queued);
-        }
-        self.monitor.pop(out) / 2
-    }
 }
 
 impl InputCapture for PulseInputCapture {
     fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
-        self.shared.pop_monitor_stereo(out)
+        self.core.pop_monitor_stereo(out)
+    }
+
+    fn discard_monitor(&self) {
+        self.core.discard_monitor()
     }
 
     fn pop_take(&self, out: &mut [f32]) -> usize {
-        self.shared.take.pop(out)
+        self.core.pop_take(out)
     }
 
     fn clear_take(&self) {
-        self.shared.take.discard(self.shared.take.queued());
+        self.core.clear_take()
     }
 
     fn set_recording(&self, recording: bool) {
-        self.shared.recording.store(recording, Ordering::Relaxed);
+        self.core.set_recording(recording)
     }
 
     fn peak(&self) -> f32 {
-        self.shared.peak.get()
+        self.core.peak()
     }
 
     fn latency_frames(&self) -> u32 {
-        self.shared.latency_frames.load(Ordering::Relaxed)
+        self.core.latency_frames()
     }
 
     fn sample_rate(&self) -> u32 {
-        self.shared.sample_rate
+        self.core.sample_rate()
     }
 
-    fn underruns(&self) -> u32 {
-        self.shared.underruns.load(Ordering::Relaxed)
+    fn losses(&self) -> InputLosses {
+        self.core.losses()
     }
 
     fn is_alive(&self) -> bool {
-        self.shared.alive.load(Ordering::Relaxed)
+        self.core.is_alive()
     }
 }
 
@@ -426,31 +368,21 @@ impl Drop for PulseInputCapture {
         // blocks for one block's duration), so this can briefly stall
         // the caller -- always the GUI thread's disconnect path here,
         // never `mix_callback`.
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.core.stop.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.lock_ignore_poison().take() {
             let _ = handle.join();
         }
     }
 }
 
-/// One captured frame's picked channel(s), de-interleaved from the raw
-/// source-channel-count frame `raw`.
-fn pick_frame(raw: &[f32], pick: InputChannels) -> (f32, f32) {
-    match pick {
-        InputChannels::Mono(ch) => {
-            let v = raw.get(ch as usize).copied().unwrap_or(0.0);
-            (v, v)
-        }
-        InputChannels::Stereo(l, r) => (
-            raw.get(l as usize).copied().unwrap_or(0.0),
-            raw.get(r as usize).copied().unwrap_or(0.0),
-        ),
-    }
-}
-
+/// `Simple` hides a server-side overflow (the server drops what the
+/// client didn't read in time, with no notice), but the server buffer is
+/// seconds long and this thread runs real-time, so what can fill up in
+/// practice is the take ring behind a slow writer, which `produce`
+/// silence-fills.
 fn capture_thread_body(
     simple: Simple,
-    capture: Arc<CaptureShared>,
+    core: Arc<CaptureCore>,
     source_channels: usize,
     output_rate: u32,
 ) {
@@ -464,51 +396,22 @@ fn capture_thread_body(
     let source_channels = source_channels.max(1);
     let mut raw_bytes = vec![0u8; BLOCK_FRAMES * source_channels * 4];
     let mut raw = vec![0.0f32; BLOCK_FRAMES * source_channels];
-    let mut monitor_buf = Vec::with_capacity(BLOCK_FRAMES * 2);
-    let mut take_buf = Vec::with_capacity(BLOCK_FRAMES * capture.pick.count() as usize);
+    let mut state = ProducerState::new(core.pick(), BLOCK_FRAMES);
 
-    while !capture.stop.load(Ordering::Relaxed) {
+    while !core.stop.load(Ordering::Relaxed) {
         if simple.read(&mut raw_bytes).is_err() {
             break;
         }
         for (chunk, sample) in raw_bytes.as_chunks::<4>().0.iter().zip(raw.iter_mut()) {
             *sample = f32::from_ne_bytes(*chunk);
         }
-
-        monitor_buf.clear();
-        take_buf.clear();
-        let recording = capture.recording.load(Ordering::Relaxed);
-        let mut peak = 0.0f32;
-        for frame in raw.chunks_exact(source_channels) {
-            let (l, r) = pick_frame(frame, capture.pick);
-            peak = peak.max(l.abs()).max(r.abs());
-            monitor_buf.push(l);
-            monitor_buf.push(r);
-            if recording {
-                match capture.pick {
-                    InputChannels::Mono(_) => take_buf.push(l),
-                    InputChannels::Stereo(_, _) => {
-                        take_buf.push(l);
-                        take_buf.push(r);
-                    }
-                }
-            }
-        }
-        capture.peak.set(peak);
-        if capture.monitor.push(&monitor_buf) < monitor_buf.len() {
-            capture.underruns.fetch_add(1, Ordering::Relaxed);
-        }
-        if !take_buf.is_empty() && capture.take.push(&take_buf) < take_buf.len() {
-            capture.underruns.fetch_add(1, Ordering::Relaxed);
-        }
+        core.produce(&raw, source_channels, &mut state);
         if let Ok(latency) = simple.get_latency() {
             let frames = latency.0.saturating_mul(output_rate as u64) / 1_000_000;
-            capture
-                .latency_frames
-                .store(frames.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+            core.set_latency_frames(frames.min(u32::MAX as u64) as u32);
         }
     }
-    capture.alive.store(false, Ordering::Relaxed);
+    core.alive.store(false, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -634,36 +537,5 @@ mod fragment_size_tests {
     #[test]
     fn fragment_size_treats_zero_channels_as_one() {
         assert_eq!(record_fragment_bytes(0), record_fragment_bytes(1));
-    }
-}
-
-#[cfg(test)]
-mod backlog_tests {
-    use super::*;
-
-    #[test]
-    fn a_monitor_pop_drops_everything_older_than_the_backlog_cap() {
-        // No Pulse involved: `CaptureShared` alone owns the rings.
-        let shared = CaptureShared::new(InputChannels::Mono(0), 48_000);
-        // Half a second nobody drained (a muted track), stamped so the
-        // pop's contents show where in the stream it came from.
-        let stale: Vec<f32> = (0..48_000).map(|i| i as f32).collect();
-        assert_eq!(shared.monitor.push(&stale), stale.len());
-        let mut out = vec![0.0f32; 512 * 2];
-        assert_eq!(shared.pop_monitor_stereo(&mut out), 512);
-        let expected_first = (stale.len() - MONITOR_MAX_BACKLOG_FRAMES * 2 - out.len()) as f32;
-        assert_eq!(out[0], expected_first, "the oldest samples were skipped");
-        assert!(shared.monitor.queued() <= MONITOR_MAX_BACKLOG_FRAMES * 2);
-    }
-
-    #[test]
-    fn a_monitor_pop_within_the_cap_drops_nothing() {
-        let shared = CaptureShared::new(InputChannels::Mono(0), 48_000);
-        let fresh: Vec<f32> = (0..1024).map(|i| i as f32).collect();
-        shared.monitor.push(&fresh);
-        let mut out = vec![0.0f32; 512 * 2];
-        assert_eq!(shared.pop_monitor_stereo(&mut out), 512);
-        assert_eq!(out[0], 0.0);
-        assert_eq!(shared.monitor.queued(), 0);
     }
 }

@@ -402,18 +402,16 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         );
         let name_response = name_response.on_hover_text(match &track.audio_input {
             Some(binding) => {
-                let underruns = track
+                let losses = track
                     .track
                     .input_capture()
-                    .map(|c| c.underruns())
-                    .unwrap_or(0);
-                if underruns > 0 {
-                    format!(
-                        "Input: {} ({underruns} underrun(s) since connecting)",
+                    .and_then(|c| c.losses().describe(c.sample_rate()));
+                match losses {
+                    Some(losses) => format!(
+                        "Input: {}\nSince connecting: {losses}",
                         binding.display_name
-                    )
-                } else {
-                    format!("Input: {}", binding.display_name)
+                    ),
+                    None => format!("Input: {}", binding.display_name),
                 }
             }
             None => "Not connected — click to pick an input".to_string(),

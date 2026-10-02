@@ -469,8 +469,9 @@ pub(crate) mod tests {
         fn latency_frames(&self) -> u32 {
             0
         }
-        fn underruns(&self) -> u32 {
-            0
+        fn discard_monitor(&self) {}
+        fn losses(&self) -> crate::audio_input::InputLosses {
+            Default::default()
         }
         fn is_alive(&self) -> bool {
             true

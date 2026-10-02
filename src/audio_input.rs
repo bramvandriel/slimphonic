@@ -154,8 +154,64 @@ pub fn channel_picks(channels: u8) -> Vec<(String, InputChannels)> {
     picks
 }
 
+/// `frames` at `sample_rate` as whole milliseconds, rounded up: a loss is
+/// never shown as "0 ms".
+pub fn lost_ms(frames: u64, sample_rate: u32) -> u64 {
+    (frames * 1000).div_ceil(sample_rate.max(1) as u64)
+}
+
+/// Everything a capture lost since it was opened, as counts that only
+/// grow.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct InputLosses {
+    /// Captured take frames that didn't fit the take ring (the writer
+    /// fell behind): written as silence instead, so the take keeps its
+    /// length and timing.
+    pub take_lost_frames: u64,
+    /// Capture blocks that lost take frames.
+    pub take_loss_blocks: u64,
+    /// Monitor audio dropped while the monitor ran: the ring was full, or
+    /// so far behind that the pop skipped ahead (a click).
+    pub monitor_overflows: u64,
+    /// Audio blocks that found too little monitor audio queued (a gap).
+    pub monitor_starved: u64,
+}
+
+impl InputLosses {
+    /// The growth from `earlier` to `self`, both readings of the same
+    /// capture.
+    pub fn since(self, earlier: InputLosses) -> InputLosses {
+        InputLosses {
+            take_lost_frames: self
+                .take_lost_frames
+                .saturating_sub(earlier.take_lost_frames),
+            take_loss_blocks: self
+                .take_loss_blocks
+                .saturating_sub(earlier.take_loss_blocks),
+            monitor_overflows: self
+                .monitor_overflows
+                .saturating_sub(earlier.monitor_overflows),
+            monitor_starved: self.monitor_starved.saturating_sub(earlier.monitor_starved),
+        }
+    }
+
+    /// One line for the track's tooltip, or `None` when nothing was lost.
+    pub fn describe(&self, sample_rate: u32) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.take_lost_frames > 0 {
+            let ms = lost_ms(self.take_lost_frames, sample_rate);
+            parts.push(format!("{ms} ms of recording lost (filled with silence)"));
+        }
+        let gaps = self.monitor_overflows + self.monitor_starved;
+        if gaps > 0 {
+            parts.push(format!("{gaps} monitoring glitch(es)"));
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
 /// A live, connected input: the audio thread's own view (rings, meter,
-/// underruns) plus the recording control `take_writer.rs` drives.
+/// losses) plus the recording control `take_writer.rs` drives.
 /// `Send + Sync`: shared behind `Arc` in `TrackHandle::input`.
 pub trait InputCapture: Send + Sync {
     /// Consumer (audio thread): pops up to `out.len() / 2` frames of
@@ -182,8 +238,12 @@ pub trait InputCapture: Send + Sync {
     /// WAV header and length use it, and a capture at another rate than
     /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).
     fn sample_rate(&self) -> u32;
-    /// Ring overruns (producer outran a consumer) since connection.
-    fn underruns(&self) -> u32;
+    /// Audio thread, for a muted track: drops the queued monitor audio, so
+    /// the ring neither overflows meanwhile nor plays stale audio on
+    /// unmute.
+    fn discard_monitor(&self);
+    /// What this capture lost since it was opened.
+    fn losses(&self) -> InputLosses;
     /// Whether the capture thread is still alive (a vanished device, a
     /// Pulse server restart).
     fn is_alive(&self) -> bool;
@@ -200,6 +260,9 @@ pub trait AudioInputBackend: Send + Sync {
 // ---------------------------------------------------------------------
 // Pulse backend
 // ---------------------------------------------------------------------
+
+mod capture_core;
+pub(crate) use capture_core::{CaptureCore, ProducerState};
 
 mod pulse_backend;
 pub use pulse_backend::PulseInputBackend;
@@ -256,6 +319,33 @@ mod tests {
                 ("In 3".to_string(), InputChannels::Mono(2)),
                 ("In 1+2".to_string(), InputChannels::Stereo(0, 1)),
             ]
+        );
+    }
+
+    #[test]
+    fn losses_describe_only_what_was_lost() {
+        assert_eq!(InputLosses::default().describe(48_000), None);
+        let losses = InputLosses {
+            take_lost_frames: 480,
+            take_loss_blocks: 1,
+            monitor_overflows: 1,
+            monitor_starved: 2,
+        };
+        assert_eq!(
+            losses.describe(48_000).as_deref(),
+            Some("10 ms of recording lost (filled with silence), 3 monitoring glitch(es)")
+        );
+        // A single lost frame still reads as a loss.
+        assert_eq!(lost_ms(1, 48_000), 1);
+        assert_eq!(
+            losses.since(InputLosses {
+                take_lost_frames: 480,
+                ..Default::default()
+            }),
+            InputLosses {
+                take_lost_frames: 0,
+                ..losses
+            }
         );
     }
 
