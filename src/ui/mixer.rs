@@ -284,11 +284,40 @@ fn draw_rope(
     )
 }
 
+/// One frame of the Mixer: what the rows, Master and the ropes read
+/// (computed before the panel borrows `self.tracks`) and what they decide,
+/// applied after the panel.
+struct MixerFrame {
+    /// Whether any VU meter still has something to animate.
+    any_vu_signal: bool,
+    /// Tracks whose Volume / Pan an Automation track targets.
+    automated_volume_tracks: std::collections::HashSet<u64>,
+    automated_pan_tracks: std::collections::HashSet<u64>,
+    pointer_released: bool,
+    pointer_pos: Option<egui::Pos2>,
+    /// Every endpoint's screen position, for the ropes.
+    track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2>,
+    master_endpoint_pos: Option<egui::Pos2>,
+    /// The track a cable is being pulled from, if any.
+    dragging_source_id: Option<u64>,
+    /// The selected track (never Master) and its outgoing edges.
+    selected_source_id: Option<u64>,
+    selected_edges: Vec<RouteEdge>,
+    /// A connection to add; the `f32` is its gain (`0.0` for a sidechain).
+    new_connection: Option<(u64, RouteTarget, f32)>,
+    removed_connection: Option<(u64, RouteTarget)>,
+    new_edge_gains: Vec<(u64, RouteTarget, f32)>,
+    select_track_idx: Option<usize>,
+    select_master: bool,
+    /// A right-click this frame, checked against the drawn ropes.
+    secondary_click_pos: Option<egui::Pos2>,
+}
+
 impl SlimphonicApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
         // Whether any VU meter still has something to animate; once dark
         // and stopped, stop requesting continuous repaints.
-        let mut any_vu_signal = self.playing;
+        let any_vu_signal = self.playing;
         // Every track targeted by an Automation track, computed before the
         // row loop borrows `self.tracks`; shown whenever connected, not
         // only while a clip covers the playhead.
@@ -329,9 +358,9 @@ impl SlimphonicApp {
 
         // Every endpoint's screen position, for the rope pass after the
         // panel (which paints on an unclipped layer).
-        let mut track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2> =
+        let track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2> =
             std::collections::HashMap::new();
-        let mut master_endpoint_pos: Option<egui::Pos2> = None;
+        let master_endpoint_pos: Option<egui::Pos2> = None;
         // Which track is having a cable pulled out, so exactly one widget
         // claims `already_pulling`.
         let dragging_source_id = match &self.dragging {
@@ -359,13 +388,13 @@ impl SlimphonicApp {
         // track. The `f32` is the new edge's gain: `100.0` for a normal
         // route, `0.0` for "Sidechain to this track" (inaudible; the rope
         // dims).
-        let mut new_connection: Option<(u64, RouteTarget, f32)> = None;
-        let mut removed_connection: Option<(u64, RouteTarget)> = None;
+        let new_connection: Option<(u64, RouteTarget, f32)> = None;
+        let removed_connection: Option<(u64, RouteTarget)> = None;
         // A `Vec`: a track row and Master can both write in one frame, and
         // one slot let Master clobber the row's write.
-        let mut new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
-        let mut select_track_idx: Option<usize> = None;
-        let mut select_master = false;
+        let new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
+        let select_track_idx: Option<usize> = None;
+        let select_master = false;
         // A right-click this frame, checked against the drawn ropes after.
         let secondary_click_pos = ctx.input(|i| {
             if i.pointer.button_clicked(egui::PointerButton::Secondary) {
@@ -374,6 +403,25 @@ impl SlimphonicApp {
                 None
             }
         });
+
+        let mut frame = MixerFrame {
+            any_vu_signal,
+            automated_volume_tracks,
+            automated_pan_tracks,
+            pointer_released,
+            pointer_pos,
+            track_endpoint_positions,
+            master_endpoint_pos,
+            dragging_source_id,
+            selected_source_id,
+            selected_edges,
+            new_connection,
+            removed_connection,
+            new_edge_gains,
+            select_track_idx,
+            select_master,
+            secondary_click_pos,
+        };
 
         let mixer_panel_response = egui::SidePanel::right("mixer")
             .resizable(false)
@@ -397,172 +445,7 @@ impl SlimphonicApp {
                     .exact_height(
                         super::effects_ui::effects_pane_height(ctx) + MASTER_PANE_LINE_OFFSET,
                     )
-                    .show_inside(ui, |ui| {
-                        ui.separator();
-                        // The whole pane is a click target for selecting
-                        // Master, registered before its content so the
-                        // chart's own click (which also selects) still wins
-                        // hit-testing.
-                        let master_box_click = ui
-                            .interact(
-                                ui.max_rect(),
-                                egui::Id::new("mixer_master_click"),
-                                egui::Sense::click(),
-                            )
-                            .clicked();
-                        // "Master" on its own line so the knobs align with the rows
-                        // above; clickable like a track name.
-                        let master_label_response =
-                            ui.add(egui::Label::new("Master").sense(egui::Sense::click()));
-                        // VU fill with Master's fixed accent color (no name hue).
-                        let master_dt = ui.input(|i| i.stable_dt);
-                        let master_db = self
-                            .audio
-                            .as_ref()
-                            .map(|a| a.master_level_dbfs())
-                            .unwrap_or(f32::NEG_INFINITY);
-                        let master_lufs = self
-                            .audio
-                            .as_ref()
-                            .map(|a| a.master_level_lufs())
-                            .unwrap_or(f32::NEG_INFINITY);
-                        let master_dba = self
-                            .audio
-                            .as_ref()
-                            .map(|a| a.master_level_dba())
-                            .unwrap_or(f32::NEG_INFINITY);
-                        // Genuinely stereo, same split as every track's own Pan/
-                        // Gain meters: Pan reads the left channel, Gain the right.
-                        let master_l = self
-                            .audio
-                            .as_ref()
-                            .map(|a| a.master_level_l_dbfs())
-                            .unwrap_or(f32::NEG_INFINITY);
-                        let master_r = self
-                            .audio
-                            .as_ref()
-                            .map(|a| a.master_level_r_dbfs())
-                            .unwrap_or(f32::NEG_INFINITY);
-                        let master_held_db_l =
-                            self.master_vu_peak_hold_l.update(master_l, master_dt);
-                        let master_held_db_r =
-                            self.master_vu_peak_hold_r.update(master_r, master_dt);
-                        let (master_pan_vu_fill, master_pan_vu_clipping, master_pan_vu_t) =
-                            vu_fill_and_clip(master_held_db_l, theme::palette().waveform_selected);
-                        let (master_vol_vu_fill, master_vol_vu_clipping, master_vol_vu_t) =
-                            vu_fill_and_clip(master_held_db_r, theme::palette().waveform_selected);
-                        if master_pan_vu_t > 0.0 || master_vol_vu_t > 0.0 {
-                            any_vu_signal = true;
-                        }
-
-                        let mut master_pan_rect = egui::Rect::NOTHING;
-                        let mut master_vol_rect = egui::Rect::NOTHING;
-                        let mut master_endpoint_rect = egui::Rect::NOTHING;
-                        let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                            master_pan_rect = vu_knob_ui(
-                                ui,
-                                egui::Id::new("master_pan"),
-                                &mut self.master_pan,
-                                0.0,
-                                100.0,
-                                KnobSize::L,
-                                crate::DEFAULT_PAN,
-                                crate::ui::HOST_PERCENT_FORMAT,
-                                Some(master_pan_vu_fill),
-                                master_pan_vu_clipping,
-                                None,
-                            )
-                            .rect;
-                            master_vol_rect = vu_knob_ui(
-                                ui,
-                                egui::Id::new("master_vol"),
-                                &mut self.master_volume,
-                                0.0,
-                                crate::VOLUME_MAX,
-                                KnobSize::L,
-                                crate::DEFAULT_VOLUME,
-                                crate::ui::HOST_PERCENT_FORMAT,
-                                Some(master_vol_vu_fill),
-                                master_vol_vu_clipping,
-                                None,
-                            )
-                            .rect;
-
-                            // Master is a destination only: a receiving Knob or empty.
-                            let edge_idx = selected_edges
-                                .iter()
-                                .position(|e| e.target == RouteTarget::Master);
-                            let master_visual = if edge_idx.is_some() {
-                                EndpointVisual::Knob
-                            } else {
-                                EndpointVisual::EmptyCircle
-                            };
-                            let editable =
-                                matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
-                            let mut endpoint_value = edge_idx
-                                .map(|idx| selected_edges[idx].gain)
-                                .unwrap_or(100.0);
-                            // Never `SendDot`, so `send_color` is unused.
-                            let (endpoint_response, _) = routing_endpoint_ui(
-                                ui,
-                                egui::Id::new("master_endpoint"),
-                                &mut endpoint_value,
-                                false,
-                                false,
-                                editable,
-                                master_visual,
-                                egui::Color32::WHITE,
-                            );
-                            let endpoint_rect = endpoint_response.rect;
-                            master_endpoint_pos = Some(endpoint_rect.center());
-                            master_endpoint_rect = endpoint_rect;
-                            if editable {
-                                new_edge_gains.push((
-                                    selected_source_id.unwrap(),
-                                    RouteTarget::Master,
-                                    endpoint_value,
-                                ));
-                            }
-                        });
-                        let chart_readings = MasterChartReadings {
-                            lufs: master_lufs,
-                            db: master_db,
-                            dba: master_dba,
-                        };
-                        let chart_time = ui.input(|i| i.time);
-                        // A click on the chart cycles its mode *and* selects
-                        // Master, like a click anywhere else in the pane.
-                        let chart_clicked = draw_master_loudness_chart(
-                            ui,
-                            &mut self.master_chart_mode,
-                            &mut self.master_chart_history,
-                            &mut self.master_chart_reading_hold,
-                            &mut self.master_chart_smoother,
-                            master_dt,
-                            chart_time,
-                            chart_readings,
-                            master_pan_rect,
-                            master_vol_rect,
-                            master_endpoint_rect,
-                        );
-                        // Hit-tested against the whole Master row, not just the
-                        // small knob — same reasoning as a track row above.
-                        if let Some(DragPayload::RouteConnection { source_track_id }) =
-                            &self.dragging
-                        {
-                            if pointer_released {
-                                if let Some(pos) = pointer_pos {
-                                    if master_row_rect.contains(pos) {
-                                        new_connection =
-                                            Some((*source_track_id, RouteTarget::Master, 100.0));
-                                    }
-                                }
-                            }
-                        }
-                        if master_label_response.clicked() || master_box_click || chart_clicked {
-                            select_master = true;
-                        }
-                    });
+                    .show_inside(ui, |ui| self.draw_master_row(ui, &mut frame));
 
                 egui::CentralPanel::default()
                     .frame(inner_frame)
@@ -590,246 +473,16 @@ impl SlimphonicApp {
                                 });
 
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
-                                    // An Automation track has no strip, but still an
-                                    // empty row so later rows stay aligned.
-                                    if track.kind == crate::TrackKind::Automation {
-                                        row_frame(ui, ROW_HEIGHT, |_ui| {});
-                                        continue;
-                                    }
                                     let already_selected =
                                         self.selected_track == Some(i) && !self.master_selected;
-                                    let is_selected_sender =
-                                        already_selected && !track.route_targets.is_empty();
-                                    // A receiving endpoint reflects only the selected
-                                    // track's edge into it; other connections have no
-                                    // rope drawn and read as empty.
-                                    let edge_idx = selected_edges
-                                        .iter()
-                                        .position(|e| e.target == RouteTarget::Track(track.id));
-                                    // The selected row is never a receiving Knob, or
-                                    // a new cable could never start from it.
-                                    let visual = if !already_selected && edge_idx.is_some() {
-                                        EndpointVisual::Knob
-                                    } else if is_selected_sender {
-                                        EndpointVisual::SendDot
-                                    } else {
-                                        EndpointVisual::EmptyCircle
-                                    };
-                                    let editable = matches!(visual, EndpointVisual::Knob)
-                                        && edge_idx.is_some();
-                                    let mut endpoint_value = edge_idx
-                                        .map(|idx| selected_edges[idx].gain)
-                                        .unwrap_or(100.0);
-                                    // A receiving Knob is only its gain control.
-                                    let allow_cable_pull = !matches!(visual, EndpointVisual::Knob);
-
-                                    // VU fill: the track's hue, brightness tracking
-                                    // loudness; clipping is the white flicker on top.
-                                    // Genuinely stereo -- Pan gets the left channel's
-                                    // own reading, Gain the right's, each with its own
-                                    // ballistics so one channel's decay never drags the
-                                    // other's meter down with it.
-                                    let dt = ui.input(|i| i.stable_dt);
-                                    let held_db_l =
-                                        track.vu_peak_hold_l.update(track.track.level_l_dbfs(), dt);
-                                    let held_db_r =
-                                        track.vu_peak_hold_r.update(track.track.level_r_dbfs(), dt);
-                                    let (pan_vu_fill, pan_vu_clipping, pan_vu_t) =
-                                        vu_fill_and_clip(held_db_l, track_color(track));
-                                    let (vol_vu_fill, vol_vu_clipping, vol_vu_t) =
-                                        vu_fill_and_clip(held_db_r, track_color(track));
-                                    if pan_vu_t > 0.0 || vol_vu_t > 0.0 {
-                                        any_vu_signal = true;
-                                    }
-
-                                    // Hoisted out of the row closure for the context
-                                    // menu.
-                                    let mut endpoint_rect = egui::Rect::NOTHING;
-                                    let mut endpoint_clicked = false;
-                                    let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                                        // Both knobs read/write through
-                                        // `parameters::Parameter`; the widgets need a local
-                                        // `&mut f32`, written back only on change.
-                                        let pan_param = parameters::track_pan(track);
-                                        let mut pan_value = pan_param.get();
-                                        let pan_response = vu_knob_ui(
-                                            ui,
-                                            egui::Id::new(("mixer_pan", i)),
-                                            &mut pan_value,
-                                            pan_param.min,
-                                            pan_param.max,
-                                            KnobSize::L,
-                                            pan_param.default,
-                                            pan_param.format,
-                                            Some(pan_vu_fill),
-                                            pan_vu_clipping,
-                                            None,
-                                        );
-                                        if pan_response.changed() {
-                                            // Latched before the write; see
-                                            // `parameters::apply_user_edit`.
-                                            track.track.pan_control.latch_automation_override();
-                                            pan_param.set(pan_value);
-                                            parameters::record_resolved_touch(
-                                                pan_param.id,
-                                                pan_param.display_name.clone(),
-                                            );
-                                        }
-                                        // A manual edit wins over automation for the pass.
-                                        if pan_response.drag_started() {
-                                            track.track.set_pan_user_controlled(true);
-                                        } else if pan_response.drag_stopped() {
-                                            track.track.set_pan_user_controlled(false);
-                                        }
-                                        if automated_pan_tracks.contains(&track.id) {
-                                            draw_under_automation_ring(
-                                                ui,
-                                                &pan_response,
-                                                &track.track.pan_control,
-                                            );
-                                        }
-                                        let volume_param = parameters::track_volume(track);
-                                        let mut volume_value = volume_param.get();
-                                        let volume_response = vu_knob_ui(
-                                            ui,
-                                            egui::Id::new(("mixer_vol", i)),
-                                            &mut volume_value,
-                                            volume_param.min,
-                                            volume_param.max,
-                                            KnobSize::L,
-                                            volume_param.default,
-                                            volume_param.format,
-                                            Some(vol_vu_fill),
-                                            vol_vu_clipping,
-                                            None,
-                                        );
-                                        if volume_response.changed() {
-                                            // Latched before the write; see
-                                            // `parameters::apply_user_edit`.
-                                            track.track.volume_control.latch_automation_override();
-                                            volume_param.set(volume_value);
-                                            parameters::record_resolved_touch(
-                                                volume_param.id,
-                                                volume_param.display_name.clone(),
-                                            );
-                                        }
-                                        if volume_response.drag_started() {
-                                            track.track.set_volume_user_controlled(true);
-                                        } else if volume_response.drag_stopped() {
-                                            track.track.set_volume_user_controlled(false);
-                                        }
-                                        if automated_volume_tracks.contains(&track.id) {
-                                            draw_under_automation_ring(
-                                                ui,
-                                                &volume_response,
-                                                &track.track.volume_control,
-                                            );
-                                        }
-
-                                        let already_pulling = dragging_source_id == Some(track.id);
-                                        let (endpoint_response, pulling_cable) =
-                                            routing_endpoint_ui(
-                                                ui,
-                                                egui::Id::new(("mixer_endpoint", i)),
-                                                &mut endpoint_value,
-                                                already_pulling,
-                                                allow_cable_pull,
-                                                editable,
-                                                visual,
-                                                track_color(track),
-                                            );
-                                        endpoint_rect = endpoint_response.rect;
-                                        endpoint_clicked = endpoint_response.clicked();
-                                        if pulling_cable {
-                                            self.dragging = Some(DragPayload::RouteConnection {
-                                                source_track_id: track.id,
-                                            });
-                                            if !already_selected {
-                                                select_track_idx = Some(i);
-                                            }
-                                        }
-                                        track_endpoint_positions
-                                            .insert(track.id, endpoint_rect.center());
-                                    });
-                                    if editable {
-                                        new_edge_gains.push((
-                                            selected_source_id.unwrap(),
-                                            RouteTarget::Track(track.id),
-                                            endpoint_value,
-                                        ));
-                                    }
-
-                                    // The whole row is a drop target and a click
-                                    // selects the track. Registered before the
-                                    // connector's right-click interact: egui gives an
-                                    // overlap to the widget added last, and ordered
-                                    // second this catcher swallowed the connector's
-                                    // clicks (confirmed with a standalone repro).
-                                    if let Some(DragPayload::RouteConnection { source_track_id }) =
-                                        &self.dragging
-                                    {
-                                        if pointer_released && *source_track_id != track.id {
-                                            if let Some(pos) = pointer_pos {
-                                                if row_rect.contains(pos) {
-                                                    new_connection = Some((
-                                                        *source_track_id,
-                                                        RouteTarget::Track(track.id),
-                                                        100.0,
-                                                    ));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui
-                                        .interact(
-                                            row_rect,
-                                            egui::Id::new(("mixer_row_click", i)),
-                                            egui::Sense::click(),
-                                        )
-                                        .clicked()
-                                        || endpoint_clicked
-                                    {
-                                        select_track_idx = Some(i);
-                                    }
-
-                                    // Right-click an empty connector on another
-                                    // track: "Route" (full gain) or "Sidechain"
-                                    // (zero gain) without dragging. Never from Master.
-                                    if !already_selected
-                                        && matches!(visual, EndpointVisual::EmptyCircle)
-                                    {
-                                        if let Some(source_id) = selected_source_id {
-                                            let ctx_response = ui.interact(
-                                                endpoint_rect,
-                                                egui::Id::new(("mixer_endpoint_ctx", i)),
-                                                egui::Sense::click(),
-                                            );
-                                            // Added last, this catches the
-                                            // connector's left click too: it
-                                            // selects the track, as the row does.
-                                            if ctx_response.clicked() {
-                                                select_track_idx = Some(i);
-                                            }
-                                            ctx_response.context_menu(|ui| {
-                                                if ui.button("Route to this track").clicked() {
-                                                    new_connection = Some((
-                                                        source_id,
-                                                        RouteTarget::Track(track.id),
-                                                        100.0,
-                                                    ));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button("Sidechain to this track").clicked() {
-                                                    new_connection = Some((
-                                                        source_id,
-                                                        RouteTarget::Track(track.id),
-                                                        0.0,
-                                                    ));
-                                                    ui.close_menu();
-                                                }
-                                            });
-                                        }
-                                    }
+                                    draw_mixer_row(
+                                        ui,
+                                        i,
+                                        track,
+                                        already_selected,
+                                        &mut self.dragging,
+                                        &mut frame,
+                                    );
                                 }
                             });
                     });
@@ -841,14 +494,14 @@ impl SlimphonicApp {
             self.loaded_clip = None;
         }
 
-        if select_master {
+        if frame.select_master {
             self.master_selected = true;
             self.selected_track = None;
-        } else if let Some(idx) = select_track_idx {
+        } else if let Some(idx) = frame.select_track_idx {
             self.select_track(idx);
         }
 
-        if let Some((source_id, target, gain)) = new_connection {
+        if let Some((source_id, target, gain)) = frame.new_connection {
             if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
                 if !track.route_targets.iter().any(|e| e.target == target) {
                     track.route_targets.push(RouteEdge { target, gain });
@@ -861,7 +514,7 @@ impl SlimphonicApp {
             }
             ctx.request_repaint();
         }
-        for (source_id, target, gain) in new_edge_gains {
+        for (source_id, target, gain) in std::mem::take(&mut frame.new_edge_gains) {
             if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
                 if let Some(edge) = track.route_targets.iter_mut().find(|e| e.target == target) {
                     edge.gain = gain;
@@ -873,10 +526,197 @@ impl SlimphonicApp {
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new(ENDPOINT_PROBE_ID),
-                track_endpoint_positions.clone(),
+                frame.track_endpoint_positions.clone(),
             )
         });
 
+        self.draw_ropes(ctx, &mut frame);
+
+        if let Some((source_id, target)) = frame.removed_connection {
+            if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
+                track.route_targets.retain(|e| e.target != target);
+            }
+            ctx.request_repaint();
+        }
+
+        // Smooth repaints while any meter is lit; otherwise a slow cadence,
+        // since the Master chart keeps scrolling regardless.
+        let repaint_after = if frame.any_vu_signal {
+            std::time::Duration::from_millis(33)
+        } else {
+            std::time::Duration::from_millis(150)
+        };
+        ctx.request_repaint_after(repaint_after);
+    }
+
+    /// The Master pane's content: its Pan/Volume knobs with stereo VU,
+    /// its routing endpoint (a destination only), the loudness chart, and
+    /// a click anywhere selecting Master.
+    fn draw_master_row(&mut self, ui: &mut egui::Ui, frame: &mut MixerFrame) {
+        ui.separator();
+        // The whole pane is a click target for selecting
+        // Master, registered before its content so the
+        // chart's own click (which also selects) still wins
+        // hit-testing.
+        let master_box_click = ui
+            .interact(
+                ui.max_rect(),
+                egui::Id::new("mixer_master_click"),
+                egui::Sense::click(),
+            )
+            .clicked();
+        // "Master" on its own line so the knobs align with the rows
+        // above; clickable like a track name.
+        let master_label_response = ui.add(egui::Label::new("Master").sense(egui::Sense::click()));
+        // VU fill with Master's fixed accent color (no name hue).
+        let master_dt = ui.input(|i| i.stable_dt);
+        let master_db = self
+            .audio
+            .as_ref()
+            .map(|a| a.master_level_dbfs())
+            .unwrap_or(f32::NEG_INFINITY);
+        let master_lufs = self
+            .audio
+            .as_ref()
+            .map(|a| a.master_level_lufs())
+            .unwrap_or(f32::NEG_INFINITY);
+        let master_dba = self
+            .audio
+            .as_ref()
+            .map(|a| a.master_level_dba())
+            .unwrap_or(f32::NEG_INFINITY);
+        // Genuinely stereo, same split as every track's own Pan/
+        // Gain meters: Pan reads the left channel, Gain the right.
+        let master_l = self
+            .audio
+            .as_ref()
+            .map(|a| a.master_level_l_dbfs())
+            .unwrap_or(f32::NEG_INFINITY);
+        let master_r = self
+            .audio
+            .as_ref()
+            .map(|a| a.master_level_r_dbfs())
+            .unwrap_or(f32::NEG_INFINITY);
+        let master_held_db_l = self.master_vu_peak_hold_l.update(master_l, master_dt);
+        let master_held_db_r = self.master_vu_peak_hold_r.update(master_r, master_dt);
+        let (master_pan_vu_fill, master_pan_vu_clipping, master_pan_vu_t) =
+            vu_fill_and_clip(master_held_db_l, theme::palette().waveform_selected);
+        let (master_vol_vu_fill, master_vol_vu_clipping, master_vol_vu_t) =
+            vu_fill_and_clip(master_held_db_r, theme::palette().waveform_selected);
+        if master_pan_vu_t > 0.0 || master_vol_vu_t > 0.0 {
+            frame.any_vu_signal = true;
+        }
+
+        let mut master_pan_rect = egui::Rect::NOTHING;
+        let mut master_vol_rect = egui::Rect::NOTHING;
+        let mut master_endpoint_rect = egui::Rect::NOTHING;
+        let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+            master_pan_rect = vu_knob_ui(
+                ui,
+                egui::Id::new("master_pan"),
+                &mut self.master_pan,
+                0.0,
+                100.0,
+                KnobSize::L,
+                crate::DEFAULT_PAN,
+                crate::ui::HOST_PERCENT_FORMAT,
+                Some(master_pan_vu_fill),
+                master_pan_vu_clipping,
+                None,
+            )
+            .rect;
+            master_vol_rect = vu_knob_ui(
+                ui,
+                egui::Id::new("master_vol"),
+                &mut self.master_volume,
+                0.0,
+                crate::VOLUME_MAX,
+                KnobSize::L,
+                crate::DEFAULT_VOLUME,
+                crate::ui::HOST_PERCENT_FORMAT,
+                Some(master_vol_vu_fill),
+                master_vol_vu_clipping,
+                None,
+            )
+            .rect;
+
+            // Master is a destination only: a receiving Knob or empty.
+            let edge_idx = frame
+                .selected_edges
+                .iter()
+                .position(|e| e.target == RouteTarget::Master);
+            let master_visual = if edge_idx.is_some() {
+                EndpointVisual::Knob
+            } else {
+                EndpointVisual::EmptyCircle
+            };
+            let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
+            let mut endpoint_value = edge_idx
+                .map(|idx| frame.selected_edges[idx].gain)
+                .unwrap_or(100.0);
+            // Never `SendDot`, so `send_color` is unused.
+            let (endpoint_response, _) = routing_endpoint_ui(
+                ui,
+                egui::Id::new("master_endpoint"),
+                &mut endpoint_value,
+                false,
+                false,
+                editable,
+                master_visual,
+                egui::Color32::WHITE,
+            );
+            let endpoint_rect = endpoint_response.rect;
+            frame.master_endpoint_pos = Some(endpoint_rect.center());
+            master_endpoint_rect = endpoint_rect;
+            if editable {
+                frame.new_edge_gains.push((
+                    frame.selected_source_id.unwrap(),
+                    RouteTarget::Master,
+                    endpoint_value,
+                ));
+            }
+        });
+        let chart_readings = MasterChartReadings {
+            lufs: master_lufs,
+            db: master_db,
+            dba: master_dba,
+        };
+        let chart_time = ui.input(|i| i.time);
+        // A click on the chart cycles its mode *and* selects
+        // Master, like a click anywhere else in the pane.
+        let chart_clicked = draw_master_loudness_chart(
+            ui,
+            &mut self.master_chart_mode,
+            &mut self.master_chart_history,
+            &mut self.master_chart_reading_hold,
+            &mut self.master_chart_smoother,
+            master_dt,
+            chart_time,
+            chart_readings,
+            master_pan_rect,
+            master_vol_rect,
+            master_endpoint_rect,
+        );
+        // Hit-tested against the whole Master row, not just the
+        // small knob — same reasoning as a track row above.
+        if let Some(DragPayload::RouteConnection { source_track_id }) = &self.dragging {
+            if frame.pointer_released {
+                if let Some(pos) = frame.pointer_pos {
+                    if master_row_rect.contains(pos) {
+                        frame.new_connection = Some((*source_track_id, RouteTarget::Master, 100.0));
+                    }
+                }
+            }
+        }
+        if master_label_response.clicked() || master_box_click || chart_clicked {
+            frame.select_master = true;
+        }
+    }
+
+    /// The routing ropes from the selected track (each pluckable by a
+    /// handle at its belly, a right-click removing it) and the live cable
+    /// being pulled, on an unclipped layer.
+    fn draw_ropes(&mut self, ctx: &egui::Context, frame: &mut MixerFrame) {
         // Ropes only while a real track is selected, plus the live cable
         // being pulled; on an unclipped layer.
         let rope_painter = ctx.layer_painter(egui::LayerId::new(
@@ -891,12 +731,12 @@ impl SlimphonicApp {
         if let Some(track) = selected {
             let source_id = track.id;
             let base_color = track_color(track);
-            if let Some(&from) = track_endpoint_positions.get(&source_id) {
+            if let Some(&from) = frame.track_endpoint_positions.get(&source_id) {
                 for edge in track.route_targets.clone() {
                     let target = edge.target;
                     let to = match target {
-                        RouteTarget::Master => master_endpoint_pos,
-                        RouteTarget::Track(id) => track_endpoint_positions.get(&id).copied(),
+                        RouteTarget::Master => frame.master_endpoint_pos,
+                        RouteTarget::Track(id) => frame.track_endpoint_positions.get(&id).copied(),
                     };
                     let Some(to) = to else { continue };
                     any_rope_drawn = true;
@@ -916,9 +756,9 @@ impl SlimphonicApp {
                     };
                     let belly = draw_rope(&rope_painter, from, to, color, pluck_offset);
 
-                    if let Some(pos) = secondary_click_pos {
+                    if let Some(pos) = frame.secondary_click_pos {
                         if point_near_rope(pos, from, to, pluck_offset) {
-                            removed_connection = Some(key);
+                            frame.removed_connection = Some(key);
                         }
                     }
 
@@ -972,10 +812,11 @@ impl SlimphonicApp {
 
         // The live cable, its end eased toward the cursor by a chase
         // spring; display only, never touching the drop itself.
-        if let Some(source_id) = dragging_source_id {
-            if let (Some(&from), Some(cursor)) =
-                (track_endpoint_positions.get(&source_id), pointer_pos)
-            {
+        if let Some(source_id) = frame.dragging_source_id {
+            if let (Some(&from), Some(cursor)) = (
+                frame.track_endpoint_positions.get(&source_id),
+                frame.pointer_pos,
+            ) {
                 let color = self
                     .tracks
                     .iter()
@@ -996,22 +837,225 @@ impl SlimphonicApp {
             self.drag_cable_visual_pos = None;
             self.drag_cable_velocity = egui::Vec2::ZERO;
         }
+    }
+}
 
-        if let Some((source_id, target)) = removed_connection {
-            if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
-                track.route_targets.retain(|e| e.target != target);
-            }
-            ctx.request_repaint();
+/// One track's Mixer row: Pan and Volume with stereo VU (and the
+/// automation ring), the routing endpoint, the row as a click target and
+/// a cable drop target, and the endpoint's Route/Sidechain menu. An
+/// Automation track gets an empty row, so the rows stay aligned with the
+/// Tracks pane.
+fn draw_mixer_row(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &mut crate::Track,
+    already_selected: bool,
+    dragging: &mut Option<DragPayload>,
+    frame: &mut MixerFrame,
+) {
+    // An Automation track has no strip, but still an
+    // empty row so later rows stay aligned.
+    if track.kind == crate::TrackKind::Automation {
+        row_frame(ui, ROW_HEIGHT, |_ui| {});
+        return;
+    }
+    let is_selected_sender = already_selected && !track.route_targets.is_empty();
+    // A receiving endpoint reflects only the selected
+    // track's edge into it; other connections have no
+    // rope drawn and read as empty.
+    let edge_idx = frame
+        .selected_edges
+        .iter()
+        .position(|e| e.target == RouteTarget::Track(track.id));
+    // The selected row is never a receiving Knob, or
+    // a new cable could never start from it.
+    let visual = if !already_selected && edge_idx.is_some() {
+        EndpointVisual::Knob
+    } else if is_selected_sender {
+        EndpointVisual::SendDot
+    } else {
+        EndpointVisual::EmptyCircle
+    };
+    let editable = matches!(visual, EndpointVisual::Knob) && edge_idx.is_some();
+    let mut endpoint_value = edge_idx
+        .map(|idx| frame.selected_edges[idx].gain)
+        .unwrap_or(100.0);
+    // A receiving Knob is only its gain control.
+    let allow_cable_pull = !matches!(visual, EndpointVisual::Knob);
+
+    // VU fill: the track's hue, brightness tracking
+    // loudness; clipping is the white flicker on top.
+    // Genuinely stereo -- Pan gets the left channel's
+    // own reading, Gain the right's, each with its own
+    // ballistics so one channel's decay never drags the
+    // other's meter down with it.
+    let dt = ui.input(|i| i.stable_dt);
+    let held_db_l = track.vu_peak_hold_l.update(track.track.level_l_dbfs(), dt);
+    let held_db_r = track.vu_peak_hold_r.update(track.track.level_r_dbfs(), dt);
+    let (pan_vu_fill, pan_vu_clipping, pan_vu_t) = vu_fill_and_clip(held_db_l, track_color(track));
+    let (vol_vu_fill, vol_vu_clipping, vol_vu_t) = vu_fill_and_clip(held_db_r, track_color(track));
+    if pan_vu_t > 0.0 || vol_vu_t > 0.0 {
+        frame.any_vu_signal = true;
+    }
+
+    // Hoisted out of the row closure for the context
+    // menu.
+    let mut endpoint_rect = egui::Rect::NOTHING;
+    let mut endpoint_clicked = false;
+    let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+        // Both knobs read/write through
+        // `parameters::Parameter`; the widgets need a local
+        // `&mut f32`, written back only on change.
+        let pan_param = parameters::track_pan(track);
+        let mut pan_value = pan_param.get();
+        let pan_response = vu_knob_ui(
+            ui,
+            egui::Id::new(("mixer_pan", i)),
+            &mut pan_value,
+            pan_param.min,
+            pan_param.max,
+            KnobSize::L,
+            pan_param.default,
+            pan_param.format,
+            Some(pan_vu_fill),
+            pan_vu_clipping,
+            None,
+        );
+        if pan_response.changed() {
+            // Latched before the write; see
+            // `parameters::apply_user_edit`.
+            track.track.pan_control.latch_automation_override();
+            pan_param.set(pan_value);
+            parameters::record_resolved_touch(pan_param.id, pan_param.display_name.clone());
+        }
+        // A manual edit wins over automation for the pass.
+        if pan_response.drag_started() {
+            track.track.set_pan_user_controlled(true);
+        } else if pan_response.drag_stopped() {
+            track.track.set_pan_user_controlled(false);
+        }
+        if frame.automated_pan_tracks.contains(&track.id) {
+            draw_under_automation_ring(ui, &pan_response, &track.track.pan_control);
+        }
+        let volume_param = parameters::track_volume(track);
+        let mut volume_value = volume_param.get();
+        let volume_response = vu_knob_ui(
+            ui,
+            egui::Id::new(("mixer_vol", i)),
+            &mut volume_value,
+            volume_param.min,
+            volume_param.max,
+            KnobSize::L,
+            volume_param.default,
+            volume_param.format,
+            Some(vol_vu_fill),
+            vol_vu_clipping,
+            None,
+        );
+        if volume_response.changed() {
+            // Latched before the write; see
+            // `parameters::apply_user_edit`.
+            track.track.volume_control.latch_automation_override();
+            volume_param.set(volume_value);
+            parameters::record_resolved_touch(volume_param.id, volume_param.display_name.clone());
+        }
+        if volume_response.drag_started() {
+            track.track.set_volume_user_controlled(true);
+        } else if volume_response.drag_stopped() {
+            track.track.set_volume_user_controlled(false);
+        }
+        if frame.automated_volume_tracks.contains(&track.id) {
+            draw_under_automation_ring(ui, &volume_response, &track.track.volume_control);
         }
 
-        // Smooth repaints while any meter is lit; otherwise a slow cadence,
-        // since the Master chart keeps scrolling regardless.
-        let repaint_after = if any_vu_signal {
-            std::time::Duration::from_millis(33)
-        } else {
-            std::time::Duration::from_millis(150)
-        };
-        ctx.request_repaint_after(repaint_after);
+        let already_pulling = frame.dragging_source_id == Some(track.id);
+        let (endpoint_response, pulling_cable) = routing_endpoint_ui(
+            ui,
+            egui::Id::new(("mixer_endpoint", i)),
+            &mut endpoint_value,
+            already_pulling,
+            allow_cable_pull,
+            editable,
+            visual,
+            track_color(track),
+        );
+        endpoint_rect = endpoint_response.rect;
+        endpoint_clicked = endpoint_response.clicked();
+        if pulling_cable {
+            *dragging = Some(DragPayload::RouteConnection {
+                source_track_id: track.id,
+            });
+            if !already_selected {
+                frame.select_track_idx = Some(i);
+            }
+        }
+        frame
+            .track_endpoint_positions
+            .insert(track.id, endpoint_rect.center());
+    });
+    if editable {
+        frame.new_edge_gains.push((
+            frame.selected_source_id.unwrap(),
+            RouteTarget::Track(track.id),
+            endpoint_value,
+        ));
+    }
+
+    // The whole row is a drop target and a click
+    // selects the track. Registered before the
+    // connector's right-click interact: egui gives an
+    // overlap to the widget added last, and ordered
+    // second this catcher swallowed the connector's
+    // clicks (confirmed with a standalone repro).
+    if let Some(DragPayload::RouteConnection { source_track_id }) = &*dragging {
+        if frame.pointer_released && *source_track_id != track.id {
+            if let Some(pos) = frame.pointer_pos {
+                if row_rect.contains(pos) {
+                    frame.new_connection =
+                        Some((*source_track_id, RouteTarget::Track(track.id), 100.0));
+                }
+            }
+        }
+    }
+    if ui
+        .interact(
+            row_rect,
+            egui::Id::new(("mixer_row_click", i)),
+            egui::Sense::click(),
+        )
+        .clicked()
+        || endpoint_clicked
+    {
+        frame.select_track_idx = Some(i);
+    }
+
+    // Right-click an empty connector on another
+    // track: "Route" (full gain) or "Sidechain"
+    // (zero gain) without dragging. Never from Master.
+    if !already_selected && matches!(visual, EndpointVisual::EmptyCircle) {
+        if let Some(source_id) = frame.selected_source_id {
+            let ctx_response = ui.interact(
+                endpoint_rect,
+                egui::Id::new(("mixer_endpoint_ctx", i)),
+                egui::Sense::click(),
+            );
+            // Added last, this catches the
+            // connector's left click too: it
+            // selects the track, as the row does.
+            if ctx_response.clicked() {
+                frame.select_track_idx = Some(i);
+            }
+            ctx_response.context_menu(|ui| {
+                if ui.button("Route to this track").clicked() {
+                    frame.new_connection = Some((source_id, RouteTarget::Track(track.id), 100.0));
+                    ui.close_menu();
+                }
+                if ui.button("Sidechain to this track").clicked() {
+                    frame.new_connection = Some((source_id, RouteTarget::Track(track.id), 0.0));
+                    ui.close_menu();
+                }
+            });
+        }
     }
 }
 
