@@ -1481,10 +1481,10 @@ fn a_user_override_lasts_the_rest_of_the_pass() {
 
     // A drag: pressed, moved, released. Automation stays off it for
     // the rest of the pass, well after the release.
-    track.set_volume_user_controlled(true);
+    track.volume_control.set_user_controlled(true);
     track.set_output_gain(30.0);
     harness.render_block();
-    track.set_volume_user_controlled(false);
+    track.volume_control.set_user_controlled(false);
     for _ in 0..50 {
         harness.render_block();
     }
@@ -1520,9 +1520,9 @@ fn a_user_override_lasts_the_rest_of_the_pass() {
     harness.playing.store(false, Ordering::Relaxed);
     harness.reset_generation.fetch_add(1, Ordering::Release);
     harness.render_block();
-    track.set_volume_user_controlled(true);
+    track.volume_control.set_user_controlled(true);
     track.set_output_gain(30.0);
-    track.set_volume_user_controlled(false);
+    track.volume_control.set_user_controlled(false);
     harness.render_block();
     assert_eq!(track.output_gain(), 30.0);
     harness.playing.store(true, Ordering::Relaxed);
@@ -1572,7 +1572,7 @@ fn a_stream_rebuild_keeps_user_overrides() {
 fn a_drag_held_across_the_wrap_owns_the_new_pass_after_release() {
     let (track, harness) = volume_automated_harness();
     harness.render_block();
-    track.set_volume_user_controlled(true);
+    track.volume_control.set_user_controlled(true);
     track.set_output_gain(30.0);
     harness
         .playhead_samples
@@ -1582,7 +1582,7 @@ fn a_drag_held_across_the_wrap_owns_the_new_pass_after_release() {
     }
     assert_eq!(track.output_gain(), 30.0, "held through the wrap");
 
-    track.set_volume_user_controlled(false);
+    track.volume_control.set_user_controlled(false);
     for _ in 0..50 {
         harness.render_block();
     }
@@ -1715,8 +1715,8 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
         .playhead_samples
         .store(before_loop_end, Ordering::Relaxed);
 
-    source.set_volume_user_controlled(true);
-    source.set_volume_user_controlled(false);
+    source.volume_control.set_user_controlled(true);
+    source.volume_control.set_user_controlled(false);
     source.control_change(1, 20);
     assert!(source.volume_control.is_automation_overridden());
 

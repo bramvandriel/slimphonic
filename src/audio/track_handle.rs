@@ -335,16 +335,6 @@ impl TrackHandle {
         self.pan_control.value.set(v);
     }
 
-    /// Set for the duration of a Volume knob drag; automation skips the
-    /// parameter while set.
-    pub fn set_volume_user_controlled(&self, v: bool) {
-        self.volume_control.set_user_controlled(v);
-    }
-    /// Same idea as `set_volume_user_controlled`, for the Pan knob.
-    pub fn set_pan_user_controlled(&self, v: bool) {
-        self.pan_control.set_user_controlled(v);
-    }
-
     /// Live Volume (0..`VOLUME_MAX`) / Pan (0..100, 50 = center) values.
     pub fn output_gain(&self) -> f32 {
         self.volume_control.value.get()

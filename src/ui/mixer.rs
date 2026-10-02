@@ -21,7 +21,7 @@ use super::widgets::{vu_knob_ui, KnobSize};
 /// black when genuinely silent (an OKLCH tint at `t=0` isn't exact
 /// black). Shared by the per-track Pan (left channel) and Gain (right
 /// channel) meters, and Master's own combined one.
-fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color32, bool, f32) {
+pub(crate) fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color32, bool, f32) {
     let t = metering::vu_fraction(
         held_db,
         metering::VU_DARK_AT_DBFS,
@@ -34,6 +34,48 @@ fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color32, bool, f
     };
     // `>=`, consistent with Master's hard-clipped reading.
     (fill, held_db >= metering::VU_FULL_AT_DBFS, t)
+}
+
+/// A track strip's Pan or Volume knob: a VU knob (`vu`: its fill and
+/// clip state) reading and writing `param`, which `control` backs. An
+/// edit latches the automation override before the write
+/// (`parameters::apply_user_edit`'s order) and a drag holds the control
+/// user-controlled; `automated` draws the under-automation ring.
+fn strip_param_knob(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    param: &parameters::Parameter,
+    control: &crate::effects::EffectControl,
+    vu: (egui::Color32, bool),
+    automated: bool,
+) {
+    let mut value = param.get();
+    let response = vu_knob_ui(
+        ui,
+        id,
+        &mut value,
+        param.min,
+        param.max,
+        KnobSize::L,
+        param.default,
+        param.format,
+        Some(vu.0),
+        vu.1,
+        None,
+    );
+    if response.changed() {
+        control.latch_automation_override();
+        param.set(value);
+        parameters::record_resolved_touch(param.id, param.display_name.clone());
+    }
+    if response.drag_started() {
+        control.set_user_controlled(true);
+    } else if response.drag_stopped() {
+        control.set_user_controlled(false);
+    }
+    if automated {
+        draw_under_automation_ring(ui, &response, control);
+    }
 }
 
 /// The "under automation" ring outside a Volume/Pan knob targeted by an
@@ -901,70 +943,22 @@ fn draw_mixer_row(
     let mut endpoint_rect = egui::Rect::NOTHING;
     let mut endpoint_clicked = false;
     let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-        // Both knobs read/write through
-        // `parameters::Parameter`; the widgets need a local
-        // `&mut f32`, written back only on change.
-        let pan_param = parameters::track_pan(track);
-        let mut pan_value = pan_param.get();
-        let pan_response = vu_knob_ui(
+        strip_param_knob(
             ui,
             egui::Id::new(("mixer_pan", i)),
-            &mut pan_value,
-            pan_param.min,
-            pan_param.max,
-            KnobSize::L,
-            pan_param.default,
-            pan_param.format,
-            Some(pan_vu_fill),
-            pan_vu_clipping,
-            None,
+            &parameters::track_pan(track),
+            &track.track.pan_control,
+            (pan_vu_fill, pan_vu_clipping),
+            frame.automated_pan_tracks.contains(&track.id),
         );
-        if pan_response.changed() {
-            // Latched before the write; see
-            // `parameters::apply_user_edit`.
-            track.track.pan_control.latch_automation_override();
-            pan_param.set(pan_value);
-            parameters::record_resolved_touch(pan_param.id, pan_param.display_name.clone());
-        }
-        // A manual edit wins over automation for the pass.
-        if pan_response.drag_started() {
-            track.track.set_pan_user_controlled(true);
-        } else if pan_response.drag_stopped() {
-            track.track.set_pan_user_controlled(false);
-        }
-        if frame.automated_pan_tracks.contains(&track.id) {
-            draw_under_automation_ring(ui, &pan_response, &track.track.pan_control);
-        }
-        let volume_param = parameters::track_volume(track);
-        let mut volume_value = volume_param.get();
-        let volume_response = vu_knob_ui(
+        strip_param_knob(
             ui,
             egui::Id::new(("mixer_vol", i)),
-            &mut volume_value,
-            volume_param.min,
-            volume_param.max,
-            KnobSize::L,
-            volume_param.default,
-            volume_param.format,
-            Some(vol_vu_fill),
-            vol_vu_clipping,
-            None,
+            &parameters::track_volume(track),
+            &track.track.volume_control,
+            (vol_vu_fill, vol_vu_clipping),
+            frame.automated_volume_tracks.contains(&track.id),
         );
-        if volume_response.changed() {
-            // Latched before the write; see
-            // `parameters::apply_user_edit`.
-            track.track.volume_control.latch_automation_override();
-            volume_param.set(volume_value);
-            parameters::record_resolved_touch(volume_param.id, volume_param.display_name.clone());
-        }
-        if volume_response.drag_started() {
-            track.track.set_volume_user_controlled(true);
-        } else if volume_response.drag_stopped() {
-            track.track.set_volume_user_controlled(false);
-        }
-        if frame.automated_volume_tracks.contains(&track.id) {
-            draw_under_automation_ring(ui, &volume_response, &track.track.volume_control);
-        }
 
         let already_pulling = frame.dragging_source_id == Some(track.id);
         let (endpoint_response, pulling_cable) = routing_endpoint_ui(

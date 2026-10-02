@@ -174,16 +174,8 @@ pub(super) fn draw_row_header(
                 let held_db = track
                     .input_vu_peak_hold
                     .update(metering::dbfs_peak(&[peak]), ui.input(|inp| inp.stable_dt));
-                let vu_t = metering::vu_fraction(
-                    held_db,
-                    metering::VU_DARK_AT_DBFS,
-                    metering::VU_FULL_AT_DBFS,
-                );
-                let vu_fill = if held_db <= metering::VU_SILENT_AT_DBFS {
-                    egui::Color32::BLACK
-                } else {
-                    name_color::scale_lightness(track_color(track), vu_t)
-                };
+                let (vu_fill, clipping, _) =
+                    crate::ui::mixer::vu_fill_and_clip(held_db, track_color(track));
                 vu_knob_ui(
                     ui,
                     egui::Id::new(("track_vol", i)),
@@ -194,7 +186,7 @@ pub(super) fn draw_row_header(
                     crate::DEFAULT_VOLUME,
                     crate::ui::HOST_PERCENT_FORMAT,
                     Some(vu_fill),
-                    held_db >= metering::VU_FULL_AT_DBFS,
+                    clipping,
                     None,
                 )
             }
