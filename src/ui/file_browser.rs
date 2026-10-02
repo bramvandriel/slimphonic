@@ -1763,7 +1763,7 @@ impl SlimphonicApp {
                         self.browser_active,
                         &mut self.dragging,
                     );
-                    match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
+                    match list_click(ui, egui::Id::new(("plugin_folder_row", &plugin)), &response) {
                         ListClick::Double => *activate = Some(plugin),
                         ListClick::Single => *select = Some(plugin),
                         ListClick::None => {}

@@ -314,11 +314,7 @@ impl SlimphonicApp {
             false
         };
         if discard {
-            self.midi_library.retain(|c| c.id != midi_id);
-            for track in &mut self.tracks {
-                track.midi_instances.retain(|inst| inst.midi_id != midi_id);
-            }
-            self.midi_rename.finish_if(&midi_id);
+            self.remove_midi_clip_everywhere(midi_id);
             self.forget_discarded_clip(crate::ClipRef::Midi(midi_id));
         }
     }
@@ -416,11 +412,23 @@ impl SlimphonicApp {
     /// Deletes a library clip and every instance of it.
     pub(crate) fn delete_midi_clip(&mut self, midi_id: u64) {
         self.push_app_undo();
+        self.remove_midi_clip_everywhere(midi_id);
+    }
+
+    /// Removes a library clip, every instance of it, and every reference
+    /// to it: its rename, the Browser selection and the clip cursor.
+    fn remove_midi_clip_everywhere(&mut self, midi_id: u64) {
         self.midi_library.retain(|c| c.id != midi_id);
         for track in &mut self.tracks {
             track.midi_instances.retain(|inst| inst.midi_id != midi_id);
         }
         self.midi_rename.finish_if(&midi_id);
+        if self.browser_selection.midi_clip == Some(midi_id) {
+            self.browser_selection.midi_clip = None;
+        }
+        if self.loaded_clip == Some(crate::ClipRef::Midi(midi_id)) {
+            self.loaded_clip = None;
+        }
     }
 
     /// Display name for a dragged MIDI clip; "MIDI clip" if gone. Panics on
@@ -1248,5 +1256,24 @@ mod discarded_new_clip_undo_tests {
         app.undo();
         assert!(app.tracks.is_empty(), "undo goes straight to the track add");
         assert!(app.automation_library.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use crate::{ClipRef, SlimphonicApp};
+    use eframe::egui;
+
+    /// Deleting a MIDI clip forgets it everywhere: the Browser selection
+    /// and the clip cursor no longer name it, as for an automation clip.
+    #[test]
+    fn deleting_a_midi_clip_clears_its_selection_and_cursor() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let id = app.create_midi_clip(None);
+        app.browser_selection.midi_clip = Some(id);
+        app.loaded_clip = Some(ClipRef::Midi(id));
+        app.delete_midi_clip(id);
+        assert_eq!(app.browser_selection.midi_clip, None);
+        assert_eq!(app.loaded_clip, None);
     }
 }
