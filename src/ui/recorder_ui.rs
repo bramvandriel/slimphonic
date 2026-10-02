@@ -838,10 +838,9 @@ fn draw_take_view(
                 visible_secs,
             );
             // The whole take dimmed, the selection brighter on top.
-            // Plain grey, not the plugin's own accent -- same fix
-            // as Sampler's own waveform (`inactive.fg_stroke` is
-            // the field the accent takeover repurposes;
-            // `noninteractive.fg_stroke` isn't touched by it).
+            // Plain grey, not the plugin's accent, as in the
+            // Sampler: `noninteractive.fg_stroke`, which the accent
+            // takeover leaves alone (it repurposes `inactive`).
             waveform_peaks_ui(
                 ui,
                 plot_rect,

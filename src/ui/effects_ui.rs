@@ -2285,48 +2285,19 @@ impl SlimphonicApp {
         let keyboard_root = self.keyboard_root;
         let keyboard_scale = self.keyboard_scale;
         // `inner_rect`, not `outer_rect`, for the drag-position math below:
-        // `outer_rect` is "the content rectangle *plus decoration chrome*"
-        // (egui's own doc comment on `ViewportInfo::outer_rect`) -- window-
-        // manager title bars etc. -- while `hover_pos()` and every widget
-        // rect (a pad's own included) are measured relative to the content
-        // area alone, i.e. `inner_rect`. Using `outer_rect` for both sides
-        // of the translation silently baked in whatever decoration height
-        // this window manager happens to add, which only partly cancelled
-        // out between the two windows -- confirmed live as a drop landing
-        // one row too high whenever released in roughly the top half of a
-        // pad, never in the bottom half: a vertical offset of a bit less
-        // than one pad's height, consistent with a title bar.
+        // `outer_rect` includes the window manager's decorations (egui's
+        // doc on `ViewportInfo::outer_rect`), while `hover_pos()` and every
+        // widget rect are relative to the content area. Mixing them puts a
+        // drop off by about a title bar's height.
         let main_window_inner_rect = ctx.input(|i| i.viewport().inner_rect);
-        // Read once, before `self.tracks.iter_mut()` below borrows
-        // `self.tracks` for the whole loop: *any* open instrument editor
-        // stays `WindowLevel::AlwaysOnTop` for as long as a sample drag
-        // from the Browser pane is actually in flight — normal `WindowLevel
-        // ::Normal` window stacking applies the rest of the time, which is
-        // what already gives every instrument editor its ordinary hide-
-        // behind-the-main-window behavior on a Tracks/Mixer/Effects click;
-        // no code needed there; this only adds the opposite override once
-        // a drag is genuinely under way (`plans/20260920.
-        // DrumKitBrowserDragDrop.md`). Generic on purpose, not gated on
-        // Drum Kit specifically: any instrument's own editor (a hosted
-        // third-party plugin included) is a plausible drop target for a
-        // dragged sample, or at least should visually rise above the
-        // Browser pane the same way while a drag is heading its way, even
-        // before this host can resolve a drop onto anything but a Drum Kit
-        // pad.
-        //
-        // Deliberately *not* triggered by merely hovering the Browser
-        // pane (an earlier version of this was): `AlwaysOnTop` doesn't
-        // just render above other windows, it steals *input* from
-        // whatever it visually overlaps too. Hovering fires the instant
-        // the pointer enters the Browser pane — before the user has even
-        // pressed down on a row — so if the Drum Kit window's own screen
-        // position happens to overlap the Browser pane at all, that
-        // click never reached the row in the first place: `drag_
-        // started()` could never fire, so the drag could never begin.
-        // `self.dragging` only becomes `Some(..)` *after* a real press-
-        // and-drag on a row already succeeded, so gating on it instead
-        // can never block the click that starts the gesture — only
-        // requests being visible once there's already something to drop.
+        // Read once, before the loop borrows `self.tracks`: every open
+        // instrument editor (any plugin is a plausible drop target) stays
+        // `WindowLevel::AlwaysOnTop` while a sample drag from the Browser
+        // is in flight, and normal stacking applies otherwise
+        // (`plans/20260920.DrumKitBrowserDragDrop.md`). Gated on a drag
+        // already under way, not on hovering the Browser: `AlwaysOnTop`
+        // also takes input from whatever it overlaps, so raising it on
+        // hover could swallow the very click that starts the drag.
         let browser_drag_active = matches!(&self.dragging, Some(DragPayload::Wav(_)));
         // Same reasoning, same pre-loop capture: a Drum Kit pad reads
         // this from inside its own separate viewport, which has no
@@ -2354,15 +2325,10 @@ impl SlimphonicApp {
                 ctx.input(|i| i.pointer.hover_pos())
                     .map(|local| rect.min + local.to_vec2())
             });
-        // The X11 implicit pointer grab above ends the instant the
-        // button is released, and the window manager can immediately
-        // report the cursor as having left ROOT's own window right
-        // then (confirmed live: `hover_pos()` reliably goes `None` on
-        // the exact release frame, right when the drop needs it most,
-        // even though it tracked correctly across every frame leading
-        // up to it). Cache the last known-good position every frame
-        // it's available, and fall back to it exactly when released
-        // but the fresh value has just gone missing.
+        // The X11 implicit pointer grab ends on release, and `hover_pos()`
+        // can go `None` on exactly that frame, when the drop needs it. So
+        // the last known position is cached every frame and used when the
+        // release frame has none.
         let last_known_pos_id = egui::Id::new("root_global_cursor_pos_last_known");
         let root_global_cursor_pos = if let Some(pos) = fresh_root_global_cursor_pos {
             ctx.memory_mut(|m| m.data.insert_temp(last_known_pos_id, pos));
@@ -2695,18 +2661,10 @@ fn draw_instrument_window(
         } else {
             egui::WindowLevel::Normal
         };
-        // Sent only on an actual change, not every frame:
-        // `egui-winit` forwards this straight to `winit`'s own
-        // `Window::set_window_level`, an X11 `_NET_WM_STATE`
-        // client message under the hood -- sending that every
-        // single frame (most of them a no-op re-affirming the
-        // same level) was reported live to be enough window-
-        // manager churn that a drag *starting* in the main
-        // window's own Browser pane never got past its own
-        // drag-threshold detection at all while this window
-        // was open, even before the drag ever reached here.
-        // Keyed per viewport (not a single shared id) since every
-        // open instrument editor now runs this independently.
+        // Sent only on a change: each send is an X11 `_NET_WM_STATE`
+        // message, and one per frame is enough window-manager churn to
+        // stop a drag in the Browser from ever passing its threshold.
+        // Keyed per viewport, since every open editor runs this.
         let level_id = egui::Id::new("instrument_window_level_sent").with(viewport_id);
         if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
@@ -2934,13 +2892,8 @@ fn draw_instrument_window(
                         );
                     }
                     InstrumentSlot::Vst3(handle) => {
-                        // Was drawing the generic panel unconditionally
-                        // regardless of `effective_tab`/`gui_supported` --
-                        // the wrapper opened but a VST3 instrument's own
-                        // native editor never actually got a chance to
-                        // embed. `NativeGuiAccess` is already format-
-                        // agnostic (`with_native_gui_mut`), so this is
-                        // the exact same shape as the `Clap` arm above.
+                        // The same shape as the `Clap` arm:
+                        // `NativeGuiAccess` is format-agnostic.
                         let access = NativeGuiAccess(&**track_handle);
                         draw_native_gui_or_fallback(
                             ctx,
@@ -2979,8 +2932,7 @@ fn draw_instrument_window(
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
             outcome.space_toggled = true;
         }
-        // Plain Space toggles the main transport, as everywhere; the
-        // Sampler's wrapper used to retrigger the sample instead.
+        // Plain Space toggles the main transport, as everywhere.
         if !ctx.wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
         {
@@ -3001,11 +2953,9 @@ fn draw_instrument_window(
                 // stay mapped: has this app's own OS focus
                 // genuinely left to another application (not just
                 // moved to a different one of our own windows)?
-                // Without this, a note started here then never
-                // released -- the user alt-tabbed away mid-note,
-                // so the eventual key-up never reaches this
-                // window's own X11 grab -- sustained indefinitely
-                // (reported live with Vital).
+                // Without it, a note held while the user switches to
+                // another application never gets its key-up (it no
+                // longer reaches this window's X11 grab) and rings on.
                 let own_app_focused =
                     main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
                 gui.set_keys_to_daw(

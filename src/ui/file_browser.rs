@@ -2078,24 +2078,14 @@ impl SlimphonicApp {
                 // `auto_shrink([false, true])`: see the sibling
                 // comment on the Insts/Effects list's own
                 // `ScrollArea` for why this matters.
-                // While a query is active, every library's own
-                // `CollapsingHeader` is skipped entirely rather
-                // than forced open: `CollapsingHeader::show`'s
-                // body closure simply never runs while collapsed,
-                // so a library the user had manually collapsed
-                // was otherwise excluded from search results
-                // altogether -- not just its own unexpanded sub-
-                // folders, which `draw_sample_library_body`'s own
-                // search branch already correctly searches
-                // regardless of their expand state. Skipping the
-                // header outright (rather than a would-be `.open
-                // (Some(true))`, which writes into its persisted
-                // memory every frame) means its real open/closed
-                // state is never read *or written* during a
-                // search, so it's simply still there, untouched,
-                // once the query is cleared -- the same shape
-                // `draw_sample_library_body` itself already uses
-                // for a sub-folder's own `expanded` set.
+                // While a query is active, each library's
+                // `CollapsingHeader` is skipped, not forced open: its
+                // body never runs while collapsed, so a collapsed
+                // library would drop out of the results, and forcing
+                // it open would overwrite its remembered state. Skipped,
+                // that state is untouched and back once the query
+                // clears (sub-folders work the same way, see
+                // `draw_sample_library_body`).
                 let searching = search_active(self.browser_filters.get(self.left_tab));
                 egui::ScrollArea::vertical()
                     .id_salt("sample_libraries_scroll")

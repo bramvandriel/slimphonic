@@ -1004,7 +1004,7 @@ fn draw_mixer_row(
     // connector's right-click interact: egui gives an
     // overlap to the widget added last, and ordered
     // second this catcher swallowed the connector's
-    // clicks (confirmed with a standalone repro).
+    // clicks.
     if let Some(DragPayload::RouteConnection { source_track_id }) = &*dragging {
         if frame.pointer_released && *source_track_id != track.id {
             if let Some(pos) = frame.pointer_pos {
