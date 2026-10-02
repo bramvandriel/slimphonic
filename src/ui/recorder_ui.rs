@@ -510,9 +510,12 @@ pub(crate) fn draw_panel(
 
             ui.separator();
 
+            // The rows below act on the take through this same guard:
+            // locking `TAKE_VIEW` again while it is held would deadlock.
             draw_edit_toolbar(
                 ui,
                 slot,
+                &mut guard,
                 last_take.as_ref(),
                 has_narrowed_selection,
                 has_undo,
@@ -525,6 +528,7 @@ pub(crate) fn draw_panel(
             draw_hitpoint_row(
                 ui,
                 slot,
+                &mut guard,
                 has_take,
                 &mut hitpoint_count,
                 &output_dir,
@@ -535,8 +539,8 @@ pub(crate) fn draw_panel(
 
             draw_send_to_library(
                 ui,
+                &mut guard,
                 last_take.as_ref(),
-                has_take,
                 has_narrowed_selection,
                 current_selection,
                 &output_dir,
@@ -544,6 +548,7 @@ pub(crate) fn draw_panel(
             );
             draw_load_into_cursor(
                 ui,
+                &mut guard,
                 has_take,
                 has_narrowed_selection,
                 current_selection,
@@ -1013,9 +1018,11 @@ fn draw_take_view(
 
 /// The region-edit toolbar: destructive edits with a linear undo stack,
 /// Gain (its dB value kept in egui memory), Undo, Save and Revert.
+#[allow(clippy::too_many_arguments)]
 fn draw_edit_toolbar(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
+    take: &mut Option<TakeView>,
     last_take: Option<&PathBuf>,
     has_narrowed_selection: bool,
     has_undo: bool,
@@ -1066,7 +1073,7 @@ fn draw_edit_toolbar(
             do_op = Some(EditOp::Reverse);
         }
         if let Some(op) = do_op {
-            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+            if let Some(tv) = take.as_mut() {
                 apply_edit(tv, op);
             }
         }
@@ -1083,7 +1090,7 @@ fn draw_edit_toolbar(
             .add_enabled(has_narrowed_selection, egui::Button::new("Apply Gain"))
             .clicked()
         {
-            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+            if let Some(tv) = take.as_mut() {
                 apply_edit(tv, EditOp::Gain(gain_db));
             }
         }
@@ -1091,7 +1098,7 @@ fn draw_edit_toolbar(
             .add_enabled(has_undo, egui::Button::new("Undo"))
             .clicked()
         {
-            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+            if let Some(tv) = take.as_mut() {
                 undo(tv);
             }
         }
@@ -1099,7 +1106,7 @@ fn draw_edit_toolbar(
             .add_enabled(is_dirty, egui::Button::new("Save Edited Take"))
             .clicked()
         {
-            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+            if let Some(tv) = take.as_mut() {
                 if let Err(e) = save_take(tv) {
                     *action = Some(crate::RecorderPanelAction::ShowError(e));
                 }
@@ -1111,9 +1118,8 @@ fn draw_edit_toolbar(
             .clicked()
         {
             if let Some(path) = last_take {
-                let mut guard = TAKE_VIEW.lock_ignore_poison();
-                *guard = None;
-                ensure_take_view(&mut guard, path);
+                *take = None;
+                ensure_take_view(take, path);
             }
         }
     });
@@ -1123,6 +1129,7 @@ fn draw_edit_toolbar(
 fn draw_hitpoint_row(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
+    take: &mut Option<TakeView>,
     has_take: bool,
     hitpoint_count: &mut usize,
     output_dir: &Path,
@@ -1144,7 +1151,7 @@ fn draw_hitpoint_row(
             .on_hover_text("Find transients (attack onsets) in the take, marked on the waveform.")
             .clicked()
         {
-            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+            if let Some(tv) = take.as_mut() {
                 tv.hitpoint_threshold_db = threshold;
                 tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
                 *hitpoint_count = tv.hitpoints.len();
@@ -1156,7 +1163,7 @@ fn draw_hitpoint_row(
             .on_hover_text("Add every inter-hitpoint span to the sample library as its own slice.")
             .clicked()
         {
-            let mut guard = TAKE_VIEW.lock_ignore_poison();
+            let guard = &mut *take;
             if let Some(tv) = guard.as_mut() {
                 *action = Some(
                     match ensure_saved(tv).and_then(|_| slice_at_hitpoints(tv, output_dir)) {
@@ -1172,18 +1179,19 @@ fn draw_hitpoint_row(
 /// "Send to library": the whole take or the selection.
 fn draw_send_to_library(
     ui: &mut egui::Ui,
+    take: &mut Option<TakeView>,
     last_take: Option<&PathBuf>,
-    has_take: bool,
     has_narrowed_selection: bool,
     current_selection: (f32, f32),
     output_dir: &Path,
     action: &mut Option<crate::RecorderPanelAction>,
 ) {
+    let has_take = last_take.is_some();
     ui.horizontal(|ui| {
         ui.label("Send to library:");
         if ui.add_enabled(has_take, egui::Button::new("Sample")).on_hover_text("Add the whole last take to the sample library.").clicked() {
             if let Some(path) = last_take {
-                let mut guard = TAKE_VIEW.lock_ignore_poison();
+                let guard = &mut *take;
                 let result = guard.as_mut().map(ensure_saved).unwrap_or(Ok(()));
                 *action = Some(match result {
                     Ok(()) => crate::RecorderPanelAction::AddToLibrary(path.clone()),
@@ -1192,7 +1200,7 @@ fn draw_send_to_library(
             }
         }
         if ui.add_enabled(has_narrowed_selection, egui::Button::new("Selection")).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
-            let mut guard = TAKE_VIEW.lock_ignore_poison();
+            let guard = &mut *take;
             if let Some(tv) = guard.as_mut() {
                 *action = Some(match export_selection(&tv.asset, current_selection, output_dir, "Recording selection") {
                     Ok(new_path) => crate::RecorderPanelAction::AddToLibrary(new_path),
@@ -1206,6 +1214,7 @@ fn draw_send_to_library(
 /// The "Load ... onto a Sample track" button.
 fn draw_load_into_cursor(
     ui: &mut egui::Ui,
+    take: &mut Option<TakeView>,
     has_take: bool,
     has_narrowed_selection: bool,
     current_selection: (f32, f32),
@@ -1222,7 +1231,7 @@ fn draw_load_into_cursor(
             "Load take onto a Sample track"
         };
         if ui.button(label).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
-            let mut guard = TAKE_VIEW.lock_ignore_poison();
+            let guard = &mut *take;
             if let Some(tv) = guard.as_mut() {
                 let result = if has_narrowed_selection { export_selection(&tv.asset, current_selection, output_dir, "Recording selection") } else { ensure_saved(tv).map(|_| tv.path.clone()) };
                 *action = Some(match result {
@@ -1231,5 +1240,108 @@ fn draw_load_into_cursor(
                 });
             }
         }
+    }
+}
+
+/// The rows under the take view act on the take through `draw_panel`'s
+/// own `TAKE_VIEW` guard; re-locking it there deadlocked on the first
+/// click.
+#[cfg(test)]
+mod take_toolbar_tests {
+    use super::*;
+
+    fn text_rect(shapes: &[egui::epaint::ClippedShape], wanted: &str) -> Option<egui::Rect> {
+        fn walk(shape: &egui::Shape, wanted: &str, out: &mut Option<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => {
+                    *out = Some(t.galley.rect.translate(t.pos.to_vec2()));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, wanted, out)),
+                _ => {}
+            }
+        }
+        let mut out = None;
+        shapes.iter().for_each(|c| walk(&c.shape, wanted, &mut out));
+        out
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 1400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, slot, None, 120.0, 4, 0.0, false);
+            });
+        })
+    }
+
+    #[test]
+    fn undo_in_the_take_toolbar_completes_and_undoes() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let wav = std::env::temp_dir().join(format!(
+                "slimphonic_take_toolbar_{}.wav",
+                std::process::id()
+            ));
+            let samples: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+            wav_writer::write_wav_f32(&wav, 2, 48_000, &samples).unwrap();
+            {
+                let mut take = TAKE_VIEW.lock_ignore_poison();
+                *take = None;
+                ensure_take_view(&mut take, &wav);
+                apply_edit(take.as_mut().unwrap(), EditOp::Reverse);
+                assert_eq!(take.as_ref().unwrap().undo_stack.len(), 1);
+            }
+            let slot = super::super::panel_probe::probe_effect_slot("Recorder", Vec::new());
+            let ctx = egui::Context::default();
+            let shapes = frame(&ctx, &slot, Vec::new()).shapes;
+            let undo = text_rect(&shapes, "Undo")
+                .expect("the Undo button is drawn")
+                .center();
+            frame(
+                &ctx,
+                &slot,
+                vec![
+                    egui::Event::PointerMoved(undo),
+                    egui::Event::PointerButton {
+                        pos: undo,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            frame(
+                &ctx,
+                &slot,
+                vec![egui::Event::PointerButton {
+                    pos: undo,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let undone = TAKE_VIEW
+                .lock_ignore_poison()
+                .as_ref()
+                .is_some_and(|tv| tv.undo_stack.is_empty());
+            *TAKE_VIEW.lock_ignore_poison() = None;
+            std::fs::remove_file(&wav).ok();
+            let _ = done_tx.send(undone);
+        });
+        let undone = done_rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("clicking Undo must not hang the panel (TAKE_VIEW re-locked while held)");
+        assert!(undone, "the click undid the edit");
     }
 }
