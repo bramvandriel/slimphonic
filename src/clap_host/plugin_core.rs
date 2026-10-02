@@ -472,7 +472,7 @@ pub(super) unsafe fn load_and_activate(
     let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
     let lib = load_library_cached(path)?;
     let entry_ptr: *const ClapPluginEntry = {
-        let sym: libloading::Symbol<*const ClapPluginEntry> =
+        let sym: libloading::os::unix::Symbol<*const ClapPluginEntry> =
             lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
         *sym
     };

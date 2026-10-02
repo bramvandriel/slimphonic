@@ -669,7 +669,9 @@ automation moves the *knob* (0-100 % of its travel, several tracks
 summing in travel), never the raw value.
 Smaller, single-purpose modules:
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
-plugin hosts share; see "Automation" above),
+plugin hosts share; see "Automation" above), `leaked_library.rs` (every
+plugin library is opened through it, bound eagerly; CLAP and VST3 never
+unload one),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_input.rs` (a Sample track's external
 input: the `AudioInputBackend`/`InputCapture` traits and the libpulse

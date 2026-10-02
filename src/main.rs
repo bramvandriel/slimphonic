@@ -29,6 +29,7 @@ mod effects;
 mod embedded_gui;
 mod instrument;
 mod ladspa;
+mod leaked_library;
 mod live_events;
 mod load_safety;
 mod lock;

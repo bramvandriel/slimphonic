@@ -47,40 +47,14 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
+use crate::leaked_library::{open_library_eager, LeakedLibrary};
 use crate::param_mirror::{InFlight, ParamMirror};
 use vst3_abi::*;
 
-/// `dlopen` with `RTLD_NOW`; see `clap_host::open_library_eager` (lazy
-/// binding lets a plugin hit the dynamic linker from the audio thread
-/// later).
-fn open_library_eager(
-    path: &std::path::Path,
-) -> Result<libloading::os::unix::Library, libloading::Error> {
-    unsafe {
-        libloading::os::unix::Library::open(
-            Some(path),
-            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
-        )
-    }
-}
-
 // Library loading is Linux-only (`libloading::os::unix`): `ModuleEntry`
-// needs the raw `dlopen` handle.
-
-/// Never `dlclose`d once a plugin is instantiated for real — same policy
-/// as `clap_host::LeakedLibrary`. `ModuleExit` is never called either.
-struct LeakedLibrary(std::mem::ManuallyDrop<libloading::os::unix::Library>);
-impl LeakedLibrary {
-    fn new(lib: libloading::os::unix::Library) -> Self {
-        Self(std::mem::ManuallyDrop::new(lib))
-    }
-}
-impl std::ops::Deref for LeakedLibrary {
-    type Target = libloading::os::unix::Library;
-    fn deref(&self) -> &libloading::os::unix::Library {
-        &self.0
-    }
-}
+// needs the raw `dlopen` handle. Opened through `leaked_library`, never
+// closed once a plugin is instantiated (`ModuleExit` is never called
+// either).
 
 /// Serializes `ModuleEntry`/`GetPluginFactory`/`createInstance` across
 /// the process, the counterpart of `clap_host::CLAP_ENTRY_LOCK`: this

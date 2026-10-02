@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::audio;
 use crate::effects::{Effect, EffectControl};
+use crate::leaked_library::{open_library_eager, LeakedLibrary};
 use crate::param_mirror::{InFlight, ParamMirror};
 
 // Raw FFI layout: `crates/clap_abi`, shared byte-for-byte with the

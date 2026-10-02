@@ -13,16 +13,12 @@ use crate::effects::{ControlRange, Effect, EffectControl};
 
 type LadspaHandle = *mut c_void;
 
-/// `dlopen` with `RTLD_NOW`; see `clap_host::open_library_eager`.
+/// `leaked_library::open_library_eager`, as a plain `Library`: a LADSPA
+/// library is closed again when its last instance goes.
 fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
-    unsafe {
-        libloading::os::unix::Library::open(
-            Some(path),
-            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
-        )
-    }
-    .map(libloading::Library::from)
-    .map_err(|e| e.to_string())
+    crate::leaked_library::open_library_eager(path)
+        .map(libloading::Library::from)
+        .map_err(|e| e.to_string())
 }
 
 const PORT_INPUT: i32 = 0x1;
