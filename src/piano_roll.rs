@@ -775,7 +775,7 @@ fn draw_loop_ruler(
     let loop_color = crate::theme::palette().loop_point;
     let start_color = loop_start_color(loop_color);
     let effective_snap = snap_enabled && !ui.input(|i| i.modifiers.alt);
-    let snapped = |beat: f32| crate::snap_beat(beat, grid_division, effective_snap).max(0.0);
+    let snapped = |beat: f32| crate::span_edit::snap(beat, grid_division, effective_snap).max(0.0);
     let before = (*loop_start, *loop_end);
     let mut drag_started = false;
 

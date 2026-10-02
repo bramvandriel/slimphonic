@@ -24,11 +24,11 @@ use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, P
 use crate::ui::KnobSize;
 use crate::{
     automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
-    piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, take_writer, theme,
-    truncate_label, AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef,
-    DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance,
-    SampleLibraryClip, SlimphonicApp, Track, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH,
-    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
+    AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
+    InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
+    SlimphonicApp, Track, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS,
+    REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
 use row::RowCtx;

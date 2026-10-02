@@ -1470,7 +1470,11 @@ pub(super) fn draw_row_drop_targets(
             if let Some(len) = row.dragging_clip_len {
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;
-                let snapped = snap_beat(raw_beat.max(0.0), row.grid_division, row.effective_snap);
+                let snapped = crate::span_edit::snap(
+                    raw_beat.max(0.0),
+                    row.grid_division,
+                    row.effective_snap,
+                );
                 let x0 = row.view.beat_to_x(lane_rect, snapped);
                 let x1 = row.view.beat_to_x(lane_rect, snapped + len);
                 let preview_rect = egui::Rect::from_min_max(

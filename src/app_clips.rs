@@ -16,7 +16,7 @@ use crate::midi_clip::MidiClip;
 use crate::name_color;
 use crate::ui::tracks::hit_test_body;
 use crate::{
-    snap_beat, AutomationClipInstance, ClipKind, ClipRef, MidiClipInstance, SampleClipInstance,
+    AutomationClipInstance, ClipKind, ClipRef, MidiClipInstance, SampleClipInstance,
     SampleLibraryClip, SlimphonicApp, Track, TrackKind,
 };
 use eframe::egui::Color32;
@@ -259,7 +259,7 @@ impl SlimphonicApp {
     /// Stamps another placement of `clip` on a track's lane at `beat`
     /// (snapped unless `snap` is false); the clip stays loaded.
     pub(crate) fn place_clip(&mut self, track_idx: usize, clip: ClipRef, beat: f32, snap: bool) {
-        let start = snap_beat(beat.max(0.0), self.grid_division, snap);
+        let start = crate::span_edit::snap(beat.max(0.0), self.grid_division, snap);
         match clip {
             ClipRef::Midi(id) => self.create_midi_instance(track_idx, id, start),
             ClipRef::Sample(id) => {
@@ -391,7 +391,8 @@ impl SlimphonicApp {
         snap: bool,
     ) {
         self.push_app_undo();
-        let new_start_beat = snap_beat(new_start_beat.max(0.0), self.grid_division, snap);
+        let new_start_beat =
+            crate::span_edit::snap(new_start_beat.max(0.0), self.grid_division, snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
                 if let Some(inst) = list(track).iter_mut().find(|c| c.id() == instance_id) {

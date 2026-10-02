@@ -53,6 +53,7 @@ mod published;
 mod rt_priority;
 mod sample_preview;
 mod settings;
+mod span_edit;
 mod take_writer;
 mod taper;
 mod theme;
@@ -122,16 +123,6 @@ pub(crate) const VIEWPORT_FOCUS_RETRY_SECS: f64 = 0.5;
 
 pub(crate) fn grid_option_label(division: u32) -> String {
     format!("1/{division}")
-}
-
-/// Rounds `beat` to the grid when snapping is on. A free function so
-/// closures holding `self.tracks` can call it.
-pub(crate) fn snap_beat(beat: f32, grid_division: u32, snap_enabled: bool) -> f32 {
-    if !snap_enabled {
-        return beat;
-    }
-    let step = 1.0 / grid_division as f32;
-    (beat / step).round() * step
 }
 
 /// A piano roll's standalone "audition this clip" playback (see

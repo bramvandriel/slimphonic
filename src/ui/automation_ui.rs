@@ -21,7 +21,7 @@ use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     grid_snap_controls, non_primary_button_held, TimelineView, OVERSCROLL_BARS,
 };
-use crate::{snap_beat, theme, SlimphonicApp};
+use crate::{theme, SlimphonicApp};
 
 /// Pixel radius within which a press grabs an existing point.
 const POINT_HIT_RADIUS: f32 = 9.0;
@@ -857,7 +857,7 @@ pub(crate) fn snap_value(value: f32, snapping: bool) -> f32 {
 /// of the editor's own).
 pub(crate) fn snap_time(time_beats: f32, snap_step: Option<u32>) -> f32 {
     match snap_step {
-        Some(division) => snap_beat(time_beats, division, true),
+        Some(division) => crate::span_edit::snap(time_beats, division, true),
         None => time_beats,
     }
 }

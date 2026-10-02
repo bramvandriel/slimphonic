@@ -5,19 +5,16 @@ use std::collections::HashSet;
 
 use super::{HIGH_NOTE, LOW_NOTE};
 use crate::midi_clip::MidiNote;
+use crate::span_edit;
 
+/// `beat` on the grid, never before the clip's start.
 pub(super) fn snap(beat: f32, grid_division: u32) -> f32 {
-    let step = 1.0 / grid_division as f32;
-    (beat / step).round().max(0.0) * step
+    span_edit::snap(beat, grid_division, true).max(0.0)
 }
-
-/// The shortest a note may shrink to with snapping disabled (Alt);
-/// snapped mode floors at one grid division.
-const MIN_NOTE_LENGTH_BEATS_UNSNAPPED: f32 = 1.0 / 128.0;
 
 /// Pure resize math for a note's left edge: the start moves, the end
 /// stays fixed. Floored at one grid division while snapped, else at
-/// `MIN_NOTE_LENGTH_BEATS_UNSNAPPED` ("Alt should let me drag without
+/// `span_edit::MIN_UNSNAPPED_SPAN` ("Alt should let me drag without
 /// grid lock"). Returns `(start_beat, length_beats)`; testable without
 /// a pointer.
 pub(super) fn resize_note_left_result(
@@ -27,23 +24,13 @@ pub(super) fn resize_note_left_result(
     grid_division: u32,
     snap_enabled: bool,
 ) -> (f32, f32) {
-    // Capped at `orig_length_beats`: a note already shorter than a grid
-    // division would hand `clamp` a max below its min, which panics.
-    let grid_floor = if snap_enabled {
-        1.0 / grid_division.max(1) as f32
-    } else {
-        MIN_NOTE_LENGTH_BEATS_UNSNAPPED
-    };
-    let min_len = grid_floor.min(orig_length_beats.max(0.0));
-    let end = orig_start_beat + orig_length_beats;
-    let raw_start = orig_start_beat + delta_beats;
-    let snapped_start = if snap_enabled {
-        snap(raw_start, grid_division)
-    } else {
-        raw_start
-    };
-    let clamped_start = snapped_start.clamp(0.0, (end - min_len).max(0.0));
-    (clamped_start, end - clamped_start)
+    span_edit::resize_left(
+        orig_start_beat,
+        orig_length_beats,
+        delta_beats,
+        grid_division,
+        snap_enabled,
+    )
 }
 
 /// Multi-note resize: the anchor's own snapped delta is applied to every
@@ -62,11 +49,7 @@ pub(super) fn resize_selection_result(
     else {
         return notes.to_vec();
     };
-    let floor = if snap_enabled {
-        1.0 / grid_division.max(1) as f32
-    } else {
-        MIN_NOTE_LENGTH_BEATS_UNSNAPPED
-    };
+    let floor = span_edit::min_span(grid_division, snap_enabled);
     let min_orig_length = notes
         .iter()
         .map(|&(_, _, len)| len)
@@ -76,11 +59,10 @@ pub(super) fn resize_selection_result(
     match edge {
         ResizeEdge::Right => {
             // Growing has no floor; shrinking is clamped by the shortest note.
-            let anchor_desired_length = if snap_enabled {
-                snap(anchor_length + delta_beats, grid_division)
-            } else {
-                anchor_length + delta_beats
-            };
+            // The end snaps to the grid, as a clip's does.
+            let anchor_end = anchor_start + anchor_length + delta_beats;
+            let anchor_desired_length =
+                span_edit::snap(anchor_end, grid_division, snap_enabled) - anchor_start;
             let resolved_delta =
                 (anchor_desired_length - anchor_length).max(floor - min_orig_length);
             notes
@@ -339,6 +321,24 @@ pub(super) fn duplicate_notes(
 pub(super) mod tests {
     use super::*;
 
+    /// A note's right edge snaps its end to the grid, like a clip's: an
+    /// off-grid note dragged longer ends on a grid line, not a grid
+    /// length past its off-grid start.
+    #[test]
+    fn a_note_right_edge_snaps_its_end_to_the_grid() {
+        let notes = [(1, 0.1, 1.0)];
+        let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.5, 4, true);
+        let (_, start, length) = out[0];
+        assert!(
+            ((start + length) - 1.5).abs() < 1e-6,
+            "end {}",
+            start + length
+        );
+        // Snapping off, the end follows the pointer.
+        let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.53, 4, false);
+        assert!((out[0].2 - 1.53).abs() < 1e-6);
+    }
+
     pub(in crate::piano_roll) fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
         MidiNote {
             id,
@@ -447,7 +447,7 @@ pub(super) mod tests {
         let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
         assert!(new_length < 0.02, "expected Alt-held resize to shrink far below the 0.5-beat grid floor, got length {new_length}");
         assert!(
-            new_length >= MIN_NOTE_LENGTH_BEATS_UNSNAPPED,
+            new_length >= span_edit::MIN_UNSNAPPED_SPAN,
             "must never shrink below the absolute floor, got {new_length}"
         );
     }

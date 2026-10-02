@@ -10,8 +10,6 @@
 //! Session-model only: no egui here. The lane's pixel-space hit tests
 //! live in `ui/tracks.rs`, generic over [`PlacedClip`].
 
-use crate::snap_beat;
-
 /// Where a placed clip sits on its lane and which window of its library
 /// content it shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -122,13 +120,16 @@ pub(crate) fn resize_left_result(
     grid_division: u32,
     snap_enabled: bool,
 ) -> (f32, f32, f32) {
-    // Capped at `orig_length`: a clip shorter than one grid division
-    // would otherwise hand `clamp` a min above its max, which panics.
-    let min_len = (1.0 / grid_division.max(1) as f32).min(state.orig_length.max(0.0));
-    let raw_start = state.orig_start_beat + delta_beats;
-    let snapped_start = snap_beat(raw_start, grid_division, snap_enabled).max(0.0);
-    let applied_delta = (snapped_start - state.orig_start_beat)
-        .clamp(-state.orig_trim_start, state.orig_length - min_len);
+    let (new_start, _) = crate::span_edit::resize_left(
+        state.orig_start_beat,
+        state.orig_length,
+        delta_beats,
+        grid_division,
+        snap_enabled,
+    );
+    // The trim can't go below zero: a clip can't uncover audio before its
+    // content's start.
+    let applied_delta = (new_start - state.orig_start_beat).max(-state.orig_trim_start);
     (
         state.orig_start_beat + applied_delta,
         state.orig_trim_start + applied_delta,
@@ -146,12 +147,14 @@ pub(crate) fn resize_right_result(
     snap_enabled: bool,
     max_length: f32,
 ) -> f32 {
-    // Capped at `max_length`: a sample trimmed to less than one grid
-    // division would otherwise hand `clamp` a min above its max.
-    let min_len = (1.0 / grid_division.max(1) as f32).min(max_length.max(0.0));
-    let raw_end = state.orig_start_beat + state.orig_length + delta_beats;
-    let snapped_end = snap_beat(raw_end, grid_division, snap_enabled);
-    (snapped_end - state.orig_start_beat).clamp(min_len, max_length)
+    crate::span_edit::resize_right(
+        state.orig_start_beat,
+        state.orig_length,
+        delta_beats,
+        grid_division,
+        snap_enabled,
+        max_length,
+    )
 }
 
 /// Applies one frame of a resize drag to the instance `state` names:
@@ -220,6 +223,24 @@ mod placement_tests {
             orig_trim_start: trim,
             orig_length: length,
         }
+    }
+
+    /// With snapping off (Alt), a clip may go below one grid division, as a
+    /// note may: down to `span_edit::MIN_UNSNAPPED_SPAN`.
+    #[test]
+    fn alt_lets_a_clip_go_below_one_grid_division() {
+        let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 1.0);
+        let len = resize_right_result(&s, -0.9, 4, false, f32::MAX);
+        assert!((len - 0.1).abs() < 1e-6, "right edge: {len}");
+        let s = state(InstanceDragKind::ResizeLeft, 0.0, 0.0, 1.0);
+        let (start, _, len) = resize_left_result(&s, 0.9, 4, false);
+        assert!(
+            (start - 0.9).abs() < 1e-6 && (len - 0.1).abs() < 1e-6,
+            "left edge: {start}, {len}"
+        );
+        // Snapping on, one grid division is still the floor.
+        let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 1.0);
+        assert_eq!(resize_right_result(&s, -0.9, 4, true, f32::MAX), 0.25);
     }
 
     #[test]
