@@ -76,11 +76,6 @@ impl<Id: PartialEq> InlineRename<Id> {
         }
     }
 
-    /// Re-keys the open rename, e.g. after the item moved.
-    pub(crate) fn map_target(&mut self, f: impl FnOnce(Id) -> Id) {
-        self.target = self.target.take().map(f);
-    }
-
     #[cfg(test)]
     pub(crate) fn buffer(&self) -> &str {
         &self.buffer
@@ -191,14 +186,12 @@ mod tests {
     }
 
     #[test]
-    fn finish_if_and_map_target_only_touch_a_matching_rename() {
+    fn finish_if_only_touches_a_matching_rename() {
         let mut rename = InlineRename::default();
         rename.start(3, "x");
         rename.finish_if(&4);
         assert!(rename.is(&3));
-        rename.map_target(|i| i + 1);
-        assert!(rename.is(&4));
-        rename.finish_if(&4);
+        rename.finish_if(&3);
         assert!(rename.target().is_none());
     }
 }

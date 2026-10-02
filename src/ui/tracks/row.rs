@@ -47,7 +47,7 @@ pub(super) struct RowCtx<'a> {
     pub dragging: &'a mut Option<DragPayload>,
     pub loaded_clip: &'a mut Option<ClipRef>,
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
-    pub track_rename: &'a mut InlineRename<usize>,
+    pub track_rename: &'a mut InlineRename<u64>,
     pub actions: &'a mut TracksPaneActions,
 }
 
@@ -233,7 +233,7 @@ pub(super) fn draw_row_header(
 /// dialog; Instrument/Bus/Samples: select-then-open) with its context
 /// menu and long-press-to-rename.
 fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowCtx<'_>) {
-    if row.track_rename.is(&i) {
+    if row.track_rename.is(&track.id) {
         // `add_sized` centers only the TextEdit's box;
         // the text inside stays top-left unless told
         // otherwise, so the name would jump on rename.
@@ -321,7 +321,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
-                row.track_rename.start(i, track.name.clone());
+                row.track_rename.start(track.id, track.name.clone());
             },
             || row.actions.remove_track_idx = Some(i),
             // No extra options for Automation yet.
@@ -400,7 +400,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
-                row.track_rename.start(i, track.name.clone());
+                row.track_rename.start(track.id, track.name.clone());
             },
             || row.actions.remove_track_idx = Some(i),
             // Arm-mode/Record now moved to the left-click
@@ -429,7 +429,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // Long-press (without dragging) to rename, same
         // as every other track kind.
         if long_pressed(ui, &name_response) {
-            row.track_rename.start(i, track.name.clone());
+            row.track_rename.start(track.id, track.name.clone());
         }
     } else {
         // Instrument and Bus share the name button;
@@ -449,7 +449,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
         let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
         if shift_clicked {
-            row.track_rename.start(i, track.name.clone());
+            row.track_rename.start(track.id, track.name.clone());
             row.actions.select_track_idx = Some(i);
         } else if is_empty_instrument {
             if name_response.clicked() {
@@ -489,7 +489,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
-                row.track_rename.start(i, track.name.clone());
+                row.track_rename.start(track.id, track.name.clone());
             },
             || row.actions.remove_track_idx = Some(i),
             |ui| match track.kind {
@@ -517,7 +517,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         );
         // Long-press (without dragging) to rename.
         if long_pressed(ui, &name_response) {
-            row.track_rename.start(i, track.name.clone());
+            row.track_rename.start(track.id, track.name.clone());
         }
     }
 }

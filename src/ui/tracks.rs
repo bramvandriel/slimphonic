@@ -3933,13 +3933,14 @@ mod central_panel_smoke_tests {
         let ctx = egui::Context::default();
         select_some_placement(&mut app, &ctx);
         let before = placement_count(&app);
-        app.track_rename.start(0, app.tracks[0].name.clone());
+        let renamed = app.tracks[0].id;
+        app.track_rename.start(renamed, app.tracks[0].name.clone());
         frame(&mut app, &ctx, Vec::new());
         frame(&mut app, &ctx, key(egui::Key::Backspace));
         frame(&mut app, &ctx, key(egui::Key::Delete));
         assert_eq!(
             app.track_rename.target(),
-            Some(&0),
+            Some(&renamed),
             "the rename field kept the keys"
         );
         assert_eq!(placement_count(&app), before);

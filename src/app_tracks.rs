@@ -795,6 +795,7 @@ impl SlimphonicApp {
             self.finish_take(removed_id);
         }
         let mut track = self.tracks.remove(idx);
+        self.track_rename.finish_if(&removed_id);
         // A merely hidden editor still has a live `embedded_gui`; dropping
         // that before the plugin's `gui_destroy` is the `BadWindow`
         // ordering. `close_editor` is a no-op without one.
@@ -1237,7 +1238,6 @@ impl SlimphonicApp {
         if let crate::Selection::Track(sel) = self.selection {
             self.selection = crate::Selection::Track(remap(sel));
         }
-        self.track_rename.map_target(remap);
     }
 }
 
@@ -2368,6 +2368,22 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx].name, "Drum Kit", "a track named after a discovered bundled instrument should have the redundant 'Slim' prefix trimmed off");
     }
 
+    /// An open rename stays on its own track when an earlier track is
+    /// removed (the deferred `pending_track_removal` path), and closes
+    /// when its own track goes.
+    #[test]
+    fn an_open_track_rename_follows_its_track_across_a_removal() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let first = app.add_track(InstrumentKind::TriadicSynth);
+        let second = app.add_track(InstrumentKind::TriadicSynth);
+        let second_id = app.tracks[second].id;
+        app.track_rename.start(second_id, "x".to_string());
+        app.finish_remove_track(first);
+        assert_eq!(app.track_rename.target(), Some(&second_id));
+        app.finish_remove_track(0);
+        assert_eq!(app.track_rename.target(), None);
+    }
+
     /// Renaming a track into another track's name used to leave two
     /// identical names (reported as "renaming spawned an extra track").
     /// Drives the real UI across two frames, since a `TextEdit` surrenders
@@ -2382,7 +2398,8 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_b].name, "Triadic Synth 1");
 
         // Frame 1: start renaming; focus lands next frame.
-        app.track_rename.start(idx_a, "Triadic Synth".to_string());
+        app.track_rename
+            .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
@@ -2425,7 +2442,8 @@ mod track_kind_tests {
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
 
-        app.track_rename.start(idx, "Triadic Synth".to_string());
+        app.track_rename
+            .start(app.tracks[idx].id, "Triadic Synth".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
@@ -2469,7 +2487,8 @@ mod track_kind_tests {
         app.browser_active = false;
 
         // Frame 1: start renaming.
-        app.track_rename.start(idx_a, "Triadic Synth".to_string());
+        app.track_rename
+            .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_file_browser(ctx);
             app.draw_central_panel(ctx);
@@ -2518,7 +2537,8 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_b].name, "Bus 1");
         let total_before = app.tracks.len();
 
-        app.track_rename.start(idx_a, "Bus".to_string());
+        app.track_rename
+            .start(app.tracks[idx_a].id, "Bus".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });
@@ -2567,7 +2587,8 @@ mod track_kind_tests {
         assert_eq!(app.tracks[idx_b].name, "Automation 1");
         let total_before = app.tracks.len();
 
-        app.track_rename.start(idx_a, "Automation".to_string());
+        app.track_rename
+            .start(app.tracks[idx_a].id, "Automation".to_string());
         let _ = ctx.run(Default::default(), |ctx| {
             app.draw_central_panel(ctx);
         });

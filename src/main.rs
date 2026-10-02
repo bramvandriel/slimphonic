@@ -1121,8 +1121,9 @@ struct SlimphonicApp {
     /// app repainting at the display's full rate forever.
     sent_window_title: String,
 
-    /// In-place rename of a track's name, by track index.
-    track_rename: ui::InlineRename<usize>,
+    /// In-place rename of a track's name, by track id (an index would
+    /// need remapping on every reorder and removal).
+    track_rename: ui::InlineRename<u64>,
 
     /// Inline rename of a library MIDI clip's Browser row, by id.
     midi_rename: ui::InlineRename<u64>,
