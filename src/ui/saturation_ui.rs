@@ -18,17 +18,14 @@ use std::sync::Arc;
 use eframe::egui;
 use waveshaping::{Waveshaper, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS};
 
-use super::automation_ui::{
-    edit_curve_points, paint_curve, CurveEditRules, CurveMapping, EndPointTimes,
-};
+use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTimes};
 use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
 };
 use super::widgets::{
-    dynamics_waveform_overlay_ui, labeled_knob_control_sized, pill_button_sized, pill_width_for,
-    titled_pane, KnobFormat, KnobSize, PILL_SPACING,
+    dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_button_sized,
+    pill_width_for, titled_pane, KnobFormat, KnobSize, ParamCurve, PILL_SPACING,
 };
-use crate::automation::AutomationPoint;
 use crate::{effects, parameters, theme};
 
 const ROW_GAP: f32 = 3.0;
@@ -242,7 +239,7 @@ fn saturation_curve_graph(
     );
 
     let character_index = get(c, "Character", 1.0).round() as i32;
-    match CustomCurveControls::find(c) {
+    match custom_curve_controls(c) {
         Some(curve) if character_index == CUSTOM_CHARACTER => {
             draw_custom_curve(ui, id, rect, plot, &curve);
         }
@@ -269,103 +266,30 @@ fn saturation_curve_graph(
 }
 
 /// The plugin's Custom curve params: "Curve Points" plus one In/Out/
-/// Tension triple per slot, in slot order.
-struct CustomCurveControls<'a> {
-    count: &'a effects::EffectControl,
-    slots: Vec<[&'a effects::EffectControl; 3]>,
+/// Tension triple per slot, in slot order, read through the plugin's own
+/// `sanitize_custom_curve`.
+fn custom_curve_controls(
+    c: &[effects::EffectControl],
+) -> Option<ParamCurve<'_, CUSTOM_CURVE_MAX_POINTS>> {
+    ParamCurve::find(
+        c,
+        "Curve Points",
+        "Curve Point",
+        ["In", "Out", "Tension"],
+        CUSTOM_CURVE_MIN_POINTS,
+        waveshaping::sanitize_custom_curve,
+    )
 }
 
-impl<'a> CustomCurveControls<'a> {
-    fn find(c: &'a [effects::EffectControl]) -> Option<Self> {
-        let count = find(c, "Curve Points")?;
-        let slots = (1..=CUSTOM_CURVE_MAX_POINTS)
-            .map(|n| {
-                Some([
-                    find(c, &format!("Curve Point {n} In"))?,
-                    find(c, &format!("Curve Point {n} Out"))?,
-                    find(c, &format!("Curve Point {n} Tension"))?,
-                ])
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self { count, slots })
-    }
-
-    fn all(&self) -> impl Iterator<Item = &'a effects::EffectControl> + '_ {
-        std::iter::once(self.count).chain(self.slots.iter().flatten().copied())
-    }
-
-    /// The curve exactly as the plugin plays it (`sanitize_custom_curve`),
-    /// as editable points whose ids are their slots.
-    fn read(&self) -> Vec<AutomationPoint> {
-        let count = (self.count.value.get().round() as usize)
-            .clamp(CUSTOM_CURVE_MIN_POINTS, CUSTOM_CURVE_MAX_POINTS);
-        let raw: Vec<(f32, f32, f32)> = self.slots[..count]
-            .iter()
-            .map(|[i, o, t]| (i.value.get(), o.value.get(), t.value.get()))
-            .collect();
-        let mut out = [curve::CurvePoint {
-            id: 0,
-            time: 0.0,
-            value: 0.0,
-            tension: 0.0,
-            kind: curve::PointKind::Smooth,
-        }; CUSTOM_CURVE_MAX_POINTS];
-        let n = waveshaping::sanitize_custom_curve(&raw, &mut out);
-        out[..n]
-            .iter()
-            .map(|p| AutomationPoint {
-                id: p.id,
-                time_beats: p.time,
-                value: p.value,
-                tension: p.tension,
-            })
-            .collect()
-    }
-
-    /// Hands every slot value that differs between `before` and `after`
-    /// to `write`, slot by slot. The count goes last when the curve grows
-    /// and first when it shrinks, so the plugin never plays a slot that
-    /// isn't filled in yet.
-    fn write_changes(
-        &self,
-        before: &[AutomationPoint],
-        after: &[AutomationPoint],
-        write: &mut impl FnMut(&effects::EffectControl, f32),
-    ) {
-        let count = after.len().min(self.slots.len());
-        if count < before.len() {
-            write(self.count, count as f32);
-        }
-        for (slot, point) in after.iter().take(count).enumerate() {
-            let old = before.get(slot);
-            let [input, output, tension] = self.slots[slot];
-            for (ctrl, new, old) in [
-                (input, point.time_beats, old.map(|p| p.time_beats)),
-                (output, point.value, old.map(|p| p.value)),
-                (tension, point.tension, old.map(|p| p.tension)),
-            ] {
-                if old != Some(new) {
-                    write(ctrl, new);
-                }
-            }
-        }
-        if count > before.len() {
-            write(self.count, count as f32);
-        }
-    }
-}
-
-/// The Custom curve, edited with the automation clip editor's gestures:
-/// x is the input level, y the output, both `-1..1`; both ends keep
-/// their input. Every edit lands on the plugin's params as a user edit,
-/// and a drag holds the params it moves user-controlled until release,
-/// like a knob.
+/// The Custom curve, edited with the automation clip editor's gestures
+/// (`edit_param_curve`): x is the input level, y the output, both
+/// `-1..1`; both ends keep their input.
 fn draw_custom_curve(
     ui: &mut egui::Ui,
     id: egui::Id,
     rect: egui::Rect,
     plot: egui::Rect,
-    curve: &CustomCurveControls,
+    curve: &ParamCurve<'_, CUSTOM_CURVE_MAX_POINTS>,
 ) {
     let time_to_x = |t: f32| plot.left() + (t + 1.0) * 0.5 * plot.width();
     let x_to_time =
@@ -379,8 +303,6 @@ fn draw_custom_curve(
         value_to_y: &value_to_y,
         y_to_value: &y_to_value,
     };
-    let before = curve.read();
-    let mut points = before.clone();
     let rules = CurveEditRules {
         time_range: (-1.0, 1.0),
         end_times: EndPointTimes::Pinned,
@@ -389,30 +311,11 @@ fn draw_custom_curve(
         min_time_gap: MIN_POINT_GAP,
         linked_end_values: false,
         // Ids are slots, `0..len`.
-        new_point_id: points.len() as u64,
+        new_point_id: curve.read().len() as u64,
     };
-    let result = edit_curve_points(ui, id, rect, &mut points, &mapping, &rules, &mut |_| {});
-
-    let held_key = id.with("user_controlled");
-    let mut held: Vec<String> = ui.memory(|m| m.data.get_temp(held_key)).unwrap_or_default();
-    let dragging = result.response.dragged_by(egui::PointerButton::Primary);
-    curve.write_changes(&before, &points, &mut |ctrl, value| {
-        if dragging && !held.contains(&ctrl.name) {
-            ctrl.set_user_controlled(true);
-            held.push(ctrl.name.clone());
-        }
-        parameters::apply_user_edit(ctrl, value);
-    });
-    if !ui.input(|i| i.pointer.primary_down()) {
-        for ctrl in curve.all().filter(|c| held.contains(&c.name)) {
-            ctrl.set_user_controlled(false);
-        }
-        held.clear();
-    }
-    ui.memory_mut(|m| m.data.insert_temp(held_key, held));
-
+    let (response, points) = edit_param_curve(ui, id, rect, curve, &mapping, &rules);
     paint_curve(ui.painter(), &points, &time_to_x, &value_to_y);
-    result.response.on_hover_text(CUSTOM_HINT);
+    response.on_hover_text(CUSTOM_HINT);
 }
 
 /// A pill toggle for a 0/1 param, `width` wide (never narrower than its
@@ -967,7 +870,7 @@ mod tests {
     #[test]
     fn custom_curve_controls_read_the_sanitized_default() {
         let controls = probe_controls();
-        let curve = CustomCurveControls::find(&controls).unwrap();
+        let curve = custom_curve_controls(&controls).unwrap();
         let points = curve.read();
         let expected: Vec<(f32, f32, f32)> = waveshaping::DEFAULT_CUSTOM_CURVE.to_vec();
         let got: Vec<(f32, f32, f32)> = points
@@ -1067,7 +970,7 @@ mod tests {
         assert!((h.value("Curve Point 2 In") - 0.3).abs() < 0.03);
         assert!((h.value("Curve Point 2 Out") + 0.4).abs() < 0.03);
         assert_eq!(h.value("Curve Points"), 3.0);
-        assert!(CustomCurveControls::find(&h.slot.controls)
+        assert!(custom_curve_controls(&h.slot.controls)
             .unwrap()
             .all()
             .all(|c| !c.is_user_controlled()));
@@ -1090,7 +993,7 @@ mod tests {
         let h = Harness::new();
         let p = h.at(0.5, 0.0);
         // A point on the line: evaluate the default curve at 0.5.
-        let points = CustomCurveControls::find(&h.slot.controls).unwrap().read();
+        let points = custom_curve_controls(&h.slot.controls).unwrap().read();
         let y = crate::automation::evaluate_curve(&points, 0.5).unwrap();
         let p = egui::pos2(p.x, h.at(0.5, y).y);
         let button = |pressed| egui::Event::PointerButton {
