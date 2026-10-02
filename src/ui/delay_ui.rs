@@ -14,8 +14,9 @@ use eframe::egui;
 
 use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
-    commit_control_edit, knob_control_ui, knob_ui, labeled_knob_control_sized, pill_button_sized,
-    pill_row, titled_pane, KnobFormat, KnobSize,
+    commit_control_edit, control_pill_row, control_toggle_pill, indexed_pills, knob_control_ui,
+    knob_ui, labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PILL_SPACING,
+    PILL_WIDTH,
 };
 use crate::effects;
 
@@ -161,7 +162,14 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
     titled_pane(ui, "Time", 0.0, None, |ui| {
         let Some(sync) = find(c, "Sync") else { return };
-        pill_row(ui, sync, &["Free", "Sync"]);
+        control_pill_row(
+            ui,
+            sync,
+            &indexed_pills(&["Free", "Sync"]),
+            PILL_WIDTH,
+            PILL_SPACING,
+            PillLook::Accent,
+        );
         let is_synced = sync.value.get() >= 0.5;
 
         let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (
@@ -253,10 +261,7 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Feedback", min_height, None, |ui| {
         if let Some(ctrl) = find(c, "Ping-Pong") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button_sized(ui, "Ping-Pong", on, PING_PONG_PILL_WIDTH).clicked() {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            control_toggle_pill(ui, ctrl, "Ping-Pong", PING_PONG_PILL_WIDTH);
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Feedback L") {

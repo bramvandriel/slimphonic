@@ -44,6 +44,7 @@
 
 use eframe::egui;
 
+use super::widgets::{control_pill_row, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
     knob_control_ui, pan_knob_control_ui, percent_of_control, pill_button_sized, step_fine_knobs,
     step_fine_width, titled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT, PILL_SPACING,
@@ -1065,24 +1066,15 @@ fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
 /// (measured) so the row never changes width with the selection.
 fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
     let width = pill_width(ui, labels);
-    let current = control.value.get().round() as i32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = PILL_SPACING;
-        for (i, label) in labels.iter().enumerate() {
-            if pill_button_sized(ui, label, current == i as i32, width).clicked() {
-                crate::parameters::apply_user_edit(control, i as f32);
-            }
-        }
-    });
+    let pills = indexed_pills(labels);
+    control_pill_row(ui, control, &pills, width, PILL_SPACING, PillLook::Accent);
 }
 
 /// One pill for an on/off choice param (label shown either way; lit when
 /// on).
 fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str) {
-    let on = control.value.get() >= 0.5;
-    if pill_button_sized(ui, label, on, pill_width(ui, &[label])).clicked() {
-        crate::parameters::apply_user_edit(control, if on { 0.0 } else { 1.0 });
-    }
+    let width = pill_width(ui, &[label]);
+    control_toggle_pill(ui, control, label, width);
 }
 
 const SELECTOR_LABELS: [&str; MAX_SYMPATHETIC] = ["1", "2", "3", "4"];

@@ -13,8 +13,9 @@ use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
 };
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
-    titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    control_toggle_pill, dynamics_waveform_overlay_ui, gain_reduction_meter,
+    labeled_knob_control_sized, titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    PILL_WIDTH,
 };
 use crate::effects;
 use dynamics_core::{GainComputer, GainMode};
@@ -166,10 +167,10 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Envelope", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "Auto Release") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button(ui, "Auto", on).on_hover_text("Program-dependent release — faster for light reduction, slower once heavily engaged").clicked() {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            control_toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
+                "Program-dependent release — faster for light reduction, slower once heavily \
+                 engaged",
+            );
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Attack") {
@@ -201,13 +202,8 @@ fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Output", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "Auto Makeup") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button(ui, "Auto", on)
-                .on_hover_text("Compensate makeup gain automatically from Threshold/Ratio")
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            control_toggle_pill(ui, ctrl, "Auto", PILL_WIDTH)
+                .on_hover_text("Compensate makeup gain automatically from Threshold/Ratio");
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Makeup Gain") {
@@ -245,15 +241,9 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
 fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Sidechain", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "External Sidechain") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button(ui, "Ext", on)
-                .on_hover_text(
-                    "Detect from the external sidechain input instead of the main signal",
-                )
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            control_toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
+                "Detect from the external sidechain input instead of the main signal",
+            );
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Sidechain HP") {

@@ -16,9 +16,10 @@ use super::automation_ui::{
 use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, probe_frame, MEASURED_SIZE_SAFETY_MARGIN,
 };
+use super::widgets::{control_pill_row, control_pills, PillLook, PillSpec};
 use super::widgets::{
-    edit_param_curve, gain_reduction_meter, knob_control_ui, pill_button_sized, pill_width_for,
-    titled_pane, waveform_peaks_ui, KnobFormat, KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
+    edit_param_curve, gain_reduction_meter, knob_control_ui, pill_width_for, titled_pane,
+    waveform_peaks_ui, KnobFormat, KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
 };
 use crate::automation::AutomationPoint;
 use crate::{effects, name_color, parameters, theme};
@@ -554,19 +555,15 @@ fn draw_trigger_pane(
             if let Some(ctrl) = find(c, "Trigger Mode") {
                 audio_mode = ctrl.value.get() >= 0.5;
                 let width = pill_width_for(ui, &TRIGGER_LABELS);
-                let sync = pill_button_sized(ui, TRIGGER_LABELS[0], !audio_mode, width)
-                    .on_hover_text("Duck on every Rate period, locked to the song");
-                if sync.clicked() {
-                    parameters::apply_user_edit(ctrl, 0.0);
-                }
-                let audio = pill_button_sized(ui, TRIGGER_LABELS[1], audio_mode, width)
-                    .on_hover_text(
-                    "Duck on each hit in the Sidechain source picked in the bar above (or this \
-                         track's own input, if none is set)",
-                );
-                if audio.clicked() {
-                    parameters::apply_user_edit(ctrl, 1.0);
-                }
+                let pills = [
+                    PillSpec::new(0, TRIGGER_LABELS[0])
+                        .with_hover("Duck on every Rate period, locked to the song"),
+                    PillSpec::new(1, TRIGGER_LABELS[1]).with_hover(
+                        "Duck on each hit in the Sidechain source picked in the bar above (or \
+                         this track's own input, if none is set)",
+                    ),
+                ];
+                control_pills(ui, ctrl, &pills, width, PillLook::Accent);
             }
             if let Some(ctrl) = find(c, "Sensitivity") {
                 let knob = KnobSize::M.px();
@@ -601,16 +598,15 @@ fn draw_trigger_pane(
 fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], size: PaneSize) -> egui::Rect {
     titled_pane(ui, "Rate", size.min_height, size.width, |ui| {
         if let Some(ctrl) = find(c, "Rate") {
-            let current = ctrl.value.get().round() as i32;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                for (value, label) in RATE_PILLS {
-                    let selected = current == value as i32;
-                    if pill_button_sized(ui, label, selected, RATE_PILL_WIDTH).clicked() {
-                        parameters::apply_user_edit(ctrl, value as f32);
-                    }
-                }
-            });
+            let pills = RATE_PILLS.map(|(value, label)| PillSpec::new(value, label));
+            control_pill_row(
+                ui,
+                ctrl,
+                &pills,
+                RATE_PILL_WIDTH,
+                PILL_SPACING,
+                PillLook::Accent,
+            );
         }
     })
     .0

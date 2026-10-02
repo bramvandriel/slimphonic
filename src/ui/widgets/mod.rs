@@ -19,6 +19,7 @@ mod inline_rename;
 pub(crate) use inline_rename::{InlineRename, RenameEvent};
 
 mod buttons;
+mod control_widgets;
 mod dynamics;
 mod knob;
 mod panes;
@@ -27,6 +28,7 @@ mod popups;
 mod waveform;
 
 pub(crate) use buttons::*;
+pub(crate) use control_widgets::*;
 pub(crate) use dynamics::*;
 pub(crate) use knob::*;
 pub(crate) use panes::*;

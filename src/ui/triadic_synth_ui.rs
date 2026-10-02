@@ -19,6 +19,7 @@ use eframe::egui;
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::panel_probe::{measure_once, MEASURED_SIZE_SAFETY_MARGIN};
+use super::widgets::{control_choice_pill, control_pill_row, indexed_pills, PillLook};
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
     pan_knob_control_ui, pane_heading, pane_heading_width, percent_of_control, push_to_floor,
@@ -49,8 +50,8 @@ const ROW_GAP: f32 = 4.0;
 const RIGHT_COLUMN_EXTRA_WIDTH: f32 = 20.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
 /// plus a bit more, for just the Mod-type and Filter-type pill rows —
-/// kept as a local, TriadicSynth-only addition (`wide_pill_row`) rather
-/// than changing the shared constant, so every other plugin's pill
+/// kept as a local, TriadicSynth-only spacing rather than changing the
+/// shared constant, so every other plugin's pill
 /// spacing is untouched.
 const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
 
@@ -1184,90 +1185,21 @@ fn mod_contents(
 }
 
 /// Off/FM/AM/RM as 2 columns x 2 rows (top-left Off, top-right FM,
-/// bottom-left AM, bottom-right RM) instead of `wide_pill_row`'s single
+/// bottom-left AM, bottom-right RM) instead of the Filter row's single
 /// row of four -- same selection/click logic, `egui::Grid` laid out the
 /// same way the waveform-icon grid already is.
 fn mod_type_grid(ui: &mut egui::Ui, control: &effects::EffectControl, salt: impl std::hash::Hash) {
-    let current = control.value.get().round() as i32;
     egui::Grid::new(salt)
         .spacing(MOD_GRID_SPACING)
         .show(ui, |ui| {
             for (row, chunk) in MOD_TYPE_LABELS.chunks(2).enumerate() {
                 for (col, label) in chunk.iter().enumerate() {
                     let i = row * 2 + col;
-                    if neutral_pill(ui, label, current == i as i32, MOD_PILL_WIDTH).clicked() {
-                        parameters::apply_user_edit(control, i as f32);
-                    }
+                    control_choice_pill(ui, control, i, label, MOD_PILL_WIDTH, PillLook::Neutral);
                 }
                 ui.end_row();
             }
         });
-}
-
-/// [`widgets::pill_row`], but with a caller-supplied inter-button
-/// spacing instead of the shared `PILL_SPACING` default — kept local to
-/// this panel (see `WIDE_PILL_SPACING`'s own doc comment) rather than
-/// adding a parameter to the shared function, since only this panel
-/// wants it right now.
-fn wide_pill_row(
-    ui: &mut egui::Ui,
-    control: &effects::EffectControl,
-    labels: &[&str],
-    spacing: f32,
-) {
-    let current = control.value.get().round() as i32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing;
-        for (i, label) in labels.iter().enumerate() {
-            if neutral_pill(ui, label, current == i as i32, PILL_WIDTH).clicked() {
-                parameters::apply_user_edit(control, i as f32);
-            }
-        }
-    });
-}
-
-/// [`widgets::pill_button`], but the border is always the theme's plain
-/// neutral text gray (`noninteractive.fg_stroke`, never touched by the
-/// accent takeover) rather than this instrument's own accent — with a
-/// Mod and a Filter pill row both on screen (each 4 pills), an accent
-/// border on every one read as "too green" once seen running (reported
-/// live). Kept local rather than adding a parameter to the shared
-/// function, same reasoning as `wide_pill_row` itself. The fill logic is
-/// otherwise identical: still accent when selected, so the current
-/// selection still stands out.
-fn neutral_pill(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
-    let visuals = ui.visuals().clone();
-    let bg = if selected {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        visuals.widgets.hovered.bg_fill
-    } else {
-        visuals.extreme_bg_color
-    };
-    // Black on the bright accent fill when selected -- requested live as
-    // a test, since the fill itself is now full-brightness accent rather
-    // than the pale-blue `selection.stroke.color` default.
-    let text_color = if selected {
-        egui::Color32::BLACK
-    } else {
-        visuals.text_color()
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, bg);
-    // No border at all -- reconsidered live: "these buttons have no line
-    // and look more like the grey pill buttons ... in the Drum kit"
-    // (Drum Kit's own borderless-button look, `plain_pill_button` in
-    // drumkit_ui.rs). Selection is shown by the fill alone.
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(crate::UI_FONT_SIZE),
-        text_color,
-    );
-    response
 }
 
 /// Osc 3's Unison (Voices/Detune/Width), the only place unison is
@@ -1399,7 +1331,14 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
     ui.vertical(|ui| {
         let heading = pane_heading(ui, "Filter");
         if let Some(ty) = find(c, "Filter Type") {
-            wide_pill_row(ui, ty, &FILTER_TYPE_LABELS, WIDE_PILL_SPACING);
+            control_pill_row(
+                ui,
+                ty,
+                &indexed_pills(&FILTER_TYPE_LABELS),
+                PILL_WIDTH,
+                WIDE_PILL_SPACING,
+                PillLook::Neutral,
+            );
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Filter Cutoff") {

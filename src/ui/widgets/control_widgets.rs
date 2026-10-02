@@ -1,0 +1,188 @@
+//! Widgets bound to one plugin param: choice pills and pill rows, on/off
+//! pills and buttons, a choice combo and a checkbox. Each reads the
+//! param, draws, and writes a click through `parameters::apply_user_edit`,
+//! so every panel's toggle latches automation the same way.
+
+use eframe::egui;
+
+use super::{checkbox_ui, daw_toggle_button, pill_button_look, PillLook};
+use crate::effects::EffectControl;
+use crate::parameters;
+
+/// One pill of a choice row: the param value it sets, its label, and an
+/// optional hover text.
+#[derive(Clone, Copy)]
+pub(crate) struct PillSpec<'a> {
+    pub(crate) value: usize,
+    pub(crate) label: &'a str,
+    pub(crate) hover: Option<&'a str>,
+}
+
+impl<'a> PillSpec<'a> {
+    pub(crate) const fn new(value: usize, label: &'a str) -> Self {
+        Self {
+            value,
+            label,
+            hover: None,
+        }
+    }
+
+    pub(crate) const fn with_hover(mut self, hover: &'a str) -> Self {
+        self.hover = Some(hover);
+        self
+    }
+}
+
+/// `labels` as pills setting values `0..len`, in order.
+pub(crate) fn indexed_pills<'a>(labels: &[&'a str]) -> Vec<PillSpec<'a>> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(value, &label)| PillSpec::new(value, label))
+        .collect()
+}
+
+/// A pill lit while the stepped `ctrl` holds `value`; a click sets it.
+pub(crate) fn control_choice_pill(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    value: usize,
+    label: &str,
+    width: f32,
+    look: PillLook,
+) -> egui::Response {
+    let selected = ctrl.value.get().round() as i32 == value as i32;
+    let response = pill_button_look(ui, label, selected, width, look);
+    if response.clicked() {
+        parameters::apply_user_edit(ctrl, value as f32);
+    }
+    response
+}
+
+/// `pills` for `ctrl`, each `width` wide, laid out in `ui`'s own
+/// direction and spacing (a row, a stack).
+pub(crate) fn control_pills(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    pills: &[PillSpec],
+    width: f32,
+    look: PillLook,
+) {
+    for pill in pills {
+        let response = control_choice_pill(ui, ctrl, pill.value, pill.label, width, look);
+        if let Some(hover) = pill.hover {
+            response.on_hover_text(hover);
+        }
+    }
+}
+
+/// `pills` for `ctrl` in a row, each `width` wide and `spacing` apart.
+pub(crate) fn control_pill_row(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    pills: &[PillSpec],
+    width: f32,
+    spacing: f32,
+    look: PillLook,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        control_pills(ui, ctrl, pills, width, look);
+    });
+}
+
+/// A pill for an on/off param, `width` wide: lit while on, a click flips
+/// it.
+pub(crate) fn control_toggle_pill(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    label: &str,
+    width: f32,
+) -> egui::Response {
+    let on = ctrl.value.get() >= 0.5;
+    let response = pill_button_look(ui, label, on, width, PillLook::Accent);
+    if response.clicked() {
+        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+    }
+    response
+}
+
+/// A button for an on/off param, showing `on_label` or `off_label`
+/// (`daw_toggle_button`: the theme's accent fill with white text while
+/// on, never the grey-until-hovered text of a filled `egui::Button`). As
+/// wide as the wider label, so it doesn't change width when flipped.
+pub(crate) fn control_toggle_button(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    on_label: &str,
+    off_label: &str,
+) -> egui::Response {
+    let on = ctrl.value.get() >= 0.5;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_width = [on_label, off_label]
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let size = egui::vec2(
+        text_width + 2.0 * ui.spacing().button_padding.x,
+        ui.spacing().interact_size.y,
+    );
+    let fill = ui.visuals().selection.bg_fill;
+    let response = daw_toggle_button(
+        ui,
+        size,
+        on,
+        if on { on_label } else { off_label },
+        None,
+        fill,
+    );
+    if response.clicked() {
+        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+    }
+    response
+}
+
+/// A stepped param as an `egui::ComboBox` over `labels`; `width`
+/// overrides the closed button's width.
+pub(crate) fn control_combo(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    ctrl: &EffectControl,
+    labels: &[&str],
+    width: Option<f32>,
+) -> egui::Response {
+    let mut current = ctrl.value.get().round() as usize;
+    let text = labels.get(current).copied().unwrap_or("?");
+    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(text);
+    if let Some(width) = width {
+        combo = combo.width(width);
+    }
+    combo
+        .show_ui(ui, |ui| {
+            for (i, label) in labels.iter().enumerate() {
+                if ui.selectable_value(&mut current, i, *label).changed() {
+                    parameters::apply_user_edit(ctrl, i as f32);
+                }
+            }
+        })
+        .response
+}
+
+/// An on/off param as a checkbox (`checkbox_ui`'s neutral label).
+pub(crate) fn control_checkbox(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    label: &str,
+) -> egui::Response {
+    let mut on = ctrl.value.get() >= 0.5;
+    let response = checkbox_ui(ui, &mut on, label);
+    if response.changed() {
+        parameters::apply_user_edit(ctrl, if on { 1.0 } else { 0.0 });
+    }
+    response
+}

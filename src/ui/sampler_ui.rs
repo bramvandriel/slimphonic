@@ -20,6 +20,7 @@ use super::widgets::{
     waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat,
     KnobSize, ADSR_PARAM_NAMES,
 };
+use super::widgets::{control_checkbox, control_combo, control_toggle_button};
 use crate::{effects, name_color, theme, ClapInstrumentHandle};
 
 /// GUI-side decoded copy of `handle.sample_path`, for drawing only;
@@ -220,36 +221,54 @@ pub(crate) fn draw_sampler_panel(
 
     let gain = control_by_name(handle, "Output Gain");
     if let Some(envelope_active) = control_by_name(handle, "Envelope") {
-        let mut active = envelope_active.value.get() >= 0.5;
         // A fixed-height row reserved without a visible frame, so toggling
         // Envelope can't reflow anything below.
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ADSR_ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-        // Manual gaps: ambient `item_spacing.x` pushed Gain past the edge.
+        let row_size = egui::vec2(ui.available_width(), ADSR_ROW_HEIGHT);
+        let row_layout = egui::Layout::left_to_right(egui::Align::TOP);
+        ui.allocate_ui_with_layout(row_size, row_layout, |ui| {
+            // Manual gaps: ambient `item_spacing.x` pushed Gain past the edge.
             ui.spacing_mut().item_spacing.x = 0.0;
+            control_toggle_button(ui, envelope_active, "Envelope", "Envelope").on_hover_text(
+                "Shows and enables AHDSR envelope shaping; off plays the entire sample at full \
+                 level regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping \
+                 never chokes it early)",
+            );
+            let active = envelope_active.value.get() >= 0.5;
 
-        // The standard themed toggle fill.
-            let button = egui::Button::new("Envelope").fill(if active { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
-            if ui.add(button).on_hover_text("Shows and enables AHDSR envelope shaping; off plays the entire sample at full level regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never chokes it early)").clicked() {
-                active = !active;
-                crate::parameters::apply_user_edit(envelope_active, if active { 1.0 } else { 0.0 });
-            }
-
-        // Gain flush right; the cluster centered in the space left. Plain
-        // spacers, see `ADSR_CLUSTER_WIDTH`.
+            // Gain flush right; the cluster centered in the space left.
+            // Plain spacers, see `ADSR_CLUSTER_WIDTH`.
             let remaining = ui.available_width();
             if active {
                 let middle = (remaining - GAIN_KNOB_WIDTH).max(0.0);
                 let side_gap = ((middle - ADSR_CLUSTER_WIDTH) / 2.0).max(0.0);
                 ui.add_space(side_gap);
                 if let Some(indices) = &adsr_indices {
-                    draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full, SAMPLER_KNOB_WIDTH_FACTOR);
+                    draw_adsr_knob_cluster(
+                        ui,
+                        handle,
+                        indices,
+                        salt,
+                        AdsrLabels::Full,
+                        SAMPLER_KNOB_WIDTH_FACTOR,
+                    );
                 }
                 ui.add_space(side_gap);
             } else {
                 ui.add_space((remaining - GAIN_KNOB_WIDTH).max(0.0));
             }
             if let Some(gain) = gain {
-                labeled_knob_control_sized(ui, "Gain", (Arc::as_ptr(handle), "gain_top"), gain, KnobSize::L, KnobFormat::Raw { decimals: 1, suffix: " dB" }, SAMPLER_KNOB_WIDTH_FACTOR);
+                labeled_knob_control_sized(
+                    ui,
+                    "Gain",
+                    (Arc::as_ptr(handle), "gain_top"),
+                    gain,
+                    KnobSize::L,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    SAMPLER_KNOB_WIDTH_FACTOR,
+                );
             }
         });
         ui.separator();
@@ -290,37 +309,6 @@ pub(crate) fn draw_sampler_panel(
     egui::ScrollArea::vertical().show(ui, |ui| {
         draw_pitch_and_voice_controls(ui, handle);
     });
-}
-
-/// A stepped integer param as an `egui::ComboBox` over `labels`; `width`
-/// overrides the closed button's width.
-fn control_combo(
-    ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    labels: &[&str],
-    width: Option<f32>,
-) {
-    let mut current = control.value.get().round() as usize;
-    let text = labels.get(current).copied().unwrap_or("?");
-    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(text);
-    if let Some(width) = width {
-        combo = combo.width(width);
-    }
-    combo.show_ui(ui, |ui| {
-        for (i, label) in labels.iter().enumerate() {
-            if ui.selectable_value(&mut current, i, *label).changed() {
-                crate::parameters::apply_user_edit(control, i as f32);
-            }
-        }
-    });
-}
-
-fn control_checkbox(ui: &mut egui::Ui, label: &str, control: &effects::EffectControl) {
-    let mut on = control.value.get() >= 0.5;
-    if checkbox_ui(ui, &mut on, label).changed() {
-        crate::parameters::apply_user_edit(control, if on { 1.0 } else { 0.0 });
-    }
 }
 
 /// A labeled knob whose column is as wide as the label or the knob,
@@ -575,17 +563,30 @@ fn draw_waveform_and_loop_section(
     ui.horizontal(|ui| {
         if let Some(loop_mode) = control_by_name(handle, "Loop Mode") {
             ui.label("Loop:");
-            control_combo(ui, (Arc::as_ptr(handle), "loop_mode"), loop_mode, &["Off", "Forward", "Ping-Pong", "Until Release"], None);
+            let labels = ["Off", "Forward", "Ping-Pong", "Until Release"];
+            control_combo(
+                ui,
+                (Arc::as_ptr(handle), "loop_mode"),
+                loop_mode,
+                &labels,
+                None,
+            );
         }
         ui.add_space(12.0);
         ui.label("Crossfade:");
         let mut v = crossfade.value.get();
-        if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true)).changed() {
+        if ui
+            .add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true))
+            .changed()
+        {
             crate::parameters::apply_user_edit(crossfade, v);
         }
         ui.add_space(12.0);
         // The Sampler's own snap toggle, independent of the transport's.
-        checkbox_ui(ui, &mut cache.snap_to_grid, "Snap to Grid").on_hover_text("Snap dragged loop markers to the nearest beat of the tempo grid above — independent of the main window's own Snap to Grid");
+        checkbox_ui(ui, &mut cache.snap_to_grid, "Snap to Grid").on_hover_text(
+            "Snap dragged loop markers to the nearest beat of the tempo grid above — \
+             independent of the main window's own Snap to Grid",
+        );
     });
 
     // Zero-crossing snap per loop marker, through the edit-applied view.
@@ -629,21 +630,18 @@ fn draw_waveform_and_loop_section(
 
     ui.horizontal(|ui| {
         if let Some(c) = control_by_name(handle, "Reverse") {
-            control_checkbox(ui, "Reverse", c);
+            control_checkbox(ui, c, "Reverse");
         }
         if let Some(c) = control_by_name(handle, "Swap Stereo") {
-            control_checkbox(ui, "Swap Stereo", c);
+            control_checkbox(ui, c, "Swap Stereo");
         }
         if let Some(c) = control_by_name(handle, "Remove DC Offset") {
-            control_checkbox(ui, "Remove DC Offset", c);
+            control_checkbox(ui, c, "Remove DC Offset");
         }
         if let Some(c) = control_by_name(handle, "Normalize") {
             // A plain on/off toggle: RMS is hidden; "on" means Peak, and a
             // stored RMS reads as on until toggled.
-            let mut on = c.value.get() >= 0.5;
-            if checkbox_ui(ui, &mut on, "Normalize").changed() {
-                crate::parameters::apply_user_edit(c, if on { 1.0 } else { 0.0 });
-            }
+            control_checkbox(ui, c, "Normalize");
         }
     });
 }
@@ -733,7 +731,7 @@ fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentH
             });
         }
         if let Some(c) = control_by_name(handle, "Keyboard Tracking") {
-            control_checkbox(ui, "Keyboard Tracking", c);
+            control_checkbox(ui, c, "Keyboard Tracking");
         }
     });
     // Polyphony is deliberately not shown: a CPU-safety ceiling, still a
@@ -780,7 +778,7 @@ mod panel_edit_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let scope = ui.scope(|ui| control_checkbox(ui, "Reverse", &control));
+                    let scope = ui.scope(|ui| control_checkbox(ui, &control, "Reverse"));
                     rect.set(scope.response.rect);
                 });
             });

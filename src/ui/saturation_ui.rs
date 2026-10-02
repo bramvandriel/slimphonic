@@ -22,11 +22,12 @@ use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTi
 use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
 };
+use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
-    dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_button_sized,
-    pill_width_for, titled_pane, KnobFormat, KnobSize, ParamCurve, PILL_SPACING,
+    dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
+    titled_pane, KnobFormat, KnobSize, ParamCurve, PILL_SPACING,
 };
-use crate::{effects, parameters, theme};
+use crate::{effects, theme};
 
 const ROW_GAP: f32 = 3.0;
 /// Gap between the stacked Off/Light/Heavy pills (Bram: 4 px reads
@@ -145,20 +146,12 @@ fn band_pill_width(row_width: f32, count: usize) -> f32 {
 
 /// The Character selector as one band of equal pills spanning `width`.
 fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: f32) {
-    let current = ctrl.value.get().round() as i32;
     let pill_width = band_pill_width(width, CHARACTER_LABELS.len());
+    let mut pills = indexed_pills(&CHARACTER_LABELS);
+    pills[CUSTOM_CHARACTER as usize] =
+        pills[CUSTOM_CHARACTER as usize].with_hover("A curve you draw yourself, in the view below");
     ui.spacing_mut().item_spacing.x = PILL_SPACING;
-    for (value, label) in CHARACTER_LABELS.iter().enumerate() {
-        let response = pill_button_sized(ui, label, current == value as i32, pill_width);
-        let response = if value as i32 == CUSTOM_CHARACTER {
-            response.on_hover_text("A curve you draw yourself, in the view below")
-        } else {
-            response
-        };
-        if response.clicked() {
-            parameters::apply_user_edit(ctrl, value as f32);
-        }
-    }
+    control_pills(ui, ctrl, &pills, pill_width, PillLook::Accent);
 }
 
 /// The panel's width: the controls row's natural width, or the Character
@@ -327,13 +320,10 @@ fn toggle_pill(
     hint: &str,
     width: f32,
 ) -> egui::Rect {
-    let on = ctrl.value.get() >= 0.5;
     let width = width.max(pill_width_for(ui, &TOGGLE_LABELS));
-    let response = pill_button_sized(ui, label, on, width).on_hover_text(hint);
-    if response.clicked() {
-        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-    }
-    response.rect
+    control_toggle_pill(ui, ctrl, label, width)
+        .on_hover_text(hint)
+        .rect
 }
 
 /// How one pane of the controls row is drawn: `height` tall (`0.0`
@@ -524,17 +514,13 @@ fn draw_oversampling_pane(
     titled_pane(ui, "Oversampling", size.height, size.width, |ui| {
         ui.add_space(size.floor_gap);
         if let Some(ctrl) = find(c, "Oversampling") {
-            let current = ctrl.value.get().round() as i32;
             let width = ui
                 .min_rect()
                 .width()
                 .max(pill_width_for(ui, &OVERSAMPLING_LABELS));
             ui.spacing_mut().item_spacing.y = STACKED_PILL_GAP;
-            for (value, label) in OVERSAMPLING_LABELS.iter().enumerate() {
-                if pill_button_sized(ui, label, current == value as i32, width).clicked() {
-                    parameters::apply_user_edit(ctrl, value as f32);
-                }
-            }
+            let pills = indexed_pills(&OVERSAMPLING_LABELS);
+            control_pills(ui, ctrl, &pills, width, PillLook::Accent);
         }
     })
     .0

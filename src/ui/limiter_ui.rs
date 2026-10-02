@@ -13,8 +13,9 @@ use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
 };
 use super::widgets::{
-    dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
-    titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    control_toggle_pill, dynamics_waveform_overlay_ui, gain_reduction_meter,
+    labeled_knob_control_sized, titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
+    PILL_WIDTH,
 };
 use crate::effects;
 use crate::theme;
@@ -240,15 +241,9 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Release", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "Auto Release") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button(ui, "Auto", on)
-                .on_hover_text(
-                    "Program-dependent release, adapting to transient vs. sustained material",
-                )
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            control_toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
+                "Program-dependent release, adapting to transient vs. sustained material",
+            );
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Release") {
@@ -281,16 +276,14 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     titled_pane(ui, "Detection", 0.0, None, |ui| {
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "True Peak") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "TP", on).on_hover_text("True Peak (inter-sample) detection — costs a little CPU, catches overs a sample-peak reading would miss").clicked() {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+                control_toggle_pill(ui, ctrl, "TP", PILL_WIDTH).on_hover_text(
+                    "True Peak (inter-sample) detection — costs a little CPU, catches overs a \
+                     sample-peak reading would miss",
+                );
             }
             if let Some(ctrl) = find(c, "Delta Monitor") {
-                let on = ctrl.value.get() >= 0.5;
-                if pill_button(ui, "Δ", on).on_hover_text("Delta Monitor — listen to only what's being removed").clicked() {
-                    crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-                }
+                control_toggle_pill(ui, ctrl, "Δ", PILL_WIDTH)
+                    .on_hover_text("Delta Monitor — listen to only what's being removed");
             }
         });
         if let Some(ctrl) = find(c, "Stereo Link") {
@@ -313,19 +306,19 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usize) {
     titled_pane(ui, "Dither", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "Dither") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button(ui, "On", on).on_hover_text("TPDF dither, added just before output — relevant right before a final bit-depth-reducing export").clicked() {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            control_toggle_pill(ui, ctrl, "On", PILL_WIDTH).on_hover_text(
+                "TPDF dither, added just before output — relevant right before a final \
+                 bit-depth-reducing export",
+            );
         }
         if let Some(ctrl) = find(c, "Dither Bit Depth") {
-            let on = ctrl.value.get() >= 0.5;
-            if pill_button(ui, if on { "24-bit" } else { "16-bit" }, on)
-                .on_hover_text("Target bit depth the dither noise is shaped for")
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-            }
+            let label = if ctrl.value.get() >= 0.5 {
+                "24-bit"
+            } else {
+                "16-bit"
+            };
+            control_toggle_pill(ui, ctrl, label, PILL_WIDTH)
+                .on_hover_text("Target bit depth the dither noise is shaped for");
         }
     });
 }

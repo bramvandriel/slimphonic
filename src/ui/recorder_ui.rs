@@ -21,6 +21,7 @@ use super::widgets::{
     visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
     waveform_region_ui, whole_frac_to_visible_frac,
 };
+use super::widgets::{control_checkbox, control_combo, control_toggle_button};
 use crate::{effects, theme};
 
 const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
@@ -570,17 +571,12 @@ fn draw_arm_row(
 ) {
     ui.horizontal(|ui| {
         if let Some(arm) = find_control(slot, "Arm") {
-            let armed = arm.value.get() >= 0.5;
-            let button = egui::Button::new(if armed { "Armed" } else { "Arm" }).fill(if armed { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
-            if ui
-                .add(button)
-                .on_hover_text(
-                    "Arm to record whatever's flowing through this chain slot the next time playback starts (or immediately, if it's already playing). Stays armed across multiple play/stop cycles — each one becomes its own take — until you disarm it.",
-                )
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(arm, if armed { 0.0 } else { 1.0 });
-            }
+            control_toggle_button(ui, arm, "Armed", "Arm").on_hover_text(
+                "Arm to record whatever's flowing through this chain slot the next time \
+                 playback starts (or immediately, if it's already playing). Stays armed across \
+                 multiple play/stop cycles — each one becomes its own take — until you disarm \
+                 it.",
+            );
         }
         let state = status.map(|s| s.state).unwrap_or(0);
         let (label, color) = match state {
@@ -647,16 +643,13 @@ fn draw_input_mode(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     if let Some(mode_control) = find_control(slot, "Input Mode") {
         ui.horizontal(|ui| {
             ui.label("Input Mode:");
-            let mut current = mode_control.value.get().round() as usize;
-            egui::ComboBox::from_id_salt((Arc::as_ptr(slot), "input_mode"))
-                .selected_text(INPUT_MODE_LABELS.get(current).copied().unwrap_or("?"))
-                .show_ui(ui, |ui| {
-                    for (i, label) in INPUT_MODE_LABELS.iter().enumerate() {
-                        if ui.selectable_value(&mut current, i, *label).changed() {
-                            crate::parameters::apply_user_edit(mode_control, i as f32);
-                        }
-                    }
-                });
+            control_combo(
+                ui,
+                (Arc::as_ptr(slot), "input_mode"),
+                mode_control,
+                &INPUT_MODE_LABELS,
+                None,
+            );
         })
         .response
         .on_hover_text("What gets written to the take file — the output passed on to the rest of the chain is always the untouched stereo input, regardless of this setting.");
@@ -673,10 +666,8 @@ fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats
         find_control(slot, "Punch Out Beat"),
     ) {
         ui.horizontal(|ui| {
-            let mut on = pin_en.value.get() >= 0.5;
-            if checkbox_ui(ui, &mut on, "Punch In").changed() {
-                crate::parameters::apply_user_edit(pin_en, if on { 1.0 } else { 0.0 });
-            }
+            control_checkbox(ui, pin_en, "Punch In");
+            let on = pin_en.value.get() >= 0.5;
             let mut beat = pin_beat.value.get();
             if ui
                 .add_enabled(
@@ -703,10 +694,8 @@ fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats
             "Recording won't start before this song position, even while armed and playing.",
         );
         ui.horizontal(|ui| {
-            let mut on = pout_en.value.get() >= 0.5;
-            if checkbox_ui(ui, &mut on, "Punch Out").changed() {
-                crate::parameters::apply_user_edit(pout_en, if on { 1.0 } else { 0.0 });
-            }
+            control_checkbox(ui, pout_en, "Punch Out");
+            let on = pout_en.value.get() >= 0.5;
             let mut beat = pout_beat.value.get();
             if ui
                 .add_enabled(

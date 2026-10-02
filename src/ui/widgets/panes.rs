@@ -560,19 +560,36 @@ pub(crate) fn push_to_floor(
     add_contents(ui);
 }
 
-/// A small hand-painted pill button that always shows its border,
+/// A small hand-painted pill button `width` wide, with an accent border
 /// selected or not, so a row reads as buttons.
-pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    pill_button_sized(ui, text, selected, PILL_WIDTH)
-}
-
-/// [`pill_button`] with an explicit width, for a label too long for
-/// `PILL_WIDTH`.
 pub(crate) fn pill_button_sized(
     ui: &mut egui::Ui,
     text: &str,
     selected: bool,
     width: f32,
+) -> egui::Response {
+    pill_button_look(ui, text, selected, width, PillLook::Accent)
+}
+
+/// How a pill draws its border and selected text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PillLook {
+    /// An accent border, selected or not, so a row reads as buttons.
+    Accent,
+    /// No border, black text on the selected fill: for a panel with
+    /// several pill rows, where accent borders on every pill read as too
+    /// much colour (the Triadic Synth's Mod and Filter rows; the Drum
+    /// Kit's borderless buttons look the same).
+    Neutral,
+}
+
+/// A hand-painted pill `width` wide in `look`.
+pub(crate) fn pill_button_look(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    width: f32,
+    look: PillLook,
 ) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
@@ -584,23 +601,25 @@ pub(crate) fn pill_button_sized(
     } else {
         visuals.extreme_bg_color
     };
-    // Plugin-panel-only (no `mixer.rs`/`tracks.rs` caller), so the accent
-    // is always sitting in `selection.bg_fill` here — full-strength for
-    // both the unselected border and the selected fill, not dimmed: a
-    // dimmed unselected border was tried and read as muddy once seen.
-    let stroke_color = if selected {
-        visuals.selection.stroke.color
-    } else {
-        visuals.selection.bg_fill
-    };
-    let text_color = if selected {
-        visuals.selection.stroke.color
-    } else {
-        visuals.text_color()
+    let text_color = match (selected, look) {
+        (false, _) => visuals.text_color(),
+        (true, PillLook::Accent) => visuals.selection.stroke.color,
+        (true, PillLook::Neutral) => egui::Color32::BLACK,
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+    if look == PillLook::Accent {
+        // Plugin-panel-only (no `mixer.rs`/`tracks.rs` caller), so the
+        // accent is always sitting in `selection.bg_fill` here --
+        // full-strength for both the unselected border and the selected
+        // fill, not dimmed: a dimmed unselected border read as muddy.
+        let stroke_color = if selected {
+            visuals.selection.stroke.color
+        } else {
+            visuals.selection.bg_fill
+        };
+        painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+    }
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -609,32 +628,6 @@ pub(crate) fn pill_button_sized(
         text_color,
     );
     response
-}
-
-/// A row of [`pill_button`]s at `PILL_WIDTH` each with `PILL_SPACING`
-/// between them, driving a stepped param whose value is the row index.
-pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
-    let pills: Vec<(usize, &str)> = labels.iter().copied().enumerate().collect();
-    pill_row_ordered(ui, control, &pills);
-}
-
-/// [`pill_row`] with the pills in a chosen left-to-right order, each a
-/// `(param value, label)` pair -- for a param whose value order isn't
-/// the order a user reads it in.
-pub(crate) fn pill_row_ordered(
-    ui: &mut egui::Ui,
-    control: &effects::EffectControl,
-    pills: &[(usize, &str)],
-) {
-    let current = control.value.get().round() as i32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = PILL_SPACING;
-        for &(value, label) in pills {
-            if pill_button(ui, label, current == value as i32).clicked() {
-                parameters::apply_user_edit(control, value as f32);
-            }
-        }
-    });
 }
 
 /// The width that fits the widest of `labels` in a pill (measured at the

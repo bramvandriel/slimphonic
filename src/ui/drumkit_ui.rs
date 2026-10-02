@@ -13,9 +13,10 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::AppDrag;
+use super::widgets::control_checkbox;
 use super::widgets::{
-    checkbox_ui, pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob,
-    InlineRename, KnobFormat, KnobSize, RenameEvent, PILL_HEIGHT,
+    pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob, InlineRename, KnobFormat,
+    KnobSize, RenameEvent, PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
@@ -37,10 +38,6 @@ fn choke_group_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> u8 {
         .get()
         .round()
         .clamp(0.0, 255.0) as u8
-}
-
-fn choke_on_release_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
-    handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad].value.get() >= 0.5
 }
 
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphonic.
@@ -652,9 +649,12 @@ fn pad_settings_contents(
     });
     ui.separator();
 
-    let choke_on_release = choke_on_release_of(handle, pad);
-    if checkbox_ui(ui, &mut { choke_on_release }, "Note-off stops sample").on_hover_text("Off (default): the pad always plays the full sample, like a real drum machine one-shot.\nOn: releasing the key stops it immediately — useful for a hi-hat/cymbal you want to choke by hand.").changed() {
-        crate::parameters::apply_user_edit(&handle.controls[CHOKE_ON_RELEASE_BASE_ID + pad], if choke_on_release { 0.0 } else { 1.0 });
+    if let Some(choke) = handle.controls.get(CHOKE_ON_RELEASE_BASE_ID + pad) {
+        control_checkbox(ui, choke, "Note-off stops sample").on_hover_text(
+            "Off (default): the pad always plays the full sample, like a real drum machine \
+             one-shot.\nOn: releasing the key stops it immediately — useful for a \
+             hi-hat/cymbal you want to choke by hand.",
+        );
     }
     ui.separator();
 
