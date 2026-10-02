@@ -112,8 +112,7 @@ impl SlimphonicApp {
             track.vu_peak_hold_l.reset();
             track.vu_peak_hold_r.reset();
         }
-        self.master_vu_peak_hold_l.reset();
-        self.master_vu_peak_hold_r.reset();
+        self.master_meters.reset_vu();
     }
 
     /// Plays at once, with no count-in (an external clock's Start or

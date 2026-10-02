@@ -974,21 +974,8 @@ struct SlimphonicApp {
     keyboard_target_track: Option<Arc<audio::TrackHandle>>,
     master_volume: f32,
     master_pan: f32,
-    /// VU ballistics for the Master strip's Pan (left channel) and Gain
-    /// (right channel) knobs -- see `Track::vu_peak_hold_l`'s own doc
-    /// comment for why they're independent.
-    master_vu_peak_hold_l: metering::PeakHold,
-    master_vu_peak_hold_r: metering::PeakHold,
-    /// See `MasterChartMode`.
-    master_chart_mode: MasterChartMode,
-    /// The last 20 seconds of readings, oldest first; cleared on a mode
-    /// change.
-    master_chart_history: std::collections::VecDeque<(f64, f32)>,
-    /// Slow-decaying peak hold for the chart's numeric readout, so it can
-    /// be read at a glance.
-    master_chart_reading_hold: metering::PeakHold,
-    /// The chart's plotted line (`metering::AsymmetricSmoother`).
-    master_chart_smoother: metering::AsymmetricSmoother,
+    /// The Master strip's VU meters and loudness chart.
+    master_meters: ui::MasterMeterState,
     playing: bool,
     recording: bool,
     /// The top-bar metronome toggle. Not persisted, not undo-tracked --
@@ -1258,23 +1245,7 @@ impl SlimphonicApp {
             keyboard_target_track: None,
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
-            master_vu_peak_hold_l: metering::PeakHold::new(
-                metering::VU_HOLD_SECONDS,
-                metering::VU_DECAY_DB_PER_SECOND,
-            ),
-            master_vu_peak_hold_r: metering::PeakHold::new(
-                metering::VU_HOLD_SECONDS,
-                metering::VU_DECAY_DB_PER_SECOND,
-            ),
-            master_chart_mode: MasterChartMode::Lufs,
-            master_chart_history: std::collections::VecDeque::new(),
-            master_chart_reading_hold: metering::PeakHold::new(
-                metering::MASTER_CHART_READING_HOLD_SECONDS,
-                metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
-            ),
-            master_chart_smoother: metering::AsymmetricSmoother::new(
-                metering::MASTER_CHART_RELEASE_SECONDS,
-            ),
+            master_meters: ui::MasterMeterState::new(),
             playing: false,
             recording: false,
             metronome_enabled: false,

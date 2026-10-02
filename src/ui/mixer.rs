@@ -592,8 +592,14 @@ impl SlimphonicApp {
             .as_ref()
             .map(|a| a.master_level_r_dbfs())
             .unwrap_or(f32::NEG_INFINITY);
-        let master_held_db_l = self.master_vu_peak_hold_l.update(master_l, master_dt);
-        let master_held_db_r = self.master_vu_peak_hold_r.update(master_r, master_dt);
+        let master_held_db_l = self
+            .master_meters
+            .vu_peak_hold_l
+            .update(master_l, master_dt);
+        let master_held_db_r = self
+            .master_meters
+            .vu_peak_hold_r
+            .update(master_r, master_dt);
         let (master_pan_vu_fill, master_pan_vu_clipping, master_pan_vu_t) =
             vu_fill_and_clip(master_held_db_l, theme::palette().waveform_selected);
         let (master_vol_vu_fill, master_vol_vu_clipping, master_vol_vu_t) =
@@ -681,10 +687,10 @@ impl SlimphonicApp {
         // Master, like a click anywhere else in the pane.
         let chart_clicked = draw_master_loudness_chart(
             ui,
-            &mut self.master_chart_mode,
-            &mut self.master_chart_history,
-            &mut self.master_chart_reading_hold,
-            &mut self.master_chart_smoother,
+            &mut self.master_meters.chart_mode,
+            &mut self.master_meters.chart_history,
+            &mut self.master_meters.chart_reading_hold,
+            &mut self.master_meters.chart_smoother,
             master_dt,
             chart_time,
             chart_readings,
@@ -1048,6 +1054,55 @@ fn draw_mixer_row(
                 }
             });
         }
+    }
+}
+
+/// The Master strip's meter state, kept across frames.
+pub(crate) struct MasterMeterState {
+    /// VU ballistics for the Pan (left channel) and Gain (right channel)
+    /// knobs -- see `Track::vu_peak_hold_l`'s own doc comment for why
+    /// they're independent.
+    vu_peak_hold_l: metering::PeakHold,
+    vu_peak_hold_r: metering::PeakHold,
+    /// See `MasterChartMode`.
+    chart_mode: MasterChartMode,
+    /// The last 20 seconds of readings, oldest first; cleared on a mode
+    /// change.
+    chart_history: std::collections::VecDeque<(f64, f32)>,
+    /// Slow-decaying peak hold for the chart's numeric readout, so it can
+    /// be read at a glance.
+    chart_reading_hold: metering::PeakHold,
+    /// The chart's plotted line (`metering::AsymmetricSmoother`).
+    chart_smoother: metering::AsymmetricSmoother,
+}
+
+impl MasterMeterState {
+    pub(crate) fn new() -> Self {
+        Self {
+            vu_peak_hold_l: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
+            vu_peak_hold_r: metering::PeakHold::new(
+                metering::VU_HOLD_SECONDS,
+                metering::VU_DECAY_DB_PER_SECOND,
+            ),
+            chart_mode: MasterChartMode::Lufs,
+            chart_history: std::collections::VecDeque::new(),
+            chart_reading_hold: metering::PeakHold::new(
+                metering::MASTER_CHART_READING_HOLD_SECONDS,
+                metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
+            ),
+            chart_smoother: metering::AsymmetricSmoother::new(
+                metering::MASTER_CHART_RELEASE_SECONDS,
+            ),
+        }
+    }
+
+    /// Drops the VU meters' held peaks (a Stop).
+    pub(crate) fn reset_vu(&mut self) {
+        self.vu_peak_hold_l.reset();
+        self.vu_peak_hold_r.reset();
     }
 }
 
