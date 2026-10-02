@@ -13,9 +13,9 @@
 //! `rt_handoff::SpscRing`; when it is full, the lost samples are owed as
 //! silence and written first once there is room, so the take stays
 //! sample-aligned (see `AudioState::owed_silence`). A dedicated writer
-//! thread drains the ring into a hand-rolled 32-bit-float WAV, re-writing
-//! the header periodically so a crash mid-take still leaves a playable
-//! file. No WAV crate. Known gap: a stop and the next start within one
+//! thread drains the ring into a 32-bit-float WAV (`wav_writer::WavFile`,
+//! shared with the app's take writer), re-writing the header periodically
+//! so a crash mid-take still leaves a playable file. Known gap: a stop and the next start within one
 //! writer poll (`WRITER_POLL_INTERVAL`, e.g. punch-out at the loop end and
 //! punch-in at the loop start) put the new take's first samples into the
 //! old take's file.
@@ -26,12 +26,11 @@
 
 use rt_handoff::SpscRing;
 use std::ffi::{c_char, c_void, CStr};
-use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use wav_writer::WavFile;
 
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
@@ -101,99 +100,6 @@ impl InputMode {
         } else {
             1
         }
-    }
-}
-
-// Hand-rolled 32-bit-float WAV writer with periodic header re-flush
-
-struct WavFile {
-    file: File,
-    channels: u16,
-    sample_rate: u32,
-    frames_written: u64,
-}
-
-const WAV_HEADER_LEN: u64 = 44;
-const WAV_BITS_PER_SAMPLE: u16 = 32;
-const WAV_FORMAT_IEEE_FLOAT: u16 = 3;
-
-impl WavFile {
-    fn create(path: &std::path::Path, channels: u16, sample_rate: u32) -> std::io::Result<Self> {
-        let mut file = File::create(path)?;
-        Self::write_header(&mut file, channels, sample_rate, 0)?;
-        Ok(Self {
-            file,
-            channels,
-            sample_rate,
-            frames_written: 0,
-        })
-    }
-
-    /// Writes the 44-byte header from the start; `frames` sets the two
-    /// size fields. Leaves the cursor after the header; a mid-recording
-    /// caller restores it.
-    fn write_header(
-        file: &mut File,
-        channels: u16,
-        sample_rate: u32,
-        frames: u64,
-    ) -> std::io::Result<()> {
-        let block_align: u16 = channels * (WAV_BITS_PER_SAMPLE / 8);
-        let byte_rate: u32 = sample_rate * block_align as u32;
-        let data_size = frames.saturating_mul(block_align as u64);
-        // A `u32` size can't express a take past ~4GB; clamp rather than
-        // wrap.
-        let riff_size = (36u64 + data_size).min(u32::MAX as u64) as u32;
-        let data_size = data_size.min(u32::MAX as u64) as u32;
-
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(b"RIFF")?;
-        file.write_all(&riff_size.to_le_bytes())?;
-        file.write_all(b"WAVE")?;
-        file.write_all(b"fmt ")?;
-        file.write_all(&16u32.to_le_bytes())?;
-        file.write_all(&WAV_FORMAT_IEEE_FLOAT.to_le_bytes())?;
-        file.write_all(&channels.to_le_bytes())?;
-        file.write_all(&sample_rate.to_le_bytes())?;
-        file.write_all(&byte_rate.to_le_bytes())?;
-        file.write_all(&block_align.to_le_bytes())?;
-        file.write_all(&WAV_BITS_PER_SAMPLE.to_le_bytes())?;
-        file.write_all(b"data")?;
-        file.write_all(&data_size.to_le_bytes())?;
-        debug_assert_eq!(file.stream_position().unwrap(), WAV_HEADER_LEN);
-        Ok(())
-    }
-
-    /// Appends interleaved samples; `scratch` is caller-owned so repeated
-    /// calls don't allocate.
-    fn append_samples(&mut self, samples: &[f32], scratch: &mut Vec<u8>) -> std::io::Result<()> {
-        scratch.clear();
-        scratch.reserve(samples.len() * 4);
-        for &s in samples {
-            scratch.extend_from_slice(&s.to_le_bytes());
-        }
-        self.file.seek(SeekFrom::End(0))?;
-        self.file.write_all(scratch)?;
-        self.frames_written += samples.len() as u64 / self.channels.max(1) as u64;
-        Ok(())
-    }
-
-    /// Re-writes the header's size fields and restores the cursor: a crash
-    /// right after leaves a valid file up to this point.
-    fn flush_header(&mut self) -> std::io::Result<()> {
-        Self::write_header(
-            &mut self.file,
-            self.channels,
-            self.sample_rate,
-            self.frames_written,
-        )?;
-        self.file.seek(SeekFrom::End(0))?;
-        Ok(())
-    }
-
-    fn finalize(mut self) {
-        let _ = self.flush_header();
-        let _ = self.file.sync_all();
     }
 }
 
@@ -360,10 +266,10 @@ fn drain_ring(
 
 /// Writer thread: appends zero frames until `file` holds `frames`.
 fn pad_with_silence(file: &mut WavFile, frames: u64, chunk: &mut Vec<f32>, bytes: &mut Vec<u8>) {
-    let channels = file.channels.max(1) as u64;
+    let channels = file.channels().max(1) as u64;
     chunk.resize(WRITER_CHUNK_SAMPLES, 0.0);
     chunk.fill(0.0);
-    let mut missing = frames.saturating_sub(file.frames_written) * channels;
+    let mut missing = frames.saturating_sub(file.frames_written()) * channels;
     while missing > 0 {
         let n = (missing as usize).min(chunk.len() / channels as usize * channels as usize);
         let _ = file.append_samples(&chunk[..n], bytes);
@@ -1170,7 +1076,7 @@ mod capture_tests {
             loop {
                 if let Some(path) = self.shared().capture.last_take_path.lock().unwrap().clone() {
                     let bytes = std::fs::read(path).unwrap();
-                    return bytes[WAV_HEADER_LEN as usize..]
+                    return bytes[wav_writer::WAV_HEADER_LEN as usize..]
                         .as_chunks::<4>()
                         .0
                         .iter()
