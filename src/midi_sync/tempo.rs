@@ -51,6 +51,11 @@ impl TempoEstimator {
     pub(crate) fn push(&mut self, t_us: u64) -> Option<f64> {
         let mut index = 0;
         if let Some(&(last_index, last_t)) = self.points.back() {
+            if t_us == last_t {
+                // A duplicate stamp (a backlog burst): skipping it lets the
+                // next tick's gap count the ticks it stood for.
+                return self.estimate();
+            }
             if t_us < last_t || t_us - last_t > DROPOUT_US {
                 self.reset();
             } else {
@@ -67,11 +72,14 @@ impl TempoEstimator {
             self.points.pop_front();
         }
         self.detect_tempo_change();
-        if self.points.len() < 3 {
-            return None;
+        if self.points.len() >= 3 {
+            self.period_us = self.fit_period();
         }
-        let period = self.fit_period();
-        self.period_us = Some(period);
+        self.estimate()
+    }
+
+    fn estimate(&self) -> Option<f64> {
+        let period = self.period_us?;
         (self.points.len() > MIN_INTERVALS).then(|| bpm_from_tick_period_us(period))
     }
 
@@ -106,7 +114,9 @@ impl TempoEstimator {
         }
     }
 
-    fn fit_period(&self) -> f64 {
+    /// The fitted tick period, or the previous one when the fit has no
+    /// positive slope: a period is never stored at or below zero.
+    fn fit_period(&self) -> Option<f64> {
         let (i0, t0) = self.points[0];
         let n = self.points.len() as f64;
         let (mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0);
@@ -119,10 +129,12 @@ impl TempoEstimator {
             sxy += x * y;
         }
         let denominator = n * sxx - sx * sx;
-        if denominator <= 0.0 {
-            return self.period_us.unwrap_or(1.0);
+        let slope = (n * sxy - sx * sy) / denominator;
+        if denominator > 0.0 && slope.is_finite() && slope > 0.0 {
+            Some(slope)
+        } else {
+            self.period_us
         }
-        (n * sxy - sx * sy) / denominator
     }
 }
 
@@ -265,6 +277,24 @@ mod tests {
                 continue;
             }
             got = est.push((i as f64 * p).round() as u64);
+        }
+        let got = got.unwrap();
+        assert!((got - 120.0).abs() < 0.005, "got {got}");
+    }
+
+    #[test]
+    fn equal_time_stamps_never_give_a_zero_period() {
+        // A backlog burst (or a virtual port) can stamp several ticks
+        // with the same time; a zero period once overflowed the next
+        // tick's index step.
+        let mut est = TempoEstimator::new();
+        for _ in 0..3 {
+            est.push(1_000_000);
+        }
+        let p = tick_us(120.0);
+        let mut got = None;
+        for i in 1..60 {
+            got = est.push(1_000_000 + (i as f64 * p).round() as u64);
         }
         let got = got.unwrap();
         assert!((got - 120.0).abs() < 0.005, "got {got}");
