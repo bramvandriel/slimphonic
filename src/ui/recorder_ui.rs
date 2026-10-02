@@ -452,125 +452,28 @@ pub(crate) fn draw_panel(
     let mut action = None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if let Some(arm) = find_control(slot, "Arm") {
-                let armed = arm.value.get() >= 0.5;
-                let button = egui::Button::new(if armed { "Armed" } else { "Arm" }).fill(if armed { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
-                if ui
-                    .add(button)
-                    .on_hover_text(
-                        "Arm to record whatever's flowing through this chain slot the next time playback starts (or immediately, if it's already playing). Stays armed across multiple play/stop cycles — each one becomes its own take — until you disarm it.",
-                    )
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(arm, if armed { 0.0 } else { 1.0 });
-                }
-            }
-            let state = status.map(|s| s.state).unwrap_or(0);
-            let (label, color) = match state {
-                2 => ("⏺ Recording", colors.status_error),
-                1 => ("Armed — waiting for playback", colors.playhead),
-                _ => ("Idle", ui.visuals().weak_text_color()),
-            };
-            ui.colored_label(color, label);
-        });
+        draw_arm_row(ui, slot, status, colors);
 
         ui.separator();
 
-        // A live level meter, computed plugin-side.
-        let peak = status.map(|s| s.peak_level).unwrap_or(0.0).clamp(0.0, 1.0);
-        let (meter_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
-        ui.painter().rect_filled(meter_rect, 2.0, ui.visuals().extreme_bg_color);
-        if peak > 0.0 {
-            let fill_rect = egui::Rect::from_min_size(meter_rect.min, egui::vec2(meter_rect.width() * peak, meter_rect.height()));
-            let fill_color = if peak >= 0.98 { colors.status_error } else { colors.waveform_selected };
-            ui.painter().rect_filled(fill_rect, 2.0, fill_color);
-        }
-        ui.painter().rect_stroke(meter_rect, 2.0, egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color));
-
-        if let Some(status) = status {
-            if status.state == 2 {
-                ui.label(format!("{} frames captured this take", status.frames_captured));
-            }
-            if status.overrun_count > 0 {
-                // Per take, reset at the start of each.
-                ui.colored_label(colors.status_error, format!("{} dropped block(s) this take — disk fell behind capture", status.overrun_count));
-            }
-        }
+        draw_level_meter(ui, status, colors);
 
         ui.separator();
 
-        if let Some(mode_control) = find_control(slot, "Input Mode") {
-            ui.horizontal(|ui| {
-                ui.label("Input Mode:");
-                let mut current = mode_control.value.get().round() as usize;
-                egui::ComboBox::from_id_salt((Arc::as_ptr(slot), "input_mode"))
-                    .selected_text(INPUT_MODE_LABELS.get(current).copied().unwrap_or("?"))
-                    .show_ui(ui, |ui| {
-                        for (i, label) in INPUT_MODE_LABELS.iter().enumerate() {
-                            if ui.selectable_value(&mut current, i, *label).changed() {
-                                crate::parameters::apply_user_edit(mode_control, i as f32);
-                            }
-                        }
-                    });
-            })
-            .response
-            .on_hover_text("What gets written to the take file — the output passed on to the rest of the chain is always the untouched stereo input, regardless of this setting.");
-        }
+        draw_input_mode(ui, slot);
 
         ui.separator();
 
-        // Punch-in/out: two gates on top of arm+play, plain params.
-        if let (Some(pin_en), Some(pin_beat), Some(pout_en), Some(pout_beat)) =
-            (find_control(slot, "Punch In Enabled"), find_control(slot, "Punch In Beat"), find_control(slot, "Punch Out Enabled"), find_control(slot, "Punch Out Beat"))
-        {
-            ui.horizontal(|ui| {
-                let mut on = pin_en.value.get() >= 0.5;
-                if checkbox_ui(ui, &mut on, "Punch In").changed() {
-                    crate::parameters::apply_user_edit(pin_en, if on { 1.0 } else { 0.0 });
-                }
-                let mut beat = pin_beat.value.get();
-                if ui.add_enabled(on, egui::DragValue::new(&mut beat).speed(0.25).range(0.0..=100_000.0).suffix(" beat")).changed() {
-                    crate::parameters::apply_user_edit(pin_beat, beat);
-                }
-                if ui.add_enabled(on, egui::Button::new("Now")).on_hover_text("Set to the current playhead position").clicked() {
-                    crate::parameters::apply_user_edit(pin_beat, playhead_beats);
-                }
-            })
-            .response
-            .on_hover_text("Recording won't start before this song position, even while armed and playing.");
-            ui.horizontal(|ui| {
-                let mut on = pout_en.value.get() >= 0.5;
-                if checkbox_ui(ui, &mut on, "Punch Out").changed() {
-                    crate::parameters::apply_user_edit(pout_en, if on { 1.0 } else { 0.0 });
-                }
-                let mut beat = pout_beat.value.get();
-                if ui.add_enabled(on, egui::DragValue::new(&mut beat).speed(0.25).range(0.0..=100_000.0).suffix(" beat")).changed() {
-                    crate::parameters::apply_user_edit(pout_beat, beat);
-                }
-                if ui.add_enabled(on, egui::Button::new("Now")).on_hover_text("Set to the current playhead position").clicked() {
-                    crate::parameters::apply_user_edit(pout_beat, playhead_beats);
-                }
-            })
-            .response
-            .on_hover_text("Recording ends at this song position, even if still armed and playing.");
-        }
-
-        // "Capture": the plugin keeps a rolling pre-roll regardless of arm
-        // state, so this grabs audio retroactively.
-        let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
-        if ui.button(format!("⏺ Capture last {pre_roll_seconds:.0}s")).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
-            let ok = slot.with_clap_main_thread(|main| main.capture_now()).unwrap_or(false);
-            if !ok {
-                action = Some(crate::RecorderPanelAction::ShowError("Can't capture right now — a normal take is already recording.".to_string()));
-            }
-        }
+        draw_punch_rows(ui, slot, playhead_beats);
+        draw_capture_button(ui, slot, status, &mut action);
 
         ui.separator();
 
         // The waveform section always occupies the same space, take or no
         // take.
-        let last_take = slot.with_clap_main_thread(|main| main.recorder_last_take_path()).flatten();
+        let last_take = slot
+            .with_clap_main_thread(|main| main.recorder_last_take_path())
+            .flatten();
         ui.horizontal(|ui| {
             ui.label("Last take:");
             match &last_take {
@@ -583,258 +486,751 @@ pub(crate) fn draw_panel(
             }
         });
 
-        let mut current_selection = (0.0, 1.0);
-        let mut hitpoint_count = 0usize;
-        let mut has_undo = false;
-        let mut is_dirty = false;
         {
             let mut guard = TAKE_VIEW.lock_ignore_poison();
             if let Some(path) = &last_take {
                 ensure_take_view(&mut guard, path);
             }
 
-            if let Some(tv) = guard.as_mut() {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut tv.view_mode, ViewMode::Waveform, "Waveform");
-                    ui.selectable_value(&mut tv.view_mode, ViewMode::Spectrogram, "Spectrogram");
-                    checkbox_ui(ui, &mut tv.snap_to_zero_crossing, "Snap to zero crossing");
-                    if tv.dirty {
-                        ui.colored_label(colors.status_error, "(unsaved edits)");
-                    }
-                });
-            }
-
-            let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
-            let plot_rect = frame_response.rect;
-
-            if let Some(tv) = guard.as_mut() {
-                if tv.total_secs > 0.0 {
-                    apply_span_zoom_gesture(ui.ctx(), plot_rect, tv.total_secs, WAVEFORM_MIN_VISIBLE_SECS, &mut tv.visible_secs, &mut tv.scroll_secs);
-                    apply_span_pan_gesture(ui.ctx(), plot_rect, tv.total_secs, tv.visible_secs, &mut tv.scroll_secs);
-                }
-                let (scroll_secs, visible_secs, total_secs) = (tv.scroll_secs, tv.visible_secs, tv.total_secs);
-
-                if tv.peaks.is_empty() {
-                    let msg = if total_secs > 0.0 { "Couldn't read this take back" } else { "Nothing recorded yet this session" };
-                    ui.painter().text(plot_rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::default(), ui.visuals().weak_text_color());
-                } else if tv.view_mode == ViewMode::Spectrogram {
-                    if tv.spectrogram.is_none() {
-                        tv.spectrogram = Some(compute_spectrogram(&tv.asset));
-                    }
-                    let visible_lo = (scroll_secs / total_secs.max(0.0001)).clamp(0.0, 1.0);
-                    let visible_hi = ((scroll_secs + visible_secs) / total_secs.max(0.0001)).clamp(0.0, 1.0);
-                    if let Some(spec) = &tv.spectrogram {
-                        draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
-                    }
-                } else {
-                    // The tempo grid, from the live tempo every frame.
-                    draw_tempo_grid(ui, plot_rect, tempo_bpm, beats_per_bar, scroll_secs, visible_secs);
-                    // The whole take dimmed, the selection brighter on top.
-                    // Plain grey, not the plugin's own accent -- same fix
-                    // as Sampler's own waveform (`inactive.fg_stroke` is
-                    // the field the accent takeover repurposes;
-                    // `noninteractive.fg_stroke` isn't touched by it).
-                    waveform_peaks_ui(ui, plot_rect, &tv.peaks, ui.visuals().widgets.noninteractive.fg_stroke.color.gamma_multiply(0.45));
-
-                    let (sel_start, sel_end) = tv.selection;
-                    let sel_vis_lo = whole_frac_to_visible_frac(sel_start.min(sel_end), total_secs, scroll_secs, visible_secs).clamp(0.0, 1.0);
-                    let sel_vis_hi = whole_frac_to_visible_frac(sel_start.max(sel_end), total_secs, scroll_secs, visible_secs).clamp(0.0, 1.0);
-                    if sel_vis_hi > sel_vis_lo {
-                        waveform_region_ui(ui, plot_rect, sel_vis_lo, sel_vis_hi, colors.waveform_selected.gamma_multiply(0.25));
-                        let sub_rect = egui::Rect::from_min_max(egui::pos2(plot_rect.left() + sel_vis_lo * plot_rect.width(), plot_rect.top()), egui::pos2(plot_rect.left() + sel_vis_hi * plot_rect.width(), plot_rect.bottom()));
-                        let start_b = ((sel_vis_lo * tv.peaks.len() as f32).floor() as usize).min(tv.peaks.len());
-                        let end_b = ((sel_vis_hi * tv.peaks.len() as f32).ceil() as usize).clamp(start_b, tv.peaks.len());
-                        waveform_peaks_ui(ui, sub_rect, &tv.peaks[start_b..end_b], ui.visuals().widgets.noninteractive.fg_stroke.color);
-                    }
-
-                    // Hitpoint ticks, read-only, skipped when out of view.
-                    for &h in &tv.hitpoints {
-                        let vis = whole_frac_to_visible_frac(h, total_secs, scroll_secs, visible_secs);
-                        if marker_visible(vis) {
-                            let x = plot_rect.left() + vis.clamp(0.0, 1.0) * plot_rect.width();
-                            ui.painter().line_segment([egui::pos2(x, plot_rect.top()), egui::pos2(x, plot_rect.bottom())], egui::Stroke::new(1.0_f32, colors.loop_point.gamma_multiply(0.8)));
-                        }
-                    }
-
-                    let mut start_vis = whole_frac_to_visible_frac(sel_start, total_secs, scroll_secs, visible_secs);
-                    let mut end_vis = whole_frac_to_visible_frac(sel_end, total_secs, scroll_secs, visible_secs);
-                    let mut changed = false;
-                    if marker_visible(start_vis) && waveform_marker_ui(ui, egui::Id::new((Arc::as_ptr(slot), "sel_start")), plot_rect, &mut start_vis, colors.playhead, "Selection start — drag to trim") {
-                        changed = true;
-                    }
-                    if marker_visible(end_vis) && waveform_marker_ui(ui, egui::Id::new((Arc::as_ptr(slot), "sel_end")), plot_rect, &mut end_vis, colors.waveform_selected, "Selection end — drag to trim") {
-                        changed = true;
-                    }
-                    if changed {
-                        let mut new_sel = (visible_frac_to_whole_frac(start_vis, total_secs, scroll_secs, visible_secs), visible_frac_to_whole_frac(end_vis, total_secs, scroll_secs, visible_secs));
-                        if tv.snap_to_zero_crossing {
-                            let total_frames = tv.asset.frame_count();
-                            let snap_one = |frac: f32| -> f32 {
-                                if total_frames == 0 {
-                                    return frac;
-                                }
-                                let frame = (frac as f64 * total_frames as f64).round() as usize;
-                                let snapped = sample_asset::snap_to_zero_crossing(&tv.asset, 0, frame, ZERO_CROSSING_SEARCH_RADIUS);
-                                snapped as f32 / total_frames as f32
-                            };
-                            new_sel = (snap_one(new_sel.0), snap_one(new_sel.1));
-                        }
-                        tv.selection = new_sel;
-                    }
-                }
-
-                // The scrollbar row is always reserved.
-                let scrollbar_rect = ui.allocate_exact_size(egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT), egui::Sense::hover()).0;
-                if tv.total_secs > 0.0 {
-                    draw_span_scrollbar(ui, (Arc::as_ptr(slot), "recorder_waveform_scrollbar"), scrollbar_rect, tv.total_secs, tv.visible_secs, &mut tv.scroll_secs);
-                }
-
-                current_selection = tv.selection;
-                hitpoint_count = tv.hitpoints.len();
-                has_undo = !tv.undo_stack.is_empty();
-                is_dirty = tv.dirty;
-            } else {
-                ui.painter().text(plot_rect.center(), egui::Align2::CENTER_CENTER, "Nothing recorded yet this session", egui::FontId::default(), ui.visuals().weak_text_color());
-                let _ = ui.allocate_exact_size(egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT), egui::Sense::hover());
-            }
+            let TakeViewSummary {
+                current_selection,
+                mut hitpoint_count,
+                has_undo,
+                is_dirty,
+            } = draw_take_view(ui, slot, guard.as_mut(), tempo_bpm, beats_per_bar, colors);
 
             let has_take = last_take.is_some();
-            let (sel_lo, sel_hi) = (current_selection.0.min(current_selection.1), current_selection.0.max(current_selection.1));
-            let has_narrowed_selection = has_take && sel_hi > sel_lo && ((sel_lo - 0.0).abs() > FULL_RANGE_EPS || (sel_hi - 1.0).abs() > FULL_RANGE_EPS);
+            let (sel_lo, sel_hi) = (
+                current_selection.0.min(current_selection.1),
+                current_selection.0.max(current_selection.1),
+            );
+            let has_narrowed_selection = has_take
+                && sel_hi > sel_lo
+                && ((sel_lo - 0.0).abs() > FULL_RANGE_EPS || (sel_hi - 1.0).abs() > FULL_RANGE_EPS);
 
             ui.separator();
 
-            // Region-edit toolbar: destructive edits with a linear undo
-            // stack; "Gain" keeps its dB value in egui memory.
-            ui.horizontal(|ui| {
-                ui.label("Edit selection:");
-                let mut do_op: Option<EditOp> = None;
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Trim")).on_hover_text("Keep only the selection, discard the rest.").clicked() {
-                    do_op = Some(EditOp::Trim);
-                }
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Delete")).on_hover_text("Remove the selection, splicing the remainder together.").clicked() {
-                    do_op = Some(EditOp::Delete);
-                }
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Silence")).clicked() {
-                    do_op = Some(EditOp::Silence);
-                }
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Fade In")).clicked() {
-                    do_op = Some(EditOp::FadeIn);
-                }
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Fade Out")).clicked() {
-                    do_op = Some(EditOp::FadeOut);
-                }
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Reverse")).clicked() {
-                    do_op = Some(EditOp::Reverse);
-                }
-                if let Some(op) = do_op {
-                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
-                        apply_edit(tv, op);
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                let gain_id = egui::Id::new((Arc::as_ptr(slot), "recorder_gain_db"));
-                let mut gain_db = ui.data(|d| d.get_temp::<f32>(gain_id)).unwrap_or(0.0);
-                ui.add_enabled(has_narrowed_selection, egui::DragValue::new(&mut gain_db).speed(0.5).suffix(" dB"));
-                ui.data_mut(|d| d.insert_temp(gain_id, gain_db));
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Apply Gain")).clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
-                        apply_edit(tv, EditOp::Gain(gain_db));
-                    }
-                }
-                if ui.add_enabled(has_undo, egui::Button::new("Undo")).clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
-                        undo(tv);
-                    }
-                }
-                if ui.add_enabled(is_dirty, egui::Button::new("Save Edited Take")).clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
-                        if let Err(e) = save_take(tv) {
-                            action = Some(crate::RecorderPanelAction::ShowError(e));
-                        }
-                    }
-                }
-                if ui.add_enabled(is_dirty || has_undo, egui::Button::new("Revert")).on_hover_text("Discard all in-memory edits, reloading the take fresh from disk.").clicked() {
-                    if let Some(path) = &last_take {
-                        let mut guard = TAKE_VIEW.lock_ignore_poison();
-                        *guard = None;
-                        ensure_take_view(&mut guard, path);
-                    }
-                }
-            });
+            draw_edit_toolbar(
+                ui,
+                slot,
+                last_take.as_ref(),
+                has_narrowed_selection,
+                has_undo,
+                is_dirty,
+                &mut action,
+            );
 
             ui.separator();
 
-            // Hitpoint detection + auto-slicing.
-            ui.horizontal(|ui| {
-                let thresh_id = egui::Id::new((Arc::as_ptr(slot), "recorder_hitpoint_thresh"));
-                let mut threshold = ui.data(|d| d.get_temp::<f32>(thresh_id)).unwrap_or(12.0);
-                ui.label("Hitpoint sensitivity:");
-                ui.add(egui::Slider::new(&mut threshold, 3.0..=30.0).suffix(" dB").text(""));
-                ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
-                if ui.add_enabled(has_take, egui::Button::new("Detect Hitpoints")).on_hover_text("Find transients (attack onsets) in the take, marked on the waveform.").clicked() {
-                    if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
-                        tv.hitpoint_threshold_db = threshold;
-                        tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
-                        hitpoint_count = tv.hitpoints.len();
-                    }
-                }
-                ui.label(format!("{hitpoint_count} found"));
-                if ui.add_enabled(hitpoint_count > 0, egui::Button::new("Slice at Hitpoints")).on_hover_text("Add every inter-hitpoint span to the sample library as its own slice.").clicked() {
-                    let mut guard = TAKE_VIEW.lock_ignore_poison();
-                    if let Some(tv) = guard.as_mut() {
-                        action = Some(match ensure_saved(tv).and_then(|_| slice_at_hitpoints(tv, &output_dir)) {
-                            Ok(paths) => crate::RecorderPanelAction::SliceToLibrary(paths),
-                            Err(e) => crate::RecorderPanelAction::ShowError(e),
-                        });
-                    }
-                }
-            });
+            draw_hitpoint_row(
+                ui,
+                slot,
+                has_take,
+                &mut hitpoint_count,
+                &output_dir,
+                &mut action,
+            );
 
             ui.separator();
 
-            ui.horizontal(|ui| {
-                ui.label("Send to library:");
-                if ui.add_enabled(has_take, egui::Button::new("Sample")).on_hover_text("Add the whole last take to the sample library.").clicked() {
-                    if let Some(path) = &last_take {
-                        let mut guard = TAKE_VIEW.lock_ignore_poison();
-                        let result = guard.as_mut().map(ensure_saved).unwrap_or(Ok(()));
-                        action = Some(match result {
-                            Ok(()) => crate::RecorderPanelAction::AddToLibrary(path.clone()),
-                            Err(e) => crate::RecorderPanelAction::ShowError(e),
-                        });
-                    }
-                }
-                if ui.add_enabled(has_narrowed_selection, egui::Button::new("Selection")).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
-                    let mut guard = TAKE_VIEW.lock_ignore_poison();
-                    if let Some(tv) = guard.as_mut() {
-                        action = Some(match export_selection(&tv.asset, current_selection, &output_dir, "Recording selection") {
-                            Ok(new_path) => crate::RecorderPanelAction::AddToLibrary(new_path),
-                            Err(e) => crate::RecorderPanelAction::ShowError(e),
-                        });
-                    }
-                }
-            });
-
-            // Not a real drag-and-drop: a drag can't cross from this OS
-            // window into another, so this loads the clip into the cursor
-            // (`loaded_clip`) for a click on a Sample track's lane.
-            if has_take {
-                let label = if has_narrowed_selection { "Load selection onto a Sample track" } else { "Load take onto a Sample track" };
-                if ui.button(label).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
-                    let mut guard = TAKE_VIEW.lock_ignore_poison();
-                    if let Some(tv) = guard.as_mut() {
-                        let result = if has_narrowed_selection { export_selection(&tv.asset, current_selection, &output_dir, "Recording selection") } else { ensure_saved(tv).map(|_| tv.path.clone()) };
-                        action = Some(match result {
-                            Ok(path) => crate::RecorderPanelAction::LoadIntoCursor(path),
-                            Err(e) => crate::RecorderPanelAction::ShowError(e),
-                        });
-                    }
-                }
-            }
+            draw_send_to_library(
+                ui,
+                last_take.as_ref(),
+                has_take,
+                has_narrowed_selection,
+                current_selection,
+                &output_dir,
+                &mut action,
+            );
+            draw_load_into_cursor(
+                ui,
+                has_take,
+                has_narrowed_selection,
+                current_selection,
+                &output_dir,
+                &mut action,
+            );
         }
     });
 
     action
+}
+
+/// The Arm button and the recording state.
+fn draw_arm_row(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    status: Option<crate::plugin_readouts::RecorderReadout>,
+    colors: &theme::Palette,
+) {
+    ui.horizontal(|ui| {
+        if let Some(arm) = find_control(slot, "Arm") {
+            let armed = arm.value.get() >= 0.5;
+            let button = egui::Button::new(if armed { "Armed" } else { "Arm" }).fill(if armed { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill });
+            if ui
+                .add(button)
+                .on_hover_text(
+                    "Arm to record whatever's flowing through this chain slot the next time playback starts (or immediately, if it's already playing). Stays armed across multiple play/stop cycles — each one becomes its own take — until you disarm it.",
+                )
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(arm, if armed { 0.0 } else { 1.0 });
+            }
+        }
+        let state = status.map(|s| s.state).unwrap_or(0);
+        let (label, color) = match state {
+            2 => ("⏺ Recording", colors.status_error),
+            1 => ("Armed — waiting for playback", colors.playhead),
+            _ => ("Idle", ui.visuals().weak_text_color()),
+        };
+        ui.colored_label(color, label);
+    });
+}
+
+/// The live level meter, the frames captured and any dropped blocks.
+fn draw_level_meter(
+    ui: &mut egui::Ui,
+    status: Option<crate::plugin_readouts::RecorderReadout>,
+    colors: &theme::Palette,
+) {
+    // A live level meter, computed plugin-side.
+    let peak = status.map(|s| s.peak_level).unwrap_or(0.0).clamp(0.0, 1.0);
+    let (meter_rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(meter_rect, 2.0, ui.visuals().extreme_bg_color);
+    if peak > 0.0 {
+        let fill_rect = egui::Rect::from_min_size(
+            meter_rect.min,
+            egui::vec2(meter_rect.width() * peak, meter_rect.height()),
+        );
+        let fill_color = if peak >= 0.98 {
+            colors.status_error
+        } else {
+            colors.waveform_selected
+        };
+        ui.painter().rect_filled(fill_rect, 2.0, fill_color);
+    }
+    ui.painter().rect_stroke(
+        meter_rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+    );
+
+    if let Some(status) = status {
+        if status.state == 2 {
+            ui.label(format!(
+                "{} frames captured this take",
+                status.frames_captured
+            ));
+        }
+        if status.overrun_count > 0 {
+            // Per take, reset at the start of each.
+            ui.colored_label(
+                colors.status_error,
+                format!(
+                    "{} dropped block(s) this take — disk fell behind capture",
+                    status.overrun_count
+                ),
+            );
+        }
+    }
+}
+
+/// What the take file records (the pass-through output is always stereo).
+fn draw_input_mode(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    if let Some(mode_control) = find_control(slot, "Input Mode") {
+        ui.horizontal(|ui| {
+            ui.label("Input Mode:");
+            let mut current = mode_control.value.get().round() as usize;
+            egui::ComboBox::from_id_salt((Arc::as_ptr(slot), "input_mode"))
+                .selected_text(INPUT_MODE_LABELS.get(current).copied().unwrap_or("?"))
+                .show_ui(ui, |ui| {
+                    for (i, label) in INPUT_MODE_LABELS.iter().enumerate() {
+                        if ui.selectable_value(&mut current, i, *label).changed() {
+                            crate::parameters::apply_user_edit(mode_control, i as f32);
+                        }
+                    }
+                });
+        })
+        .response
+        .on_hover_text("What gets written to the take file — the output passed on to the rest of the chain is always the untouched stereo input, regardless of this setting.");
+    }
+}
+
+/// Punch In and Punch Out, each an enable and a beat.
+fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats: f32) {
+    // Punch-in/out: two gates on top of arm+play, plain params.
+    if let (Some(pin_en), Some(pin_beat), Some(pout_en), Some(pout_beat)) = (
+        find_control(slot, "Punch In Enabled"),
+        find_control(slot, "Punch In Beat"),
+        find_control(slot, "Punch Out Enabled"),
+        find_control(slot, "Punch Out Beat"),
+    ) {
+        ui.horizontal(|ui| {
+            let mut on = pin_en.value.get() >= 0.5;
+            if checkbox_ui(ui, &mut on, "Punch In").changed() {
+                crate::parameters::apply_user_edit(pin_en, if on { 1.0 } else { 0.0 });
+            }
+            let mut beat = pin_beat.value.get();
+            if ui
+                .add_enabled(
+                    on,
+                    egui::DragValue::new(&mut beat)
+                        .speed(0.25)
+                        .range(0.0..=100_000.0)
+                        .suffix(" beat"),
+                )
+                .changed()
+            {
+                crate::parameters::apply_user_edit(pin_beat, beat);
+            }
+            if ui
+                .add_enabled(on, egui::Button::new("Now"))
+                .on_hover_text("Set to the current playhead position")
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(pin_beat, playhead_beats);
+            }
+        })
+        .response
+        .on_hover_text(
+            "Recording won't start before this song position, even while armed and playing.",
+        );
+        ui.horizontal(|ui| {
+            let mut on = pout_en.value.get() >= 0.5;
+            if checkbox_ui(ui, &mut on, "Punch Out").changed() {
+                crate::parameters::apply_user_edit(pout_en, if on { 1.0 } else { 0.0 });
+            }
+            let mut beat = pout_beat.value.get();
+            if ui
+                .add_enabled(
+                    on,
+                    egui::DragValue::new(&mut beat)
+                        .speed(0.25)
+                        .range(0.0..=100_000.0)
+                        .suffix(" beat"),
+                )
+                .changed()
+            {
+                crate::parameters::apply_user_edit(pout_beat, beat);
+            }
+            if ui
+                .add_enabled(on, egui::Button::new("Now"))
+                .on_hover_text("Set to the current playhead position")
+                .clicked()
+            {
+                crate::parameters::apply_user_edit(pout_beat, playhead_beats);
+            }
+        })
+        .response
+        .on_hover_text("Recording ends at this song position, even if still armed and playing.");
+    }
+}
+
+/// The retroactive Capture button.
+fn draw_capture_button(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    status: Option<crate::plugin_readouts::RecorderReadout>,
+    action: &mut Option<crate::RecorderPanelAction>,
+) {
+    // "Capture": the plugin keeps a rolling pre-roll regardless of arm
+    // state, so this grabs audio retroactively.
+    let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
+    if ui.button(format!("⏺ Capture last {pre_roll_seconds:.0}s")).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
+        let ok = slot.with_clap_main_thread(|main| main.capture_now()).unwrap_or(false);
+        if !ok {
+            *action = Some(crate::RecorderPanelAction::ShowError("Can't capture right now — a normal take is already recording.".to_string()));
+        }
+    }
+}
+
+/// What the take view leaves for the rows below it.
+struct TakeViewSummary {
+    current_selection: (f32, f32),
+    hitpoint_count: usize,
+    has_undo: bool,
+    is_dirty: bool,
+}
+
+/// The take view: Waveform/Spectrogram tabs, the zoomable plot with its
+/// selection markers and hitpoint ticks, and the scrollbar row. `None`
+/// when there is no take: the empty plot, same size.
+fn draw_take_view(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    mut take: Option<&mut TakeView>,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+    colors: &theme::Palette,
+) -> TakeViewSummary {
+    let mut current_selection = (0.0, 1.0);
+    let mut hitpoint_count = 0usize;
+    let mut has_undo = false;
+    let mut is_dirty = false;
+    if let Some(tv) = take.as_deref_mut() {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut tv.view_mode, ViewMode::Waveform, "Waveform");
+            ui.selectable_value(&mut tv.view_mode, ViewMode::Spectrogram, "Spectrogram");
+            checkbox_ui(ui, &mut tv.snap_to_zero_crossing, "Snap to zero crossing");
+            if tv.dirty {
+                ui.colored_label(colors.status_error, "(unsaved edits)");
+            }
+        });
+    }
+
+    let frame_response = waveform_frame_ui(ui, WAVEFORM_HEIGHT);
+    let plot_rect = frame_response.rect;
+
+    if let Some(tv) = take {
+        if tv.total_secs > 0.0 {
+            apply_span_zoom_gesture(
+                ui.ctx(),
+                plot_rect,
+                tv.total_secs,
+                WAVEFORM_MIN_VISIBLE_SECS,
+                &mut tv.visible_secs,
+                &mut tv.scroll_secs,
+            );
+            apply_span_pan_gesture(
+                ui.ctx(),
+                plot_rect,
+                tv.total_secs,
+                tv.visible_secs,
+                &mut tv.scroll_secs,
+            );
+        }
+        let (scroll_secs, visible_secs, total_secs) =
+            (tv.scroll_secs, tv.visible_secs, tv.total_secs);
+
+        if tv.peaks.is_empty() {
+            let msg = if total_secs > 0.0 {
+                "Couldn't read this take back"
+            } else {
+                "Nothing recorded yet this session"
+            };
+            ui.painter().text(
+                plot_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                msg,
+                egui::FontId::default(),
+                ui.visuals().weak_text_color(),
+            );
+        } else if tv.view_mode == ViewMode::Spectrogram {
+            if tv.spectrogram.is_none() {
+                tv.spectrogram = Some(compute_spectrogram(&tv.asset));
+            }
+            let visible_lo = (scroll_secs / total_secs.max(0.0001)).clamp(0.0, 1.0);
+            let visible_hi =
+                ((scroll_secs + visible_secs) / total_secs.max(0.0001)).clamp(0.0, 1.0);
+            if let Some(spec) = &tv.spectrogram {
+                draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
+            }
+        } else {
+            // The tempo grid, from the live tempo every frame.
+            draw_tempo_grid(
+                ui,
+                plot_rect,
+                tempo_bpm,
+                beats_per_bar,
+                scroll_secs,
+                visible_secs,
+            );
+            // The whole take dimmed, the selection brighter on top.
+            // Plain grey, not the plugin's own accent -- same fix
+            // as Sampler's own waveform (`inactive.fg_stroke` is
+            // the field the accent takeover repurposes;
+            // `noninteractive.fg_stroke` isn't touched by it).
+            waveform_peaks_ui(
+                ui,
+                plot_rect,
+                &tv.peaks,
+                ui.visuals()
+                    .widgets
+                    .noninteractive
+                    .fg_stroke
+                    .color
+                    .gamma_multiply(0.45),
+            );
+
+            let (sel_start, sel_end) = tv.selection;
+            let sel_vis_lo = whole_frac_to_visible_frac(
+                sel_start.min(sel_end),
+                total_secs,
+                scroll_secs,
+                visible_secs,
+            )
+            .clamp(0.0, 1.0);
+            let sel_vis_hi = whole_frac_to_visible_frac(
+                sel_start.max(sel_end),
+                total_secs,
+                scroll_secs,
+                visible_secs,
+            )
+            .clamp(0.0, 1.0);
+            if sel_vis_hi > sel_vis_lo {
+                waveform_region_ui(
+                    ui,
+                    plot_rect,
+                    sel_vis_lo,
+                    sel_vis_hi,
+                    colors.waveform_selected.gamma_multiply(0.25),
+                );
+                let sub_rect = egui::Rect::from_min_max(
+                    egui::pos2(
+                        plot_rect.left() + sel_vis_lo * plot_rect.width(),
+                        plot_rect.top(),
+                    ),
+                    egui::pos2(
+                        plot_rect.left() + sel_vis_hi * plot_rect.width(),
+                        plot_rect.bottom(),
+                    ),
+                );
+                let start_b =
+                    ((sel_vis_lo * tv.peaks.len() as f32).floor() as usize).min(tv.peaks.len());
+                let end_b = ((sel_vis_hi * tv.peaks.len() as f32).ceil() as usize)
+                    .clamp(start_b, tv.peaks.len());
+                waveform_peaks_ui(
+                    ui,
+                    sub_rect,
+                    &tv.peaks[start_b..end_b],
+                    ui.visuals().widgets.noninteractive.fg_stroke.color,
+                );
+            }
+
+            // Hitpoint ticks, read-only, skipped when out of view.
+            for &h in &tv.hitpoints {
+                let vis = whole_frac_to_visible_frac(h, total_secs, scroll_secs, visible_secs);
+                if marker_visible(vis) {
+                    let x = plot_rect.left() + vis.clamp(0.0, 1.0) * plot_rect.width();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(x, plot_rect.top()),
+                            egui::pos2(x, plot_rect.bottom()),
+                        ],
+                        egui::Stroke::new(1.0_f32, colors.loop_point.gamma_multiply(0.8)),
+                    );
+                }
+            }
+
+            let mut start_vis =
+                whole_frac_to_visible_frac(sel_start, total_secs, scroll_secs, visible_secs);
+            let mut end_vis =
+                whole_frac_to_visible_frac(sel_end, total_secs, scroll_secs, visible_secs);
+            let mut changed = false;
+            if marker_visible(start_vis)
+                && waveform_marker_ui(
+                    ui,
+                    egui::Id::new((Arc::as_ptr(slot), "sel_start")),
+                    plot_rect,
+                    &mut start_vis,
+                    colors.playhead,
+                    "Selection start — drag to trim",
+                )
+            {
+                changed = true;
+            }
+            if marker_visible(end_vis)
+                && waveform_marker_ui(
+                    ui,
+                    egui::Id::new((Arc::as_ptr(slot), "sel_end")),
+                    plot_rect,
+                    &mut end_vis,
+                    colors.waveform_selected,
+                    "Selection end — drag to trim",
+                )
+            {
+                changed = true;
+            }
+            if changed {
+                let mut new_sel = (
+                    visible_frac_to_whole_frac(start_vis, total_secs, scroll_secs, visible_secs),
+                    visible_frac_to_whole_frac(end_vis, total_secs, scroll_secs, visible_secs),
+                );
+                if tv.snap_to_zero_crossing {
+                    let total_frames = tv.asset.frame_count();
+                    let snap_one = |frac: f32| -> f32 {
+                        if total_frames == 0 {
+                            return frac;
+                        }
+                        let frame = (frac as f64 * total_frames as f64).round() as usize;
+                        let snapped = sample_asset::snap_to_zero_crossing(
+                            &tv.asset,
+                            0,
+                            frame,
+                            ZERO_CROSSING_SEARCH_RADIUS,
+                        );
+                        snapped as f32 / total_frames as f32
+                    };
+                    new_sel = (snap_one(new_sel.0), snap_one(new_sel.1));
+                }
+                tv.selection = new_sel;
+            }
+        }
+
+        // The scrollbar row is always reserved.
+        let scrollbar_rect = ui
+            .allocate_exact_size(
+                egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
+                egui::Sense::hover(),
+            )
+            .0;
+        if tv.total_secs > 0.0 {
+            draw_span_scrollbar(
+                ui,
+                (Arc::as_ptr(slot), "recorder_waveform_scrollbar"),
+                scrollbar_rect,
+                tv.total_secs,
+                tv.visible_secs,
+                &mut tv.scroll_secs,
+            );
+        }
+
+        current_selection = tv.selection;
+        hitpoint_count = tv.hitpoints.len();
+        has_undo = !tv.undo_stack.is_empty();
+        is_dirty = tv.dirty;
+    } else {
+        ui.painter().text(
+            plot_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Nothing recorded yet this session",
+            egui::FontId::default(),
+            ui.visuals().weak_text_color(),
+        );
+        let _ = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
+            egui::Sense::hover(),
+        );
+    }
+    TakeViewSummary {
+        current_selection,
+        hitpoint_count,
+        has_undo,
+        is_dirty,
+    }
+}
+
+/// The region-edit toolbar: destructive edits with a linear undo stack,
+/// Gain (its dB value kept in egui memory), Undo, Save and Revert.
+fn draw_edit_toolbar(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    last_take: Option<&PathBuf>,
+    has_narrowed_selection: bool,
+    has_undo: bool,
+    is_dirty: bool,
+    action: &mut Option<crate::RecorderPanelAction>,
+) {
+    // Region-edit toolbar: destructive edits with a linear undo
+    // stack; "Gain" keeps its dB value in egui memory.
+    ui.horizontal(|ui| {
+        ui.label("Edit selection:");
+        let mut do_op: Option<EditOp> = None;
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Trim"))
+            .on_hover_text("Keep only the selection, discard the rest.")
+            .clicked()
+        {
+            do_op = Some(EditOp::Trim);
+        }
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Delete"))
+            .on_hover_text("Remove the selection, splicing the remainder together.")
+            .clicked()
+        {
+            do_op = Some(EditOp::Delete);
+        }
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Silence"))
+            .clicked()
+        {
+            do_op = Some(EditOp::Silence);
+        }
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Fade In"))
+            .clicked()
+        {
+            do_op = Some(EditOp::FadeIn);
+        }
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Fade Out"))
+            .clicked()
+        {
+            do_op = Some(EditOp::FadeOut);
+        }
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Reverse"))
+            .clicked()
+        {
+            do_op = Some(EditOp::Reverse);
+        }
+        if let Some(op) = do_op {
+            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+                apply_edit(tv, op);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let gain_id = egui::Id::new((Arc::as_ptr(slot), "recorder_gain_db"));
+        let mut gain_db = ui.data(|d| d.get_temp::<f32>(gain_id)).unwrap_or(0.0);
+        ui.add_enabled(
+            has_narrowed_selection,
+            egui::DragValue::new(&mut gain_db).speed(0.5).suffix(" dB"),
+        );
+        ui.data_mut(|d| d.insert_temp(gain_id, gain_db));
+        if ui
+            .add_enabled(has_narrowed_selection, egui::Button::new("Apply Gain"))
+            .clicked()
+        {
+            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+                apply_edit(tv, EditOp::Gain(gain_db));
+            }
+        }
+        if ui
+            .add_enabled(has_undo, egui::Button::new("Undo"))
+            .clicked()
+        {
+            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+                undo(tv);
+            }
+        }
+        if ui
+            .add_enabled(is_dirty, egui::Button::new("Save Edited Take"))
+            .clicked()
+        {
+            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+                if let Err(e) = save_take(tv) {
+                    *action = Some(crate::RecorderPanelAction::ShowError(e));
+                }
+            }
+        }
+        if ui
+            .add_enabled(is_dirty || has_undo, egui::Button::new("Revert"))
+            .on_hover_text("Discard all in-memory edits, reloading the take fresh from disk.")
+            .clicked()
+        {
+            if let Some(path) = last_take {
+                let mut guard = TAKE_VIEW.lock_ignore_poison();
+                *guard = None;
+                ensure_take_view(&mut guard, path);
+            }
+        }
+    });
+}
+
+/// Hitpoint detection and slicing at the hitpoints.
+fn draw_hitpoint_row(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    has_take: bool,
+    hitpoint_count: &mut usize,
+    output_dir: &Path,
+    action: &mut Option<crate::RecorderPanelAction>,
+) {
+    // Hitpoint detection + auto-slicing.
+    ui.horizontal(|ui| {
+        let thresh_id = egui::Id::new((Arc::as_ptr(slot), "recorder_hitpoint_thresh"));
+        let mut threshold = ui.data(|d| d.get_temp::<f32>(thresh_id)).unwrap_or(12.0);
+        ui.label("Hitpoint sensitivity:");
+        ui.add(
+            egui::Slider::new(&mut threshold, 3.0..=30.0)
+                .suffix(" dB")
+                .text(""),
+        );
+        ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
+        if ui
+            .add_enabled(has_take, egui::Button::new("Detect Hitpoints"))
+            .on_hover_text("Find transients (attack onsets) in the take, marked on the waveform.")
+            .clicked()
+        {
+            if let Some(tv) = TAKE_VIEW.lock_ignore_poison().as_mut() {
+                tv.hitpoint_threshold_db = threshold;
+                tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
+                *hitpoint_count = tv.hitpoints.len();
+            }
+        }
+        ui.label(format!("{} found", *hitpoint_count));
+        if ui
+            .add_enabled(*hitpoint_count > 0, egui::Button::new("Slice at Hitpoints"))
+            .on_hover_text("Add every inter-hitpoint span to the sample library as its own slice.")
+            .clicked()
+        {
+            let mut guard = TAKE_VIEW.lock_ignore_poison();
+            if let Some(tv) = guard.as_mut() {
+                *action = Some(
+                    match ensure_saved(tv).and_then(|_| slice_at_hitpoints(tv, output_dir)) {
+                        Ok(paths) => crate::RecorderPanelAction::SliceToLibrary(paths),
+                        Err(e) => crate::RecorderPanelAction::ShowError(e),
+                    },
+                );
+            }
+        }
+    });
+}
+
+/// "Send to library": the whole take or the selection.
+fn draw_send_to_library(
+    ui: &mut egui::Ui,
+    last_take: Option<&PathBuf>,
+    has_take: bool,
+    has_narrowed_selection: bool,
+    current_selection: (f32, f32),
+    output_dir: &Path,
+    action: &mut Option<crate::RecorderPanelAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label("Send to library:");
+        if ui.add_enabled(has_take, egui::Button::new("Sample")).on_hover_text("Add the whole last take to the sample library.").clicked() {
+            if let Some(path) = last_take {
+                let mut guard = TAKE_VIEW.lock_ignore_poison();
+                let result = guard.as_mut().map(ensure_saved).unwrap_or(Ok(()));
+                *action = Some(match result {
+                    Ok(()) => crate::RecorderPanelAction::AddToLibrary(path.clone()),
+                    Err(e) => crate::RecorderPanelAction::ShowError(e),
+                });
+            }
+        }
+        if ui.add_enabled(has_narrowed_selection, egui::Button::new("Selection")).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
+            let mut guard = TAKE_VIEW.lock_ignore_poison();
+            if let Some(tv) = guard.as_mut() {
+                *action = Some(match export_selection(&tv.asset, current_selection, output_dir, "Recording selection") {
+                    Ok(new_path) => crate::RecorderPanelAction::AddToLibrary(new_path),
+                    Err(e) => crate::RecorderPanelAction::ShowError(e),
+                });
+            }
+        }
+    });
+}
+
+/// The "Load ... onto a Sample track" button.
+fn draw_load_into_cursor(
+    ui: &mut egui::Ui,
+    has_take: bool,
+    has_narrowed_selection: bool,
+    current_selection: (f32, f32),
+    output_dir: &Path,
+    action: &mut Option<crate::RecorderPanelAction>,
+) {
+    // Not a real drag-and-drop: a drag can't cross from this OS
+    // window into another, so this loads the clip into the cursor
+    // (`loaded_clip`) for a click on a Sample track's lane.
+    if has_take {
+        let label = if has_narrowed_selection {
+            "Load selection onto a Sample track"
+        } else {
+            "Load take onto a Sample track"
+        };
+        if ui.button(label).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
+            let mut guard = TAKE_VIEW.lock_ignore_poison();
+            if let Some(tv) = guard.as_mut() {
+                let result = if has_narrowed_selection { export_selection(&tv.asset, current_selection, output_dir, "Recording selection") } else { ensure_saved(tv).map(|_| tv.path.clone()) };
+                *action = Some(match result {
+                    Ok(path) => crate::RecorderPanelAction::LoadIntoCursor(path),
+                    Err(e) => crate::RecorderPanelAction::ShowError(e),
+                });
+            }
+        }
+    }
 }
