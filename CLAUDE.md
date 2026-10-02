@@ -462,7 +462,9 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `param_mirror::ParamMirror` (the param atomics plus `delivered`),
   used by the CLAP and VST3 audio halves alike: a block queues every
   pending value (`queue_pending`) and records it as delivered only once
-  `process`/`flush` has applied it (`commit`), so a read in between,
+  `process`/`flush` has applied it (`commit`); a CLAP block that
+  returns `CLAP_PROCESS_ERROR` commits nothing (`discard`), so its
+  values go out again next block. A read in between,
   which still sees the plugin's old value, declines rather than
   adopting it and latching the override. Adoption is not shared: a
   VST3 read comes off the controller (`Vst3Gui::live_param_value`),

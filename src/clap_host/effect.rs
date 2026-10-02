@@ -266,14 +266,20 @@ impl Effect for ClapEffect {
         };
         self.steady_time += frame_count as i64;
 
-        unsafe {
+        let status = unsafe {
             let plugin_ptr = self.core.plugin_ptr;
-            let status = ((*plugin_ptr).process)(plugin_ptr, &process);
-            self.last_process_status.store(status, Ordering::Relaxed);
-            self.readouts
-                .set_process_failed(status == CLAP_PROCESS_ERROR);
+            ((*plugin_ptr).process)(plugin_ptr, &process)
+        };
+        self.last_process_status.store(status, Ordering::Relaxed);
+        self.readouts
+            .set_process_failed(status == CLAP_PROCESS_ERROR);
+        // A failed block may not have applied its param events, so they are
+        // sent again rather than recorded as delivered.
+        if status == CLAP_PROCESS_ERROR {
+            self.params.discard(&mut self.in_flight);
+        } else {
+            self.params.commit(&mut self.in_flight);
         }
-        self.params.commit(&mut self.in_flight);
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
 

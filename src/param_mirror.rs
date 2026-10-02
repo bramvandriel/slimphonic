@@ -101,6 +101,14 @@ impl ParamMirror {
         in_flight.0.clear();
     }
 
+    /// Forgets the values `queue_pending` sent without recording them as
+    /// delivered, for a block the plugin failed (`CLAP_PROCESS_ERROR`):
+    /// nothing says it applied them, so they stay pending and the next
+    /// block sends them again. Audio half only.
+    pub(crate) fn discard(&self, in_flight: &mut InFlight) {
+        in_flight.0.clear();
+    }
+
     /// What the plugin last applied for param `index`.
     pub(crate) fn delivered(&self, index: usize) -> Option<f32> {
         self.delivered.get(index).map(AtomicF32::get)
@@ -172,6 +180,21 @@ mod tests {
         assert_eq!(m.delivered(0), Some(0.9));
         assert!(!m.any_pending());
         assert_eq!(sent(&m, &mut in_flight), vec![], "delivered once");
+    }
+
+    /// A failed block's values stay pending and go out again next block.
+    #[test]
+    fn a_discarded_block_sends_its_values_again() {
+        let m = mirror(&[0.3]);
+        let mut in_flight = m.in_flight();
+        m.value(0).set(0.9);
+        assert_eq!(sent(&m, &mut in_flight), vec![(0, 0.9)]);
+        m.discard(&mut in_flight);
+        assert_eq!(m.delivered(0), Some(0.3), "a failed block applied nothing");
+        assert!(m.is_pending(0));
+        assert_eq!(sent(&m, &mut in_flight), vec![(0, 0.9)], "sent again");
+        m.commit(&mut in_flight);
+        assert!(!m.any_pending());
     }
 
     /// A host write landing after the block queued its value is pending
