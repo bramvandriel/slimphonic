@@ -1,0 +1,729 @@
+//! `ClapPluginCore` (one hosted instance, shared by both halves), its load
+//! and activation, the warm-up block, state output and the context menu.
+
+use super::*;
+
+/// A `clap.context-menu` item decoded for `ui/effects_ui.rs`.
+pub(crate) enum ClapMenuItem {
+    Entry {
+        label: String,
+        enabled: bool,
+        action_id: u32,
+    },
+    CheckEntry {
+        label: String,
+        enabled: bool,
+        checked: bool,
+        action_id: u32,
+    },
+    Separator,
+    BeginSubmenu {
+        label: String,
+        enabled: bool,
+    },
+    EndSubmenu,
+    Title {
+        title: String,
+        enabled: bool,
+    },
+}
+
+/// A `clap.note-name` entry; `port`/`key`/`channel` of `-1` mean "any".
+#[derive(Clone, Debug)]
+pub struct ClapNoteNameEntry {
+    pub name: String,
+    #[allow(dead_code)]
+    // kept from the raw entry; the single-port piano roll doesn't use it
+    pub port: i16,
+    pub key: i16,
+    #[allow(dead_code)]
+    pub channel: i16,
+}
+
+/// Every item kind this host knows how to decode — used both to answer
+/// `supports` honestly and to decode `add_item`.
+unsafe extern "C" fn context_menu_builder_supports(
+    _builder: *const ClapContextMenuBuilder,
+    item_kind: u32,
+) -> bool {
+    matches!(
+        item_kind,
+        CLAP_CONTEXT_MENU_ITEM_ENTRY
+            | CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY
+            | CLAP_CONTEXT_MENU_ITEM_SEPARATOR
+            | CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU
+            | CLAP_CONTEXT_MENU_ITEM_END_SUBMENU
+            | CLAP_CONTEXT_MENU_ITEM_TITLE
+    )
+}
+/// `builder.ctx` is a `*mut Vec<ClapMenuItem>` for the `populate` call.
+unsafe extern "C" fn context_menu_builder_add_item(
+    builder: *const ClapContextMenuBuilder,
+    item_kind: u32,
+    item_data: *const c_void,
+) -> bool {
+    let items = &mut *((*builder).ctx as *mut Vec<ClapMenuItem>);
+    match item_kind {
+        CLAP_CONTEXT_MENU_ITEM_ENTRY => {
+            let e = &*(item_data as *const ClapContextMenuEntry);
+            items.push(ClapMenuItem::Entry {
+                label: c_str_to_string(e.label),
+                enabled: e.is_enabled,
+                action_id: e.action_id,
+            });
+        }
+        CLAP_CONTEXT_MENU_ITEM_CHECK_ENTRY => {
+            let e = &*(item_data as *const ClapContextMenuCheckEntry);
+            items.push(ClapMenuItem::CheckEntry {
+                label: c_str_to_string(e.label),
+                enabled: e.is_enabled,
+                checked: e.is_checked,
+                action_id: e.action_id,
+            });
+        }
+        CLAP_CONTEXT_MENU_ITEM_SEPARATOR => items.push(ClapMenuItem::Separator),
+        CLAP_CONTEXT_MENU_ITEM_BEGIN_SUBMENU => {
+            let e = &*(item_data as *const ClapContextMenuSubmenu);
+            items.push(ClapMenuItem::BeginSubmenu {
+                label: c_str_to_string(e.label),
+                enabled: e.is_enabled,
+            });
+        }
+        CLAP_CONTEXT_MENU_ITEM_END_SUBMENU => items.push(ClapMenuItem::EndSubmenu),
+        CLAP_CONTEXT_MENU_ITEM_TITLE => {
+            let e = &*(item_data as *const ClapContextMenuItemTitle);
+            items.push(ClapMenuItem::Title {
+                title: c_str_to_string(e.title),
+                enabled: e.is_enabled,
+            });
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// One hosted CLAP instance: the library, the host structs the plugin
+/// points into, the plugin pointer and every extension pointer. Shared,
+/// through an `Arc`, by the audio half (`ClapEffect`/`ClapInstrument`) and
+/// the main-thread half (`ClapMainThread`); dropping the last one
+/// deactivates and destroys the plugin, so the host state it points into
+/// outlives `destroy()` by construction.
+pub(crate) struct ClapPluginCore {
+    _library: Arc<LeakedLibrary>,
+    pub(super) _host: Box<ClapHost>,
+    _host_strings: ClapHostStrings,
+    // `ClapHost::host_data` points into this.
+    pub(super) host_data: Box<ClapHostData>,
+    /// `ClapHostData::gui` points into this. Only `[main-thread]` host
+    /// callbacks and `ClapMainThread` touch it, each deriving a `&mut`
+    /// just for its own body, never across a call into the plugin.
+    gui_host: Box<std::cell::UnsafeCell<ClapGuiHostState>>,
+    pub(super) plugin_ptr: *const ClapPlugin,
+    /// `clap.params`, null if the plugin has none.
+    pub(super) params_ext: *const ClapPluginParams,
+    /// The real CLAP id of each param, by index (ids need not be
+    /// positional).
+    pub(super) param_ids: Vec<u32>,
+    latency_ext: Option<*const ClapPluginLatency>,
+    tail_ext: Option<*const ClapPluginTail>,
+    pub(super) state_ext: Option<*const ClapPluginState>,
+    pub(super) context_menu_ext: Option<*const ClapPluginContextMenu>,
+    pub(super) preset_load_ext: Option<*const ClapPluginPresetLoad>,
+    /// `clap.note-name` (the Drum Kit names its pads).
+    pub(super) note_name_ext: Option<*const ClapPluginNoteName>,
+    /// Slimphonic's own extensions, `None` on every other plugin.
+    pub(super) drumkit_pad_ext: Option<*const ClapPluginDrumkitPad>,
+    pub(super) sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
+    pub(super) recorder_status_ext: Option<*const ClapPluginRecorderStatus>,
+    pub(super) recorder_control_ext: Option<*const ClapPluginRecorderControl>,
+    pub(super) dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
+    pub(super) envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,
+    pub(super) luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
+    /// `clap.track-info` (or its draft id): told when the track changes.
+    pub(super) track_info_ext: Option<*const ClapPluginTrackInfo>,
+    voice_info_ext: Option<*const ClapPluginVoiceInfo>,
+    /// `clap.param-indication` (or its draft id).
+    pub(super) param_indication_ext: Option<*const ClapPluginParamIndication>,
+    /// Between a successful `start_processing` and its `stop_processing`.
+    processing_started: AtomicBool,
+    /// A save's request that every host-side param change reach the
+    /// plugin (`ClapMainThread::await_param_delivery`): bumped by the main
+    /// thread, and stored into `flush_ack` by the audio half once a block
+    /// delivered everything pending when it read the request.
+    pub(super) flush_request: AtomicU64,
+    pub(super) flush_ack: AtomicU64,
+    /// `warm_up` calls, for the tests.
+    #[cfg(test)]
+    pub(super) warm_ups: std::sync::atomic::AtomicU32,
+}
+
+// SAFETY: every pointer is fixed at construction. `[main-thread]` calls
+// run on the main thread only: through `&mut ClapMainThread`, behind a
+// GUI-only mutex (`TrackHandle::native_gui`, `EffectSlot::native_gui`), or
+// through the audio half while the main thread holds its mutex.
+// `[audio-thread]` calls go through `&mut ClapEffect`/`ClapInstrument`,
+// behind the audio mutex, or through `run_as_audio_role` while nothing
+// processes the plugin. CLAP allows the two sets to overlap. `gui_host`
+// is touched only on the main thread, synchronously inside a main-thread
+// call or `Drop`. The atomics are the only state both halves write, and
+// the only state `[thread-safe]` host callbacks (`request_callback`,
+// `latency_changed`, `clap.gui`'s `request_resize`/`closed`, ...) touch.
+unsafe impl Send for ClapPluginCore {}
+unsafe impl Sync for ClapPluginCore {}
+
+impl ClapPluginCore {
+    /// Whether the plugin is activated and processing, so the audio half
+    /// may call `process` (after a refused `reactivate` it isn't).
+    pub(super) fn is_processing(&self) -> bool {
+        self.processing_started.load(Ordering::Acquire)
+    }
+
+    /// The spec's full cycle for a new sample rate: `stop_processing` and
+    /// `start_processing` on an audio-role thread, `deactivate` and
+    /// `activate` here. Main thread, while nothing processes the plugin.
+    /// `false` if it refused to activate or start; it then stays stopped.
+    pub(super) fn reactivate(&self, sample_rate: u32, max_block: usize) -> bool {
+        self.stop_processing();
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            (plugin.deactivate)(self.plugin_ptr);
+            if !(plugin.activate)(self.plugin_ptr, sample_rate as f64, 1, max_block as u32) {
+                return false;
+            }
+        }
+        let started = crate::audio_role::run_as_audio_role(|| unsafe {
+            ((*self.plugin_ptr).start_processing)(self.plugin_ptr)
+        });
+        self.processing_started.store(started, Ordering::Release);
+        if started {
+            self.warm_up(max_block);
+        }
+        started
+    }
+
+    /// Renders one silent `max_block`-frame block on an audio-role thread
+    /// right after every (re)activation, before the audio thread can
+    /// process the instance: a new one isn't published yet, and a
+    /// reactivation runs with no stream. Plugins that allocate lazily on
+    /// their first `process` (Vital: ≈8.4 MB in `setOversampleAmount` →
+    /// `Delay::setMaxSamples`) then do it here, not on the audio thread.
+    ///
+    /// Nothing audible changes: the block has no events, silent inputs, a
+    /// stopped transport and no steady time, which is what any host sends
+    /// first after `start_processing`. It still runs with the default
+    /// params, before the project's values arrive, so state it leaves
+    /// behind (an envelope follower, a gain smoother, an LFO's phase)
+    /// could colour the first real block; `reset` right after it (CLAP:
+    /// "clears all buffers, ... filters, oscillators, envelopes, lfo")
+    /// puts that back while keeping whatever the block allocated. The
+    /// output is discarded and the status ignored: a failing plugin shows
+    /// that on its first real block. The audio halves count steady time
+    /// on their own from 0, which "not available" (`-1`) here leaves
+    /// valid.
+    fn warm_up(&self, max_block: usize) {
+        // `clap.audio-ports` is `[main-thread]`: queried here, not inside
+        // the audio role.
+        let ports = unsafe { AudioPortChannels::query(self.plugin_ptr) };
+        crate::audio_role::run_as_audio_role(|| unsafe {
+            process_silent_block(self.plugin_ptr, &ports, max_block);
+            ((*self.plugin_ptr).reset)(self.plugin_ptr);
+        });
+        #[cfg(test)]
+        self.warm_ups.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `stop_processing`, if processing, on an audio-role thread. The
+    /// caller guarantees nothing processes the plugin any more.
+    pub(super) fn stop_processing(&self) {
+        if self.processing_started.swap(false, Ordering::AcqRel) {
+            crate::audio_role::run_as_audio_role(|| unsafe {
+                ((*self.plugin_ptr).stop_processing)(self.plugin_ptr)
+            });
+        }
+    }
+
+    /// The main-thread host state. SAFETY: main thread only, and the
+    /// reference must not live across a call into the plugin (whose host
+    /// callbacks derive their own).
+    #[allow(clippy::mut_from_ref)]
+    pub(super) unsafe fn gui_host(&self) -> &mut ClapGuiHostState {
+        &mut *self.gui_host.get()
+    }
+
+    /// Latest-wins `flush_ack` from the audio half; `request` is what it
+    /// read from `flush_request` before building that block's events.
+    pub(super) fn acknowledge_flush(&self, request: u64) {
+        if self.flush_ack.load(Ordering::Relaxed) != request {
+            self.flush_ack.store(request, Ordering::Release);
+        }
+    }
+}
+
+// Calls both halves make, each on the thread its CLAP annotation names.
+impl ClapPluginCore {
+    /// `clap.params.get_value` for the param at `index` (`[main-thread]`);
+    /// `None` without the extension or if the plugin refuses.
+    pub(super) fn live_param_value(&self, index: usize) -> Option<f32> {
+        let id = *self.param_ids.get(index)?;
+        if self.params_ext.is_null() {
+            return None;
+        }
+        let mut out = 0.0f64;
+        #[cfg(test)]
+        plugin_calls::note_get_value();
+        let ok = unsafe { ((*self.params_ext).get_value)(self.plugin_ptr, id, &mut out) };
+        ok.then_some(out as f32)
+    }
+
+    /// The plugin's full `clap.state` blob (a synth's patch, a drum kit's
+    /// pads, ...); `None` without the extension or if it declines.
+    /// `[main-thread]`.
+    pub(super) fn save_state(&self) -> Option<Vec<u8>> {
+        let ext = self.state_ext?;
+        let mut out = VecOStream(Vec::new());
+        let stream = ClapOStream {
+            ctx: &mut out as *mut VecOStream as *mut c_void,
+            write: vec_ostream_write,
+        };
+        unsafe { ((*ext).save)(self.plugin_ptr, &stream) }.then_some(out.0)
+    }
+
+    /// `clap.latency.get` (`[main-thread]`), 0 without the extension.
+    /// `clap.voice-info.get` (`[main-thread & active]`: not asked of an
+    /// instance a refused reactivation left inactive).
+    pub(super) fn read_voice_info(&self) -> Option<ClapVoiceInfo> {
+        let ext = self.voice_info_ext?;
+        if !self.is_processing() {
+            return None;
+        }
+        let mut info = ClapVoiceInfo::default();
+        unsafe { ((*ext).get)(self.plugin_ptr, &mut info) }.then_some(info)
+    }
+
+    pub(super) fn latency(&self) -> u32 {
+        match self.latency_ext {
+            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
+            None => 0,
+        }
+    }
+
+    /// `clap.tail.get`, 0 without the extension. No consumer yet (an
+    /// offline bounce would need it).
+    #[allow(dead_code)]
+    fn tail(&self) -> u32 {
+        match self.tail_ext {
+            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
+            None => 0,
+        }
+    }
+
+    /// The plugin's menu items for a target (`GLOBAL`/`PARAM`); empty if
+    /// unsupported. `[main-thread]`.
+    pub(super) fn context_menu_populate(
+        &self,
+        target_kind: u32,
+        target_id: u32,
+    ) -> Vec<ClapMenuItem> {
+        let Some(ext) = self.context_menu_ext else {
+            return Vec::new();
+        };
+        let mut items: Vec<ClapMenuItem> = Vec::new();
+        unsafe {
+            let target = ClapContextMenuTarget {
+                kind: target_kind,
+                id: target_id,
+            };
+            let builder = ClapContextMenuBuilder {
+                ctx: &mut items as *mut Vec<ClapMenuItem> as *mut c_void,
+                add_item: context_menu_builder_add_item,
+                supports: context_menu_builder_supports,
+            };
+            ((*ext).populate)(self.plugin_ptr, &target, &builder);
+        }
+        items
+    }
+
+    /// Performs `action_id` from `context_menu_populate`. `[main-thread]`.
+    pub(super) fn context_menu_perform(
+        &self,
+        target_kind: u32,
+        target_id: u32,
+        action_id: u32,
+    ) -> bool {
+        let Some(ext) = self.context_menu_ext else {
+            return false;
+        };
+        unsafe {
+            let target = ClapContextMenuTarget {
+                kind: target_kind,
+                id: target_id,
+            };
+            ((*ext).perform)(self.plugin_ptr, &target, action_id)
+        }
+    }
+
+    /// Loads the preset file at `path` (the only location kind this host
+    /// supports). Returns whether the call was accepted; the result
+    /// arrives via `ClapMainThread::take_preset_result`. `[main-thread]`.
+    pub(super) fn load_preset(&self, path: &str) -> bool {
+        let Some(ext) = self.preset_load_ext else {
+            return false;
+        };
+        let Ok(location) = std::ffi::CString::new(path) else {
+            return false;
+        };
+        unsafe {
+            ((*ext).from_location)(
+                self.plugin_ptr,
+                CLAP_PRESET_DISCOVERY_LOCATION_FILE,
+                location.as_ptr(),
+                std::ptr::null(),
+            )
+        }
+    }
+
+    /// Calls `on_main_thread` if `readouts` holds a request
+    /// (`request_callback`). `[main-thread]`.
+    pub(super) fn run_requested_main_thread_callback(
+        &self,
+        readouts: &crate::plugin_readouts::PluginReadouts,
+    ) -> bool {
+        unsafe { run_requested_main_thread_callback(readouts, self.plugin_ptr) }
+    }
+
+    /// Feeds one `CLAP_EVENT_PARAM_VALUE` through `clap.params.flush`, with
+    /// `readouts` as the output-events context so the plugin's own echo (if
+    /// any) marks it dirty exactly as a `process()` call would: a change
+    /// made inside the plugin behind the host's back, as its native GUI
+    /// would. The test runs no process thread, so this thread may flush.
+    #[cfg(test)]
+    pub(super) fn inject_param_value_for_test(
+        &self,
+        index: usize,
+        value: f32,
+        readouts: &Arc<crate::plugin_readouts::PluginReadouts>,
+    ) {
+        assert!(!self.params_ext.is_null(), "plugin has no clap.params");
+        let mut events = EventList::default();
+        events.push(ClapEventParamValue {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: self.param_ids[index],
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: value as f64,
+        });
+        let in_events = ClapInputEvents {
+            ctx: &mut events as *mut EventList as *mut c_void,
+            size: events_size,
+            get: events_get,
+        };
+        let out_events = ClapOutputEvents {
+            ctx: Arc::as_ptr(readouts) as *mut c_void,
+            try_push: out_events_try_push,
+        };
+        unsafe { ((*self.params_ext).flush)(self.plugin_ptr, &in_events, &out_events) };
+    }
+}
+
+impl Drop for ClapPluginCore {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        crate::lock::test_counters::note_plugin_code();
+        debug_assert_eq!(
+            std::thread::current().id(),
+            self.host_data.thread_check.main_thread_id,
+            "a CLAP plugin must be destroyed on the thread that loaded it"
+        );
+        // Normally already stopped by the audio half's drop.
+        self.stop_processing();
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            // No `CLAP_ENTRY_LOCK`: `destroy()` touches only this instance,
+            // and no `entry.deinit()`: the library is shared and cached,
+            // possibly backing other live instances (deinit-ing it here
+            // caused test-suite segfaults).
+            (plugin.deactivate)(self.plugin_ptr);
+            (plugin.destroy)(self.plugin_ptr);
+        }
+    }
+}
+
+/// dlopen, entry, factory, create+init+activate, every extension, and
+/// `start_processing` (on an audio-role thread): what `instantiate` and
+/// `instantiate_instrument` share. `param_ids` is left empty for
+/// `enumerate_params` to fill.
+pub(super) unsafe fn load_and_activate(
+    path: &std::path::Path,
+    plugin_id: &str,
+    name: &str,
+    sample_rate: u32,
+    max_block: usize,
+) -> Result<ClapPluginCore, String> {
+    // See `CLAP_ENTRY_LOCK`; held for the whole load.
+    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
+    let lib = load_library_cached(path)?;
+    let entry_ptr: *const ClapPluginEntry = {
+        let sym: libloading::Symbol<*const ClapPluginEntry> =
+            lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
+        *sym
+    };
+    if entry_ptr.is_null() {
+        return Err("clap_entry is null".to_string());
+    }
+    let entry = &*entry_ptr;
+    if entry.clap_version.major < 1 {
+        return Err(format!("{name} uses a pre-1.0 CLAP ABI, not supported"));
+    }
+    let path_c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    if !(entry.init)(path_c.as_ptr()) {
+        return Err(format!("{name} failed to init"));
+    }
+
+    let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
+        as *const ClapPluginFactory;
+    if factory_ptr.is_null() {
+        // No `entry.deinit()` on failure: the library is shared with other
+        // instances (see `plugins_in_file`).
+        return Err(format!("{name} has no plugin factory"));
+    }
+    let factory = &*factory_ptr;
+
+    let plugin_id_c = CString::new(plugin_id).map_err(|e| e.to_string())?;
+
+    let host_strings = ClapHostStrings::new();
+    // Both boxed so the plugin can hold pointers into them for its whole
+    // lifetime, and both must exist before `create_plugin`.
+    let gui_host = Box::new(std::cell::UnsafeCell::new(ClapGuiHostState::new()));
+    let mut host_data = Box::new(ClapHostData::new(gui_host.get()));
+    host_data.log_name = crate::plugin_log::LogName::new(name);
+    let host_data_ptr: *mut ClapHostData = &mut *host_data;
+
+    // Boxed for a stable address; the plugin keeps this pointer.
+    let host = Box::new(ClapHost {
+        clap_version: CLAP_VERSION,
+        host_data: host_data_ptr as *mut c_void,
+        name: host_strings.name.as_ptr(),
+        vendor: host_strings.vendor.as_ptr(),
+        url: host_strings.url.as_ptr(),
+        version: host_strings.version.as_ptr(),
+        get_extension: clap_host_get_extension,
+        request_restart: host_request_restart,
+        request_process: clap_host_noop,
+        request_callback: host_request_callback,
+    });
+    let host_ptr: *const ClapHost = &*host;
+
+    let plugin_ptr = (factory.create_plugin)(factory_ptr, host_ptr, plugin_id_c.as_ptr());
+    if plugin_ptr.is_null() {
+        return Err(format!("{name} failed to create_plugin"));
+    }
+    let plugin = &*plugin_ptr;
+
+    if !(plugin.init)(plugin_ptr) {
+        return Err(format!("{name} failed to init"));
+    }
+
+    let max_frames = max_block as u32;
+    if !(plugin.activate)(plugin_ptr, sample_rate as f64, 1, max_frames) {
+        return Err(format!("{name} failed to activate"));
+    }
+
+    // Before `start_processing`, so `ClapThreadCheckState` is final by the
+    // time any audio-role thread can read it.
+    host_data.thread_check.plugin_ptr = plugin_ptr;
+    host_data.thread_check.thread_pool_exec =
+        query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
+            .map(|ext| (*ext).exec);
+    let params_ext = query_ext::<ClapPluginParams>(plugin, plugin_ptr, CLAP_EXT_PARAMS)
+        .unwrap_or(std::ptr::null());
+    let core = ClapPluginCore {
+        _library: lib,
+        _host: host,
+        _host_strings: host_strings,
+        host_data,
+        gui_host,
+        plugin_ptr,
+        params_ext,
+        param_ids: Vec::new(),
+        latency_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LATENCY),
+        tail_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TAIL),
+        state_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_STATE),
+        context_menu_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU),
+        preset_load_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD),
+        note_name_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME),
+        drumkit_pad_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD),
+        sampler_playhead_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD),
+        recorder_status_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RECORDER_STATUS),
+        recorder_control_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RECORDER_CONTROL),
+        dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),
+        envelope_phase_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE),
+        luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
+        track_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO)
+            .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO_COMPAT)),
+        voice_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_VOICE_INFO),
+        param_indication_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION)
+            .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION_COMPAT)),
+        processing_started: AtomicBool::new(false),
+        flush_request: AtomicU64::new(0),
+        flush_ack: AtomicU64::new(0),
+        #[cfg(test)]
+        warm_ups: Default::default(),
+    };
+    // From here on, a failure drops `core`, which deactivates and destroys.
+    let started = crate::audio_role::run_as_audio_role(|| {
+        let core = &core;
+        ((*core.plugin_ptr).start_processing)(core.plugin_ptr)
+    });
+    if !started {
+        return Err(format!("{name} failed to start processing"));
+    }
+    core.processing_started.store(true, Ordering::Release);
+    core.warm_up(max_block);
+    Ok(core)
+}
+
+/// Channels per audio port, in port order, as `process_silent_block`
+/// shapes its buffers.
+pub(super) struct AudioPortChannels {
+    inputs: Vec<u32>,
+    outputs: Vec<u32>,
+}
+
+impl AudioPortChannels {
+    /// `[main-thread]` (`clap.audio-ports`); no ports without the extension.
+    pub(super) unsafe fn query(plugin_ptr: *const ClapPlugin) -> Self {
+        let plugin = &*plugin_ptr;
+        let ports = query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS);
+        let port_channels = |is_input: bool| -> Vec<u32> {
+            let Some(ports) = ports else {
+                return Vec::new();
+            };
+            let ports = &*ports;
+            (0..(ports.count)(plugin_ptr, is_input))
+                .map(|i| {
+                    let mut info: ClapAudioPortInfo = std::mem::zeroed();
+                    if (ports.get)(plugin_ptr, i, is_input, &mut info) {
+                        info.channel_count
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        };
+        Self {
+            inputs: port_channels(true),
+            outputs: port_channels(false),
+        }
+    }
+}
+
+/// One block of silence through `process`, with buffers shaped by the
+/// plugin's audio ports (`ports`, queried on the main thread), no input
+/// events, a stopped transport at beat 0 and no steady time. Output is
+/// discarded; returns the status. Call on an audio-role thread while
+/// nothing else processes the plugin. Allocates its buffers, so never on
+/// the real audio thread.
+pub(super) unsafe fn process_silent_block(
+    plugin_ptr: *const ClapPlugin,
+    ports: &AudioPortChannels,
+    frames: usize,
+) -> i32 {
+    let plugin = &*plugin_ptr;
+    let make = |channels: &[u32]| -> Vec<Vec<Vec<f32>>> {
+        channels
+            .iter()
+            .map(|&n| vec![vec![0.0f32; frames]; n as usize])
+            .collect()
+    };
+    let mut in_data = make(&ports.inputs);
+    let mut out_data = make(&ports.outputs);
+    let pointers = |data: &mut Vec<Vec<Vec<f32>>>| -> Vec<Vec<*mut f32>> {
+        data.iter_mut()
+            .map(|port| port.iter_mut().map(|ch| ch.as_mut_ptr()).collect())
+            .collect()
+    };
+    let mut in_ptrs = pointers(&mut in_data);
+    let mut out_ptrs = pointers(&mut out_data);
+    let buffer = |ptrs: &mut Vec<*mut f32>| ClapAudioBuffer {
+        data32: ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let inputs: Vec<ClapAudioBuffer> = in_ptrs.iter_mut().map(buffer).collect();
+    let mut outputs: Vec<ClapAudioBuffer> = out_ptrs.iter_mut().map(buffer).collect();
+    let mut events = EventList::default();
+    let in_events = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let out_events = ClapOutputEvents {
+        ctx: std::ptr::null_mut(),
+        try_push: out_events_try_push,
+    };
+    let transport = ClapEventTransport {
+        header: ClapEventHeader {
+            size: std::mem::size_of::<ClapEventTransport>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type: CLAP_EVENT_TRANSPORT,
+            flags: 0,
+        },
+        // Stopped: no `CLAP_TRANSPORT_IS_PLAYING`.
+        flags: CLAP_TRANSPORT_HAS_TEMPO
+            | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE,
+        song_pos_beats: 0,
+        song_pos_seconds: 0,
+        tempo: 120.0,
+        tempo_inc: 0.0,
+        loop_start_beats: 0,
+        loop_end_beats: 0,
+        loop_start_seconds: 0,
+        loop_end_seconds: 0,
+        bar_start: 0,
+        bar_number: 0,
+        tsig_num: 4,
+        tsig_denom: 4,
+    };
+    let process = ClapProcess {
+        // "Not available", so the first real block's 0 is still valid.
+        steady_time: -1,
+        frames_count: frames as u32,
+        transport: &transport as *const ClapEventTransport as *const c_void,
+        audio_inputs: inputs.as_ptr(),
+        audio_outputs: outputs.as_mut_ptr(),
+        audio_inputs_count: inputs.len() as u32,
+        audio_outputs_count: outputs.len() as u32,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    (plugin.process)(plugin_ptr, &process)
+}
+
+/// A `clap.state` output stream into a `Vec`.
+struct VecOStream(Vec<u8>);
+
+unsafe extern "C" fn vec_ostream_write(
+    stream: *const ClapOStream,
+    buffer: *const c_void,
+    size: u64,
+) -> i64 {
+    let out = &mut *((*stream).ctx as *mut VecOStream);
+    out.0.extend_from_slice(std::slice::from_raw_parts(
+        buffer as *const u8,
+        size as usize,
+    ));
+    size as i64
+}

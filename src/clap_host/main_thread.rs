@@ -1,0 +1,581 @@
+//! `ClapMainThread`, the main-thread half of a hosted CLAP instance.
+
+use super::*;
+
+/// The main-thread half of a hosted CLAP instance (an effect or an
+/// instrument): every `[main-thread]` call the host makes (`clap.gui`,
+/// param reads and adoption, state save and load, latency, note names,
+/// presets, the context menu, `on_main_thread`, and the bundled plugins'
+/// pad, sample and recorder calls), all without the audio mutex. Owned by
+/// `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
+/// `plugin_gui::NativeGui` trait object, so every call is serialized by
+/// that GUI-only mutex.
+pub struct ClapMainThread {
+    pub(super) core: Arc<ClapPluginCore>,
+    gui: ClapGui,
+    /// The same atomics the controls and the audio half hold.
+    param_atomics: Vec<Arc<AtomicF32>>,
+    /// Shared with the audio half; see `adopt_plugin_param_value`.
+    last_sent: Arc<[AtomicF32]>,
+    /// `clap.note-name`'s list, read once and again only after a change
+    /// (a pad edit, a state load, the plugin's own `changed`).
+    note_names: Option<Vec<ClapNoteNameEntry>>,
+    /// The Recorder's output folder as last set, so an unchanged one
+    /// isn't sent again every frame.
+    last_recorder_dir: Option<PathBuf>,
+    /// Where the next dirty-param read starts, and how many reads the
+    /// current pass still has (0 = no pass running); see
+    /// `next_dirty_param`.
+    dirty_resume_index: usize,
+    dirty_pass_remaining: usize,
+    /// Param index by CLAP id, for the ids the plugin's own param events
+    /// name (`PluginReadouts::take_changed_param`).
+    param_index_by_id: std::collections::HashMap<u32, usize>,
+    /// When `latency.get` last ran; see `latency_if_due`.
+    last_latency_query: Option<std::time::Instant>,
+    /// `clap.voice-info`, read at load and again after the plugin's
+    /// `changed`; `None` without the extension or if `get` failed.
+    pub(super) voice_info: Option<ClapVoiceInfo>,
+    /// The automation indication last sent per param index; see
+    /// `sync_automation_indications`.
+    sent_indications: std::collections::HashMap<usize, AutomationIndication>,
+}
+
+// `ClapGui` holds extension pointers, fixed at construction; see
+// `ClapPluginCore`'s SAFETY comment for the rest.
+unsafe impl Send for ClapMainThread {}
+
+impl Drop for ClapMainThread {
+    fn drop(&mut self) {
+        self.gui_destroy();
+    }
+}
+
+/// How long a save waits for the audio thread to deliver pending param
+/// changes (`ClapMainThread::await_param_delivery`): a few blocks even at
+/// the largest buffer size.
+const PARAM_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How often `ClapMainThread::latency_if_due` re-queries a plugin that
+/// didn't announce a change: the bundled EQ and Saturation change latency
+/// with a parameter without calling `latency.changed`.
+pub(super) const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl ClapMainThread {
+    pub(super) fn new(
+        core: Arc<ClapPluginCore>,
+        param_atomics: Vec<Arc<AtomicF32>>,
+        last_sent: Arc<[AtomicF32]>,
+    ) -> Self {
+        let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
+        let voice_info = core.read_voice_info();
+        let param_index_by_id = core
+            .param_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, index))
+            .collect();
+        Self {
+            param_index_by_id,
+            core,
+            gui,
+            param_atomics,
+            last_sent,
+            note_names: None,
+            last_recorder_dir: None,
+            dirty_resume_index: 0,
+            dirty_pass_remaining: 0,
+            last_latency_query: None,
+            voice_info,
+            sent_indications: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Brings the plugin's `clap.param-indication` automation marks to
+    /// `wanted` (param index, indication; every param not listed is
+    /// `NONE`), calling `set_automation` only for what changed since the
+    /// last call. Once per frame; a no-op without the extension.
+    pub(crate) fn sync_automation_indications(&mut self, wanted: &[(usize, AutomationIndication)]) {
+        let Some(ext) = self.core.param_indication_ext else {
+            return;
+        };
+        let updates = indication_updates(&mut self.sent_indications, wanted);
+        unsafe { send_indications(&*ext, self.core.plugin_ptr, &self.core.param_ids, &updates) };
+    }
+
+    /// The plugin's `clap.voice-info`, cached; re-read only after the
+    /// plugin announced a change. `None` if it doesn't implement it.
+    pub fn voice_info(&mut self) -> Option<ClapVoiceInfo> {
+        // SAFETY: main thread; the reference ends before the plugin call.
+        let state = unsafe { self.core.gui_host() };
+        if std::mem::take(&mut state.voice_info_changed) {
+            self.voice_info = self.core.read_voice_info();
+        }
+        self.voice_info
+    }
+
+    /// What `clap.track-info`'s `get` currently answers.
+    #[cfg(test)]
+    pub(crate) fn track_info_for_test(&self) -> Option<crate::plugin_gui::OwnedTrackInfo> {
+        unsafe { self.core.gui_host() }.track_info.clone()
+    }
+
+    // `clap.gui`/`clap.timer-support` delegations.
+    pub fn gui_supported(&self) -> bool {
+        self.gui.supported(self.core.plugin_ptr)
+    }
+    pub fn gui_create(&mut self) -> Option<(u32, u32)> {
+        self.gui.create(self.core.plugin_ptr)
+    }
+    pub fn gui_embed(&mut self, x11_window: u64) -> bool {
+        self.gui.embed(self.core.plugin_ptr, x11_window)
+    }
+    pub fn gui_show(&mut self) {
+        self.gui.show(self.core.plugin_ptr)
+    }
+    pub fn gui_hide(&mut self) {
+        self.gui.hide(self.core.plugin_ptr)
+    }
+    pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.gui.set_size(self.core.plugin_ptr, width, height)
+    }
+    /// Fires due timers; returns how long until the next one is due.
+    pub fn gui_pump(&mut self) -> Option<std::time::Duration> {
+        let timer_ext = self.gui.timer_ext?;
+        let (due, count) = ClapGui::collect_due(unsafe { self.core.gui_host() });
+        for &id in &due[..count] {
+            unsafe { ((*timer_ext).on_timer)(self.core.plugin_ptr, id) };
+        }
+        // Read after the calls: `on_timer` may (un)register timers.
+        ClapGui::next_timer_in(
+            &unsafe { self.core.gui_host() }.timers,
+            std::time::Instant::now(),
+        )
+    }
+    /// A size the plugin requested via `request_resize`, once.
+    pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        unpack_size(
+            self.core
+                .host_data
+                .pending_resize
+                .swap(NO_PENDING_RESIZE, Ordering::AcqRel),
+        )
+    }
+    /// Whether the plugin reported its GUI closed (unusual for an embedded
+    /// GUI, handled anyway).
+    pub fn gui_was_closed(&mut self) -> bool {
+        self.core.host_data.gui_closed.swap(false, Ordering::AcqRel)
+    }
+    pub fn gui_destroy(&mut self) {
+        if !self.gui.created {
+            return;
+        }
+        self.gui.destroy(self.core.plugin_ptr);
+        unsafe { self.core.gui_host() }.timers.clear();
+        self.core
+            .host_data
+            .pending_resize
+            .store(NO_PENDING_RESIZE, Ordering::Release);
+    }
+
+    /// The result of the last `load_preset`, once.
+    pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
+        unsafe { self.core.gui_host() }.pending_preset_result.take()
+    }
+
+    /// `clap.undo` callbacks since the last poll.
+    pub fn drain_undo_events(&mut self) -> Vec<PendingUndoEvent> {
+        std::mem::take(&mut unsafe { self.core.gui_host() }.pending_undo_events)
+    }
+
+    /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
+    pub fn run_requested_main_thread_callback(&mut self) -> bool {
+        self.core
+            .run_requested_main_thread_callback(&self.core.host_data.readouts)
+    }
+
+    /// The real CLAP param id for `controls[index]` (ids need not be
+    /// positional).
+    pub fn param_id_at_index(&self, index: usize) -> Option<u32> {
+        self.core.param_ids.get(index).copied()
+    }
+
+    /// See `ClapPluginCore::context_menu_populate`.
+    pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
+        self.core.context_menu_populate(target_kind, target_id)
+    }
+    /// See `ClapPluginCore::context_menu_perform`.
+    pub fn context_menu_perform(&self, target_kind: u32, target_id: u32, action_id: u32) -> bool {
+        self.core
+            .context_menu_perform(target_kind, target_id, action_id)
+    }
+
+    /// See `ClapPluginCore::load_preset`.
+    pub fn load_preset(&self, path: &str) -> bool {
+        self.core.load_preset(path)
+    }
+
+    /// The plugin's own current value of param `index` via
+    /// `clap.params.get_value`.
+    pub fn live_param_value(&self, index: usize) -> Option<f32> {
+        self.core.live_param_value(index)
+    }
+
+    /// Reads param `index` from the plugin and adopts it into `control`
+    /// (the host control for that param) if the plugin changed it on its
+    /// own; see the free function of the same name.
+    pub fn adopt_plugin_param_value(
+        &self,
+        index: usize,
+        epsilon: f32,
+        control: &EffectControl,
+    ) -> Option<f32> {
+        let live = self.live_param_value(index)?;
+        adopt_plugin_param_value(live, control, &self.last_sent, index, epsilon)
+    }
+
+    /// The next param to read back for a plugin that reported its own
+    /// param changes, or `None` once nothing is left. The params its events
+    /// named come first, one read each (`PluginReadouts::
+    /// take_changed_param`). A full pass (`take_params_dirty`, when more
+    /// changed than that queue holds) covers every param once, starting
+    /// where the last read left off, so a frame's read budget
+    /// (`SlimphonicApp::poll_plugin_params`) never leaves the high params
+    /// of a large plugin unread. The dirty bit is taken when a pass starts,
+    /// so a change reported mid-pass starts another pass after it.
+    pub fn next_dirty_param(&mut self) -> Option<usize> {
+        let count = self.core.param_ids.len();
+        if count == 0 {
+            return None;
+        }
+        if self.dirty_pass_remaining == 0 {
+            while let Some(id) = self.core.host_data.readouts.take_changed_param() {
+                if let Some(&index) = self.param_index_by_id.get(&id) {
+                    return Some(index);
+                }
+            }
+        }
+        if self.dirty_pass_remaining == 0 {
+            if !self.core.host_data.readouts.take_params_dirty() {
+                return None;
+            }
+            self.dirty_pass_remaining = count;
+        }
+        let index = self.dirty_resume_index % count;
+        self.dirty_resume_index = (index + 1) % count;
+        self.dirty_pass_remaining -= 1;
+        Some(index)
+    }
+
+    /// Asks the audio half to deliver every host-side param change made so
+    /// far, and waits until a block did: at most `PARAM_DELIVERY_TIMEOUT`,
+    /// and only while `heartbeat` (the callback's) advances. Returns at
+    /// once when nothing is pending. The audio half acknowledges from
+    /// `process`, or through `deliver_requested_params` in a block where
+    /// it isn't processed. `false` if it gave up; a save then misses only
+    /// changes made in that window, which the host's atomics still hold.
+    pub fn await_param_delivery(&self, heartbeat: &AtomicU64) -> bool {
+        let pending = (0..self.last_sent.len())
+            .any(|i| param_pending(&self.param_atomics, &self.last_sent, i));
+        if !pending {
+            return true;
+        }
+        let request = self.core.flush_request.fetch_add(1, Ordering::AcqRel) + 1;
+        crate::audio::wait_while_callback_runs(
+            heartbeat,
+            PARAM_DELIVERY_TIMEOUT,
+            std::time::Duration::from_millis(1),
+            || self.core.flush_ack.load(Ordering::Acquire) >= request,
+        )
+    }
+
+    /// The plugin's full `clap.state` blob, for project save. Pending host
+    /// param changes must have reached the plugin first
+    /// (`await_param_delivery`, or `flush_pending_params_offline` on the
+    /// audio half with no stream).
+    pub fn save_state(&mut self) -> Option<Vec<u8>> {
+        self.core.save_state()
+    }
+
+    /// Restores a `save_state` blob, then re-reads every parameter into
+    /// the host's atomics and `last_sent`: otherwise the next block sends
+    /// the host's pre-load values straight back and undoes the load. The
+    /// audio half may run meanwhile; see `adopt_plugin_param_value` for
+    /// why sharing `last_sent` that way is safe.
+    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
+        let Some(ext) = self.core.state_ext else {
+            return false;
+        };
+        let mut reader = SliceIStream {
+            data: bytes,
+            pos: 0,
+        };
+        let stream = ClapIStream {
+            ctx: &mut reader as *mut SliceIStream as *mut c_void,
+            read: slice_istream_read,
+        };
+        if !unsafe { ((*ext).load)(self.core.plugin_ptr, &stream) } {
+            return false;
+        }
+        for i in 0..self.core.param_ids.len() {
+            if let Some(live) = self.core.live_param_value(i) {
+                self.param_atomics[i].set(live);
+                self.last_sent[i].set(live);
+            }
+        }
+        self.note_names = None;
+        true
+    }
+
+    /// Loads `buffer` via `clap.state.load()` (the bundled Sampler's raw
+    /// PCM form); `false` without the extension.
+    pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
+        let Some(state_ext) = self.core.state_ext else {
+            return false;
+        };
+        let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);
+        bytes.extend_from_slice(&(buffer.frames as u32).to_le_bytes());
+        for s in &buffer.samples {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut reader = SliceIStream {
+            data: &bytes,
+            pos: 0,
+        };
+        let istream = ClapIStream {
+            ctx: &mut reader as *mut SliceIStream as *mut c_void,
+            read: slice_istream_read,
+        };
+        unsafe { ((*state_ext).load)(self.core.plugin_ptr, &istream) }
+    }
+
+    /// The plugin's `clap.note-name` list (empty without the extension),
+    /// cached until something changes it.
+    pub fn note_names(&mut self) -> Vec<ClapNoteNameEntry> {
+        if std::mem::take(&mut unsafe { self.core.gui_host() }.note_names_changed) {
+            self.note_names = None;
+        }
+        if let Some(names) = &self.note_names {
+            return names.clone();
+        }
+        let names = self.read_note_names();
+        self.note_names = Some(names.clone());
+        names
+    }
+
+    fn read_note_names(&self) -> Vec<ClapNoteNameEntry> {
+        let Some(ext) = self.core.note_name_ext else {
+            return Vec::new();
+        };
+        let plugin_ptr = self.core.plugin_ptr;
+        unsafe {
+            let count = ((*ext).count)(plugin_ptr);
+            let mut names = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let mut raw: ClapNoteName = std::mem::zeroed();
+                if ((*ext).get)(plugin_ptr, i, &mut raw) {
+                    names.push(ClapNoteNameEntry {
+                        name: c_char_array_to_string(&raw.name),
+                        port: raw.port,
+                        key: raw.key,
+                        channel: raw.channel,
+                    });
+                }
+            }
+            names
+        }
+    }
+
+    /// Loads the file at `path` onto pad `pad_index` via Slimphonic's
+    /// drum-pad extension (`false` for other plugins). Real file I/O; the
+    /// plugin hands the decoded pad to `process` itself.
+    pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        unsafe {
+            ((*ext).load_pad)(
+                self.core.plugin_ptr,
+                pad_index,
+                path.as_ptr(),
+                path.len() as u32,
+            )
+        }
+    }
+
+    /// The pads whose sample the last `load_state` couldn't load (a
+    /// missing or undecodable file), with the path the state named, via
+    /// the drum-pad extension; empty for other plugins.
+    pub fn unloaded_drum_pads(&self) -> Vec<(u32, String)> {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return Vec::new();
+        };
+        let mut buf = vec![0u8; 1024];
+        (0..CLAP_DRUMKIT_PAD_COUNT)
+            .filter_map(|pad| {
+                let get = |buf: &mut Vec<u8>| unsafe {
+                    ((*ext).get_unloaded_path)(
+                        self.core.plugin_ptr,
+                        pad,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                    ) as usize
+                };
+                let mut len = get(&mut buf);
+                if len > buf.len() {
+                    buf.resize(len, 0);
+                    len = get(&mut buf).min(buf.len());
+                }
+                (len > 0).then(|| (pad, String::from_utf8_lossy(&buf[..len]).into_owned()))
+            })
+            .collect()
+    }
+
+    /// Overrides a pad's display name (the SFZ importer uses `.idf` names).
+    pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        unsafe {
+            ((*ext).set_pad_name)(
+                self.core.plugin_ptr,
+                pad_index,
+                name.as_ptr(),
+                name.len() as u32,
+            )
+        }
+    }
+
+    /// Where the Recorder writes its takes (a plugin can't know the
+    /// project folder); sent only when it changed.
+    pub fn set_recorder_output_dir(&mut self, dir: &std::path::Path) {
+        let Some(ext) = self.core.recorder_control_ext else {
+            return;
+        };
+        if self.last_recorder_dir.as_deref() == Some(dir) {
+            return;
+        }
+        let text = dir.to_string_lossy();
+        let bytes = text.as_bytes();
+        unsafe {
+            ((*ext).set_output_dir)(self.core.plugin_ptr, bytes.as_ptr(), bytes.len() as u32);
+        }
+        self.last_recorder_dir = Some(dir.to_path_buf());
+    }
+
+    /// The Recorder's last finished take, for adding it to the sample
+    /// library.
+    pub fn recorder_last_take_path(&self) -> Option<PathBuf> {
+        let ext = self.core.recorder_status_ext?;
+        let plugin_ptr = self.core.plugin_ptr;
+        unsafe {
+            let ext = &*ext;
+            let needed = (ext.get_last_take_path)(plugin_ptr, std::ptr::null_mut(), 0);
+            if needed == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; needed as usize];
+            let written = (ext.get_last_take_path)(plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
+            buf.truncate(written as usize);
+            String::from_utf8(buf).ok().map(PathBuf::from)
+        }
+    }
+
+    /// Finalizes the Recorder's pre-roll buffer as a new take now
+    /// ("Capture"); `false` if a take is in progress or nothing is
+    /// buffered.
+    pub fn capture_now(&self) -> bool {
+        let Some(ext) = self.core.recorder_control_ext else {
+            return false;
+        };
+        unsafe { ((*ext).capture_now)(self.core.plugin_ptr) }
+    }
+}
+
+impl crate::plugin_gui::NativeGui for ClapMainThread {
+    fn supported(&mut self) -> bool {
+        self.gui_supported()
+    }
+    fn create(&mut self) -> Option<(u32, u32)> {
+        self.gui_create()
+    }
+    fn embed(&mut self, x11_window: u64) -> bool {
+        self.gui_embed(x11_window)
+    }
+    fn show(&mut self) {
+        self.gui_show()
+    }
+    fn hide(&mut self) {
+        self.gui_hide()
+    }
+    fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.gui_set_size(width, height)
+    }
+    fn pump(&mut self) -> Option<std::time::Duration> {
+        self.gui_pump()
+    }
+    fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        self.gui_take_pending_resize()
+    }
+    fn was_closed(&mut self) -> bool {
+        self.gui_was_closed()
+    }
+    fn destroy(&mut self) {
+        self.gui_destroy()
+    }
+    fn query_latency(&mut self) -> u32 {
+        self.last_latency_query = Some(std::time::Instant::now());
+        self.core.latency()
+    }
+    fn set_track_info(&mut self, info: &crate::plugin_gui::PluginTrackInfo) {
+        // SAFETY: main thread (this half's own contract); the reference
+        // ends before the call into the plugin.
+        let state = unsafe { self.core.gui_host() };
+        if !store_track_info(&mut state.track_info, info) {
+            return;
+        }
+        // Counted whether or not this plugin has the extension.
+        #[cfg(test)]
+        plugin_calls::note_track_info_changed();
+        if let Some(ext) = self.core.track_info_ext {
+            unsafe { ((*ext).changed)(self.core.plugin_ptr) };
+        }
+    }
+    fn latency_if_due(&mut self) -> Option<u32> {
+        let dirty = self
+            .core
+            .host_data
+            .latency_dirty
+            .swap(false, Ordering::AcqRel);
+        let due = self
+            .last_latency_query
+            .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
+        (dirty || due).then(|| self.query_latency())
+    }
+    fn as_clap_main_mut(&mut self) -> Option<&mut ClapMainThread> {
+        Some(self)
+    }
+}
+
+pub(super) struct SliceIStream<'a> {
+    pub(super) data: &'a [u8],
+    pub(super) pos: usize,
+}
+
+pub(super) unsafe extern "C" fn slice_istream_read(
+    stream: *const ClapIStream,
+    buffer: *mut c_void,
+    size: u64,
+) -> i64 {
+    let reader = &mut *((*stream).ctx as *mut SliceIStream);
+    let remaining = reader.data.len() - reader.pos;
+    let n = (size as usize).min(remaining);
+    if n == 0 {
+        return 0;
+    }
+    std::ptr::copy_nonoverlapping(reader.data.as_ptr().add(reader.pos), buffer as *mut u8, n);
+    reader.pos += n;
+    n as i64
+}

@@ -1,0 +1,254 @@
+//! `ClapGui`, the `clap.gui` embedding state.
+
+use super::*;
+
+/// `clap.gui`/`clap.timer-support` embedding state, shared by effects
+/// and instruments (the extension has no notion of either). Holds only
+/// GUI-specific state; the owner passes its own `plugin_ptr`/host state
+/// in.
+pub(super) struct ClapGui {
+    gui_ext: Option<*const ClapPluginGui>,
+    pub(super) timer_ext: Option<*const ClapPluginTimerSupport>,
+    /// `create()` was called without a matching `destroy()` yet.
+    pub(super) created: bool,
+    /// Size reported right after `create()`, so `create` is cheap to call
+    /// every frame.
+    native_size: Option<(u32, u32)>,
+    /// `set_size` returned `false` once; stop calling it (Vital logs a
+    /// warning on every call while non-resizable). Reset on create/destroy.
+    resize_confirmed_unsupported: bool,
+    /// The last size *requested*: an identical request skips the call
+    /// (calling `set_size` 60x/s into a JUCE plugin contributed to audio
+    /// stutter). Reset on create/destroy.
+    last_size: Option<(u32, u32)>,
+    /// The size actually applied last time (post-`adjust_size`), returned
+    /// on a repeated identical request.
+    last_applied_size: Option<(u32, u32)>,
+    /// The plugin was last told `show` (by `embed` or `show`), not `hide`:
+    /// the wrapper calls `show` every frame, the plugin hears it once.
+    visible: bool,
+}
+
+impl ClapGui {
+    /// Looks up the GUI extensions once, right after activation.
+    pub(super) unsafe fn lookup(plugin_ptr: *const ClapPlugin) -> Self {
+        let plugin = &*plugin_ptr;
+        let gui_ext = {
+            let ptr = (plugin.get_extension)(plugin_ptr, CLAP_EXT_GUI.as_ptr() as *const c_char)
+                as *const ClapPluginGui;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+        let timer_ext = {
+            let ptr = (plugin.get_extension)(
+                plugin_ptr,
+                CLAP_EXT_TIMER_SUPPORT.as_ptr() as *const c_char,
+            ) as *const ClapPluginTimerSupport;
+            if ptr.is_null() {
+                None
+            } else {
+                Some(ptr)
+            }
+        };
+        Self {
+            gui_ext,
+            timer_ext,
+            created: false,
+            native_size: None,
+            resize_confirmed_unsupported: false,
+            last_size: None,
+            last_applied_size: None,
+            visible: false,
+        }
+    }
+
+    /// Whether the plugin can embed via `clap.gui`'s x11 API. `[main-thread]`.
+    pub(super) fn supported(&self, plugin_ptr: *const ClapPlugin) -> bool {
+        let Some(gui_ext) = self.gui_ext else {
+            return false;
+        };
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.is_api_supported)(
+                plugin_ptr,
+                CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+                false,
+            )
+        }
+    }
+
+    /// Creates the GUI and returns its size in physical pixels; must
+    /// precede `embed`. `[main-thread]`.
+    pub(super) fn create(&mut self, plugin_ptr: *const ClapPlugin) -> Option<(u32, u32)> {
+        if self.created {
+            return self.native_size;
+        }
+        let gui_ext = self.gui_ext?;
+        unsafe {
+            let gui = &*gui_ext;
+            if !(gui.create)(
+                plugin_ptr,
+                CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+                false,
+            ) {
+                return None;
+            }
+            self.created = true;
+            self.resize_confirmed_unsupported = false;
+            self.last_size = None;
+            self.last_applied_size = None;
+            let mut width = 0u32;
+            let mut height = 0u32;
+            if !(gui.get_size)(plugin_ptr, &mut width, &mut height) {
+                return None;
+            }
+            let size = (width.max(1), height.max(1));
+            self.native_size = Some(size);
+            Some(size)
+        }
+    }
+
+    /// Reparents into our x11 container window and shows. `[main-thread]`.
+    pub(super) fn embed(&mut self, plugin_ptr: *const ClapPlugin, x11_window: u64) -> bool {
+        let Some(gui_ext) = self.gui_ext else {
+            return false;
+        };
+        if !self.created {
+            return false;
+        }
+        let window = ClapWindow {
+            api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+            handle: x11_window,
+        };
+        let embedded = unsafe {
+            let gui = &*gui_ext;
+            (gui.set_parent)(plugin_ptr, &window) && (gui.show)(plugin_ptr)
+        };
+        self.visible = embedded;
+        embedded
+    }
+
+    /// Re-shows a hidden GUI; idempotent, no-op if never created.
+    pub(super) fn show(&mut self, plugin_ptr: *const ClapPlugin) {
+        if !self.created || self.visible {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                let _ = (gui.show)(plugin_ptr);
+            }
+        }
+        self.visible = true;
+    }
+
+    /// Hides without releasing resources: reopening is a cheap `show`. A
+    /// fast destroy+create cycle crashed Vital's EGL surface setup.
+    pub(super) fn hide(&mut self, plugin_ptr: *const ClapPlugin) {
+        if !self.created || !self.visible {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                let _ = (gui.hide)(plugin_ptr);
+            }
+        }
+        self.visible = false;
+    }
+
+    /// Tells the plugin its container size changed; returns the size
+    /// actually applied (see `adjust_size` below).
+    pub(super) fn set_size(
+        &mut self,
+        plugin_ptr: *const ClapPlugin,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32)> {
+        if self.resize_confirmed_unsupported {
+            return None;
+        }
+        // Same request as last time: skip the call (see `last_size`).
+        if self.last_size == Some((width, height)) {
+            return self.last_applied_size;
+        }
+        let gui_ext = self.gui_ext?;
+        // The spec requires `adjust_size()` first and `set_size()` with
+        // exactly that result; skipping it made size-constrained plugins
+        // (Surge XT) silently apply a different size while our window kept
+        // the requested one — a resize fight every frame.
+        let (mut adjusted_w, mut adjusted_h) = (width, height);
+        unsafe {
+            let gui = &*gui_ext;
+            (gui.adjust_size)(plugin_ptr, &mut adjusted_w, &mut adjusted_h);
+        }
+        let ok = unsafe {
+            let gui = &*gui_ext;
+            (gui.set_size)(plugin_ptr, adjusted_w, adjusted_h)
+        };
+        if ok {
+            self.last_size = Some((width, height));
+            self.last_applied_size = Some((adjusted_w, adjusted_h));
+            Some((adjusted_w, adjusted_h))
+        } else {
+            self.resize_confirmed_unsupported = true;
+            None
+        }
+    }
+
+    /// Marks up to 16 due `clap.timer-support` timers as fired and returns
+    /// their ids; any beyond that fire next frame. Collected first, and the
+    /// host-state borrow ends here, because `on_timer` may re-enter the
+    /// host (register or unregister a timer) with its own borrow.
+    pub(super) fn collect_due(host_state: &mut ClapGuiHostState) -> ([u32; 16], usize) {
+        let now = std::time::Instant::now();
+        let mut due = [0u32; 16];
+        let mut count = 0;
+        for t in &mut host_state.timers {
+            if count == due.len() {
+                break;
+            }
+            if now >= t.next_due {
+                due[count] = t.id;
+                count += 1;
+                t.next_due = now + t.period;
+            }
+        }
+        (due, count)
+    }
+
+    /// How long from `now` until the earliest timer is due (zero if one is
+    /// overdue); `None` without timers.
+    pub(super) fn next_timer_in(
+        timers: &[ClapHostTimer],
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        timers
+            .iter()
+            .map(|t| t.next_due.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Frees the GUI resources; safe if never created. The caller clears
+    /// the host-side timers and pending resize afterwards.
+    pub(super) fn destroy(&mut self, plugin_ptr: *const ClapPlugin) {
+        if !self.created {
+            return;
+        }
+        if let Some(gui_ext) = self.gui_ext {
+            unsafe {
+                let gui = &*gui_ext;
+                (gui.destroy)(plugin_ptr);
+            }
+        }
+        self.created = false;
+        self.native_size = None;
+        self.resize_confirmed_unsupported = false;
+        self.last_size = None;
+        self.last_applied_size = None;
+        self.visible = false;
+    }
+}

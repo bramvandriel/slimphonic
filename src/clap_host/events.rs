@@ -1,0 +1,105 @@
+//! The input/output event lists handed to `process` and `flush`.
+
+use super::*;
+
+/// The input-event buffer for one `process()` call: heterogeneous events
+/// as raw bytes in one arena (every CLAP event starts with a
+/// `ClapEventHeader`). Never mutated once handed to the plugin, so the
+/// pointers stay valid.
+#[derive(Default)]
+pub(super) struct EventList {
+    arena: Vec<u8>,
+    offsets: Vec<usize>,
+}
+
+/// The largest event this host ever queues, for pre-sizing `EventList`.
+const MAX_QUEUED_EVENT_SIZE: usize = {
+    let sizes = [
+        std::mem::size_of::<ClapEventTransport>(),
+        std::mem::size_of::<ClapEventParamValue>(),
+        std::mem::size_of::<ClapEventNote>(),
+        std::mem::size_of::<ClapEventMidi>(),
+    ];
+    let mut max = 0;
+    let mut i = 0;
+    while i < sizes.len() {
+        if sizes[i] > max {
+            max = sizes[i];
+        }
+        i += 1;
+    }
+    max
+};
+
+/// Events per block a plugin's lists are sized for beyond one per param:
+/// notes, MIDI and the transport. More only grows the list once.
+pub(super) const EVENT_HEADROOM: usize = 512;
+
+impl EventList {
+    /// Room for `events` events, so a block's pushes don't grow it on the
+    /// audio thread.
+    pub(super) fn with_capacity(events: usize) -> Self {
+        Self {
+            arena: Vec::with_capacity(events * MAX_QUEUED_EVENT_SIZE),
+            offsets: Vec::with_capacity(events),
+        }
+    }
+
+    pub(super) fn push<T>(&mut self, event: T) {
+        let offset = self.arena.len();
+        let bytes = unsafe {
+            std::slice::from_raw_parts(&event as *const T as *const u8, std::mem::size_of::<T>())
+        };
+        self.arena.extend_from_slice(bytes);
+        self.offsets.push(offset);
+    }
+
+    /// Clears for reuse, keeping capacity (no per-block allocation).
+    pub(super) fn clear(&mut self) {
+        self.arena.clear();
+        self.offsets.clear();
+    }
+}
+
+pub(super) unsafe extern "C" fn events_size(list: *const ClapInputEvents) -> u32 {
+    let ctx = (*list).ctx as *const EventList;
+    (*ctx).offsets.len() as u32
+}
+pub(super) unsafe extern "C" fn events_get(
+    list: *const ClapInputEvents,
+    index: u32,
+) -> *const ClapEventHeader {
+    let ctx: &EventList = &*((*list).ctx as *const EventList);
+    match ctx.offsets.get(index as usize) {
+        Some(&offset) => ctx.arena.as_ptr().add(offset) as *const ClapEventHeader,
+        None => std::ptr::null(),
+    }
+}
+/// `ctx` is the instance's `PluginReadouts`. A plugin-originated
+/// parameter change (a knob dragged in its native GUI, a context-menu
+/// action) only queues the param's id (`PluginReadouts::param_changed`,
+/// wait-free); the value itself is read back on the main thread by
+/// `SlimphonicApp::poll_plugin_params`, which reads just that param, so a
+/// drag costs one read per frame rather than a pass over every param.
+/// Note-end and other events are still discarded.
+pub(super) unsafe extern "C" fn out_events_try_push(
+    list: *const ClapOutputEvents,
+    event: *const ClapEventHeader,
+) -> bool {
+    if list.is_null() || event.is_null() {
+        return true;
+    }
+    let ctx = (*list).ctx as *const crate::plugin_readouts::PluginReadouts;
+    if ctx.is_null() {
+        return true;
+    }
+    let header = &*event;
+    if header.space_id == CLAP_CORE_EVENT_SPACE_ID && header.event_type == CLAP_EVENT_PARAM_VALUE {
+        if header.size as usize >= std::mem::size_of::<ClapEventParamValue>() {
+            (*ctx).param_changed((*(event as *const ClapEventParamValue)).param_id);
+        } else {
+            (*ctx).mark_params_dirty();
+        }
+    }
+    true
+}

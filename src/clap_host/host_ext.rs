@@ -1,0 +1,673 @@
+//! Every `clap_host` callback and host extension this host exposes, and
+//! the host-side state they read and write.
+
+use super::*;
+
+/// Host-callback state reachable from inside `process()`
+/// (`clap.thread-check`, `clap.thread-pool`). Written only while loading,
+/// before `start_processing`; read-only from then on, from any thread.
+pub(super) struct ClapThreadCheckState {
+    /// The thread that loaded the plugin, the only one `clap.thread-check`
+    /// calls the main thread. Every `[audio-thread]` call this host makes
+    /// runs elsewhere: on the callback, a pool worker, or a
+    /// `run_as_audio_role` helper. Vital aborts the process on a wrong
+    /// answer.
+    pub(super) main_thread_id: std::thread::ThreadId,
+    /// This instance's `plugin_ptr`, so `clap.thread-pool`'s
+    /// `request_exec` can call back into the plugin. Null until
+    /// instantiation sets it.
+    pub(super) plugin_ptr: *const ClapPlugin,
+    /// The plugin's `clap.thread-pool` `exec`, if it implements it.
+    pub(super) thread_pool_exec: Option<unsafe extern "C" fn(*const ClapPlugin, u32)>,
+}
+
+impl ClapThreadCheckState {
+    fn new() -> Self {
+        Self {
+            main_thread_id: std::thread::current().id(),
+            plugin_ptr: std::ptr::null(),
+            thread_pool_exec: None,
+        }
+    }
+}
+
+/// Host-callback state for the `[main-thread]` callbacks of
+/// `clap.timer-support`/`clap.undo`/`clap.preset-load`/`clap.note-name`,
+/// never reached from another thread. `clap.gui`'s callbacks are
+/// `[thread-safe]`, so what they record lives in `ClapHostData`'s atomics
+/// instead. Lives in `ClapPluginCore::gui_host`; see its SAFETY comment.
+pub(super) struct ClapGuiHostState {
+    pub(super) timers: Vec<ClapHostTimer>,
+    next_timer_id: u32,
+    /// `clap.undo` callbacks since the last per-frame drain.
+    pub(super) pending_undo_events: Vec<PendingUndoEvent>,
+    /// Stored so the call succeeds; nothing pushes can-undo/redo updates
+    /// back into the plugin yet (see `host_undo_set_wants_context_updates`).
+    #[allow(dead_code)]
+    wants_undo_context_updates: bool,
+    /// Result of the last `load_preset`, polled by the UI.
+    pub(super) pending_preset_result: Option<Result<(), String>>,
+    /// `clap.note-name`'s `changed`: `ClapMainThread::note_names` re-reads.
+    pub(super) note_names_changed: bool,
+    /// What `clap.track-info`'s `get` answers; `None` (and `get` fails)
+    /// until the GUI's first per-frame sync, right after load
+    /// (`ClapMainThread::set_track_info`).
+    pub(super) track_info: Option<crate::plugin_gui::OwnedTrackInfo>,
+    /// `clap.voice-info`'s `changed`: `ClapMainThread::voice_info`
+    /// re-reads.
+    pub(super) voice_info_changed: bool,
+}
+
+impl ClapGuiHostState {
+    pub(super) fn new() -> Self {
+        Self {
+            timers: Vec::new(),
+            next_timer_id: 1,
+            pending_undo_events: Vec::new(),
+            wants_undo_context_updates: false,
+            pending_preset_result: None,
+            note_names_changed: false,
+            track_info: None,
+            voice_info_changed: false,
+        }
+    }
+}
+
+/// What `ClapHost::host_data` points to (a stable `Box` in
+/// `ClapPluginCore`, which outlives the plugin).
+pub(super) struct ClapHostData {
+    pub(super) thread_check: ClapThreadCheckState,
+    /// `ClapPluginCore::gui_host`'s contents. Never null after
+    /// `load_and_activate`.
+    gui: *mut ClapGuiHostState,
+    /// The instance's lock-free GUI state; `request_callback` sets its
+    /// `callback_requested` flag, which the GUI reads without any lock.
+    pub(super) readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    /// Set by `latency_changed` and `request_restart` (`[thread-safe]`
+    /// enough to be called from anywhere); `ClapMainThread::latency_if_due`
+    /// re-queries right away instead of waiting for its next poll.
+    pub(super) latency_dirty: std::sync::atomic::AtomicBool,
+    /// `clap.gui`'s `request_resize` (`[thread-safe]`): the latest size
+    /// packed by `pack_size`, or `NO_PENDING_RESIZE`; taken by
+    /// `ClapMainThread::gui_take_pending_resize`.
+    pub(super) pending_resize: AtomicU64,
+    /// `clap.gui`'s `closed` (`[thread-safe]`); taken by
+    /// `ClapMainThread::gui_was_closed`.
+    pub(super) gui_closed: AtomicBool,
+    /// Where `clap.log` (`[thread-safe]`, called from `process()` too)
+    /// copies messages, tagged with `log_name`; drained by the GUI
+    /// (`SlimphonicApp::drain_plugin_log`).
+    pub(super) log_queue: &'static crate::plugin_log::LogQueue,
+    pub(super) log_name: crate::plugin_log::LogName,
+}
+
+impl ClapHostData {
+    pub(super) fn new(gui: *mut ClapGuiHostState) -> Self {
+        Self {
+            thread_check: ClapThreadCheckState::new(),
+            gui,
+            readouts: Arc::new(Default::default()),
+            latency_dirty: AtomicBool::new(false),
+            pending_resize: AtomicU64::new(NO_PENDING_RESIZE),
+            gui_closed: AtomicBool::new(false),
+            log_queue: &crate::plugin_log::GLOBAL_LOG,
+            log_name: crate::plugin_log::LogName::new(""),
+        }
+    }
+
+    /// `[thread-safe]` callbacks may use only this shared part of the host
+    /// data, never `gui`.
+    unsafe fn of<'a>(host: *const ClapHost) -> &'a ClapHostData {
+        &*((*host).host_data as *const ClapHostData)
+    }
+}
+
+/// `ClapHostData::pending_resize` when no resize is pending; no plugin
+/// asks for a 4-billion-pixel square.
+pub(super) const NO_PENDING_RESIZE: u64 = u64::MAX;
+
+pub(super) fn pack_size(width: u32, height: u32) -> u64 {
+    (u64::from(width) << 32) | u64::from(height)
+}
+
+pub(super) fn unpack_size(packed: u64) -> Option<(u32, u32)> {
+    (packed != NO_PENDING_RESIZE).then_some(((packed >> 32) as u32, packed as u32))
+}
+
+/// The GUI-side host state for `host`. `[main-thread]` callbacks only,
+/// each deriving its `&mut` for just its own body (see
+/// `ClapPluginCore::gui_host`).
+pub(super) unsafe fn gui_state_ptr(host: *const ClapHost) -> *mut ClapGuiHostState {
+    (*((*host).host_data as *const ClapHostData)).gui
+}
+
+/// A `clap.undo` host callback, queued for the UI's per-frame poll
+/// (acting on it needs `SlimphonicApp`, which this module can't see).
+pub(crate) enum PendingUndoEvent {
+    /// The plugin started an edit: the host pushes an undo snapshot now.
+    BeginChange,
+    /// The edit was abandoned: pop the snapshot `BeginChange` pushed.
+    CancelChange,
+    /// The edit landed. The delta bytes are not stored: this host's undo
+    /// is snapshot-based (params), so a plugin edit invisible through its
+    /// params isn't undoable here.
+    ChangeMade,
+    RequestUndo,
+    RequestRedo,
+}
+
+pub(super) struct ClapHostTimer {
+    pub(super) id: u32,
+    pub(super) period: std::time::Duration,
+    pub(super) next_due: std::time::Instant,
+}
+
+unsafe extern "C" fn host_gui_resize_hints_changed(_host: *const ClapHost) {}
+
+unsafe extern "C" fn host_gui_request_resize(
+    host: *const ClapHost,
+    width: u32,
+    height: u32,
+) -> bool {
+    ClapHostData::of(host)
+        .pending_resize
+        .store(pack_size(width, height), Ordering::Release);
+    true
+}
+unsafe extern "C" fn host_gui_request_show(_host: *const ClapHost) -> bool {
+    true
+}
+unsafe extern "C" fn host_gui_request_hide(_host: *const ClapHost) -> bool {
+    true
+}
+unsafe extern "C" fn host_gui_closed(host: *const ClapHost, _was_destroyed: bool) {
+    ClapHostData::of(host)
+        .gui_closed
+        .store(true, Ordering::Release);
+}
+pub(super) static HOST_GUI: ClapHostGui = ClapHostGui {
+    resize_hints_changed: host_gui_resize_hints_changed,
+    request_resize: host_gui_request_resize,
+    request_show: host_gui_request_show,
+    request_hide: host_gui_request_hide,
+    closed: host_gui_closed,
+};
+
+unsafe extern "C" fn host_register_timer(
+    host: *const ClapHost,
+    period_ms: u32,
+    timer_id_out: *mut u32,
+) -> bool {
+    let state = &mut *gui_state_ptr(host);
+    let id = state.next_timer_id;
+    state.next_timer_id += 1;
+    // "30 Hz should be allowed" per spec; shorter periods clamp to our
+    // polling granularity.
+    let period = std::time::Duration::from_millis(period_ms.max(16) as u64);
+    state.timers.push(ClapHostTimer {
+        id,
+        period,
+        next_due: std::time::Instant::now() + period,
+    });
+    *timer_id_out = id;
+    true
+}
+unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32) -> bool {
+    let state = &mut *gui_state_ptr(host);
+    let before = state.timers.len();
+    state.timers.retain(|t| t.id != timer_id);
+    state.timers.len() != before
+}
+static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
+    register_timer: host_register_timer,
+    unregister_timer: host_unregister_timer,
+};
+
+unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
+    std::thread::current().id() == state.main_thread_id
+}
+unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
+    std::thread::current().id() != state.main_thread_id
+}
+static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
+    is_main_thread: host_is_main_thread,
+    is_audio_thread: host_is_audio_thread,
+};
+
+// clap.latency / clap.tail. `latency.get()` is `[main-thread]`, and the
+// audio thread reads the result from an atomic on the slot or track
+// (`EffectSlot::latency`, `TrackHandle::instrument_latency`), which the GUI
+// refreshes through `ClapMainThread::latency_if_due`. This callback marks
+// it due; the GUI's next frame (at most `PLUGIN_SERVICE_INTERVAL` away
+// while idle) re-queries. Plugins call this from `process()`, so it only
+// stores a flag: no repaint request, which would lock and allocate.
+
+unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
+    let data = &*((*host).host_data as *const ClapHostData);
+    data.latency_dirty.store(true, Ordering::Release);
+}
+static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
+    changed: host_latency_changed,
+};
+
+// clap.voice-info (host side, `[main-thread]`): the cached answer is
+// re-read on the next `ClapMainThread::voice_info`.
+
+unsafe extern "C" fn host_voice_info_changed(host: *const ClapHost) {
+    let state = gui_state_ptr(host);
+    if !state.is_null() {
+        (*state).voice_info_changed = true;
+    }
+}
+pub(super) static HOST_VOICE_INFO: ClapHostVoiceInfo = ClapHostVoiceInfo {
+    changed: host_voice_info_changed,
+};
+
+// clap.track-info: `get` is `[main-thread]` and answers from the snapshot
+// the GUI keeps in `ClapGuiHostState::track_info`.
+
+unsafe extern "C" fn host_track_info_get(host: *const ClapHost, info: *mut ClapTrackInfo) -> bool {
+    let state = gui_state_ptr(host);
+    if state.is_null() || info.is_null() {
+        return false;
+    }
+    match &(*state).track_info {
+        Some(track) => {
+            *info = clap_track_info(track);
+            true
+        }
+        None => false,
+    }
+}
+static HOST_TRACK_INFO: ClapHostTrackInfo = ClapHostTrackInfo {
+    get: host_track_info_get,
+};
+
+fn clap_color(color: egui::Color32) -> ClapColor {
+    let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
+    ClapColor {
+        alpha,
+        red,
+        green,
+        blue,
+    }
+}
+
+// clap.param-indication (plugin side only; `set_mapping` is never called,
+// this host has no controller mapping). `ClapMainThread::
+// sync_automation_indications` diffs against what it last sent.
+
+/// One parameter's automation indication: a
+/// `CLAP_PARAM_INDICATION_AUTOMATION_*` state and the automating track's
+/// color, if it has one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AutomationIndication {
+    pub state: u32,
+    pub color: Option<egui::Color32>,
+}
+
+impl AutomationIndication {
+    const NONE: Self = Self {
+        state: CLAP_PARAM_INDICATION_AUTOMATION_NONE,
+        color: None,
+    };
+}
+
+/// The `set_automation` calls that take `sent` to `wanted` (by param
+/// index): every changed or new entry, and `NONE` for one no longer
+/// wanted. Updates `sent`; allocates nothing when nothing changed.
+pub(super) fn indication_updates(
+    sent: &mut std::collections::HashMap<usize, AutomationIndication>,
+    wanted: &[(usize, AutomationIndication)],
+) -> Vec<(usize, AutomationIndication)> {
+    let mut updates = Vec::new();
+    for &(index, indication) in wanted {
+        if sent.get(&index) != Some(&indication) {
+            sent.insert(index, indication);
+            updates.push((index, indication));
+        }
+    }
+    sent.retain(|index, _| {
+        let keep = wanted.iter().any(|(w, _)| w == index);
+        if !keep {
+            updates.push((*index, AutomationIndication::NONE));
+        }
+        keep
+    });
+    updates
+}
+
+/// Sends `updates` through the plugin's `set_automation`, addressing each
+/// param index by its CLAP id. `[main-thread]`.
+pub(super) unsafe fn send_indications(
+    ext: &ClapPluginParamIndication,
+    plugin_ptr: *const ClapPlugin,
+    param_ids: &[u32],
+    updates: &[(usize, AutomationIndication)],
+) {
+    for (index, indication) in updates {
+        let Some(&id) = param_ids.get(*index) else {
+            continue;
+        };
+        let color = indication.color.map(clap_color);
+        let color_ptr = color.as_ref().map_or(std::ptr::null(), |c| c as *const _);
+        (ext.set_automation)(plugin_ptr, id, indication.state, color_ptr);
+    }
+}
+
+/// Stores `info` as what `get` answers; `true` if it differs from before
+/// (the plugin is then told through its `changed`).
+pub(super) fn store_track_info(
+    stored: &mut Option<crate::plugin_gui::OwnedTrackInfo>,
+    info: &crate::plugin_gui::PluginTrackInfo,
+) -> bool {
+    if stored.as_ref().is_some_and(|t| t.matches(info)) {
+        return false;
+    }
+    *stored = Some(info.into());
+    true
+}
+
+/// `track` as `clap_track_info`: its name, its color if it has one, one
+/// stereo channel (the only layout this host routes), and the Bus/Master
+/// flag.
+pub(super) fn clap_track_info(track: &crate::plugin_gui::OwnedTrackInfo) -> ClapTrackInfo {
+    use crate::plugin_gui::TrackRole;
+    let mut name = [0 as c_char; CLAP_NAME_SIZE];
+    let mut len = track.name.len().min(CLAP_NAME_SIZE - 1);
+    while !track.name.is_char_boundary(len) {
+        len -= 1;
+    }
+    for (dst, &src) in name.iter_mut().zip(&track.name.as_bytes()[..len]) {
+        *dst = src as c_char;
+    }
+    let mut flags = CLAP_TRACK_INFO_HAS_TRACK_NAME | CLAP_TRACK_INFO_HAS_AUDIO_CHANNEL;
+    let mut color = ClapColor::default();
+    if let Some(c) = track.color {
+        color = clap_color(c);
+        flags |= CLAP_TRACK_INFO_HAS_TRACK_COLOR;
+    }
+    flags |= match track.role {
+        TrackRole::Track => 0,
+        TrackRole::Bus => CLAP_TRACK_INFO_IS_FOR_BUS,
+        TrackRole::Master => CLAP_TRACK_INFO_IS_FOR_MASTER,
+    };
+    ClapTrackInfo {
+        flags,
+        name,
+        color,
+        audio_channel_count: 2,
+        audio_port_type: CLAP_PORT_STEREO.as_ptr() as *const c_char,
+    }
+}
+
+// clap.log: `[thread-safe]` and called from `process()`, so the message
+// is only copied into the preallocated queue (`plugin_log`), never
+// printed or allocated here.
+
+unsafe extern "C" fn host_log(host: *const ClapHost, severity: i32, msg: *const c_char) {
+    if host.is_null() || msg.is_null() {
+        return;
+    }
+    let data = ClapHostData::of(host);
+    let bytes = crate::plugin_log::bounded_c_bytes(msg);
+    data.log_queue.push(severity, &data.log_name, bytes);
+}
+static HOST_LOG: ClapHostLog = ClapHostLog { log: host_log };
+
+unsafe extern "C" fn host_tail_changed(_host: *const ClapHost) {}
+static HOST_TAIL: ClapHostTail = ClapHostTail {
+    changed: host_tail_changed,
+};
+
+// clap.note-name: `ClapMainThread` caches the names and re-reads them
+// after its own pad edits or state loads, or when the plugin says so here
+// (`[main-thread]`).
+
+unsafe extern "C" fn host_note_name_changed(host: *const ClapHost) {
+    (*gui_state_ptr(host)).note_names_changed = true;
+}
+static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName {
+    changed: host_note_name_changed,
+};
+
+// clap.note-ports (host side): this host sends CLAP or MIDI dialect and
+// never changes its port setup.
+
+unsafe extern "C" fn host_note_ports_supported_dialects(_host: *const ClapHost) -> u32 {
+    CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI
+}
+unsafe extern "C" fn host_note_ports_rescan(_host: *const ClapHost, _flags: u32) {}
+static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts {
+    supported_dialects: host_note_ports_supported_dialects,
+    rescan: host_note_ports_rescan,
+};
+
+// clap.thread-pool: `request_exec` calls back into the plugin's `exec`
+// through the pool in `thread_pool.rs`.
+
+#[cfg(test)]
+pub(crate) fn global_thread_pool_worker_count() -> usize {
+    global_thread_pool().worker_count()
+}
+
+/// Built (workers spawned) the first time this is called. `instantiate`/
+/// `instantiate_instrument` call it eagerly on the main thread so the
+/// spawn never lands on the audio thread, where `request_exec` runs.
+pub(super) fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
+    static POOL: std::sync::OnceLock<crate::thread_pool::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(crate::thread_pool::ThreadPool::new)
+}
+
+unsafe extern "C" fn host_thread_pool_request_exec(host: *const ClapHost, num_tasks: u32) -> bool {
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
+    let Some(exec) = state.thread_pool_exec else {
+        return false;
+    };
+    if state.plugin_ptr.is_null() {
+        return false;
+    }
+    global_thread_pool().execute(state.plugin_ptr, exec, num_tasks);
+    true
+}
+static HOST_THREAD_POOL: ClapHostThreadPool = ClapHostThreadPool {
+    request_exec: host_thread_pool_request_exec,
+};
+
+// clap.undo (draft): every callback queues a `PendingUndoEvent` for the
+// UI's per-frame poll.
+
+unsafe extern "C" fn host_undo_begin_change(host: *const ClapHost) {
+    let state = &mut *gui_state_ptr(host);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::BeginChange);
+}
+unsafe extern "C" fn host_undo_cancel_change(host: *const ClapHost) {
+    let state = &mut *gui_state_ptr(host);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::CancelChange);
+}
+unsafe extern "C" fn host_undo_change_made(
+    host: *const ClapHost,
+    _name: *const c_char,
+    _delta: *const c_void,
+    _delta_size: usize,
+    _delta_can_undo: bool,
+) {
+    let state = &mut *gui_state_ptr(host);
+    state.pending_undo_events.push(PendingUndoEvent::ChangeMade);
+}
+unsafe extern "C" fn host_undo_request_undo(host: *const ClapHost) {
+    let state = &mut *gui_state_ptr(host);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::RequestUndo);
+}
+unsafe extern "C" fn host_undo_request_redo(host: *const ClapHost) {
+    let state = &mut *gui_state_ptr(host);
+    state
+        .pending_undo_events
+        .push(PendingUndoEvent::RequestRedo);
+}
+/// Stored, not acted on: pushing can-undo/can-redo state back into a
+/// subscribed plugin would need this module to observe every app-level
+/// undo/redo. A subscribed plugin works; its own undo button may not
+/// reflect host state.
+unsafe extern "C" fn host_undo_set_wants_context_updates(
+    host: *const ClapHost,
+    is_subscribed: bool,
+) {
+    let state = &mut *gui_state_ptr(host);
+    state.wants_undo_context_updates = is_subscribed;
+}
+static HOST_UNDO: ClapHostUndo = ClapHostUndo {
+    begin_change: host_undo_begin_change,
+    cancel_change: host_undo_cancel_change,
+    change_made: host_undo_change_made,
+    request_undo: host_undo_request_undo,
+    request_redo: host_undo_request_redo,
+    set_wants_context_updates: host_undo_set_wants_context_updates,
+};
+
+// clap.preset-load (host side): the outcome of a `load_preset` call,
+// queued for the next frame's poll.
+
+unsafe extern "C" fn host_preset_load_on_error(
+    host: *const ClapHost,
+    _location_kind: u32,
+    _location: *const c_char,
+    _load_key: *const c_char,
+    os_error: i32,
+    msg: *const c_char,
+) {
+    let state = &mut *gui_state_ptr(host);
+    let text = c_str_to_string(msg);
+    let text = if text.is_empty() {
+        format!("preset load failed (os error {os_error})")
+    } else {
+        text
+    };
+    state.pending_preset_result = Some(Err(text));
+}
+unsafe extern "C" fn host_preset_load_loaded(
+    host: *const ClapHost,
+    _location_kind: u32,
+    _location: *const c_char,
+    _load_key: *const c_char,
+) {
+    let state = &mut *gui_state_ptr(host);
+    state.pending_preset_result = Some(Ok(()));
+}
+static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad {
+    on_error: host_preset_load_on_error,
+    loaded: host_preset_load_loaded,
+};
+
+pub(super) unsafe extern "C" fn clap_host_get_extension(
+    _host: *const ClapHost,
+    id: *const c_char,
+) -> *const c_void {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
+    match CStr::from_ptr(id).to_bytes() {
+        b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
+        b"clap.timer-support" => {
+            &HOST_TIMER_SUPPORT as *const ClapHostTimerSupport as *const c_void
+        }
+        b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
+        b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
+        b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
+        b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,
+        b"clap.thread-pool" => &HOST_THREAD_POOL as *const ClapHostThreadPool as *const c_void,
+        b"clap.undo/4" => &HOST_UNDO as *const ClapHostUndo as *const c_void,
+        b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
+        b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
+        b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
+        b"clap.voice-info" => &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void,
+        b"clap.track-info/1" | b"clap.track-info.draft/1" => {
+            &HOST_TRACK_INFO as *const ClapHostTrackInfo as *const c_void
+        }
+        _ => std::ptr::null(),
+    }
+}
+pub(super) unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
+
+/// `request_callback` (`[thread-safe]`): the plugin wants `on_main_thread`
+/// called. Only flagged, since plugins call this from `process()`; the
+/// GUI's next frame services it (see `PLUGIN_SERVICE_INTERVAL`).
+pub(super) unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
+    let data = &*((*host).host_data as *const ClapHostData);
+    data.readouts.request_main_thread_callback();
+}
+
+/// Calls `on_main_thread` if `readouts` holds a request, clearing it.
+/// `[main-thread]`; returns whether it called.
+pub(super) unsafe fn run_requested_main_thread_callback(
+    readouts: &crate::plugin_readouts::PluginReadouts,
+    plugin_ptr: *const ClapPlugin,
+) -> bool {
+    if !readouts.take_main_thread_callback() {
+        return false;
+    }
+    ((*plugin_ptr).on_main_thread)(plugin_ptr);
+    true
+}
+
+/// `request_restart`: the plugin wants a deactivate/activate cycle (a
+/// latency change is the usual reason). This host doesn't perform it; it
+/// marks the latency for re-query, like `latency_changed`.
+pub(super) unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
+    host_latency_changed(host);
+}
+
+/// Owns the C strings `ClapHost` points to; must outlive the host struct.
+pub(super) struct ClapHostStrings {
+    pub(super) name: CString,
+    pub(super) vendor: CString,
+    pub(super) url: CString,
+    pub(super) version: CString,
+}
+impl ClapHostStrings {
+    pub(super) fn new() -> Self {
+        Self {
+            name: CString::new("Slimphonic").unwrap(),
+            vendor: CString::new("Slimphonic").unwrap(),
+            url: CString::new("").unwrap(),
+            version: CString::new("0.1.0").unwrap(),
+        }
+    }
+}
+
+/// Per-thread counts of the per-frame host services' calls into plugins,
+/// so a test can prove an idle frame makes none.
+#[cfg(test)]
+pub(crate) mod plugin_calls {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GET_VALUE: Cell<usize> = const { Cell::new(0) };
+        static TRACK_INFO_CHANGED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn note_get_value() {
+        GET_VALUE.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn note_track_info_changed() {
+        TRACK_INFO_CHANGED.with(|c| c.set(c.get() + 1));
+    }
+    /// (`params.get_value`, `track-info.changed`) calls on this thread.
+    pub(crate) fn counts() -> (usize, usize) {
+        (
+            GET_VALUE.with(|c| c.get()),
+            TRACK_INFO_CHANGED.with(|c| c.get()),
+        )
+    }
+}
