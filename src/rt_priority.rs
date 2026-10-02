@@ -97,18 +97,21 @@ pub(crate) struct RtStatus {
     /// Live `clap.thread-pool` workers that are real-time, out of all.
     pub pool_workers_ok: u32,
     pub pool_workers_total: u32,
-    /// The most recently started input capture thread's outcome; `None`
-    /// while no capture thread is running.
-    pub input_capture: Option<RtOutcome>,
+    /// Live input capture threads (one per capture device) that are
+    /// real-time, out of all: every one's outcome counts, so one that
+    /// RealtimeKit refused (a burst of connects) can't hide behind
+    /// another.
+    pub input_captures_ok: u32,
+    pub input_captures_total: u32,
     /// `RT_TIME_EXCEEDED` at the time of the snapshot.
     pub rt_time_exceeded: u32,
 }
 
 impl RtStatus {
     /// The Audio popup's "Real-time priority" row: `audio: <outcome> ·
-    /// pipewire: <outcome> · plugin workers: <ok>/<total> · input:
-    /// <outcome>`, the pipewire and input parts only while such a thread
-    /// exists, `…` for a not-yet-known outcome.
+    /// pipewire: <outcome> · plugin workers: <ok>/<total> · inputs:
+    /// <ok>/<total>`, the pipewire and inputs parts only while such a
+    /// thread exists, `…` for a not-yet-known outcome.
     pub(crate) fn summary(&self) -> String {
         let label =
             |o: &Option<RtOutcome>| o.as_ref().map_or("…".to_string(), |o| o.short_label());
@@ -120,8 +123,11 @@ impl RtStatus {
             " · plugin workers: {}/{}",
             self.pool_workers_ok, self.pool_workers_total
         ));
-        if self.input_capture.is_some() {
-            text.push_str(&format!(" · input: {}", label(&self.input_capture)));
+        if self.input_captures_total > 0 {
+            text.push_str(&format!(
+                " · inputs: {}/{}",
+                self.input_captures_ok, self.input_captures_total
+            ));
         }
         text
     }
@@ -131,7 +137,6 @@ impl RtStatus {
 #[derive(Default)]
 struct Registry {
     status: RtStatus,
-    live_input_captures: u32,
 }
 
 impl Registry {
@@ -143,8 +148,8 @@ impl Registry {
                 self.status.pool_workers_ok += outcome.is_realtime() as u32;
             }
             RtRole::InputCapture => {
-                self.live_input_captures += 1;
-                self.status.input_capture = Some(outcome.clone());
+                self.status.input_captures_total += 1;
+                self.status.input_captures_ok += outcome.is_realtime() as u32;
             }
             // Keep the worst of one scan's threads (`clear_backend_threads`
             // starts each scan).
@@ -172,9 +177,10 @@ impl Registry {
                 }
             }
             RtRole::InputCapture => {
-                self.live_input_captures = self.live_input_captures.saturating_sub(1);
-                if self.live_input_captures == 0 {
-                    self.status.input_capture = None;
+                self.status.input_captures_total =
+                    self.status.input_captures_total.saturating_sub(1);
+                if was_realtime {
+                    self.status.input_captures_ok = self.status.input_captures_ok.saturating_sub(1);
                 }
             }
         }
@@ -191,10 +197,10 @@ static RT_STATUS: Mutex<Registry> = Mutex::new(Registry {
         backend_thread: None,
         pool_workers_ok: 0,
         pool_workers_total: 0,
-        input_capture: None,
+        input_captures_ok: 0,
+        input_captures_total: 0,
         rt_time_exceeded: 0,
     },
-    live_input_captures: 0,
 });
 
 /// A snapshot of what every audio-rendering thread got.
@@ -860,10 +866,11 @@ mod tests {
             "audio: RT 10 (RealtimeKit) · plugin workers: 3/4"
         );
         status.audio_callback = Some(RtOutcome::Fifo(80));
-        status.input_capture = Some(RtOutcome::RtkitNice(-10));
+        status.input_captures_ok = 1;
+        status.input_captures_total = 2;
         assert_eq!(
             status.summary(),
-            "audio: RT 80 (FIFO) · plugin workers: 3/4 · input: nice -10"
+            "audio: RT 80 (FIFO) · plugin workers: 3/4 · inputs: 1/2"
         );
         status.audio_callback = Some(RtOutcome::Normal {
             reason: "x".to_string(),
@@ -939,12 +946,15 @@ mod tests {
             (0, 1)
         );
 
+        // Every capture thread counts, not just the latest.
         registry.record(RtRole::InputCapture, &RtOutcome::Fifo(80));
         registry.record(RtRole::InputCapture, &normal);
+        let inputs = |r: &Registry| (r.status.input_captures_ok, r.status.input_captures_total);
+        assert_eq!(inputs(&registry), (1, 2));
         registry.unrecord(RtRole::InputCapture, true);
-        assert_eq!(registry.status.input_capture, Some(normal));
+        assert_eq!(inputs(&registry), (0, 1));
         registry.unrecord(RtRole::InputCapture, false);
-        assert_eq!(registry.status.input_capture, None);
+        assert_eq!(inputs(&registry), (0, 0));
     }
 
     #[test]
