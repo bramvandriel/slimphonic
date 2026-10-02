@@ -197,8 +197,8 @@ mod tests {
         }
         let counts = || {
             (
-                crate::alloc_tracking::thread_alloc_count(),
-                crate::alloc_tracking::thread_dealloc_count(),
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count(),
             )
         };
         let before = counts();

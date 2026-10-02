@@ -5,8 +5,6 @@ mod automation;
 mod automation_override;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
-#[cfg(test)]
-mod alloc_tracking;
 mod app_automation;
 mod app_clip_preview;
 mod app_clips;
@@ -69,13 +67,10 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-/// `#[cfg(test)]`-only counting allocator so tests can prove a hot path
-/// doesn't allocate. Thread-local: parallel tests would otherwise count
-/// each other's allocations.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 /// How often the unsaved-changes indicator re-fingerprints the session
 /// model.

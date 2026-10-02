@@ -208,8 +208,8 @@ mod plugin_param_drift_tests {
 
         let counts = || {
             (
-                crate::alloc_tracking::thread_alloc_count(),
-                crate::alloc_tracking::thread_dealloc_count(),
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count(),
             )
         };
         let before = counts();
@@ -397,8 +397,8 @@ mod request_callback_tests {
         };
         let counts = || {
             (
-                crate::alloc_tracking::thread_alloc_count(),
-                crate::alloc_tracking::thread_dealloc_count(),
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count(),
             )
         };
         let before = counts();
@@ -452,8 +452,8 @@ mod request_callback_tests {
             let long = CString::new("x".repeat(1000)).unwrap();
             let counts = || {
                 (
-                    crate::alloc_tracking::thread_alloc_count(),
-                    crate::alloc_tracking::thread_dealloc_count(),
+                    alloc_counter::thread_alloc_count(),
+                    alloc_counter::thread_free_count(),
                 )
             };
             let before = counts();
@@ -1175,8 +1175,8 @@ mod first_block_alloc_tests {
         let mut buffer = vec![0.0f32; 256 * 2];
         let counts = || {
             (
-                crate::alloc_tracking::thread_alloc_count(),
-                crate::alloc_tracking::thread_dealloc_count(),
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count(),
             )
         };
         let before = counts();

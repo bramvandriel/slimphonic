@@ -306,9 +306,6 @@ Three layers, cleanly separated:
      notified only on a change; `Track::color` is the shared colour),
      and the CLAP `clap.param-indication` automation marks (PRESENT/
      PLAYING/OVERRIDING per Automation-track target, sent on change).
-   - `alloc_tracking.rs` — a `#[cfg(test)]`-only counting allocator
-     (allocations and frees, per thread), so tests can prove a hot path
-     neither allocates nor frees; never compiled into a real build.
    - `midi_clip.rs`/`automation.rs` hold the underlying *data* these
      lean on (`MidiClip`/`MidiNote`, `AutomationPoint`/curve
      evaluation, ...). `piano_roll.rs` is the MIDI clip editor, with its
@@ -539,7 +536,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 22 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 23 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 14 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -548,6 +545,10 @@ look, not one large file.
 
 **`crates/`** — pure DSP/data (plus the CLAP ABI and the plugin-side
 plumbing on top of it), no `egui`, each independently `cargo test`-able:
+- `alloc_counter` — test-only (a dev-dependency of the app and the
+  bundled plugins): the counting `#[global_allocator]` (allocations,
+  frees and reallocs, per thread) that lets a test prove a hot path
+  neither allocates nor frees; never linked into a real build.
 - `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
   every other plugin's Tone/DC-block stage).
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs

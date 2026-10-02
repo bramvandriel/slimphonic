@@ -1720,7 +1720,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
     source.control_change(1, 20);
     assert!(source.volume_control.is_automation_overridden());
 
-    let before = crate::alloc_tracking::thread_alloc_count();
+    let before = alloc_counter::thread_alloc_count();
     run_one_block(); // a loop wrap, ending both overrides
     let wrapped_to = harness.playhead_samples.load(Ordering::Relaxed);
     harness.reset_generation.fetch_add(1, Ordering::Release);
@@ -1730,7 +1730,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
         let _busy = source.instrument.lock_for_test();
         run_one_block();
     }
-    let after = crate::alloc_tracking::thread_alloc_count();
+    let after = alloc_counter::thread_alloc_count();
     assert_eq!(before, after, "mix_callback should not allocate once every one of its own scratch buffers has already grown to fit");
     assert_eq!(wrapped_to, 256 - 100, "the measured block really wrapped");
     assert!(!source.volume_control.is_automation_overridden());
@@ -1891,8 +1891,8 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
 
     let counts = || {
         (
-            crate::alloc_tracking::thread_alloc_count(),
-            crate::alloc_tracking::thread_dealloc_count(),
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
         )
     };
     let before = counts();
@@ -2368,8 +2368,8 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
     let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
     let counts = || {
         (
-            crate::alloc_tracking::thread_alloc_count(),
-            crate::alloc_tracking::thread_dealloc_count(),
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
         )
     };
 
@@ -2552,16 +2552,16 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
             }
             i
         });
-        let allocs_before = crate::alloc_tracking::thread_alloc_count();
-        let deallocs_before = crate::alloc_tracking::thread_dealloc_count();
+        let allocs_before = alloc_counter::thread_alloc_count();
+        let deallocs_before = alloc_counter::thread_free_count();
         let start = std::time::Instant::now();
         let mut blocks = 0u32;
         while start.elapsed() < std::time::Duration::from_secs(2) {
             harness.render_into(&mut scratch);
             blocks += 1;
         }
-        let allocs = crate::alloc_tracking::thread_alloc_count() - allocs_before;
-        let deallocs = crate::alloc_tracking::thread_dealloc_count() - deallocs_before;
+        let allocs = alloc_counter::thread_alloc_count() - allocs_before;
+        let deallocs = alloc_counter::thread_free_count() - deallocs_before;
         stop.store(true, Ordering::Relaxed);
         (
             publisher.join().expect("publisher"),

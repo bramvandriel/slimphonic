@@ -1,0 +1,10 @@
+[package]
+name = "alloc_counter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Test-only: a dev-dependency of the app and the bundled plugins, never
+# linked into a real build. Standalone workspace root, like every crate.
+[workspace]

@@ -46,6 +46,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            crates/alloc_counter
             crates/biquad
             crates/clap_abi
             crates/clap_plugin_support

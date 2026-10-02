@@ -1335,7 +1335,7 @@ mod sidechain_tests {
             &mut lookup,
         );
 
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
             // Reused, not reallocated, so the count measures only `process`.
             buffer.fill(0.0);
@@ -1349,7 +1349,7 @@ mod sidechain_tests {
                 &mut lookup,
             );
         }
-        let after = crate::alloc_tracking::thread_alloc_count();
+        let after = alloc_counter::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated calls with a stable block size — the reused sidechain_scratch buffer should never need to grow again after the first call");
     }
 
@@ -1406,12 +1406,12 @@ mod sidechain_tests {
             chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, lookup)
         };
         run(&mut lookup);
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counter::thread_alloc_count();
         for _ in 0..10 {
             run(&mut lookup);
         }
         assert_eq!(
-            crate::alloc_tracking::thread_alloc_count(),
+            alloc_counter::thread_alloc_count(),
             before,
             "the tap allocates nothing on the audio side"
         );
