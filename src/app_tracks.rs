@@ -72,8 +72,7 @@ fn hidden_sampler_params() -> [(String, f32); 1] {
 impl SlimphonicApp {
     /// Selects a real track, deselecting Master if it was selected.
     pub(crate) fn select_track(&mut self, idx: usize) {
-        self.selected_track = Some(idx);
-        self.master_selected = false;
+        self.selection = crate::Selection::Track(idx);
     }
 
     /// A track name unique among current tracks ("N", "N 1", "N 2", ...
@@ -375,7 +374,7 @@ impl SlimphonicApp {
     /// `add_effect_to_chain` on the current selection (Master or the
     /// selected track).
     pub(crate) fn add_effect_to_current_chain(&mut self, plugin: &AnyPluginInfo) {
-        if self.master_selected {
+        if self.selection.is_master() {
             match self.audio.as_ref().map(|a| a.master_effects.clone()) {
                 Some(chain) => self.add_effect_to_chain(&chain, plugin, None),
                 None => {
@@ -383,7 +382,8 @@ impl SlimphonicApp {
                 }
             }
         } else if let Some(track) = self
-            .selected_track
+            .selection
+            .track()
             .and_then(|i| self.tracks.get(i))
             .map(|c| c.track.clone())
         {
@@ -838,9 +838,11 @@ impl SlimphonicApp {
                 owner.track_id() != Some(track.id)
             });
         }
-        match self.selected_track {
-            Some(sel) if sel == idx => self.selected_track = None,
-            Some(sel) if sel > idx => self.selected_track = Some(sel - 1),
+        match self.selection {
+            crate::Selection::Track(sel) if sel == idx => self.selection = crate::Selection::None,
+            crate::Selection::Track(sel) if sel > idx => {
+                self.selection = crate::Selection::Track(sel - 1)
+            }
             _ => {}
         }
     }
@@ -1232,8 +1234,8 @@ impl SlimphonicApp {
                 idx
             }
         };
-        if let Some(sel) = self.selected_track {
-            self.selected_track = Some(remap(sel));
+        if let crate::Selection::Track(sel) = self.selection {
+            self.selection = crate::Selection::Track(remap(sel));
         }
         self.track_rename.map_target(remap);
     }

@@ -2333,7 +2333,7 @@ impl SlimphonicApp {
                             layout_probe.ruler = ruler;
                         }
 
-                        let selected = self.selected_track;
+                        let selected = self.selection.track();
                         let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
                         let mut row = RowCtx {
                             view,
@@ -3121,7 +3121,7 @@ mod row_background_tests {
             .as_ref()
             .is_some_and(|b| b.arm != ArmState::Off)
             && !app.active_takes.contains_key(&track.id);
-        assert!(app.selected_track == Some(idx));
+        assert!(app.selection.track() == Some(idx));
         assert!(
             armed_not_recording,
             "an armed, non-recording track must still pulse even while selected"
@@ -3942,7 +3942,7 @@ mod central_panel_smoke_tests {
         }
         assert_eq!(app.tracks.len(), track_count);
         // Proves the sweep reached real rows and a placed clip's body.
-        assert!(app.selected_track.is_some(), "no click selected a track");
+        assert!(app.selection.track().is_some(), "no click selected a track");
         assert!(app.loaded_clip.is_some(), "no click landed on a clip");
         let _ = std::fs::remove_file(path);
     }

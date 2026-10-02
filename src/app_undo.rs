@@ -340,7 +340,8 @@ impl SlimphonicApp {
     /// the reverse step restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         let selected_id = self
-            .selected_track
+            .selection
+            .track()
             .and_then(|i| self.tracks.get(i))
             .map(|t| t.id);
         let mut old_tracks: HashMap<u64, Track> =
@@ -509,8 +510,11 @@ impl SlimphonicApp {
             let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
             engine.set_track_order(&handles);
         }
-        self.selected_track =
-            selected_id.and_then(|id| self.tracks.iter().position(|t| t.id == id));
+        if let crate::Selection::Track(_) = self.selection {
+            self.selection = selected_id
+                .and_then(|id| self.tracks.iter().position(|t| t.id == id))
+                .map_or(crate::Selection::None, crate::Selection::Track);
+        }
         self.track_rename.finish();
 
         let mut max_instance_id = self.next_midi_instance_id;

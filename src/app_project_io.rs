@@ -219,8 +219,7 @@ impl SlimphonicApp {
             }
         }
         self.midi_library.clear();
-        self.selected_track = None;
-        self.master_selected = false;
+        self.selection = crate::Selection::None;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
         self.project_name = dir
@@ -263,8 +262,7 @@ impl SlimphonicApp {
             }
         }
         self.midi_library.clear();
-        self.selected_track = None;
-        self.master_selected = false;
+        self.selection = crate::Selection::None;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
 

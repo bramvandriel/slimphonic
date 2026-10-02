@@ -1970,18 +1970,17 @@ impl SlimphonicApp {
         // it showed last (Master or a track, remembered by id so a
         // reorder or removal can't point it at the wrong track).
         let selected_is_automation = self
-            .selected_track
+            .selection
+            .track()
             .and_then(|i| self.tracks.get(i))
             .is_some_and(|t| t.kind == crate::TrackKind::Automation);
         if !selected_is_automation {
-            self.effects_pane_master = self.master_selected;
-            self.effects_pane_track_id = if self.master_selected {
-                None
-            } else {
-                self.selected_track
-                    .and_then(|i| self.tracks.get(i))
-                    .map(|t| t.id)
-            };
+            self.effects_pane_master = self.selection.is_master();
+            self.effects_pane_track_id = self
+                .selection
+                .track()
+                .and_then(|i| self.tracks.get(i))
+                .map(|t| t.id);
         }
         let shown_master = self.effects_pane_master;
         let shown_track: Option<usize> = self

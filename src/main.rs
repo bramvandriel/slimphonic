@@ -285,6 +285,30 @@ impl AutomationClipInstance {
     }
 }
 
+/// What the Tracks pane and the Mixer have selected: at most one track, or
+/// Master, never both. The Filters & Effects pane and live MIDI input
+/// follow it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Selection {
+    None,
+    Track(usize),
+    Master,
+}
+
+impl Selection {
+    /// The selected track's index, `None` for Master or nothing.
+    pub(crate) fn track(self) -> Option<usize> {
+        match self {
+            Selection::Track(idx) => Some(idx),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_master(self) -> bool {
+        self == Selection::Master
+    }
+}
+
 /// Which library entry a shift-click rename on a placed instance targets
 /// (renaming is library-level).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -945,7 +969,7 @@ struct SlimphonicApp {
     /// persisted.
     keyboard_held_notes: computer_keyboard::HeldKeys,
     /// The track `keyboard_held_notes` was actually sent to, tracked
-    /// separately from `selected_track` so switching tracks mid-hold
+    /// separately from `selection` so switching tracks mid-hold
     /// can release notes on the *old* track rather than stranding them.
     keyboard_target_track: Option<Arc<audio::TrackHandle>>,
     master_volume: f32,
@@ -1011,9 +1035,8 @@ struct SlimphonicApp {
     sample_library: Vec<SampleLibraryClip>,
     next_sample_clip_id: u64,
     next_sample_instance_id: u64,
-    selected_track: Option<usize>,
-    /// Master is selected (exclusive with `selected_track`).
-    master_selected: bool,
+    /// What is selected: a track, Master, or nothing.
+    selection: Selection,
     /// What the Filters & Effects pane shows: follows the selection except
     /// onto an Automation track, which has no chain (see
     /// `draw_bottom_panel`).
@@ -1283,8 +1306,7 @@ impl SlimphonicApp {
             sample_library: Vec::new(),
             next_sample_clip_id: 0,
             next_sample_instance_id: 0,
-            selected_track: None,
-            master_selected: false,
+            selection: Selection::None,
             effects_pane_master: false,
             effects_pane_track_id: None,
             selected_effect_slot: None,
@@ -1607,7 +1629,8 @@ impl eframe::App for SlimphonicApp {
 
         // Whichever track is selected receives live MIDI input.
         self.midi.set_active_track(
-            self.selected_track
+            self.selection
+                .track()
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| c.track.clone()),
         );
@@ -1677,7 +1700,8 @@ impl eframe::App for SlimphonicApp {
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
         let keyboard_target = self
-            .selected_track
+            .selection
+            .track()
             .and_then(|i| self.tracks.get(i))
             .map(|c| c.track.clone());
         let keyboard_target_changed = match (&self.keyboard_target_track, &keyboard_target) {

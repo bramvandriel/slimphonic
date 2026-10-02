@@ -369,21 +369,17 @@ impl SlimphonicApp {
         };
         // The selected track's outgoing edges, snapshotted before the row
         // loop.
-        let selected_source_id = if self.master_selected {
-            None
-        } else {
-            self.selected_track
-                .and_then(|idx| self.tracks.get(idx))
-                .map(|c| c.id)
-        };
-        let selected_edges: Vec<RouteEdge> = if self.master_selected {
-            Vec::new()
-        } else {
-            self.selected_track
-                .and_then(|idx| self.tracks.get(idx))
-                .map(|c| c.route_targets.clone())
-                .unwrap_or_default()
-        };
+        let selected_source_id = self
+            .selection
+            .track()
+            .and_then(|idx| self.tracks.get(idx))
+            .map(|c| c.id);
+        let selected_edges: Vec<RouteEdge> = self
+            .selection
+            .track()
+            .and_then(|idx| self.tracks.get(idx))
+            .map(|c| c.route_targets.clone())
+            .unwrap_or_default();
         // Applied after the panel: add/remove/edit a connection or select a
         // track. The `f32` is the new edge's gain: `100.0` for a normal
         // route, `0.0` for "Sidechain to this track" (inaudible; the rope
@@ -474,7 +470,7 @@ impl SlimphonicApp {
 
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
                                     let already_selected =
-                                        self.selected_track == Some(i) && !self.master_selected;
+                                        self.selection == crate::Selection::Track(i);
                                     draw_mixer_row(
                                         ui,
                                         i,
@@ -495,8 +491,7 @@ impl SlimphonicApp {
         }
 
         if frame.select_master {
-            self.master_selected = true;
-            self.selected_track = None;
+            self.selection = crate::Selection::Master;
         } else if let Some(idx) = frame.select_track_idx {
             self.select_track(idx);
         }
@@ -723,10 +718,7 @@ impl SlimphonicApp {
             egui::Order::Foreground,
             egui::Id::new("mixer_ropes"),
         ));
-        let selected = self
-            .selected_track
-            .filter(|_| !self.master_selected)
-            .and_then(|idx| self.tracks.get(idx));
+        let selected = self.selection.track().and_then(|idx| self.tracks.get(idx));
         let mut any_rope_drawn = false;
         if let Some(track) = selected {
             let source_id = track.id;
@@ -1285,12 +1277,12 @@ mod endpoint_click_tests {
         frame(&mut app, &ctx, Vec::new());
 
         click(&mut app, &ctx, c);
-        assert_eq!(app.selected_track, Some(c), "an empty connector");
+        assert_eq!(app.selection.track(), Some(c), "an empty connector");
 
         app.select_track(a);
         frame(&mut app, &ctx, Vec::new());
         click(&mut app, &ctx, b);
-        assert_eq!(app.selected_track, Some(b), "a receiving gain knob");
+        assert_eq!(app.selection.track(), Some(b), "a receiving gain knob");
         let edge = app.tracks[a]
             .route_targets
             .iter()
