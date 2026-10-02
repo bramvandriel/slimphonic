@@ -80,88 +80,15 @@ fn pan_gains(pan: f32) -> (f32, f32) {
     ((1.0 - pan.max(0.0)).min(1.0), (1.0 + pan.min(0.0)).min(1.0))
 }
 
+/// Loads any supported file, keeping mono mono (3+ channels keep the
+/// first two): `audio_decode::decode_mono_or_stereo`, shared with the app.
 fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-    use symphonia::core::errors::Error as SymphoniaError;
-    use symphonia::core::formats::FormatOptions;
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
-
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = std::path::Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-    {
-        hint.with_extension(ext);
-    }
-
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|e| format!("unrecognized audio format: {e}"))?;
-    let mut format = probed.format;
-
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or("no supported audio track found in this file")?;
-    let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| e.to_string())?;
-
-    let mut interleaved: Vec<f32> = Vec::new();
-    let mut src_rate: Option<u32> = None;
-    let mut channels: usize = 1;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(SymphoniaError::IoError(_)) => break,
-            Err(e) => return Err(e.to_string()),
-        };
-        if packet.track_id() != track_id {
-            continue;
-        }
-        let decoded = match decoder.decode(&packet) {
-            Ok(d) => d,
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(e) => return Err(e.to_string()),
-        };
-        let spec = *decoded.spec();
-        src_rate.get_or_insert(spec.rate);
-        channels = spec.channels.count().clamp(1, 2);
-        let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        sample_buf.copy_interleaved_ref(decoded);
-        let samples = sample_buf.samples();
-        let src_channels = spec.channels.count().max(1);
-        for frame in samples.chunks(src_channels) {
-            if channels == 1 {
-                interleaved.push(frame[0]);
-            } else {
-                interleaved.push(frame[0]);
-                interleaved.push(frame[1]);
-            }
-        }
-    }
-
-    let src_rate = src_rate.ok_or("file contained no decodable audio")?;
-    // See the identical check in slimphonic_sampler's own copy of this
-    // decode function (plans/20260924.UntrustedInputHardening.md):
-    // `src_rate` alone doesn't guarantee `interleaved` is non-empty.
-    if interleaved.is_empty() {
-        return Err("file contained no audio data".to_string());
-    }
-    Ok(SampleAsset::new(channels as u16, src_rate, interleaved))
+    let decoded = audio_decode::decode_mono_or_stereo(std::path::Path::new(path))?;
+    Ok(SampleAsset::new(
+        decoded.channels,
+        decoded.sample_rate,
+        decoded.samples,
+    ))
 }
 
 /// The loaded file's stem, a pad's name until the user renames it.
