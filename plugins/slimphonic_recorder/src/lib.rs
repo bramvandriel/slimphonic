@@ -39,14 +39,10 @@ use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 
-#[cfg(test)]
-mod alloc_tracking;
-
-/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 // Parameters
 
@@ -1285,14 +1281,14 @@ mod capture_tests {
         let (mut l, mut r) = (vec![0.3f32; 512], vec![-0.3f32; 512]);
         plugin.process(&mut l, &mut r, true);
 
-        let allocs = crate::alloc_tracking::thread_alloc_count();
-        let frees = crate::alloc_tracking::thread_free_count();
+        let allocs = alloc_counter::thread_alloc_count();
+        let frees = alloc_counter::thread_free_count();
         for _ in 0..300 {
             plugin.process(&mut l, &mut r, true);
         }
         let counts = (
-            crate::alloc_tracking::thread_alloc_count() - allocs,
-            crate::alloc_tracking::thread_free_count() - frees,
+            alloc_counter::thread_alloc_count() - allocs,
+            alloc_counter::thread_free_count() - frees,
         );
         assert_eq!(counts, (0, 0), "(allocations, frees) in process");
         assert!(

@@ -22,15 +22,10 @@ use clap_plugin_support::{
 use dynamics_core::{DetectorMode, DynamicsProcessor, GainComputer, GainMode, MakeupGain};
 use std::ffi::{c_char, c_void, CStr};
 
-#[cfg(test)]
-mod alloc_tracking;
-
-/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
-/// doc comment.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 // Parameters
 
@@ -506,12 +501,12 @@ mod scratch_alloc_tests {
         inst.events.push((0, 0, 0.0));
         inst.events.clear();
 
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
             inst.events.clear();
             inst.events.push((0, 0, 0.0));
         }
-        let after = crate::alloc_tracking::thread_alloc_count();
+        let after = alloc_counter::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once events has grown past zero capacity once");
     }
 }

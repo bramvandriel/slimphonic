@@ -147,13 +147,13 @@ mod alloc_tests {
         let synth = TestSynth::new();
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         synth.process(&mut l, &mut r, &blocks[0]);
-        let allocs = crate::alloc_tracking::thread_alloc_count();
-        let frees = crate::alloc_tracking::thread_free_count();
+        let allocs = alloc_counter::thread_alloc_count();
+        let frees = alloc_counter::thread_free_count();
         for events in &blocks[1..] {
             synth.process(&mut l, &mut r, events);
         }
-        let allocs = crate::alloc_tracking::thread_alloc_count() - allocs;
-        let frees = crate::alloc_tracking::thread_free_count() - frees;
+        let allocs = alloc_counter::thread_alloc_count() - allocs;
+        let frees = alloc_counter::thread_free_count() - frees;
         assert_eq!((allocs, frees), (0, 0), "(allocations, frees) in process");
     }
 }

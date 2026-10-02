@@ -18,17 +18,14 @@
 //! Main-thread callbacks (`state_load`, `params.*`) touch only the param
 //! atomics; the DSP state is the audio thread's alone (see `Instance`).
 
-#[cfg(test)]
-mod alloc_tracking;
 mod dsp;
 #[cfg(test)]
 mod ducking_tests;
 
-/// `#[cfg(test)]`-only counting allocator, see `alloc_tracking`.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 use clap_abi::*;
 use clap_plugin_support::{

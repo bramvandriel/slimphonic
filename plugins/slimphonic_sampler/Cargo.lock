@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -177,6 +181,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 name = "slimphonic_sampler"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",

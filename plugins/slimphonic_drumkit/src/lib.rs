@@ -30,15 +30,10 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-#[cfg(test)]
-mod alloc_tracking;
-
-/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
-/// doc comment.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 const PAD_COUNT: usize = 16;
 /// Pad 1 = MIDI note 36 (the MPC/Maschine low-note layout), ascending
@@ -1238,14 +1233,14 @@ mod scratch_alloc_tests {
         segments.clear();
         inst.segments = segments;
 
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
             let mut segments = std::mem::take(&mut inst.segments);
             segments.push((0, PadEvent::ChokeAll));
             for _ in segments.drain(..) {}
             inst.segments = segments;
         }
-        let after = crate::alloc_tracking::thread_alloc_count();
+        let after = alloc_counter::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once segments has grown past zero capacity once");
     }
 }
@@ -1834,17 +1829,13 @@ mod handoff_tests {
         assert!(plugin.load_pad(0, long.to_str().unwrap()));
         let requests_before = CALLBACK_REQUESTS.load(Ordering::Relaxed);
 
-        let allocs = crate::alloc_tracking::thread_alloc_count();
-        let frees = crate::alloc_tracking::thread_free_count();
+        let allocs = alloc_counter::thread_alloc_count();
+        let frees = alloc_counter::thread_free_count();
         plugin.process_into(&mut l, &mut r, &[]); // installs the swap
         unsafe { ((*plugin.ptr).reset)(plugin.ptr) };
         plugin.process_into(&mut l, &mut r, &[]);
-        assert_eq!(
-            crate::alloc_tracking::thread_alloc_count(),
-            allocs,
-            "allocations"
-        );
-        assert_eq!(crate::alloc_tracking::thread_free_count(), frees, "frees");
+        assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+        assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
 
         assert_eq!(plugin.pad_frames(0), Some(48_000));
         assert!(

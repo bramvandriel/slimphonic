@@ -370,13 +370,13 @@ fn process_with_ducking_does_not_allocate() {
     process(&plugin, &input, &mut l, &mut r, &events);
     let silence = vec![0.0f32; BLOCK];
     let (allocs, frees) = (
-        crate::alloc_tracking::thread_alloc_count(),
-        crate::alloc_tracking::thread_free_count(),
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
     );
     for i in 0..40 {
         let block = if i % 2 == 0 { &input } else { &silence };
         process(&plugin, block, &mut l, &mut r, &events);
     }
-    assert_eq!(crate::alloc_tracking::thread_alloc_count(), allocs);
-    assert_eq!(crate::alloc_tracking::thread_free_count(), frees);
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs);
+    assert_eq!(alloc_counter::thread_free_count(), frees);
 }

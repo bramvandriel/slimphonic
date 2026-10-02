@@ -20,17 +20,12 @@
 //! only atomics; a preset load flags `derived_dirty` and `process`
 //! re-applies every band (see `Shared`).
 
-#[cfg(test)]
-mod alloc_tracking;
 mod oversample;
 
-/// `#[cfg(test)]`-only counting allocator so a test can prove `band_
-/// events` doesn't reallocate once warmed up -- see `alloc_tracking`'s
-/// own doc comment.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
@@ -995,7 +990,7 @@ mod band_events_alloc_tests {
             events.clear();
         }
 
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
             for events in inst.band_events.iter_mut() {
                 events.clear();
@@ -1004,7 +999,7 @@ mod band_events_alloc_tests {
                 events.push(sample_event);
             }
         }
-        let after = crate::alloc_tracking::thread_alloc_count();
+        let after = alloc_counter::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once every band's Vec has grown past zero capacity once");
     }
 }
@@ -1046,11 +1041,11 @@ mod oversampling_switch_tests {
         let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         let (mut toggles, mut allocs, mut frees) = (0, 0, 0);
         for _ in 0..blocks {
-            let a = crate::alloc_tracking::thread_alloc_count();
-            let f = crate::alloc_tracking::thread_free_count();
+            let a = alloc_counter::thread_alloc_count();
+            let f = alloc_counter::thread_free_count();
             plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
-            allocs += crate::alloc_tracking::thread_alloc_count() - a;
-            frees += crate::alloc_tracking::thread_free_count() - f;
+            allocs += alloc_counter::thread_alloc_count() - a;
+            frees += alloc_counter::thread_free_count() - f;
             assert!(l.iter().chain(&r).all(|s| s.is_finite()));
             let now = plugin.latency();
             if latency.is_some() && now != *latency {

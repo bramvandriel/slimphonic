@@ -32,15 +32,10 @@ use envelope::{AdsrParams, Envelope};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(test)]
-mod alloc_tracking;
-
-/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
-/// doc comment.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 const MAX_VOICES: usize = 16;
 const NUM_OSC: usize = 3;

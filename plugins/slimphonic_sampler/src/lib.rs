@@ -40,15 +40,10 @@ use clap_plugin_support::{
     ParamSpec, PluginInfo, PluginParams,
 };
 
-#[cfg(test)]
-mod alloc_tracking;
-
-/// `#[cfg(test)]`-only counting allocator -- see `alloc_tracking`'s own
-/// doc comment.
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
 #[global_allocator]
-static ALLOC_TRACKING_ALLOCATOR: alloc_tracking::CountingAllocator =
-    alloc_tracking::CountingAllocator;
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -1853,7 +1848,7 @@ mod scratch_alloc_tests {
         inst.segments = segments;
         inst.finished_notes = finished_notes;
 
-        let before = crate::alloc_tracking::thread_alloc_count();
+        let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
             let mut segments = std::mem::take(&mut inst.segments);
             let mut finished_notes = std::mem::take(&mut inst.finished_notes);
@@ -1864,7 +1859,7 @@ mod scratch_alloc_tests {
             inst.segments = segments;
             inst.finished_notes = finished_notes;
         }
-        let after = crate::alloc_tracking::thread_alloc_count();
+        let after = alloc_counter::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once both Vecs have grown past zero capacity once");
     }
 }
@@ -2232,17 +2227,13 @@ mod handoff_tests {
         assert!(plugin.load(&raw_pcm(2_000, 0.5)));
         let requests_before = CALLBACK_REQUESTS.load(Ordering::Relaxed);
 
-        let allocs = crate::alloc_tracking::thread_alloc_count();
-        let frees = crate::alloc_tracking::thread_free_count();
+        let allocs = alloc_counter::thread_alloc_count();
+        let frees = alloc_counter::thread_free_count();
         plugin.process_into(&mut l, &mut r, &[]); // installs the swap
         unsafe { ((*plugin.ptr).reset)(plugin.ptr) };
         plugin.process_into(&mut l, &mut r, &[]);
-        assert_eq!(
-            crate::alloc_tracking::thread_alloc_count(),
-            allocs,
-            "allocations"
-        );
-        assert_eq!(crate::alloc_tracking::thread_free_count(), frees, "frees");
+        assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+        assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
 
         assert_eq!(
             plugin.audio().asset.frame_count(),
@@ -2272,8 +2263,8 @@ mod handoff_tests {
         plugin.on_main_thread();
         let installed_before = INSTALLED_BUILDS.load(Ordering::Relaxed);
 
-        let allocs = crate::alloc_tracking::thread_alloc_count();
-        let frees = crate::alloc_tracking::thread_free_count();
+        let allocs = alloc_counter::thread_alloc_count();
+        let frees = alloc_counter::thread_free_count();
         for block in 0..200u32 {
             match block {
                 50 => plugin.set_param(PARAM_NORMALIZE_MODE, 1.0),
@@ -2296,8 +2287,8 @@ mod handoff_tests {
             // Real time between blocks, so the worker's builds arrive.
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let allocs = crate::alloc_tracking::thread_alloc_count() - allocs;
-        let frees = crate::alloc_tracking::thread_free_count() - frees;
+        let allocs = alloc_counter::thread_alloc_count() - allocs;
+        let frees = alloc_counter::thread_free_count() - frees;
         assert_eq!((allocs, frees), (0, 0), "(allocations, frees) in process");
         let installed = INSTALLED_BUILDS.load(Ordering::Relaxed) - installed_before;
         assert!(
