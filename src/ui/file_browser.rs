@@ -1936,7 +1936,8 @@ impl SlimphonicApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let samples_tab_response = ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
+                    let samples_tab_response =
+                        ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
                     samples_tab_response.context_menu(|ui| {
                         if ui.button("Manage sample libraries…").clicked() {
                             self.sample_library_manager = Some(SampleLibraryManager::new());
@@ -1947,8 +1948,8 @@ impl SlimphonicApp {
                     ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Clips, "Clips");
                 });
-            // Its own filter box per tab (`BrowserFilters`), focused the
-            // instant a tab is switched.
+                // Its own filter box per tab (`BrowserFilters`), focused the
+                // instant a tab is switched.
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
                 let active_filter = self.browser_filters.get_mut(self.left_tab);
@@ -1956,12 +1957,16 @@ impl SlimphonicApp {
                 // A line under the tabs, like the one under the Tracks
                 // pane's ruler and the Mixer's title.
                 ui.separator();
-                let filter_response = ui.add(egui::TextEdit::singleline(active_filter).hint_text("Filter…").desired_width(f32::INFINITY));
+                let filter_response = ui.add(
+                    egui::TextEdit::singleline(active_filter)
+                        .hint_text("Filter…")
+                        .desired_width(f32::INFINITY),
+                );
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
-            // A leading Space in an empty filter box is dropped and falls
-            // through to the global Play/Stop; only the very first keystroke.
+                // A leading Space in an empty filter box is dropped and falls
+                // through to the global Play/Stop; only the very first keystroke.
                 if filter_was_empty && self.browser_filters.get(self.left_tab) == " " {
                     self.browser_filters.get_mut(self.left_tab).clear();
                     self.toggle_playback();
@@ -1969,480 +1974,13 @@ impl SlimphonicApp {
                 ui.separator();
 
                 match self.left_tab {
-                    LeftTab::Samples => {
-                    // Consumed one frame after `handle_list_navigation` set
-                    // it; see `browser_scroll_to_selection`.
-                        let scroll_to_selection = std::mem::take(&mut self.browser_scroll_to_selection);
-                        self.sample_dir_cache.refresh(ui.input(|i| i.time));
-                    // Always visible: the one way besides the tab's right-click
-                    // menu to open the add flow.
-                        egui::TopBottomPanel::bottom("sample_libraries_add_button")
-                            .frame(egui::Frame::none())
-                            .show_separator_line(false)
-                            .show_inside(ui, |ui| {
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                // So the focus outline isn't clipped.
-                                    ui.add_space(1.0);
-                                    if ui.button("Add sample libraries").clicked() {
-                                        let start = self.project_dir.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
-                                        self.sample_library_manager = Some(SampleLibraryManager::new_adding(start));
-                                    }
-                                });
-                                ui.add_space(4.0);
-                            });
+                    LeftTab::Samples => self.draw_samples_tab(ui),
 
-                        egui::CentralPanel::default().frame(egui::Frame::none()).show_inside(ui, |ui| {
-                            if self.sample_libraries.is_empty() {
-                        // An empty Samples tab shows only the button.
-                                return;
-                            }
+                    LeftTab::Instruments => self.draw_instruments_tab(ui),
 
-                            if let Some(dir) = self.project_dir.clone() {
-                                ui.add(egui::Label::new(dir.display().to_string()).truncate()).on_hover_text(dir.display().to_string());
-                                if ui.button("🧹 Clean Up Unused WAVs").on_hover_text("Deletes samples/ files no track references anymore").clicked() {
-                                    let removed = self.cleanup_unused_samples();
-                                    self.sample_dir_cache.clear();
-                                    self.preview_decoder.clear();
-                                    self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
-                                }
-                                ui.separator();
-                            }
+                    LeftTab::Effects => self.draw_effects_tab(ui),
 
-                            let mut order: Vec<PathBuf> = Vec::new();
-                        // The one scrollbar for every library. Not animated: a
-                        // keyboard step should land instantly, not slide.
-                            // `auto_shrink([false, true])`: see the sibling
-                            // comment on the Insts/Effects list's own
-                            // `ScrollArea` for why this matters.
-                            // While a query is active, every library's own
-                            // `CollapsingHeader` is skipped entirely rather
-                            // than forced open: `CollapsingHeader::show`'s
-                            // body closure simply never runs while collapsed,
-                            // so a library the user had manually collapsed
-                            // was otherwise excluded from search results
-                            // altogether -- not just its own unexpanded sub-
-                            // folders, which `draw_sample_library_body`'s own
-                            // search branch already correctly searches
-                            // regardless of their expand state. Skipping the
-                            // header outright (rather than a would-be `.open
-                            // (Some(true))`, which writes into its persisted
-                            // memory every frame) means its real open/closed
-                            // state is never read *or written* during a
-                            // search, so it's simply still there, untouched,
-                            // once the query is cleared -- the same shape
-                            // `draw_sample_library_body` itself already uses
-                            // for a sub-folder's own `expanded` set.
-                            let searching = search_active(self.browser_filters.get(self.left_tab));
-                            egui::ScrollArea::vertical().id_salt("sample_libraries_scroll").animated(false).auto_shrink([false, true]).show(ui, |ui| {
-                                for i in 0..self.sample_libraries.len() {
-                                    let name = self.sample_libraries[i].name.clone();
-                                    if searching {
-                                        ui.strong(&name);
-                                        self.draw_sample_library_body(ui, i, &mut order, scroll_to_selection);
-                                    } else {
-                                        egui::CollapsingHeader::new(&name).id_salt(("sample_library", i)).default_open(true).show(ui, |ui| {
-                                            self.draw_sample_library_body(ui, i, &mut order, scroll_to_selection);
-                                        });
-                                    }
-                                }
-                            });
-
-                        // Up/Down walk the flattened order across every
-                        // library, previewing each sample; Enter/Right expands
-                        // a folder, Left collapses. Space deliberately does not
-                        // preview: it's the transport's Play/Stop.
-                            let had_selection = self.browser_selected_sample.clone();
-                            let (enter_pressed, moved) = handle_list_navigation(ui.ctx(), &order, &mut self.browser_selected_sample, self.browser_active);
-                            if moved {
-                                self.browser_scroll_to_selection = true;
-                            }
-                        // Gated on `browser_active` like `handle_list_navigation`.
-                            let (left_pressed, right_pressed) = if self.browser_active {
-                                ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
-                            } else {
-                                (false, false)
-                            };
-                            if let Some(path) = self.browser_selected_sample.clone() {
-                                if path.is_dir() {
-                                    if enter_pressed || right_pressed {
-                                        self.expand_sample_dir(&path);
-                                    }
-                                } else if enter_pressed {
-                                    self.add_instrument_track_with_sample(&path);
-                                // Otherwise the Enter stays pending and would
-                                // re-add on the next press.
-                                    self.browser_selected_sample = None;
-                                } else if self.browser_selected_sample != had_selection {
-                                    self.preview_sample(&path);
-                                }
-                                if left_pressed {
-                                    self.collapse_sample_dir(&path);
-                                }
-                            }
-                        // Keep the rows around the cursor decoded, and stop a
-                        // streamed preview the cursor has left; cheap when
-                        // nothing moved (see `PreviewDecoder::set_window`).
-                            if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
-                                let window = crate::sample_preview::neighbour_window(
-                                    &order,
-                                    self.browser_selected_sample.as_deref(),
-                                    |p| !self.sample_dir_cache.is_folder_row(p),
-                                );
-                                self.preview_decoder.set_window(window, sample_rate);
-                            }
-                        });
-                    }
-
-                    LeftTab::Instruments => {
-                    // Instruments only (Bus/Sample quick-adds live in the
-                    // track menus). A click selects; double-click or Enter adds
-                    // a track. Up/Down walk "Discovered" + "Browse for more".
-                        match self.draw_plugin_tab(ui, true) {
-                            Some(AnyPluginInfo::Clap(info)) => {
-                                self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                            }
-                            Some(AnyPluginInfo::Vst3(info)) => {
-                                self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    LeftTab::Effects => {
-                        if let Some(plugin) = self.draw_plugin_tab(ui, false) {
-                            self.add_effect_to_current_chain(&plugin);
-                        }
-                    }
-
-                    LeftTab::Clips => {
-                    // Grouped: MIDI, Automation, the project's samples, then
-                    // "Browse for more" (MIDI only).
-                        ui.strong("MIDI");
-
-                    // No "+ New MIDI" here: MIDI is created in the context of
-                    // a track.
-                        let mut library_entries: Vec<(u64, String)> = self.midi_library.iter().map(|c| (c.id, c.name.clone())).collect();
-                        library_entries.sort_by_key(|(_, name)| name.to_lowercase());
-                        let library_empty = library_entries.is_empty();
-                        let sorted_ids: Vec<u64> = filter_and_rank(&library_entries, self.browser_filters.get(self.left_tab), |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
-
-                        if library_empty {
-                            ui.weak("No MIDI clips yet.");
-                        } else if sorted_ids.is_empty() {
-                            ui.weak("No matches.");
-                        }
-
-                        let mut open_id: Option<u64> = None;
-                        let mut clone_id: Option<u64> = None;
-                        let mut delete_id: Option<u64> = None;
-                    // The flattened keyboard-nav order for the whole tab.
-                        let mut order: Vec<ClipsNavItem> = Vec::new();
-
-                        // `auto_shrink([false, true])`: see the sibling
-                        // comment on the Insts/Effects list's own
-                        // `ScrollArea` for why this matters.
-                        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                            for midi_id in sorted_ids {
-                                order.push(ClipsNavItem::Midi(midi_id));
-                                let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };
-
-                                if self.midi_rename.is(&midi_id) {
-                                    let event = self.midi_rename.show(ui, |ui, edit| ui.add_sized([ui.available_width(), 20.0], edit));
-                                    if let RenameEvent::Confirmed(desired) = event {
-                                        match self.rename_midi_clip(midi_id, &desired) {
-                                            Ok(()) => self.midi_rename.finish(),
-                                            Err(()) => {
-                                                self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
-                                            }
-                                        }
-                                    }
-                                    continue;
-                                }
-
-                                ui.horizontal(|ui| {
-                                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                                    let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
-                                    ui.painter().rect_filled(dot_rect, 2.0, dot_color);
-
-                                    let is_selected = self.browser_selected_midi_clip == Some(midi_id);
-                                    let bg_idx = ui.painter().add(egui::Shape::Noop);
-                                    let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                                        .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
-                                    if is_selected {
-                                        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
-                                    }
-
-                                    if response.drag_started() {
-                                        self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
-                                    }
-                                    let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                                    let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
-                                    if click.is_double() {
-                                        open_id = Some(midi_id);
-                                    } else if click.is_single() && !shift_clicked {
-                                        self.browser_selected_midi_clip = Some(midi_id);
-                                        self.browser_selected_midi_browse = None;
-                                        self.browser_selected_automation_clip = None;
-                                    }
-                                    if shift_clicked {
-                                        self.midi_rename.start(midi_id, name.clone());
-                                    }
-                                    response.context_menu(|ui| {
-                                        if ui.button("Clone").clicked() {
-                                            clone_id = Some(midi_id);
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Rename").clicked() {
-                                            self.midi_rename.start(midi_id, name.clone());
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Delete").clicked() {
-                                            delete_id = Some(midi_id);
-                                            ui.close_menu();
-                                        }
-                                    });
-
-                                // Long-press (without dragging) to rename.
-                                    if response.is_pointer_button_down_on() && !response.dragged() {
-                                        let now = ui.input(|i| i.time);
-                                        match self.midi_long_press {
-                                            Some((id, start)) if id == midi_id => {
-                                                if now - start >= LONG_PRESS_SECONDS {
-                                                    self.midi_rename.start(midi_id, name.clone());
-                                                    self.midi_long_press = None;
-                                                }
-                                            }
-                                            _ => self.midi_long_press = Some((midi_id, now)),
-                                        }
-                                    } else if self.midi_long_press.map(|(id, _)| id) == Some(midi_id) {
-                                        self.midi_long_press = None;
-                                    }
-                                });
-                            }
-                        });
-
-                        if let Some(id) = open_id {
-                            self.open_midi_clip_piano_roll(id);
-                        }
-                        if let Some(id) = clone_id {
-                            self.clone_midi_clip(id);
-                        }
-                        if let Some(id) = delete_id {
-                            self.delete_midi_clip(id);
-                        }
-
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.strong("Automation");
-
-                    // No "+ New" here either; created from a track's lane.
-                        let mut automation_entries: Vec<(u64, String)> = self.automation_library.iter().map(|c| (c.id, c.name.clone())).collect();
-                        automation_entries.sort_by_key(|(_, name)| name.to_lowercase());
-                        let automation_empty = automation_entries.is_empty();
-                        let sorted_automation_ids: Vec<u64> =
-                            filter_and_rank(&automation_entries, self.browser_filters.get(self.left_tab), |(_, name)| name.as_str()).into_iter().map(|(id, _)| *id).collect();
-
-                        if automation_empty {
-                            ui.weak("No automation clips yet.");
-                        } else if sorted_automation_ids.is_empty() {
-                            ui.weak("No matches.");
-                        }
-
-                        let mut open_automation_id: Option<u64> = None;
-                        let mut delete_automation_id: Option<u64> = None;
-                        // A "Change color" pick on a sample or automation
-                        // clip, applied once the rows are drawn.
-                        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
-
-                        for clip_id in sorted_automation_ids {
-                            order.push(ClipsNavItem::Automation(clip_id));
-                            let Some(name) = self.automation_library.iter().find(|c| c.id == clip_id).map(|c| c.name.clone()) else { continue };
-
-                            if self.automation_rename.is(&clip_id) {
-                                let event = self.automation_rename.show(ui, |ui, edit| ui.add_sized([ui.available_width(), 20.0], edit));
-                                if let RenameEvent::Confirmed(desired) = event {
-                                    match self.rename_automation_clip(clip_id, &desired) {
-                                        Ok(()) => self.automation_rename.finish(),
-                                        Err(()) => {
-                                            self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
-                                        }
-                                    }
-                                }
-                                continue;
-                            }
-
-                            ui.horizontal(|ui| {
-                                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                                // An Automation clip keeps its own name-derived
-                                // color (its placed instances are drawn in it too),
-                                // unlike a MIDI clip, which takes its track's.
-                                let dot_color = self
-                                    .automation_library
-                                    .iter()
-                                    .find(|c| c.id == clip_id)
-                                    .map(ClipColor::color)
-                                    .unwrap_or_else(|| name_color::color_for_name(&name));
-                                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
-
-                                let is_selected = self.browser_selected_automation_clip == Some(clip_id);
-                                let bg_idx = ui.painter().add(egui::Shape::Noop);
-                                let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.");
-                                if is_selected {
-                                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
-                                }
-
-                                if response.drag_started() {
-                                    self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
-                                }
-                                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
-                                let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
-                                if click.is_double() {
-                                    open_automation_id = Some(clip_id);
-                                } else if click.is_single() && !shift_clicked {
-                                    self.browser_selected_automation_clip = Some(clip_id);
-                                    self.browser_selected_midi_clip = None;
-                                    self.browser_selected_midi_browse = None;
-                                }
-                                if shift_clicked {
-                                    self.automation_rename.start(clip_id, name.clone());
-                                }
-                                let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
-                                response.context_menu(|ui| {
-                                    if let Some(menu) = color_menu {
-                                        if let Some(pick) = change_color_menu(ui, menu) {
-                                            color_pick = Some((ClipRef::Automation(clip_id), pick));
-                                        }
-                                        ui.separator();
-                                    }
-                                    if ui.button("Rename").clicked() {
-                                        self.automation_rename.start(clip_id, name.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Delete").clicked() {
-                                        delete_automation_id = Some(clip_id);
-                                        ui.close_menu();
-                                    }
-                                });
-
-                                if response.is_pointer_button_down_on() && !response.dragged() {
-                                    let now = ui.input(|i| i.time);
-                                    match self.automation_long_press {
-                                        Some((id, start)) if id == clip_id => {
-                                            if now - start >= LONG_PRESS_SECONDS {
-                                                self.automation_rename.start(clip_id, name.clone());
-                                                self.automation_long_press = None;
-                                            }
-                                        }
-                                        _ => self.automation_long_press = Some((clip_id, now)),
-                                    }
-                                } else if self.automation_long_press.map(|(id, _)| id) == Some(clip_id) {
-                                    self.automation_long_press = None;
-                                }
-                            });
-                        }
-
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.strong("Samples");
-                        self.draw_sample_clip_rows(ui, &mut color_pick);
-                        if let Some((clip, pick)) = color_pick {
-                            self.set_clip_color(clip, pick.as_override());
-                        }
-
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.label(egui::RichText::new("Browse for more").weak());
-                        let mut browse_select: Option<PathBuf> = None;
-                        let browse_selected = self.browser_selected_midi_browse.clone();
-                        self.draw_midi_file_browser(ui, browse_selected.as_deref(), &mut order, &mut browse_select);
-                        if browse_select.is_some() {
-                            self.browser_selected_midi_browse = browse_select;
-                            self.browser_selected_midi_clip = None;
-                            self.browser_selected_automation_clip = None;
-                        }
-
-                    // One combined key pass over the whole flattened order.
-                        let mut combined: Option<ClipsNavItem> = self
-                            .browser_selected_midi_clip
-                            .map(ClipsNavItem::Midi)
-                            .or_else(|| self.browser_selected_midi_browse.clone().map(|p| if p.is_dir() { ClipsNavItem::Dir(p) } else { ClipsNavItem::File(p) }))
-                            .or_else(|| self.browser_selected_automation_clip.map(ClipsNavItem::Automation));
-                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
-                        let (left_pressed, right_pressed) = if self.browser_active {
-                            ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
-                        } else {
-                            (false, false)
-                        };
-                        match combined {
-                            Some(ClipsNavItem::Midi(id)) => {
-                                self.browser_selected_midi_clip = Some(id);
-                                self.browser_selected_midi_browse = None;
-                                self.browser_selected_automation_clip = None;
-                                if enter_pressed {
-                                    self.open_midi_clip_piano_roll(id);
-                                    // Otherwise the Enter stays pending.
-                                    self.browser_selected_midi_clip = None;
-                                }
-                            }
-                            Some(ClipsNavItem::Dir(dir)) => {
-                                self.browser_selected_midi_browse = Some(dir.clone());
-                                self.browser_selected_midi_clip = None;
-                                self.browser_selected_automation_clip = None;
-                                if enter_pressed || right_pressed {
-                                    self.midi_browser.current_dir = dir;
-                                // Land on the entered folder's first row.
-                                    let (dirs, files) = self.midi_browser.midi_entries();
-                                    self.browser_selected_midi_browse = dirs.into_iter().next().or_else(|| files.into_iter().next());
-                                }
-                            }
-                            Some(ClipsNavItem::File(file)) => {
-                                self.browser_selected_midi_browse = Some(file.clone());
-                                self.browser_selected_midi_clip = None;
-                                self.browser_selected_automation_clip = None;
-                                if enter_pressed {
-                                    if let Err(e) = self.import_midi_file(&file) {
-                                        self.status_message = Some(e);
-                                    }
-                                // Otherwise the Enter stays pending.
-                                    self.browser_selected_midi_browse = None;
-                                }
-                            }
-                            Some(ClipsNavItem::Automation(id)) => {
-                                self.browser_selected_automation_clip = Some(id);
-                                self.browser_selected_midi_clip = None;
-                                self.browser_selected_midi_browse = None;
-                                if enter_pressed {
-                                    open_automation_id = Some(id);
-                                // Otherwise the Enter stays pending.
-                                    self.browser_selected_automation_clip = None;
-                                }
-                            }
-                            None => {}
-                        }
-                        if left_pressed {
-                        // The only folder here is MIDI's "Browse for more":
-                        // step back out and land on the folder just left.
-                            let previous_dir = self.midi_browser.current_dir.clone();
-                            if let Some(parent) = previous_dir.parent() {
-                                self.midi_browser.current_dir = parent.to_path_buf();
-                                self.browser_selected_midi_browse = Some(previous_dir);
-                                self.browser_selected_midi_clip = None;
-                                self.browser_selected_automation_clip = None;
-                            }
-                        }
-
-                        if let Some(id) = open_automation_id {
-                            self.hide_all_instrument_editors();
-                            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                                clip.open_editor(self.ui_time);
-                            }
-                        }
-                        if let Some(id) = delete_automation_id {
-                            self.delete_automation_clip(id);
-                        }
-                    }
+                    LeftTab::Clips => self.draw_clips_tab(ui),
                 }
             });
 
@@ -2459,6 +1997,582 @@ impl SlimphonicApp {
         // this fixes.
         if ctx.input(|i| i.pointer.any_click()) {
             self.browser_active = browser_panel_response.response.contains_pointer();
+        }
+    }
+
+    /// The Samples tab: every configured library as a collapsible tree (a plain
+    /// heading while searching), keyboard navigation with previews, and the
+    /// "Add sample libraries" button.
+    fn draw_samples_tab(&mut self, ui: &mut egui::Ui) {
+        // Consumed one frame after `handle_list_navigation` set
+        // it; see `browser_scroll_to_selection`.
+        let scroll_to_selection = std::mem::take(&mut self.browser_scroll_to_selection);
+        self.sample_dir_cache.refresh(ui.input(|i| i.time));
+        // Always visible: the one way besides the tab's right-click
+        // menu to open the add flow.
+        egui::TopBottomPanel::bottom("sample_libraries_add_button")
+            .frame(egui::Frame::none())
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    // So the focus outline isn't clipped.
+                    ui.add_space(1.0);
+                    if ui.button("Add sample libraries").clicked() {
+                        let start = self
+                            .project_dir
+                            .clone()
+                            .or_else(|| std::env::current_dir().ok())
+                            .unwrap_or_else(|| PathBuf::from("/"));
+                        self.sample_library_manager = Some(SampleLibraryManager::new_adding(start));
+                    }
+                });
+                ui.add_space(4.0);
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show_inside(ui, |ui| {
+                if self.sample_libraries.is_empty() {
+                    // An empty Samples tab shows only the button.
+                    return;
+                }
+
+                if let Some(dir) = self.project_dir.clone() {
+                    ui.add(egui::Label::new(dir.display().to_string()).truncate())
+                        .on_hover_text(dir.display().to_string());
+                    if ui
+                        .button("🧹 Clean Up Unused WAVs")
+                        .on_hover_text("Deletes samples/ files no track references anymore")
+                        .clicked()
+                    {
+                        let removed = self.cleanup_unused_samples();
+                        self.sample_dir_cache.clear();
+                        self.preview_decoder.clear();
+                        self.status_message =
+                            Some(format!("Removed {removed} unused sample file(s)."));
+                    }
+                    ui.separator();
+                }
+
+                let mut order: Vec<PathBuf> = Vec::new();
+                // The one scrollbar for every library. Not animated: a
+                // keyboard step should land instantly, not slide.
+                // `auto_shrink([false, true])`: see the sibling
+                // comment on the Insts/Effects list's own
+                // `ScrollArea` for why this matters.
+                // While a query is active, every library's own
+                // `CollapsingHeader` is skipped entirely rather
+                // than forced open: `CollapsingHeader::show`'s
+                // body closure simply never runs while collapsed,
+                // so a library the user had manually collapsed
+                // was otherwise excluded from search results
+                // altogether -- not just its own unexpanded sub-
+                // folders, which `draw_sample_library_body`'s own
+                // search branch already correctly searches
+                // regardless of their expand state. Skipping the
+                // header outright (rather than a would-be `.open
+                // (Some(true))`, which writes into its persisted
+                // memory every frame) means its real open/closed
+                // state is never read *or written* during a
+                // search, so it's simply still there, untouched,
+                // once the query is cleared -- the same shape
+                // `draw_sample_library_body` itself already uses
+                // for a sub-folder's own `expanded` set.
+                let searching = search_active(self.browser_filters.get(self.left_tab));
+                egui::ScrollArea::vertical()
+                    .id_salt("sample_libraries_scroll")
+                    .animated(false)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for i in 0..self.sample_libraries.len() {
+                            let name = self.sample_libraries[i].name.clone();
+                            if searching {
+                                ui.strong(&name);
+                                self.draw_sample_library_body(
+                                    ui,
+                                    i,
+                                    &mut order,
+                                    scroll_to_selection,
+                                );
+                            } else {
+                                egui::CollapsingHeader::new(&name)
+                                    .id_salt(("sample_library", i))
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        self.draw_sample_library_body(
+                                            ui,
+                                            i,
+                                            &mut order,
+                                            scroll_to_selection,
+                                        );
+                                    });
+                            }
+                        }
+                    });
+
+                // Up/Down walk the flattened order across every
+                // library, previewing each sample; Enter/Right expands
+                // a folder, Left collapses. Space deliberately does not
+                // preview: it's the transport's Play/Stop.
+                let had_selection = self.browser_selected_sample.clone();
+                let (enter_pressed, moved) = handle_list_navigation(
+                    ui.ctx(),
+                    &order,
+                    &mut self.browser_selected_sample,
+                    self.browser_active,
+                );
+                if moved {
+                    self.browser_scroll_to_selection = true;
+                }
+                // Gated on `browser_active` like `handle_list_navigation`.
+                let (left_pressed, right_pressed) = if self.browser_active {
+                    ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::ArrowLeft),
+                            i.key_pressed(egui::Key::ArrowRight),
+                        )
+                    })
+                } else {
+                    (false, false)
+                };
+                if let Some(path) = self.browser_selected_sample.clone() {
+                    if path.is_dir() {
+                        if enter_pressed || right_pressed {
+                            self.expand_sample_dir(&path);
+                        }
+                    } else if enter_pressed {
+                        self.add_instrument_track_with_sample(&path);
+                        // Otherwise the Enter stays pending and would
+                        // re-add on the next press.
+                        self.browser_selected_sample = None;
+                    } else if self.browser_selected_sample != had_selection {
+                        self.preview_sample(&path);
+                    }
+                    if left_pressed {
+                        self.collapse_sample_dir(&path);
+                    }
+                }
+                // Keep the rows around the cursor decoded, and stop a
+                // streamed preview the cursor has left; cheap when
+                // nothing moved (see `PreviewDecoder::set_window`).
+                if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
+                    let window = crate::sample_preview::neighbour_window(
+                        &order,
+                        self.browser_selected_sample.as_deref(),
+                        |p| !self.sample_dir_cache.is_folder_row(p),
+                    );
+                    self.preview_decoder.set_window(window, sample_rate);
+                }
+            });
+    }
+
+    /// The Insts tab: `draw_plugin_tab` for instruments; activating one adds
+    /// a track with it.
+    fn draw_instruments_tab(&mut self, ui: &mut egui::Ui) {
+        // Instruments only (Bus/Sample quick-adds live in the
+        // track menus). A click selects; double-click or Enter adds
+        // a track. Up/Down walk "Discovered" + "Browse for more".
+        match self.draw_plugin_tab(ui, true) {
+            Some(AnyPluginInfo::Clap(info)) => {
+                self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+            }
+            Some(AnyPluginInfo::Vst3(info)) => {
+                self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+            }
+            _ => {}
+        }
+    }
+
+    /// The Effects tab: `draw_plugin_tab` for effects; activating one adds it
+    /// to the current chain.
+    fn draw_effects_tab(&mut self, ui: &mut egui::Ui) {
+        if let Some(plugin) = self.draw_plugin_tab(ui, false) {
+            self.add_effect_to_current_chain(&plugin);
+        }
+    }
+
+    /// The Clips tab: the MIDI, Automation and project-sample libraries, then
+    /// MIDI's "Browse for more", with one keyboard pass over all of them.
+    fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
+        // Grouped: MIDI, Automation, the project's samples, then
+        // "Browse for more" (MIDI only).
+        ui.strong("MIDI");
+
+        // No "+ New MIDI" here: MIDI is created in the context of
+        // a track.
+        let mut library_entries: Vec<(u64, String)> = self
+            .midi_library
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        library_entries.sort_by_key(|(_, name)| name.to_lowercase());
+        let library_empty = library_entries.is_empty();
+        let sorted_ids: Vec<u64> = filter_and_rank(
+            &library_entries,
+            self.browser_filters.get(self.left_tab),
+            |(_, name)| name.as_str(),
+        )
+        .into_iter()
+        .map(|(id, _)| *id)
+        .collect();
+
+        if library_empty {
+            ui.weak("No MIDI clips yet.");
+        } else if sorted_ids.is_empty() {
+            ui.weak("No matches.");
+        }
+
+        let mut open_id: Option<u64> = None;
+        let mut clone_id: Option<u64> = None;
+        let mut delete_id: Option<u64> = None;
+        // The flattened keyboard-nav order for the whole tab.
+        let mut order: Vec<ClipsNavItem> = Vec::new();
+
+        // `auto_shrink([false, true])`: see the sibling
+        // comment on the Insts/Effects list's own
+        // `ScrollArea` for why this matters.
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            for midi_id in sorted_ids {
+                order.push(ClipsNavItem::Midi(midi_id));
+                let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };
+
+                if self.midi_rename.is(&midi_id) {
+                    let event = self.midi_rename.show(ui, |ui, edit| ui.add_sized([ui.available_width(), 20.0], edit));
+                    if let RenameEvent::Confirmed(desired) = event {
+                        match self.rename_midi_clip(midi_id, &desired) {
+                            Ok(()) => self.midi_rename.finish(),
+                            Err(()) => {
+                                self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                ui.horizontal(|ui| {
+                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
+                    ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+
+                    let is_selected = self.browser_selected_midi_clip == Some(midi_id);
+                    let bg_idx = ui.painter().add(egui::Shape::Noop);
+                    let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
+                        .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
+                    if is_selected {
+                        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
+                    }
+
+                    if response.drag_started() {
+                        self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
+                    }
+                    let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+                    let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
+                    if click.is_double() {
+                        open_id = Some(midi_id);
+                    } else if click.is_single() && !shift_clicked {
+                        self.browser_selected_midi_clip = Some(midi_id);
+                        self.browser_selected_midi_browse = None;
+                        self.browser_selected_automation_clip = None;
+                    }
+                    if shift_clicked {
+                        self.midi_rename.start(midi_id, name.clone());
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Clone").clicked() {
+                            clone_id = Some(midi_id);
+                            ui.close_menu();
+                        }
+                        if ui.button("Rename").clicked() {
+                            self.midi_rename.start(midi_id, name.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Delete").clicked() {
+                            delete_id = Some(midi_id);
+                            ui.close_menu();
+                        }
+                    });
+
+                // Long-press (without dragging) to rename.
+                    if response.is_pointer_button_down_on() && !response.dragged() {
+                        let now = ui.input(|i| i.time);
+                        match self.midi_long_press {
+                            Some((id, start)) if id == midi_id => {
+                                if now - start >= LONG_PRESS_SECONDS {
+                                    self.midi_rename.start(midi_id, name.clone());
+                                    self.midi_long_press = None;
+                                }
+                            }
+                            _ => self.midi_long_press = Some((midi_id, now)),
+                        }
+                    } else if self.midi_long_press.map(|(id, _)| id) == Some(midi_id) {
+                        self.midi_long_press = None;
+                    }
+                });
+            }
+        });
+
+        if let Some(id) = open_id {
+            self.open_midi_clip_piano_roll(id);
+        }
+        if let Some(id) = clone_id {
+            self.clone_midi_clip(id);
+        }
+        if let Some(id) = delete_id {
+            self.delete_midi_clip(id);
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Automation");
+
+        // No "+ New" here either; created from a track's lane.
+        let mut automation_entries: Vec<(u64, String)> = self
+            .automation_library
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        automation_entries.sort_by_key(|(_, name)| name.to_lowercase());
+        let automation_empty = automation_entries.is_empty();
+        let sorted_automation_ids: Vec<u64> = filter_and_rank(
+            &automation_entries,
+            self.browser_filters.get(self.left_tab),
+            |(_, name)| name.as_str(),
+        )
+        .into_iter()
+        .map(|(id, _)| *id)
+        .collect();
+
+        if automation_empty {
+            ui.weak("No automation clips yet.");
+        } else if sorted_automation_ids.is_empty() {
+            ui.weak("No matches.");
+        }
+
+        let mut open_automation_id: Option<u64> = None;
+        let mut delete_automation_id: Option<u64> = None;
+        // A "Change color" pick on a sample or automation
+        // clip, applied once the rows are drawn.
+        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
+
+        for clip_id in sorted_automation_ids {
+            order.push(ClipsNavItem::Automation(clip_id));
+            let Some(name) = self
+                .automation_library
+                .iter()
+                .find(|c| c.id == clip_id)
+                .map(|c| c.name.clone())
+            else {
+                continue;
+            };
+
+            if self.automation_rename.is(&clip_id) {
+                let event = self.automation_rename.show(ui, |ui, edit| {
+                    ui.add_sized([ui.available_width(), 20.0], edit)
+                });
+                if let RenameEvent::Confirmed(desired) = event {
+                    match self.rename_automation_clip(clip_id, &desired) {
+                        Ok(()) => self.automation_rename.finish(),
+                        Err(()) => {
+                            self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                        }
+                    }
+                }
+                continue;
+            }
+
+            ui.horizontal(|ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                // An Automation clip keeps its own name-derived
+                // color (its placed instances are drawn in it too),
+                // unlike a MIDI clip, which takes its track's.
+                let dot_color = self
+                    .automation_library
+                    .iter()
+                    .find(|c| c.id == clip_id)
+                    .map(ClipColor::color)
+                    .unwrap_or_else(|| name_color::color_for_name(&name));
+                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+
+                let is_selected = self.browser_selected_automation_clip == Some(clip_id);
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
+                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.");
+                if is_selected {
+                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
+                }
+
+                if response.drag_started() {
+                    self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
+                }
+                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
+                let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
+                if click.is_double() {
+                    open_automation_id = Some(clip_id);
+                } else if click.is_single() && !shift_clicked {
+                    self.browser_selected_automation_clip = Some(clip_id);
+                    self.browser_selected_midi_clip = None;
+                    self.browser_selected_midi_browse = None;
+                }
+                if shift_clicked {
+                    self.automation_rename.start(clip_id, name.clone());
+                }
+                let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
+                response.context_menu(|ui| {
+                    if let Some(menu) = color_menu {
+                        if let Some(pick) = change_color_menu(ui, menu) {
+                            color_pick = Some((ClipRef::Automation(clip_id), pick));
+                        }
+                        ui.separator();
+                    }
+                    if ui.button("Rename").clicked() {
+                        self.automation_rename.start(clip_id, name.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("Delete").clicked() {
+                        delete_automation_id = Some(clip_id);
+                        ui.close_menu();
+                    }
+                });
+
+                if response.is_pointer_button_down_on() && !response.dragged() {
+                    let now = ui.input(|i| i.time);
+                    match self.automation_long_press {
+                        Some((id, start)) if id == clip_id => {
+                            if now - start >= LONG_PRESS_SECONDS {
+                                self.automation_rename.start(clip_id, name.clone());
+                                self.automation_long_press = None;
+                            }
+                        }
+                        _ => self.automation_long_press = Some((clip_id, now)),
+                    }
+                } else if self.automation_long_press.map(|(id, _)| id) == Some(clip_id) {
+                    self.automation_long_press = None;
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Samples");
+        self.draw_sample_clip_rows(ui, &mut color_pick);
+        if let Some((clip, pick)) = color_pick {
+            self.set_clip_color(clip, pick.as_override());
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Browse for more").weak());
+        let mut browse_select: Option<PathBuf> = None;
+        let browse_selected = self.browser_selected_midi_browse.clone();
+        self.draw_midi_file_browser(
+            ui,
+            browse_selected.as_deref(),
+            &mut order,
+            &mut browse_select,
+        );
+        if browse_select.is_some() {
+            self.browser_selected_midi_browse = browse_select;
+            self.browser_selected_midi_clip = None;
+            self.browser_selected_automation_clip = None;
+        }
+
+        // One combined key pass over the whole flattened order.
+        let mut combined: Option<ClipsNavItem> = self
+            .browser_selected_midi_clip
+            .map(ClipsNavItem::Midi)
+            .or_else(|| {
+                self.browser_selected_midi_browse.clone().map(|p| {
+                    if p.is_dir() {
+                        ClipsNavItem::Dir(p)
+                    } else {
+                        ClipsNavItem::File(p)
+                    }
+                })
+            })
+            .or_else(|| {
+                self.browser_selected_automation_clip
+                    .map(ClipsNavItem::Automation)
+            });
+        let (enter_pressed, _moved) =
+            handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
+        let (left_pressed, right_pressed) = if self.browser_active {
+            ui.ctx().input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        match combined {
+            Some(ClipsNavItem::Midi(id)) => {
+                self.browser_selected_midi_clip = Some(id);
+                self.browser_selected_midi_browse = None;
+                self.browser_selected_automation_clip = None;
+                if enter_pressed {
+                    self.open_midi_clip_piano_roll(id);
+                    // Otherwise the Enter stays pending.
+                    self.browser_selected_midi_clip = None;
+                }
+            }
+            Some(ClipsNavItem::Dir(dir)) => {
+                self.browser_selected_midi_browse = Some(dir.clone());
+                self.browser_selected_midi_clip = None;
+                self.browser_selected_automation_clip = None;
+                if enter_pressed || right_pressed {
+                    self.midi_browser.current_dir = dir;
+                    // Land on the entered folder's first row.
+                    let (dirs, files) = self.midi_browser.midi_entries();
+                    self.browser_selected_midi_browse =
+                        dirs.into_iter().next().or_else(|| files.into_iter().next());
+                }
+            }
+            Some(ClipsNavItem::File(file)) => {
+                self.browser_selected_midi_browse = Some(file.clone());
+                self.browser_selected_midi_clip = None;
+                self.browser_selected_automation_clip = None;
+                if enter_pressed {
+                    if let Err(e) = self.import_midi_file(&file) {
+                        self.status_message = Some(e);
+                    }
+                    // Otherwise the Enter stays pending.
+                    self.browser_selected_midi_browse = None;
+                }
+            }
+            Some(ClipsNavItem::Automation(id)) => {
+                self.browser_selected_automation_clip = Some(id);
+                self.browser_selected_midi_clip = None;
+                self.browser_selected_midi_browse = None;
+                if enter_pressed {
+                    open_automation_id = Some(id);
+                    // Otherwise the Enter stays pending.
+                    self.browser_selected_automation_clip = None;
+                }
+            }
+            None => {}
+        }
+        if left_pressed {
+            // The only folder here is MIDI's "Browse for more":
+            // step back out and land on the folder just left.
+            let previous_dir = self.midi_browser.current_dir.clone();
+            if let Some(parent) = previous_dir.parent() {
+                self.midi_browser.current_dir = parent.to_path_buf();
+                self.browser_selected_midi_browse = Some(previous_dir);
+                self.browser_selected_midi_clip = None;
+                self.browser_selected_automation_clip = None;
+            }
+        }
+
+        if let Some(id) = open_automation_id {
+            self.hide_all_instrument_editors();
+            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
+                clip.open_editor(self.ui_time);
+            }
+        }
+        if let Some(id) = delete_automation_id {
+            self.delete_automation_clip(id);
         }
     }
 
