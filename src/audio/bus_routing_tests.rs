@@ -393,7 +393,7 @@ fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument(
     );
 
     calls.lock_ignore_poison().clear();
-    harness.pending_seek.store(1_000, Ordering::Relaxed);
+    harness.post_seek(1.0);
     for _ in 0..5 {
         harness.render_block();
     }
@@ -1508,7 +1508,7 @@ fn a_user_override_lasts_the_rest_of_the_pass() {
     }
     assert_eq!(track.output_gain(), 30.0);
     harness.playing.store(false, Ordering::Relaxed);
-    harness.pending_seek.store(0, Ordering::Relaxed);
+    harness.post_seek(0.0);
     harness.reset_generation.fetch_add(1, Ordering::Release);
     harness.render_block();
     assert!(!track.volume_control.is_automation_overridden(), "Stop");
@@ -1817,6 +1817,29 @@ fn tempo_change_mid_note_does_not_leave_it_stuck_on() {
     );
 }
 
+/// A seek and a tempo change landing in the same block (a MIDI clock
+/// Song Position and tempo adoption in one GUI frame) put the playhead
+/// on the seek's beat at the new tempo.
+#[test]
+fn a_seek_alongside_a_tempo_change_lands_on_its_beat() {
+    let harness = MixHarness::new(vec![]);
+    harness.loop_length_beats.set(256f32);
+    harness.playing.store(true, Ordering::Relaxed);
+    for _ in 0..10 {
+        harness.render_block();
+    }
+    // Posted at 120 BPM, then the tempo changes before the next block.
+    harness.post_seek(128.0);
+    harness.tempo_bpm.set(128f32);
+    harness.render_block();
+    let beats = harness.playhead_samples.load(Ordering::Relaxed) as f64 / 48_000.0 / 60.0 * 128.0;
+    let one_block = 256.0 / 48_000.0 / 60.0 * 128.0;
+    assert!(
+        (beats - (128.0 + one_block)).abs() < 1e-3,
+        "beat {beats}, not 128 plus one block"
+    );
+}
+
 /// The playhead is kept in samples; a tempo change rescales it so the
 /// song stays on the same beat (it used to jump: 8 beats at bar 33 for
 /// 120 -> 128 BPM), and a note sounding across the change still ends on
@@ -1905,7 +1928,7 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
     for _ in 0..5 {
         harness.render_into(&mut scratch);
     }
-    harness.pending_seek.store(10_000, Ordering::Relaxed);
+    harness.post_seek(0.52);
     harness.render_into(&mut scratch);
     harness.playing.store(false, Ordering::Relaxed);
     harness.render_into(&mut scratch);
@@ -1925,7 +1948,7 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
         48,
         "one pass of the 2-beat loop"
     );
-    // The seek (10_000 samples at 150 BPM = beat 0.52) relocates to the
+    // The seek (beat 0.52) relocates to the
     // next sixteenth (3), and Stop is last.
     assert!(messages.contains(&SongPosition(3)));
     assert_eq!(

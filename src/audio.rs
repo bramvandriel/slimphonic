@@ -48,7 +48,8 @@ pub struct AudioBuffer {
     pub frames: usize,
 }
 
-/// `pending_seek`'s "no seek pending"; a real target is always below it.
+/// `pending_seek`'s "no seek pending": a NaN bit pattern, never a posted
+/// beat position.
 const NO_SEEK: u64 = u64::MAX;
 
 pub struct AudioEngine {
@@ -116,8 +117,9 @@ pub(crate) struct EngineShared {
     /// Clip-bound automation lanes, emitted as MIDI CC/pitch bend to the
     /// named track's instrument (see `PlacedMidiAutomation`).
     midi_automation: Published<Vec<crate::automation::PlacedMidiAutomation>>,
-    /// A pending Stop/seek position (`NO_SEEK` for none), applied by the
-    /// callback itself so `playhead_samples` has exactly one writer.
+    /// A pending Stop/seek position in beats (`f64` bits, `NO_SEEK` for
+    /// none), converted and applied by the callback itself, at that
+    /// block's tempo, so `playhead_samples` has exactly one writer.
     pending_seek: AtomicU64,
     /// Incremented per callback; the GUI watchdog rebuilds the stream if
     /// it stops moving (an unrecovered ALSA underrun, observed live).
@@ -190,6 +192,12 @@ impl EngineShared {
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
         }
+    }
+
+    /// Posts a Stop/seek to `beats` for the next block to apply.
+    fn post_seek(&self, beats: f64) {
+        self.pending_seek
+            .store(beats.max(0.0).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -448,7 +456,7 @@ impl AudioEngine {
             .count_in_finished
             .store(false, Ordering::Relaxed);
         // Posted for the callback to apply — see `pending_seek`.
-        self.shared.pending_seek.store(0, Ordering::Relaxed);
+        self.shared.post_seek(0.0);
         // Last, with Release: a callback that sees the new generation also
         // sees `playing == false`, so it never schedules new notes in the
         // block it resets in.
@@ -519,11 +527,7 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, beats: f32) {
-        let tempo = self.shared.tempo_bpm.get();
-        let samples = (beats.max(0.0) / tempo * 60.0 * self.sample_rate as f32) as u64;
-        self.shared
-            .pending_seek
-            .store(samples.min(NO_SEEK - 1), Ordering::Relaxed);
+        self.shared.post_seek(beats as f64);
     }
 
     /// The ring the callback queues MIDI clock messages into, for the
@@ -1300,13 +1304,6 @@ fn begin_block(
         frames: frame_count,
     };
     routing_scratch.prev_block_start_ns = block_start_ns;
-    // `playhead_samples` has exactly one writer, this callback: a GUI
-    // Stop/seek posts here instead. Two writers used to race, and Stop
-    // visibly snapped the cursor back.
-    let target = pending_seek.swap(NO_SEEK, Ordering::Relaxed);
-    if target != NO_SEEK {
-        playhead_samples.store(target, Ordering::Relaxed);
-    }
     // Loaded before `playing`, with Acquire pairing with the Release
     // `fetch_add` at the end of `AudioEngine::stop`: stop stores `playing =
     // false` first, so a block that sees the new generation also sees the
@@ -1314,11 +1311,21 @@ fn begin_block(
     let reset_generation = reset_generation.load(Ordering::Acquire);
     let is_playing = playing.load(Ordering::Relaxed);
     let tempo = tempo_bpm.get().max(1.0);
+    // `playhead_samples` has exactly one writer, this callback: a GUI
+    // Stop/seek posts its beat here instead, converted at this block's
+    // tempo, so a tempo change posted alongside it can't move it.
+    let target = pending_seek.swap(NO_SEEK, Ordering::Relaxed);
+    let seeked = target != NO_SEEK;
+    if seeked {
+        let beats = f64::from_bits(target);
+        let samples = beats_to_sample(beats, tempo as f64, sample_rate as f64).max(0) as u64;
+        playhead_samples.store(samples, Ordering::Relaxed);
+    }
     // The playhead is kept in samples, so a tempo change alone would move
     // its beat position (at bar 33 a 120 -> 128 BPM change jumped it
     // eight beats ahead). Rescaling it keeps the song where it was. A
     // seek applied this block was already converted at the new tempo.
-    let tempo_rescale = rescale_ratio(routing_scratch.last_tempo, tempo, target != NO_SEEK);
+    let tempo_rescale = rescale_ratio(routing_scratch.last_tempo, tempo, seeked);
     routing_scratch.last_tempo = tempo;
     let mut base_sample = playhead_samples.load(Ordering::Relaxed);
     if let Some(ratio) = tempo_rescale {
@@ -1365,7 +1372,7 @@ fn begin_block(
     BlockClock {
         frame_count,
         live_timing,
-        seeked: target != NO_SEEK,
+        seeked,
         tempo_rescale,
         reset_generation,
         is_playing,
