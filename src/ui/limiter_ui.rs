@@ -375,3 +375,15 @@ mod heading_tests {
         assert_eq!(rules, 4);
     }
 }
+
+#[cfg(test)]
+mod probe_vs_plugin_tests {
+    /// `probe_controls` mirrors the real plugin's params.
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        super::super::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Limiter",
+            &super::probe_controls(),
+        );
+    }
+}

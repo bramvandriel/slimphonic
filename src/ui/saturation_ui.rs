@@ -1110,3 +1110,15 @@ mod tests {
         assert_eq!(h.value("Curve Point 4 In"), 1.0);
     }
 }
+
+#[cfg(test)]
+mod probe_vs_plugin_tests {
+    /// `probe_controls` mirrors the real plugin's params.
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        super::super::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Saturation",
+            &super::probe_controls(),
+        );
+    }
+}

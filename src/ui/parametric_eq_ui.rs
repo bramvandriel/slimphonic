@@ -966,21 +966,30 @@ const Q_KNOB_FORMAT: KnobFormat = KnobFormat::LogRaw {
 /// A synthetic control list in the plugin's own layout (7 bands x Type/
 /// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
 fn probe_controls() -> Vec<EffectControl> {
+    // The plugin's own per-band seeds (`slimphonic_parametric_eq`'s
+    // `DEFAULT_BAND_FREQS_HZ`/`DEFAULT_BAND_KINDS`).
+    const FREQS: [f32; BAND_COUNT] = [40.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 10_000.0];
+    const KINDS: [FilterKind; BAND_COUNT] = [
+        FilterKind::HighPass,
+        FilterKind::Peaking,
+        FilterKind::Peaking,
+        FilterKind::Peaking,
+        FilterKind::Peaking,
+        FilterKind::HighShelf,
+        FilterKind::LowPass,
+    ];
     let mut specs = Vec::new();
-    for band in 1..=BAND_COUNT {
-        specs.push((format!("Band {band} Type"), 0.0, 7.0, 5.0));
-        specs.push((
-            format!("Band {band} Freq"),
-            FREQ_MIN_HZ,
-            FREQ_MAX_HZ,
-            1_000.0,
-        ));
+    for (i, (&freq, &kind)) in FREQS.iter().zip(&KINDS).enumerate() {
+        let band = i + 1;
+        let kind_value = BandType::Filter(kind).to_param_value();
+        specs.push((format!("Band {band} Type"), 0.0, 7.0, kind_value));
+        specs.push((format!("Band {band} Freq"), FREQ_MIN_HZ, FREQ_MAX_HZ, freq));
         specs.push((format!("Band {band} Gain"), GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
         specs.push((
             format!("Band {band} Q"),
             biquad::EQ_Q_MIN,
             biquad::EQ_Q_MAX,
-            1.0,
+            biquad::eq_default_q(kind),
         ));
         specs.push((format!("Band {band} Slope"), 1.0, 4.0, 1.0));
     }
@@ -1626,5 +1635,17 @@ mod taper_tests {
                 control.name
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod probe_vs_plugin_tests {
+    /// `probe_controls` mirrors the real plugin's params.
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        super::super::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Parametric EQ",
+            &super::probe_controls(),
+        );
     }
 }

@@ -665,3 +665,15 @@ mod taper_tests {
         assert_eq!(rules, 5);
     }
 }
+
+#[cfg(test)]
+mod probe_vs_plugin_tests {
+    /// `probe_controls` mirrors the real plugin's params.
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        super::super::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Delay",
+            &super::probe_controls(),
+        );
+    }
+}

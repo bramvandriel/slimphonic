@@ -1277,3 +1277,15 @@ mod shape_editor_tests {
         assert!(ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), '·')));
     }
 }
+
+#[cfg(test)]
+mod probe_vs_plugin_tests {
+    /// `probe_controls` mirrors the real plugin's params.
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        super::super::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Wummsgeber",
+            &super::probe_controls(),
+        );
+    }
+}
