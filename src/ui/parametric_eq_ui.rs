@@ -16,6 +16,7 @@ use crate::effects::{EffectControl, SpectrumTap};
 use crate::{name_color, theme};
 use biquad::{FilterKind, FilterParams};
 
+use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
     drag_axis_value, heat_color, knob_control_ui, knob_control_ui_in_range,
     labeled_knob_control_sized, KnobFormat, KnobSize,
@@ -926,27 +927,17 @@ pub(crate) fn draw_panel(
 
 /// The editor window's content width; the graph stretches to it.
 pub(crate) const PANEL_WIDTH: f32 = 760.0;
-/// A small pad on the measured height: egui's float slack could otherwise
-/// leave the window a fraction short and trigger scrollbars.
-const MEASURED_HEIGHT_SAFETY_MARGIN: f32 = 4.0;
 
 /// This panel's real content height, laid out once headlessly against
 /// `probe_controls` (with an analyzer tap, so the Analyzer row counts)
 /// and cached; the effect editor's default height.
 pub(crate) fn measure_panel_height() -> f32 {
     static MEASURED: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
+    measure_once(&MEASURED, |ui| {
         let controls = probe_controls();
         let tap = SpectrumTap::new();
-        let ctx = egui::Context::default();
-        let mut height = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.set_width(PANEL_WIDTH);
-                height = draw_panel(ui, 0, &controls, 48_000, Some(&tap));
-            });
-        });
-        height + MEASURED_HEIGHT_SAFETY_MARGIN
+        ui.set_width(PANEL_WIDTH);
+        draw_panel(ui, 0, &controls, 48_000, Some(&tap)) + MEASURED_SIZE_SAFETY_MARGIN
     })
 }
 
@@ -975,35 +966,26 @@ const Q_KNOB_FORMAT: KnobFormat = KnobFormat::LogRaw {
 /// A synthetic control list in the plugin's own layout (7 bands x Type/
 /// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
 fn probe_controls() -> Vec<EffectControl> {
-    let mut controls: Vec<EffectControl> = Vec::new();
-    let mut push = |name: String, min: f32, max: f32, default: f32| {
-        controls.push(EffectControl::new(
-            name,
-            Arc::new(crate::atomic_value::AtomicF32::new(default)),
-            min,
-            max,
-            default,
-        ));
-    };
+    let mut specs = Vec::new();
     for band in 1..=BAND_COUNT {
-        push(format!("Band {band} Type"), 0.0, 7.0, 5.0);
-        push(
+        specs.push((format!("Band {band} Type"), 0.0, 7.0, 5.0));
+        specs.push((
             format!("Band {band} Freq"),
             FREQ_MIN_HZ,
             FREQ_MAX_HZ,
             1_000.0,
-        );
-        push(format!("Band {band} Gain"), GAIN_MIN_DB, GAIN_MAX_DB, 0.0);
-        push(
+        ));
+        specs.push((format!("Band {band} Gain"), GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
+        specs.push((
             format!("Band {band} Q"),
             biquad::EQ_Q_MIN,
             biquad::EQ_Q_MAX,
             1.0,
-        );
-        push(format!("Band {band} Slope"), 1.0, 4.0, 1.0);
+        ));
+        specs.push((format!("Band {band} Slope"), 1.0, 4.0, 1.0));
     }
-    push("Output Gain".to_string(), GAIN_MIN_DB, GAIN_MAX_DB, 0.0);
-    controls
+    specs.push(("Output Gain".to_string(), GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
+    probe_controls_from(specs)
 }
 
 #[allow(clippy::too_many_arguments)]

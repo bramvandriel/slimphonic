@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
     commit_control_edit, knob_control_ui, knob_ui, labeled_knob_control_sized, pill_button_sized,
     pill_row, titled_pane, KnobFormat, KnobSize,
@@ -420,7 +421,7 @@ fn draw_output_pane(
 /// One control per name this panel looks up, with the plugin's ranges
 /// and defaults; the fixture for `measure_panel_size` and the tests.
 fn probe_controls() -> Vec<effects::EffectControl> {
-    [
+    probe_controls_from([
         ("Sync", 0.0, 1.0, 1.0),
         ("Time L", 1.0, 2000.0, 350.0),
         ("Time R", 1.0, 2000.0, 350.0),
@@ -436,23 +437,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Mod Depth", 0.0, 100.0, 0.0),
         ("Diffusion", 0.0, 100.0, 0.0),
         ("Mix", 0.0, 100.0, 30.0),
-    ]
-    .into_iter()
-    .map(|(name, min, max, default)| {
-        effects::EffectControl::new(
-            name.to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(default)),
-            min,
-            max,
-            default,
-        )
-    })
-    .collect()
+    ])
 }
-
-/// A small pad on the measured size: egui's float slack could otherwise
-/// leave the window a fraction short and trigger scrollbars.
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
 /// The panel's non-linear knobs by param name, for
 /// `effects_ui::panel_knob_formats`; must match the knobs drawn above
@@ -465,16 +451,9 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 /// `probe_controls` and cached; the effect editor's default size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
-        let controls = probe_controls();
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_panel_contents(ui, &controls, 1);
-            });
-        });
-        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    measure_once(&MEASURED, |ui| {
+        draw_panel_contents(ui, &probe_controls(), 1)
+            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 

@@ -22,6 +22,7 @@ mod limiter_ui;
 mod list_click;
 mod luthier_ui;
 mod mixer;
+mod panel_probe;
 mod parametric_eq_ui;
 mod recorder_ui;
 mod reverb_ui;

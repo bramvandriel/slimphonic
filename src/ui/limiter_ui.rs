@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::panel_probe::{
+    measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
+};
 use super::widgets::{
     dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
     titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
@@ -329,16 +332,9 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usiz
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
-        let controls = probe_controls();
-        let slot = probe_slot(controls);
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_panel(ui, &slot, 48_000);
-            });
-        });
+    measure_once(&MEASURED, |ui| {
+        let slot = probe_effect_slot("Limiter", probe_controls());
+        let size = draw_panel(ui, &slot, 48_000);
         egui::vec2(
             size.x.max(GRAPH_SIZE.x + METER_SIZE.x + LUFS_SIZE.x),
             size.y + GRAPH_SIZE.y + ROW_GAP,
@@ -347,7 +343,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 }
 
 fn probe_controls() -> Vec<effects::EffectControl> {
-    [
+    probe_controls_from([
         ("Ceiling", -3.0, 0.0, -0.3),
         ("Release", 1.0, 2000.0, 100.0),
         ("Auto Release", 0.0, 1.0, 0.0),
@@ -358,42 +354,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Delta Monitor", 0.0, 1.0, 0.0),
         ("Dither", 0.0, 1.0, 0.0),
         ("Dither Bit Depth", 0.0, 1.0, 0.0),
-    ]
-    .into_iter()
-    .map(|(name, min, max, default)| {
-        effects::EffectControl::new(
-            name.to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(default)),
-            min,
-            max,
-            default,
-        )
-    })
-    .collect()
+    ])
 }
-
-fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new(
-        "Limiter".to_string(),
-        effects::EffectSource::Ladspa {
-            path: std::path::PathBuf::new(),
-            index: 0,
-        },
-        controls,
-        Box::new(NoopEffect),
-        None,
-    )
-}
-
-struct NoopEffect;
-impl effects::Effect for NoopEffect {
-    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
 #[cfg(test)]
 mod heading_tests {
@@ -401,7 +363,7 @@ mod heading_tests {
 
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
-        let slot = probe_slot(probe_controls());
+        let slot = probe_effect_slot("Limiter", probe_controls());
         let ctx = egui::Context::default();
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

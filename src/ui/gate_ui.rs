@@ -7,6 +7,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::panel_probe::{
+    measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
+};
 use super::widgets::{
     dynamics_waveform_overlay_ui, gain_reduction_meter, labeled_knob_control_sized, pill_button,
     titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
@@ -299,16 +302,9 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
-        let controls = probe_controls();
-        let slot = probe_slot(controls);
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_panel(ui, &slot);
-            });
-        });
+    measure_once(&MEASURED, |ui| {
+        let slot = probe_effect_slot("Gate", probe_controls());
+        let size = draw_panel(ui, &slot);
         egui::vec2(
             size.x.max(GRAPH_SIZE.x + METER_SIZE.x),
             size.y + GRAPH_SIZE.y + ROW_GAP,
@@ -317,7 +313,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 }
 
 fn probe_controls() -> Vec<effects::EffectControl> {
-    [
+    probe_controls_from([
         ("Threshold", -80.0, 0.0, -40.0),
         ("Range", 0.0, 80.0, 80.0),
         ("Attack", 0.1, 100.0, 2.0),
@@ -330,44 +326,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Sidechain HP", 20.0, 2000.0, 20.0),
         ("Sidechain LP", 200.0, 20_000.0, 20_000.0),
         ("External Sidechain", 0.0, 1.0, 0.0),
-    ]
-    .into_iter()
-    .map(|(name, min, max, default)| {
-        effects::EffectControl::new(
-            name.to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(default)),
-            min,
-            max,
-            default,
-        )
-    })
-    .collect()
+    ])
 }
-
-/// A throwaway `EffectSlot` so the probe can call the real `draw_panel`;
-/// no tap and no processor just means the overlay and meter are skipped.
-fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new(
-        "Gate".to_string(),
-        effects::EffectSource::Ladspa {
-            path: std::path::PathBuf::new(),
-            index: 0,
-        },
-        controls,
-        Box::new(NoopEffect),
-        None,
-    )
-}
-
-struct NoopEffect;
-impl effects::Effect for NoopEffect {
-    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
 #[cfg(test)]
 mod taper_tests {
@@ -375,7 +335,7 @@ mod taper_tests {
 
     #[test]
     fn tapered_knobs_match_the_panel() {
-        let slot = probe_slot(probe_controls());
+        let slot = probe_effect_slot("Gate", probe_controls());
         crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
             crate::BUNDLED_GATE_ID,
             false,
@@ -388,7 +348,7 @@ mod taper_tests {
 
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
-        let slot = probe_slot(probe_controls());
+        let slot = probe_effect_slot("Gate", probe_controls());
         let ctx = egui::Context::default();
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

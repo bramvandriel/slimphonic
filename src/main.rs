@@ -2170,15 +2170,6 @@ mod last_touched_parameter_tests {
     use super::*;
     use crate::parameters::{self, ParameterId, ParameterOwner};
 
-    /// Enough to build an `EffectSlot` without a real plugin.
-    struct NoopEffect;
-    impl effects::Effect for NoopEffect {
-        fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
-    }
-
     fn control(name: &str) -> effects::EffectControl {
         effects::EffectControl::new(
             name.to_string(),
@@ -2209,7 +2200,7 @@ mod last_touched_parameter_tests {
                 index: 0,
             },
             vec![effect_control.clone()],
-            Box::new(NoopEffect),
+            Box::new(crate::effects::NoopEffect),
             None,
         );
         track.track.effects.edit(|slots| slots.push(slot));
@@ -2300,7 +2291,7 @@ mod last_touched_parameter_tests {
                 index: 0,
             },
             vec![master_control.clone()],
-            Box::new(NoopEffect),
+            Box::new(crate::effects::NoopEffect),
             None,
         );
         let slot_id = slot.id;

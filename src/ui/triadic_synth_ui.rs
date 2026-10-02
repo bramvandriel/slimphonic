@@ -18,6 +18,7 @@ use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
+use super::panel_probe::{measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
     pan_knob_control_ui, pane_heading, pane_heading_width, percent_of_control, push_to_floor,
@@ -897,10 +898,6 @@ fn draw_save_popup(
     ui.memory_mut(|m| m.data.insert_temp(open_id, open));
 }
 
-/// A small pad on the measured size: egui's float slack could otherwise
-/// leave the window a fraction short and trigger scrollbars.
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
-
 /// The panel's non-linear knobs outside the amp envelope (which follows
 /// `widgets::adsr_cluster_format`), by param name, for
 /// `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_panel`
@@ -920,16 +917,10 @@ pub(crate) fn measure_panel_size(
     track: &Arc<crate::audio::TrackHandle>,
 ) -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
+    measure_once(&MEASURED, |ui| {
         let mut test_note_held = false;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_triadic_synth_panel(ui, handle, track, &mut test_note_held);
-            });
-        });
-        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        draw_triadic_synth_panel(ui, handle, track, &mut test_note_held)
+            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 

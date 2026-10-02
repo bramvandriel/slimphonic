@@ -1939,15 +1939,6 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
     assert_eq!(*messages.last().unwrap(), Stop);
 }
 
-/// A no-op `Effect` so an `EffectSlot` can be built.
-struct NoopEffect;
-impl crate::effects::Effect for NoopEffect {
-    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
 /// Automation targeting a hosted plugin's parameter (an effect-chain
 /// slot here) must write into its control.
 #[test]
@@ -1967,7 +1958,7 @@ fn plugin_param_automation_writes_into_the_targeted_effect_control() {
             index: 0,
         },
         vec![control.clone()],
-        Box::new(NoopEffect),
+        Box::new(crate::effects::NoopEffect),
         None,
     );
     let slot_id = slot.id;
@@ -2058,7 +2049,7 @@ fn automation_sums_in_knob_travel_and_follows_a_log_taper() {
             index: 0,
         },
         vec![cutoff.clone(), amount.clone()],
-        Box::new(NoopEffect),
+        Box::new(crate::effects::NoopEffect),
         None,
     );
     let slot_id = slot.id;

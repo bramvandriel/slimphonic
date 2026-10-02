@@ -14,6 +14,9 @@ use super::automation_ui::{
     edit_curve_points, paint_curve, segment_screen_points, CurveEditRules, CurveMapping,
     EndPointTimes,
 };
+use super::panel_probe::{
+    measure_once, probe_controls_from, probe_effect_slot, probe_frame, MEASURED_SIZE_SAFETY_MARGIN,
+};
 use super::widgets::{
     gain_reduction_meter, knob_control_ui, pill_button_sized, pill_width_for, titled_pane,
     waveform_peaks_ui, KnobFormat, KnobSize, PILL_HEIGHT, PILL_SPACING,
@@ -152,20 +155,17 @@ fn pane_layout() -> &'static PaneLayout {
     static LAYOUT: std::sync::OnceLock<PaneLayout> = std::sync::OnceLock::new();
     LAYOUT.get_or_init(|| {
         let controls = probe_controls();
-        let ctx = egui::Context::default();
-        let mut rects = [egui::Rect::NOTHING; 3];
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-                ui.horizontal(|ui| {
-                    let natural = PaneSize::default();
-                    rects = [
-                        draw_trigger_pane(ui, &controls, 0, natural),
-                        draw_rate_pane(ui, &controls, natural),
-                        draw_output_pane(ui, &controls, 0, natural),
-                    ];
-                });
-            });
+        let rects = probe_frame(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.horizontal(|ui| {
+                let natural = PaneSize::default();
+                [
+                    draw_trigger_pane(ui, &controls, 0, natural),
+                    draw_rate_pane(ui, &controls, natural),
+                    draw_output_pane(ui, &controls, 0, natural),
+                ]
+            })
+            .inner
         });
         PaneLayout {
             widths: rects.map(|r| r.width().ceil()),
@@ -180,23 +180,15 @@ fn pane_layout() -> &'static PaneLayout {
 /// (`StyleGuideAndTips.md` section 1).
 fn controls_row_width() -> f32 {
     static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *WIDTH.get_or_init(|| {
+    measure_once(&WIDTH, |ui| {
         let controls = probe_controls();
-        let ctx = egui::Context::default();
-        let mut width = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-                width = ui
-                    .horizontal(|ui| {
-                        draw_controls_row(ui, &controls, 0);
-                    })
-                    .response
-                    .rect
-                    .width();
-            });
-        });
-        width
+        ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+        ui.horizontal(|ui| {
+            draw_controls_row(ui, &controls, 0);
+        })
+        .response
+        .rect
+        .width()
     })
 }
 
@@ -753,16 +745,9 @@ fn draw_output_pane(
 /// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
-        let slot = probe_slot(probe_controls());
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_panel(ui, &slot);
-            });
-        });
-        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    measure_once(&MEASURED, |ui| {
+        let slot = probe_effect_slot("Wummsgeber", probe_controls());
+        draw_panel(ui, &slot) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -803,43 +788,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         specs.push((format!("Shape Point {n} Level"), 0.0, 100.0, level));
         specs.push((format!("Shape Point {n} Tension"), -1.0, 1.0, tension));
     }
-    specs
-        .into_iter()
-        .map(|(name, min, max, default)| {
-            effects::EffectControl::new(
-                name,
-                Arc::new(crate::atomic_value::AtomicF32::new(default)),
-                min,
-                max,
-                default,
-            )
-        })
-        .collect()
+    probe_controls_from(specs)
 }
-
-/// A throwaway `EffectSlot` so the probe can call the real `draw_panel`.
-fn probe_slot(controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new(
-        "Wummsgeber".to_string(),
-        effects::EffectSource::Ladspa {
-            path: std::path::PathBuf::new(),
-            index: 0,
-        },
-        controls,
-        Box::new(NoopEffect),
-        None,
-    )
-}
-
-struct NoopEffect;
-impl effects::Effect for NoopEffect {
-    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
 #[cfg(test)]
 mod cycle_waveform_tests {
@@ -1041,7 +991,7 @@ mod pane_layout_tests {
 
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
-        let slot = probe_slot(probe_controls());
+        let slot = probe_effect_slot("Wummsgeber", probe_controls());
         let ctx = egui::Context::default();
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

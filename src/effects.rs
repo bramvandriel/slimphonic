@@ -165,6 +165,17 @@ pub trait Effect: Send {
     }
 }
 
+/// An `Effect` that does nothing: what a panel probe or a test builds an
+/// `EffectSlot` around when no real plugin is needed.
+pub(crate) struct NoopEffect;
+
+impl Effect for NoopEffect {
+    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 /// A control's range, default and knob taper, shared by every clone of
 /// the control so a change (a LADSPA port scaled by the sample rate,
 /// after a rate change) reaches every panel and the automation pass at

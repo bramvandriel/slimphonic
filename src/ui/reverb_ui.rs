@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
     label_knob_row, label_knob_row_width, pane_horizontal_margins, titled_pane,
     titled_pane_inner_width, KnobFormat, KnobSize,
@@ -327,7 +328,7 @@ fn draw_output_pane(
 /// One control per name this panel looks up, with the plugin's ranges;
 /// the fixture for `measure_panel_size` and the tests.
 fn probe_controls() -> Vec<effects::EffectControl> {
-    [
+    probe_controls_from([
         ("Predelay", 0.0, 200.0, 20.0),
         ("Size", 0.3, 3.0, 1.0),
         ("Decay", 0.2, 30.0, 2.5),
@@ -343,36 +344,16 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Duck Amount", 0.0, 40.0, 0.0),
         ("Duck Attack", 0.5, 200.0, 5.0),
         ("Duck Release", 20.0, 3000.0, 300.0),
-    ]
-    .into_iter()
-    .map(|(name, min, max, default)| {
-        effects::EffectControl::new(
-            name.to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(default)),
-            min,
-            max,
-            default,
-        )
-    })
-    .collect()
+    ])
 }
-
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
 
 /// This panel's real content size, headless-probed once and cached
 /// (`+4px` margin); the caller adds `2.0 * CENTRAL_PANEL_MARGIN`.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
-        let controls = probe_controls();
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_panel_contents(ui, &controls, 1);
-            });
-        });
-        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    measure_once(&MEASURED, |ui| {
+        draw_panel_contents(ui, &probe_controls(), 1)
+            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
