@@ -1373,9 +1373,8 @@ fn draw_lane_contents(
     // sample clip's stored overview uses.
     if let Some(take) = row.active_takes.get(&track.id) {
         let frames = take.writer.frames_written();
-        let length_beats = (take_writer::frames_to_beats(frames, take.sample_rate, row.tempo_bpm)
-            - take.trim_start_beats)
-            .max(0.02);
+        let length_beats =
+            take_writer::frames_to_beats(frames, take.sample_rate, row.tempo_bpm).max(0.02);
         let x0 = row.view.beat_to_x(lane_rect, take.start_beat);
         let x1 = row
             .view
@@ -1398,9 +1397,9 @@ fn draw_lane_contents(
                 lane_rect,
                 rect,
                 take.start_beat,
-                take.trim_start_beats,
-                take.trim_start_beats,
-                take.trim_start_beats + length_beats,
+                0.0,
+                0.0,
+                length_beats,
                 60.0 / row.tempo_bpm.max(1.0),
                 buckets,
                 take.writer.buckets_per_second(),

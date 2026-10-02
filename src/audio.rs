@@ -1,10 +1,11 @@
 use crate::atomic_value::AtomicF32;
 use crate::audio_backend::{
-    AudioBackend, AudioStream, DuplexBlock, FrameClock, InputDelivery, Process, StreamCallbacks,
-    StreamEvents, StreamFormat, StreamRequest,
+    AudioBackend, AudioStream, DuplexBlock, FrameClock, FrameTiming, InputDelivery, Process,
+    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
 };
 use crate::lock::{AudioMutex, LockIgnorePoison};
 use crate::published::Published;
+use crate::take_timing::{TransportStampCell, TransportStamps};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -145,6 +146,17 @@ pub(crate) struct EngineShared {
     /// is the callback's heartbeat: the GUI watchdog rebuilds the stream
     /// if it stops moving (an unrecovered ALSA underrun, observed live).
     frame_clock: Arc<FrameClock>,
+    /// When the output's frames are heard on the wall clock, observed once
+    /// per backend block (see `FrameTiming`); takes map it onto each
+    /// capture device's frames (`take_timing`).
+    output_timing: FrameTiming,
+    /// The song position each block renders and where playback last
+    /// started and stopped, in output frames, for frame-exact take starts
+    /// and stops (`take_timing`). Written by the callback only.
+    transport_stamps: TransportStampCell,
+    /// `transport_stamps`' play-start count when the GUI last started the
+    /// transport: the start a take armed with it waits for.
+    play_request_base: AtomicU64,
     dropouts: DropoutCounters,
     /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
     /// instrument to be reset; the callback resets each track whose
@@ -202,6 +214,9 @@ impl EngineShared {
             midi_automation: Published::new(Vec::new()),
             pending_seek: AtomicU64::new(NO_SEEK),
             frame_clock: Arc::new(FrameClock::default()),
+            output_timing: FrameTiming::default(),
+            transport_stamps: TransportStampCell::default(),
+            play_request_base: AtomicU64::new(0),
             dropouts: DropoutCounters::default(),
             reset_generation: AtomicU64::new(0),
             preview: PreviewPlayer::new(),
@@ -274,9 +289,27 @@ impl AudioEngine {
     }
 
     /// The engine's block/frame clock (see `EngineShared::frame_clock`).
-    #[allow(dead_code)] // frame-stamped take timing reads it next.
+    #[cfg(test)]
     pub fn frame_clock(&self) -> &Arc<FrameClock> {
         &self.shared.frame_clock
+    }
+
+    /// The callback's latest transport stamps (see `take_timing`).
+    pub(crate) fn transport_stamps(&self) -> TransportStamps {
+        self.shared.transport_stamps.read()
+    }
+
+    /// When output frame 0 was heard, on `live_events::now_ns`'s clock;
+    /// `None` before the first block.
+    pub(crate) fn output_frame0_ns(&self) -> Option<i64> {
+        self.shared.output_timing.frame0_ns()
+    }
+
+    /// The play-start count before the GUI's latest transport start: a
+    /// take armed with that start begins at the next one
+    /// (`take_timing::StartAnchor::PlayStart`).
+    pub(crate) fn play_request_base(&self) -> u64 {
+        self.shared.play_request_base.load(Ordering::Acquire)
     }
 
     /// See `PreviewPlayer::play`.
@@ -465,6 +498,13 @@ impl AudioEngine {
     }
 
     pub fn set_playing(&self, playing: bool) {
+        if playing && !self.shared.playing.load(Ordering::Relaxed) {
+            // Before the flag: the callback can't count this start yet.
+            let starts = self.shared.transport_stamps.read().play_starts;
+            self.shared
+                .play_request_base
+                .store(starts, Ordering::Release);
+        }
         self.shared.playing.store(playing, Ordering::Relaxed);
     }
 
@@ -731,6 +771,12 @@ impl Process for EngineProcess {
             consecutive_panics,
         } = self;
         let (out_channels, sample_rate) = (block.out_channels, block.sample_rate);
+        shared.output_timing.observe(
+            block.first_frame,
+            block.callback_ns.saturating_add(block.output_latency_ns) as i64,
+            sample_rate,
+        );
+        scratch.next_out_frame = block.first_frame;
         // When this callback's first frame is heard, for MIDI clock out.
         scratch.clock_out.begin_callback(
             crate::live_events::now_ns(),
@@ -919,6 +965,9 @@ struct CallbackScratch {
     metronome: Metronome,
     /// "Send MIDI clock" state (see `midi_sync::clock_out`).
     clock_out: crate::midi_sync::clock_out::ClockOutScratch,
+    /// The output frame (`FrameClock`) of the next `mix_callback` block:
+    /// set per backend block, advanced per rendered block.
+    next_out_frame: u64,
 }
 
 impl CallbackScratch {
@@ -941,6 +990,7 @@ impl CallbackScratch {
                 .collect(),
             metronome: Metronome::new(),
             clock_out: Default::default(),
+            next_out_frame: 0,
         }
     }
 }
@@ -1164,6 +1214,13 @@ fn mix_callback(
 
     let frame_count = output.len() / out_channels;
     let clock = begin_block(shared, &mut scratch.routing, sample_rate, frame_count);
+    shared.transport_stamps.publish_block(
+        scratch.next_out_frame,
+        frame_count as u64,
+        clock.effective_base,
+        clock.is_playing,
+    );
+    scratch.next_out_frame += frame_count as u64;
     scratch.clock_out.process_block(
         shared.midi_clock_out_enabled.load(Ordering::Relaxed),
         &crate::midi_sync::clock_out::ClockBlock {

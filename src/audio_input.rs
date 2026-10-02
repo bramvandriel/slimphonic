@@ -5,10 +5,11 @@
 //!
 //! This is the backend-agnostic half of a backend whose inputs arrive
 //! through per-device captures (`audio_backend::InputDelivery::
-//! PerDeviceCapture`): the [`AudioInputBackend`]/[`InputCapture`] traits
-//! and `CaptureCore`, the rings and counters every capture shares. The
-//! implementations live with their backend, today
-//! `audio_backend::cpal_pulse::PulseInputBackend` (libpulse).
+//! PerDeviceCapture`): the [`AudioInputBackend`]/[`InputCapture`] traits,
+//! `DeviceRegistry`/`CaptureDevice` (one capture per device, fanned out
+//! to a tap per bound track) and `CaptureCore`, each tap's rings,
+//! counters and take window. The backends live with their output,
+//! today `audio_backend::cpal_pulse::PulseInputBackend` (libpulse).
 //!
 //! A capture thread runs independently of `audio::mix_callback` (it
 //! blocks on its API's read), so it must never be the audio callback
@@ -208,8 +209,23 @@ impl InputLosses {
     }
 }
 
+/// Where a capture's frames sit in time, for frame-stamped takes
+/// (`take_timing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputClock {
+    /// Which device: captures with one id cut their frames from the same
+    /// stream, so one frame index means one instant on all of them.
+    pub device: usize,
+    /// When the device captured its input frame 0, on `live_events::
+    /// now_ns`'s clock; `None` before its first block.
+    pub frame0_ns: Option<i64>,
+    /// Frames the device captured so far.
+    pub frames_captured: u64,
+}
+
 /// A live, connected input: the audio thread's own view (rings, meter,
-/// losses) plus the recording control `take_writer.rs` drives.
+/// losses) plus the take window `app_inputs` drives and `take_writer.rs`
+/// drains.
 /// `Send + Sync`: shared behind `Arc` in `TrackHandle::input`.
 pub trait InputCapture: Send + Sync {
     /// Consumer (audio thread): pops up to `out.len() / 2` frames of
@@ -223,15 +239,22 @@ pub trait InputCapture: Send + Sync {
     /// Consumer side too: drops whatever the take ring still holds. Only
     /// while no take writer drains it (right before a take starts).
     fn clear_take(&self);
-    /// Starts (`true`) or stops (`false`) feeding the take ring; the
-    /// monitor ring always runs regardless. Idempotent.
-    fn set_recording(&self, recording: bool);
+    /// GUI: starts a take at `start_frame` on the capture's device clock
+    /// (`clock`), the window open-ended until `end_take`; frames before
+    /// it never reach the take ring, frames from it on do, even ones
+    /// already captured. Only while no take writer drains the ring.
+    fn begin_take(&self, start_frame: u64);
+    /// GUI: ends the running take before `stop_frame` (one past its last
+    /// frame); a frame at or before what was already cut ends it at once.
+    fn end_take(&self, stop_frame: u64);
+    /// Whether the latest take's whole window has reached the take ring,
+    /// so its writer can finish once the ring is empty.
+    fn take_complete(&self) -> bool;
+    /// Where this capture's frames sit in time (see [`InputClock`]).
+    fn clock(&self) -> InputClock;
     /// Instantaneous input peak (0..~a few, unclamped) for the input
     /// knob's VU disc.
     fn peak(&self) -> f32;
-    /// Capture latency, in frames at `sample_rate`, for take placement
-    /// math.
-    fn latency_frames(&self) -> u32;
     /// The rate this capture delivers, fixed when it was opened: a take's
     /// WAV header and length use it, and a capture at another rate than
     /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).
@@ -255,7 +278,10 @@ pub trait AudioInputBackend: Send + Sync {
 }
 
 mod capture_core;
-pub(crate) use capture_core::{CaptureCore, ProducerState};
+mod device_capture;
+#[cfg(test)]
+pub(crate) use device_capture::CaptureDevice;
+pub(crate) use device_capture::{DeviceProducer, DeviceRegistry};
 
 #[cfg(test)]
 mod tests {

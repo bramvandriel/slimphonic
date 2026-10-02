@@ -1,14 +1,21 @@
-//! `CaptureCore`: the backend-agnostic half of a live input -- the two
-//! rings `mix_callback` (monitor) and `take_writer.rs` (take) drain, the
-//! readouts, and the loss counters -- plus `produce`, which turns one
-//! captured block into ring pushes. A backend's capture thread reads
-//! blocks and hands each to `produce` (`audio_backend/cpal_pulse/
-//! pulse_input.rs`); tests do the same with scripted blocks, so overflows
-//! and stalls are tested without a sound server.
+//! `CaptureCore`: one track's tap on a capture device -- the two rings
+//! `mix_callback` (monitor) and `take_writer.rs` (take) drain, the
+//! readouts, the loss counters and the take window -- plus the producer
+//! side its device's capture thread runs for it (`device_capture.rs`):
+//! `produce_monitor` per captured block, `produce_take` from the device's
+//! [`History`]. Tests drive the same code with scripted blocks, so
+//! overflows, stalls and take windows are tested without a sound server.
+//!
+//! A take is a window of the device's input frames, `[start, stop)`
+//! (`take_timing` works out both). Every tap on one device cuts its
+//! window from the same frames, so takes with one window are
+//! sample-identical in timing. The start may lie a little in the past
+//! (the GUI resolved it late): the history still holds it.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
-use super::{InputCapture, InputChannels, InputLosses};
+use super::{InputChannels, InputLosses};
 use crate::atomic_value::AtomicF32;
 
 /// Monitor ring headroom, in seconds of stereo audio, ahead of whatever
@@ -24,9 +31,62 @@ const TAKE_RING_SECONDS: usize = 20;
 /// capture ran before `TrackHandle::set_input` landed) would otherwise
 /// monitor seconds behind the input, forever.
 pub(super) const MONITOR_MAX_BACKLOG_FRAMES: usize = 2048;
+/// Frames `produce_take` copies per ring push.
+const TAKE_CHUNK_FRAMES: usize = 1024;
+/// "No take window" for `take_start`/`take_stop`.
+const NO_FRAME: u64 = u64::MAX;
 
-/// See the module doc. Shared behind an `Arc` by the capture thread
-/// (producer) and the capture's owner; never holds a lock.
+/// A capture device's recent input frames, all channels interleaved, so a
+/// take can start on a frame already captured. Owned by the device's
+/// capture thread; allocated once.
+pub(crate) struct History {
+    samples: Vec<f32>,
+    channels: usize,
+    capacity_frames: usize,
+    /// Frames appended so far: the index after the newest.
+    end: u64,
+}
+
+impl History {
+    pub(crate) fn new(channels: usize, capacity_frames: usize) -> Self {
+        let channels = channels.max(1);
+        let capacity_frames = capacity_frames.max(1);
+        Self {
+            samples: vec![0.0; channels * capacity_frames],
+            channels,
+            capacity_frames,
+            end: 0,
+        }
+    }
+
+    /// Appends whole frames, overwriting the oldest.
+    pub(crate) fn append(&mut self, raw: &[f32]) {
+        for frame in raw.chunks_exact(self.channels) {
+            let at = (self.end % self.capacity_frames as u64) as usize * self.channels;
+            self.samples[at..at + self.channels].copy_from_slice(frame);
+            self.end += 1;
+        }
+    }
+
+    /// The index after the newest frame.
+    pub(crate) fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// The oldest frame still held.
+    pub(crate) fn oldest(&self) -> u64 {
+        self.end.saturating_sub(self.capacity_frames as u64)
+    }
+
+    /// Frame `index`, which must lie in `oldest()..end()`.
+    fn frame(&self, index: u64) -> &[f32] {
+        let at = (index % self.capacity_frames as u64) as usize * self.channels;
+        &self.samples[at..at + self.channels]
+    }
+}
+
+/// See the module doc. Shared behind an `Arc` by the device's capture
+/// thread (producer) and the track's tap (consumers); never holds a lock.
 pub(crate) struct CaptureCore {
     pick: InputChannels,
     /// The rate captured blocks arrive at.
@@ -34,10 +94,8 @@ pub(crate) struct CaptureCore {
     pub(super) monitor: rt_handoff::SpscRing,
     pub(super) take: rt_handoff::SpscRing,
     peak: AtomicF32,
-    latency_frames: AtomicU32,
-    recording: AtomicBool,
-    pub(crate) stop: AtomicBool,
-    pub(crate) alive: AtomicBool,
+    /// The device's: false once its capture thread ended.
+    alive: Arc<AtomicBool>,
     /// Whether the audio thread is draining the monitor ring: set by a
     /// full pop, cleared while the track is muted. Monitor losses only
     /// count while it's set, so connecting, unmuting or a track the
@@ -47,14 +105,29 @@ pub(crate) struct CaptureCore {
     take_loss_blocks: AtomicU64,
     monitor_overflows: AtomicU64,
     monitor_starved: AtomicU64,
+    /// The take window, written by `begin_take`/`end_take`: `take_gen`
+    /// counts takes (0 = none yet), bumped after `take_start` is set.
+    take_start: AtomicU64,
+    take_stop: AtomicU64,
+    take_gen: AtomicU64,
+    /// The take generation the producer finished: every frame of the
+    /// window is in the take ring.
+    take_done_gen: AtomicU64,
+    /// Producer-only (atomics just for `Sync`): the generation it is
+    /// cutting, the next frame to copy, and frames of silence owed for
+    /// audio that didn't fit the ring.
+    take_seen_gen: AtomicU64,
+    take_next: AtomicU64,
+    take_owed: AtomicU64,
 }
 
 impl CaptureCore {
-    pub(crate) fn new(pick: InputChannels, sample_rate: u32) -> Self {
+    pub(crate) fn new(pick: InputChannels, sample_rate: u32, alive: Arc<AtomicBool>) -> Self {
         let rate = sample_rate.max(1) as usize;
         Self::with_ring_samples(
             pick,
             sample_rate,
+            alive,
             rate * MONITOR_RING_SECONDS * 2,
             rate * TAKE_RING_SECONDS * pick.count() as usize,
         )
@@ -65,6 +138,7 @@ impl CaptureCore {
     pub(crate) fn with_ring_samples(
         pick: InputChannels,
         sample_rate: u32,
+        alive: Arc<AtomicBool>,
         monitor_samples: usize,
         take_samples: usize,
     ) -> Self {
@@ -74,105 +148,195 @@ impl CaptureCore {
             monitor: rt_handoff::SpscRing::new(monitor_samples),
             take: rt_handoff::SpscRing::new(take_samples),
             peak: AtomicF32::new(0.0),
-            latency_frames: AtomicU32::new(0),
-            recording: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            alive: AtomicBool::new(true),
+            alive,
             monitor_primed: AtomicBool::new(false),
             take_lost_frames: AtomicU64::new(0),
             take_loss_blocks: AtomicU64::new(0),
             monitor_overflows: AtomicU64::new(0),
             monitor_starved: AtomicU64::new(0),
+            take_start: AtomicU64::new(NO_FRAME),
+            take_stop: AtomicU64::new(NO_FRAME),
+            take_gen: AtomicU64::new(0),
+            take_done_gen: AtomicU64::new(0),
+            take_seen_gen: AtomicU64::new(0),
+            take_next: AtomicU64::new(0),
+            take_owed: AtomicU64::new(0),
         }
-    }
-
-    pub(crate) fn pick(&self) -> InputChannels {
-        self.pick
-    }
-
-    pub(crate) fn set_latency_frames(&self, frames: u32) {
-        self.latency_frames.store(frames, Ordering::Relaxed);
     }
 
     /// Producer (the capture thread): one captured block, `raw` holding
-    /// `source_channels` interleaved channels, into the monitor ring and,
-    /// while recording, the take ring. Take audio that doesn't fit is
-    /// owed as silence and written as soon as the ring has room, ahead of
-    /// anything captured later, so a stalled writer leaves a gap of
-    /// silence in the take instead of shortening it (every later sound
-    /// keeps its time). Allocation-free: `state` holds every buffer.
-    pub(crate) fn produce(&self, raw: &[f32], source_channels: usize, state: &mut ProducerState) {
-        let source_channels = source_channels.max(1);
-        let recording = self.recording.load(Ordering::Relaxed);
-        if recording && !state.was_recording {
-            // A new take owes nothing for the last one's losses.
-            state.owed_frames = 0;
-        }
-        state.was_recording = recording;
-
-        state.monitor_buf.clear();
-        state.take_buf.clear();
+    /// `source_channels` interleaved channels, into the monitor ring and
+    /// the peak readout. Allocation-free: `buf` has room for the block.
+    pub(crate) fn produce_monitor(&self, raw: &[f32], source_channels: usize, buf: &mut Vec<f32>) {
+        buf.clear();
         let mut peak = 0.0f32;
-        for frame in raw.chunks_exact(source_channels) {
+        for frame in raw.chunks_exact(source_channels.max(1)) {
             let (l, r) = pick_frame(frame, self.pick);
             peak = peak.max(l.abs()).max(r.abs());
-            state.monitor_buf.push(l);
-            state.monitor_buf.push(r);
-            if recording {
-                match self.pick {
-                    InputChannels::Mono(_) => state.take_buf.push(l),
-                    InputChannels::Stereo(_, _) => {
-                        state.take_buf.push(l);
-                        state.take_buf.push(r);
-                    }
-                }
-            }
+            buf.push(l);
+            buf.push(r);
         }
         self.peak.set(peak);
-        let monitor_frames = state.monitor_buf.len() / 2;
-        if push_whole_frames(&self.monitor, &state.monitor_buf, 2) < monitor_frames
+        if push_whole_frames(&self.monitor, buf, 2) < buf.len() / 2
             && self.monitor_primed.load(Ordering::Relaxed)
         {
             self.monitor_overflows.fetch_add(1, Ordering::Relaxed);
         }
-        if recording {
-            let lost = feed_take(
+    }
+
+    /// Producer: copies the take window's frames that `history` now holds
+    /// into the take ring, in the pick's channel count. Take audio that
+    /// doesn't fit is owed as silence and written as soon as the ring has
+    /// room, ahead of anything captured later, so a stalled writer leaves
+    /// a gap of silence in the take instead of shortening it (every later
+    /// sound keeps its time); window frames already gone from the history
+    /// are owed the same way. Allocation-free.
+    pub(crate) fn produce_take(&self, history: &History, scratch: &mut TakeScratch) {
+        let gen = self.take_gen.load(Ordering::Acquire);
+        if gen == 0 || self.take_done_gen.load(Ordering::Relaxed) == gen {
+            return;
+        }
+        if self.take_seen_gen.load(Ordering::Relaxed) != gen {
+            // A new take owes nothing for the last one's losses.
+            self.take_seen_gen.store(gen, Ordering::Relaxed);
+            self.take_next
+                .store(self.take_start.load(Ordering::Relaxed), Ordering::Relaxed);
+            self.take_owed.store(0, Ordering::Relaxed);
+        }
+        let stop = self.take_stop.load(Ordering::Acquire);
+        let channels = self.pick.count() as usize;
+        let mut next = self.take_next.load(Ordering::Relaxed);
+        let mut owed = self.take_owed.load(Ordering::Relaxed);
+        let target = stop.min(history.end());
+        let mut lost = 0;
+        if next < target && next < history.oldest() {
+            let gap = history.oldest().min(target) - next;
+            owed += gap;
+            lost += gap;
+            next += gap;
+        }
+        lost += feed_take(&self.take, &[], channels, &scratch.zeros, &mut owed);
+        while next < target {
+            let frames = (target - next).min(TAKE_CHUNK_FRAMES as u64);
+            scratch.take_buf.clear();
+            for index in next..next + frames {
+                let (l, r) = pick_frame(history.frame(index), self.pick);
+                scratch.take_buf.push(l);
+                if channels == 2 {
+                    scratch.take_buf.push(r);
+                }
+            }
+            lost += feed_take(
                 &self.take,
-                &state.take_buf,
-                self.pick.count() as usize,
-                &state.zeros,
-                &mut state.owed_frames,
+                &scratch.take_buf,
+                channels,
+                &scratch.zeros,
+                &mut owed,
             );
-            if lost > 0 {
-                self.take_lost_frames.fetch_add(lost, Ordering::Relaxed);
-                self.take_loss_blocks.fetch_add(1, Ordering::Relaxed);
+            next += frames;
+        }
+        self.take_next.store(next, Ordering::Relaxed);
+        self.take_owed.store(owed, Ordering::Relaxed);
+        if lost > 0 {
+            self.take_lost_frames.fetch_add(lost, Ordering::Relaxed);
+            self.take_loss_blocks.fetch_add(1, Ordering::Relaxed);
+        }
+        if next >= stop && owed == 0 {
+            self.take_done_gen.store(gen, Ordering::Release);
+        }
+    }
+
+    /// GUI: starts a take at device frame `start_frame`, open-ended. Only
+    /// while no take writer drains the ring (see `InputCapture::begin_take`).
+    pub(crate) fn begin_take(&self, start_frame: u64) {
+        self.take_stop.store(NO_FRAME, Ordering::Relaxed);
+        self.take_start.store(start_frame, Ordering::Relaxed);
+        self.take_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// GUI: ends the running take before device frame `stop_frame`.
+    pub(crate) fn end_take(&self, stop_frame: u64) {
+        self.take_stop.store(stop_frame, Ordering::Release);
+    }
+
+    /// Whether every frame of the latest take's window is in the ring.
+    pub(crate) fn take_complete(&self) -> bool {
+        let gen = self.take_gen.load(Ordering::Acquire);
+        gen != 0 && self.take_done_gen.load(Ordering::Acquire) == gen
+    }
+
+    /// The monitor pop, with the backlog cap: whatever queued beyond
+    /// `MONITOR_MAX_BACKLOG_FRAMES` plus this block is dropped first, so
+    /// the monitor stays close behind the input however long the
+    /// consumer was away. A skip or a short pop counts once the monitor
+    /// runs (`monitor_primed`). Wait-free, like the pop itself.
+    pub(crate) fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
+        let wanted = out.len() / 2;
+        let primed = self.monitor_primed.load(Ordering::Relaxed);
+        let max_queued = MONITOR_MAX_BACKLOG_FRAMES * 2 + wanted * 2;
+        let queued = self.monitor.queued();
+        if queued > max_queued {
+            self.monitor.discard(queued - max_queued);
+            if primed {
+                self.monitor_overflows.fetch_add(1, Ordering::Relaxed);
             }
         }
+        let popped = self.monitor.pop(&mut out[..wanted * 2]) / 2;
+        if popped == wanted {
+            self.monitor_primed.store(true, Ordering::Relaxed);
+        } else if primed && self.alive.load(Ordering::Relaxed) {
+            self.monitor_starved.fetch_add(1, Ordering::Relaxed);
+        }
+        popped
+    }
+
+    pub(crate) fn discard_monitor(&self) {
+        self.monitor.discard(self.monitor.queued());
+        self.monitor_primed.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn pop_take(&self, out: &mut [f32]) -> usize {
+        self.take.pop(out)
+    }
+
+    pub(crate) fn clear_take(&self) {
+        self.take.discard(self.take.queued());
+    }
+
+    pub(crate) fn peak(&self) -> f32 {
+        self.peak.get()
+    }
+
+    pub(crate) fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub(crate) fn losses(&self) -> InputLosses {
+        InputLosses {
+            take_lost_frames: self.take_lost_frames.load(Ordering::Relaxed),
+            take_loss_blocks: self.take_loss_blocks.load(Ordering::Relaxed),
+            monitor_overflows: self.monitor_overflows.load(Ordering::Relaxed),
+            monitor_starved: self.monitor_starved.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
     }
 }
 
-/// The capture thread's own buffers and silence debt, preallocated for
-/// one block of up to `block_frames` frames.
-pub(crate) struct ProducerState {
-    monitor_buf: Vec<f32>,
+/// The capture thread's take buffers, shared by all of a device's taps:
+/// one chunk in up to two channels, and a chunk of silence.
+pub(crate) struct TakeScratch {
     take_buf: Vec<f32>,
-    /// A block of silence in the take's channel count, pushed for owed
-    /// frames.
     zeros: Vec<f32>,
-    /// Take frames lost to a full ring and not yet written as silence.
-    owed_frames: u64,
-    was_recording: bool,
 }
 
-impl ProducerState {
-    pub(crate) fn new(pick: InputChannels, block_frames: usize) -> Self {
-        let take_channels = pick.count() as usize;
+impl Default for TakeScratch {
+    fn default() -> Self {
         Self {
-            monitor_buf: Vec::with_capacity(block_frames * 2),
-            take_buf: Vec::with_capacity(block_frames * take_channels),
-            zeros: vec![0.0; block_frames.max(1) * take_channels],
-            owed_frames: 0,
-            was_recording: false,
+            take_buf: Vec::with_capacity(TAKE_CHUNK_FRAMES * 2),
+            zeros: vec![0.0; TAKE_CHUNK_FRAMES * 2],
         }
     }
 }
@@ -206,8 +370,8 @@ fn push_whole_frames(ring: &rt_handoff::SpscRing, samples: &[f32], channels: usi
     ring.push(&samples[..frames * channels]) / channels
 }
 
-/// The take side of `CaptureCore::produce`: first pays `owed` frames of
-/// silence from `zeros`, then pushes `block` -- or, while silence is
+/// The take side of `CaptureCore::produce_take`: first pays `owed` frames
+/// of silence from `zeros`, then pushes `block` -- or, while silence is
 /// still owed or the ring is full, adds what doesn't fit to the debt.
 /// Returns the frames of `block` lost (to be replaced by silence).
 pub(super) fn feed_take(
@@ -239,80 +403,15 @@ pub(super) fn feed_take(
     lost
 }
 
-impl InputCapture for CaptureCore {
-    /// The monitor pop, with the backlog cap: whatever queued beyond
-    /// `MONITOR_MAX_BACKLOG_FRAMES` plus this block is dropped first, so
-    /// the monitor stays close behind the input however long the
-    /// consumer was away. A skip or a short pop counts once the monitor
-    /// runs (`monitor_primed`). Wait-free, like the pop itself.
-    fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
-        let wanted = out.len() / 2;
-        let primed = self.monitor_primed.load(Ordering::Relaxed);
-        let max_queued = MONITOR_MAX_BACKLOG_FRAMES * 2 + wanted * 2;
-        let queued = self.monitor.queued();
-        if queued > max_queued {
-            self.monitor.discard(queued - max_queued);
-            if primed {
-                self.monitor_overflows.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        let popped = self.monitor.pop(&mut out[..wanted * 2]) / 2;
-        if popped == wanted {
-            self.monitor_primed.store(true, Ordering::Relaxed);
-        } else if primed && self.alive.load(Ordering::Relaxed) {
-            self.monitor_starved.fetch_add(1, Ordering::Relaxed);
-        }
-        popped
-    }
-
-    fn discard_monitor(&self) {
-        self.monitor.discard(self.monitor.queued());
-        self.monitor_primed.store(false, Ordering::Relaxed);
-    }
-
-    fn pop_take(&self, out: &mut [f32]) -> usize {
-        self.take.pop(out)
-    }
-
-    fn clear_take(&self) {
-        self.take.discard(self.take.queued());
-    }
-
-    fn set_recording(&self, recording: bool) {
-        self.recording.store(recording, Ordering::Relaxed);
-    }
-
-    fn peak(&self) -> f32 {
-        self.peak.get()
-    }
-
-    fn latency_frames(&self) -> u32 {
-        self.latency_frames.load(Ordering::Relaxed)
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn losses(&self) -> InputLosses {
-        InputLosses {
-            take_lost_frames: self.take_lost_frames.load(Ordering::Relaxed),
-            take_loss_blocks: self.take_loss_blocks.load(Ordering::Relaxed),
-            monitor_overflows: self.monitor_overflows.load(Ordering::Relaxed),
-            monitor_starved: self.monitor_starved.load(Ordering::Relaxed),
-        }
-    }
-
-    fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const BLOCK: usize = 480;
+
+    fn alive() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(true))
+    }
 
     /// A mono block whose samples count up from `first`, so a pop shows
     /// where in the stream it came from.
@@ -327,6 +426,30 @@ mod tests {
         out
     }
 
+    /// The device side of one tap, without a device: appends `raw` to the
+    /// history and runs both producer halves, as the capture thread does.
+    struct Producer {
+        history: History,
+        monitor_buf: Vec<f32>,
+        scratch: TakeScratch,
+    }
+
+    impl Producer {
+        fn new(history_frames: usize) -> Self {
+            Self {
+                history: History::new(1, history_frames),
+                monitor_buf: Vec::with_capacity(BLOCK * 2),
+                scratch: TakeScratch::default(),
+            }
+        }
+
+        fn produce(&mut self, core: &CaptureCore, raw: &[f32]) {
+            self.history.append(raw);
+            core.produce_monitor(raw, 1, &mut self.monitor_buf);
+            core.produce_take(&self.history, &mut self.scratch);
+        }
+    }
+
     /// A writer that stalls long enough to overflow the take ring: the
     /// take comes out exactly as long as what was captured, the lost part
     /// silent, and everything after it at its own time.
@@ -334,13 +457,13 @@ mod tests {
     fn a_stalled_writer_leaves_silence_not_a_shorter_take() {
         let pick = InputChannels::Mono(0);
         // Room for 3 blocks.
-        let core = CaptureCore::with_ring_samples(pick, 48_000, 4096, BLOCK * 3 + 1);
-        let mut state = ProducerState::new(pick, BLOCK);
-        core.set_recording(true);
+        let core = CaptureCore::with_ring_samples(pick, 48_000, alive(), 4096, BLOCK * 3 + 1);
+        let mut producer = Producer::new(BLOCK * 4);
+        core.begin_take(0);
         let mut taken = Vec::new();
         // 5 blocks while nobody drains: blocks 3 and 4 don't fit.
         for b in 0..5 {
-            core.produce(&block(b * BLOCK), 1, &mut state);
+            producer.produce(&core, &block(b * BLOCK));
         }
         assert_eq!(core.losses().take_lost_frames, (BLOCK * 2) as u64);
         assert_eq!(core.losses().take_loss_blocks, 2);
@@ -350,12 +473,12 @@ mod tests {
         let mut out = vec![0.0; BLOCK * 2];
         let n = core.take.pop(&mut out);
         taken.extend_from_slice(&out[..n]);
-        core.produce(&block(5 * BLOCK), 1, &mut state);
+        producer.produce(&core, &block(5 * BLOCK));
         assert_eq!(core.losses().take_lost_frames, (BLOCK * 3) as u64);
         // The writer catches up fully; later blocks arrive normally.
         for b in 6..9 {
             taken.extend(drain_take(&core));
-            core.produce(&block(b * BLOCK), 1, &mut state);
+            producer.produce(&core, &block(b * BLOCK));
         }
         taken.extend(drain_take(&core));
         assert_eq!(taken.len(), BLOCK * 9, "every captured frame has a place");
@@ -375,19 +498,67 @@ mod tests {
     #[test]
     fn a_new_take_owes_no_silence_for_the_last() {
         let pick = InputChannels::Mono(0);
-        let core = CaptureCore::with_ring_samples(pick, 48_000, 4096, BLOCK + 1);
-        let mut state = ProducerState::new(pick, BLOCK);
-        core.set_recording(true);
-        core.produce(&block(0), 1, &mut state);
-        core.produce(&block(BLOCK), 1, &mut state);
-        core.set_recording(false);
-        core.produce(&block(2 * BLOCK), 1, &mut state);
+        let core = CaptureCore::with_ring_samples(pick, 48_000, alive(), 4096, BLOCK + 1);
+        let mut producer = Producer::new(BLOCK * 8);
+        core.begin_take(0);
+        producer.produce(&core, &block(0));
+        producer.produce(&core, &block(BLOCK));
+        core.end_take(2 * BLOCK as u64);
+        producer.produce(&core, &block(2 * BLOCK));
+        assert!(!core.take_complete(), "silence still owed");
         core.clear_take();
-        core.set_recording(true);
-        core.produce(&block(3 * BLOCK), 1, &mut state);
+        core.begin_take(3 * BLOCK as u64);
+        producer.produce(&core, &block(3 * BLOCK));
         let taken = drain_take(&core);
         assert_eq!(taken.len(), BLOCK);
         assert_eq!(taken[0], (3 * BLOCK + 1) as f32);
+    }
+
+    /// A take window cuts exactly its frames, whether its edges fall in a
+    /// block captured long ago (from the history), mid-block, or in a
+    /// block not captured yet.
+    #[test]
+    fn a_take_window_cuts_exactly_its_frames() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+        let mut producer = Producer::new(BLOCK * 8);
+        for b in 0..3 {
+            producer.produce(&core, &block(b * BLOCK));
+        }
+        // Started on a frame captured two blocks ago, stopping mid-way
+        // through a block still to come.
+        core.begin_take(BLOCK as u64 + 7);
+        core.end_take(4 * BLOCK as u64 + 100);
+        producer.produce(&core, &block(3 * BLOCK));
+        assert!(!core.take_complete());
+        producer.produce(&core, &block(4 * BLOCK));
+        assert!(core.take_complete());
+        producer.produce(&core, &block(5 * BLOCK));
+        let taken = drain_take(&core);
+        let expected: Vec<f32> = (BLOCK + 7..4 * BLOCK + 100)
+            .map(|i| (i + 1) as f32)
+            .collect();
+        assert_eq!(taken, expected);
+    }
+
+    /// A window that starts before the history's oldest frame: the frames
+    /// already gone are silence, counted as lost, and the take keeps its
+    /// timing.
+    #[test]
+    fn a_start_older_than_the_history_is_silence_and_counted() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+        let mut producer = Producer::new(BLOCK);
+        for b in 0..3 {
+            producer.produce(&core, &block(b * BLOCK));
+        }
+        core.begin_take(BLOCK as u64);
+        core.end_take(4 * BLOCK as u64);
+        producer.produce(&core, &block(3 * BLOCK));
+        let taken = drain_take(&core);
+        assert_eq!(taken.len(), 3 * BLOCK);
+        assert!(taken[..2 * BLOCK].iter().all(|&s| s == 0.0));
+        assert_eq!(taken[2 * BLOCK], (3 * BLOCK + 1) as f32);
+        assert_eq!(core.losses().take_lost_frames, 2 * BLOCK as u64);
+        assert!(core.take_complete());
     }
 
     /// A stereo take ring with an odd number of free samples still only
@@ -405,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_monitor_pop_drops_everything_older_than_the_backlog_cap() {
-        let core = CaptureCore::new(InputChannels::Mono(0), 48_000);
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
         // Half a second nobody drained, stamped so the pop's contents show
         // where in the stream it came from.
         let stale: Vec<f32> = (0..48_000).map(|i| i as f32).collect();
@@ -421,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_monitor_pop_within_the_cap_drops_nothing() {
-        let core = CaptureCore::new(InputChannels::Mono(0), 48_000);
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
         let fresh: Vec<f32> = (0..1024).map(|i| i as f32).collect();
         core.monitor.push(&fresh);
         let mut out = vec![0.0f32; 512 * 2];
@@ -435,30 +606,30 @@ mod tests {
     #[test]
     fn monitor_losses_count_only_while_the_monitor_runs() {
         let pick = InputChannels::Mono(0);
-        let core = CaptureCore::with_ring_samples(pick, 48_000, BLOCK * 2 * 2 + 1, 16);
-        let mut state = ProducerState::new(pick, BLOCK);
+        let core = CaptureCore::with_ring_samples(pick, 48_000, alive(), BLOCK * 2 * 2 + 1, 16);
+        let mut producer = Producer::new(BLOCK);
         let mut out = vec![0.0; BLOCK * 2];
         // Connecting: nothing queued yet, not counted.
         assert_eq!(core.pop_monitor_stereo(&mut out), 0);
-        core.produce(&block(0), 1, &mut state);
+        producer.produce(&core, &block(0));
         assert_eq!(core.pop_monitor_stereo(&mut out), BLOCK);
         // Running: the input fell behind.
         assert_eq!(core.pop_monitor_stereo(&mut out), 0);
         assert_eq!(core.losses().monitor_starved, 1);
         // The consumer went away while 3 blocks came in (room for 2).
         for b in 1..4 {
-            core.produce(&block(b * BLOCK), 1, &mut state);
+            producer.produce(&core, &block(b * BLOCK));
         }
         assert_eq!(core.losses().monitor_overflows, 1);
         // Muted: drained every block and nothing counts.
         core.discard_monitor();
         for b in 4..8 {
-            core.produce(&block(b * BLOCK), 1, &mut state);
+            producer.produce(&core, &block(b * BLOCK));
             core.discard_monitor();
         }
         let before = core.losses();
         // Unmuting: the first pop may be short.
-        core.produce(&block(8 * BLOCK), 1, &mut state);
+        producer.produce(&core, &block(8 * BLOCK));
         let mut wide = vec![0.0; BLOCK * 4];
         assert_eq!(core.pop_monitor_stereo(&mut wide), BLOCK);
         assert_eq!(core.losses(), before);

@@ -115,6 +115,9 @@ impl AudioBackend for CpalPulseBackend {
             .build_output_stream(
                 &config,
                 move |output: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    // First, so the reported latency is measured from about
+                    // the same instant.
+                    let callback_ns = crate::live_events::now_ns();
                     if !priority_tid_sent {
                         let _ = tid_tx.send(current_thread_id());
                         priority_tid_sent = true;
@@ -150,6 +153,7 @@ impl AudioBackend for CpalPulseBackend {
                         output,
                         out_channels,
                         sample_rate,
+                        callback_ns,
                         latency_ns,
                         0,
                     );

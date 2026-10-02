@@ -31,8 +31,8 @@ pub mod fake;
 
 /// One block, as the backend hands it to [`Process::process`] on its
 /// real-time thread.
-// The inputs, stamps and input latency are for in-block recording and
-// frame-stamped take timing; today only the tests read them.
+// The inputs, block index and input latency are for in-block recording
+// (the JACK backend); today only the tests read them.
 #[allow(dead_code)]
 pub struct DuplexBlock<'a> {
     /// One slice per opened input channel, each `frames` long, captured
@@ -50,6 +50,9 @@ pub struct DuplexBlock<'a> {
     pub block_index: u64,
     /// The frame clock's index of this block's first output frame.
     pub first_frame: u64,
+    /// When the callback started, on `live_events::now_ns`'s clock: with
+    /// `output_latency_ns`, when this block's first frame is heard.
+    pub callback_ns: u64,
     /// From the callback's start until this block's first frame is
     /// heard, as the API reports it.
     pub output_latency_ns: u64,
@@ -120,10 +123,72 @@ impl FrameClock {
     }
 
     /// Output frames processed so far: the index the next block starts at.
-    #[allow(dead_code)] // frame-stamped take timing reads it next.
+    #[allow(dead_code)] // the tests and the fake backend read it.
     pub fn frames(&self) -> u64 {
         self.frames.load(Ordering::Acquire)
     }
+}
+
+/// Where one stream of frames (the output's, or one capture device's)
+/// sits on the wall clock (`live_events::now_ns`): the time its frame 0
+/// was heard (output) or captured (input), so frames of two streams map
+/// onto each other through it (`take_timing`). One writer (the thread
+/// that runs the stream) feeds it an observation per block; readers get
+/// the estimate. Lock-free and allocation-free.
+///
+/// Each observation is `wall - frame * 1e9 / rate`, which only moves by
+/// scheduling jitter and slow clock drift; a running average (1/16 per
+/// block) smooths the jitter. A jump past [`FrameTiming::RESET_NS`] (an
+/// xrun, a dropped capture block, a rebuilt stream at another rate) is a
+/// new timeline and replaces the estimate outright.
+#[derive(Debug)]
+pub struct FrameTiming {
+    frame0_ns: std::sync::atomic::AtomicI64,
+    valid: std::sync::atomic::AtomicBool,
+}
+
+impl Default for FrameTiming {
+    fn default() -> Self {
+        Self {
+            frame0_ns: std::sync::atomic::AtomicI64::new(0),
+            valid: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl FrameTiming {
+    /// An observation this far from the estimate starts a new one.
+    pub const RESET_NS: i64 = 5_000_000;
+
+    /// Writer, once per block: frame `frame` was heard (or captured) at
+    /// `wall_ns`.
+    pub fn observe(&self, frame: u64, wall_ns: i64, sample_rate: u32) {
+        let x = wall_ns - frames_to_ns(frame, sample_rate);
+        let estimate = if self.valid.load(Ordering::Relaxed) {
+            let current = self.frame0_ns.load(Ordering::Relaxed);
+            if (x - current).abs() > Self::RESET_NS {
+                x
+            } else {
+                current + (x - current) / 16
+            }
+        } else {
+            x
+        };
+        self.frame0_ns.store(estimate, Ordering::Relaxed);
+        self.valid.store(true, Ordering::Release);
+    }
+
+    /// When frame 0 was heard or captured; `None` before the first block.
+    pub fn frame0_ns(&self) -> Option<i64> {
+        self.valid
+            .load(Ordering::Acquire)
+            .then(|| self.frame0_ns.load(Ordering::Relaxed))
+    }
+}
+
+/// `frames` at `sample_rate` in whole nanoseconds (rounded down).
+pub fn frames_to_ns(frames: u64, sample_rate: u32) -> i64 {
+    (frames as i128 * 1_000_000_000 / sample_rate.max(1) as i128) as i64
 }
 
 /// What the engine asks [`AudioBackend::open`] for. The backend may
@@ -184,7 +249,7 @@ pub trait AudioStream {
     /// Frames per block as actually observed; `None` before the first.
     fn observed_block_frames(&self) -> Option<u32>;
     /// The most recent block's reported output latency, in ns.
-    #[allow(dead_code)] // frame-stamped take placement reads it next.
+    #[allow(dead_code)] // a diagnostic: takes read it per block, from `DuplexBlock`.
     fn output_latency_ns(&self) -> u64;
     /// (Re)starts calling the process callback.
     fn start(&mut self) -> Result<(), String>;
@@ -230,6 +295,7 @@ pub(crate) fn run_block(
     output: &mut [f32],
     out_channels: usize,
     sample_rate: u32,
+    callback_ns: u64,
     output_latency_ns: u64,
     input_latency_ns: u64,
 ) {
@@ -243,6 +309,7 @@ pub(crate) fn run_block(
         sample_rate,
         block_index,
         first_frame,
+        callback_ns,
         output_latency_ns,
         input_latency_ns,
     });
@@ -259,5 +326,24 @@ mod tests {
         assert_eq!(clock.advance(100), (1, 256));
         assert_eq!(clock.advance(512), (2, 356));
         assert_eq!((clock.blocks(), clock.frames()), (3, 868));
+    }
+
+    #[test]
+    fn frame_timing_smooths_jitter_and_restarts_on_a_jump() {
+        let timing = FrameTiming::default();
+        assert_eq!(timing.frame0_ns(), None);
+        let rate = 48_000;
+        // Steady blocks: exact.
+        for block in 0..10u64 {
+            let frame = block * 480;
+            timing.observe(frame, 1_000_000 + frames_to_ns(frame, rate), rate);
+        }
+        assert_eq!(timing.frame0_ns(), Some(1_000_000));
+        // One late wakeup moves it by a sixteenth only.
+        timing.observe(4800, 1_000_000 + frames_to_ns(4800, rate) + 160_000, rate);
+        assert_eq!(timing.frame0_ns(), Some(1_010_000));
+        // A new timeline (a dropped block): taken over at once.
+        timing.observe(5280, 50_000_000 + frames_to_ns(5280, rate), rate);
+        assert_eq!(timing.frame0_ns(), Some(50_000_000));
     }
 }

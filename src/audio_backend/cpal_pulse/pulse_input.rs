@@ -1,12 +1,12 @@
-//! The libpulse input capture: `PulseInputBackend` (list/open) and
-//! `PulseInputCapture` (the per-binding capture thread + rings), the
-//! fallback backend's per-device inputs. See `audio_input`'s module doc
-//! for the backend-agnostic half.
+//! The libpulse input capture: `PulseInputBackend` (list/open), the
+//! fallback backend's per-device inputs. One `Simple` record stream and
+//! one capture thread per source, all its channels, shared by every
+//! track bound to it (`audio_input::DeviceRegistry`). See `audio_input`'s
+//! module doc for the backend-agnostic half.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use libpulse_binding as pulse;
@@ -21,10 +21,9 @@ use pulse::sample::{Format, Spec};
 use pulse::stream::Direction;
 
 use crate::audio_input::{
-    AudioInputBackend, CaptureCore, InputCapture, InputLosses, InputPick, InputSource,
-    InputSourceKind, ProducerState,
+    AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
+    InputSourceKind,
 };
-use crate::lock::LockIgnorePoison;
 
 /// How long `list_sources` waits for the context to connect, or for the
 /// source list to finish, before giving up quietly. Short: a missing
@@ -48,11 +47,13 @@ fn record_fragment_bytes(source_channels: u8) -> u32 {
 }
 
 #[derive(Default)]
-pub struct PulseInputBackend;
+pub struct PulseInputBackend {
+    devices: DeviceRegistry,
+}
 
 impl PulseInputBackend {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -61,67 +62,88 @@ impl AudioInputBackend for PulseInputBackend {
         list_sources_impl()
     }
 
+    /// A tap on the source's shared capture, opening it first if no
+    /// track uses it yet (see the module doc).
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {
-        let source_channels = pick.source_channels.max(1);
-        let spec = Spec {
-            format: Format::FLOAT32NE,
-            channels: source_channels,
-            rate: output_rate,
-        };
-        if !spec.is_valid() {
-            return Err(format!(
-                "Can't capture {source_channels} channel(s) at {output_rate} Hz"
-            ));
-        }
-        // `fragsize` (record-only) is how large a chunk the server
-        // accumulates before handing it to the client at all -- leaving
-        // `attr` as `None` lets the server pick its own default, which in
-        // practice (confirmed live: recording itself was fine, but both
-        // the live monitor and the input VU meter ran 1-1.5s stale) can
-        // land far higher than this app wants, on top of the PipeWire
-        // pulse-compat layer's own history of surprising defaults (see
-        // `cpal_pulse::pick_target_sample_rate`'s doc comment for the other,
-        // unrelated one already found). Pin it to one capture block
-        // (`BLOCK_FRAMES`, the same granularity `capture_thread_body`
-        // already reads in) instead. This only shortens the delay before
-        // audio becomes readable at all; it doesn't touch what actually
-        // gets recorded, which was never the affected path -- the take's
-        // own placement math (`take_writer::take_start_placement`) already
-        // corrects for whatever `get_latency()` reports, live monitoring
-        // has no equivalent correction and so is the only place a large
-        // fragsize is actually audible as delay.
-        let fragment_bytes = record_fragment_bytes(source_channels);
-        let attr = BufferAttr {
-            maxlength: u32::MAX,
-            tlength: u32::MAX,
-            prebuf: u32::MAX,
-            minreq: u32::MAX,
-            fragsize: fragment_bytes,
-        };
-        let simple = Simple::new(
-            None,
-            "Slimphonic",
-            Direction::Record,
-            Some(&pick.source_id),
-            "Recording track",
-            &spec,
-            None,
-            Some(&attr),
-        )
-        .map_err(|e| format!("Failed to open {}: {e}", pick.source_id))?;
-
-        let core = Arc::new(CaptureCore::new(pick.channels, output_rate));
-        let thread_core = core.clone();
-        let handle = std::thread::Builder::new()
-            .name("audio-input-capture".to_string())
-            .spawn(move || {
-                capture_thread_body(simple, thread_core, source_channels as usize, output_rate)
+        self.devices
+            .tap(pick, output_rate, BLOCK_FRAMES, &mut |producer| {
+                open_device(&pick.source_id, pick.source_channels, output_rate, producer)
             })
-            .map_err(|e| format!("Failed to start the capture thread: {e}"))?;
-        Ok(Arc::new(PulseInputCapture {
-            core,
-            handle: Mutex::new(Some(handle)),
-        }))
+    }
+}
+
+/// Opens `source_id`'s record stream, every channel at `rate`, and starts
+/// its capture thread running `producer`. The returned runner joins the
+/// thread when the device's last tap is gone.
+fn open_device(
+    source_id: &str,
+    source_channels: u8,
+    rate: u32,
+    producer: DeviceProducer,
+) -> Result<Box<dyn Send + Sync>, String> {
+    let source_channels = source_channels.max(1);
+    let spec = Spec {
+        format: Format::FLOAT32NE,
+        channels: source_channels,
+        rate,
+    };
+    if !spec.is_valid() {
+        return Err(format!(
+            "Can't capture {source_channels} channel(s) at {rate} Hz"
+        ));
+    }
+    // `fragsize` (record-only) is how large a chunk the server
+    // accumulates before handing it to the client at all -- leaving
+    // `attr` as `None` lets the server pick its own default, which in
+    // practice (confirmed live: recording itself was fine, but both the
+    // live monitor and the input VU meter ran 1-1.5s stale) can land far
+    // higher than this app wants, on top of the PipeWire pulse-compat
+    // layer's own history of surprising defaults (see `cpal_pulse::
+    // pick_target_sample_rate`'s doc comment for the other, unrelated
+    // one already found). Pin it to one capture block (`BLOCK_FRAMES`,
+    // the same granularity `capture_thread_body` already reads in)
+    // instead. This only shortens the delay before audio becomes
+    // readable at all; a take's timing comes from the reported latency
+    // whatever it is (`take_timing`), live monitoring has no equivalent
+    // correction and so is the only place a large fragsize is audible.
+    let fragment_bytes = record_fragment_bytes(source_channels);
+    let attr = BufferAttr {
+        maxlength: u32::MAX,
+        tlength: u32::MAX,
+        prebuf: u32::MAX,
+        minreq: u32::MAX,
+        fragsize: fragment_bytes,
+    };
+    let simple = Simple::new(
+        None,
+        "Slimphonic",
+        Direction::Record,
+        Some(source_id),
+        "Recording track",
+        &spec,
+        None,
+        Some(&attr),
+    )
+    .map_err(|e| format!("Failed to open {source_id}: {e}"))?;
+    let handle = std::thread::Builder::new()
+        .name("audio-input-capture".to_string())
+        .spawn(move || capture_thread_body(simple, producer, source_channels as usize))
+        .map_err(|e| format!("Failed to start the capture thread: {e}"))?;
+    Ok(Box::new(CaptureThread(Some(handle))))
+}
+
+/// Joins its capture thread on drop. The thread only notices its device's
+/// stop flag between reads (`Simple::read` blocks for one block's
+/// duration), so this can briefly stall the caller: always a GUI-side
+/// disconnect path, never `mix_callback` (the audio thread never drops a
+/// capture, see `TrackHandle::set_input`).
+struct CaptureThread(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for CaptureThread {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -310,86 +332,16 @@ fn iterate_until(mainloop: &mut Mainloop, done: &Cell<bool>) {
     }
 }
 
-/// A live Pulse capture, as `TrackHandle::input` holds it. Owns the
-/// capture thread: dropping the last handle stops and joins it, which
-/// is what disconnecting (or undoing past a connect) relies on to close
-/// the Pulse stream. The thread holds its own `Arc` to the core, never
-/// to this, so the owner's drop can run while the thread is still inside
-/// a blocking read.
-pub struct PulseInputCapture {
-    core: Arc<CaptureCore>,
-    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-impl InputCapture for PulseInputCapture {
-    fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
-        self.core.pop_monitor_stereo(out)
-    }
-
-    fn discard_monitor(&self) {
-        self.core.discard_monitor()
-    }
-
-    fn pop_take(&self, out: &mut [f32]) -> usize {
-        self.core.pop_take(out)
-    }
-
-    fn clear_take(&self) {
-        self.core.clear_take()
-    }
-
-    fn set_recording(&self, recording: bool) {
-        self.core.set_recording(recording)
-    }
-
-    fn peak(&self) -> f32 {
-        self.core.peak()
-    }
-
-    fn latency_frames(&self) -> u32 {
-        self.core.latency_frames()
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.core.sample_rate()
-    }
-
-    fn losses(&self) -> InputLosses {
-        self.core.losses()
-    }
-
-    fn is_alive(&self) -> bool {
-        self.core.is_alive()
-    }
-}
-
-impl Drop for PulseInputCapture {
-    fn drop(&mut self) {
-        // The capture thread only notices between reads (`Simple::read`
-        // blocks for one block's duration), so this can briefly stall
-        // the caller -- always the GUI thread's disconnect path here,
-        // never `mix_callback`.
-        self.core.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.lock_ignore_poison().take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 /// `Simple` hides a server-side overflow (the server drops what the
 /// client didn't read in time, with no notice), but the server buffer is
 /// seconds long and this thread runs real-time, so what can fill up in
 /// practice is the take ring behind a slow writer, which `produce`
 /// silence-fills.
-fn capture_thread_body(
-    simple: Simple,
-    core: Arc<CaptureCore>,
-    source_channels: usize,
-    output_rate: u32,
-) {
+fn capture_thread_body(simple: Simple, mut producer: DeviceProducer, source_channels: usize) {
     // Same real-time class as the audio callback: a capture thread that
     // gets starved by ordinary-priority work is exactly the underrun
     // this pattern (see `thread_pool.rs`'s workers) exists to avoid.
+    // One per device, each one's outcome registered.
     let _rt =
         crate::rt_priority::raise_current_thread_priority(crate::rt_priority::RtRole::InputCapture);
     crate::rt_priority::enable_flush_denormals();
@@ -397,22 +349,21 @@ fn capture_thread_body(
     let source_channels = source_channels.max(1);
     let mut raw_bytes = vec![0u8; BLOCK_FRAMES * source_channels * 4];
     let mut raw = vec![0.0f32; BLOCK_FRAMES * source_channels];
-    let mut state = ProducerState::new(core.pick(), BLOCK_FRAMES);
 
-    while !core.stop.load(Ordering::Relaxed) {
+    while !producer.device().should_stop() {
         if simple.read(&mut raw_bytes).is_err() {
             break;
         }
+        // Stamped as soon as the read returns, with the latency reported
+        // right then: together they say when this block was captured.
+        let read_done_ns = crate::live_events::now_ns();
+        let latency_ns = simple.get_latency().map_or(0, |l| l.0.saturating_mul(1000));
         for (chunk, sample) in raw_bytes.as_chunks::<4>().0.iter().zip(raw.iter_mut()) {
             *sample = f32::from_ne_bytes(*chunk);
         }
-        core.produce(&raw, source_channels, &mut state);
-        if let Ok(latency) = simple.get_latency() {
-            let frames = latency.0.saturating_mul(output_rate as u64) / 1_000_000;
-            core.set_latency_frames(frames.min(u32::MAX as u64) as u32);
-        }
+        producer.produce(&raw, read_done_ns, latency_ns);
     }
-    core.alive.store(false, Ordering::Relaxed);
+    producer.mark_dead();
 }
 
 #[cfg(test)]
@@ -566,5 +517,85 @@ mod listing_tests {
         for source in PulseInputBackend::new().list_sources() {
             println!("{source:?}");
         }
+    }
+
+    /// Live, on the real sound server: two tracks on one source (its
+    /// first channel mono, and its first two as a stereo pair) share one
+    /// capture thread and record one window from the same blocks, so the
+    /// mono take is sample for sample the stereo take's left channel.
+    /// Uses `SLIMPHONIC_LIVE_SOURCE` (a source id from
+    /// `print_detected_input_sources`) or else the first source with two
+    /// or more channels, preferring an interface over a monitor.
+    /// `cargo test live_two_tracks_on_one_source -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_two_tracks_on_one_source_record_sample_identical_takes() {
+        use crate::audio_input::InputChannels;
+        const RATE: u32 = 48_000;
+        let backend = PulseInputBackend::new();
+        let sources = backend.list_sources();
+        let wanted = std::env::var("SLIMPHONIC_LIVE_SOURCE").ok();
+        let source = match &wanted {
+            Some(id) => sources.iter().find(|s| &s.id == id),
+            None => sources
+                .iter()
+                .filter(|s| s.channels >= 2)
+                .min_by_key(|s| s.kind != InputSourceKind::Interface),
+        }
+        .expect("a source with two or more channels")
+        .clone();
+        println!("source: {} ({} ch)", source.id, source.channels);
+        let pick = |channels| InputPick {
+            source_id: source.id.clone(),
+            source_channels: source.channels,
+            channels,
+        };
+        let mono = backend.open(&pick(InputChannels::Mono(0)), RATE).unwrap();
+        let stereo = backend
+            .open(&pick(InputChannels::Stereo(0, 1)), RATE)
+            .unwrap();
+        assert_eq!(mono.clock().device, stereo.clock().device, "one device");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while mono.clock().frame0_ns.is_none() {
+            assert!(Instant::now() < deadline, "no audio from {}", source.id);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = crate::rt_priority::rt_status();
+        println!(
+            "capture threads: {} ({} real-time)",
+            status.input_captures_total, status.input_captures_ok
+        );
+        assert_eq!(status.input_captures_total, 1, "one thread for both");
+
+        // One second, starting 100 ms from now.
+        let start = mono.clock().frames_captured + RATE as u64 / 10;
+        let stop = start + RATE as u64;
+        for capture in [&mono, &stereo] {
+            capture.begin_take(start);
+            capture.end_take(stop);
+        }
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let mut buf = vec![0.0f32; 8192];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let done = mono.take_complete() && stereo.take_complete();
+            let n = mono.pop_take(&mut buf);
+            a.extend_from_slice(&buf[..n]);
+            let m = stereo.pop_take(&mut buf);
+            b.extend_from_slice(&buf[..m]);
+            if done && n == 0 && m == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the takes never completed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(a.len(), RATE as usize);
+        assert_eq!(b.len(), 2 * RATE as usize);
+        let peak = a.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        println!(
+            "peak {peak:.5} (0 means the source was silent: then only the lengths prove much)"
+        );
+        let mismatches = (0..a.len()).filter(|&k| a[k] != b[2 * k]).count();
+        assert_eq!(mismatches, 0, "the two takes differ");
     }
 }

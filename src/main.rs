@@ -55,6 +55,7 @@ mod rt_priority;
 mod sample_preview;
 mod settings;
 mod span_edit;
+mod take_timing;
 mod take_writer;
 mod taper;
 mod theme;
@@ -1057,6 +1058,12 @@ struct SlimphonicApp {
     /// One entry per track currently recording a take -- see
     /// `app_inputs::update_recording`/`take_writer.rs`.
     active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
+    /// `playing` as `update_recording` last saw it: a take armed on the
+    /// frame playback starts begins exactly where it starts.
+    recording_saw_playing: bool,
+    /// Each capture device's record offset from the app settings, by
+    /// source id (`settings::load_input_record_offsets`).
+    record_offsets_us: std::collections::HashMap<String, i64>,
     /// Placed takes whose writer is still `fsync`ing (`app_inputs::
     /// SyncingTake`).
     syncing_takes: Vec<app_inputs::SyncingTake>,
@@ -1282,6 +1289,8 @@ impl SlimphonicApp {
             input_sources_rx: None,
             pending_feedback_confirm: None,
             active_takes: std::collections::HashMap::new(),
+            recording_saw_playing: false,
+            record_offsets_us: settings::load_input_record_offsets(),
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),

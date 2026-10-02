@@ -3,13 +3,23 @@
 //! what the engine rendered. Streams open, start, stop and reopen through
 //! the real [`AudioBackend`] trait, so the engine's stream handling is
 //! exercised exactly as on a real device.
+//!
+//! [`FakeInputBackend`] is the per-device-capture side: scripted capture
+//! devices whose blocks the test pumps too, with the wall-clock time and
+//! latency each block reports, so take timing runs end to end on two
+//! clocks the test controls.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    run_block, AudioBackend, AudioStream, DeviceInfo, FrameClock, InputDelivery, Process,
-    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+    frames_to_ns, run_block, AudioBackend, AudioStream, DeviceInfo, FrameClock, InputDelivery,
+    Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+};
+use crate::audio_input::{
+    AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
+    InputSourceKind,
 };
 use crate::lock::LockIgnorePoison;
 
@@ -39,6 +49,10 @@ struct FakeDevice {
     /// One `Vec` per scripted input channel, each at least one block long.
     inputs: Vec<Vec<f32>>,
     output: Vec<f32>,
+    /// The reported output latency of every block.
+    output_latency_ns: u64,
+    /// Per-device captures instead of in-block inputs, when set.
+    capture_inputs: Option<Arc<FakeInputBackend>>,
 }
 
 struct OpenStream {
@@ -65,6 +79,8 @@ impl FakeBackend {
             next_stream_id: 0,
             inputs: vec![Vec::new(); input_channels],
             output: Vec::new(),
+            output_latency_ns: 0,
+            capture_inputs: None,
         }));
         (
             Self {
@@ -72,6 +88,19 @@ impl FakeBackend {
             },
             FakeDriver { device },
         )
+    }
+}
+
+impl FakeBackend {
+    /// A stereo device whose inputs come through `inputs`' per-device
+    /// captures, as the cpal/libpulse fallback's do.
+    pub fn with_capture_inputs(
+        rate_range: (u32, u32),
+        inputs: Arc<FakeInputBackend>,
+    ) -> (Self, FakeDriver) {
+        let (backend, driver) = Self::new(rate_range, 0);
+        backend.device.lock_ignore_poison().capture_inputs = Some(inputs);
+        (backend, driver)
     }
 }
 
@@ -139,7 +168,10 @@ impl AudioBackend for FakeBackend {
     }
 
     fn inputs(&self) -> InputDelivery {
-        InputDelivery::InBlock
+        match &self.device.lock_ignore_poison().capture_inputs {
+            Some(inputs) => InputDelivery::PerDeviceCapture(inputs.clone()),
+            None => InputDelivery::InBlock,
+        }
     }
 }
 
@@ -164,7 +196,7 @@ impl AudioStream for FakeStream {
     }
 
     fn output_latency_ns(&self) -> u64 {
-        0
+        self.device.lock_ignore_poison().output_latency_ns
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -194,12 +226,17 @@ impl FakeDriver {
     /// backend's audio thread would. Returns `false` (nothing ran) with
     /// no stream open or the stream stopped. Allocates nothing once the
     /// output buffer has grown to `frames`.
+    ///
+    /// The fake's wall clock is the output's frames: a block's callback
+    /// runs at `frames_to_ns` of its first frame, and
+    /// its first frame is heard the scripted output latency later.
     pub fn pump(&self, frames: usize) -> bool {
         let mut device = self.device.lock_ignore_poison();
         let FakeDevice {
             stream,
             inputs,
             output,
+            output_latency_ns,
             ..
         } = &mut *device;
         let Some(stream) = stream else { return false };
@@ -216,6 +253,7 @@ impl FakeDriver {
         for (r, channel) in input_refs.iter_mut().zip(inputs.iter()) {
             *r = &channel[..frames];
         }
+        let callback_ns = frames_to_ns(stream.clock.frames(), stream.sample_rate) as u64;
         run_block(
             &mut *stream.process,
             &stream.clock,
@@ -223,7 +261,8 @@ impl FakeDriver {
             output,
             stream.out_channels,
             stream.sample_rate,
-            0,
+            callback_ns,
+            *output_latency_ns,
             0,
         );
         true
@@ -245,6 +284,11 @@ impl FakeDriver {
     /// first `frames` samples.
     pub fn set_input(&self, channel: usize, samples: Vec<f32>) {
         self.device.lock_ignore_poison().inputs[channel] = samples;
+    }
+
+    /// Every later block reports `ns` of output latency.
+    pub fn set_output_latency_ns(&self, ns: u64) {
+        self.device.lock_ignore_poison().output_latency_ns = ns;
     }
 
     /// Every stream request so far, in order.
@@ -280,6 +324,85 @@ impl FakeDriver {
             .expect("a stream is open")
             .events
             .clone()
+    }
+}
+
+/// Scripted per-device captures: `open` taps a [`DeviceRegistry`] like the
+/// libpulse backend, but each device's blocks come from
+/// [`FakeInputBackend::pump`], not a thread.
+pub struct FakeInputBackend {
+    sources: Vec<InputSource>,
+    devices: DeviceRegistry,
+    producers: Mutex<HashMap<String, Arc<Mutex<DeviceProducer>>>>,
+    opened: AtomicU64,
+}
+
+impl FakeInputBackend {
+    /// One interface per `(source id, channel count)`.
+    pub fn new(sources: &[(&str, u8)]) -> Arc<Self> {
+        Arc::new(Self {
+            sources: sources
+                .iter()
+                .map(|&(id, channels)| InputSource {
+                    id: id.to_string(),
+                    display_name: id.to_string(),
+                    product_name: None,
+                    mic_port: None,
+                    channels,
+                    kind: InputSourceKind::Interface,
+                    monitors_default_output: false,
+                })
+                .collect(),
+            devices: DeviceRegistry::default(),
+            producers: Mutex::new(HashMap::new()),
+            opened: AtomicU64::new(0),
+        })
+    }
+
+    /// `source`'s capture thread read `raw` (interleaved, all channels),
+    /// the read returning at `read_done_ns` with `latency_ns` still to
+    /// read. `false` while no device is open on `source`.
+    pub fn pump(&self, source: &str, raw: &[f32], read_done_ns: u64, latency_ns: u64) -> bool {
+        let Some(producer) = self.producers.lock_ignore_poison().get(source).cloned() else {
+            return false;
+        };
+        let mut producer = producer.lock_ignore_poison();
+        if producer.device().should_stop() {
+            return false;
+        }
+        producer.produce(raw, read_done_ns, latency_ns);
+        true
+    }
+
+    /// Devices opened so far (each one a stream and a thread on a real
+    /// backend).
+    pub fn devices_opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+
+    pub fn source(&self, id: &str) -> InputSource {
+        self.sources
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+            .expect("a scripted source")
+    }
+}
+
+impl AudioInputBackend for FakeInputBackend {
+    fn list_sources(&self) -> Vec<InputSource> {
+        self.sources.clone()
+    }
+
+    fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {
+        self.devices.tap(pick, output_rate, 512, &mut |producer| {
+            self.opened.fetch_add(1, Ordering::Relaxed);
+            let producer = Arc::new(Mutex::new(producer));
+            self.producers
+                .lock_ignore_poison()
+                .insert(pick.source_id.clone(), producer.clone());
+            Ok(Box::new(producer))
+        })
     }
 }
 

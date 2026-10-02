@@ -101,9 +101,9 @@ pub(crate) struct TakeWriter {
 
 impl TakeWriter {
     /// Creates `path` and starts draining `capture`'s take ring into it
-    /// on a new thread. The caller has already called `capture.
-    /// set_recording(true)` (`app_inputs::update_recording`) so the ring
-    /// is actually filling.
+    /// on a new thread. The ring fills once the take's window begins
+    /// (`InputCapture::begin_take`, from `app_inputs`); until then the
+    /// writer just waits.
     pub(crate) fn start(
         capture: Arc<dyn InputCapture>,
         path: PathBuf,
@@ -321,30 +321,6 @@ fn run_writer(
     writer.finished.store(true, Ordering::Release);
 }
 
-/// Where a take's clip starts and how much of its front is trimmed, in
-/// beats: the transport's position at the first captured frame, pulled
-/// back by the input+output latency. If that lands before beat 0 (a
-/// "record now" right at the song's start), the clip starts at 0 and
-/// the pulled-back overhang becomes its `trim_start` instead -- the
-/// placement's own existing trim does the cut for free (`plans/20260919.
-/// AudioInput.md`'s "Start" bullet). Pure, so the latency/pre-zero-trim
-/// math is unit-tested without a real capture or transport.
-pub(crate) fn take_start_placement(
-    playhead_beats_at_start: f32,
-    latency_frames: u32,
-    sample_rate: u32,
-    tempo_bpm: f32,
-) -> (f32, f32) {
-    let latency_beats =
-        (latency_frames as f64 / sample_rate.max(1) as f64) * (tempo_bpm as f64 / 60.0);
-    let raw_start = playhead_beats_at_start as f64 - latency_beats;
-    if raw_start < 0.0 {
-        (0.0, (-raw_start) as f32)
-    } else {
-        (raw_start as f32, 0.0)
-    }
-}
-
 /// Frames captured so far, in beats at `tempo_bpm` -- the growing
 /// placeholder's live length, and (once stopped) the finished clip's
 /// pinned length before any trim is added back.
@@ -462,12 +438,20 @@ pub(crate) mod tests {
         fn sample_rate(&self) -> u32 {
             8_000
         }
-        fn set_recording(&self, _recording: bool) {}
+        fn begin_take(&self, _start_frame: u64) {}
+        fn end_take(&self, _stop_frame: u64) {}
+        fn take_complete(&self) -> bool {
+            true
+        }
+        fn clock(&self) -> crate::audio_input::InputClock {
+            crate::audio_input::InputClock {
+                device: 0,
+                frame0_ns: None,
+                frames_captured: 0,
+            }
+        }
         fn peak(&self) -> f32 {
             0.0
-        }
-        fn latency_frames(&self) -> u32 {
-            0
         }
         fn discard_monitor(&self) {}
         fn losses(&self) -> crate::audio_input::InputLosses {
@@ -636,30 +620,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn take_starting_after_the_song_began_gets_no_trim() {
-        // 2 beats of latency at 120 BPM, 48kHz: 48000 frames.
-        let (start, trim) = take_start_placement(10.0, 48_000, 48_000, 120.0);
-        assert!((start - 8.0).abs() < 1e-4, "start was {start}");
-        assert_eq!(trim, 0.0);
-    }
-
-    #[test]
-    fn take_starting_right_at_song_start_is_clamped_and_trimmed() {
-        // "Record now" right at beat 0: latency alone would pull it
-        // negative, so it starts at 0 with the overhang trimmed instead.
-        let (start, trim) = take_start_placement(0.5, 48_000, 48_000, 120.0);
-        assert_eq!(start, 0.0);
-        assert!((trim - 1.5).abs() < 1e-4, "trim was {trim}");
-    }
-
-    #[test]
-    fn zero_latency_is_a_no_op() {
-        let (start, trim) = take_start_placement(4.0, 0, 48_000, 120.0);
-        assert_eq!(start, 4.0);
-        assert_eq!(trim, 0.0);
-    }
-
-    #[test]
     fn frames_to_beats_matches_a_simple_case() {
         // 48000 frames at 48kHz = 1 second; at 120 BPM that's 2 beats.
         assert!((frames_to_beats(48_000, 48_000, 120.0) - 2.0).abs() < 1e-4);
@@ -725,3 +685,6 @@ pub(crate) mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod compare;

@@ -51,6 +51,12 @@ struct SettingsFile {
     keyboard_root: Option<u8>,
     #[serde(default)]
     keyboard_scale: Option<String>,
+    /// Per capture device (its source id): how much later than its
+    /// reported latency its audio really arrives, in microseconds, so its
+    /// takes land on the grid (`take_timing::device_delta`). Default 0;
+    /// no UI yet (set by hand, later by a loopback measurement).
+    #[serde(default)]
+    input_record_offsets_us: std::collections::BTreeMap<String, i64>,
 }
 
 /// Cap on the "Recent" list.
@@ -238,6 +244,15 @@ pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
     let trimmed = author.trim();
     file.default_preset_author = (!trimmed.is_empty()).then(|| trimmed.to_string());
     write_settings_file(&file)
+}
+
+/// Every capture device's record offset (see `SettingsFile::
+/// input_record_offsets_us`), by source id.
+pub(crate) fn load_input_record_offsets() -> std::collections::HashMap<String, i64> {
+    read_settings_file()
+        .input_record_offsets_us
+        .into_iter()
+        .collect()
 }
 
 /// The last-selected MIDI port, if any.

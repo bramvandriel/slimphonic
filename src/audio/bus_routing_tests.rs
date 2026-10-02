@@ -849,12 +849,20 @@ impl crate::audio_input::InputCapture for ToneCapture {
     fn sample_rate(&self) -> u32 {
         48_000
     }
-    fn set_recording(&self, _recording: bool) {}
+    fn begin_take(&self, _start_frame: u64) {}
+    fn end_take(&self, _stop_frame: u64) {}
+    fn take_complete(&self) -> bool {
+        true
+    }
+    fn clock(&self) -> crate::audio_input::InputClock {
+        crate::audio_input::InputClock {
+            device: 0,
+            frame0_ns: None,
+            frames_captured: 0,
+        }
+    }
     fn peak(&self) -> f32 {
         self.level
-    }
-    fn latency_frames(&self) -> u32 {
-        0
     }
     fn discard_monitor(&self) {}
     fn losses(&self) -> crate::audio_input::InputLosses {
@@ -1670,10 +1678,16 @@ fn input_losses_add_to_their_own_dropout_counters() {
 /// runs dry counts a starved block, and neither allocates or frees.
 #[test]
 fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_allocates() {
-    use crate::audio_input::{CaptureCore, InputCapture, InputChannels, ProducerState};
-    let pick = InputChannels::Mono(0);
-    let live = Arc::new(CaptureCore::new(pick, 48_000));
-    let muted = Arc::new(CaptureCore::new(pick, 48_000));
+    use crate::audio_input::{AudioInputBackend, InputChannels, InputPick};
+    let inputs = crate::audio_backend::fake::FakeInputBackend::new(&[("in", 1)]);
+    let pick = InputPick {
+        source_id: "in".to_string(),
+        source_channels: 1,
+        channels: InputChannels::Mono(0),
+    };
+    // Two taps on one device: each block feeds both.
+    let live = inputs.open(&pick, 48_000).unwrap();
+    let muted = inputs.open(&pick, 48_000).unwrap();
     let live_track = TrackHandle::new(1);
     live_track.set_input_gain(100.0);
     live_track.set_routes_to_master(true);
@@ -1685,7 +1699,6 @@ fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_alloca
     let harness = MixHarness::new(vec![live_track, muted_track]);
     let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
     let block_frames = crate::effects::MAX_BLOCK_FRAMES;
-    let mut state = ProducerState::new(pick, block_frames);
     let input = vec![0.25; block_frames];
     let counts = || {
         (
@@ -1694,8 +1707,7 @@ fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_alloca
         )
     };
 
-    live.produce(&input, 1, &mut state);
-    muted.produce(&input, 1, &mut state);
+    inputs.pump("in", &input, 0, 0);
     let before = counts();
     harness.render_into(&mut scratch);
     assert_eq!(counts(), before, "(allocations, frees) with live input");
@@ -1714,7 +1726,7 @@ fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_alloca
     // Seconds of input on the muted track: drained every block, so its
     // ring never fills and nothing counts.
     for _ in 0..(48_000 * 3 / block_frames) {
-        muted.produce(&input, 1, &mut state);
+        inputs.pump("in", &input, 0, 0);
         harness.render_into(&mut scratch);
     }
     assert_eq!(muted.losses(), Default::default());

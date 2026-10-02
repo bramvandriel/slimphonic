@@ -1,7 +1,8 @@
 //! Model glue for a Recording track's external input: connect/disconnect,
-//! the auto-rename/color on connect, and the async plumbing that keeps
+//! the auto-rename/color on connect, the async plumbing that keeps
 //! `AudioInputBackend::open`/`list_sources` off the GUI thread (`plans/
-//! 20260919.AudioInput.md`). The UI dialog (`ui/tracks.rs`) only ever
+//! 20260919.AudioInput.md`), and each take's life: armed, its start and
+//! stop resolved to exact device frames (`take_timing`), written, placed. The UI dialog (`ui/tracks.rs`) only ever
 //! calls into this file; it never touches a concrete input backend
 //! (`audio_backend::cpal_pulse::PulseInputBackend` today), so a backend
 //! swap doesn't touch the UI.
@@ -15,24 +16,65 @@ use crate::audio_input::{
 };
 #[cfg(test)]
 use crate::audio_input::{AudioInputBackend, InputSourceKind};
+use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
 use crate::take_writer::{self, TakeWriter};
 use crate::{ArmState, AudioInputBinding, SampleClipInstance, SlimphonicApp, TrackKind};
 
+/// How long a take's stop waits for the transport stop to show in the
+/// audio callback's stamps before it stops where the input is (a callback
+/// that stopped running).
+const STOP_ANCHOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// The furthest a stop frame may lie ahead of what its device captured:
+/// far beyond any real output plus input latency.
+const MAX_STOP_AHEAD_SECONDS: u64 = 5;
+
+/// Where a take starts on its capture device's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakeStart {
+    /// Waiting for its anchor to show in the transport stamps, or for
+    /// its device's first block.
+    Pending(StartAnchor),
+    /// Cut from device frame `frame` on. `delta` maps output frames onto
+    /// the device's (`take_timing::device_delta`); `None` without an
+    /// audio engine (no output clock to map from).
+    Begun { frame: u64, delta: Option<i64> },
+}
+
+/// How far a take's stop has got.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TakeStop {
+    /// Asked for, waiting for its anchor (`STOP_ANCHOR_TIMEOUT` at most).
+    Pending {
+        anchor: StopAnchor,
+        since: std::time::Instant,
+    },
+    /// The capture knows the stop frame; waiting until it has put every
+    /// frame of the window into the take ring.
+    Sent,
+    /// The writer is draining the rest of the ring and finishing.
+    Draining,
+}
+
 /// One track's in-progress take: the writer thread draining `capture`'s
-/// take ring into a file, plus enough placement info (frozen at start,
-/// same as `TrackHandle::scheduled_off_sample` freezes a note-off) to
-/// grow the lane's live placeholder and place the finished clip.
+/// take ring into a file, the take's window on the capture's device
+/// clock, and where the clip goes.
 pub(crate) struct ActiveTake {
     pub(crate) writer: Arc<TakeWriter>,
     pub(crate) capture: Arc<dyn InputCapture>,
+    /// Where the clip starts: the song position its first frame was heard
+    /// at, once `start` is `Begun`; the playhead until then.
     pub(crate) start_beat: f32,
-    pub(crate) trim_start_beats: f32,
     pub(crate) sample_rate: u32,
-    /// Stop requested: the writer is draining the take ring. The take is
-    /// placed once the writer is ready (`complete_ready_takes`); a new
-    /// take on this track waits until then, so two writers never drain
-    /// one ring.
-    pub(crate) stopping: bool,
+    /// The binding's source id, for its record offset.
+    pub(crate) source_id: String,
+    pub(crate) start: TakeStart,
+    /// The transport stamps' stop count when the take was armed, so its
+    /// stop anchor waits for a stop after it.
+    pub(crate) play_stops_at_start: u64,
+    /// `Some` once a stop was requested. The take is placed once the
+    /// writer is ready (`complete_ready_takes`); a new take on this track
+    /// waits until then, so two writers never drain one ring.
+    pub(crate) stop: Option<TakeStop>,
     /// The capture's `InputLosses::take_lost_frames` when the take
     /// started, so only this take's losses are reported.
     pub(crate) lost_frames_at_start: u64,
@@ -467,6 +509,17 @@ impl SlimphonicApp {
         let playing = self.playing;
         let recording_button = self.recording;
 
+        // A take armed on the frame playback starts begins where it
+        // starts; one armed later (a punch-in) at the latest block.
+        let just_started = playing && !self.recording_saw_playing;
+        self.recording_saw_playing = playing;
+        let start_anchor = match &self.audio {
+            Some(audio) if just_started => StartAnchor::PlayStart {
+                after: audio.play_request_base(),
+            },
+            _ => StartAnchor::Now,
+        };
+
         let mut to_start: Vec<usize> = Vec::new();
         let mut to_stop: Vec<u64> = Vec::new();
         for (idx, track) in self.tracks.iter().enumerate() {
@@ -486,12 +539,12 @@ impl SlimphonicApp {
             }
             match self.active_takes.get(&track.id) {
                 None if wants && !self.takes_held_off.contains(&track.id) => to_start.push(idx),
-                Some(take) if !wants && !take.stopping => to_stop.push(track.id),
+                Some(take) if !wants && take.stop.is_none() => to_stop.push(track.id),
                 _ => {}
             }
         }
         for idx in to_start {
-            self.start_take(idx);
+            self.start_take(idx, start_anchor);
         }
         for track_id in to_stop {
             self.finish_take(track_id);
@@ -502,7 +555,7 @@ impl SlimphonicApp {
         // died (a vanished device) and nothing feeds it any more.
         let mut ended: Vec<(u64, Option<String>)> = Vec::new();
         for (id, take) in &self.active_takes {
-            if take.stopping {
+            if take.stop.is_some() {
                 continue;
             }
             if let Some(error) = take.writer.error() {
@@ -519,6 +572,7 @@ impl SlimphonicApp {
             });
             self.finish_take(track_id);
         }
+        self.advance_take_timing();
         self.collect_input_losses();
         self.report_take_losses();
         self.complete_ready_takes();
@@ -577,8 +631,10 @@ impl SlimphonicApp {
         }
     }
 
-    fn start_take(&mut self, track_idx: usize) {
-        let engine_rate = self.input_rate();
+    /// Starts `track_idx`'s take: creates its file and writer at once;
+    /// where on the input it begins is resolved by `advance_take_timing`
+    /// (this frame or a later one), from `anchor`.
+    fn start_take(&mut self, track_idx: usize, anchor: StartAnchor) {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
@@ -590,29 +646,13 @@ impl SlimphonicApp {
         // capture delivers. The two only differ until
         // `reconcile_input_rates` has reconnected it.
         let sample_rate = capture.sample_rate().max(1);
-        let Some(channels) = track.audio_input.as_ref().map(|b| b.channels.count()) else {
+        let Some(binding) = track.audio_input.as_ref() else {
             return;
         };
+        let channels = binding.channels.count();
+        let source_id = binding.source_id.clone();
         let track_id = track.id;
         let track_name = track.name.clone();
-        // What the performer heard ran one output buffer behind the
-        // playhead, and what the mic heard reaches us one capture latency
-        // later: the take sits both behind its transport position.
-        let output_latency = self
-            .audio
-            .as_ref()
-            .and_then(|a| a.buffer_size_frames)
-            .unwrap_or(0) as u64
-            * sample_rate as u64
-            / engine_rate.max(1) as u64;
-        let output_latency = output_latency.min(u32::MAX as u64) as u32;
-        let latency = capture.latency_frames().saturating_add(output_latency);
-        let (start_beat, trim_start_beats) = take_writer::take_start_placement(
-            self.playhead_beats,
-            latency,
-            sample_rate,
-            self.tempo_bpm,
-        );
 
         let dir = match &self.project_dir {
             Some(p) => p.join("samples"),
@@ -645,7 +685,10 @@ impl SlimphonicApp {
         // one until its writer is ready), so clearing it here is safe.
         capture.clear_take();
         let lost_frames_at_start = capture.losses().take_lost_frames;
-        capture.set_recording(true);
+        let play_stops_at_start = self
+            .audio
+            .as_ref()
+            .map_or(0, |a| a.transport_stamps().play_stops);
         match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
             Ok(writer) => {
                 self.status_message = Some(format!("Recording {track_name}…"));
@@ -654,36 +697,164 @@ impl SlimphonicApp {
                     ActiveTake {
                         writer,
                         capture,
-                        start_beat,
-                        trim_start_beats,
+                        start_beat: self.playhead_beats,
                         sample_rate,
-                        stopping: false,
+                        source_id,
+                        start: TakeStart::Pending(anchor),
+                        play_stops_at_start,
+                        stop: None,
                         lost_frames_at_start,
                         lost_frames_reported: 0,
                     },
                 );
             }
-            Err(e) => {
-                capture.set_recording(false);
-                self.status_message = Some(e);
-            }
+            Err(e) => self.status_message = Some(e),
         }
     }
 
-    /// Ends a running take: stops feeding its ring and asks its writer to
-    /// drain and finish, without waiting -- the clip is placed a frame or
-    /// so later, once the writer is ready (`complete_ready_takes`), and
-    /// the `fsync` after that never blocks the GUI. Idempotent.
+    /// Ends a running take: its stop is resolved to a device frame by
+    /// `advance_take_timing`, then its writer drains and finishes, without
+    /// waiting -- the clip is placed a frame or so later, once the writer
+    /// is ready (`complete_ready_takes`), and the `fsync` after that never
+    /// blocks the GUI. A take stopped while the transport stops ends where
+    /// the stop took effect; otherwise at the latest block. Idempotent.
     pub(crate) fn finish_take(&mut self, track_id: u64) {
+        let transport_stopped = !self.playing;
         let Some(take) = self.active_takes.get_mut(&track_id) else {
             return;
         };
-        if take.stopping {
+        if take.stop.is_some() {
             return;
         }
-        take.stopping = true;
-        take.capture.set_recording(false);
-        take.writer.request_stop();
+        let anchor = if transport_stopped {
+            StopAnchor::PlayStop {
+                after: take.play_stops_at_start,
+            }
+        } else {
+            StopAnchor::Now
+        };
+        take.stop = Some(TakeStop::Pending {
+            anchor,
+            since: std::time::Instant::now(),
+        });
+    }
+
+    /// Moves every take's start and stop on as far as the audio
+    /// callback's stamps and the capture devices' clocks allow (see
+    /// `take_timing`). One stamps snapshot for all of them, and one delta
+    /// per device for all its overlapping takes, so takes started or
+    /// stopped together on one device get the very same frame. Called
+    /// once per frame from `update_recording`.
+    fn advance_take_timing(&mut self) {
+        let engine = self.audio.as_ref().map(|audio| {
+            (
+                audio.transport_stamps(),
+                audio.output_frame0_ns(),
+                audio.sample_rate,
+            )
+        });
+        let tempo = self.tempo_bpm;
+        let playhead = self.playhead_beats;
+        let offsets = &self.record_offsets_us;
+        // The delta each device's running takes already use.
+        let mut deltas: std::collections::HashMap<usize, i64> = self
+            .active_takes
+            .values()
+            .filter_map(|take| match take.start {
+                TakeStart::Begun {
+                    delta: Some(delta), ..
+                } => Some((take.capture.clock().device, delta)),
+                _ => None,
+            })
+            .collect();
+        for take in self.active_takes.values_mut() {
+            let TakeStart::Pending(anchor) = take.start else {
+                continue;
+            };
+            if take.stop.is_some() {
+                continue;
+            }
+            let clock = take.capture.clock();
+            let in_rate = take.capture.sample_rate();
+            let Some((stamps, out_frame0, out_rate)) = engine.filter(|e| e.2 == in_rate) else {
+                // No output clock to map from (no engine, or a capture
+                // still at an old rate, about to be reconnected): from
+                // what the device captures next, placed at the playhead.
+                take.capture.begin_take(clock.frames_captured);
+                take.start = TakeStart::Begun {
+                    frame: clock.frames_captured,
+                    delta: None,
+                };
+                take.start_beat = playhead;
+                continue;
+            };
+            let Some((out_frame, song_sample)) = take_timing::resolve_start(anchor, &stamps) else {
+                continue;
+            };
+            let delta = match deltas.get(&clock.device) {
+                Some(&delta) => delta,
+                None => {
+                    let (Some(out0), Some(in0)) = (out_frame0, clock.frame0_ns) else {
+                        continue;
+                    };
+                    let offset = offsets.get(&take.source_id).copied().unwrap_or(0);
+                    let delta = take_timing::device_delta(
+                        out0,
+                        in0,
+                        in_rate,
+                        take_timing::record_offset_frames(offset, in_rate),
+                    );
+                    deltas.insert(clock.device, delta);
+                    delta
+                }
+            };
+            let frame = take_timing::input_frame_for(out_frame, out_rate, in_rate, delta);
+            take.capture.begin_take(frame);
+            take.start = TakeStart::Begun {
+                frame,
+                delta: Some(delta),
+            };
+            take.start_beat = take_timing::song_samples_to_beats(song_sample, out_rate, tempo);
+        }
+
+        for take in self.active_takes.values_mut() {
+            match take.stop {
+                Some(TakeStop::Pending { anchor, since }) => {
+                    let stop_frame = match take.start {
+                        // Never began: nothing to cut, nothing to wait for.
+                        TakeStart::Pending(_) => None,
+                        TakeStart::Begun { delta, .. } => Some(stop_frame_for(
+                            take,
+                            anchor,
+                            since,
+                            delta,
+                            engine.map(|(stamps, _, rate)| (stamps, rate)),
+                        )),
+                    };
+                    match stop_frame {
+                        None => {
+                            take.writer.request_stop();
+                            take.stop = Some(TakeStop::Draining);
+                        }
+                        Some(Some(frame)) => {
+                            take.capture.end_take(frame);
+                            take.stop = Some(TakeStop::Sent);
+                        }
+                        Some(None) => {}
+                    }
+                }
+                Some(TakeStop::Sent) => {
+                    if take.capture.take_complete()
+                        || !take.capture.is_alive()
+                        || take.writer.error().is_some()
+                    {
+                        take.writer.request_stop();
+                        take.stop = Some(TakeStop::Draining);
+                    }
+                }
+                Some(TakeStop::Draining) | None => {}
+            }
+        }
     }
 
     /// Places every stopping take whose writer is ready.
@@ -691,7 +862,7 @@ impl SlimphonicApp {
         let ready: Vec<u64> = self
             .active_takes
             .iter()
-            .filter(|(_, t)| t.stopping && t.writer.is_ready())
+            .filter(|(_, t)| matches!(t.stop, Some(TakeStop::Draining)) && t.writer.is_ready())
             .map(|(id, _)| *id)
             .collect();
         for track_id in ready {
@@ -744,9 +915,8 @@ impl SlimphonicApp {
         let Some(track_idx) = track_idx else {
             return;
         };
-        let total_length_beats =
-            take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm);
-        let visible_length_beats = (total_length_beats - take.trim_start_beats).max(0.01);
+        let length_beats =
+            take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm).max(0.01);
         let id = self.next_sample_instance_id;
         self.next_sample_instance_id += 1;
         if let Some(track) = self.tracks.get_mut(track_idx) {
@@ -755,8 +925,8 @@ impl SlimphonicApp {
                 sample_id,
                 placement: crate::clip_placement::Placement {
                     start_beat: take.start_beat,
-                    trim_start: take.trim_start_beats,
-                    length: crate::clip_placement::PlacementLength::Pinned(visible_length_beats),
+                    trim_start: 0.0,
+                    length: crate::clip_placement::PlacementLength::Pinned(length_beats),
                 },
             });
         }
@@ -804,7 +974,8 @@ impl SlimphonicApp {
     /// the app is closing.
     pub(crate) fn finish_takes_for_exit(&mut self) {
         for take in self.active_takes.values() {
-            take.capture.set_recording(false);
+            // Frame 0 is behind every window: the take ends where it is.
+            take.capture.end_take(0);
             take.writer.request_stop();
         }
         for (_, take) in self.active_takes.drain() {
@@ -821,6 +992,34 @@ impl SlimphonicApp {
             .find(|t| t.id == track_id)
             .map(|t| t.name.clone())
             .unwrap_or_else(|| "a removed track".to_string())
+    }
+}
+
+/// A begun take's stop frame on its device clock: `anchor` mapped through
+/// the take's `delta` once the stamps show it; where the device is now
+/// without an output clock to map from (no engine, a rate change since)
+/// or once `STOP_ANCHOR_TIMEOUT` passed; `None` while still waiting.
+fn stop_frame_for(
+    take: &ActiveTake,
+    anchor: StopAnchor,
+    since: std::time::Instant,
+    delta: Option<i64>,
+    engine: Option<(TransportStamps, u32)>,
+) -> Option<u64> {
+    let now = || take.capture.clock().frames_captured;
+    let in_rate = take.capture.sample_rate();
+    let (Some(delta), Some((stamps, out_rate))) = (delta, engine.filter(|e| e.1 == in_rate)) else {
+        return Some(now());
+    };
+    match take_timing::resolve_stop(anchor, &stamps) {
+        // Never more than a few seconds ahead of the device, whatever the
+        // stamps say: a stop must not leave a take recording on.
+        Some(out_frame) => Some(
+            take_timing::input_frame_for(out_frame, out_rate, in_rate, delta)
+                .min(now() + MAX_STOP_AHEAD_SECONDS * in_rate as u64),
+        ),
+        None if since.elapsed() >= STOP_ANCHOR_TIMEOUT => Some(now()),
+        None => None,
     }
 }
 
@@ -1111,14 +1310,26 @@ pub(crate) mod take_tests {
         fn clear_take(&self) {
             self.take.discard(self.take.queued());
         }
-        fn set_recording(&self, recording: bool) {
-            self.recording.store(recording, Ordering::Relaxed);
+        /// Records what the test pushes from now on: the fake has no
+        /// frames of its own.
+        fn begin_take(&self, _start_frame: u64) {
+            self.recording.store(true, Ordering::Relaxed);
+        }
+        fn end_take(&self, _stop_frame: u64) {
+            self.recording.store(false, Ordering::Relaxed);
+        }
+        fn take_complete(&self) -> bool {
+            !self.recording.load(Ordering::Relaxed)
+        }
+        fn clock(&self) -> crate::audio_input::InputClock {
+            crate::audio_input::InputClock {
+                device: self as *const Self as usize,
+                frame0_ns: None,
+                frames_captured: 0,
+            }
         }
         fn peak(&self) -> f32 {
             0.0
-        }
-        fn latency_frames(&self) -> u32 {
-            0
         }
         fn sample_rate(&self) -> u32 {
             self.rate
@@ -1166,7 +1377,7 @@ pub(crate) mod take_tests {
         capture: Arc<FakeCapture>,
         sink: ScriptedSink,
     ) {
-        capture.set_recording(true);
+        capture.begin_take(0);
         let writer = TakeWriter::start_with_sink(
             capture.clone(),
             std::env::temp_dir().join(format!("never-created-{}.wav", app.tracks[idx].id)),
@@ -1180,9 +1391,14 @@ pub(crate) mod take_tests {
                 writer,
                 capture,
                 start_beat: 4.0,
-                trim_start_beats: 0.0,
                 sample_rate: 48_000,
-                stopping: false,
+                source_id: "fake".to_string(),
+                start: TakeStart::Begun {
+                    frame: 0,
+                    delta: None,
+                },
+                play_stops_at_start: 0,
+                stop: None,
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
             },
@@ -1355,7 +1571,7 @@ pub(crate) mod take_tests {
         let (mut app, idx) = app_with_armed_track("header");
         let capture = FakeCapture::with_rate(96_000);
         app.tracks[idx].track.set_input(Some(capture.clone()));
-        app.start_take(idx);
+        app.start_take(idx, StartAnchor::Now);
         let take = app.active_takes.values().next().expect("the take started");
         assert_eq!(take.sample_rate, 96_000);
         let path = take.writer.path().to_path_buf();
@@ -1374,23 +1590,16 @@ pub(crate) mod take_tests {
     /// was lost, and the finish message repeats the loss.
     #[test]
     fn audio_lost_mid_take_is_reported_and_the_take_keeps_its_length() {
-        use crate::audio_input::{CaptureCore, ProducerState};
         const BLOCK: usize = 480;
         let (mut app, idx) = app_with_armed_track("loss");
         app.playing = true;
-        let pick = InputChannels::Mono(0);
+        let (device, mut producer) = crate::audio_input::CaptureDevice::new(48_000, 1, BLOCK);
         // Room for 4 blocks.
-        let core = Arc::new(CaptureCore::with_ring_samples(
-            pick,
-            48_000,
-            1 << 14,
-            BLOCK * 4 + 1,
-        ));
-        let mut state = ProducerState::new(pick, BLOCK);
-        core.set_recording(true);
+        let core = device.test_tap(InputChannels::Mono(0), BLOCK * 4 + 1);
+        core.begin_take(0);
         // 6 blocks before the writer drains anything: 2 don't fit.
         for _ in 0..6 {
-            core.produce(&[0.5; BLOCK], 1, &mut state);
+            producer.produce(&[0.5; BLOCK], 0, 0);
         }
         let written = Arc::new(Mutex::new(Vec::new()));
         let sink = ScriptedSink {
@@ -1411,9 +1620,14 @@ pub(crate) mod take_tests {
                 writer: writer.clone(),
                 capture: core.clone(),
                 start_beat: 0.0,
-                trim_start_beats: 0.0,
                 sample_rate: 48_000,
-                stopping: false,
+                source_id: "fake".to_string(),
+                start: TakeStart::Begun {
+                    frame: 0,
+                    delta: None,
+                },
+                play_stops_at_start: 0,
+                stop: None,
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
             },
@@ -1432,12 +1646,16 @@ pub(crate) mod take_tests {
             assert!(wait_for(
                 || writer.frames_written() as usize == BLOCK * before
             ));
-            core.produce(&[0.5; BLOCK], 1, &mut state);
+            producer.produce(&[0.5; BLOCK], 0, 0);
             assert!(wait_for(
                 || writer.frames_written() as usize == BLOCK * after
             ));
         }
+        // Stopped where the device is; the next block marks the window
+        // complete.
         app.playing = false;
+        app.update_recording();
+        producer.produce(&[0.5; BLOCK], 0, 0);
         update_until_no_take(&mut app);
         let message = app.status_message.clone().unwrap_or_default();
         assert!(
@@ -1506,3 +1724,6 @@ pub(crate) mod take_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod alignment_tests;

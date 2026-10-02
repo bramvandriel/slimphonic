@@ -1,0 +1,462 @@
+//! One capture per device (`plans/20260927.JackAndRecordingRobustness.md`
+//! S2): a backend opens one stream and one capture thread per source, all
+//! its channels, and every track bound to that source gets a tap
+//! ([`DeviceTap`], its `InputCapture`) fed from the same blocks. Tracks on
+//! one interface are thereby sample-aligned by construction, and a band
+//! on a 16-input interface costs one stream and one real-time thread, not
+//! sixteen.
+//!
+//! - [`CaptureDevice`]: what the device's thread and its taps share: the
+//!   tap list (a `Published` list, so the thread never locks), the frame
+//!   count and its wall-clock timing (`FrameTiming`), alive/stop flags.
+//! - [`DeviceProducer`]: the capture thread's side. The thread hands each
+//!   block it read to `produce`, with when the read returned and the
+//!   latency the API reported; it keeps the history takes are cut from.
+//! - [`DeviceRegistry`]: shares one device per source id, refcounted by
+//!   its taps; the last tap's drop stops and joins the thread.
+//!
+//! Backend-agnostic: the libpulse backend (`audio_backend::cpal_pulse::
+//! pulse_input`) runs `DeviceProducer` on its own thread, the tests on
+//! scripted blocks (`audio_backend::fake::FakeInputBackend`).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use super::capture_core::{CaptureCore, History, TakeScratch};
+use super::{InputCapture, InputClock, InputLosses, InputPick};
+use crate::audio_backend::FrameTiming;
+use crate::lock::LockIgnorePoison;
+use crate::published::Published;
+
+/// How far back a take can start: the GUI resolves a take's start frame a
+/// GUI frame or so after the audio callback stamps it, usually before the
+/// input even got there; the history covers a GUI stall of this long.
+const HISTORY_SECONDS: usize = 3;
+
+/// See the module doc.
+pub(crate) struct CaptureDevice {
+    sample_rate: u32,
+    channels: usize,
+    taps: Published<Vec<Arc<CaptureCore>>>,
+    /// When input frame 0 was captured.
+    timing: FrameTiming,
+    frames_captured: AtomicU64,
+    /// Shared with every tap's `CaptureCore`.
+    alive: Arc<AtomicBool>,
+    stop: AtomicBool,
+}
+
+impl CaptureDevice {
+    /// A device delivering `channels` interleaved channels at
+    /// `sample_rate`, and the producer its capture thread runs, which
+    /// reads at most `max_block_frames` per call to `produce` without
+    /// allocating (larger blocks are split).
+    pub(crate) fn new(
+        sample_rate: u32,
+        channels: usize,
+        max_block_frames: usize,
+    ) -> (Arc<Self>, DeviceProducer) {
+        let channels = channels.max(1);
+        let device = Arc::new(Self {
+            sample_rate: sample_rate.max(1),
+            channels,
+            taps: Published::new(Vec::new()),
+            timing: FrameTiming::default(),
+            frames_captured: AtomicU64::new(0),
+            alive: Arc::new(AtomicBool::new(true)),
+            stop: AtomicBool::new(false),
+        });
+        let producer = DeviceProducer {
+            device: device.clone(),
+            history: History::new(channels, sample_rate.max(1) as usize * HISTORY_SECONDS),
+            max_block_frames: max_block_frames.max(1),
+            monitor_buf: Vec::with_capacity(max_block_frames.max(1) * 2),
+            take_scratch: TakeScratch::default(),
+        };
+        (device, producer)
+    }
+
+    /// The capture thread should end (the last tap is gone).
+    pub(crate) fn should_stop(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    /// A new tap for `pick`, fed from the next block on.
+    fn tap(self: &Arc<Self>, pick: &InputPick, keep: Arc<DeviceOwner>) -> Arc<DeviceTap> {
+        let core = Arc::new(CaptureCore::new(
+            pick.channels,
+            self.sample_rate,
+            self.alive.clone(),
+        ));
+        self.taps.edit(|taps| taps.push(core.clone()));
+        Arc::new(DeviceTap { core, owner: keep })
+    }
+
+    /// A tap with a take ring of `take_samples`, on a device the test
+    /// pumps through the producer `new` returned; small rings overflow.
+    #[cfg(test)]
+    pub(crate) fn test_tap(
+        self: &Arc<Self>,
+        pick: super::InputChannels,
+        take_samples: usize,
+    ) -> Arc<dyn InputCapture> {
+        let core = Arc::new(CaptureCore::with_ring_samples(
+            pick,
+            self.sample_rate,
+            self.alive.clone(),
+            1 << 14,
+            take_samples,
+        ));
+        self.taps.edit(|taps| taps.push(core.clone()));
+        let owner = Arc::new(DeviceOwner {
+            device: self.clone(),
+            _runner: Box::new(()),
+        });
+        Arc::new(DeviceTap { core, owner })
+    }
+
+    fn clock(&self) -> InputClock {
+        InputClock {
+            device: self as *const Self as usize,
+            frame0_ns: self.timing.frame0_ns(),
+            frames_captured: self.frames_captured.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// The capture thread's side of a [`CaptureDevice`]: everything it needs
+/// per block, allocated once.
+pub(crate) struct DeviceProducer {
+    device: Arc<CaptureDevice>,
+    history: History,
+    max_block_frames: usize,
+    monitor_buf: Vec<f32>,
+    take_scratch: TakeScratch,
+}
+
+impl DeviceProducer {
+    pub(crate) fn device(&self) -> &Arc<CaptureDevice> {
+        &self.device
+    }
+
+    /// One block the capture thread read: `raw` in the device's channel
+    /// count, whose read returned at `read_done_ns` (`live_events::now_ns`)
+    /// with `latency_ns` of audio captured but not yet read (the API's
+    /// reported capture latency). Feeds every tap's monitor and take,
+    /// then stamps the device's timing. Allocation- and lock-free.
+    pub(crate) fn produce(&mut self, raw: &[f32], read_done_ns: u64, latency_ns: u64) {
+        let device = &*self.device;
+        device.taps.refresh();
+        let taps = device.taps.current();
+        for chunk in raw.chunks(self.max_block_frames * device.channels) {
+            self.history.append(chunk);
+            if let Some(taps) = &taps {
+                for tap in taps.iter() {
+                    tap.produce_monitor(chunk, device.channels, &mut self.monitor_buf);
+                    tap.produce_take(&self.history, &mut self.take_scratch);
+                }
+            }
+        }
+        let end = self.history.end();
+        device.frames_captured.store(end, Ordering::Release);
+        // At `read_done_ns`, `latency_ns` of audio still waited to be
+        // read: frame `end` was captured that long before.
+        device.timing.observe(
+            end,
+            read_done_ns as i64 - latency_ns as i64,
+            device.sample_rate,
+        );
+    }
+
+    /// The capture thread is ending (a read failed, or it was asked to):
+    /// every tap reads as disconnected from now on.
+    pub(crate) fn mark_dead(&self) {
+        self.device.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Keeps a device's capture running while any tap exists: the device,
+/// plus whatever owns its thread (`runner`, which joins it on drop).
+pub(crate) struct DeviceOwner {
+    device: Arc<CaptureDevice>,
+    _runner: Box<dyn Send + Sync>,
+}
+
+impl Drop for DeviceOwner {
+    fn drop(&mut self) {
+        // Before `_runner` drops (fields drop after this), so its join
+        // finds the thread on its way out.
+        self.device.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// One track's live input: its own rings and take window on a shared
+/// device. Dropping it unsubscribes; dropping the device's last tap
+/// closes the device.
+pub(crate) struct DeviceTap {
+    core: Arc<CaptureCore>,
+    owner: Arc<DeviceOwner>,
+}
+
+impl Drop for DeviceTap {
+    fn drop(&mut self) {
+        let core = &self.core;
+        self.owner
+            .device
+            .taps
+            .edit(|taps| taps.retain(|t| !Arc::ptr_eq(t, core)));
+    }
+}
+
+impl InputCapture for DeviceTap {
+    fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
+        self.core.pop_monitor_stereo(out)
+    }
+    fn pop_take(&self, out: &mut [f32]) -> usize {
+        self.core.pop_take(out)
+    }
+    fn clear_take(&self) {
+        self.core.clear_take()
+    }
+    fn begin_take(&self, start_frame: u64) {
+        self.core.begin_take(start_frame)
+    }
+    fn end_take(&self, stop_frame: u64) {
+        self.core.end_take(stop_frame)
+    }
+    fn take_complete(&self) -> bool {
+        self.core.take_complete()
+    }
+    fn clock(&self) -> InputClock {
+        self.owner.device.clock()
+    }
+    fn peak(&self) -> f32 {
+        self.core.peak()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.core.sample_rate()
+    }
+    fn discard_monitor(&self) {
+        self.core.discard_monitor()
+    }
+    fn losses(&self) -> InputLosses {
+        self.core.losses()
+    }
+    fn is_alive(&self) -> bool {
+        self.core.is_alive()
+    }
+}
+
+/// Opens a device's stream and starts its capture thread, given the
+/// producer to run on it; returns what keeps the thread (dropped: joined).
+pub(crate) type DeviceOpener<'a> =
+    &'a mut dyn FnMut(DeviceProducer) -> Result<Box<dyn Send + Sync>, String>;
+
+/// Shares one [`CaptureDevice`] per source id among the taps opened on
+/// it (see the module doc).
+#[derive(Default)]
+pub(crate) struct DeviceRegistry {
+    devices: Mutex<HashMap<String, Weak<DeviceOwner>>>,
+}
+
+impl DeviceRegistry {
+    /// A tap for `pick`, on the running device for its source when there
+    /// is one at `rate` with the same channel count, else on a new one
+    /// `open` starts (`max_block_frames` per read). Held under the
+    /// registry's lock, so two connects to one source share a device
+    /// rather than racing to open two. Connect workers only, never the
+    /// audio or a capture thread.
+    pub(crate) fn tap(
+        &self,
+        pick: &InputPick,
+        rate: u32,
+        max_block_frames: usize,
+        open: DeviceOpener<'_>,
+    ) -> Result<Arc<dyn InputCapture>, String> {
+        let channels = pick.source_channels.max(1) as usize;
+        let mut devices = self.devices.lock_ignore_poison();
+        devices.retain(|_, owner| owner.strong_count() > 0);
+        let running = devices
+            .get(&pick.source_id)
+            .and_then(Weak::upgrade)
+            .filter(|owner| {
+                let device = &owner.device;
+                device.sample_rate == rate.max(1)
+                    && device.channels == channels
+                    && device.is_alive()
+            });
+        let owner = match running {
+            Some(owner) => owner,
+            None => {
+                let (device, producer) = CaptureDevice::new(rate, channels, max_block_frames);
+                let runner = open(producer)?;
+                let owner = Arc::new(DeviceOwner {
+                    device,
+                    _runner: runner,
+                });
+                // A device at an older rate keeps running for the taps it
+                // still has (a take finishing); new taps get this one.
+                devices.insert(pick.source_id.clone(), Arc::downgrade(&owner));
+                owner
+            }
+        };
+        let device = owner.device.clone();
+        Ok(device.tap(pick, owner))
+    }
+
+    /// Devices currently running.
+    #[cfg(test)]
+    pub(crate) fn running_devices(&self) -> usize {
+        self.devices
+            .lock_ignore_poison()
+            .values()
+            .filter(|owner| owner.strong_count() > 0)
+            .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_input::InputChannels;
+
+    fn pick(source: &str, channels: InputChannels) -> InputPick {
+        InputPick {
+            source_id: source.to_string(),
+            source_channels: 4,
+            channels,
+        }
+    }
+
+    /// Opens through `registry`, keeping each new device's producer.
+    fn tap(
+        registry: &DeviceRegistry,
+        producers: &mut Vec<DeviceProducer>,
+        source: &str,
+        channels: InputChannels,
+    ) -> Arc<dyn InputCapture> {
+        let mut opened = None;
+        let capture = registry
+            .tap(&pick(source, channels), 48_000, 256, &mut |producer| {
+                opened = Some(producer);
+                Ok(Box::new(()))
+            })
+            .unwrap();
+        producers.extend(opened);
+        capture
+    }
+
+    /// Four channels whose samples encode frame and channel.
+    fn block(first: u64, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|f| (0..4).map(move |c| ((first + f as u64) * 10 + c) as f32))
+            .collect()
+    }
+
+    fn drain(capture: &dyn InputCapture) -> Vec<f32> {
+        let mut out = vec![0.0; 1 << 16];
+        let n = capture.pop_take(&mut out);
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn taps_on_one_source_share_one_device_until_the_last_is_dropped() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let a = tap(&registry, &mut producers, "m4", InputChannels::Mono(0));
+        let b = tap(&registry, &mut producers, "m4", InputChannels::Stereo(2, 3));
+        let other = tap(&registry, &mut producers, "mic", InputChannels::Mono(0));
+        assert_eq!(producers.len(), 2, "one device per source");
+        assert_eq!(a.clock().device, b.clock().device);
+        assert_ne!(a.clock().device, other.clock().device);
+        let device = producers[0].device().clone();
+        drop(a);
+        assert!(!device.should_stop(), "b still taps it");
+        drop(b);
+        assert!(device.should_stop(), "the last tap stops the thread");
+        assert_eq!(registry.running_devices(), 1);
+        // A new tap opens a fresh device.
+        let _c = tap(&registry, &mut producers, "m4", InputChannels::Mono(1));
+        assert_eq!(producers.len(), 3);
+    }
+
+    /// Every tap on a device cuts its take from the same blocks: with one
+    /// window, the takes start and end on the same frames.
+    #[test]
+    fn taps_with_one_window_cut_the_same_frames() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let a = tap(&registry, &mut producers, "m4", InputChannels::Mono(1));
+        let b = tap(&registry, &mut producers, "m4", InputChannels::Stereo(2, 3));
+        let producer = &mut producers[0];
+        producer.produce(&block(0, 1000), 0, 0);
+        for capture in [&a, &b] {
+            capture.begin_take(300);
+            capture.end_take(1700);
+        }
+        // Odd block sizes, and one larger than a producer block.
+        producer.produce(&block(1000, 333), 0, 0);
+        producer.produce(&block(1333, 700), 0, 0);
+        assert!(a.take_complete() && b.take_complete());
+        let (ta, tb) = (drain(&*a), drain(&*b));
+        assert_eq!(ta.len(), 1400);
+        assert_eq!(tb.len(), 2800);
+        for (i, frame) in (300..1700u64).enumerate() {
+            assert_eq!(ta[i], (frame * 10 + 1) as f32);
+            assert_eq!(tb[2 * i], (frame * 10 + 2) as f32);
+            assert_eq!(tb[2 * i + 1], (frame * 10 + 3) as f32);
+        }
+        assert_eq!(a.clock().frames_captured, 2033);
+    }
+
+    #[test]
+    fn the_device_clock_places_frame_0_from_the_reported_latency() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let a = tap(&registry, &mut producers, "m4", InputChannels::Mono(0));
+        assert_eq!(a.clock().frame0_ns, None);
+        // 480 frames (10 ms) read at 1 s, with 5 ms more already captured:
+        // frame 480 was captured at 995 ms, frame 0 at 985 ms.
+        producers[0].produce(&block(0, 480), 1_000_000_000, 5_000_000);
+        assert_eq!(a.clock().frame0_ns, Some(985_000_000));
+        producers[0].mark_dead();
+        assert!(!a.is_alive());
+    }
+
+    /// The capture thread's per-block work allocates and frees nothing,
+    /// with taps monitoring and recording.
+    #[test]
+    fn producing_a_block_never_allocates() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let a = tap(&registry, &mut producers, "m4", InputChannels::Mono(0));
+        let b = tap(&registry, &mut producers, "m4", InputChannels::Stereo(0, 1));
+        let producer = &mut producers[0];
+        let raw = block(0, 256);
+        // The first block installs the tap list (allocated on the
+        // subscribing thread already).
+        producer.produce(&raw, 0, 0);
+        a.begin_take(0);
+        b.begin_take(0);
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        for _ in 0..20 {
+            producer.produce(&raw, 0, 0);
+        }
+        assert_eq!(
+            (
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count()
+            ),
+            before
+        );
+    }
+}
