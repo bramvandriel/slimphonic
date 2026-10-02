@@ -28,10 +28,14 @@ fn clip_color_menu(libs: &ClipLibraries<'_>, clip: ClipRef) -> Option<ColorMenu>
 /// `order`: a folder or an actionable item. Generic so the Insts and
 /// Effects tabs share it.
 #[derive(Clone, PartialEq)]
-enum NavItem<T> {
+pub(crate) enum NavItem<T> {
     Dir(PathBuf),
     Item(T),
 }
+
+/// The Insts or Effects tab's selection: one plugin row, or one folder
+/// row of its "Browse for more" section, never both.
+pub(crate) type PluginTabSelection = Option<NavItem<AnyPluginInfo>>;
 
 /// The Clips tab's color dot for a MIDI clip: it carries no color of its
 /// own, so it shows the color of the first track it's placed on
@@ -1555,6 +1559,140 @@ impl SlimphonicApp {
             .map(NavItem::Item)
     }
 
+    /// The Insts (`instruments`) or Effects tab: the "Native" and
+    /// "Discovered" lists, "Browse for more", and keyboard navigation
+    /// across all three. Returns the plugin a double-click or Enter
+    /// activated (the selection is then cleared, so the Enter doesn't
+    /// stay pending and re-add on the next press); adding it is the
+    /// caller's.
+    fn draw_plugin_tab(&mut self, ui: &mut egui::Ui, instruments: bool) -> Option<AnyPluginInfo> {
+        let mut selection = std::mem::take(if instruments {
+            &mut self.browser_instrument_selection
+        } else {
+            &mut self.browser_effect_selection
+        });
+        let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
+        let mut select: Option<AnyPluginInfo> = None;
+        let mut select_dir: Option<PathBuf> = None;
+        let mut activate: Option<AnyPluginInfo> = None;
+        let selected_item = match &selection {
+            Some(NavItem::Item(p)) => Some(p.clone()),
+            _ => None,
+        };
+        let selected_dir = match &selection {
+            Some(NavItem::Dir(d)) => Some(d.clone()),
+            _ => None,
+        };
+
+        // "Native": every bundled "Slim <Name>" plugin ahead of the
+        // alphabetical "Discovered" list; the raw descriptor name is
+        // exactly the filter needed.
+        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = self
+            .available_plugins
+            .iter()
+            .filter(|p| p.is_instrument() == instruments)
+            .cloned()
+            .partition(|p| p.name().starts_with("Slim "));
+        let filter = self.browser_filters.get(self.left_tab).to_string();
+        let salt = if instruments { "insts" } else { "effects" };
+        draw_plugin_list_section(
+            ui,
+            &format!("{salt}_native_scroll"),
+            "Native",
+            &native,
+            &filter,
+            |_ui| {},
+            selected_item.as_ref(),
+            self.browser_active,
+            &mut self.dragging,
+            &mut order,
+            &mut select,
+            &mut activate,
+        );
+        draw_plugin_list_section(
+            ui,
+            &format!("{salt}_discovered_scroll"),
+            "Discovered",
+            &discovered,
+            &filter,
+            |ui| {
+                ui.label(egui::RichText::new("Discovered").weak());
+                if !filter.is_empty() {
+                    ui.weak("No matches.");
+                } else if instruments {
+                    ui.weak("No instrument plugins found.");
+                } else {
+                    ui.weak("No effect plugins found.");
+                    ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                }
+            },
+            selected_item.as_ref(),
+            self.browser_active,
+            &mut self.dragging,
+            &mut order,
+            &mut select,
+            &mut activate,
+        );
+
+        ui.separator();
+        ui.label(egui::RichText::new("Browse for more").weak());
+        self.draw_plugin_browser(
+            ui,
+            instruments,
+            selected_item.as_ref(),
+            selected_dir.as_deref(),
+            &mut order,
+            &mut select,
+            &mut select_dir,
+            &mut activate,
+        );
+        if let Some(plugin) = select {
+            selection = Some(NavItem::Item(plugin));
+        }
+        if let Some(dir) = select_dir {
+            selection = Some(NavItem::Dir(dir));
+        }
+
+        let (enter_pressed, _moved) =
+            handle_list_navigation(ui.ctx(), &order, &mut selection, self.browser_active);
+        let (left_pressed, right_pressed) = if self.browser_active {
+            ui.ctx().input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        match selection.clone() {
+            Some(NavItem::Dir(dir)) if enter_pressed || right_pressed => {
+                self.plugin_browser.current_dir = dir;
+                // Land on the entered folder's first row.
+                selection = self.first_item_in_current_plugin_dir(instruments);
+            }
+            Some(NavItem::Item(plugin)) if enter_pressed => activate = Some(plugin),
+            _ => {}
+        }
+        if left_pressed {
+            // Step back out onto the folder just left.
+            let previous_dir = self.plugin_browser.current_dir.clone();
+            if let Some(parent) = previous_dir.parent() {
+                self.plugin_browser.current_dir = parent.to_path_buf();
+                selection = Some(NavItem::Dir(previous_dir));
+            }
+        }
+        if activate.is_some() {
+            selection = None;
+        }
+        *(if instruments {
+            &mut self.browser_instrument_selection
+        } else {
+            &mut self.browser_effect_selection
+        }) = selection;
+        activate
+    }
+
     /// The "browse anywhere on disk" section shared by the Insts and
     /// Effects tabs, filtered by `want_instruments`. Rows go onto `order`;
     /// a click writes `select`, a double-click `activate`, for the caller.
@@ -1960,113 +2098,7 @@ impl SlimphonicApp {
                     // Instruments only (Bus/Sample quick-adds live in the
                     // track menus). A click selects; double-click or Enter adds
                     // a track. Up/Down walk "Discovered" + "Browse for more".
-                        let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
-                        let mut select: Option<AnyPluginInfo> = None;
-                        let mut select_dir: Option<PathBuf> = None;
-                        let mut activate: Option<AnyPluginInfo> = None;
-
-                    // "Native": every bundled "Slim <Name>" plugin ahead of
-                    // the alphabetical "Discovered" list; the raw descriptor
-                    // name is exactly the filter needed.
-                        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
-                            self.available_plugins.iter().filter(|p| p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slim "));
-                        draw_plugin_list_section(
-                            ui,
-                            "insts_native_scroll",
-                            "Native",
-                            &native,
-                            self.browser_filters.get(self.left_tab),
-                            |_ui| {},
-                            self.browser_selected_instrument.as_ref(),
-                            self.browser_active,
-                            &mut self.dragging,
-                            &mut order,
-                            &mut select,
-                            &mut activate,
-                        );
-                        draw_plugin_list_section(
-                            ui,
-                            "insts_discovered_scroll",
-                            "Discovered",
-                            &discovered,
-                            self.browser_filters.get(self.left_tab),
-                            |ui| {
-                                ui.label(egui::RichText::new("Discovered").weak());
-                                ui.weak(if self.browser_filters.get(self.left_tab).is_empty() { "No instrument plugins found." } else { "No matches." });
-                            },
-                            self.browser_selected_instrument.as_ref(),
-                            self.browser_active,
-                            &mut self.dragging,
-                            &mut order,
-                            &mut select,
-                            &mut activate,
-                        );
-
-                        ui.separator();
-                        ui.label(egui::RichText::new("Browse for more").weak());
-                        let selected_instrument = self.browser_selected_instrument.clone();
-                        let selected_instrument_dir = self.browser_selected_instrument_dir.clone();
-                        self.draw_plugin_browser(ui, true, selected_instrument.as_ref(), selected_instrument_dir.as_deref(), &mut order, &mut select, &mut select_dir, &mut activate);
-
-                        if select.is_some() {
-                            self.browser_selected_instrument = select;
-                            self.browser_selected_instrument_dir = None;
-                        }
-                        if select_dir.is_some() {
-                            self.browser_selected_instrument_dir = select_dir;
-                            self.browser_selected_instrument = None;
-                        }
-
-                        let mut combined: Option<NavItem<AnyPluginInfo>> =
-                            self.browser_selected_instrument_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_instrument.clone().map(NavItem::Item));
-                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
-                        let (left_pressed, right_pressed) = if self.browser_active {
-                            ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
-                        } else {
-                            (false, false)
-                        };
-                        match combined {
-                            Some(NavItem::Dir(dir)) => {
-                                self.browser_selected_instrument_dir = Some(dir.clone());
-                                self.browser_selected_instrument = None;
-                                if enter_pressed || right_pressed {
-                                    self.plugin_browser.current_dir = dir;
-                                // Land on the entered folder's first row.
-                                    match self.first_item_in_current_plugin_dir(true) {
-                                        Some(NavItem::Dir(d)) => {
-                                            self.browser_selected_instrument_dir = Some(d);
-                                            self.browser_selected_instrument = None;
-                                        }
-                                        Some(NavItem::Item(p)) => {
-                                            self.browser_selected_instrument = Some(p);
-                                            self.browser_selected_instrument_dir = None;
-                                        }
-                                        None => {
-                                            self.browser_selected_instrument_dir = None;
-                                            self.browser_selected_instrument = None;
-                                        }
-                                    }
-                                }
-                            }
-                            Some(NavItem::Item(plugin)) => {
-                                self.browser_selected_instrument = Some(plugin.clone());
-                                self.browser_selected_instrument_dir = None;
-                                if enter_pressed {
-                                    activate = Some(plugin);
-                                }
-                            }
-                            None => {}
-                        }
-                        if left_pressed {
-                            // Step back out onto the folder just left.
-                            let previous_dir = self.plugin_browser.current_dir.clone();
-                            if let Some(parent) = previous_dir.parent() {
-                                self.plugin_browser.current_dir = parent.to_path_buf();
-                                self.browser_selected_instrument_dir = Some(previous_dir);
-                                self.browser_selected_instrument = None;
-                            }
-                        }
-                        match &activate {
+                        match self.draw_plugin_tab(ui, true) {
                             Some(AnyPluginInfo::Clap(info)) => {
                                 self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
                             }
@@ -2075,128 +2107,11 @@ impl SlimphonicApp {
                             }
                             _ => {}
                         }
-                        if activate.is_some() {
-                            // Otherwise the Enter stays pending and would
-                            // re-add on the next press.
-                            self.browser_selected_instrument = None;
-                            self.browser_selected_instrument_dir = None;
-                        }
                     }
 
                     LeftTab::Effects => {
-                        let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
-                        let mut select: Option<AnyPluginInfo> = None;
-                        let mut select_dir: Option<PathBuf> = None;
-                        let mut activate: Option<AnyPluginInfo> = None;
-
-                    // "Native"/"Discovered" split, as on the Instruments tab.
-                        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
-                            self.available_plugins.iter().filter(|p| !p.is_instrument()).cloned().partition(|p| p.name().starts_with("Slim "));
-                        draw_plugin_list_section(
-                            ui,
-                            "effects_native_scroll",
-                            "Native",
-                            &native,
-                            self.browser_filters.get(self.left_tab),
-                            |_ui| {},
-                            self.browser_selected_effect.as_ref(),
-                            self.browser_active,
-                            &mut self.dragging,
-                            &mut order,
-                            &mut select,
-                            &mut activate,
-                        );
-                        draw_plugin_list_section(
-                            ui,
-                            "effects_discovered_scroll",
-                            "Discovered",
-                            &discovered,
-                            self.browser_filters.get(self.left_tab),
-                            |ui| {
-                                ui.label(egui::RichText::new("Discovered").weak());
-                                if self.browser_filters.get(self.left_tab).is_empty() {
-                                    ui.weak("No effect plugins found.");
-                                    ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
-                                } else {
-                                    ui.weak("No matches.");
-                                }
-                            },
-                            self.browser_selected_effect.as_ref(),
-                            self.browser_active,
-                            &mut self.dragging,
-                            &mut order,
-                            &mut select,
-                            &mut activate,
-                        );
-
-                        ui.separator();
-                        ui.label(egui::RichText::new("Browse for more").weak());
-                        let selected_effect = self.browser_selected_effect.clone();
-                        let selected_effect_dir = self.browser_selected_effect_dir.clone();
-                        self.draw_plugin_browser(ui, false, selected_effect.as_ref(), selected_effect_dir.as_deref(), &mut order, &mut select, &mut select_dir, &mut activate);
-
-                        if select.is_some() {
-                            self.browser_selected_effect = select;
-                            self.browser_selected_effect_dir = None;
-                        }
-                        if select_dir.is_some() {
-                            self.browser_selected_effect_dir = select_dir;
-                            self.browser_selected_effect = None;
-                        }
-
-                        let mut combined: Option<NavItem<AnyPluginInfo>> =
-                            self.browser_selected_effect_dir.clone().map(NavItem::Dir).or_else(|| self.browser_selected_effect.clone().map(NavItem::Item));
-                        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
-                        let (left_pressed, right_pressed) = if self.browser_active {
-                            ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)))
-                        } else {
-                            (false, false)
-                        };
-                        match combined {
-                            Some(NavItem::Dir(dir)) => {
-                                self.browser_selected_effect_dir = Some(dir.clone());
-                                self.browser_selected_effect = None;
-                                if enter_pressed || right_pressed {
-                                    self.plugin_browser.current_dir = dir;
-                                    match self.first_item_in_current_plugin_dir(false) {
-                                        Some(NavItem::Dir(d)) => {
-                                            self.browser_selected_effect_dir = Some(d);
-                                            self.browser_selected_effect = None;
-                                        }
-                                        Some(NavItem::Item(p)) => {
-                                            self.browser_selected_effect = Some(p);
-                                            self.browser_selected_effect_dir = None;
-                                        }
-                                        None => {
-                                            self.browser_selected_effect_dir = None;
-                                            self.browser_selected_effect = None;
-                                        }
-                                    }
-                                }
-                            }
-                            Some(NavItem::Item(plugin)) => {
-                                self.browser_selected_effect = Some(plugin.clone());
-                                self.browser_selected_effect_dir = None;
-                                if enter_pressed {
-                                    activate = Some(plugin);
-                                }
-                            }
-                            None => {}
-                        }
-                        if left_pressed {
-                            let previous_dir = self.plugin_browser.current_dir.clone();
-                            if let Some(parent) = previous_dir.parent() {
-                                self.plugin_browser.current_dir = parent.to_path_buf();
-                                self.browser_selected_effect_dir = Some(previous_dir);
-                                self.browser_selected_effect = None;
-                            }
-                        }
-                        if let Some(plugin) = activate {
+                        if let Some(plugin) = self.draw_plugin_tab(ui, false) {
                             self.add_effect_to_current_chain(&plugin);
-                            // Otherwise the Enter stays pending and would
-                            // re-add on the next press.
-                            self.browser_selected_effect = None;
-                            self.browser_selected_effect_dir = None;
                         }
                     }
 
@@ -3069,5 +2984,84 @@ mod clip_context_menu_tests {
         let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
         assert_eq!((menu.current, menu.overridden), (pick, true));
         assert_eq!(app.automation_library[0].color(), pick);
+    }
+}
+
+/// The Insts and Effects tabs share `draw_plugin_tab`; these drive it
+/// through the real Browser.
+#[cfg(test)]
+mod plugin_tab_tests {
+    use super::*;
+
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let mut all = vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))];
+        all.extend(events);
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events: all,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    }
+
+    fn enter() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn native(app: &SlimphonicApp, name: &str) -> Option<AnyPluginInfo> {
+        app.available_plugins
+            .iter()
+            .find(|p| p.name() == name)
+            .cloned()
+    }
+
+    #[test]
+    fn enter_on_a_selected_instrument_adds_a_track_and_clears_the_selection() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let Some(synth) = native(&app, "Slim Triadic Synth") else {
+            eprintln!("skipping: Slim Triadic Synth not scanned");
+            return;
+        };
+        app.left_tab = LeftTab::Instruments;
+        frame(&mut app, &ctx, Vec::new()); // the pointer makes the Browser active
+        assert!(app.browser_active);
+        let before = app.tracks.len();
+        app.browser_instrument_selection = Some(NavItem::Item(synth));
+        frame(&mut app, &ctx, vec![enter()]);
+        assert_eq!(app.tracks.len(), before + 1);
+        assert!(app.browser_instrument_selection.is_none());
+    }
+
+    #[test]
+    fn the_effects_tab_keeps_its_own_selection_and_moves_it_with_the_arrows() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Effects;
+        frame(&mut app, &ctx, Vec::new());
+        let down = egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![down]);
+        match &app.browser_effect_selection {
+            Some(NavItem::Item(p)) => assert!(!p.is_instrument(), "{} is an instrument", p.name()),
+            Some(NavItem::Dir(_)) => {}
+            None => panic!("ArrowDown selects the first row"),
+        }
+        assert!(
+            app.browser_instrument_selection.is_none(),
+            "the Insts tab is untouched"
+        );
     }
 }

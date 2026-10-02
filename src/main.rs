@@ -1142,12 +1142,8 @@ struct SlimphonicApp {
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
     browser_selected_sample: Option<PathBuf>,
-    browser_selected_instrument: Option<AnyPluginInfo>,
-    browser_selected_effect: Option<AnyPluginInfo>,
-    /// A selected folder row in the Insts/Effects "Browse for more"
-    /// section (exclusive with the plugin selection).
-    browser_selected_instrument_dir: Option<PathBuf>,
-    browser_selected_effect_dir: Option<PathBuf>,
+    browser_instrument_selection: ui::PluginTabSelection,
+    browser_effect_selection: ui::PluginTabSelection,
     browser_selected_midi_clip: Option<u64>,
     browser_selected_automation_clip: Option<u64>,
     /// A selected row in the Clips tab's MIDI "Browse for more" section.
@@ -1342,10 +1338,8 @@ impl SlimphonicApp {
             sample_rename: Default::default(),
             sample_long_press: None,
             browser_selected_sample: None,
-            browser_selected_instrument: None,
-            browser_selected_effect: None,
-            browser_selected_instrument_dir: None,
-            browser_selected_effect_dir: None,
+            browser_instrument_selection: None,
+            browser_effect_selection: None,
             browser_selected_midi_clip: None,
             browser_selected_automation_clip: None,
             browser_selected_midi_browse: None,
