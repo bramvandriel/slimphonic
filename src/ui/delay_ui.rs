@@ -19,9 +19,10 @@ use super::panel_probe::{
 };
 use super::widgets::{
     control_pill_row, control_toggle_pill, indexed_pills, knob_column, knob_control_ui,
-    labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PILL_SPACING,
-    PILL_WIDTH,
+    labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PANEL_ROW_GAP,
+    PILL_SPACING, PILL_WIDTH,
 };
+use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
 
 /// Mirrors the plugin's `DIVISIONS` table (a cdylib can't be imported);
@@ -30,8 +31,6 @@ const DIVISION_LABELS: [&str; 13] = [
     "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16",
     "1/16T",
 ];
-
-const ROW_GAP: f32 = 3.0;
 
 /// Column width for "Time L"/"Time R" at `KnobSize::L`, measured.
 const TIME_KNOB_WIDTH_FACTOR: f32 = 1.7;
@@ -45,18 +44,11 @@ const FILTER_KNOB_WIDTH_FACTOR: f32 = 3.0;
 /// Depth" (~71px measured, the widest of that pane's own four labels).
 const CHARACTER_KNOB_WIDTH_FACTOR: f32 = 3.8;
 
-fn percent_format() -> KnobFormat {
-    KnobFormat::Raw {
-        decimals: 0,
-        suffix: "%",
-    }
-}
-
 /// Row 2's pane widths from Row 1's: Character spans Time+Feedback plus
 /// the gap, Output takes Filter's width, so Output lands exactly under
 /// Filter. A pure function for a direct test.
 fn row_two_widths(time_width: f32, feedback_width: f32, filter_width: f32) -> (f32, f32) {
-    (time_width + feedback_width + ROW_GAP, filter_width)
+    (time_width + feedback_width + PANEL_ROW_GAP, filter_width)
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -68,7 +60,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 /// Split out from `draw_panel` so `measure_panel_size` can lay it out
 /// against `probe_controls`. Returns the real measured size.
 fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Vec2 {
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     // Every probe measures against `probe_controls()`, never the real
     // audio-thread-shared `c`: `time_knob` writes its control as a side
@@ -120,7 +112,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 
     egui::ScrollArea::both()
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {
                 draw_time_pane(ui, c, salt);
                 draw_feedback_pane(ui, c, salt, time_rect.height());
@@ -195,10 +187,7 @@ fn time_knob(
             let idx = (division_control.value.get() as usize).min(DIVISION_LABELS.len() - 1);
             DIVISION_LABELS[idx].to_string()
         } else {
-            let ms = KnobFormat::Raw {
-                decimals: 0,
-                suffix: " ms",
-            };
+            let ms = ms_format(0);
             knob_control_ui(ui, id, time_control, KnobSize::L, ms);
             format!("{:.0} ms", time_control.value.get())
         };
@@ -230,7 +219,7 @@ fn draw_feedback_pane(
                     (salt, "fb_l"),
                     ctrl,
                     KnobSize::L,
-                    percent_format(),
+                    PERCENT_FORMAT,
                     FEEDBACK_KNOB_WIDTH_FACTOR,
                 );
             }
@@ -241,7 +230,7 @@ fn draw_feedback_pane(
                     (salt, "fb_r"),
                     ctrl,
                     KnobSize::L,
-                    percent_format(),
+                    PERCENT_FORMAT,
                     FEEDBACK_KNOB_WIDTH_FACTOR,
                 );
             }
@@ -310,7 +299,7 @@ fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
                 (salt, "drive"),
                 ctrl,
                 KnobSize::M,
-                percent_format(),
+                PERCENT_FORMAT,
                 CHARACTER_KNOB_WIDTH_FACTOR,
             );
         }
@@ -321,7 +310,7 @@ fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
                 (salt, "diffusion"),
                 ctrl,
                 KnobSize::M,
-                percent_format(),
+                PERCENT_FORMAT,
                 CHARACTER_KNOB_WIDTH_FACTOR,
             );
         }
@@ -348,7 +337,7 @@ fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
                 (salt, "moddepth"),
                 ctrl,
                 KnobSize::M,
-                percent_format(),
+                PERCENT_FORMAT,
                 CHARACTER_KNOB_WIDTH_FACTOR,
             );
         }
@@ -374,7 +363,7 @@ fn draw_output_pane(
                     (salt, "mix"),
                     ctrl,
                     KnobSize::L,
-                    percent_format(),
+                    PERCENT_FORMAT,
                     1.0,
                 );
             });
@@ -522,15 +511,15 @@ mod width_ballooning_regression_probe {
             row_two_widths(time_width, feedback_width, filter_width);
         assert_eq!(
             character_width,
-            time_width + feedback_width + ROW_GAP,
+            time_width + feedback_width + PANEL_ROW_GAP,
             "Character should span Time+Feedback's own combined width"
         );
         assert_eq!(
             output_width, filter_width,
             "Output should take Filter's own width so it aligns directly under it"
         );
-        let row2_second_pane_start = character_width + ROW_GAP;
-        let row1_third_pane_start = time_width + ROW_GAP + feedback_width + ROW_GAP;
+        let row2_second_pane_start = character_width + PANEL_ROW_GAP;
+        let row1_third_pane_start = time_width + PANEL_ROW_GAP + feedback_width + PANEL_ROW_GAP;
         assert_eq!(
             row2_second_pane_start, row1_third_pane_start,
             "Output's own left edge must land exactly on Filter's own left edge"

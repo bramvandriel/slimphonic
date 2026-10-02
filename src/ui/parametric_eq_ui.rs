@@ -17,6 +17,7 @@ use crate::{name_color, theme};
 use biquad::{FilterKind, FilterParams};
 
 use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
+use super::widgets::db_format;
 use super::widgets::{
     drag_axis_value, heat_color, knob_column, knob_control_ui, knob_control_ui_in_range,
     labeled_knob_control_sized, KnobFormat, KnobSize,
@@ -1439,10 +1440,7 @@ fn draw_band_readout(
                     ("eq_band_gain", band),
                     band_control(controls, band, SLOT_GAIN),
                     KnobSize::L,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
+                    db_format(1),
                     BAND_KNOB_WIDTH_FACTOR,
                 );
             });
@@ -1470,10 +1468,7 @@ fn draw_band_readout(
                     ("eq_output_gain", slot_id),
                     &controls[PARAM_OUTPUT_GAIN_INDEX],
                     KnobSize::L,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
+                    db_format(1),
                     BAND_KNOB_WIDTH_FACTOR,
                 );
             });

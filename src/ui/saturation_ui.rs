@@ -25,19 +25,19 @@ use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, probe_effect_slot,
     MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
-use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook};
+use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook, PANEL_ROW_GAP};
+use super::widgets::{db_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
     titled_pane, KnobFormat, KnobSize, ParamCurve, PILL_SPACING,
 };
 use crate::{effects, theme};
 
-const ROW_GAP: f32 = 3.0;
 /// Gap between the stacked Off/Light/Heavy pills (Bram: 4 px reads
 /// better than the shared pill spacing).
 const STACKED_PILL_GAP: f32 = 4.0;
 /// Room between two panes of the controls row.
-const PANE_GAP: f32 = ROW_GAP + 4.0;
+const PANE_GAP: f32 = PANEL_ROW_GAP + 4.0;
 /// The curve view's width; its height is `VIEW_HEIGHT`, shared with the
 /// waveform beside it so the two line up.
 const GRAPH_WIDTH: f32 = 220.0;
@@ -95,7 +95,7 @@ fn character_preview_curve(character_index: i32, drive_db: f32, x: f32) -> f32 {
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
     let width = panel_width();
 
     let band = ui
@@ -111,7 +111,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             let (graph_rect, _) =
                 ui.allocate_exact_size(egui::vec2(GRAPH_WIDTH, VIEW_HEIGHT), egui::Sense::hover());
             saturation_curve_graph(ui, egui::Id::new((salt, "curve_graph")), graph_rect, c);
-            let waveform_size = egui::vec2(width - GRAPH_WIDTH - ROW_GAP, VIEW_HEIGHT);
+            let waveform_size = egui::vec2(width - GRAPH_WIDTH - PANEL_ROW_GAP, VIEW_HEIGHT);
             match &slot.spectrum_tap {
                 Some(tap) => {
                     ui.allocate_ui_with_layout(
@@ -160,7 +160,7 @@ fn panel_width() -> f32 {
     static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     measure_once(&WIDTH, |ui| {
         let controls = probe_controls();
-        ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         let row = ui
             .horizontal(|ui| draw_controls_row(ui, &controls, 0, None))
             .response
@@ -181,7 +181,7 @@ fn panel_width() -> f32 {
             + PILL_SPACING * (CHARACTER_LABELS.len() - 1) as f32;
         row.max(band)
             .ceil()
-            .max(GRAPH_WIDTH + ROW_GAP + MIN_WAVEFORM_WIDTH)
+            .max(GRAPH_WIDTH + PANEL_ROW_GAP + MIN_WAVEFORM_WIDTH)
     })
 }
 
@@ -400,10 +400,7 @@ fn draw_character_pane(
                     (salt, "drive"),
                     ctrl,
                     KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
+                    db_format(1),
                     2.4,
                 );
             }
@@ -454,10 +451,7 @@ fn draw_output_pane(
                     (salt, "mix"),
                     ctrl,
                     KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 0,
-                        suffix: "%",
-                    },
+                    PERCENT_FORMAT,
                     2.0,
                 );
             }
@@ -468,10 +462,7 @@ fn draw_output_pane(
                     (salt, "output"),
                     ctrl,
                     KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
+                    db_format(1),
                     2.4,
                 );
             }
@@ -885,7 +876,7 @@ mod tests {
             let mut rect = egui::Rect::NOTHING;
             let _ = self.ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let top = ui.min_rect().top() + PILL_HEIGHT + ROW_GAP;
+                    let top = ui.min_rect().top() + PILL_HEIGHT + PANEL_ROW_GAP;
                     let left = ui.min_rect().left();
                     rect = egui::Rect::from_min_size(
                         egui::pos2(left, top),

@@ -8,9 +8,10 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
+use super::widgets::{db_format, ms_format};
 use super::widgets::{
     dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row, measure_dynamics_panel,
-    ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE, DYNAMICS_ROW_GAP,
+    titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE, PANEL_ROW_GAP,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -22,15 +23,11 @@ const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -80.0..=0.0;
 /// How much reduction reads as "full" on the gain-reduction meter —
 /// Range's own max (80dB).
 const METER_MAX_DB: f32 = 80.0;
-const DB: KnobFormat = KnobFormat::Raw {
-    decimals: 1,
-    suffix: " dB",
-};
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(DYNAMICS_ROW_GAP, DYNAMICS_ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     let graph = match (
         find(c, "Threshold"),
@@ -66,8 +63,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Shape", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            knob(ui, c, salt, "Threshold", "Threshold", DB, 2.4);
-            knob(ui, c, salt, "Range", "Range", DB, 2.0);
+            knob(ui, c, salt, "Threshold", "Threshold", db_format(1), 2.4);
+            knob(ui, c, salt, "Range", "Range", db_format(1), 2.0);
         });
         ui.horizontal(|ui| {
             let ratio = KnobFormat::Raw {
@@ -75,7 +72,7 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
                 suffix: ":1",
             };
             knob(ui, c, salt, "Ratio", "Ratio", ratio, 2.0);
-            knob(ui, c, salt, "Knee", "Knee", DB, 2.0);
+            knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.0);
         });
     });
 }
@@ -88,7 +85,7 @@ fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
         });
         ui.horizontal(|ui| {
             knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
-            knob(ui, c, salt, "Hysteresis", "Hyst.", DB, 1.8);
+            knob(ui, c, salt, "Hysteresis", "Hyst.", db_format(1), 1.8);
         });
     });
 }

@@ -49,6 +49,9 @@ pub(crate) const PILL_WIDTH: f32 = 26.0;
 /// vertical-centering math.
 pub(crate) const PILL_HEIGHT: f32 = 20.0;
 pub(crate) const PILL_SPACING: f32 = 2.0;
+/// The gap between a plugin panel's rows and panes (the Triadic Synth
+/// and the Luthier use 4.0 of their own).
+pub(crate) const PANEL_ROW_GAP: f32 = 3.0;
 
 #[cfg(test)]
 mod pill_height_tests {

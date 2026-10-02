@@ -12,9 +12,9 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
     control_toggle_pill, dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel,
-    ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE, DYNAMICS_ROW_GAP,
-    PILL_WIDTH,
+    titled_pane, DynamicsGraph, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
 };
+use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
 use crate::effects::find_control as find;
 use crate::theme;
@@ -40,7 +40,7 @@ pub(crate) fn draw_panel(
 ) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(DYNAMICS_ROW_GAP, DYNAMICS_ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     // No user-facing Ratio: the graph's ratio is fixed, its handle (still
     // drawn for consistency) can't move.
@@ -154,15 +154,9 @@ fn draw_lufs_meter(
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Ceiling", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            let ceiling = KnobFormat::Raw {
-                decimals: 2,
-                suffix: " dB",
-            };
+            let ceiling = db_format(2);
             knob(ui, c, salt, "Ceiling", "Ceiling", ceiling, 2.6);
-            let knee = KnobFormat::Raw {
-                decimals: 1,
-                suffix: " dB",
-            };
+            let knee = db_format(1);
             knob(ui, c, salt, "Knee", "Knee", knee, 2.0);
         });
     });
@@ -196,11 +190,7 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                     .on_hover_text("Delta Monitor — listen to only what's being removed");
             }
         });
-        let percent = KnobFormat::Raw {
-            decimals: 0,
-            suffix: "%",
-        };
-        knob(ui, c, salt, "Stereo Link", "Link", percent, 2.2);
+        knob(ui, c, salt, "Stereo Link", "Link", PERCENT_FORMAT, 2.2);
     });
 }
 

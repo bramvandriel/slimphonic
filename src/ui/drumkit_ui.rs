@@ -13,6 +13,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::AppDrag;
+use super::widgets::db_format;
 use super::widgets::{control_checkbox, BrowseDialog};
 use super::widgets::{
     pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob, InlineRename, KnobFormat,
@@ -549,10 +550,7 @@ fn pad_settings_contents(
         ("drumkit_pad_vol", pad),
         &handle.controls[pad * SLOTS_PER_PAD],
         KnobSize::M,
-        KnobFormat::Raw {
-            decimals: 1,
-            suffix: " dB",
-        },
+        db_format(1),
     );
     pan_right_aligned_knob(
         ui,

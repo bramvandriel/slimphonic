@@ -14,6 +14,7 @@ use eframe::egui;
 
 use crate::effects::find_control;
 
+use super::widgets::db_format;
 use super::widgets::{
     adsr_indices, checkbox_ui, commit_control_edit, compute_waveform_peaks_with,
     draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points,
@@ -251,10 +252,7 @@ pub(crate) fn draw_sampler_panel(
                     (Arc::as_ptr(handle), "gain_top"),
                     gain,
                     KnobSize::L,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
+                    db_format(1),
                     SAMPLER_KNOB_WIDTH_FACTOR,
                 );
             }
@@ -280,10 +278,7 @@ pub(crate) fn draw_sampler_panel(
                     (Arc::as_ptr(handle), "gain_top"),
                     gain,
                     KnobSize::L,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
+                    db_format(1),
                     SAMPLER_KNOB_WIDTH_FACTOR,
                 );
             }

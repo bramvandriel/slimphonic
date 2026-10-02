@@ -13,13 +13,13 @@ use crate::effects::find_control as find;
 use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
+use super::widgets::{db_format, ms_format, PANEL_ROW_GAP, PERCENT_FORMAT};
 use super::widgets::{
     label_knob_row, label_knob_row_width, pane_horizontal_margins, titled_pane,
     titled_pane_inner_width, KnobFormat, KnobSize,
 };
 use crate::effects;
 
-const ROW_GAP: f32 = 3.0;
 /// Room between two panes.
 const PANE_GAP: f32 = 4.0;
 
@@ -48,21 +48,8 @@ const fn knob(
     }
 }
 
-const PERCENT: KnobFormat = KnobFormat::Raw {
-    decimals: 0,
-    suffix: "%",
-};
-
 const SPACE_KNOBS: [Knob; 4] = [
-    knob(
-        "Predelay",
-        "Predelay",
-        "predelay",
-        KnobFormat::Raw {
-            decimals: 0,
-            suffix: " ms",
-        },
-    ),
+    knob("Predelay", "Predelay", "predelay", ms_format(0)),
     knob(
         "Size",
         "Size",
@@ -81,12 +68,12 @@ const SPACE_KNOBS: [Knob; 4] = [
             suffix: " s",
         },
     ),
-    knob("Distance", "Distance", "distance", PERCENT),
+    knob("Distance", "Distance", "distance", PERCENT_FORMAT),
 ];
 
 const CHARACTER_KNOBS: [Knob; 6] = [
-    knob("Diffusion", "Diffusion", "diffusion", PERCENT),
-    knob("Width", "Width", "width", PERCENT),
+    knob("Diffusion", "Diffusion", "diffusion", PERCENT_FORMAT),
+    knob("Width", "Width", "width", PERCENT_FORMAT),
     knob(
         "Mod Rate",
         "Mod Rate",
@@ -96,12 +83,12 @@ const CHARACTER_KNOBS: [Knob; 6] = [
             suffix: " Hz",
         },
     ),
-    knob("Mod Depth", "Mod Depth", "moddepth", PERCENT),
-    knob("LF Damping", "LF Damping", "lfdamp", PERCENT),
-    knob("HF Damping", "HF Damping", "hfdamp", PERCENT),
+    knob("Mod Depth", "Mod Depth", "moddepth", PERCENT_FORMAT),
+    knob("LF Damping", "LF Damping", "lfdamp", PERCENT_FORMAT),
+    knob("HF Damping", "HF Damping", "hfdamp", PERCENT_FORMAT),
 ];
 
-const SHIMMER_KNOB: Knob = knob("Shimmer", "Shimmer", "shimmer", PERCENT);
+const SHIMMER_KNOB: Knob = knob("Shimmer", "Shimmer", "shimmer", PERCENT_FORMAT);
 
 const DUCK_ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 1,
@@ -116,15 +103,7 @@ const DUCK_RELEASE_FORMAT: KnobFormat = KnobFormat::LogRaw {
 /// automatic ducking of the wet by the dry input. Left out (with its
 /// second separator) for a plugin build without these params.
 const DUCKING_KNOBS: [Knob; 3] = [
-    knob(
-        "Duck Amount",
-        "Duck Amount",
-        "duckamount",
-        KnobFormat::Raw {
-            decimals: 1,
-            suffix: " dB",
-        },
-    ),
+    knob("Duck Amount", "Duck Amount", "duckamount", db_format(1)),
     knob(
         "Duck Attack",
         "Duck Attack",
@@ -155,7 +134,7 @@ const MIX_KNOB: Knob = Knob {
     label: "Mix",
     key: "mix",
     size: KnobSize::L,
-    format: PERCENT,
+    format: PERCENT_FORMAT,
 };
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -167,10 +146,10 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 /// Split out so `measure_panel_size` can lay it out against
 /// `probe_controls`.
 fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Vec2 {
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
     egui::ScrollArea::both()
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(PANE_GAP, ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANE_GAP, PANEL_ROW_GAP);
             let layout = PaneLayout::new(ui);
             let height = tallest_pane_height(ui, c, salt, &layout);
             ui.horizontal_top(|ui| {

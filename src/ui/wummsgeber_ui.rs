@@ -18,7 +18,8 @@ use super::automation_ui::{
 use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, probe_frame, MEASURED_SIZE_SAFETY_MARGIN,
 };
-use super::widgets::{control_pill_row, control_pills, PillLook, PillSpec};
+use super::widgets::db_format;
+use super::widgets::{control_pill_row, control_pills, PillLook, PillSpec, PANEL_ROW_GAP};
 use super::widgets::{
     edit_param_curve, gain_reduction_meter, knob_control_ui, pill_width_for, titled_pane,
     waveform_peaks_ui, KnobFormat, KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
@@ -26,7 +27,6 @@ use super::widgets::{
 use crate::automation::AutomationPoint;
 use crate::{effects, name_color, parameters, theme};
 
-const ROW_GAP: f32 = 3.0;
 /// Taller than the controls row's panes, so the curve's points have room
 /// to be placed precisely.
 const CYCLE_VIEW_HEIGHT: f32 = 160.0;
@@ -79,7 +79,7 @@ const PRESET_MATCH_EPSILON: f32 = 1e-3;
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     // The preset strip and the cycle view span the controls row below
     // them (the cycle view less the meter).
@@ -91,7 +91,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     if let Some(shape) = shape_controls(c) {
         draw_preset_strip(ui, strip, &shape, salt);
     }
-    let cycle_width = top_width - METER_SIZE.x - ROW_GAP;
+    let cycle_width = top_width - METER_SIZE.x - PANEL_ROW_GAP;
     let top = ui
         .horizontal(|ui| {
             draw_cycle_view(ui, c, slot, salt, cycle_width);
@@ -151,7 +151,7 @@ fn pane_layout() -> &'static PaneLayout {
     LAYOUT.get_or_init(|| {
         let controls = probe_controls();
         let rects = probe_frame(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {
                 let natural = PaneSize::default();
                 [
@@ -177,7 +177,7 @@ fn controls_row_width() -> f32 {
     static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     measure_once(&WIDTH, |ui| {
         let controls = probe_controls();
-        ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         ui.horizontal(|ui| {
             draw_controls_row(ui, &controls, 0);
         })
@@ -213,13 +213,16 @@ fn matches_preset(points: &[AutomationPoint], preset: &ShapePreset) -> bool {
 }
 
 /// The ten thumbnails' boxes (curve plus name) across `strip`, left to
-/// right, `ROW_GAP` apart.
+/// right, `PANEL_ROW_GAP` apart.
 fn preset_thumb_rects(strip: egui::Rect) -> [egui::Rect; PRESETS.len()] {
     let n = PRESETS.len() as f32;
-    let width = (strip.width() - ROW_GAP * (n - 1.0)) / n;
+    let width = (strip.width() - PANEL_ROW_GAP * (n - 1.0)) / n;
     std::array::from_fn(|i| {
         egui::Rect::from_min_size(
-            egui::pos2(strip.left() + i as f32 * (width + ROW_GAP), strip.top()),
+            egui::pos2(
+                strip.left() + i as f32 * (width + PANEL_ROW_GAP),
+                strip.top(),
+            ),
             egui::vec2(width, strip.height()),
         )
     })
@@ -577,10 +580,7 @@ fn draw_trigger_pane(
                         egui::Id::new((salt, "sensitivity")),
                         ctrl,
                         KnobSize::M,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
+                        db_format(1),
                     )
                     .on_hover_text(SENSITIVITY_HINT);
                 }
@@ -786,7 +786,7 @@ mod pane_layout_tests {
         let mut draw = Some(draw);
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+                ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 ui.horizontal(|ui| {
                     if let Some(draw) = draw.take() {
                         out = Some(draw(ui));

@@ -12,9 +12,10 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
     control_toggle_pill, dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row,
-    measure_dynamics_panel, ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
-    DYNAMICS_ROW_GAP, PILL_WIDTH,
+    measure_dynamics_panel, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
+    PANEL_ROW_GAP, PILL_WIDTH,
 };
+use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
 use crate::effects::find_control as find;
 use dynamics_core::GainMode;
@@ -28,15 +29,11 @@ const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -60.0..=0.0;
 /// Gate's own Range param), so this is a reasonable ceiling for the
 /// meter's own display range, not a real limit on the DSP.
 const METER_MAX_DB: f32 = 30.0;
-const DB: KnobFormat = KnobFormat::Raw {
-    decimals: 1,
-    suffix: " dB",
-};
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(DYNAMICS_ROW_GAP, DYNAMICS_ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     let graph = match (find(c, "Threshold"), find(c, "Ratio"), find(c, "Knee")) {
         (Some(threshold), Some(ratio), Some(knee)) => Some(DynamicsGraph {
@@ -66,13 +63,13 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Shape", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            knob(ui, c, salt, "Threshold", "Threshold", DB, 2.4);
+            knob(ui, c, salt, "Threshold", "Threshold", db_format(1), 2.4);
             let ratio = KnobFormat::Raw {
                 decimals: 1,
                 suffix: ":1",
             };
             knob(ui, c, salt, "Ratio", "Ratio", ratio, 2.0);
-            knob(ui, c, salt, "Knee", "Knee", DB, 2.0);
+            knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.0);
         });
     });
 }
@@ -99,12 +96,8 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize
                 .on_hover_text("Compensate makeup gain automatically from Threshold/Ratio");
         }
         ui.horizontal(|ui| {
-            knob(ui, c, salt, "Makeup Gain", "Makeup", DB, 2.4);
-            let percent = KnobFormat::Raw {
-                decimals: 0,
-                suffix: "%",
-            };
-            knob(ui, c, salt, "Mix", "Mix", percent, 2.0);
+            knob(ui, c, salt, "Makeup Gain", "Makeup", db_format(1), 2.4);
+            knob(ui, c, salt, "Mix", "Mix", PERCENT_FORMAT, 2.0);
         });
     });
 }

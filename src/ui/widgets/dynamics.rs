@@ -269,20 +269,10 @@ pub(crate) fn dynamics_waveform_overlay_ui(
 // panel keeps its own panes' contents and order (they diverge in
 // features: hysteresis, true peak, LUFS), built from these.
 
-/// The gap between a dynamics panel's rows and items.
-pub(crate) const DYNAMICS_ROW_GAP: f32 = 3.0;
 /// The top row's height: the graph, the meter and the waveform overlay.
 pub(crate) const DYNAMICS_TOP_ROW_HEIGHT: f32 = 150.0;
 /// The gain-reduction meter beside the graph.
 pub(crate) const DYNAMICS_METER_SIZE: egui::Vec2 = egui::vec2(28.0, DYNAMICS_TOP_ROW_HEIGHT);
-
-/// A time knob's format, in ms.
-pub(crate) fn ms_format(decimals: usize) -> KnobFormat {
-    KnobFormat::Raw {
-        decimals,
-        suffix: " ms",
-    }
-}
 
 /// One `KnobSize::M` knob of a dynamics pane for the param `name`,
 /// labeled `label`, if the plugin has it; `width_factor` as in
@@ -413,11 +403,15 @@ pub(crate) fn dynamics_sidechain_pane(
             dynamics_knob(ui, controls, salt, "Sidechain HP", "HP", freq, 2.6);
             dynamics_knob(ui, controls, salt, "Sidechain LP", "LP", freq, 2.6);
             if with_link {
-                let percent = KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: "%",
-                };
-                dynamics_knob(ui, controls, salt, "Stereo Link", "Link", percent, 2.2);
+                dynamics_knob(
+                    ui,
+                    controls,
+                    salt,
+                    "Stereo Link",
+                    "Link",
+                    PERCENT_FORMAT,
+                    2.2,
+                );
             }
         });
     });
@@ -436,7 +430,7 @@ pub(crate) fn measure_dynamics_panel(
         let size = draw(ui);
         egui::vec2(
             size.x.max(top_row_width),
-            size.y + DYNAMICS_TOP_ROW_HEIGHT + DYNAMICS_ROW_GAP,
+            size.y + DYNAMICS_TOP_ROW_HEIGHT + PANEL_ROW_GAP,
         ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }

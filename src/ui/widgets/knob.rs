@@ -2141,6 +2141,25 @@ pub(crate) fn step_fine_knobs(
 
 /// *Step*: whole semitones.
 pub(crate) const STEP_FORMAT: KnobFormat = KnobFormat::Steps { suffix: " st" };
+/// A level in dB with `decimals` decimals.
+pub(crate) const fn db_format(decimals: usize) -> KnobFormat {
+    KnobFormat::Raw {
+        decimals,
+        suffix: " dB",
+    }
+}
+/// A time in ms with `decimals` decimals.
+pub(crate) const fn ms_format(decimals: usize) -> KnobFormat {
+    KnobFormat::Raw {
+        decimals,
+        suffix: " ms",
+    }
+}
+/// A whole-number percentage of a param stored in percent.
+pub(crate) const PERCENT_FORMAT: KnobFormat = KnobFormat::Raw {
+    decimals: 0,
+    suffix: "%",
+};
 /// *Fine*: cents.
 pub(crate) const FINE_FORMAT: KnobFormat = KnobFormat::Raw {
     decimals: 0,
