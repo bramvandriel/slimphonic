@@ -38,12 +38,18 @@ instead of SDK crates) exist specifically to keep that true.
 ## Tech stack
 
 - **Language:** Rust (2021 edition)
-- **Audio I/O:** `cpal` — cross-platform backend, ALSA on Linux (via
-  whatever ALSA itself routes to — PipeWire's ALSA compatibility layer
-  on a modern desktop; see `audio::pick_target_sample_rate`'s own doc
-  comment for a real gotcha this caused: that layer's "default" device
-  advertises a misleadingly wide sample-rate range that doesn't reflect
-  what its own shared graph actually runs natively)
+- **Audio I/O:** behind one `audio_backend::AudioBackend` trait (one
+  callback per block, a `DuplexBlock` with the inputs and the output to
+  fill; platform `#[cfg]`s only in its backend files and
+  `rt_priority.rs`). Today's backend, `audio_backend::cpal_pulse`:
+  `cpal` output, ALSA on Linux (via whatever ALSA itself routes to —
+  PipeWire's ALSA compatibility layer on a modern desktop; see
+  `cpal_pulse::pick_target_sample_rate`'s own doc comment for a real
+  gotcha this caused: that layer's "default" device advertises a
+  misleadingly wide sample-rate range that doesn't reflect what its own
+  shared graph actually runs natively), plus one libpulse capture per
+  bound input. Tests run the engine on `audio_backend::fake` (blocks
+  pumped by the test, no sound server).
 - **Audio file decode:** `symphonia` (WAV, AIFF, MP3, AAC, MP4-container
   formats), behind `crates/audio_decode`, which the app, the Sampler and
   the Drum Kit all decode through; no separate WAV-only crate
@@ -124,9 +130,15 @@ instead of SDK crates) exist specifically to keep that true.
 
 Three layers, cleanly separated:
 
-1. **Audio engine** (`audio.rs`) — runs on the `cpal` callback thread
-   (`mix_callback`). Real-time-safety rules that actually hold in this
-   codebase, not just aspirations:
+1. **Audio engine** (`audio.rs`) — runs on the backend's callback
+   thread: `EngineProcess` is the `audio_backend::Process` every stream
+   calls once per block, `mix_callback` per sub-block of at most
+   `MAX_BLOCK_FRAMES`. The engine never names a platform API; a stream
+   reports xruns, errors and shutdown through `StreamEvents` (the
+   dropout counters), and stamps every block on the engine's monotonic
+   `FrameClock` (blocks and frames, kept across stream rebuilds; its
+   block count is the watchdog's heartbeat). Real-time-safety rules
+   that actually hold in this codebase, not just aspirations:
    - Every value the audio thread reads live (volume, pan, mute, tempo,
      ...) is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values
      stored via their bit pattern — see `store_f32`/`load_f32`), owned
@@ -695,12 +707,16 @@ plugin hosts share; see "Automation" above), `plugin_library.rs` (every
 plugin library is opened through it, bound eagerly; CLAP and VST3 never
 unload one),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
-in "Audio engine" above), `audio_input.rs` (a Sample track's external
-input: the `AudioInputBackend`/`InputCapture` traits, `CaptureCore`
-(the rings and loss counters any backend's capture thread feeds through
-`produce`: take audio that overflows the take ring is written as
-silence, so a take never shortens; whole frames only) and the libpulse
-backend — `crates/`-style DSP-adjacent code, but small
+in "Audio engine" above), `audio_backend/` (the `AudioBackend`/
+`AudioStream`/`Process` seam, `DuplexBlock`, `FrameClock`; `cpal_pulse.rs`
+with its libpulse input capture in `cpal_pulse/pulse_input.rs`, and the
+test-only `fake.rs`; a backend delivers inputs either in the block or
+through per-device captures, `InputDelivery`), `audio_input.rs` (a Sample
+track's external input: the `AudioInputBackend`/`InputCapture` traits,
+`CaptureCore` (the rings and loss counters any backend's capture thread
+feeds through `produce`: take audio that overflows the take ring is
+written as silence, so a take never shortens; whole frames only) —
+`crates/`-style DSP-adjacent code, but small
 enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
 rs`/`ui/audio_input_ui.rs`, which also reconnects an input whose rate
 no longer matches the engine's), `take_writer.rs` (the writer thread a running
@@ -1199,10 +1215,11 @@ Letters are chronological. **Done** (`plans/done/`):
   reporting (dropout counters `take_audio_lost`/`monitor_overflows`/
   `monitor_starved` in the CPU popup and smoke line, a status-bar line
   during a take, the track tooltip; a muted track's monitor is drained,
-  not left to overflow). Next: the backend trait with cpal/libpulse as
-  its first implementation, the JACK backend, frame-stamped take timing
-  and one capture per device for the fallback, JACK inputs, drift
-  correction for the fallback. Windows/macOS later behind the same
+  not left to overflow). Step 2 built: the `audio_backend` trait with
+  cpal/libpulse as its first implementation, a fake backend for tests,
+  and the engine's `FrameClock`. Next: frame-stamped take timing and one
+  capture per device for the fallback, the JACK backend, JACK inputs,
+  drift correction for the fallback. Windows/macOS later behind the same
   trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
