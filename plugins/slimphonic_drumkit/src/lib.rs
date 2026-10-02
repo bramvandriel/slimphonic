@@ -261,6 +261,10 @@ impl Drop for PadSwap {
     }
 }
 
+/// `AudioState::segments`' starting capacity, so a first busy block
+/// doesn't grow it on the audio thread.
+const SEGMENTS_CAPACITY: usize = 512;
+
 /// One bucketed note event within a block, kept alongside its own
 /// sample offset (`AudioState::segments`) so the block renders in
 /// offset-aligned segments. Module scope so `segments` can persist and be
@@ -297,7 +301,9 @@ struct AudioState {
     scratch_r: Vec<f32>,
     /// Per-block scratch for `plugin_process` -- persisted and fully
     /// drained (never reallocated) each call via `mem::take` and back.
-    segments: Vec<(u32, PadEvent)>,
+    /// `(time, arrival order, event)`, so an unstable in-place sort keeps
+    /// same-time events in order.
+    segments: Vec<(u32, u32, PadEvent)>,
 }
 
 /// The instance behind `plugin_data`: `Shared` for every callback,
@@ -329,7 +335,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             warmth: warmth::Warmth::new(sample_rate as f32),
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
             scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
-            segments: Vec::new(),
+            segments: Vec::with_capacity(SEGMENTS_CAPACITY),
         },
     )
 }
@@ -604,6 +610,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
                             inst.segments.push((
                                 (*header).time,
+                                i,
                                 PadEvent::NoteOn {
                                     pad_index,
                                     velocity,
@@ -617,18 +624,23 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
                         {
                             let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
-                            inst.segments
-                                .push(((*header).time, PadEvent::NoteOff { pad_index }));
+                            inst.segments.push((
+                                (*header).time,
+                                i,
+                                PadEvent::NoteOff { pad_index },
+                            ));
                         }
                     }
                     CLAP_EVENT_NOTE_CHOKE => {
-                        inst.segments.push(((*header).time, PadEvent::ChokeAll));
+                        inst.segments.push(((*header).time, i, PadEvent::ChokeAll));
                     }
                     _ => {}
                 }
             }
         }
-        inst.segments.sort_by_key(|(time, _)| *time);
+        // In place, no allocation (a stable sort may allocate a buffer).
+        inst.segments
+            .sort_unstable_by_key(|(time, order, _)| (*time, *order));
 
         let mut cursor = 0u32;
         // Moved out of `inst` for the rest of this function -- see the
@@ -637,7 +649,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // borrow checker can't reconcile with also holding a live borrow
         // into `inst.segments` across that call).
         let mut segments = std::mem::take(&mut inst.segments);
-        for (time, event) in segments.drain(..) {
+        for (time, _, event) in segments.drain(..) {
             let time = time.min(frame_count as u32);
             if time > cursor {
                 render_pads_segment(inst, shared, cursor as usize, time as usize, out_l, out_r);
@@ -973,7 +985,12 @@ unsafe fn write_state_string(stream: *const ClapOStream, text: &str) -> bool {
         && stream_write_all(stream, text.as_bytes())
 }
 
-/// Reads what `write_state_string` wrote, as raw bytes.
+/// The longest state string (a path or a pad name) a load accepts: far
+/// above any real one, far below a corrupt length's gigabytes.
+const MAX_STATE_STRING_BYTES: u32 = 1 << 20;
+
+/// Reads what `write_state_string` wrote, as raw bytes; `None` for a
+/// length over `MAX_STATE_STRING_BYTES`.
 ///
 /// # Safety
 /// `stream` must be a live host stream, as for `stream_read_exact`.
@@ -982,7 +999,11 @@ unsafe fn read_state_bytes(stream: *const ClapIStream) -> Option<Vec<u8>> {
     if !stream_read_exact(stream, &mut len_buf) {
         return None;
     }
-    let mut buf = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+    let len = u32::from_le_bytes(len_buf);
+    if len > MAX_STATE_STRING_BYTES {
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
     stream_read_exact(stream, &mut buf).then_some(buf)
 }
 
@@ -1155,7 +1176,7 @@ mod scratch_alloc_tests {
 
         // Warm-up: the Vec grows once, deliberately excluded from the
         // count.
-        inst.segments.push((0, PadEvent::ChokeAll));
+        inst.segments.push((0, 0, PadEvent::ChokeAll));
         let mut segments = std::mem::take(&mut inst.segments);
         segments.clear();
         inst.segments = segments;
@@ -1163,12 +1184,60 @@ mod scratch_alloc_tests {
         let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
             let mut segments = std::mem::take(&mut inst.segments);
-            segments.push((0, PadEvent::ChokeAll));
+            segments.push((0, 0, PadEvent::ChokeAll));
             for _ in segments.drain(..) {}
             inst.segments = segments;
         }
         let after = alloc_counter::thread_alloc_count();
         assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once segments has grown past zero capacity once");
+    }
+}
+
+/// The audio thread's first events, and a corrupt state's string lengths.
+#[cfg(test)]
+mod untrusted_tests {
+    use super::*;
+    use clap_test_host::TestPlugin;
+
+    /// The first block with events doesn't allocate: `segments` is
+    /// pre-sized, not grown on the audio thread at a new high-water mark.
+    #[test]
+    fn the_first_block_with_events_does_not_allocate() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+        let keys = [36, 37, 38, 39];
+        let before = alloc_counter::thread_alloc_count();
+        plugin.process(None, &mut l, &mut r, &keys);
+        assert_eq!(alloc_counter::thread_alloc_count(), before);
+    }
+
+    struct Reader(Vec<u8>, usize);
+
+    unsafe extern "C" fn read(s: *const ClapIStream, buf: *mut c_void, n: u64) -> i64 {
+        let r = &mut *((*s).ctx as *mut Reader);
+        let n = (n as usize).min(r.0.len() - r.1);
+        std::ptr::copy_nonoverlapping(r.0[r.1..].as_ptr(), buf as *mut u8, n);
+        r.1 += n;
+        n as i64
+    }
+
+    fn read_string(len: u32) -> Option<Vec<u8>> {
+        let mut bytes = len.to_le_bytes().to_vec();
+        bytes.resize(4 + len as usize, b'a');
+        let mut reader = Reader(bytes, 0);
+        let stream = ClapIStream {
+            ctx: &mut reader as *mut Reader as *mut c_void,
+            read,
+        };
+        unsafe { read_state_bytes(&stream) }
+    }
+
+    /// A state string's length is capped, so a corrupt length can't ask
+    /// for gigabytes (an abort, with overcommit off) before the short read.
+    #[test]
+    fn an_oversized_state_string_is_rejected() {
+        assert_eq!(read_string(5), Some(b"aaaaa".to_vec()));
+        assert!(read_string(MAX_STATE_STRING_BYTES + 1).is_none());
     }
 }
 

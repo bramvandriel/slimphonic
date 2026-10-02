@@ -22,6 +22,7 @@ audio_decode = { path = "../../crates/audio_decode" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
+clap_test_host = { path = "../../crates/clap_test_host" }
 
 [profile.release]
 opt-level = 2

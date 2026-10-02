@@ -53,6 +53,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_test_host"
+version = "0.1.0"
+dependencies = [
+ "clap_abi",
+]
+
+[[package]]
 name = "compressor"
 version = "0.1.0"
 
@@ -189,6 +196,7 @@ dependencies = [
  "audio_decode",
  "clap_abi",
  "clap_plugin_support",
+ "clap_test_host",
  "compressor",
  "resampling",
  "rt_handoff",
