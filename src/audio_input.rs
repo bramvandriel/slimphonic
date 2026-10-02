@@ -252,6 +252,12 @@ pub trait InputCapture: Send + Sync {
     fn take_complete(&self) -> bool;
     /// Where this capture's frames sit in time (see [`InputClock`]).
     fn clock(&self) -> InputClock;
+    /// The device's measured line on the wall clock (`clock_drift`), for
+    /// drift between it and the output; `None` until measured, or for a
+    /// capture that has none.
+    fn drift_fit(&self) -> Option<crate::clock_drift::DriftFit> {
+        None
+    }
     /// Instantaneous input peak (0..~a few, unclamped) for the input
     /// knob's VU disc.
     fn peak(&self) -> f32;
@@ -277,8 +283,9 @@ pub trait AudioInputBackend: Send + Sync {
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String>;
 }
 
-mod capture_core;
+pub(crate) mod capture_core;
 mod device_capture;
+mod monitor_rate;
 #[cfg(test)]
 pub(crate) use device_capture::CaptureDevice;
 pub(crate) use device_capture::{DeviceProducer, DeviceRegistry};

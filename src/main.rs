@@ -22,6 +22,7 @@ mod app_undo;
 mod atomic_value;
 mod clap_host;
 mod clip_placement;
+mod clock_drift;
 mod computer_keyboard;
 mod edit_history;
 mod effects;
@@ -55,6 +56,7 @@ mod rt_priority;
 mod sample_preview;
 mod settings;
 mod span_edit;
+mod take_drift;
 mod take_timing;
 mod take_writer;
 mod taper;
@@ -1064,6 +1066,9 @@ struct SlimphonicApp {
     /// Each capture device's record offset from the app settings, by
     /// source id (`settings::load_input_record_offsets`).
     record_offsets_us: std::collections::HashMap<String, i64>,
+    /// Per capture device (`InputClock::device`) with takes running: its
+    /// output-to-input frame map, shared by those takes (`take_drift`).
+    take_maps: std::collections::HashMap<usize, take_drift::DeviceTakeMap>,
     /// Placed takes whose writer is still `fsync`ing (`app_inputs::
     /// SyncingTake`).
     syncing_takes: Vec<app_inputs::SyncingTake>,
@@ -1291,6 +1296,7 @@ impl SlimphonicApp {
             active_takes: std::collections::HashMap::new(),
             recording_saw_playing: false,
             record_offsets_us: settings::load_input_record_offsets(),
+            take_maps: std::collections::HashMap::new(),
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),

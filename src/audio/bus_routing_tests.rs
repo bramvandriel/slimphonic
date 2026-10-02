@@ -1707,7 +1707,10 @@ fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_alloca
         )
     };
 
+    // A block and a little more: the monitor starts once a capture block
+    // (the fake's 512 frames) more than it reads is queued.
     inputs.pump("in", &input, 0, 0);
+    inputs.pump("in", &input[..512], 0, 0);
     let before = counts();
     harness.render_into(&mut scratch);
     assert_eq!(counts(), before, "(allocations, frees) with live input");

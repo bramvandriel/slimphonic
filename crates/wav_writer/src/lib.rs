@@ -150,6 +150,18 @@ impl WavFile {
         Ok(())
     }
 
+    /// Drops every frame after the first `frames` (none if there are no
+    /// more), header included.
+    pub fn truncate_frames(&mut self, frames: u64) -> std::io::Result<()> {
+        if frames >= self.frames_written {
+            return Ok(());
+        }
+        let frame_bytes = self.channels as u64 * (BITS_PER_SAMPLE as u64 / 8);
+        self.file.set_len(WAV_HEADER_LEN + frames * frame_bytes)?;
+        self.frames_written = frames;
+        self.flush_header()
+    }
+
     /// `fsync`: everything written so far reaches the disk. Slow on a slow
     /// disk, so a caller that must stay responsive runs it on its own
     /// thread.
@@ -168,6 +180,22 @@ impl WavFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncating_keeps_the_first_frames_and_fixes_the_header() {
+        let path =
+            std::env::temp_dir().join(format!("wav_writer_truncate_{}.wav", std::process::id()));
+        let mut file = WavFile::create(&path, 2, 48_000).unwrap();
+        let samples: Vec<f32> = (0..20).map(|i| i as f32).collect();
+        file.append_samples(&samples, &mut Vec::new()).unwrap();
+        file.truncate_frames(4).unwrap();
+        file.truncate_frames(9).unwrap(); // more than there are: nothing
+        assert_eq!(file.frames_written(), 4);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len() as u64, WAV_HEADER_LEN + 4 * 2 * 4);
+        assert_eq!(&bytes[..44], &header_bytes(2, 48_000, 4 * 2 * 4));
+        let _ = std::fs::remove_file(&path);
+    }
 
     fn temp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("wav_writer_{name}_{}.wav", std::process::id()))

@@ -594,6 +594,25 @@ impl SlimphonicApp {
                 // No wrapping: the row reads as one line and sizes the popup.
                 ui.add(egui::Label::new(rt.summary()).extend()).on_hover_text(rt_hover);
                 ui.end_row();
+
+                let clocks = self.input_clocks();
+                if !clocks.is_empty() {
+                    let hover = "How far each recording input's clock runs from the output's. \
+                        \"in sync\": locked to it (PipeWire usually does this). An input that \
+                        drifts is followed: its monitoring keeps pace, and its takes are \
+                        resampled onto the song's clock after Stop, so takes from different \
+                        interfaces stay aligned however long they run.";
+                    let summary = clocks
+                        .iter()
+                        .map(|(name, drift)| {
+                            format!("{name}: {}", crate::app_inputs::describe_input_clock(*drift))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ui.label("Input clocks").on_hover_text(hover);
+                    ui.add(egui::Label::new(summary).extend()).on_hover_text(hover);
+                    ui.end_row();
+                }
             });
             });
         });

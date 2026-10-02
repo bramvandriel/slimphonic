@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, Weak};
 use super::capture_core::{CaptureCore, History, TakeScratch};
 use super::{InputCapture, InputClock, InputLosses, InputPick};
 use crate::audio_backend::FrameTiming;
+use crate::clock_drift::{DriftEstimator, DriftFit, Reduce};
 use crate::lock::LockIgnorePoison;
 use crate::published::Published;
 
@@ -73,6 +74,7 @@ impl CaptureDevice {
             max_block_frames: max_block_frames.max(1),
             monitor_buf: Vec::with_capacity(max_block_frames.max(1) * 2),
             take_scratch: TakeScratch::default(),
+            drift: DriftEstimator::new(sample_rate, Reduce::LowerEnvelope),
         };
         (device, producer)
     }
@@ -137,6 +139,9 @@ pub(crate) struct DeviceProducer {
     max_block_frames: usize,
     monitor_buf: Vec<f32>,
     take_scratch: TakeScratch,
+    /// The device's rate against the wall clock (`clock_drift`), from when
+    /// each block's read returned.
+    drift: DriftEstimator,
 }
 
 impl DeviceProducer {
@@ -171,6 +176,11 @@ impl DeviceProducer {
             read_done_ns as i64 - latency_ns as i64,
             device.sample_rate,
         );
+        // The read time alone: see `clock_drift`'s module doc for why not
+        // with the latency.
+        if let Some(fit) = self.drift.observe(end, read_done_ns as i64) {
+            device.timing.publish_fit(&fit);
+        }
     }
 
     /// The capture thread is ending (a read failed, or it was asked to):
@@ -234,6 +244,9 @@ impl InputCapture for DeviceTap {
     }
     fn clock(&self) -> InputClock {
         self.owner.device.clock()
+    }
+    fn drift_fit(&self) -> Option<DriftFit> {
+        self.owner.device.timing.fit()
     }
     fn peak(&self) -> f32 {
         self.core.peak()
@@ -448,9 +461,13 @@ mod tests {
             alloc_counter::thread_alloc_count(),
             alloc_counter::thread_free_count(),
         );
-        for _ in 0..20 {
-            producer.produce(&raw, 0, 0);
+        // Over a second of blocks, read on time: the drift estimator closes
+        // its buckets and refits too.
+        for block in 1..=200u64 {
+            let read_ns = crate::audio_backend::frames_to_ns(block * 256, 48_000) as u64;
+            producer.produce(&raw, read_ns, 0);
         }
+        assert!(producer.device().timing.fit().is_some());
         assert_eq!(
             (
                 alloc_counter::thread_alloc_count(),

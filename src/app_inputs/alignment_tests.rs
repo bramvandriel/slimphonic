@@ -10,6 +10,11 @@
 //! in_frame0`. What the performer heard at song position `S`, the input
 //! captured at that same instant, so a take placed at `S` must hold
 //! input frame `F(S) + (OUT_LATENCY - in_frame0) * rate` there.
+//!
+//! A drifting device (`ppm`, S7) captures frame `I` at `I/(rate * (1 +
+//! ppm)) + in_frame0` instead, and records a sine of the wall-clock time
+//! rather than a ramp, so a take shows at any point how far its audio
+//! sits from where it was heard.
 
 use std::sync::Arc;
 
@@ -38,6 +43,11 @@ struct Device {
     latency_ns: u64,
     /// Frames delivered so far.
     captured: u64,
+    /// How much faster than nominal its clock runs.
+    ppm: f64,
+    /// Records a sine of this frequency, of the capture's wall-clock
+    /// time, instead of the ramp.
+    sine_hz: Option<f64>,
 }
 
 impl Device {
@@ -46,6 +56,24 @@ impl Device {
     fn expected_delta(&self) -> i64 {
         (OUT_LATENCY_NS - self.frame0_ns) * RATE as i64 / 1_000_000_000
     }
+
+    /// When input frame `frame` was captured, in ns.
+    fn capture_ns(&self, frame: u64, rate: u32) -> f64 {
+        self.frame0_ns as f64 + frame as f64 * 1e9 / (rate as f64 * (1.0 + self.ppm * 1e-6))
+    }
+
+    /// What it records at frame `frame`.
+    fn sample(&self, frame: u64, rate: u32) -> f32 {
+        match self.sine_hz {
+            Some(hz) => sine_at(hz, self.capture_ns(frame, rate)),
+            None => (frame + 1) as f32,
+        }
+    }
+}
+
+/// The recorded sine at wall-clock time `ns`.
+fn sine_at(hz: f64, ns: f64) -> f32 {
+    (2.0 * std::f64::consts::PI * hz * (ns * 1e-9)).sin() as f32
 }
 
 struct Rig {
@@ -54,15 +82,22 @@ struct Rig {
     inputs: Arc<FakeInputBackend>,
     devices: Vec<Device>,
     out_frames: u64,
+    rate: u32,
+    out_block: usize,
     tag: String,
 }
 
 impl Rig {
     /// The app on a fake engine with `devices` as its inputs.
     fn new(tag: &str, devices: Vec<Device>) -> Self {
+        Self::with_rate(tag, devices, RATE, OUT_BLOCK)
+    }
+
+    /// `new` at `rate`, pumping output blocks of `out_block`.
+    fn with_rate(tag: &str, devices: Vec<Device>, rate: u32, out_block: usize) -> Self {
         let specs: Vec<(&str, u8)> = devices.iter().map(|d| (d.id, d.channels as u8)).collect();
         let inputs = FakeInputBackend::new(&specs);
-        let (backend, driver) = FakeBackend::with_capture_inputs((RATE, RATE), inputs.clone());
+        let (backend, driver) = FakeBackend::with_capture_inputs((rate, rate), inputs.clone());
         driver.set_output_latency_ns(OUT_LATENCY_NS as u64);
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
@@ -72,6 +107,8 @@ impl Rig {
             inputs,
             devices,
             out_frames: 0,
+            rate,
+            out_block,
             tag: format!("{tag} {}", std::process::id()),
         };
         // Both clocks running before anything records.
@@ -111,21 +148,20 @@ impl Rig {
     /// `blocks` output blocks, each followed by every capture block its
     /// device has read by then, and one `update_recording` (a GUI frame).
     fn advance(&mut self, blocks: usize) {
+        let rate = self.rate;
         for _ in 0..blocks {
-            assert!(self.driver.pump(OUT_BLOCK));
-            self.out_frames += OUT_BLOCK as u64;
-            let now = frames_to_ns(self.out_frames, RATE);
+            assert!(self.driver.pump(self.out_block));
+            self.out_frames += self.out_block as u64;
+            let now = frames_to_ns(self.out_frames, rate);
             for device in &mut self.devices {
                 loop {
                     let end = device.captured + IN_BLOCK as u64;
-                    let read_done =
-                        device.frame0_ns + frames_to_ns(end, RATE) + device.latency_ns as i64;
+                    let read_done = device.capture_ns(end, rate) as i64 + device.latency_ns as i64;
                     if read_done > now {
                         break;
                     }
-                    // Frame `k` of every channel reads `k + 1`.
                     let raw: Vec<f32> = (device.captured..end)
-                        .flat_map(|k| std::iter::repeat_n((k + 1) as f32, device.channels))
+                        .flat_map(|k| std::iter::repeat_n(device.sample(k, rate), device.channels))
                         .collect();
                     self.inputs
                         .pump(device.id, &raw, read_done as u64, device.latency_ns);
@@ -154,6 +190,30 @@ impl Rig {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         update_until_no_take(&mut self.app);
+    }
+
+    /// `stop` for long takes, whose writers may take a while to finish
+    /// (a drift correction resamples the whole file). Returns each take's
+    /// drift correction, by track id.
+    fn stop_and_wait(
+        &mut self,
+        limit: std::time::Duration,
+    ) -> std::collections::HashMap<u64, Option<f64>> {
+        self.app.toggle_playback();
+        let deadline = std::time::Instant::now() + limit;
+        let mut corrections = std::collections::HashMap::new();
+        while !self.app.active_takes.is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the takes never completed"
+            );
+            for (id, take) in &self.app.active_takes {
+                corrections.insert(*id, take.drift_ppm);
+            }
+            self.advance(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        corrections
     }
 
     /// The placed take on `track_id`: its start in beats and its samples
@@ -191,6 +251,8 @@ fn m4() -> Device {
         frame0_ns: 2_000_000,
         latency_ns: 4_000_000,
         captured: 0,
+        ppm: 0.0,
+        sine_hz: None,
     }
 }
 
@@ -201,6 +263,8 @@ fn mic() -> Device {
         frame0_ns: 500_000,
         latency_ns: 10_000_000,
         captured: 0,
+        ppm: 0.0,
+        sine_hz: None,
     }
 }
 
@@ -337,4 +401,129 @@ fn a_take_never_stops_or_skips_at_a_loop_wrap() {
         .iter()
         .enumerate()
         .all(|(k, &s)| s == ramp_at(device, stamps.play_start_frame + k as u64)));
+}
+
+/// How many samples `take` (starting at output frame `first_out`) lags
+/// what was heard, over the second of take from `at`: the sine's phase
+/// against the phase it had when each frame was heard.
+fn lag_at(take: &[f32], at: usize, first_out: u64, hz: f64, rate: u32) -> f64 {
+    let w = 2.0 * std::f64::consts::PI * hz / rate as f64;
+    let (mut x_re, mut x_im, mut e_re, mut e_im) = (0.0, 0.0, 0.0, 0.0);
+    for (k, &x) in take.iter().enumerate().skip(at).take(rate as usize) {
+        let heard_ns = OUT_LATENCY_NS as f64 + (first_out + k as u64) as f64 * 1e9 / rate as f64;
+        let e = sine_at(hz, heard_ns) as f64;
+        let (s, c) = (w * k as f64).sin_cos();
+        x_re += x as f64 * c;
+        x_im -= x as f64 * s;
+        e_re += e * c;
+        e_im -= e * s;
+    }
+    let turn = e_im.atan2(e_re) - x_im.atan2(x_re);
+    let pi = std::f64::consts::PI;
+    (turn + pi).rem_euclid(2.0 * pi) - pi
+}
+
+/// S7, the band case on two interfaces with their own clocks: 10 minutes
+/// on a device 100 ppm fast and one 80 ppm slow (960 and 768 frames
+/// adrift by the end, uncorrected, at the 16 kHz this runs at to keep it
+/// quick) come out exactly as long as the song time they cover and still
+/// on the grid at the end, within a few samples; two tracks on one
+/// drifting device stay sample-identical; a device that doesn't drift
+/// records exactly the plain cut, untouched.
+#[test]
+fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
+    const DRIFT_RATE: u32 = 16_000;
+    const HZ: f64 = 2.0;
+    let device = |id, frame0_ns, latency_ns, ppm| Device {
+        id,
+        channels: 1,
+        frame0_ns,
+        latency_ns,
+        captured: 0,
+        ppm,
+        sine_hz: Some(HZ),
+    };
+    let devices = vec![
+        device("fast", 2_000_000, 4_000_000, 100.0),
+        device("slow", 500_000, 10_000_000, -80.0),
+        device("locked", 1_000_000, 6_000_000, 0.0),
+    ];
+    let mut rig = Rig::with_rate("drift", devices, DRIFT_RATE, 1024);
+    let fast = [rig.add_track("fast", 0), rig.add_track("fast", 0)];
+    let slow = rig.add_track("slow", 0);
+    let locked = rig.add_track("locked", 0);
+    // Connected a little before recording, as in a session.
+    rig.advance(DRIFT_RATE as usize * 3 / 1024);
+
+    rig.record_from_stopped();
+    let blocks = 600 * DRIFT_RATE as usize / 1024;
+    for block in 0..blocks {
+        rig.advance(1);
+        // Let the writers keep up: the test runs far faster than real
+        // time, and a take ring that overflows would fill with silence.
+        if block % 64 == 0 {
+            let played = rig.out_frames - rig.stamps().play_start_frame;
+            while rig
+                .app
+                .active_takes
+                .values()
+                .any(|t| t.writer.frames_written() + 5 * (DRIFT_RATE as u64) < played)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+    let ids = [fast[0], fast[1], slow, locked];
+    let stopping = std::time::Instant::now();
+    let corrections = rig.stop_and_wait(std::time::Duration::from_secs(600));
+    println!(
+        "stopped and placed in {:.1} s",
+        stopping.elapsed().as_secs_f64()
+    );
+    let ppm: Vec<Option<f64>> = ids.iter().map(|id| corrections[id]).collect();
+    let stamps = rig.stamps();
+    let (start, stop) = (stamps.play_start_frame, stamps.play_stop_frame);
+    let played = (stop - start) as usize;
+    assert!(played >= 600 * DRIFT_RATE as usize);
+
+    let takes: Vec<Vec<f32>> = ids
+        .iter()
+        .map(|&id| {
+            let (start_beat, samples) = rig.take(id);
+            assert_eq!(start_beat, 0.0, "placed where playback started");
+            assert_eq!(samples.len(), played, "exactly as long as the song time");
+            samples
+        })
+        .collect();
+    let end = played - DRIFT_RATE as usize;
+    for (name, take) in [
+        ("fast", &takes[0]),
+        ("slow", &takes[2]),
+        ("locked", &takes[3]),
+    ] {
+        let lag = |at| {
+            lag_at(take, at, start, HZ, DRIFT_RATE) * DRIFT_RATE as f64
+                / (2.0 * std::f64::consts::PI * HZ)
+        };
+        let (first, last) = (lag(0), lag(end));
+        println!("{name}: lag {first:+.2} samples at the start, {last:+.2} at the end");
+        assert!(
+            first.abs() < 2.0 && last.abs() < 3.0,
+            "{name} slid: {first}, {last}"
+        );
+    }
+    assert!((ppm[0].unwrap() - 100.0).abs() < 1.0, "{ppm:?}");
+    assert!((ppm[2].unwrap() + 80.0).abs() < 1.0, "{ppm:?}");
+    assert_eq!(ppm[0], ppm[1]);
+    assert_eq!(ppm[3], None, "a locked device is never corrected");
+    assert!(
+        takes[0] == takes[1],
+        "one device, one correction: sample-identical"
+    );
+    // The locked device's take is the plain cut, sample for sample.
+    let locked_device = rig.device("locked");
+    let delta = (OUT_LATENCY_NS - locked_device.frame0_ns) * DRIFT_RATE as i64 / 1_000_000_000;
+    assert!(takes[3].iter().enumerate().all(|(k, &s)| {
+        s == locked_device.sample((start as i64 + k as i64 + delta) as u64, DRIFT_RATE)
+    }));
 }

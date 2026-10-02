@@ -305,6 +305,11 @@ impl AudioEngine {
         self.shared.output_timing.frame0_ns()
     }
 
+    /// The output's measured line on the wall clock (`clock_drift`).
+    pub(crate) fn output_drift_fit(&self) -> Option<crate::clock_drift::DriftFit> {
+        self.shared.output_timing.fit()
+    }
+
     /// The play-start count before the GUI's latest transport start: a
     /// take armed with that start begins at the next one
     /// (`take_timing::StartAnchor::PlayStart`).
@@ -744,6 +749,10 @@ struct EngineProcess {
     shared: Arc<EngineShared>,
     scratch: CallbackScratch,
     consecutive_panics: u32,
+    /// The output's rate against the wall clock (`clock_drift`), fed the
+    /// same observation as `output_timing`. Per stream: a rebuilt stream
+    /// is a new timeline.
+    drift: crate::clock_drift::DriftEstimator,
 }
 
 impl EngineProcess {
@@ -759,6 +768,10 @@ impl EngineProcess {
             shared,
             scratch,
             consecutive_panics: 0,
+            drift: crate::clock_drift::DriftEstimator::new(
+                format.sample_rate,
+                crate::clock_drift::Reduce::Median,
+            ),
         }
     }
 }
@@ -769,13 +782,16 @@ impl Process for EngineProcess {
             shared,
             scratch,
             consecutive_panics,
+            drift,
         } = self;
         let (out_channels, sample_rate) = (block.out_channels, block.sample_rate);
-        shared.output_timing.observe(
-            block.first_frame,
-            block.callback_ns.saturating_add(block.output_latency_ns) as i64,
-            sample_rate,
-        );
+        let heard_ns = block.callback_ns.saturating_add(block.output_latency_ns) as i64;
+        shared
+            .output_timing
+            .observe(block.first_frame, heard_ns, sample_rate);
+        if let Some(fit) = drift.observe(block.first_frame, heard_ns) {
+            shared.output_timing.publish_fit(&fit);
+        }
         scratch.next_out_frame = block.first_frame;
         // When this callback's first frame is heard, for MIDI clock out.
         scratch.clock_out.begin_callback(

@@ -16,6 +16,8 @@ use crate::audio_input::{
 };
 #[cfg(test)]
 use crate::audio_input::{AudioInputBackend, InputSourceKind};
+use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
+use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
 use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
 use crate::take_writer::{self, TakeWriter};
 use crate::{ArmState, AudioInputBinding, SampleClipInstance, SlimphonicApp, TrackKind};
@@ -34,10 +36,15 @@ pub(crate) enum TakeStart {
     /// Waiting for its anchor to show in the transport stamps, or for
     /// its device's first block.
     Pending(StartAnchor),
-    /// Cut from device frame `frame` on. `delta` maps output frames onto
-    /// the device's (`take_timing::device_delta`); `None` without an
-    /// audio engine (no output clock to map from).
-    Begun { frame: u64, delta: Option<i64> },
+    /// Cut from device frame `frame` on, heard at output frame
+    /// `out_frame`. `delta` maps output frames onto the device's
+    /// (`take_timing::device_delta`); `None` without an audio engine (no
+    /// output clock to map from, and `out_frame` means nothing).
+    Begun {
+        frame: u64,
+        delta: Option<i64>,
+        out_frame: u64,
+    },
 }
 
 /// How far a take's stop has got.
@@ -80,6 +87,9 @@ pub(crate) struct ActiveTake {
     pub(crate) lost_frames_at_start: u64,
     /// This take's lost frames as last shown in the status bar.
     pub(crate) lost_frames_reported: u64,
+    /// The clock drift its writer corrects once stopped, in ppm
+    /// (`take_drift`); `None` when there is none to correct.
+    pub(crate) drift_ppm: Option<f64>,
 }
 
 /// What a capture lost since `seen` (the reading last folded into the
@@ -705,6 +715,7 @@ impl SlimphonicApp {
                         stop: None,
                         lost_frames_at_start,
                         lost_frames_reported: 0,
+                        drift_ppm: None,
                     },
                 );
             }
@@ -741,32 +752,32 @@ impl SlimphonicApp {
 
     /// Moves every take's start and stop on as far as the audio
     /// callback's stamps and the capture devices' clocks allow (see
-    /// `take_timing`). One stamps snapshot for all of them, and one delta
-    /// per device for all its overlapping takes, so takes started or
-    /// stopped together on one device get the very same frame. Called
-    /// once per frame from `update_recording`.
+    /// `take_timing`). One stamps snapshot for all of them, and one map
+    /// per device for all its overlapping takes (`take_drift::
+    /// DeviceTakeMap`: the delta, moved by clock drift when there is
+    /// any), so takes started or stopped together on one device get the
+    /// very same frame. Called once per frame from `update_recording`.
     fn advance_take_timing(&mut self) {
         let engine = self.audio.as_ref().map(|audio| {
             (
                 audio.transport_stamps(),
                 audio.output_frame0_ns(),
                 audio.sample_rate,
+                audio.output_drift_fit(),
             )
         });
         let tempo = self.tempo_bpm;
         let playhead = self.playhead_beats;
         let offsets = &self.record_offsets_us;
-        // The delta each device's running takes already use.
-        let mut deltas: std::collections::HashMap<usize, i64> = self
+        // A device's map lasts while any take mapped through it runs.
+        let mapped: std::collections::HashSet<usize> = self
             .active_takes
             .values()
-            .filter_map(|take| match take.start {
-                TakeStart::Begun {
-                    delta: Some(delta), ..
-                } => Some((take.capture.clock().device, delta)),
-                _ => None,
-            })
+            .filter(|take| matches!(take.start, TakeStart::Begun { delta: Some(_), .. }))
+            .map(|take| take.capture.clock().device)
             .collect();
+        let maps = &mut self.take_maps;
+        maps.retain(|device, _| mapped.contains(device));
         for take in self.active_takes.values_mut() {
             let TakeStart::Pending(anchor) = take.start else {
                 continue;
@@ -776,7 +787,8 @@ impl SlimphonicApp {
             }
             let clock = take.capture.clock();
             let in_rate = take.capture.sample_rate();
-            let Some((stamps, out_frame0, out_rate)) = engine.filter(|e| e.2 == in_rate) else {
+            let Some((stamps, out_frame0, out_rate, out_fit)) = engine.filter(|e| e.2 == in_rate)
+            else {
                 // No output clock to map from (no engine, or a capture
                 // still at an old rate, about to be reconnected): from
                 // what the device captures next, placed at the playhead.
@@ -784,6 +796,7 @@ impl SlimphonicApp {
                 take.start = TakeStart::Begun {
                     frame: clock.frames_captured,
                     delta: None,
+                    out_frame: 0,
                 };
                 take.start_beat = playhead;
                 continue;
@@ -791,8 +804,9 @@ impl SlimphonicApp {
             let Some((out_frame, song_sample)) = take_timing::resolve_start(anchor, &stamps) else {
                 continue;
             };
-            let delta = match deltas.get(&clock.device) {
-                Some(&delta) => delta,
+            let reading = take_drift::reading(out_fit, take.capture.drift_fit(), out_frame);
+            let (frame, delta) = match maps.get(&clock.device) {
+                Some(map) => (map.start_frame(out_frame, reading), map.delta()),
                 None => {
                     let (Some(out0), Some(in0)) = (out_frame0, clock.frame0_ns) else {
                         continue;
@@ -804,15 +818,16 @@ impl SlimphonicApp {
                         in_rate,
                         take_timing::record_offset_frames(offset, in_rate),
                     );
-                    deltas.insert(clock.device, delta);
-                    delta
+                    maps.insert(clock.device, DeviceTakeMap::new(out_frame, delta, reading));
+                    let frame = take_timing::input_frame_for(out_frame, out_rate, in_rate, delta);
+                    (frame, delta)
                 }
             };
-            let frame = take_timing::input_frame_for(out_frame, out_rate, in_rate, delta);
             take.capture.begin_take(frame);
             take.start = TakeStart::Begun {
                 frame,
                 delta: Some(delta),
+                out_frame,
             };
             take.start_beat = take_timing::song_samples_to_beats(song_sample, out_rate, tempo);
         }
@@ -823,21 +838,35 @@ impl SlimphonicApp {
                     let stop_frame = match take.start {
                         // Never began: nothing to cut, nothing to wait for.
                         TakeStart::Pending(_) => None,
-                        TakeStart::Begun { delta, .. } => Some(stop_frame_for(
-                            take,
-                            anchor,
-                            since,
-                            delta,
-                            engine.map(|(stamps, _, rate)| (stamps, rate)),
-                        )),
+                        TakeStart::Begun { .. } => {
+                            let map = maps.get_mut(&take.capture.clock().device);
+                            Some(stop_frame_for(
+                                take,
+                                anchor,
+                                since,
+                                engine.map(|(stamps, _, rate, fit)| (stamps, rate, fit)),
+                                map,
+                            ))
+                        }
                     };
                     match stop_frame {
                         None => {
                             take.writer.request_stop();
                             take.stop = Some(TakeStop::Draining);
                         }
-                        Some(Some(frame)) => {
+                        Some(Some(ResolvedStop {
+                            frame,
+                            length,
+                            correction,
+                        })) => {
                             take.capture.end_take(frame);
+                            if let Some(length) = length {
+                                take.writer.set_frame_limit(length);
+                            }
+                            if let Some(correction) = correction {
+                                take.drift_ppm = Some(correction.ppm());
+                                take.writer.set_correction(correction);
+                            }
                             take.stop = Some(TakeStop::Sent);
                         }
                         Some(None) => {}
@@ -939,6 +968,10 @@ impl SlimphonicApp {
             } else {
                 String::new()
             };
+            let lost = match take.drift_ppm {
+                Some(ppm) => format!("{lost}; input clock {ppm:+.0} ppm, corrected"),
+                None => lost,
+            };
             self.status_message = Some(format!(
                 "Recording finished: {} ({}ch, {frames} frames{lost})",
                 path.file_name()
@@ -986,6 +1019,35 @@ impl SlimphonicApp {
         }
     }
 
+    /// Each connected capture device's clock against the output's, for
+    /// the Audio popup: its name and the measured relative drift (`None`
+    /// while not measured yet), once per device.
+    pub(crate) fn input_clocks(&self) -> Vec<(String, Option<RelativeDrift>)> {
+        let output = self.audio.as_ref().and_then(|a| a.output_drift_fit());
+        let mut seen = std::collections::HashSet::new();
+        let mut clocks = Vec::new();
+        for track in &self.tracks {
+            let (Some(capture), Some(binding)) = (track.track.input_capture(), &track.audio_input)
+            else {
+                continue;
+            };
+            if !seen.insert(capture.clock().device) {
+                continue;
+            }
+            let name = self
+                .input_sources
+                .iter()
+                .find(|s| s.id == binding.source_id)
+                .and_then(|s| s.product_name.clone())
+                .unwrap_or_else(|| binding.display_name.clone());
+            let drift = output
+                .zip(capture.drift_fit())
+                .and_then(|(output, input)| relative_drift(&output, &input));
+            clocks.push((name, drift));
+        }
+        clocks
+    }
+
     fn track_name_of(&self, track_id: u64) -> String {
         self.tracks
             .iter()
@@ -995,38 +1057,107 @@ impl SlimphonicApp {
     }
 }
 
-/// A begun take's stop frame on its device clock: `anchor` mapped through
-/// the take's `delta` once the stamps show it; where the device is now
-/// without an output clock to map from (no engine, a rate change since)
-/// or once `STOP_ANCHOR_TIMEOUT` passed; `None` while still waiting.
+/// One input clock's state in words, for the Audio popup: in sync with
+/// the output (what PipeWire's shared graph clock gives), its measured
+/// drift (corrected in takes and monitoring), or still being measured.
+pub(crate) fn describe_input_clock(drift: Option<RelativeDrift>) -> String {
+    match drift {
+        None => "measuring".to_string(),
+        Some(drift) if !drift.is_significant() => "in sync".to_string(),
+        Some(drift) => format!("{:+.0} ppm", drift.ppm),
+    }
+}
+
+/// A begun take's stop frame on its device clock, and the drift
+/// correction its writer applies once complete: `anchor` mapped through
+/// the device's map once the stamps show it (`DeviceTakeMap::stop`: the
+/// take's delta, moved by the drift measured since when there is clear
+/// drift); where the device is now without an output clock to map from
+/// (no engine, a rate change since) or once `STOP_ANCHOR_TIMEOUT`
+/// passed; `None` while still waiting.
 fn stop_frame_for(
     take: &ActiveTake,
     anchor: StopAnchor,
     since: std::time::Instant,
-    delta: Option<i64>,
-    engine: Option<(TransportStamps, u32)>,
-) -> Option<u64> {
-    let now = || take.capture.clock().frames_captured;
+    engine: Option<(TransportStamps, u32, Option<DriftFit>)>,
+    map: Option<&mut DeviceTakeMap>,
+) -> Option<ResolvedStop> {
+    let now = || ResolvedStop {
+        frame: take.capture.clock().frames_captured,
+        length: None,
+        correction: None,
+    };
     let in_rate = take.capture.sample_rate();
-    let (Some(delta), Some((stamps, out_rate))) = (delta, engine.filter(|e| e.1 == in_rate)) else {
+    let TakeStart::Begun {
+        frame: in_start,
+        delta: Some(delta),
+        out_frame: out_start,
+    } = take.start
+    else {
+        return Some(now());
+    };
+    let Some((stamps, out_rate, out_fit)) = engine.filter(|e| e.1 == in_rate) else {
         return Some(now());
     };
     match take_timing::resolve_stop(anchor, &stamps) {
-        // Never more than a few seconds ahead of the device, whatever the
-        // stamps say: a stop must not leave a take recording on.
-        Some(out_frame) => Some(
-            take_timing::input_frame_for(out_frame, out_rate, in_rate, delta)
-                .min(now() + MAX_STOP_AHEAD_SECONDS * in_rate as u64),
-        ),
+        Some(out_frame) => {
+            // Never more than a few seconds ahead of the device, whatever
+            // the stamps say: a stop must not leave a take recording on.
+            let limit = now().frame + MAX_STOP_AHEAD_SECONDS * in_rate as u64;
+            let plain =
+                take_timing::input_frame_for(out_frame, out_rate, in_rate, delta).min(limit);
+            let resolved = |frame: u64, correction| ResolvedStop {
+                frame,
+                length: Some(frame.saturating_sub(in_start)),
+                correction,
+            };
+            let Some(map) = map else {
+                return Some(resolved(plain, None));
+            };
+            let reading = take_drift::reading(out_fit, take.capture.drift_fit(), out_frame);
+            match map.stop(out_frame, reading) {
+                TakeStopFrame::Corrected(end) if end <= limit && out_frame > out_start => Some(
+                    resolved(end, Some(map.correction(out_start, in_start, out_frame))),
+                ),
+                _ => Some(resolved(plain, None)),
+            }
+        }
         None if since.elapsed() >= STOP_ANCHOR_TIMEOUT => Some(now()),
         None => None,
     }
+}
+
+/// Where a take stops (`stop_frame_for`).
+struct ResolvedStop {
+    /// One past its last input frame.
+    frame: u64,
+    /// Its length in input frames, when mapped from where the transport
+    /// stopped: the capture may have queued frames past the stop while it
+    /// was being resolved, and the writer keeps only this many. `None`
+    /// for a stop where the input is now, which nothing went past.
+    length: Option<u64>,
+    /// The drift correction its writer applies once complete.
+    correction: Option<DriftCorrection>,
 }
 
 #[cfg(test)]
 mod arm_tests {
     use super::*;
     use eframe::egui;
+
+    #[test]
+    fn an_input_clock_reads_in_sync_drifting_or_measuring() {
+        let drift = |ppm, stderr_ppm| Some(RelativeDrift { ppm, stderr_ppm });
+        assert_eq!(describe_input_clock(None), "measuring");
+        assert_eq!(describe_input_clock(drift(0.4, 0.1)), "in sync");
+        assert_eq!(
+            describe_input_clock(drift(6.0, 3.0)),
+            "in sync",
+            "not clear yet"
+        );
+        assert_eq!(describe_input_clock(drift(58.3, 0.2)), "+58 ppm");
+        assert_eq!(describe_input_clock(drift(-80.0, 0.2)), "-80 ppm");
+    }
 
     #[test]
     fn set_track_arm_only_touches_the_named_track() {
@@ -1396,11 +1527,13 @@ pub(crate) mod take_tests {
                 start: TakeStart::Begun {
                     frame: 0,
                     delta: None,
+                    out_frame: 0,
                 },
                 play_stops_at_start: 0,
                 stop: None,
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
+                drift_ppm: None,
             },
         );
     }
@@ -1625,11 +1758,13 @@ pub(crate) mod take_tests {
                 start: TakeStart::Begun {
                     frame: 0,
                     delta: None,
+                    out_frame: 0,
                 },
                 play_stops_at_start: 0,
                 stop: None,
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
+                drift_ppm: None,
             },
         );
         app.update_recording();

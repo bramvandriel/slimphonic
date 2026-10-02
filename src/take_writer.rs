@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::audio_input::InputCapture;
 use crate::lock::LockIgnorePoison;
+use crate::take_drift::{self, DriftCorrection};
 use crate::waveform_overview::{self, OverviewFoldState, WaveformOverview};
 use wav_writer::WavFile;
 
@@ -40,6 +41,8 @@ pub(crate) trait TakeSink: Send {
     fn flush_header(&mut self) -> std::io::Result<()>;
     /// `fsync`.
     fn sync(&mut self) -> std::io::Result<()>;
+    /// Drops every frame after the first `frames`.
+    fn truncate(&mut self, frames: u64) -> std::io::Result<()>;
     fn sample_rate(&self) -> u32;
 }
 
@@ -58,6 +61,9 @@ impl TakeSink for WavSink {
     }
     fn sync(&mut self) -> std::io::Result<()> {
         self.file.sync()
+    }
+    fn truncate(&mut self, frames: u64) -> std::io::Result<()> {
+        self.file.truncate_frames(frames)
     }
     fn sample_rate(&self) -> u32 {
         self.file.sample_rate()
@@ -97,6 +103,15 @@ pub(crate) struct TakeWriter {
     /// Set once the take is ready: the finished take's own overview, no
     /// decode needed (`register_take_sample_clip`).
     finished_overview: Mutex<Option<WaveformOverview>>,
+    /// Set before the stop when the input's clock drifted from the
+    /// output's: once drained, the file is resampled onto the output's
+    /// clock before the take is ready (`take_drift`).
+    correction: Mutex<Option<DriftCorrection>>,
+    /// The take's length in frames once its stop is known: frames past
+    /// the stop, captured while it was being resolved, can already be in
+    /// the take ring (dropped) or even in the file (cut off at the end).
+    /// `u64::MAX` until then.
+    frame_limit: AtomicU64,
 }
 
 impl TakeWriter {
@@ -140,6 +155,8 @@ impl TakeWriter {
                 (waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32).to_bits(),
             ),
             finished_overview: Mutex::new(None),
+            correction: Mutex::new(None),
+            frame_limit: AtomicU64::new(u64::MAX),
         });
         let thread_writer = writer.clone();
         let spawned = std::thread::Builder::new()
@@ -182,6 +199,17 @@ impl TakeWriter {
     /// `Some` once `is_ready`.
     pub(crate) fn take_overview(&self) -> Option<WaveformOverview> {
         self.finished_overview.lock_ignore_poison().clone()
+    }
+
+    /// The take is to be resampled onto the output's clock once drained
+    /// (see `correction`). Before `request_stop`.
+    pub(crate) fn set_correction(&self, correction: DriftCorrection) {
+        *self.correction.lock_ignore_poison() = Some(correction);
+    }
+
+    /// The take ends after `frames` frames (see `frame_limit`).
+    pub(crate) fn set_frame_limit(&self, frames: u64) {
+        self.frame_limit.store(frames, Ordering::Relaxed);
     }
 
     /// Asks the writer to drain what's left and finish; returns at once.
@@ -253,7 +281,16 @@ fn run_writer(
     let mut published = 0usize;
     let mut published_rate = fold_state.buckets_per_second();
     loop {
-        let n = capture.pop_take(&mut scratch);
+        let popped = capture.pop_take(&mut scratch);
+        // Past the take's length: drained, not written.
+        let room = writer
+            .frame_limit
+            .load(Ordering::Relaxed)
+            .saturating_sub(frames_written);
+        let n = popped.min(
+            room.saturating_mul(channel_count as u64)
+                .min(usize::MAX as u64) as usize,
+        );
         if n > 0 {
             if let Err(e) = sink.append(&scratch[..n]) {
                 writer.fail(format!("couldn't write {file_name}: {e}"));
@@ -298,11 +335,21 @@ fn run_writer(
             }
             since_flush = std::time::Instant::now();
         }
-        if writer.stop.load(Ordering::Relaxed) && n == 0 {
+        if writer.stop.load(Ordering::Relaxed) && popped == 0 {
             break;
         }
-        if n == 0 {
+        if popped == 0 {
             std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+    let limit = writer.frame_limit.load(Ordering::Relaxed);
+    if !failed && frames_written > limit {
+        match sink.truncate(limit) {
+            Ok(()) => writer.frames_written.store(limit, Ordering::Relaxed),
+            Err(e) => {
+                writer.fail(format!("couldn't finish {file_name}: {e}"));
+                failed = true;
+            }
         }
     }
     // After a failed write the header may fail too; what did reach the
@@ -311,12 +358,42 @@ fn run_writer(
     if !failed {
         if let Err(e) = header {
             writer.fail(format!("couldn't finish {file_name}: {e}"));
+            failed = true;
+        }
+    }
+    // A take that ended on a failure keeps what it has, uncorrected.
+    let correction = writer.correction.lock_ignore_poison().take();
+    let mut corrected = false;
+    if let Some(correction) = correction.filter(|_| !failed) {
+        let mut corrected_fold = OverviewFoldState::new(sink.sample_rate(), overview_channels);
+        match take_drift::correct_take_file(
+            &writer.path,
+            channels,
+            sink.sample_rate(),
+            &correction,
+            |chunk| {
+                let stereo = waveform_overview::upmix_to_stereo(chunk, channels);
+                waveform_overview::fold_chunk(&mut corrected_fold, &stereo);
+            },
+        ) {
+            Ok(frames) => {
+                writer.frames_written.store(frames, Ordering::Relaxed);
+                fold_state = corrected_fold;
+                corrected = true;
+            }
+            Err(e) => writer.fail(format!(
+                "couldn't correct {file_name} for its input's clock drift ({e}); kept as \
+                 recorded"
+            )),
         }
     }
     *writer.finished_overview.lock_ignore_poison() = Some(fold_state.finish());
     writer.ready.store(true, Ordering::Release);
-    if let Err(e) = sink.sync() {
-        writer.fail(format!("couldn't save {file_name} to disk: {e}"));
+    // A corrected file was synced before it replaced this one.
+    if !corrected {
+        if let Err(e) = sink.sync() {
+            writer.fail(format!("couldn't save {file_name} to disk: {e}"));
+        }
     }
     writer.finished.store(true, Ordering::Release);
 }
@@ -530,6 +607,10 @@ pub(crate) mod tests {
         fn flush_header(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+        // No test sets a frame limit on a scripted sink.
+        fn truncate(&mut self, _frames: u64) -> std::io::Result<()> {
+            Ok(())
+        }
         fn sync(&mut self) -> std::io::Result<()> {
             if let Some(gate) = &self.sync_gate {
                 let _ = gate.recv();
@@ -556,6 +637,25 @@ pub(crate) mod tests {
         Arc::new(SyntheticCapture {
             remaining: Mutex::new(vec![0.25; samples]),
         })
+    }
+
+    /// Frames past the stop that reached the file before the stop was
+    /// known (the window was open meanwhile) are cut off at the end.
+    #[test]
+    fn a_take_ends_at_its_length_even_after_writing_past_it() {
+        let path = std::env::temp_dir().join(format!(
+            "slimphonic_take_writer_limit_test_{}.wav",
+            std::process::id()
+        ));
+        let writer = TakeWriter::start(synthetic(5000), path.clone(), 1, 48_000).unwrap();
+        assert!(wait_for(|| writer.frames_written() == 5000));
+        writer.set_frame_limit(3000);
+        writer.stop_and_join();
+        assert_eq!(writer.frames_written(), 3000);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len() as u64, wav_writer::WAV_HEADER_LEN + 3000 * 4);
+        assert_eq!(&bytes[..44], &wav_writer::header_bytes(1, 48_000, 3000 * 4));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A full disk ends the take on its own, keeps exactly what was

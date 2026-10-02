@@ -15,6 +15,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use super::monitor_rate::MonitorReader;
 use super::{InputChannels, InputLosses};
 use crate::atomic_value::AtomicF32;
 
@@ -30,7 +31,7 @@ const TAKE_RING_SECONDS: usize = 20;
 /// consumer that was away for a while (the stream was rebuilt, the
 /// capture ran before `TrackHandle::set_input` landed) would otherwise
 /// monitor seconds behind the input, forever.
-pub(super) const MONITOR_MAX_BACKLOG_FRAMES: usize = 2048;
+pub(crate) const MONITOR_MAX_BACKLOG_FRAMES: usize = 2048;
 /// Frames `produce_take` copies per ring push.
 const TAKE_CHUNK_FRAMES: usize = 1024;
 /// "No take window" for `take_start`/`take_stop`.
@@ -91,7 +92,7 @@ pub(crate) struct CaptureCore {
     pick: InputChannels,
     /// The rate captured blocks arrive at.
     sample_rate: u32,
-    pub(super) monitor: rt_handoff::SpscRing,
+    pub(crate) monitor: rt_handoff::SpscRing,
     pub(super) take: rt_handoff::SpscRing,
     peak: AtomicF32,
     /// The device's: false once its capture thread ended.
@@ -105,6 +106,12 @@ pub(crate) struct CaptureCore {
     take_loss_blocks: AtomicU64,
     monitor_overflows: AtomicU64,
     monitor_starved: AtomicU64,
+    /// Audio-thread-only (`try_lock`, never contended): the monitor's rate
+    /// control against clock drift (`monitor_rate`).
+    monitor_reader: std::sync::Mutex<MonitorReader>,
+    /// The largest block the capture thread delivered, in frames: the
+    /// monitor starts once this much is queued beyond its first block.
+    largest_block: AtomicU64,
     /// The take window, written by `begin_take`/`end_take`: `take_gen`
     /// counts takes (0 = none yet), bumped after `take_start` is set.
     take_start: AtomicU64,
@@ -154,6 +161,8 @@ impl CaptureCore {
             take_loss_blocks: AtomicU64::new(0),
             monitor_overflows: AtomicU64::new(0),
             monitor_starved: AtomicU64::new(0),
+            monitor_reader: std::sync::Mutex::new(MonitorReader::default()),
+            largest_block: AtomicU64::new(0),
             take_start: AtomicU64::new(NO_FRAME),
             take_stop: AtomicU64::new(NO_FRAME),
             take_gen: AtomicU64::new(0),
@@ -177,6 +186,8 @@ impl CaptureCore {
             buf.push(r);
         }
         self.peak.set(peak);
+        self.largest_block
+            .fetch_max((buf.len() / 2) as u64, Ordering::Relaxed);
         if push_whole_frames(&self.monitor, buf, 2) < buf.len() / 2
             && self.monitor_primed.load(Ordering::Relaxed)
         {
@@ -268,31 +279,57 @@ impl CaptureCore {
     /// The monitor pop, with the backlog cap: whatever queued beyond
     /// `MONITOR_MAX_BACKLOG_FRAMES` plus this block is dropped first, so
     /// the monitor stays close behind the input however long the
-    /// consumer was away. A skip or a short pop counts once the monitor
-    /// runs (`monitor_primed`). Wait-free, like the pop itself.
+    /// consumer was away. Read at a rate that follows the input's clock
+    /// (`monitor_rate`), so a drifting device neither overflows nor runs
+    /// dry. A skip or a short pop counts once the monitor runs
+    /// (`monitor_primed`). Wait-free, like the pop itself.
     pub(crate) fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
         let wanted = out.len() / 2;
         let primed = self.monitor_primed.load(Ordering::Relaxed);
+        let Ok(mut reader) = self.monitor_reader.try_lock() else {
+            return 0;
+        };
         let max_queued = MONITOR_MAX_BACKLOG_FRAMES * 2 + wanted * 2;
         let queued = self.monitor.queued();
         if queued > max_queued {
             self.monitor.discard(queued - max_queued);
+            reader.reset();
             if primed {
                 self.monitor_overflows.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let popped = self.monitor.pop(&mut out[..wanted * 2]) / 2;
+        let margin = self.largest_block.load(Ordering::Relaxed) as usize;
+        let popped = reader.read(
+            &self.monitor,
+            &mut out[..wanted * 2],
+            self.sample_rate,
+            margin,
+        );
         if popped == wanted {
             self.monitor_primed.store(true, Ordering::Relaxed);
-        } else if primed && self.alive.load(Ordering::Relaxed) {
-            self.monitor_starved.fetch_add(1, Ordering::Relaxed);
+        } else {
+            // Ran dry: start over with the margin again.
+            reader.reset();
+            if primed && self.alive.load(Ordering::Relaxed) {
+                self.monitor_starved.fetch_add(1, Ordering::Relaxed);
+            }
         }
         popped
     }
 
     pub(crate) fn discard_monitor(&self) {
         self.monitor.discard(self.monitor.queued());
+        if let Ok(mut reader) = self.monitor_reader.try_lock() {
+            reader.reset();
+        }
         self.monitor_primed.store(false, Ordering::Relaxed);
+    }
+
+    /// The monitor's current read rate (`monitor_rate`).
+    #[cfg(test)]
+    pub(crate) fn monitor_ratio(&self) -> f64 {
+        use crate::lock::LockIgnorePoison;
+        self.monitor_reader.lock_ignore_poison().ratio()
     }
 
     pub(crate) fn pop_take(&self, out: &mut [f32]) -> usize {
@@ -609,10 +646,15 @@ mod tests {
         let core = CaptureCore::with_ring_samples(pick, 48_000, alive(), BLOCK * 2 * 2 + 1, 16);
         let mut producer = Producer::new(BLOCK);
         let mut out = vec![0.0; BLOCK * 2];
-        // Connecting: nothing queued yet, not counted.
+        // Connecting: nothing queued yet, not counted; it starts once a
+        // block more than it reads is there.
         assert_eq!(core.pop_monitor_stereo(&mut out), 0);
         producer.produce(&core, &block(0));
+        assert_eq!(core.pop_monitor_stereo(&mut out), 0);
+        producer.produce(&core, &block(BLOCK));
         assert_eq!(core.pop_monitor_stereo(&mut out), BLOCK);
+        assert_eq!(core.pop_monitor_stereo(&mut out), BLOCK);
+        assert_eq!(core.losses(), InputLosses::default());
         // Running: the input fell behind.
         assert_eq!(core.pop_monitor_stereo(&mut out), 0);
         assert_eq!(core.losses().monitor_starved, 1);
@@ -628,10 +670,10 @@ mod tests {
             core.discard_monitor();
         }
         let before = core.losses();
-        // Unmuting: the first pop may be short.
+        // Unmuting: the monitor starts over, waiting for its margin.
         producer.produce(&core, &block(8 * BLOCK));
         let mut wide = vec![0.0; BLOCK * 4];
-        assert_eq!(core.pop_monitor_stereo(&mut wide), BLOCK);
+        assert_eq!(core.pop_monitor_stereo(&mut wide), 0);
         assert_eq!(core.losses(), before);
     }
 }

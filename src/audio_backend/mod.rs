@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::audio_input::AudioInputBackend;
+use crate::clock_drift::{DriftCell, DriftFit};
 
 pub mod cpal_pulse;
 #[cfg(test)]
@@ -141,10 +142,15 @@ impl FrameClock {
 /// block) smooths the jitter. A jump past [`FrameTiming::RESET_NS`] (an
 /// xrun, a dropped capture block, a rebuilt stream at another rate) is a
 /// new timeline and replaces the estimate outright.
+///
+/// The writer also runs a `clock_drift::DriftEstimator`, whose line --
+/// the stream's actual rate -- is published here too (`publish_fit`,
+/// `fit`).
 #[derive(Debug)]
 pub struct FrameTiming {
     frame0_ns: std::sync::atomic::AtomicI64,
     valid: std::sync::atomic::AtomicBool,
+    fit: DriftCell,
 }
 
 impl Default for FrameTiming {
@@ -152,6 +158,7 @@ impl Default for FrameTiming {
         Self {
             frame0_ns: std::sync::atomic::AtomicI64::new(0),
             valid: std::sync::atomic::AtomicBool::new(false),
+            fit: DriftCell::default(),
         }
     }
 }
@@ -176,6 +183,17 @@ impl FrameTiming {
         };
         self.frame0_ns.store(estimate, Ordering::Relaxed);
         self.valid.store(true, Ordering::Release);
+    }
+
+    /// Writer: the stream's latest drift line.
+    pub(crate) fn publish_fit(&self, fit: &DriftFit) {
+        self.fit.publish(fit);
+    }
+
+    /// The stream's measured line (rate and position on the wall clock);
+    /// `None` until a first quarter second was observed.
+    pub(crate) fn fit(&self) -> Option<DriftFit> {
+        self.fit.read()
     }
 
     /// When frame 0 was heard or captured; `None` before the first block.
