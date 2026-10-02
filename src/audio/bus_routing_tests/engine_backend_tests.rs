@@ -1,0 +1,203 @@
+//! `AudioEngine` driven through the fake backend: the real stream
+//! handling (open, start, rebuild, events, the frame clock) around
+//! `mix_callback`, with blocks pumped by the test.
+
+use super::*;
+use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+use crate::audio_backend::StreamRequest;
+
+fn fake_engine(rate_range: (u32, u32)) -> (AudioEngine, FakeDriver) {
+    let (backend, driver) = FakeBackend::new(rate_range, 0);
+    let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
+    (engine, driver)
+}
+
+/// A track playing a constant level straight into master.
+fn add_constant_track(engine: &AudioEngine, id: u64) -> Arc<TrackHandle> {
+    let track = engine.add_track(id);
+    track.set_instrument(Some(Box::new(ConstantInstrument)));
+    track.set_output_gain(50.0);
+    track.set_routes_to_master(true);
+    track
+}
+
+fn request(sample_rate: u32, buffer_frames: Option<u32>) -> StreamRequest {
+    StreamRequest {
+        sample_rate,
+        buffer_frames,
+    }
+}
+
+#[test]
+fn the_frame_clock_advances_once_per_block_and_keeps_counting_across_a_rebuild() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    assert_eq!(driver.requests(), vec![request(48_000, Some(512))]);
+    assert_eq!(engine.observed_buffer_frames(), None);
+    driver.pump_blocks(3, 512);
+    let clock = engine.frame_clock().clone();
+    assert_eq!((clock.blocks(), clock.frames()), (3, 1536));
+    assert_eq!(engine.heartbeat(), 3, "the block count is the heartbeat");
+    assert_eq!(engine.observed_buffer_frames(), Some(512));
+
+    engine.set_buffer_size(Some(128)).unwrap();
+    assert_eq!(driver.requests().last(), Some(&request(48_000, Some(128))));
+    assert_eq!(engine.observed_buffer_frames(), None, "a fresh stream");
+    driver.pump_blocks(2, 128);
+    assert_eq!((clock.blocks(), clock.frames()), (5, 1792));
+    assert_eq!(engine.observed_buffer_frames(), Some(128));
+}
+
+#[test]
+fn a_rate_change_reopens_the_stream_and_a_refused_one_falls_back() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    add_constant_track(&engine, 1);
+    engine.set_sample_rate(96_000).unwrap();
+    assert_eq!(engine.sample_rate, 96_000);
+    assert_eq!(engine.sample_rate_range(), (44_100, 96_000));
+    assert!(driver.pump(256));
+    assert!(driver.output().iter().any(|s| *s != 0.0), "the track plays");
+
+    assert!(engine.set_sample_rate(192_000).is_err());
+    assert_eq!(engine.sample_rate, 96_000, "kept the old rate");
+    assert_eq!(
+        driver.requests(),
+        vec![
+            request(48_000, Some(512)),
+            request(96_000, Some(512)),
+            request(192_000, Some(512)),
+            request(96_000, Some(512)),
+        ]
+    );
+    assert!(driver.pump(256), "a stream at the old rate runs again");
+    assert_eq!(engine.frame_clock().blocks(), 2);
+}
+
+#[test]
+fn the_engine_renders_through_the_backend_exactly_as_mix_callback_does() {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    // The harness's master clip runs at 1x.
+    engine.set_oversampling_factor(1);
+    add_constant_track(&engine, 1);
+    let direct = TrackHandle::new(1);
+    direct.set_instrument(Some(Box::new(ConstantInstrument)));
+    direct.set_output_gain(50.0);
+    direct.set_routes_to_master(true);
+    let harness = MixHarness::new(vec![direct]);
+    for _ in 0..3 {
+        assert!(driver.pump(256));
+        assert_eq!(driver.output(), harness.render_block());
+    }
+}
+
+#[test]
+fn stream_events_reach_the_dropout_counters_and_a_shutdown_asks_for_a_rebuild() {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    let count = |name: &str| {
+        engine
+            .dropouts()
+            .snapshot()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+            .unwrap()
+    };
+    driver.xrun();
+    driver.stream_error("test error");
+    assert_eq!((count("xruns"), count("stream_errors")), (1, 1));
+    assert!(!engine.take_needs_rebuild());
+    driver.shutdown("server gone");
+    assert_eq!(count("stream_errors"), 2);
+    assert!(engine.take_needs_rebuild());
+}
+
+#[test]
+fn dropping_the_engine_closes_its_stream() {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    assert!(driver.has_stream());
+    drop(engine);
+    assert!(!driver.has_stream());
+    assert!(!driver.pump(64));
+}
+
+#[test]
+fn a_backend_block_neither_allocates_nor_frees_once_warmed_up() {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    let track = add_constant_track(&engine, 1);
+    track.set_midi_notes(vec![PlacedMidiNote {
+        note: 60,
+        start_beat: 0.0,
+        length_beats: 0.5,
+        velocity: 100,
+    }]);
+    engine.set_loop_length_beats(1.0);
+    engine.set_playing(true);
+    // Warm-up: installs the published track list and grows every scratch
+    // buffer, past a loop wrap (1 beat at 120 BPM = 24 000 frames).
+    driver.pump_blocks(120, 256);
+    engine.collect_retired();
+    let (allocs, frees) = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    // Another loop wrap, note-on and note-off included.
+    driver.pump_blocks(120, 256);
+    assert_eq!(
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count()
+        ),
+        (allocs, frees),
+        "a block through the backend allocates or frees"
+    );
+    assert!(driver.output().iter().any(|s| *s != 0.0));
+}
+
+/// `bench_mix_callback`'s song rendered both ways in one process,
+/// interleaved: `mix_callback` called directly (as `bench_mix_callback`
+/// does) and through the engine's backend path (the fake backend's pump,
+/// `run_block`, `EngineProcess`). The difference is the backend layer's
+/// cost. Run by hand:
+/// `cargo test --release bench_mix_callback -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_through_backend() {
+    let harness = MixHarness::new(bench_song_tracks(TrackHandle::new));
+    harness.loop_length_beats.set(8.0f32);
+    harness.playing.store(true, Ordering::Relaxed);
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    engine.set_oversampling_factor(1);
+    bench_song_tracks(|id| engine.add_track(id));
+    engine.set_loop_length_beats(8.0);
+    engine.set_playing(true);
+    let mut scratch = BlockScratch::new(256);
+    for _ in 0..200 {
+        harness.render_into(&mut scratch);
+        driver.pump(256);
+    }
+    const BATCH: usize = 1000;
+    let time = |f: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        for _ in 0..BATCH {
+            f();
+        }
+        start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
+    };
+    let (mut direct, mut backend) = (Vec::new(), Vec::new());
+    for _ in 0..9 {
+        direct.push(time(&mut || harness.render_into(&mut scratch)));
+        backend.push(time(&mut || {
+            driver.pump(256);
+        }));
+    }
+    direct.sort_by(|a, b| a.total_cmp(b));
+    backend.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "[bench] 8 TriadicSynth tracks + 1 Reverb, µs per 256-frame block (median of 9 x \
+         {BATCH}, interleaved): direct mix_callback {:.2}, through the backend {:.2} \
+         ({:+.2}%); lost blocks: {:?}",
+        direct[4],
+        backend[4],
+        (backend[4] / direct[4] - 1.0) * 100.0,
+        engine.dropouts().snapshot()
+    );
+}

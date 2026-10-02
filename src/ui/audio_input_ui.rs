@@ -22,7 +22,7 @@ use crate::{truncate_label, ArmState, AudioInputBinding};
 /// dialog this one was widened to match).
 const COLUMN_WIDTH: f32 = 220.0;
 
-/// Same length limit `pulse_backend::short_hardware_name` treats a
+/// Same length limit `pulse_input::short_hardware_name` treats a
 /// `device.product.name` as still trustworthy at -- chosen together,
 /// intentionally the same number: this is the actual "fits on one line"
 /// guarantee that limit exists to serve, a belt-and-braces truncation

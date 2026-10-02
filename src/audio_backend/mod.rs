@@ -1,0 +1,263 @@
+//! The audio backend seam (`plans/20260927.JackAndRecordingRobustness.md`
+//! sections 8a-8c): everything that talks to a platform audio API sits
+//! behind [`AudioBackend`], so the engine (`audio::mix_callback` and
+//! everything it calls), the tracks, takes and UI never name one.
+//!
+//! The shape is the one every pro-audio API shares: one callback per
+//! block, on the API's own real-time thread, handed a [`DuplexBlock`]
+//! with the block's input channels and its output to fill. The engine
+//! supplies that callback as a [`Process`].
+//!
+//! Inputs reach the engine one of two ways ([`InputDelivery`]): in the
+//! block itself, on the output's clock (a duplex API such as JACK), or
+//! through per-device captures with their own threads and rings
+//! (`audio_input::InputCapture`, today's libpulse fallback). The engine
+//! handles both; a backend says which it does.
+//!
+//! Backends: [`cpal_pulse::CpalPulseBackend`] (cpal output, libpulse
+//! input capture; the default, and later the no-JACK fallback) and, in
+//! tests, [`fake::FakeBackend`] (blocks pumped by the test itself, no
+//! sound server). Platform `#[cfg]`s belong in the backend files and
+//! `rt_priority.rs`, nowhere else.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::audio_input::AudioInputBackend;
+
+pub mod cpal_pulse;
+#[cfg(test)]
+pub mod fake;
+
+/// One block, as the backend hands it to [`Process::process`] on its
+/// real-time thread.
+// The inputs, stamps and input latency are for in-block recording and
+// frame-stamped take timing; today only the tests read them.
+#[allow(dead_code)]
+pub struct DuplexBlock<'a> {
+    /// One slice per opened input channel, each `frames` long, captured
+    /// on the output's clock. Empty for a backend whose inputs arrive
+    /// through per-device captures ([`InputDelivery::PerDeviceCapture`]).
+    pub inputs: &'a [&'a [f32]],
+    /// The output, interleaved, `frames * out_channels` samples, to be
+    /// fully written. Interleaved because the whole engine is; a backend
+    /// whose API is per-channel (JACK) interleaves at its edge.
+    pub output: &'a mut [f32],
+    pub out_channels: usize,
+    pub frames: usize,
+    pub sample_rate: u32,
+    /// This block's index on the engine's [`FrameClock`].
+    pub block_index: u64,
+    /// The frame clock's index of this block's first output frame.
+    pub first_frame: u64,
+    /// From the callback's start until this block's first frame is
+    /// heard, as the API reports it.
+    pub output_latency_ns: u64,
+    /// From the inputs' first frame reaching the converter until the
+    /// callback started; 0 without in-block inputs.
+    pub input_latency_ns: u64,
+}
+
+/// The engine's side of a stream: called once per block on the backend's
+/// real-time thread. Must not allocate, lock or block (`CLAUDE.md`,
+/// "Audio engine").
+pub trait Process: Send + 'static {
+    fn process(&mut self, block: &mut DuplexBlock<'_>);
+}
+
+/// Builds the engine's [`Process`] once the stream's actual format is
+/// known (before it starts, on the opening thread, where allocation is
+/// fine).
+pub type ProcessFactory = Box<dyn FnOnce(&StreamFormat) -> Box<dyn Process> + Send>;
+
+/// What a backend reports about a running stream outside the blocks
+/// themselves. Called from the backend's threads (the audio thread for
+/// `xrun`), so implementations only bump atomics.
+pub trait StreamEvents: Send + Sync + 'static {
+    /// A gap in the output timeline: the device ran out of audio.
+    fn xrun(&self);
+    /// An error the API reported; the stream may or may not continue.
+    fn stream_error(&self, message: &str);
+    /// The API ended the stream for good (the server went away, the
+    /// device vanished): no more blocks will come.
+    #[allow(dead_code)] // cpal reports every failure as an error; JACK will call it.
+    fn shutdown(&self, reason: &str);
+}
+
+/// The engine's monotonic block/frame clock: advanced once per block by
+/// whichever stream is running, never reset, so it keeps counting across
+/// stream rebuilds. One writer (the running stream's callback; the engine
+/// drops the old stream before opening a new one), any number of readers.
+/// Frame-stamped take timing builds on it.
+#[derive(Default)]
+pub struct FrameClock {
+    blocks: AtomicU64,
+    frames: AtomicU64,
+}
+
+impl FrameClock {
+    /// Audio thread, once per block: returns `(block_index, first_frame)`
+    /// for a block of `frames` and advances past it. Plain load/store, not
+    /// a read-modify-write: there is one writer.
+    pub fn advance(&self, frames: usize) -> (u64, u64) {
+        let block = self.blocks.load(Ordering::Relaxed);
+        let first = self.frames.load(Ordering::Relaxed);
+        self.frames.store(first + frames as u64, Ordering::Relaxed);
+        // Release: a reader that sees the new block count sees its frames.
+        self.blocks.store(block + 1, Ordering::Release);
+        (block, first)
+    }
+
+    /// Blocks processed so far.
+    pub fn blocks(&self) -> u64 {
+        self.blocks.load(Ordering::Acquire)
+    }
+
+    /// The block count itself, for a wait that only needs to see the
+    /// callback move (`audio::wait_while_callback_runs`).
+    pub fn block_counter(&self) -> &AtomicU64 {
+        &self.blocks
+    }
+
+    /// Output frames processed so far: the index the next block starts at.
+    #[allow(dead_code)] // frame-stamped take timing reads it next.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Acquire)
+    }
+}
+
+/// What the engine asks [`AudioBackend::open`] for. The backend may
+/// clamp either value to what the device supports.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StreamRequest {
+    pub sample_rate: u32,
+    /// Frames per block; `None` = the device's default.
+    pub buffer_frames: Option<u32>,
+}
+
+/// A stream's actual format, fixed for its lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamFormat {
+    pub sample_rate: u32,
+    pub out_channels: usize,
+    /// Rates the device advertises; the Audio popup only offers rates
+    /// inside it.
+    pub rate_range: (u32, u32),
+}
+
+/// Everything [`AudioBackend::open`] needs from the engine.
+pub struct StreamCallbacks {
+    pub make_process: ProcessFactory,
+    pub events: Arc<dyn StreamEvents>,
+    pub clock: Arc<FrameClock>,
+}
+
+/// One output device, as a backend lists it.
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // the channel names are for the input dialog once inputs come in-block.
+pub struct DeviceInfo {
+    pub name: String,
+    /// Input channel names, when inputs arrive in the block; empty when
+    /// they come through per-device captures (listed by
+    /// `AudioInputBackend::list_sources` instead).
+    pub input_channels: Vec<String>,
+    pub output_channels: Vec<String>,
+    pub rate_range: (u32, u32),
+    /// The rate this backend would pick for this device by default.
+    pub preferred_rate: u32,
+}
+
+/// How a backend delivers live input to the engine.
+pub enum InputDelivery {
+    /// In every [`DuplexBlock`], on the output's clock.
+    #[allow(dead_code)] // the JACK backend's; only the fake reports it yet.
+    InBlock,
+    /// Through per-device captures opened via this input backend, each
+    /// with its own thread and rings (`audio_input::InputCapture`).
+    PerDeviceCapture(Arc<dyn AudioInputBackend>),
+}
+
+/// A running (or stopped) stream; dropping it closes it, joining its
+/// callback thread, so no block runs after the drop returns.
+pub trait AudioStream {
+    fn format(&self) -> &StreamFormat;
+    /// Frames per block as actually observed; `None` before the first.
+    fn observed_block_frames(&self) -> Option<u32>;
+    /// The most recent block's reported output latency, in ns.
+    #[allow(dead_code)] // frame-stamped take placement reads it next.
+    fn output_latency_ns(&self) -> u64;
+    /// (Re)starts calling the process callback.
+    fn start(&mut self) -> Result<(), String>;
+    /// Stops calling it until the next `start`.
+    #[allow(dead_code)] // the engine closes streams by dropping them.
+    fn stop(&mut self) -> Result<(), String>;
+}
+
+/// One platform audio API (see the module doc).
+pub trait AudioBackend {
+    fn name(&self) -> &'static str;
+    /// The output devices this backend can open; the first is the one
+    /// `open` uses.
+    fn devices(&self) -> Result<Vec<DeviceInfo>, String>;
+    /// Opens (but doesn't start) a stream on the first device. The engine
+    /// keeps at most one stream open at a time.
+    fn open(
+        &mut self,
+        request: StreamRequest,
+        callbacks: StreamCallbacks,
+    ) -> Result<Box<dyn AudioStream>, String>;
+    fn inputs(&self) -> InputDelivery;
+}
+
+/// The backend the app runs on.
+pub fn default_backend() -> Box<dyn AudioBackend> {
+    Box::new(cpal_pulse::CpalPulseBackend::new())
+}
+
+/// The default backend's input capture, for when no engine could be
+/// opened (inputs can still be listed).
+pub fn default_input_backend() -> Arc<dyn AudioInputBackend> {
+    cpal_pulse::CpalPulseBackend::input_backend()
+}
+
+/// Calls `process` with one block stamped on `clock`: the one place a
+/// backend turns its callback into a [`DuplexBlock`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_block(
+    process: &mut dyn Process,
+    clock: &FrameClock,
+    inputs: &[&[f32]],
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    output_latency_ns: u64,
+    input_latency_ns: u64,
+) {
+    let frames = output.len() / out_channels.max(1);
+    let (block_index, first_frame) = clock.advance(frames);
+    process.process(&mut DuplexBlock {
+        inputs,
+        output,
+        out_channels,
+        frames,
+        sample_rate,
+        block_index,
+        first_frame,
+        output_latency_ns,
+        input_latency_ns,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_clock_stamps_each_block_where_the_last_one_ended() {
+        let clock = FrameClock::default();
+        assert_eq!(clock.advance(256), (0, 0));
+        assert_eq!(clock.advance(100), (1, 256));
+        assert_eq!(clock.advance(512), (2, 356));
+        assert_eq!((clock.blocks(), clock.frames()), (3, 868));
+    }
+}

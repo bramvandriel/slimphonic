@@ -2,9 +2,9 @@
 //! the auto-rename/color on connect, and the async plumbing that keeps
 //! `AudioInputBackend::open`/`list_sources` off the GUI thread (`plans/
 //! 20260919.AudioInput.md`). The UI dialog (`ui/tracks.rs`) only ever
-//! calls into this file; it never touches `audio_input::
-//! PulseInputBackend` directly, so a future backend swap doesn't touch
-//! the UI.
+//! calls into this file; it never touches a concrete input backend
+//! (`audio_backend::cpal_pulse::PulseInputBackend` today), so a backend
+//! swap doesn't touch the UI.
 
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;

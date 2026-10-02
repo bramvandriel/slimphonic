@@ -1,6 +1,7 @@
-//! The libpulse backend: `PulseInputBackend` (list/open) and
-//! `PulseInputCapture` (the per-binding capture thread + rings). See the
-//! parent module's doc comment for the overall shape.
+//! The libpulse input capture: `PulseInputBackend` (list/open) and
+//! `PulseInputCapture` (the per-binding capture thread + rings), the
+//! fallback backend's per-device inputs. See `audio_input`'s module doc
+//! for the backend-agnostic half.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,7 +20,7 @@ use pulse::proplist::Proplist;
 use pulse::sample::{Format, Spec};
 use pulse::stream::Direction;
 
-use super::{
+use crate::audio_input::{
     AudioInputBackend, CaptureCore, InputCapture, InputLosses, InputPick, InputSource,
     InputSourceKind, ProducerState,
 };
@@ -79,7 +80,7 @@ impl AudioInputBackend for PulseInputBackend {
         // the live monitor and the input VU meter ran 1-1.5s stale) can
         // land far higher than this app wants, on top of the PipeWire
         // pulse-compat layer's own history of surprising defaults (see
-        // `audio::pick_target_sample_rate`'s doc comment for the other,
+        // `cpal_pulse::pick_target_sample_rate`'s doc comment for the other,
         // unrelated one already found). Pin it to one capture block
         // (`BLOCK_FRAMES`, the same granularity `capture_thread_body`
         // already reads in) instead. This only shortens the delay before
@@ -150,7 +151,7 @@ fn input_source_from(
         .and_then(|p| mic_port_label(p.name.as_deref(), p.description.as_deref()));
     Some(InputSource {
         monitors_default_output: is_monitor
-            && super::monitors_default_output(&id, monitor_of_sink, default_sink),
+            && crate::audio_input::monitors_default_output(&id, monitor_of_sink, default_sink),
         id,
         display_name,
         product_name,
@@ -537,5 +538,33 @@ mod fragment_size_tests {
     #[test]
     fn fragment_size_treats_zero_channels_as_one() {
         assert_eq!(record_fragment_bytes(0), record_fragment_bytes(1));
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn listing_sources_never_panics_or_hangs_without_a_server() {
+        // No assertion on the *contents*: whether a Pulse server happens
+        // to be reachable in this environment is out of this test's
+        // control. What must hold either way is that it returns quickly
+        // (the backend's own connect timeout) rather than blocking
+        // forever or panicking when nothing answers.
+        let backend = PulseInputBackend::new();
+        let sources = backend.list_sources();
+        let _ = sources.len();
+    }
+
+    /// Debug helper, run by hand: prints what the input dialog would list
+    /// on this machine, to compare against `pactl list sources short`.
+    /// `cargo test print_detected_input_sources -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_detected_input_sources() {
+        for source in PulseInputBackend::new().list_sources() {
+            println!("{source:?}");
+        }
     }
 }

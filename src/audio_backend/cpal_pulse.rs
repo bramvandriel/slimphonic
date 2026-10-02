@@ -1,0 +1,310 @@
+//! The cpal + libpulse backend: output through cpal's default device
+//! (ALSA on Linux, which PipeWire's ALSA layer usually serves), inputs
+//! through one libpulse capture per bound track (`pulse_input.rs`). The
+//! default backend today and, once a JACK backend exists, the fallback
+//! for machines without one (`plans/20260927.JackAndRecordingRobustness.
+//! md` 9h).
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+use super::{
+    run_block, AudioBackend, AudioStream, DeviceInfo, InputDelivery, StreamCallbacks, StreamFormat,
+    StreamRequest,
+};
+use crate::audio_input::AudioInputBackend;
+use crate::rt_priority::{
+    current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
+};
+
+mod pulse_input;
+pub use pulse_input::PulseInputBackend;
+
+/// See the module doc.
+pub struct CpalPulseBackend {
+    input: Arc<dyn AudioInputBackend>,
+}
+
+impl CpalPulseBackend {
+    pub fn new() -> Self {
+        Self {
+            input: Self::input_backend(),
+        }
+    }
+
+    /// This backend's input capture, on its own (it needs no output).
+    pub fn input_backend() -> Arc<dyn AudioInputBackend> {
+        Arc::new(PulseInputBackend::new())
+    }
+}
+
+impl AudioBackend for CpalPulseBackend {
+    fn name(&self) -> &'static str {
+        "cpal/libpulse"
+    }
+
+    /// Only the default output device: that's the one `open` uses.
+    fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
+        let device = default_output_device()?;
+        let range = pick_output_config(&device)?;
+        let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
+        Ok(vec![DeviceInfo {
+            name: device.name().unwrap_or_else(|_| "<unknown>".to_string()),
+            input_channels: Vec::new(),
+            output_channels: (1..=range.channels()).map(|n| format!("Out {n}")).collect(),
+            rate_range: (min_rate, max_rate),
+            preferred_rate: pick_target_sample_rate(min_rate, max_rate),
+        }])
+    }
+
+    /// Re-queries the default device every time, so a rebuild picks up a
+    /// changed default.
+    fn open(
+        &mut self,
+        request: StreamRequest,
+        callbacks: StreamCallbacks,
+    ) -> Result<Box<dyn AudioStream>, String> {
+        let device = default_output_device()?;
+        let range = pick_output_config(&device)?;
+        let supported = range.with_sample_rate(cpal::SampleRate(request.sample_rate));
+        let mut config: cpal::StreamConfig = supported.config();
+        config.buffer_size = match request.buffer_frames {
+            Some(n) => match range.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => {
+                    cpal::BufferSize::Fixed(n.clamp(*min, *max))
+                }
+                cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Fixed(n),
+            },
+            None => cpal::BufferSize::Default,
+        };
+        let out_channels = config.channels as usize;
+        let sample_rate = config.sample_rate.0;
+        eprintln!(
+            "Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}",
+            config.buffer_size
+        );
+        let format = StreamFormat {
+            sample_rate,
+            out_channels,
+            rate_range: (range.min_sample_rate().0, range.max_sample_rate().0),
+        };
+
+        let StreamCallbacks {
+            make_process,
+            events,
+            clock,
+        } = callbacks;
+        let mut process = make_process(&format);
+        let observed = Arc::new(AtomicU32::new(0));
+        let latency = Arc::new(AtomicU64::new(0));
+        let (callback_observed, callback_latency) = (observed.clone(), latency.clone());
+        let error_events = events.clone();
+        let mut priority_tid_sent = false;
+        // Priority escalation happens on the helper thread; here it's one
+        // syscall and a channel send.
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
+        raise_audio_thread_priority_async(tid_rx);
+        // The previous callback's output timestamp and frame count, for xrun
+        // detection. Fresh per stream, so the first callback after a rebuild
+        // is never compared against the old stream's.
+        let mut previous_callback: Option<(cpal::StreamInstant, usize)> = None;
+
+        let stream = device
+            .build_output_stream(
+                &config,
+                move |output: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    if !priority_tid_sent {
+                        let _ = tid_tx.send(current_thread_id());
+                        priority_tid_sent = true;
+                        enable_flush_denormals();
+                    }
+                    let frames = output.len() / out_channels.max(1);
+                    callback_observed.store(frames as u32, Ordering::Relaxed);
+                    // cpal 0.15's ALSA backend, measured here: playback
+                    // timestamps advance by frames/rate per callback (jitter
+                    // well under 0.1 ms), so a longer step is a real gap.
+                    let playback = info.timestamp().playback;
+                    if let Some((previous, previous_frames)) = previous_callback {
+                        if playback
+                            .duration_since(&previous)
+                            .is_some_and(|d| is_timeline_gap(d, previous_frames, sample_rate))
+                        {
+                            events.xrun();
+                        }
+                    }
+                    previous_callback = Some((playback, frames));
+                    // cpal's own output latency, or one buffer if it has none
+                    // to report.
+                    let latency_ns = playback.duration_since(&info.timestamp().callback).map_or(
+                        frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
+                        |d| d.as_nanos() as u64,
+                    );
+                    callback_latency.store(latency_ns, Ordering::Relaxed);
+                    // Inputs come through the per-device captures, not here.
+                    run_block(
+                        &mut *process,
+                        &clock,
+                        &[],
+                        output,
+                        out_channels,
+                        sample_rate,
+                        latency_ns,
+                        0,
+                    );
+                },
+                move |err| error_events.stream_error(&err.to_string()),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(CpalStream {
+            stream,
+            format,
+            observed,
+            latency,
+        }))
+    }
+
+    fn inputs(&self) -> InputDelivery {
+        InputDelivery::PerDeviceCapture(self.input.clone())
+    }
+}
+
+/// A cpal output stream; dropping it closes the device and joins its
+/// callback thread.
+struct CpalStream {
+    stream: cpal::Stream,
+    format: StreamFormat,
+    /// Frames per callback as actually observed (cpal doesn't report what
+    /// `BufferSize::Default` resolves to); zero until the first callback.
+    observed: Arc<AtomicU32>,
+    latency: Arc<AtomicU64>,
+}
+
+impl AudioStream for CpalStream {
+    fn format(&self) -> &StreamFormat {
+        &self.format
+    }
+
+    fn observed_block_frames(&self) -> Option<u32> {
+        match self.observed.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(n),
+        }
+    }
+
+    fn output_latency_ns(&self) -> u64 {
+        self.latency.load(Ordering::Relaxed)
+    }
+
+    fn start(&mut self) -> Result<(), String> {
+        self.stream.play().map_err(|e| e.to_string())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.stream.pause().map_err(|e| e.to_string())
+    }
+}
+
+fn default_output_device() -> Result<cpal::Device, String> {
+    cpal::default_host()
+        .default_output_device()
+        .ok_or_else(|| "no default output device".to_string())
+}
+
+/// Picks a well-known rate inside `[min_rate, max_rate]`, preferring
+/// 48kHz. "Always take the highest rate" was tried first: on a
+/// PipeWire/PulseAudio desktop the default device advertises a range
+/// like 1..384000Hz regardless of the graph's real rate (usually 48kHz),
+/// and running above it made the graph resample or renegotiate
+/// continuously — the cause of unexplained callback stalls. Falls back
+/// to `max_rate` only if no known rate fits.
+fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
+    const PREFERRED_SAMPLE_RATES: [u32; 6] = [48_000, 44_100, 192_000, 176_400, 96_000, 88_200];
+    PREFERRED_SAMPLE_RATES
+        .into_iter()
+        .find(|r| (min_rate..=max_rate).contains(r))
+        .unwrap_or(max_rate)
+}
+
+/// The device's best f32 config, preferring stereo — some devices list a
+/// mono or multichannel config first, which silently breaks panning.
+fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfigRange, String> {
+    let mut f32_configs: Vec<_> = device
+        .supported_output_configs()
+        .map_err(|e| e.to_string())?
+        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+        .collect();
+    f32_configs.sort_by_key(|c| if c.channels() == 2 { 0 } else { 1 });
+    f32_configs
+        .into_iter()
+        .next()
+        .ok_or_else(|| "output device has no f32 stream format".to_string())
+}
+
+/// Whether the time between two callbacks' output timestamps shows a gap
+/// in the output timeline: longer than the previous callback's frames
+/// last, plus a tolerance of `max(1 ms, a quarter block)` for scheduling
+/// jitter.
+///
+/// This measures the callback timeline, not the device's: one late
+/// callback that the device buffer (several periods) absorbs, with a burst
+/// of short callbacks catching up afterwards, counts too. Accepted: the
+/// gaps actually seen on the dev machine were longer than the whole
+/// buffer with no catch-up burst after them, i.e. real underruns.
+fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate: u32) -> bool {
+    let block = std::time::Duration::from_secs_f64(prev_frames as f64 / sample_rate.max(1) as f64);
+    let tolerance = (block / 4).max(std::time::Duration::from_millis(1));
+    elapsed > block + tolerance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_timeline_gap_needs_more_than_the_block_plus_its_tolerance() {
+        // 128 frames at 48 kHz = 2.667 ms; tolerance max(1 ms, 0.67 ms).
+        assert!(!is_timeline_gap(Duration::from_micros(2_700), 128, 48_000));
+        assert!(!is_timeline_gap(Duration::from_micros(3_600), 128, 48_000));
+        assert!(is_timeline_gap(Duration::from_micros(3_700), 128, 48_000));
+        // 2048 frames = 42.7 ms; tolerance a quarter block, 10.7 ms.
+        assert!(!is_timeline_gap(Duration::from_millis(53), 2048, 48_000));
+        assert!(is_timeline_gap(Duration::from_millis(54), 2048, 48_000));
+    }
+
+    #[test]
+    fn prefers_48khz_in_a_wide_open_range() {
+        // A PipeWire-style 1..384000 range: 48kHz must win over the top.
+        assert_eq!(pick_target_sample_rate(8_000, 192_000), 48_000);
+    }
+
+    #[test]
+    fn prefers_48khz_even_when_a_lower_top_is_available() {
+        assert_eq!(pick_target_sample_rate(8_000, 96_000), 48_000);
+    }
+
+    #[test]
+    fn does_not_blindly_chase_an_absurd_reported_maximum() {
+        // 200kHz isn't a real rate; 48kHz inside the range wins.
+        assert_eq!(pick_target_sample_rate(44_100, 200_000), 48_000);
+    }
+
+    #[test]
+    fn falls_back_to_max_rate_when_no_standard_rate_is_in_range() {
+        assert_eq!(pick_target_sample_rate(50_000, 60_000), 60_000);
+    }
+
+    #[test]
+    fn common_44_1k_only_interface_still_gets_44_1k() {
+        assert_eq!(pick_target_sample_rate(44_100, 44_100), 44_100);
+    }
+
+    #[test]
+    fn an_interface_without_48k_or_44_1k_still_gets_its_own_highest_rate() {
+        // No 48k/44.1k available: climb to the highest known rate in range.
+        assert_eq!(pick_target_sample_rate(88_200, 96_000), 96_000);
+    }
+}

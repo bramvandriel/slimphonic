@@ -208,7 +208,7 @@ impl ClockGenerator {
 }
 
 /// Smooths each callback's "heard at" time. The raw estimate (the wall
-/// clock at the callback's start plus the output latency cpal reports)
+/// clock at the callback's start plus the output latency the backend reports)
 /// wobbles with the callback's own wake-up jitter; the audio itself is
 /// perfectly regular, so the prediction from the previous callback plus
 /// its length is better, pulled gently toward the raw value to follow
@@ -327,7 +327,7 @@ pub(crate) struct ClockOutScratch {
 }
 
 impl ClockOutScratch {
-    /// Once per cpal callback, before its blocks: `now_ns` is the wall
+    /// Once per backend callback, before its blocks: `now_ns` is the wall
     /// clock (`live_events::now_ns`), `latency_ns` how long until the
     /// callback's first frame is heard.
     pub(crate) fn begin_callback(

@@ -3,7 +3,7 @@
 //! each through midir when it's due.
 //!
 //! Timing: the audio thread stamps every message with when its frame is
-//! heard (smoothed callback time plus the output latency cpal reports).
+//! heard (smoothed callback time plus the output latency the backend reports).
 //! This thread sleeps with an absolute `clock_nanosleep` to each due time,
 //! with the thread's timer slack cut to 1 ns, and polls the ring at least
 //! every `POLL_NS`. At ordinary (non-real-time) priority on an idle

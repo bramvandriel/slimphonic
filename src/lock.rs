@@ -1,6 +1,6 @@
 //! Poison-tolerant `Mutex` access.
 //!
-//! `audio::build_stream` wraps every audio callback in `catch_unwind` so
+//! `audio::render_in_blocks` wraps every audio block in `catch_unwind` so
 //! one panicking block doesn't kill the stream. A panic that unwinds
 //! through a live `MutexGuard` poisons that mutex, and from then on a
 //! plain `try_lock()` returns `Err(Poisoned)` forever — indistinguishable

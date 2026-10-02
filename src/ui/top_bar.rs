@@ -553,7 +553,7 @@ impl SlimphonicApp {
                 });
                 ui.end_row();
 
-                // Headroom per callback; cpal rebuilds the stream but every
+                // Headroom per callback; the backend rebuilds the stream but every
                 // Arc carries over.
                 ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns");
                 let buffer_label = match self.buffer_size_frames {

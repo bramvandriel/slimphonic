@@ -66,7 +66,7 @@ impl LoadWarnings {
 /// operation closure routinely captures `&mut self`/other `!UnwindSafe`
 /// references, and requiring every call site to reason about unwind
 /// safety itself would defeat the point of a wrapper meant to make the
-/// safe thing the easy thing. Mirrors `audio.rs::build_stream`'s own
+/// safe thing the easy thing. Mirrors `audio::render_in_blocks`'s own
 /// `catch_unwind(AssertUnwindSafe(...))` shape for the real-time
 /// callback — same technique, same reasoning, a different thread.
 pub(crate) fn load_guarded<T>(op: impl FnOnce() -> Result<T, String>) -> Result<T, String> {

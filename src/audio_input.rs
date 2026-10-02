@@ -3,18 +3,16 @@
 //! connect/disconnect model glue and `take_writer.rs` for turning
 //! captured audio into a project sample.
 //!
-//! Everything platform-specific sits behind [`AudioInputBackend`]/
-//! [`InputCapture`] so a future Windows (WASAPI) backend, documented but
-//! **not built** in `plans/20260919.AudioInput.md`, can plug in without
-//! touching the model, UI or `audio::mix_callback`. Today only
-//! [`PulseInputBackend`] exists, built on `libpulse-binding`/
-//! `libpulse-simple-binding` — plain FFI, no bindgen, against
-//! `libpulse.so.0`/`libpulse-simple.so.0`, present on every PulseAudio or
-//! PipeWire desktop.
+//! This is the backend-agnostic half of a backend whose inputs arrive
+//! through per-device captures (`audio_backend::InputDelivery::
+//! PerDeviceCapture`): the [`AudioInputBackend`]/[`InputCapture`] traits
+//! and `CaptureCore`, the rings and counters every capture shares. The
+//! implementations live with their backend, today
+//! `audio_backend::cpal_pulse::PulseInputBackend` (libpulse).
 //!
-//! The capture thread runs independently of `audio::mix_callback`: it
-//! blocks on `Simple::read`, so it must never be the audio callback
-//! itself. It's raised to the callback's own real-time priority (see
+//! A capture thread runs independently of `audio::mix_callback` (it
+//! blocks on its API's read), so it must never be the audio callback
+//! itself. It runs at the callback's own real-time priority (see
 //! `thread_pool.rs`'s workers for the same pattern) so a capture stall
 //! can't be starved by ordinary-priority threads, and it never touches a
 //! lock the audio thread might hold — only wait-free
@@ -35,7 +33,7 @@ pub enum InputSourceKind {
     Interface,
     /// A sink's `.monitor`: whatever the computer plays on that output.
     DesktopMonitor,
-    #[allow(dead_code)] // not populated by `PulseInputBackend` yet; see the module doc.
+    #[allow(dead_code)] // not populated by `PulseInputBackend` yet.
     Application,
 }
 
@@ -249,23 +247,15 @@ pub trait InputCapture: Send + Sync {
     fn is_alive(&self) -> bool;
 }
 
-/// Discovers sources and opens a capture; the seam a Windows backend
-/// (`plans/20260919.AudioInput.md`'s "Windows alternative") would
-/// implement instead of `PulseInputBackend`.
+/// Discovers sources and opens a capture: what a backend with per-device
+/// captures hands out (`audio_backend::InputDelivery::PerDeviceCapture`).
 pub trait AudioInputBackend: Send + Sync {
     fn list_sources(&self) -> Vec<InputSource>;
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String>;
 }
 
-// ---------------------------------------------------------------------
-// Pulse backend
-// ---------------------------------------------------------------------
-
 mod capture_core;
 pub(crate) use capture_core::{CaptureCore, ProducerState};
-
-mod pulse_backend;
-pub use pulse_backend::PulseInputBackend;
 
 #[cfg(test)]
 mod tests {
@@ -401,28 +391,5 @@ mod tests {
         assert!(message.contains("Monitor of M4") && message.contains("headphones"));
         source.monitors_default_output = false;
         assert!(feedback_risk_message(&source).is_none());
-    }
-
-    #[test]
-    fn listing_sources_never_panics_or_hangs_without_a_server() {
-        // No assertion on the *contents*: whether a Pulse server happens
-        // to be reachable in this environment is out of this test's
-        // control. What must hold either way is that it returns quickly
-        // (the backend's own connect timeout) rather than blocking
-        // forever or panicking when nothing answers.
-        let backend = PulseInputBackend::new();
-        let sources = backend.list_sources();
-        let _ = sources.len();
-    }
-
-    /// Debug helper, run by hand: prints what the input dialog would list
-    /// on this machine, to compare against `pactl list sources short`.
-    /// `cargo test print_detected_input_sources -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn print_detected_input_sources() {
-        for source in PulseInputBackend::new().list_sources() {
-            println!("{source:?}");
-        }
     }
 }

@@ -61,7 +61,7 @@ impl Instrument for NoteTrackingInstrument {
 }
 
 /// One callback's worth of shared mixer state, fabricated directly
-/// rather than via a real `AudioEngine`/cpal stream. Derefs to its
+/// rather than via a real `AudioEngine` and backend stream. Derefs to its
 /// `EngineShared`, so tests read and write the transport directly.
 struct MixHarness {
     shared: EngineShared,
@@ -588,25 +588,28 @@ fn a_busy_instrument_acknowledges_the_reset_on_a_later_block() {
 
 #[test]
 fn waiting_for_acks_returns_nothing_while_the_callback_runs() {
-    let (track, _calls) = spy_track(1);
-    let harness = Arc::new(MixHarness::new(vec![track.clone()]));
-    let heartbeat = Arc::new(AtomicU64::new(0));
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let track = engine.add_track(1);
     let stop = Arc::new(AtomicBool::new(false));
     let callback = {
-        let (harness, heartbeat, stop) = (harness.clone(), heartbeat.clone(), stop.clone());
+        let stop = stop.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                heartbeat.fetch_add(1, Ordering::Relaxed);
-                harness.render_block();
+                driver.pump(256);
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         })
     };
-    harness.reset_generation.fetch_add(1, Ordering::Release);
+    let target = engine
+        .shared
+        .reset_generation
+        .fetch_add(1, Ordering::Release)
+        + 1;
     let left = wait_for_reset_acks(
         std::slice::from_ref(&track),
-        1,
-        &heartbeat,
+        target,
+        engine.heartbeat_counter(),
         std::time::Duration::from_secs(2),
     );
     stop.store(true, Ordering::Relaxed);
@@ -1721,18 +1724,6 @@ fn the_input_monitor_path_counts_starvation_drains_muted_inputs_and_never_alloca
 }
 
 #[test]
-fn a_timeline_gap_needs_more_than_the_block_plus_its_tolerance() {
-    use std::time::Duration;
-    // 128 frames at 48 kHz = 2.667 ms; tolerance max(1 ms, 0.67 ms).
-    assert!(!is_timeline_gap(Duration::from_micros(2_700), 128, 48_000));
-    assert!(!is_timeline_gap(Duration::from_micros(3_600), 128, 48_000));
-    assert!(is_timeline_gap(Duration::from_micros(3_700), 128, 48_000));
-    // 2048 frames = 42.7 ms; tolerance a quarter block, 10.7 ms.
-    assert!(!is_timeline_gap(Duration::from_millis(53), 2048, 48_000));
-    assert!(is_timeline_gap(Duration::from_millis(54), 2048, 48_000));
-}
-
-#[test]
 fn mix_callback_does_not_allocate_once_warmed_up() {
     let source = TrackHandle::new(0);
     source.set_instrument(Some(Box::new(ConstantInstrument)));
@@ -2702,9 +2693,10 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
 /// a Reverb. Prints µs per 256-frame block, the median of several
 /// batches, for comparing builds. It reuses one `BlockScratch` across
 /// blocks, as the real callback does, so no per-block setup is timed.
-#[test]
-#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
-fn bench_mix_callback() {
+/// `bench_mix_callback`'s song: eight tracks from `new_track`, each a real
+/// TriadicSynth playing the smoke song's two-bar clip, the first into a
+/// Reverb.
+fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<TrackHandle>> {
     use crate::clap_host;
     use crate::effects::{EffectSlot, EffectSource};
     let bundled = |dir: &str, file: &str| {
@@ -2730,7 +2722,7 @@ fn bench_mix_callback() {
         .collect();
     let tracks: Vec<Arc<TrackHandle>> = (1..=8)
         .map(|id| {
-            let track = TrackHandle::new(id);
+            let track = new_track(id);
             let (instrument, _) =
                 clap_host::instantiate_instrument(&synth, 48_000, 256).expect("synth loads");
             track.set_instrument(Some(instrument));
@@ -2746,6 +2738,13 @@ fn bench_mix_callback() {
     };
     let slot = EffectSlot::new("Reverb".into(), source, controls, effect, None);
     tracks[0].effects.edit(|slots| slots.push(slot));
+    tracks
+}
+
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback() {
+    let tracks = bench_song_tracks(TrackHandle::new);
     let harness = MixHarness::new(tracks);
     harness.loop_length_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
@@ -3153,3 +3152,5 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
         );
     }
 }
+
+mod engine_backend_tests;

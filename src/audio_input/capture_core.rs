@@ -2,9 +2,9 @@
 //! rings `mix_callback` (monitor) and `take_writer.rs` (take) drain, the
 //! readouts, and the loss counters -- plus `produce`, which turns one
 //! captured block into ring pushes. A backend's capture thread reads
-//! blocks and hands each to `produce` (`pulse_backend.rs`); tests do the
-//! same with scripted blocks, so overflows and stalls are tested without
-//! a sound server.
+//! blocks and hands each to `produce` (`audio_backend/cpal_pulse/
+//! pulse_input.rs`); tests do the same with scripted blocks, so overflows
+//! and stalls are tested without a sound server.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -36,8 +36,8 @@ pub(crate) struct CaptureCore {
     peak: AtomicF32,
     latency_frames: AtomicU32,
     recording: AtomicBool,
-    pub(super) stop: AtomicBool,
-    pub(super) alive: AtomicBool,
+    pub(crate) stop: AtomicBool,
+    pub(crate) alive: AtomicBool,
     /// Whether the audio thread is draining the monitor ring: set by a
     /// full pop, cleared while the track is muted. Monitor losses only
     /// count while it's set, so connecting, unmuting or a track the
@@ -86,11 +86,11 @@ impl CaptureCore {
         }
     }
 
-    pub(super) fn pick(&self) -> InputChannels {
+    pub(crate) fn pick(&self) -> InputChannels {
         self.pick
     }
 
-    pub(super) fn set_latency_frames(&self, frames: u32) {
+    pub(crate) fn set_latency_frames(&self, frames: u32) {
         self.latency_frames.store(frames, Ordering::Relaxed);
     }
 

@@ -1,25 +1,24 @@
 use crate::atomic_value::AtomicF32;
+use crate::audio_backend::{
+    AudioBackend, AudioStream, DuplexBlock, FrameClock, InputDelivery, Process, StreamCallbacks,
+    StreamEvents, StreamFormat, StreamRequest,
+};
 use crate::lock::{AudioMutex, LockIgnorePoison};
 use crate::published::Published;
-use crate::rt_priority::{
-    current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
-};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-
 use crate::effects::EffectChain;
 use crate::instrument::Instrument;
 
-mod device;
+mod dropouts;
 mod metronome;
 mod preview;
 mod schedule;
 mod track_handle;
 
-pub use device::*;
+pub use dropouts::*;
 use metronome::*;
 pub use preview::*;
 pub use schedule::*;
@@ -31,6 +30,26 @@ pub const TIMELINE_BARS: u32 = 8;
 
 pub fn total_beats(time_sig_num: u32) -> f32 {
     (TIMELINE_BARS * time_sig_num.max(1)) as f32
+}
+
+/// Every rate the Settings dialog can offer (filtered to the device's
+/// `sample_rate_range`), high to low.
+pub const KNOWN_SAMPLE_RATES: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
+
+/// Default master-clip oversampling per output rate: a lower rate needs
+/// more oversampling for the same headroom above Nyquist.
+///
+/// | Sample Rate | Default oversampling |
+/// |---|---|
+/// | 192 kHz, 176.4 kHz, 96 kHz | 1x |
+/// | 88.2 kHz | 2x |
+/// | 48 kHz, 44.1 kHz, anything else | 4x |
+pub fn default_oversampling_factor(sample_rate: u32) -> u32 {
+    match sample_rate {
+        192_000 | 176_400 | 96_000 => 1,
+        88_200 => 2,
+        _ => 4,
+    }
 }
 
 fn store_f32(a: &AtomicU32, v: f32) {
@@ -53,19 +72,19 @@ pub struct AudioBuffer {
 const NO_SEEK: u64 = u64::MAX;
 
 pub struct AudioEngine {
-    /// `None` only while `set_sample_rate` re-activates the plugins.
-    stream: Option<cpal::Stream>,
+    /// The platform audio API (`audio_backend`) every stream opens on.
+    backend: Box<dyn AudioBackend>,
+    /// `None` only while `set_sample_rate` re-activates the plugins, or
+    /// after a failed rebuild.
+    stream: Option<Box<dyn AudioStream>>,
     pub sample_rate: u32,
     /// The device's advertised rate range, refreshed on every stream
     /// rebuild — the Settings dialog only offers rates inside it.
     sample_rate_min: u32,
     sample_rate_max: u32,
-    /// The requested buffer size (`None` = device default); cpal doesn't
-    /// report what Default resolves to.
+    /// The requested buffer size (`None` = device default); see
+    /// `observed_buffer_frames` for what a stream actually runs at.
     pub buffer_size_frames: Option<u32>,
-    /// Frames per callback as actually observed; zero until the first
-    /// callback. Fresh per stream (see `rebuild_stream`).
-    observed_buffer_frames: Arc<AtomicU32>,
     /// Everything the GUI and the callback share, kept across stream
     /// rebuilds.
     shared: Arc<EngineShared>,
@@ -121,9 +140,11 @@ pub(crate) struct EngineShared {
     /// none), converted and applied by the callback itself, at that
     /// block's tempo, so `playhead_samples` has exactly one writer.
     pending_seek: AtomicU64,
-    /// Incremented per callback; the GUI watchdog rebuilds the stream if
-    /// it stops moving (an unrecovered ALSA underrun, observed live).
-    heartbeat: AtomicU64,
+    /// The engine's monotonic block/frame clock, advanced once per
+    /// backend callback and kept across stream rebuilds. Its block count
+    /// is the callback's heartbeat: the GUI watchdog rebuilds the stream
+    /// if it stops moving (an unrecovered ALSA underrun, observed live).
+    frame_clock: Arc<FrameClock>,
     dropouts: DropoutCounters,
     /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
     /// instrument to be reset; the callback resets each track whose
@@ -180,7 +201,7 @@ impl EngineShared {
             automation_tracks: Published::new(Vec::new()),
             midi_automation: Published::new(Vec::new()),
             pending_seek: AtomicU64::new(NO_SEEK),
-            heartbeat: AtomicU64::new(0),
+            frame_clock: Arc::new(FrameClock::default()),
             dropouts: DropoutCounters::default(),
             reset_generation: AtomicU64::new(0),
             preview: PreviewPlayer::new(),
@@ -202,47 +223,60 @@ impl EngineShared {
 }
 
 impl AudioEngine {
+    /// The engine on the default backend (`audio_backend::default_backend`).
     pub fn new() -> Result<Self, String> {
         crate::rt_priority::init_process_limits();
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or("no default output device")?;
-        let range = pick_output_config(&device)?;
+        Self::with_backend(crate::audio_backend::default_backend())
+    }
 
-        let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
-        let target_rate = pick_target_sample_rate(min_rate, max_rate);
+    /// The engine on `backend`'s first device, at its preferred rate.
+    pub fn with_backend(backend: Box<dyn AudioBackend>) -> Result<Self, String> {
+        let device = backend
+            .devices()?
+            .into_iter()
+            .next()
+            .ok_or("no output device")?;
+        let (min_rate, max_rate) = device.rate_range;
+        let target_rate = device.preferred_rate;
         // The advertised range, not just the pick: a PipeWire "default"
         // device reports e.g. 1..384000 regardless of its real graph rate.
         eprintln!(
-            "Audio device: {} — picked {target_rate}Hz (range {min_rate}..{max_rate})",
-            device.name().unwrap_or_else(|_| "<unknown>".to_string())
+            "Audio device: {} ({}) — picked {target_rate}Hz (range {min_rate}..{max_rate})",
+            device.name,
+            backend.name()
         );
 
         let shared = Arc::new(EngineShared::new(default_oversampling_factor(target_rate)));
-        let observed_buffer_frames = Arc::new(AtomicU32::new(0));
-
-        // 512 frames by default: responsive, and clear of the sizes that
-        // crackle.
-        let (stream, sample_rate) = build_stream(
-            &device,
-            &range,
-            target_rate,
-            Some(512),
-            shared.clone(),
-            observed_buffer_frames.clone(),
-        )?;
-
-        Ok(Self {
-            stream: Some(stream),
-            sample_rate,
+        let mut engine = Self {
+            backend,
+            stream: None,
+            sample_rate: target_rate,
             sample_rate_min: min_rate,
             sample_rate_max: max_rate,
+            // 512 frames by default: responsive, and clear of the sizes
+            // that crackle.
             buffer_size_frames: Some(512),
-            observed_buffer_frames,
             master_effects: shared.master_effects.clone(),
             shared,
-        })
+        };
+        engine.rebuild_stream(target_rate, engine.buffer_size_frames)?;
+        Ok(engine)
+    }
+
+    /// Where live inputs are listed and opened, for a backend whose inputs
+    /// come through per-device captures; `None` when they arrive in the
+    /// audio block itself.
+    pub fn input_backend(&self) -> Option<Arc<dyn crate::audio_input::AudioInputBackend>> {
+        match self.backend.inputs() {
+            InputDelivery::PerDeviceCapture(inputs) => Some(inputs),
+            InputDelivery::InBlock => None,
+        }
+    }
+
+    /// The engine's block/frame clock (see `EngineShared::frame_clock`).
+    #[allow(dead_code)] // frame-stamped take timing reads it next.
+    pub fn frame_clock(&self) -> &Arc<FrameClock> {
+        &self.shared.frame_clock
     }
 
     /// See `PreviewPlayer::play`.
@@ -258,12 +292,12 @@ impl AudioEngine {
     /// The callback's heartbeat itself, for a GUI-side wait on the audio
     /// thread (`wait_while_callback_runs`).
     pub fn heartbeat_counter(&self) -> &AtomicU64 {
-        &self.shared.heartbeat
+        self.shared.frame_clock.block_counter()
     }
 
-    /// See `heartbeat`.
+    /// The callback's heartbeat: blocks processed so far.
     pub fn heartbeat(&self) -> u64 {
-        self.shared.heartbeat.load(Ordering::Relaxed)
+        self.shared.frame_clock.blocks()
     }
 
     /// Whether the callback asked for a stream rebuild (see
@@ -359,43 +393,39 @@ impl AudioEngine {
         refused + self.master_effects.reactivate_all(rate)
     }
 
-    /// Re-queries the default device and recreates only the `cpal::Stream`.
+    /// Recreates only the backend stream (which re-queries the device).
     /// The old stream is dropped first (which joins its callback thread):
     /// two live streams would run two `mix_callback`s at once, breaking the
-    /// single-writer rule on `playhead_samples` and the dropout counts.
+    /// single-writer rule on `playhead_samples`, the frame clock and the
+    /// dropout counts.
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         self.stream = None;
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or("no default output device")?;
-        let range = pick_output_config(&device)?;
-        self.sample_rate_min = range.min_sample_rate().0;
-        self.sample_rate_max = range.max_sample_rate().0;
-
-        // A fresh atomic, not the old one, so a stale observed size from
-        // the previous stream can't briefly linger under the new one.
-        self.observed_buffer_frames = Arc::new(AtomicU32::new(0));
-        let (stream, sample_rate) = build_stream(
-            &device,
-            &range,
-            rate,
-            frames,
-            self.shared.clone(),
-            self.observed_buffer_frames.clone(),
+        let shared = self.shared.clone();
+        let callbacks = StreamCallbacks {
+            make_process: Box::new(move |format: &StreamFormat| {
+                Box::new(EngineProcess::new(shared, format)) as Box<dyn Process>
+            }),
+            events: self.shared.clone(),
+            clock: self.shared.frame_clock.clone(),
+        };
+        let mut stream = self.backend.open(
+            StreamRequest {
+                sample_rate: rate,
+                buffer_frames: frames,
+            },
+            callbacks,
         )?;
-
+        stream.start()?;
+        let format = stream.format().clone();
+        (self.sample_rate_min, self.sample_rate_max) = format.rate_range;
+        self.sample_rate = format.sample_rate;
         self.stream = Some(stream);
-        self.sample_rate = sample_rate;
         Ok(())
     }
 
     /// Observed frames per callback, `None` before the first one.
     pub fn observed_buffer_frames(&self) -> Option<u32> {
-        match self.observed_buffer_frames.load(Ordering::Relaxed) {
-            0 => None,
-            n => Some(n),
-        }
+        self.stream.as_ref()?.observed_block_frames()
     }
 
     pub fn add_track(&self, id: u64) -> Arc<TrackHandle> {
@@ -472,7 +502,8 @@ impl AudioEngine {
     pub fn reset_all_and_wait(&self, timeout: std::time::Duration) {
         let target = self.shared.reset_generation.fetch_add(1, Ordering::Release) + 1;
         let tracks = self.shared.tracks.with_published(|tracks| tracks.clone());
-        let unacknowledged = wait_for_reset_acks(&tracks, target, &self.shared.heartbeat, timeout);
+        let unacknowledged =
+            wait_for_reset_acks(&tracks, target, self.heartbeat_counter(), timeout);
         for track in unacknowledged {
             track.reset_offline(self.sample_rate);
             track.reset_applied.store(target, Ordering::Release);
@@ -666,120 +697,83 @@ pub(crate) fn wait_while_callback_runs(
     }
 }
 
-/// Builds and starts the output stream; shared by `new` and the rebuilds.
-fn build_stream(
-    device: &cpal::Device,
-    range: &cpal::SupportedStreamConfigRange,
-    sample_rate: u32,
-    frames: Option<u32>,
+/// The engine's side of every backend stream: `mix_callback` per block,
+/// with its own scratch, plus the per-callback bookkeeping around it.
+/// Built fresh per stream (a rebuild recreates all of it).
+struct EngineProcess {
     shared: Arc<EngineShared>,
-    observed_buffer_frames: Arc<AtomicU32>,
-) -> Result<(cpal::Stream, u32), String> {
-    let supported = (*range).with_sample_rate(cpal::SampleRate(sample_rate));
-    let mut config: cpal::StreamConfig = supported.config();
-    config.buffer_size = match frames {
-        Some(n) => match range.buffer_size() {
-            cpal::SupportedBufferSize::Range { min, max } => {
-                cpal::BufferSize::Fixed(n.clamp(*min, *max))
-            }
-            cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Fixed(n),
-        },
-        None => cpal::BufferSize::Default,
-    };
-    let out_channels = config.channels as usize;
-    let sample_rate = config.sample_rate.0;
-    eprintln!(
-        "Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}",
-        config.buffer_size
-    );
+    scratch: CallbackScratch,
+    consecutive_panics: u32,
+}
 
-    let mut scratch = CallbackScratch::new(out_channels, sample_rate);
-    // A rebuilt stream continues the transport; it isn't a fresh Play or a
-    // Stop reset, so it keeps every automation override.
-    scratch.routing.continue_transport(
-        shared.playing.load(Ordering::Acquire),
-        shared.reset_generation.load(Ordering::Acquire),
-    );
-    let mut consecutive_panics = 0u32;
-    let mut priority_tid_sent = false;
-    // Priority escalation happens on the helper thread; here it's one
-    // syscall and a channel send.
-    let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
-    raise_audio_thread_priority_async(tid_rx);
-    // The previous callback's output timestamp and frame count, for xrun
-    // detection. Fresh per stream, so the first callback after a rebuild
-    // is never compared against the old stream's.
-    let mut previous_callback: Option<(cpal::StreamInstant, usize)> = None;
-    let stream_error_shared = shared.clone();
+impl EngineProcess {
+    fn new(shared: Arc<EngineShared>, format: &StreamFormat) -> Self {
+        let mut scratch = CallbackScratch::new(format.out_channels, format.sample_rate);
+        // A rebuilt stream continues the transport; it isn't a fresh Play
+        // or a Stop reset, so it keeps every automation override.
+        scratch.routing.continue_transport(
+            shared.playing.load(Ordering::Acquire),
+            shared.reset_generation.load(Ordering::Acquire),
+        );
+        Self {
+            shared,
+            scratch,
+            consecutive_panics: 0,
+        }
+    }
+}
 
-    let stream = device
-        .build_output_stream(
-            &config,
-            move |output: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                if !priority_tid_sent {
-                    let _ = tid_tx.send(current_thread_id());
-                    priority_tid_sent = true;
-                    enable_flush_denormals();
-                }
-                let frames = output.len() / out_channels.max(1);
-                observed_buffer_frames.store(frames as u32, Ordering::Relaxed);
-                // cpal 0.15's ALSA backend, measured here: playback
-                // timestamps advance by frames/rate per callback (jitter
-                // well under 0.1 ms), so a longer step is a real gap.
-                let playback = info.timestamp().playback;
-                if let Some((previous, previous_frames)) = previous_callback {
-                    if playback
-                        .duration_since(&previous)
-                        .is_some_and(|d| is_timeline_gap(d, previous_frames, sample_rate))
-                    {
-                        shared.dropouts.xruns.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                previous_callback = Some((playback, frames));
-                // When this callback's first frame is heard, for MIDI clock
-                // out: cpal's own output latency, or one buffer if it has
-                // none to report.
-                let latency_ns = playback.duration_since(&info.timestamp().callback).map_or(
-                    frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
-                    |d| d.as_nanos() as u64,
-                );
-                scratch.clock_out.begin_callback(
-                    crate::live_events::now_ns(),
-                    latency_ns,
-                    frames,
-                    sample_rate,
-                );
-                // A plain counter, never a timestamp: nothing here can stall.
-                shared.heartbeat.fetch_add(1, Ordering::Relaxed);
-                // cpal's ALSA backend can hand over more frames than any
-                // buffer is sized for (a long default period at a high rate,
-                // or the catch-up after an xrun), so render in blocks of at
-                // most `MAX_BLOCK_FRAMES`. Each `mix_callback` call is a
-                // self-contained block (playhead, count-in and loop wrap all
-                // advance per call), so splitting a callback is exact.
-                let panicked =
-                    render_in_blocks(output, out_channels, &mut consecutive_panics, |block| {
-                        mix_callback(block, out_channels, sample_rate, &shared, &mut scratch);
-                    });
-                // Counted, not printed: this is the audio thread (the GUI
-                // reports `DropoutCounters`).
-                DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
-                if consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
-                    shared.needs_rebuild.store(true, Ordering::Release);
-                }
-            },
-            move |err| {
-                stream_error_shared
-                    .dropouts
-                    .stream_errors
-                    .fetch_add(1, Ordering::Relaxed);
-                eprintln!("audio stream error: {err}");
-            },
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-    stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, sample_rate))
+impl Process for EngineProcess {
+    fn process(&mut self, block: &mut DuplexBlock<'_>) {
+        let Self {
+            shared,
+            scratch,
+            consecutive_panics,
+        } = self;
+        let (out_channels, sample_rate) = (block.out_channels, block.sample_rate);
+        // When this callback's first frame is heard, for MIDI clock out.
+        scratch.clock_out.begin_callback(
+            crate::live_events::now_ns(),
+            block.output_latency_ns,
+            block.frames,
+            sample_rate,
+        );
+        // A backend can hand over more frames than any buffer is sized for
+        // (cpal's ALSA backend: a long default period at a high rate, or
+        // the catch-up after an xrun), so render in blocks of at most
+        // `MAX_BLOCK_FRAMES`. Each `mix_callback` call is a self-contained
+        // block (playhead, count-in and loop wrap all advance per call), so
+        // splitting a callback is exact.
+        let panicked = render_in_blocks(block.output, out_channels, consecutive_panics, |b| {
+            crate::lock::as_audio_thread(|| {
+                mix_callback(b, out_channels, sample_rate, shared, scratch)
+            });
+        });
+        // Counted, not printed: this is the audio thread (the GUI reports
+        // `DropoutCounters`).
+        DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
+        if *consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
+            shared.needs_rebuild.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl StreamEvents for EngineShared {
+    fn xrun(&self) {
+        self.dropouts.xruns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stream_error(&self, message: &str) {
+        self.dropouts.stream_errors.fetch_add(1, Ordering::Relaxed);
+        eprintln!("audio stream error: {message}");
+    }
+
+    /// Rebuilt by the GUI watchdog, as for a callback that keeps panicking.
+    fn shutdown(&self, reason: &str) {
+        self.dropouts.stream_errors.fetch_add(1, Ordering::Relaxed);
+        eprintln!("audio stream ended: {reason}");
+        self.needs_rebuild.store(true, Ordering::Release);
+    }
 }
 
 /// Panicking blocks in a row after which the callback asks for a stream
@@ -789,7 +783,7 @@ const REBUILD_AFTER_CONSECUTIVE_PANICS: u32 = 8;
 
 /// Runs `mix_block` on consecutive chunks of `output` of at most
 /// `effects::MAX_BLOCK_FRAMES` frames each, every chunk inside its own
-/// `catch_unwind`: a panic would kill the cpal thread for good while the
+/// `catch_unwind`: a panic would kill the audio thread for good while the
 /// GUI's transport kept "working", so a panicking chunk is silenced
 /// instead. `consecutive_panics` counts panicking chunks in a row, across
 /// callbacks (any chunk that renders resets it). Returns how many chunks
@@ -909,7 +903,7 @@ mod latency_compensation_tests {
 /// Everything the stream callback keeps across blocks, sized once up
 /// front (for `MAX_BLOCK_FRAMES` and `ROUTING_TRACKS_RESERVED` tracks), so
 /// not even the first busy block grows a buffer on the audio thread.
-/// `build_stream` and the test harness both build it here.
+/// `EngineProcess` and the test harness both build it here.
 struct CallbackScratch {
     track: Vec<f32>,
     sidechain: Vec<f32>,

@@ -1,0 +1,106 @@
+//! The dropout counters.
+
+use super::*;
+
+/// Every way the audio thread can lose (part of) a block, counted so a
+/// glitch is visible instead of silent, plus what a live input lost.
+/// Owned by `AudioEngine`, survives stream rebuilds. The audio thread
+/// only ever `fetch_add`s (Relaxed); the GUI reads a `snapshot`, may
+/// `reset`, and adds each input's losses as it sees them grow
+/// (`add_input_losses`: a capture counts its own, since its thread has
+/// no engine to reach). Printing happens on the GUI side, never from the
+/// audio thread.
+#[derive(Default)]
+pub struct DropoutCounters {
+    /// The callback took longer than its block's real-time budget.
+    pub overrun_blocks: AtomicU64,
+    /// A gap in the output timeline, as the backend detects it
+    /// (`StreamEvents::xrun`).
+    pub xruns: AtomicU64,
+    /// An error the audio backend reported for the stream, or the stream
+    /// ending (`StreamEvents`).
+    pub stream_errors: AtomicU64,
+    /// The callback panicked; that block was silent.
+    pub panicked_blocks: AtomicU64,
+    /// A track's instrument was busy: that track lost a block.
+    pub lost_instrument_lock: AtomicU64,
+    /// An effect chain or slot was busy: that effect was bypassed (dry)
+    /// for a block.
+    pub lost_effect_lock: AtomicU64,
+    /// Input capture blocks whose take audio didn't fit the take ring (a
+    /// slow disk); the take got silence there (`InputLosses`).
+    pub take_audio_lost: AtomicU64,
+    /// Monitor input dropped: its ring was full or too far behind.
+    pub monitor_overflows: AtomicU64,
+    /// Blocks that found too little monitor input queued (a gap).
+    pub monitor_starved: AtomicU64,
+}
+
+/// A `DropoutCounters` reading: each counter's name and value, in a fixed
+/// order.
+pub type DropoutSnapshot = [(&'static str, u64); 9];
+
+impl DropoutCounters {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 9] {
+        [
+            ("overrun_blocks", &self.overrun_blocks),
+            ("xruns", &self.xruns),
+            ("stream_errors", &self.stream_errors),
+            ("panicked_blocks", &self.panicked_blocks),
+            ("lost_instrument_lock", &self.lost_instrument_lock),
+            ("lost_effect_lock", &self.lost_effect_lock),
+            ("take_audio_lost", &self.take_audio_lost),
+            ("monitor_overflows", &self.monitor_overflows),
+            ("monitor_starved", &self.monitor_starved),
+        ]
+    }
+
+    /// GUI thread: adds what an input lost since it was last looked at.
+    pub fn add_input_losses(&self, delta: crate::audio_input::InputLosses) {
+        self.take_audio_lost
+            .fetch_add(delta.take_loss_blocks, Ordering::Relaxed);
+        self.monitor_overflows
+            .fetch_add(delta.monitor_overflows, Ordering::Relaxed);
+        self.monitor_starved
+            .fetch_add(delta.monitor_starved, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> DropoutSnapshot {
+        self.named()
+            .map(|(name, c)| (name, c.load(Ordering::Relaxed)))
+    }
+
+    pub fn reset(&self) {
+        for (_, c) in self.named() {
+            c.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Audio-thread increment; a no-op for 0 so callers can pass a
+    /// "misses this block" count without a branch of their own.
+    pub(super) fn add(counter: &AtomicU64, n: u32) {
+        if n > 0 {
+            counter.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The number the Top menu's "⚠ N" shows: every counter except
+/// `stream_errors`, which describes the backend rather than a lost block.
+pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
+    snapshot
+        .iter()
+        .filter(|(name, _)| *name != "stream_errors")
+        .map(|(_, n)| n)
+        .sum()
+}
+
+/// `name=value` for every non-zero counter, space-separated.
+pub fn dropout_breakdown(snapshot: &DropoutSnapshot) -> String {
+    snapshot
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| format!("{name}={n}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
