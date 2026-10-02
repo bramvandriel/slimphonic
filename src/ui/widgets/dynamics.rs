@@ -264,3 +264,187 @@ pub(crate) fn dynamics_waveform_overlay_ui(
         ui.visuals().widgets.noninteractive.fg_stroke.color,
     );
 }
+
+// The sections the Gate, Compressor and Limiter panels share: each
+// panel keeps its own panes' contents and order (they diverge in
+// features: hysteresis, true peak, LUFS), built from these.
+
+/// The gap between a dynamics panel's rows and items.
+pub(crate) const DYNAMICS_ROW_GAP: f32 = 3.0;
+/// The top row's height: the graph, the meter and the waveform overlay.
+pub(crate) const DYNAMICS_TOP_ROW_HEIGHT: f32 = 150.0;
+/// The gain-reduction meter beside the graph.
+pub(crate) const DYNAMICS_METER_SIZE: egui::Vec2 = egui::vec2(28.0, DYNAMICS_TOP_ROW_HEIGHT);
+
+/// A time knob's format, in ms.
+pub(crate) fn ms_format(decimals: usize) -> KnobFormat {
+    KnobFormat::Raw {
+        decimals,
+        suffix: " ms",
+    }
+}
+
+/// The param `name` of a dynamics panel's controls, if the plugin has it.
+pub(crate) fn dynamics_control<'a>(
+    controls: &'a [effects::EffectControl],
+    name: &str,
+) -> Option<&'a effects::EffectControl> {
+    controls.iter().find(|c| c.name == name)
+}
+
+/// One `KnobSize::M` knob of a dynamics pane for the param `name`,
+/// labeled `label`, if the plugin has it; `width_factor` as in
+/// `labeled_knob_control_sized`.
+pub(crate) fn dynamics_knob(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    salt: usize,
+    name: &str,
+    label: &str,
+    format: KnobFormat,
+    width_factor: f32,
+) {
+    if let Some(ctrl) = dynamics_control(controls, name) {
+        labeled_knob_control_sized(
+            ui,
+            label,
+            (salt, name),
+            ctrl,
+            KnobSize::M,
+            format,
+            width_factor,
+        );
+    }
+}
+
+/// What a dynamics panel's transfer-curve graph and meter show.
+pub(crate) struct DynamicsGraph<'a> {
+    pub(crate) mode: GainMode,
+    pub(crate) threshold: &'a effects::EffectControl,
+    /// `None` for a fixed ratio the graph can't change (the Limiter's).
+    pub(crate) ratio: Option<&'a effects::EffectControl>,
+    pub(crate) fixed_ratio: f32,
+    pub(crate) knee: &'a effects::EffectControl,
+    pub(crate) size: egui::Vec2,
+    pub(crate) db_range: std::ops::RangeInclusive<f32>,
+    /// How much reduction reads as "full" on the meter.
+    pub(crate) meter_max_db: f32,
+}
+
+/// The transfer-curve graph plus the gain-reduction meter. The graph
+/// edits a scratch `GainComputer` rebuilt from the live params each frame
+/// and pushes a dragged threshold (and ratio, unless fixed) back.
+pub(crate) fn dynamics_graph_and_meter(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    salt: usize,
+    graph: &DynamicsGraph,
+) {
+    let ratio = graph.ratio.map_or(graph.fixed_ratio, |r| r.value.get());
+    let mut computer = GainComputer::new(
+        graph.mode,
+        graph.threshold.value.get(),
+        ratio,
+        graph.knee.value.get(),
+    );
+    let ratio_range = graph
+        .ratio
+        .map_or(graph.fixed_ratio..=graph.fixed_ratio, |r| r.min()..=r.max());
+    let changed = transfer_curve_graph(
+        ui,
+        egui::Id::new((salt, "graph")),
+        graph.size,
+        &mut computer,
+        graph.db_range.clone(),
+        graph.threshold.min()..=graph.threshold.max(),
+        ratio_range,
+    );
+    if changed {
+        parameters::apply_user_edit(graph.threshold, computer.threshold_db);
+        if let Some(ratio) = graph.ratio {
+            parameters::apply_user_edit(ratio, computer.ratio);
+        }
+    }
+
+    let dt = ui.input(|i| i.stable_dt);
+    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
+    gain_reduction_meter(
+        ui,
+        egui::Id::new((salt, "meter")),
+        DYNAMICS_METER_SIZE,
+        reduction_db,
+        graph.meter_max_db,
+        dt,
+    );
+}
+
+/// A dynamics panel's top row: the graph and meter (when `graph` is
+/// `Some`), then `extra` (the Limiter's LUFS chart), then the waveform
+/// overlay filling the rest.
+pub(crate) fn dynamics_top_row(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    salt: usize,
+    graph: Option<DynamicsGraph>,
+    extra: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        if let Some(graph) = &graph {
+            dynamics_graph_and_meter(ui, slot, salt, graph);
+        }
+        extra(ui);
+        if let Some(tap) = &slot.spectrum_tap {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                dynamics_waveform_overlay_ui(ui, DYNAMICS_TOP_ROW_HEIGHT, tap);
+            });
+        }
+    });
+}
+
+/// The Sidechain pane: the Ext pill, the HP and LP filters, and with
+/// `with_link` the Stereo Link knob.
+pub(crate) fn dynamics_sidechain_pane(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    salt: usize,
+    with_link: bool,
+) {
+    titled_pane(ui, "Sidechain", 0.0, None, |ui| {
+        if let Some(ctrl) = dynamics_control(controls, "External Sidechain") {
+            control_toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
+                "Detect from the external sidechain input instead of the main signal",
+            );
+        }
+        ui.horizontal(|ui| {
+            let freq = KnobFormat::Frequency;
+            dynamics_knob(ui, controls, salt, "Sidechain HP", "HP", freq, 2.6);
+            dynamics_knob(ui, controls, salt, "Sidechain LP", "LP", freq, 2.6);
+            if with_link {
+                let percent = KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: "%",
+                };
+                dynamics_knob(ui, controls, salt, "Stereo Link", "Link", percent, 2.2);
+            }
+        });
+    });
+}
+
+/// A dynamics panel's measured size, once: `draw` draws the panel and
+/// returns its lower row's size (`draw_panel`'s own return); the top row
+/// is `top_row_width` wide at least and `DYNAMICS_TOP_ROW_HEIGHT` tall.
+pub(crate) fn measure_dynamics_panel(
+    cell: &std::sync::OnceLock<egui::Vec2>,
+    top_row_width: f32,
+    draw: impl FnOnce(&mut egui::Ui) -> egui::Vec2,
+) -> egui::Vec2 {
+    use crate::ui::panel_probe::{measure_once, MEASURED_SIZE_SAFETY_MARGIN};
+    measure_once(cell, |ui| {
+        let size = draw(ui);
+        egui::vec2(
+            size.x.max(top_row_width),
+            size.y + DYNAMICS_TOP_ROW_HEIGHT + DYNAMICS_ROW_GAP,
+        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    })
+}

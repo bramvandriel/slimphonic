@@ -9,23 +9,18 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{
-    measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
-};
+use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
-    control_toggle_pill, dynamics_waveform_overlay_ui, gain_reduction_meter,
-    labeled_knob_control_sized, titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
-    PILL_WIDTH,
+    control_toggle_pill, dynamics_control as find, dynamics_knob as knob, dynamics_top_row,
+    measure_dynamics_panel, ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
+    DYNAMICS_ROW_GAP, PILL_WIDTH,
 };
 use crate::effects;
 use crate::theme;
-use dynamics_core::{GainComputer, GainMode};
+use dynamics_core::GainMode;
 
-const ROW_GAP: f32 = 3.0;
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(190.0, 150.0);
-const METER_SIZE: egui::Vec2 = egui::vec2(28.0, 150.0);
 const LUFS_SIZE: egui::Vec2 = egui::vec2(150.0, 150.0);
-const WAVEFORM_HEIGHT: f32 = 150.0;
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
 /// Mirrors the plugin's `FIXED_RATIO` (a cdylib can't be imported); only
 /// draws the curve's shape.
@@ -37,20 +32,6 @@ const METER_MAX_DB: f32 = 24.0;
 const LUFS_HISTORY_LEN: usize = 240;
 const LUFS_DISPLAY_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
 
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
-
-fn ms_format(decimals: usize) -> KnobFormat {
-    KnobFormat::Raw {
-        decimals,
-        suffix: " ms",
-    }
-}
-
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
@@ -58,17 +39,25 @@ pub(crate) fn draw_panel(
 ) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(DYNAMICS_ROW_GAP, DYNAMICS_ROW_GAP);
 
-    ui.horizontal(|ui| {
-        draw_graph_and_meter(ui, c, slot, salt);
-        draw_lufs_meter(ui, slot, salt, sample_rate);
-        if let Some(tap) = &slot.spectrum_tap {
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                dynamics_waveform_overlay_ui(ui, WAVEFORM_HEIGHT, tap);
-            });
-        }
+    // No user-facing Ratio: the graph's ratio is fixed, its handle (still
+    // drawn for consistency) can't move.
+    let graph = match (find(c, "Ceiling"), find(c, "Knee")) {
+        (Some(ceiling), Some(knee)) => Some(DynamicsGraph {
+            mode: GainMode::Compress,
+            threshold: ceiling,
+            ratio: None,
+            fixed_ratio: FIXED_RATIO,
+            knee,
+            size: GRAPH_SIZE,
+            db_range: GRAPH_DB_RANGE,
+            meter_max_db: METER_MAX_DB,
+        }),
+        _ => None,
+    };
+    dynamics_top_row(ui, slot, salt, graph, |ui| {
+        draw_lufs_meter(ui, slot, salt, sample_rate)
     });
     ui.horizontal(|ui| {
         draw_shape_pane(ui, c, salt);
@@ -79,48 +68,6 @@ pub(crate) fn draw_panel(
     .response
     .rect
     .size()
-}
-
-fn draw_graph_and_meter(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    slot: &Arc<effects::EffectSlot>,
-    salt: usize,
-) {
-    let (Some(ceiling), Some(knee)) = (find(c, "Ceiling"), find(c, "Knee")) else {
-        return;
-    };
-    let mut computer = GainComputer::new(
-        GainMode::Compress,
-        ceiling.value.get(),
-        FIXED_RATIO,
-        knee.value.get(),
-    );
-    // No user-facing Ratio: `ratio_range` is pinned so the handle (still
-    // drawn for consistency) can't move.
-    let changed = transfer_curve_graph(
-        ui,
-        egui::Id::new((salt, "graph")),
-        GRAPH_SIZE,
-        &mut computer,
-        GRAPH_DB_RANGE,
-        ceiling.min()..=ceiling.max(),
-        FIXED_RATIO..=FIXED_RATIO,
-    );
-    if changed {
-        crate::parameters::apply_user_edit(ceiling, computer.threshold_db);
-    }
-
-    let dt = ui.input(|i| i.stable_dt);
-    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(
-        ui,
-        egui::Id::new((salt, "meter")),
-        METER_SIZE,
-        reduction_db,
-        METER_MAX_DB,
-        dt,
-    );
 }
 
 /// The most recent tapped post-processing audio as one momentary LUFS
@@ -206,34 +153,16 @@ fn draw_lufs_meter(
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Ceiling", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Ceiling") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Ceiling",
-                    (salt, "ceiling"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 2,
-                        suffix: " dB",
-                    },
-                    2.6,
-                );
-            }
-            if let Some(ctrl) = find(c, "Knee") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Knee",
-                    (salt, "knee"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
-                    2.0,
-                );
-            }
+            let ceiling = KnobFormat::Raw {
+                decimals: 2,
+                suffix: " dB",
+            };
+            knob(ui, c, salt, "Ceiling", "Ceiling", ceiling, 2.6);
+            let knee = KnobFormat::Raw {
+                decimals: 1,
+                suffix: " dB",
+            };
+            knob(ui, c, salt, "Knee", "Knee", knee, 2.0);
         });
     });
 }
@@ -246,28 +175,8 @@ fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
             );
         }
         ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Release") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Release",
-                    (salt, "release"),
-                    ctrl,
-                    KnobSize::M,
-                    ms_format(0),
-                    2.4,
-                );
-            }
-            if let Some(ctrl) = find(c, "Lookahead") {
-                labeled_knob_control_sized(
-                    ui,
-                    "L.Ahead",
-                    (salt, "lookahead"),
-                    ctrl,
-                    KnobSize::M,
-                    ms_format(1),
-                    2.2,
-                );
-            }
+            knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
+            knob(ui, c, salt, "Lookahead", "L.Ahead", ms_format(1), 2.2);
         });
     });
 }
@@ -286,20 +195,11 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
                     .on_hover_text("Delta Monitor — listen to only what's being removed");
             }
         });
-        if let Some(ctrl) = find(c, "Stereo Link") {
-            labeled_knob_control_sized(
-                ui,
-                "Link",
-                (salt, "link"),
-                ctrl,
-                KnobSize::M,
-                KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: "%",
-                },
-                2.2,
-            );
-        }
+        let percent = KnobFormat::Raw {
+            decimals: 0,
+            suffix: "%",
+        };
+        knob(ui, c, salt, "Stereo Link", "Link", percent, 2.2);
     });
 }
 
@@ -325,13 +225,9 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usiz
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_once(&MEASURED, |ui| {
-        let slot = probe_effect_slot("Limiter", probe_controls());
-        let size = draw_panel(ui, &slot, 48_000);
-        egui::vec2(
-            size.x.max(GRAPH_SIZE.x + METER_SIZE.x + LUFS_SIZE.x),
-            size.y + GRAPH_SIZE.y + ROW_GAP,
-        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    let top_row_width = GRAPH_SIZE.x + DYNAMICS_METER_SIZE.x + LUFS_SIZE.x;
+    measure_dynamics_panel(&MEASURED, top_row_width, |ui| {
+        draw_panel(ui, &probe_effect_slot("Limiter", probe_controls()), 48_000)
     })
 }
 

@@ -7,176 +7,75 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{
-    measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
-};
+use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
-    control_toggle_pill, dynamics_waveform_overlay_ui, gain_reduction_meter,
-    labeled_knob_control_sized, titled_pane, transfer_curve_graph, KnobFormat, KnobSize,
-    PILL_WIDTH,
+    dynamics_control as find, dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row,
+    measure_dynamics_panel, ms_format, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
+    DYNAMICS_ROW_GAP,
 };
 use crate::effects;
-use dynamics_core::{GainComputer, GainMode};
+use dynamics_core::GainMode;
 
-const ROW_GAP: f32 = 3.0;
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
-const METER_SIZE: egui::Vec2 = egui::vec2(28.0, 150.0);
-const WAVEFORM_HEIGHT: f32 = 150.0;
 /// The graph's dB span, covering Threshold (-80..0) and Range (max 80).
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -80.0..=0.0;
 /// How much reduction reads as "full" on the gain-reduction meter —
 /// Range's own max (80dB).
 const METER_MAX_DB: f32 = 80.0;
-
-fn find<'a>(
-    controls: &'a [effects::EffectControl],
-    name: &str,
-) -> Option<&'a effects::EffectControl> {
-    controls.iter().find(|c| c.name == name)
-}
-
-fn ms_format(decimals: usize) -> KnobFormat {
-    KnobFormat::Raw {
-        decimals,
-        suffix: " ms",
-    }
-}
+const DB: KnobFormat = KnobFormat::Raw {
+    decimals: 1,
+    suffix: " dB",
+};
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(DYNAMICS_ROW_GAP, DYNAMICS_ROW_GAP);
 
-    ui.horizontal(|ui| {
-        draw_graph_and_meter(ui, c, slot, salt);
-        if let Some(tap) = &slot.spectrum_tap {
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                dynamics_waveform_overlay_ui(ui, WAVEFORM_HEIGHT, tap);
-            });
-        }
-    });
+    let graph = match (
+        find(c, "Threshold"),
+        find(c, "Ratio"),
+        find(c, "Knee"),
+        find(c, "Range"),
+    ) {
+        (Some(threshold), Some(ratio), Some(knee), Some(range)) => Some(DynamicsGraph {
+            mode: GainMode::Expand,
+            threshold,
+            ratio: Some(ratio),
+            fixed_ratio: 1.0,
+            knee,
+            size: GRAPH_SIZE,
+            db_range: GRAPH_DB_RANGE,
+            // The meter reads full at the gate's own Range.
+            meter_max_db: range.value.get().clamp(1.0, METER_MAX_DB),
+        }),
+        _ => None,
+    };
+    dynamics_top_row(ui, slot, salt, graph, |_| {});
     ui.horizontal(|ui| {
         draw_shape_pane(ui, c, salt);
         draw_envelope_pane(ui, c, salt);
         draw_lookahead_pane(ui, c, salt);
-        draw_sidechain_pane(ui, c, salt);
+        dynamics_sidechain_pane(ui, c, salt, false);
     })
     .response
     .rect
     .size()
 }
 
-/// The transfer-curve graph plus the gain-reduction meter; the graph
-/// mutates a scratch `GainComputer` rebuilt from the live params each
-/// frame and pushes a drag-changed threshold/ratio back.
-fn draw_graph_and_meter(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    slot: &Arc<effects::EffectSlot>,
-    salt: usize,
-) {
-    let (Some(threshold), Some(ratio), Some(knee), Some(range)) = (
-        find(c, "Threshold"),
-        find(c, "Ratio"),
-        find(c, "Knee"),
-        find(c, "Range"),
-    ) else {
-        return;
-    };
-    let mut computer = GainComputer::new(
-        GainMode::Expand,
-        threshold.value.get(),
-        ratio.value.get(),
-        knee.value.get(),
-    );
-    let changed = transfer_curve_graph(
-        ui,
-        egui::Id::new((salt, "graph")),
-        GRAPH_SIZE,
-        &mut computer,
-        GRAPH_DB_RANGE,
-        threshold.min()..=threshold.max(),
-        ratio.min()..=ratio.max(),
-    );
-    if changed {
-        crate::parameters::apply_user_edit(threshold, computer.threshold_db);
-        crate::parameters::apply_user_edit(ratio, computer.ratio);
-    }
-
-    let dt = ui.input(|i| i.stable_dt);
-    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(
-        ui,
-        egui::Id::new((salt, "meter")),
-        METER_SIZE,
-        reduction_db,
-        range.value.get().clamp(1.0, METER_MAX_DB),
-        dt,
-    );
-}
-
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Shape", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Threshold") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Threshold",
-                    (salt, "threshold"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
-                    2.4,
-                );
-            }
-            if let Some(ctrl) = find(c, "Range") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Range",
-                    (salt, "range"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
-                    2.0,
-                );
-            }
+            knob(ui, c, salt, "Threshold", "Threshold", DB, 2.4);
+            knob(ui, c, salt, "Range", "Range", DB, 2.0);
         });
         ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Ratio") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Ratio",
-                    (salt, "ratio"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: ":1",
-                    },
-                    2.0,
-                );
-            }
-            if let Some(ctrl) = find(c, "Knee") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Knee",
-                    (salt, "knee"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
-                    2.0,
-                );
-            }
+            let ratio = KnobFormat::Raw {
+                decimals: 1,
+                suffix: ":1",
+            };
+            knob(ui, c, salt, "Ratio", "Ratio", ratio, 2.0);
+            knob(ui, c, salt, "Knee", "Knee", DB, 2.0);
         });
     });
 }
@@ -184,110 +83,22 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Envelope", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Attack") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Attack",
-                    (salt, "attack"),
-                    ctrl,
-                    KnobSize::M,
-                    ms_format(1),
-                    2.4,
-                );
-            }
-            if let Some(ctrl) = find(c, "Hold") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Hold",
-                    (salt, "hold"),
-                    ctrl,
-                    KnobSize::M,
-                    ms_format(0),
-                    2.0,
-                );
-            }
+            knob(ui, c, salt, "Attack", "Attack", ms_format(1), 2.4);
+            knob(ui, c, salt, "Hold", "Hold", ms_format(0), 2.0);
         });
         ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Release") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Release",
-                    (salt, "release"),
-                    ctrl,
-                    KnobSize::M,
-                    ms_format(0),
-                    2.4,
-                );
-            }
-            if let Some(ctrl) = find(c, "Hysteresis") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Hyst.",
-                    (salt, "hysteresis"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Raw {
-                        decimals: 1,
-                        suffix: " dB",
-                    },
-                    1.8,
-                );
-            }
+            knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
+            knob(ui, c, salt, "Hysteresis", "Hyst.", DB, 1.8);
         });
     });
 }
 
 fn draw_lookahead_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Lookahead", 0.0, None, |ui| {
-        if let Some(ctrl) = find(c, "Lookahead") {
-            labeled_knob_control_sized(
-                ui,
-                "Lookahead",
-                (salt, "lookahead"),
-                ctrl,
-                KnobSize::M,
-                ms_format(1),
-                3.0,
-            );
-        }
+        knob(ui, c, salt, "Lookahead", "Lookahead", ms_format(1), 3.0);
     });
 }
 
-fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Sidechain", 0.0, None, |ui| {
-        if let Some(ctrl) = find(c, "External Sidechain") {
-            control_toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
-                "Detect from the external sidechain input instead of the main signal",
-            );
-        }
-        ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Sidechain HP") {
-                labeled_knob_control_sized(
-                    ui,
-                    "HP",
-                    (salt, "sc_hp"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Frequency,
-                    2.6,
-                );
-            }
-            if let Some(ctrl) = find(c, "Sidechain LP") {
-                labeled_knob_control_sized(
-                    ui,
-                    "LP",
-                    (salt, "sc_lp"),
-                    ctrl,
-                    KnobSize::M,
-                    KnobFormat::Frequency,
-                    2.6,
-                );
-            }
-        });
-    });
-}
-
-/// This panel's real measured content size.
 /// The panel's non-linear knobs by param name, for
 /// `effects_ui::panel_knob_formats`; must match the knobs drawn above
 /// (`tapered_knobs_match_the_panel` checks it).
@@ -297,13 +108,8 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_once(&MEASURED, |ui| {
-        let slot = probe_effect_slot("Gate", probe_controls());
-        let size = draw_panel(ui, &slot);
-        egui::vec2(
-            size.x.max(GRAPH_SIZE.x + METER_SIZE.x),
-            size.y + GRAPH_SIZE.y + ROW_GAP,
-        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    measure_dynamics_panel(&MEASURED, GRAPH_SIZE.x + DYNAMICS_METER_SIZE.x, |ui| {
+        draw_panel(ui, &probe_effect_slot("Gate", probe_controls()))
     })
 }
 
