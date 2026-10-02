@@ -47,7 +47,7 @@ const ROW_GAP: f32 = 4.0;
 /// column width (see `envelope_width` in `draw_triadic_synth_panel`) —
 /// a plain requested widening, not derived from any measurement.
 const RIGHT_COLUMN_EXTRA_WIDTH: f32 = 20.0;
-/// `PILL_SPACING` (`widgets.rs`, shared by every plugin's pill rows)
+/// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
 /// plus a bit more, for just the Mod-type and Filter-type pill rows —
 /// kept as a local, TriadicSynth-only addition (`wide_pill_row`) rather
 /// than changing the shared constant, so every other plugin's pill

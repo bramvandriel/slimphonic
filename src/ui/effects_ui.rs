@@ -1,7 +1,7 @@
 //! The Filters & Effects pane (the selected track's or Master's chain
 //! plus a read-only routing summary; routing management is the Mixer's
 //! job), the effect-chain widget, and every instrument/effect editor
-//! pop-out window. The knob-cluster helpers live in `ui/widgets.rs`.
+//! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};

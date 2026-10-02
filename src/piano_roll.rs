@@ -1784,7 +1784,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
 
             // Scroll wheel over a velocity bar nudges velocity by one
             // step per notch, the same `raw_scroll_delta`-while-hovered
-            // convention a knob uses (`ui/widgets.rs`'s `knob_control_
+            // convention a knob uses (`ui/widgets/knob.rs`'s `knob_control_
             // ui`) -- but which note(s) it reaches depends on whether a
             // selection is active (`velocity_scroll_targets`'s own doc
             // comment has the full three-way rule).

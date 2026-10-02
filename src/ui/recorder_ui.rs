@@ -1,5 +1,5 @@
 //! The bundled Recorder's dedicated editor panel: a state/controls row,
-//! then a waveform view built from `ui/widgets.rs`'s shared pieces and a
+//! then a waveform view built from `ui/widgets/`'s shared pieces and a
 //! real `sample_asset::SampleAsset` for the take (so zero-crossing snap
 //! is a function call). The waveform section is drawn at a fixed height
 //! before the first take too. Edits (region ops, hitpoints, spectrogram)

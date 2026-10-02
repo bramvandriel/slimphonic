@@ -1,6 +1,6 @@
 //! The Gate's dedicated editor panel; params are looked up by name. The
 //! transfer-curve graph, gain-reduction meter and waveform overlay come
-//! from `ui/widgets.rs`; this file lays out its 12 params and those
+//! from `ui/widgets/`; this file lays out its 12 params and those
 //! three widgets with the house `styled_pane`/pill/knob language.
 
 use std::sync::Arc;

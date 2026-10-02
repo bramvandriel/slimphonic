@@ -4,7 +4,7 @@
 //! `RouteTarget`, `DragPayload`, ...) and generic layout helpers
 //! (`row_frame`, ...) stay in `main.rs`, visible here without
 //! qualification since every module below is a descendant of the crate
-//! root; the knob widgets (`widgets.rs`) and timeline/ruler/playhead
+//! root; the knob widgets (`widgets/`) and timeline/ruler/playhead
 //! cluster (`timeline.rs`) get their own files instead, both shared
 //! across several panels (and, for the timeline cluster, `piano_roll.rs`
 //! too) rather than belonging to any one of them.

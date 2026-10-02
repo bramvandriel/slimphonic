@@ -1,5 +1,5 @@
 //! Slim Compressor's own dedicated editor panel — same "plugin-id
-//! dispatch, shared widgets from `ui/widgets.rs`, house visual
+//! dispatch, shared widgets from `ui/widgets/`, house visual
 //! language" shape as `ui/gate_ui.rs`; see that file's own top-of-file
 //! doc comment for the reasoning this one doesn't repeat. All 13 params
 //! (`plugins/slimphonic_compressor/src/lib.rs`'s own `PARAM_*`

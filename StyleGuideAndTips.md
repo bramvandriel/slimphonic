@@ -47,7 +47,7 @@ surrounding pane balloons to fill the row.
   Unison column, `MOD_COLUMN_WIDTH`). Never pair it with `fixed_width:
   None`.
 - The general-purpose fix is `labeled_knob_control_sized`
-  (`ui/widgets.rs`): it allocates its own **exact-size child `Ui` up
+  (`ui/widgets/`): it allocates its own **exact-size child `Ui` up
   front** — `let desired = vec2(size.px() * width_factor,
   ui.available_height()); ui.allocate_ui_with_layout(desired, ...)` —
   so it self-bounds regardless of how wide a row it sits in. A
@@ -287,7 +287,7 @@ the panel's own knobs were tuned narrower). Instead:
   fixed ~10px overshoot). This is what made `triwave_ui`'s Mod/Envelope
   panes grow taller than the Osc card they were meant to match. Don't
   use `bottom_up` to bottom-align a single child; use `push_to_floor`
-  (`ui/widgets.rs`) instead — a plain `ui.add_space(gap)` ahead of an
+  (`ui/widgets/`) instead — a plain `ui.add_space(gap)` ahead of an
   ordinary top-down child, which only ever reports space actually used.
 - **`bottom_up` flips add order.** If you do need it, the *last* thing
   added ends up visually lowest — write child rows in reverse of how
@@ -421,22 +421,22 @@ the panel's own knobs were tuned narrower). Instead:
 Per the user's own explicit instruction pattern this session ("first
 check what you can reuse, make that part of our library or
 functionality, and then start building") and the saved memory rule
-"grep the modeled-after panel + `widgets.rs`/`timeline.rs` first;
+"grep the modeled-after panel + `widgets/`/`timeline.rs` first;
 extract, don't reimplement":
 
 - Before writing a new panel (a new plugin's GUI, a new effect), grep
   the panel it's visually modeled after (usually `triwave_ui.rs`, the
-  most mature one) and `ui/widgets.rs` for anything already built —
+  most mature one) and `ui/widgets/` for anything already built —
   `styled_pane`, `pill_button`/`pill_row`, `knob_ui`/`labeled_knob_
   control_sized`, `push_to_floor`, `KnobSize`/`KnobFormat`. Don't
   hand-roll a second gradient box, a second pill toggle, a second knob
   painter.
 - If a widget/behavior is genuinely needed by a *second* panel and
   currently lives private inside the first panel's own file, that's the
-  trigger to **extract it into `widgets.rs`** (as `pub(crate)`), not
+  trigger to **extract it into `widgets/`** (as `pub(crate)`), not
   copy-paste it. This happened concretely: `styled_pane`/`pill_button`/
   `pill_row`/`right_aligned_knob`/`push_to_floor` and their spacing
-  constants were pulled out of `triwave_ui.rs` into `widgets.rs`
+  constants were pulled out of `triwave_ui.rs` into `widgets/`
   specifically so `delay_ui.rs` could reuse them instead of duplicating.
 - Same principle one level up: a genuinely reusable *DSP* building
   block (not just UI) gets its own small crate under `crates/`, not a
@@ -560,7 +560,7 @@ extract, don't reimplement":
 ## 10. Quick checklist for a new plugin's dedicated GUI panel
 
 1. Grep the most similar existing panel (usually `triwave_ui.rs`) and
-   `ui/widgets.rs` first — reuse `styled_pane`, `pill_row`, `knob_ui`/
+   `ui/widgets/` first — reuse `styled_pane`, `pill_row`, `knob_ui`/
    `labeled_knob_control_sized`, `KnobSize`/`KnobFormat` rather than
    reinventing them.
 2. For every knob/label width, measure the real text first (headless

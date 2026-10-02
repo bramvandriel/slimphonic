@@ -13,7 +13,7 @@ most:
   atomic; anything else is `try_lock`ed, and a miss means "skip this
   block", never "wait". Nothing allocates in the callback.
 - **Reuse before building.** A widget or DSP block needed by a second
-  panel or plugin moves to `src/ui/widgets.rs` or its own crate under
+  panel or plugin moves to `src/ui/widgets/` or its own crate under
   `crates/`; it is never copy-pasted.
 
 ## The before-commit ritual

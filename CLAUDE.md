@@ -529,7 +529,7 @@ conversation, not ad hoc descriptions like "the left panel":
   entirely in the Mixer pane; this pane only displays the result.
 
 Knobs have no native widget — hand-drawn with `egui::Painter`
-(`ui/widgets.rs`), driven by drag or scroll-to-adjust; double-click
+(`ui/widgets/`), driven by drag or scroll-to-adjust; double-click
 enters an exact value.
 
 ## Where things live (`crates/`, `plugins/`, and the rest of `src/`)
@@ -590,7 +590,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `AdsrParams`, the tension curve `envelope_curve`) every bundled
   instrument plays: the Triadic Synth directly, the Sampler and Drum Kit
   through `resampling`'s voices (which re-export it); the Sampler's
-  drawn curve (`ui/widgets.rs`'s `envelope_curve_points`) mirrors it. A
+  drawn curve (`ui/widgets/waveform.rs`'s `envelope_curve_points`) mirrors it. A
   note-off before Sustain releases to the lower of the release curve
   and the curve the held note would have followed, so a tap never rings
   longer or louder than holding the key. A new instrument uses this.
@@ -620,7 +620,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   bypass. To reuse it: own a `warmth::Warmth` in the plugin's audio
   state, `set_sample_rate` at activate, `reset` in `reset`, and call
   `process_stereo`/`process_mono(.., amount 0..1)` once per block (it
-  smooths the amount itself); draw the param with `ui/widgets.rs`'s
+  smooths the amount itself); draw the param with `ui/widgets/`'s
   `warmth_knob` (label, 0-100 % of the control's range, hover help).
 - `wav_writer` — float WAV output: `write_wav_f32` (one shot) and
   `WavFile`, the crash-safe streaming writer (header re-flushed
@@ -665,7 +665,13 @@ from), and `window_placement.rs` (where every editor window opens:
 halfway between the opening click and the Tracks pane's lane area, on
 screen, or where the user last moved it this session; one
 `WindowPlacements` on `SlimphonicApp`, keyed per track instrument,
-effect slot, piano roll and automation clip).
+effect slot, piano roll and automation clip), `widgets/` (the shared
+widgets, by kind: `knob`, `panes`, `popups`, `buttons`, `waveform`,
+`dynamics`, and `inline_rename`, the one in-place rename field every
+renamable thing uses), and `panel_probe.rs` (what a plugin panel
+measures itself with: its `probe_controls`, a probe `EffectSlot`,
+`measure_once`; each effect panel's `probe_controls` is tested against
+the real bundled plugin).
 
 **The rest of `src/`** not named above: `effects.rs` (the `Effect`
 trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted
@@ -968,7 +974,7 @@ Letters are chronological. **Done** (`plans/done/`):
   but wasn't wired up, since only the piano roll (an independently
   resized OS window) was actually reported. The velocity lane's scroll
   wheel (previously not handled at all) now nudges by one step per notch
-  the same way a knob does (`ui/widgets.rs`'s own `raw_scroll_delta`-
+  the same way a knob does (`ui/widgets/knob.rs`'s own `raw_scroll_delta`-
   while-hovered convention), but which note(s) it reaches depends on
   selection state (`velocity_scroll_targets`, a pure function per this
   file's own `notes_selected_last` precedent for testability): hovering
@@ -1313,4 +1319,4 @@ Letters are chronological. **Done** (`plans/done/`):
   matching the active `rustc` toolchain) — use it for symbol lookup,
   go-to-definition/references, inline type/error info and rename-
   refactor instead of grepping or re-deriving a type by hand, especially
-  in the larger files (`audio.rs`, `ui/tracks.rs`, `ui/widgets.rs`).
+  in the larger files (`audio.rs`, `ui/tracks.rs`, `ui/widgets/`).
