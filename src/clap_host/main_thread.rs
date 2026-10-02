@@ -194,6 +194,11 @@ impl ClapMainThread {
         self.core.param_ids.get(index).copied()
     }
 
+    /// Whether the plugin offers `clap.context-menu`.
+    pub fn context_menu_supported(&self) -> bool {
+        self.core.context_menu_ext.is_some()
+    }
+
     /// See `ClapPluginCore::context_menu_populate`.
     pub fn context_menu_populate(&self, target_kind: u32, target_id: u32) -> Vec<ClapMenuItem> {
         self.core.context_menu_populate(target_kind, target_id)

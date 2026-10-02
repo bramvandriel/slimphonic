@@ -5,7 +5,7 @@
 
 use eframe::egui;
 
-use super::{checkbox_ui, daw_toggle_button, pill_button_look, PillLook};
+use super::{checkbox_ui, commit_control_edit, daw_toggle_button, pill_button_look, PillLook};
 use crate::effects::EffectControl;
 use crate::parameters;
 
@@ -184,5 +184,20 @@ pub(crate) fn control_checkbox(
     if response.changed() {
         parameters::apply_user_edit(ctrl, if on { 1.0 } else { 0.0 });
     }
+    response
+}
+
+/// `ctrl` as an `egui::DragValue` (shaped by `configure`), enabled or
+/// not, committed as a user edit (a drag latches it user-controlled).
+pub(crate) fn control_drag_value(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    enabled: bool,
+    configure: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+) -> egui::Response {
+    let before = ctrl.value.get();
+    let mut value = before;
+    let response = ui.add_enabled(enabled, configure(egui::DragValue::new(&mut value)));
+    commit_control_edit(ctrl, &response, before, value);
     response
 }

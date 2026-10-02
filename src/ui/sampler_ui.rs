@@ -14,11 +14,11 @@ use eframe::egui;
 
 use super::timeline::{apply_span_pan_gesture, apply_span_zoom_gesture, draw_span_scrollbar};
 use super::widgets::{
-    checkbox_ui, compute_waveform_peaks_with, draw_adsr_knob_cluster, draw_tempo_grid,
-    envelope_curve_overlay_ui, envelope_curve_points, labeled_knob_control_sized, pan_knob_ui,
-    visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
-    waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac, AdsrLabels, KnobFormat,
-    KnobSize, ADSR_PARAM_NAMES,
+    checkbox_ui, commit_control_edit, compute_waveform_peaks_with, draw_adsr_knob_cluster,
+    draw_tempo_grid, envelope_curve_overlay_ui, envelope_curve_points, labeled_knob_control_sized,
+    pan_knob_control_ui, visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui,
+    waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, whole_frac_to_visible_frac,
+    AdsrLabels, KnobFormat, KnobSize, ADSR_PARAM_NAMES,
 };
 use super::widgets::{control_checkbox, control_combo, control_toggle_button};
 use crate::{effects, name_color, theme, ClapInstrumentHandle};
@@ -332,23 +332,7 @@ fn auto_width_knob(
     // knob floated oddly. `Align::Min` needs no frame.
     ui.vertical(|ui| {
         ui.label(label);
-        let mut value = control.value.get();
-        if pan_knob_ui(
-            ui,
-            egui::Id::new(salt),
-            &mut value,
-            control.min(),
-            control.max(),
-            size,
-            control.default(),
-            format,
-            Some(egui::Color32::BLACK),
-            ui.visuals().selection.bg_fill,
-        )
-        .changed()
-        {
-            crate::parameters::apply_user_edit(control, value);
-        }
+        pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
     });
 }
 
@@ -574,13 +558,10 @@ fn draw_waveform_and_loop_section(
         }
         ui.add_space(12.0);
         ui.label("Crossfade:");
-        let mut v = crossfade.value.get();
-        if ui
-            .add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true))
-            .changed()
-        {
-            crate::parameters::apply_user_edit(crossfade, v);
-        }
+        let before = crossfade.value.get();
+        let mut v = before;
+        let resp = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true));
+        commit_control_edit(crossfade, &resp, before, v);
         ui.add_space(12.0);
         // The Sampler's own snap toggle, independent of the transport's.
         checkbox_ui(ui, &mut cache.snap_to_grid, "Snap to Grid").on_hover_text(

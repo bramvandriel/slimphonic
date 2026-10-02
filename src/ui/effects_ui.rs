@@ -13,9 +13,9 @@ use eframe::egui;
 use super::list_click::list_click;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    adsr_cluster_format, commit_control_edit, draw_adsr_knob_cluster, knob_ui, percent_of_control,
-    picker_popup, right_aligned_knob, wrapper_tab_button, AdsrLabels, KnobFormat, KnobSize,
-    ADSR_PARAM_NAMES, PILL_HEIGHT,
+    adsr_cluster_format, commit_control_edit, draw_adsr_knob_cluster, knob_control_ui,
+    percent_of_control, picker_popup, right_aligned_knob, wrapper_tab_button, AdsrLabels,
+    KnobFormat, KnobSize, ADSR_PARAM_NAMES, PILL_HEIGHT,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -130,6 +130,68 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
 /// The "Test Note" for every instrument: C4 (60), the Sampler's default
 /// root, so a freshly loaded sample auditions at its own pitch.
 pub(crate) const TEST_NOTE: u8 = 60;
+
+/// A press-and-hold button that plays `TEST_NOTE` on `track` while held;
+/// `held` remembers across frames whether it's sounding.
+fn test_note_button(ui: &mut egui::Ui, track: &crate::audio::TrackHandle, held: &mut bool) {
+    let button = ui.button("Test Note (hold)");
+    if button.is_pointer_button_down_on() {
+        if !*held {
+            track.note_on(TEST_NOTE, 100);
+            *held = true;
+        }
+    } else if *held {
+        track.note_off(TEST_NOTE);
+        *held = false;
+    }
+}
+
+/// Runs a closure on a plugin's CLAP main-thread half, if it has one.
+type MainThreadCall<'a> = &'a dyn Fn(&mut dyn FnMut(&mut crate::clap_host::ClapMainThread));
+
+/// A generic panel's row for `control`: its name and a slider, committed
+/// as a user edit (drag edges latch it user-controlled). With `menu`, a
+/// right-click on the row, its name or its slider shows the plugin's
+/// `clap.context-menu` for the param at that control index (mapped to
+/// its real id through `param_id_at_index`).
+fn generic_control_row(
+    ui: &mut egui::Ui,
+    control: &effects::EffectControl,
+    menu: Option<(usize, MainThreadCall)>,
+) -> egui::Response {
+    let row = ui.horizontal(|ui| {
+        let label = ui.add(egui::Label::new(&control.name).truncate());
+        let before = control.value.get();
+        let mut value = before;
+        let slider = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
+        commit_control_edit(control, &slider, before, value);
+        [label, slider]
+    });
+    if let Some((index, call_main)) = menu {
+        // The name and the slider take the pointer over the row itself.
+        for response in row.inner.iter().chain([&row.response]) {
+            response.context_menu(|ui| clap_param_menu(ui, index, call_main));
+        }
+    }
+    row.response
+}
+
+/// The plugin's `clap.context-menu` for the param at control `index`.
+fn clap_param_menu(ui: &mut egui::Ui, index: usize, call_main: MainThreadCall) {
+    let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM;
+    let mut param_id = None;
+    call_main(&mut |m| param_id = m.param_id_at_index(index));
+    let Some(param_id) = param_id else {
+        return;
+    };
+    let mut items = Vec::new();
+    call_main(&mut |m| items = m.context_menu_populate(kind, param_id));
+    draw_clap_menu_items(ui, &items, |action_id| {
+        call_main(&mut |m| {
+            m.context_menu_perform(kind, param_id, action_id);
+        });
+    });
+}
 /// Every effect-chain slot box is this size regardless of content: a
 /// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;
@@ -724,27 +786,12 @@ fn draw_vst3_instrument_panel(
     test_note_held: &mut bool,
 ) {
     ui.horizontal(|ui| {
-        let test_btn = ui.button("Test Note (hold)");
-        if test_btn.is_pointer_button_down_on() {
-            if !*test_note_held {
-                track.note_on(TEST_NOTE, 100);
-                *test_note_held = true;
-            }
-        } else if *test_note_held {
-            track.note_off(TEST_NOTE);
-            *test_note_held = false;
-        }
+        test_note_button(ui, track, test_note_held);
     });
     ui.separator();
     egui::ScrollArea::vertical().show(ui, |ui| {
         for control in &handle.controls {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(&control.name).truncate());
-                let before = control.value.get();
-                let mut value = before;
-                let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-                commit_control_edit(control, &resp, before, value);
-            });
+            generic_control_row(ui, control, None);
         }
     });
 }
@@ -767,16 +814,7 @@ fn draw_generic_instrument_panel(
         {
             ui.label(format!("Sample: {name}"));
         }
-        let test_btn = ui.button("Test Note (hold)");
-        if test_btn.is_pointer_button_down_on() {
-            if !*test_note_held {
-                track.note_on(TEST_NOTE, 100);
-                *test_note_held = true;
-            }
-        } else if *test_note_held {
-            track.note_off(TEST_NOTE);
-            *test_note_held = false;
-        }
+        test_note_button(ui, track, test_note_held);
     });
     ui.separator();
 
@@ -821,19 +859,20 @@ fn draw_generic_instrument_panel(
             draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full, 1.0);
             ui.separator();
         }
+        let menu_supported = track
+            .with_clap_main_thread(|m| m.context_menu_supported())
+            .unwrap_or(false);
+        let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+            track.with_clap_main_thread(|m| f(m));
+        };
         for (i, control) in handle.controls.iter().enumerate() {
             if adsr_indices.as_ref().is_some_and(|idx| idx.contains(&i))
                 || osc_flat_indices.contains(&i)
             {
                 continue; // already drawn above
             }
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(&control.name).truncate());
-                let before = control.value.get();
-                let mut value = before;
-                let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-                commit_control_edit(control, &resp, before, value);
-            });
+            let menu = menu_supported.then_some((i, &call_main as MainThreadCall));
+            generic_control_row(ui, control, menu);
         }
     });
 }
@@ -984,23 +1023,14 @@ fn draw_osc_control(
                 }
             }
         });
-        let level_before = level_control.value.get();
-        let mut lvl = level_before;
-        let level_resp = knob_ui(
+        knob_control_ui(
             ui,
             egui::Id::new((salt, "osclvl", osc_num)),
-            &mut lvl,
-            level_control.min(),
-            level_control.max(),
+            level_control,
             KnobSize::L,
-            level_control.default(),
             percent_of_control(level_control),
-            Some(egui::Color32::BLACK),
-            Some(ui.visuals().selection.bg_fill),
-        );
-        // Before `on_hover_text` consumes the response.
-        commit_control_edit(level_control, &level_resp, level_before, lvl);
-        level_resp.on_hover_text("Level");
+        )
+        .on_hover_text("Level");
     });
 }
 
@@ -1107,61 +1137,89 @@ fn draw_effect_editor_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
-            // The same wrapper bar every editor gets, Generic permanently
-            // active when there's no Native option.
-        egui::TopBottomPanel::top("effect_wrapper_bar").exact_height(WRAPPER_BAR_HEIGHT).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                {
-                    let mut wrapper_tab = slot.wrapper_tab.lock_ignore_poison();
-                    if gui_supported {
-                        if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Native, "Native").clicked() {
-                            *wrapper_tab = Some(crate::WrapperTab::Native);
-                        }
-                        if wrapper_tab_button(ui, effective_tab == crate::WrapperTab::Generic, "Generic").clicked() {
+        // The same wrapper bar every editor gets, Generic permanently
+        // active when there's no Native option.
+        egui::TopBottomPanel::top("effect_wrapper_bar")
+            .exact_height(WRAPPER_BAR_HEIGHT)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    {
+                        let mut wrapper_tab = slot.wrapper_tab.lock_ignore_poison();
+                        if gui_supported {
+                            if wrapper_tab_button(
+                                ui,
+                                effective_tab == crate::WrapperTab::Native,
+                                "Native",
+                            )
+                            .clicked()
+                            {
+                                *wrapper_tab = Some(crate::WrapperTab::Native);
+                            }
+                            if wrapper_tab_button(
+                                ui,
+                                effective_tab == crate::WrapperTab::Generic,
+                                "Generic",
+                            )
+                            .clicked()
+                            {
+                                *wrapper_tab = Some(crate::WrapperTab::Generic);
+                            }
+                        } else if wrapper_tab_button(ui, true, "Generic").clicked() {
                             *wrapper_tab = Some(crate::WrapperTab::Generic);
                         }
-                    } else if wrapper_tab_button(ui, true, "Generic").clicked() {
-                        *wrapper_tab = Some(crate::WrapperTab::Generic);
                     }
-                }
-                if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
-                    ui.separator();
-                    draw_sidechain_picker(ui, slot, owner, track_picker);
-                }
+                    if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
+                        ui.separator();
+                        draw_sidechain_picker(ui, slot, owner, track_picker);
+                    }
 
                     // `clap.preset-load`: a path field plus Load button (no
                     // preset-discovery browser); the outcome shows beside it.
-                if slot.preset_load_supported {
-                    ui.separator();
-                    let path_id = egui::Id::new(("preset_load_path", slot.id));
-                    let status_id = egui::Id::new(("preset_load_status", slot.id));
-                    let mut path = ui.memory(|m| m.data.get_temp::<String>(path_id)).unwrap_or_default();
-                    ui.add(egui::TextEdit::singleline(&mut path).hint_text("preset file path...").desired_width(180.0));
-                    if ui.button("Load").clicked() {
-                        let trimmed = path.trim().to_string();
-                        if !trimmed.is_empty() {
-                            slot.with_clap_main_thread(|m| m.load_preset(&trimmed));
+                    if slot.preset_load_supported {
+                        ui.separator();
+                        let path_id = egui::Id::new(("preset_load_path", slot.id));
+                        let status_id = egui::Id::new(("preset_load_status", slot.id));
+                        let mut path = ui
+                            .memory(|m| m.data.get_temp::<String>(path_id))
+                            .unwrap_or_default();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut path)
+                                .hint_text("preset file path...")
+                                .desired_width(180.0),
+                        );
+                        if ui.button("Load").clicked() {
+                            let trimmed = path.trim().to_string();
+                            if !trimmed.is_empty() {
+                                slot.with_clap_main_thread(|m| m.load_preset(&trimmed));
+                            }
+                        }
+                        ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                        if let Some(result) = slot
+                            .with_clap_main_thread(|m| m.take_preset_result())
+                            .flatten()
+                        {
+                            let text = match result {
+                                Ok(()) => "Preset loaded.".to_string(),
+                                Err(msg) => format!("Preset load failed: {msg}"),
+                            };
+                            ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                        }
+                        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+                            ui.weak(status);
                         }
                     }
-                    ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                    if let Some(result) = slot.with_clap_main_thread(|m| m.take_preset_result()).flatten() {
-                        let text = match result {
-                            Ok(()) => "Preset loaded.".to_string(),
-                            Err(msg) => format!("Preset load failed: {msg}"),
-                        };
-                        ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                    if host_panel_shown {
+                        ui.separator();
+                        undo_step = super::widgets::undo_redo_request(
+                            ui,
+                            param_undo.can_undo(),
+                            param_undo.can_redo(),
+                            !ctx.wants_keyboard_input(),
+                        );
                     }
-                    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                        ui.weak(status);
-                    }
-                }
-                if host_panel_shown {
-                    ui.separator();
-                    undo_step = super::widgets::undo_redo_request(ui, param_undo.can_undo(), param_undo.can_redo(), !ctx.wants_keyboard_input());
-                }
+                });
             });
-        });
         if let Some(step) = undo_step {
             param_undo.step(step, &slot.controls);
         }
@@ -1172,84 +1230,90 @@ fn draw_effect_editor_window(
             // identity color -- its own name, hashed (Master's chain uses
             // the exact same rule; it has no "instrument" to fall back to).
             ui.scope(|ui| {
-            *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
-            draw_plugin_error(ui, &slot.readouts);
-            let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
-            draw_native_gui_or_fallback(
-                ctx,
-                ui,
-                effective_tab == crate::WrapperTab::Native && gui_supported,
-                &access,
-                &mut embedded_gui,
-                any_gui_destroyed_at,
-                viewport_id,
-                &slot.display_name,
-                |ui| {
-                    use effects::BundledEffectKind as K;
-                    if let Some(kind) = bundled {
-                        match kind {
-                            K::ParametricEq => {
-                                super::parametric_eq_ui::draw_panel(ui, slot.id, &slot.controls, sample_rate, slot.spectrum_tap.as_ref());
-                            }
-                            K::Recorder => {
-                                recorder_action = super::recorder_ui::draw_panel(ui, slot, project_dir, tempo_bpm, beats_per_bar, playhead_beats, is_playing);
-                            }
-                            K::Delay => {
-                                super::delay_ui::draw_panel(ui, slot);
-                            }
-                            K::Reverb => {
-                                super::reverb_ui::draw_panel(ui, slot);
-                            }
-                            K::Gate => {
-                                super::gate_ui::draw_panel(ui, slot);
-                            }
-                            K::Compressor => {
-                                super::compressor_ui::draw_panel(ui, slot);
-                            }
-                            K::Limiter => {
-                                super::limiter_ui::draw_panel(ui, slot, sample_rate);
-                            }
-                            K::Wummsgeber => {
-                                super::wummsgeber_ui::draw_panel(ui, slot);
-                            }
-                            K::Saturation => {
-                                super::saturation_ui::draw_panel(ui, slot);
-                            }
-                        }
-                    } else if slot.controls.is_empty() {
-                        ui.weak("No adjustable parameters.");
-                    } else {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for (index, control) in slot.controls.iter().enumerate() {
-                                let row = ui.horizontal(|ui| {
-                                    ui.add(egui::Label::new(&control.name).truncate());
-                                    let before = control.value.get();
-                                    let mut value = before;
-                                    let resp = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-                                    commit_control_edit(control, &resp, before, value);
-                                });
-                                // `clap.context-menu`: right-click for the
-                                // plugin's per-parameter actions. `index` maps
-                                // to the real param id via `param_id_at_index`.
-                                if slot.context_menu_supported {
-                                    row.response.context_menu(|ui| {
-                                        let Some(Some(param_id)) = slot.with_clap_main_thread(|m| m.param_id_at_index(index)) else { return };
-                                        let items = slot.with_clap_main_thread(|m| m.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id)).unwrap_or_default();
-                                        draw_clap_menu_items(ui, &items, |action_id| {
-                                            slot.with_clap_main_thread(|m| m.context_menu_perform(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, param_id, action_id));
-                                        });
-                                    });
+                *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
+                draw_plugin_error(ui, &slot.readouts);
+                let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
+                draw_native_gui_or_fallback(
+                    ctx,
+                    ui,
+                    effective_tab == crate::WrapperTab::Native && gui_supported,
+                    &access,
+                    &mut embedded_gui,
+                    any_gui_destroyed_at,
+                    viewport_id,
+                    &slot.display_name,
+                    |ui| {
+                        use effects::BundledEffectKind as K;
+                        if let Some(kind) = bundled {
+                            match kind {
+                                K::ParametricEq => {
+                                    super::parametric_eq_ui::draw_panel(
+                                        ui,
+                                        slot.id,
+                                        &slot.controls,
+                                        sample_rate,
+                                        slot.spectrum_tap.as_ref(),
+                                    );
+                                }
+                                K::Recorder => {
+                                    recorder_action = super::recorder_ui::draw_panel(
+                                        ui,
+                                        slot,
+                                        project_dir,
+                                        tempo_bpm,
+                                        beats_per_bar,
+                                        playhead_beats,
+                                        is_playing,
+                                    );
+                                }
+                                K::Delay => {
+                                    super::delay_ui::draw_panel(ui, slot);
+                                }
+                                K::Reverb => {
+                                    super::reverb_ui::draw_panel(ui, slot);
+                                }
+                                K::Gate => {
+                                    super::gate_ui::draw_panel(ui, slot);
+                                }
+                                K::Compressor => {
+                                    super::compressor_ui::draw_panel(ui, slot);
+                                }
+                                K::Limiter => {
+                                    super::limiter_ui::draw_panel(ui, slot, sample_rate);
+                                }
+                                K::Wummsgeber => {
+                                    super::wummsgeber_ui::draw_panel(ui, slot);
+                                }
+                                K::Saturation => {
+                                    super::saturation_ui::draw_panel(ui, slot);
                                 }
                             }
-                        });
-                    }
-                },
-            );
-            // A Space press grabbed by the embedded GUI arrives on its own
-            // X11 event queue (drained by `pump()`), never via `ctx.input`.
-            if embedded_gui.as_mut().is_some_and(|w| w.take_space_pressed()) {
-                space_toggled = true;
-            }
+                        } else if slot.controls.is_empty() {
+                            ui.weak("No adjustable parameters.");
+                        } else {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                let call_main =
+                                    |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                                        slot.with_clap_main_thread(|m| f(m));
+                                    };
+                                for (index, control) in slot.controls.iter().enumerate() {
+                                    let menu = slot
+                                        .context_menu_supported
+                                        .then_some((index, &call_main as MainThreadCall));
+                                    generic_control_row(ui, control, menu);
+                                }
+                            });
+                        }
+                    },
+                );
+                // A Space press grabbed by the embedded GUI arrives on its own
+                // X11 event queue (drained by `pump()`), never via `ctx.input`.
+                if embedded_gui
+                    .as_mut()
+                    .is_some_and(|w| w.take_space_pressed())
+                {
+                    space_toggled = true;
+                }
             });
         });
         observe_param_edits(ctx, &mut param_undo, &values_before, &slot.controls);
@@ -3531,5 +3595,63 @@ mod knob_taper_tests {
             seeded(Some("org.example.filter"), false, &["Cutoff"]),
             [Taper::Linear]
         );
+    }
+}
+
+#[cfg(test)]
+mod generic_control_row_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// Right-clicks a generic row; returns how often it asked the plugin's
+    /// main thread for the param's menu.
+    fn right_click_row(with_menu: bool) -> usize {
+        let control = effects::EffectControl::new(
+            "Cutoff".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.5,
+        );
+        let calls = Cell::new(0);
+        let call_main = |_: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+            calls.set(calls.get() + 1);
+        };
+        let ctx = egui::Context::default();
+        let pos = egui::pos2(20.0, 10.0);
+        for (frame, pressed) in [None, Some(true), Some(false), None, None]
+            .into_iter()
+            .enumerate()
+        {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let menu = with_menu.then_some((3, &call_main as MainThreadCall));
+                    generic_control_row(ui, &control, menu);
+                });
+            });
+        }
+        calls.get()
+    }
+
+    /// The `clap.context-menu` a generic effect row had, every generic row
+    /// (a CLAP instrument's too) now gets through the one row widget.
+    #[test]
+    fn a_right_click_asks_the_plugin_for_the_param_menu() {
+        assert!(right_click_row(true) > 0);
+        assert_eq!(right_click_row(false), 0);
     }
 }

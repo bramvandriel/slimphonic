@@ -21,7 +21,7 @@ use super::widgets::{
     visible_frac_to_whole_frac, waveform_frame_ui, waveform_marker_ui, waveform_peaks_ui,
     waveform_region_ui, whole_frac_to_visible_frac,
 };
-use super::widgets::{control_checkbox, control_combo, control_toggle_button};
+use super::widgets::{control_checkbox, control_combo, control_drag_value, control_toggle_button};
 use crate::{effects, theme};
 
 const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
@@ -656,6 +656,11 @@ fn draw_input_mode(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     }
 }
 
+/// A punch beat's drag value: quarter-beat steps, in beats.
+fn beat_drag_value(drag: egui::DragValue<'_>) -> egui::DragValue<'_> {
+    drag.speed(0.25).range(0.0..=100_000.0).suffix(" beat")
+}
+
 /// Punch In and Punch Out, each an enable and a beat.
 fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats: f32) {
     // Punch-in/out: two gates on top of arm+play, plain params.
@@ -668,19 +673,7 @@ fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats
         ui.horizontal(|ui| {
             control_checkbox(ui, pin_en, "Punch In");
             let on = pin_en.value.get() >= 0.5;
-            let mut beat = pin_beat.value.get();
-            if ui
-                .add_enabled(
-                    on,
-                    egui::DragValue::new(&mut beat)
-                        .speed(0.25)
-                        .range(0.0..=100_000.0)
-                        .suffix(" beat"),
-                )
-                .changed()
-            {
-                crate::parameters::apply_user_edit(pin_beat, beat);
-            }
+            control_drag_value(ui, pin_beat, on, beat_drag_value);
             if ui
                 .add_enabled(on, egui::Button::new("Now"))
                 .on_hover_text("Set to the current playhead position")
@@ -696,19 +689,7 @@ fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats
         ui.horizontal(|ui| {
             control_checkbox(ui, pout_en, "Punch Out");
             let on = pout_en.value.get() >= 0.5;
-            let mut beat = pout_beat.value.get();
-            if ui
-                .add_enabled(
-                    on,
-                    egui::DragValue::new(&mut beat)
-                        .speed(0.25)
-                        .range(0.0..=100_000.0)
-                        .suffix(" beat"),
-                )
-                .changed()
-            {
-                crate::parameters::apply_user_edit(pout_beat, beat);
-            }
+            control_drag_value(ui, pout_beat, on, beat_drag_value);
             if ui
                 .add_enabled(on, egui::Button::new("Now"))
                 .on_hover_text("Set to the current playhead position")

@@ -16,8 +16,8 @@ use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{
-    commit_control_edit, control_pill_row, control_toggle_pill, indexed_pills, knob_control_ui,
-    knob_ui, labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PILL_SPACING,
+    control_pill_row, control_toggle_pill, indexed_pills, knob_control_ui,
+    labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PILL_SPACING,
     PILL_WIDTH,
 };
 use crate::effects;
@@ -205,25 +205,12 @@ fn time_knob(
             let idx = (division_control.value.get() as usize).min(DIVISION_LABELS.len() - 1);
             DIVISION_LABELS[idx].to_string()
         } else {
-            let before = time_control.value.get();
-            let mut v = before;
-            let resp = knob_ui(
-                ui,
-                id,
-                &mut v,
-                time_control.min(),
-                time_control.max(),
-                KnobSize::L,
-                time_control.default(),
-                KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: " ms",
-                },
-                Some(egui::Color32::BLACK),
-                Some(ui.visuals().selection.bg_fill),
-            );
-            commit_control_edit(time_control, &resp, before, v);
-            format!("{v:.0} ms")
+            let ms = KnobFormat::Raw {
+                decimals: 0,
+                suffix: " ms",
+            };
+            knob_control_ui(ui, id, time_control, KnobSize::L, ms);
+            format!("{:.0} ms", time_control.value.get())
         };
         ui.label(egui::RichText::new(value_text).small());
     });
