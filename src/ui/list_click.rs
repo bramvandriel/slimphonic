@@ -7,6 +7,9 @@
 //! track names, effect slots, the automation-target tree) goes through
 //! [`list_click`] instead, which only counts the second click when it hit
 //! the same item as the first.
+//!
+//! [`long_pressed`] is the press-and-hold that renames a row (Browser
+//! rows, track names).
 
 /// What one frame's primary click on a list row means.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +69,37 @@ pub(crate) fn list_click(ui: &egui::Ui, item: egui::Id, response: &egui::Respons
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<ClickTracker>(egui::Id::new("slimphonic_list_click"))
             .register(item, now, max_delay)
+    })
+}
+
+/// Press-and-hold duration that triggers a rename, seconds.
+const LONG_PRESS_SECONDS: f64 = 0.5;
+
+/// Whether `response` has just been held for `LONG_PRESS_SECONDS` with the
+/// primary button, without dragging; true once per press. The press start
+/// lives in egui memory under the row's own id, so callers keep no state.
+/// `is_pointer_button_down_on` is button-agnostic and has no `_by`
+/// variant, so the primary button's global down-state stands in for it:
+/// otherwise a right-button hold (on the way to the context menu) or a
+/// middle-button pan would rename too.
+pub(crate) fn long_pressed(ui: &egui::Ui, response: &egui::Response) -> bool {
+    let held = response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary))
+        && !response.dragged_by(egui::PointerButton::Primary);
+    let key = response.id.with("slimphonic_long_press");
+    let now = ui.input(|i| i.time);
+    ui.ctx().data_mut(|d| {
+        if !held {
+            d.remove::<f64>(key);
+            return false;
+        }
+        let start = *d.get_temp_mut_or_insert_with(key, || now);
+        let fired = now - start >= LONG_PRESS_SECONDS;
+        if fired {
+            // Fired: nothing more until the button is released.
+            d.insert_temp(key, f64::INFINITY);
+        }
+        fired
     })
 }
 
@@ -162,5 +196,54 @@ mod tests {
         assert!(egui_says_double, "egui's own check is pointer-global");
         assert_eq!(on_b, ListClick::Single);
         assert_eq!(click(rect_b.center()).1, ListClick::Double);
+    }
+
+    /// Holds `button` on a row for a second, frame by frame; returns how
+    /// many frames reported a long press.
+    fn hold(button: egui::PointerButton) -> usize {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
+        let pos = rect.center();
+        let mut fired = 0;
+        for frame in 0..12 {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if frame == 1 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.1),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let row = ui.interact(rect, id("row"), egui::Sense::click_and_drag());
+                    fired += long_pressed(ui, &row) as usize;
+                });
+            });
+        }
+        fired
+    }
+
+    #[test]
+    fn a_primary_hold_long_presses_once() {
+        assert_eq!(hold(egui::PointerButton::Primary), 1);
+    }
+
+    /// A right-button hold opens the context menu on release; a middle one
+    /// pans. Neither renames.
+    #[test]
+    fn a_secondary_or_middle_hold_is_no_long_press() {
+        assert_eq!(hold(egui::PointerButton::Secondary), 0);
+        assert_eq!(hold(egui::PointerButton::Middle), 0);
     }
 }

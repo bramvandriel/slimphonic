@@ -9,7 +9,7 @@ mod actions;
 mod row;
 
 use super::audio_input_ui::{self, InputDialogAction};
-use super::list_click::{list_click, ListClick};
+use super::list_click::{list_click, long_pressed, ListClick};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
@@ -27,8 +27,8 @@ use crate::{
     piano_roll_viewport_id, row_frame, row_prefix_spacer, snap_beat, take_writer, theme,
     truncate_label, AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef,
     DragPayload, InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance,
-    SampleLibraryClip, SlimphonicApp, Track, KNOB_SIZE, LONG_PRESS_SECONDS, MUTE_COL_WIDTH,
-    NAME_COL_WIDTH, NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    SampleLibraryClip, SlimphonicApp, Track, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH,
+    NAME_MAX_CHARS, REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
 use row::RowCtx;
@@ -2368,7 +2368,6 @@ impl SlimphonicApp {
                             loaded_clip: &mut self.loaded_clip,
                             selected_instance: &mut self.selected_clip_instance,
                             track_rename: &mut self.track_rename,
-                            track_long_press: &mut self.track_long_press,
                             actions: &mut actions,
                         };
                         for (i, track) in self.tracks.iter_mut().enumerate() {

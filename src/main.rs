@@ -116,8 +116,6 @@ const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [
     Some(1024),
     Some(2048),
 ];
-/// Press-and-hold duration that triggers a rename, seconds.
-const LONG_PRESS_SECONDS: f64 = 0.5;
 /// How long a pop-out window keeps re-requesting focus after (re)opening
 /// — one request isn't reliable (see `crate::midi_clip::MidiClip::focus_until`).
 pub(crate) const VIEWPORT_FOCUS_RETRY_SECS: f64 = 0.5;
@@ -1131,23 +1129,14 @@ struct SlimphonicApp {
 
     /// Inline rename of an Automation browser row.
     automation_rename: ui::InlineRename<u64>,
-    /// Same shape as `midi_long_press`, for an Automation browser row.
-    automation_long_press: Option<(u64, f64)>,
 
     /// Rename via shift-click on a placed instance (renames the library
     /// entry).
     clip_rename: ui::InlineRename<ClipRef>,
-    /// Long-press-to-rename on a MIDI row: clip id and press start time.
-    midi_long_press: Option<(u64, f64)>,
-
-    /// Long-press-to-rename on a track name.
-    track_long_press: Option<(usize, f64)>,
 
     /// The sample being renamed inline (confirming renames the file on
     /// disk).
     sample_rename: ui::InlineRename<PathBuf>,
-    /// Long-press state for a sample row.
-    sample_long_press: Option<(PathBuf, f64)>,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -1316,12 +1305,8 @@ impl SlimphonicApp {
             track_rename: Default::default(),
             midi_rename: Default::default(),
             automation_rename: Default::default(),
-            automation_long_press: None,
             clip_rename: Default::default(),
-            midi_long_press: None,
-            track_long_press: None,
             sample_rename: Default::default(),
-            sample_long_press: None,
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             window_placements: Default::default(),

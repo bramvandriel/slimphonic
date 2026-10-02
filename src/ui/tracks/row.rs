@@ -48,7 +48,6 @@ pub(super) struct RowCtx<'a> {
     pub loaded_clip: &'a mut Option<ClipRef>,
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
     pub track_rename: &'a mut InlineRename<usize>,
-    pub track_long_press: &'a mut Option<(usize, f64)>,
     pub actions: &'a mut TracksPaneActions,
 }
 
@@ -429,34 +428,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         });
         // Long-press (without dragging) to rename, same
         // as every other track kind.
-        // `is_pointer_button_down_on`/`dragged` are
-        // both button-agnostic (egui's own
-        // `PointerEvent::Pressed`/`Released` match
-        // arms ignore which button entirely), so a
-        // middle-click-and-hold here would otherwise
-        // arm and eventually fire this rename timer
-        // too -- the same class of bug already fixed
-        // for the clip lane, the Effects chain and
-        // the reorder handle elsewhere this session.
-        // No `is_pointer_button_down_on_by` exists on
-        // `Response`, so the primary button's own
-        // global down-state stands in for it.
-        if name_response.is_pointer_button_down_on()
-            && ui.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary))
-            && !name_response.dragged_by(egui::PointerButton::Primary)
-        {
-            let now = ui.input(|inp| inp.time);
-            match *row.track_long_press {
-                Some((idx, start)) if idx == i => {
-                    if now - start >= LONG_PRESS_SECONDS {
-                        row.track_rename.start(i, track.name.clone());
-                        *row.track_long_press = None;
-                    }
-                }
-                _ => *row.track_long_press = Some((i, now)),
-            }
-        } else if row.track_long_press.map(|(idx, _)| idx) == Some(i) {
-            *row.track_long_press = None;
+        if long_pressed(ui, &name_response) {
+            row.track_rename.start(i, track.name.clone());
         }
     } else {
         // Instrument and Bus share the name button;
@@ -543,34 +516,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             },
         );
         // Long-press (without dragging) to rename.
-        // `is_pointer_button_down_on`/`dragged` are
-        // both button-agnostic (egui's own
-        // `PointerEvent::Pressed`/`Released` match
-        // arms ignore which button entirely), so a
-        // middle-click-and-hold here would otherwise
-        // arm and eventually fire this rename timer
-        // too -- the same class of bug already fixed
-        // for the clip lane, the Effects chain and
-        // the reorder handle elsewhere this session.
-        // No `is_pointer_button_down_on_by` exists on
-        // `Response`, so the primary button's own
-        // global down-state stands in for it.
-        if name_response.is_pointer_button_down_on()
-            && ui.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary))
-            && !name_response.dragged_by(egui::PointerButton::Primary)
-        {
-            let now = ui.input(|inp| inp.time);
-            match *row.track_long_press {
-                Some((idx, start)) if idx == i => {
-                    if now - start >= LONG_PRESS_SECONDS {
-                        row.track_rename.start(i, track.name.clone());
-                        *row.track_long_press = None;
-                    }
-                }
-                _ => *row.track_long_press = Some((i, now)),
-            }
-        } else if row.track_long_press.map(|(idx, _)| idx) == Some(i) {
-            *row.track_long_press = None;
+        if long_pressed(ui, &name_response) {
+            row.track_rename.start(i, track.name.clone());
         }
     }
 }

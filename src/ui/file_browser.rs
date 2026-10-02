@@ -5,13 +5,12 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::list_click::{list_click, ListClick};
+use super::list_click::{list_click, long_pressed, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::RenameEvent;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::{
     clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
-    LONG_PRESS_SECONDS,
 };
 
 /// A library clip's "Change color" entry, or `None` for a kind drawn in
@@ -1516,21 +1515,8 @@ impl SlimphonicApp {
                 }
             });
 
-            // Long-press (without dragging) to rename — same pattern as
-            // the MIDI tab's own long-press.
-            if response.is_pointer_button_down_on() && !response.dragged() {
-                let now = ui.input(|i| i.time);
-                match &self.sample_long_press {
-                    Some((p, start)) if p.as_path() == wav => {
-                        if now - start >= LONG_PRESS_SECONDS {
-                            self.sample_rename.start(wav.to_path_buf(), name.clone());
-                            self.sample_long_press = None;
-                        }
-                    }
-                    _ => self.sample_long_press = Some((wav.to_path_buf(), now)),
-                }
-            } else if self.sample_long_press.as_ref().map(|(p, _)| p.as_path()) == Some(wav) {
-                self.sample_long_press = None;
+            if long_pressed(ui, &response) {
+                self.sample_rename.start(wav.to_path_buf(), name.clone());
             }
         });
     }
@@ -2300,20 +2286,8 @@ impl SlimphonicApp {
                         }
                     });
 
-                // Long-press (without dragging) to rename.
-                    if response.is_pointer_button_down_on() && !response.dragged() {
-                        let now = ui.input(|i| i.time);
-                        match self.midi_long_press {
-                            Some((id, start)) if id == midi_id => {
-                                if now - start >= LONG_PRESS_SECONDS {
-                                    self.midi_rename.start(midi_id, name.clone());
-                                    self.midi_long_press = None;
-                                }
-                            }
-                            _ => self.midi_long_press = Some((midi_id, now)),
-                        }
-                    } else if self.midi_long_press.map(|(id, _)| id) == Some(midi_id) {
-                        self.midi_long_press = None;
+                    if long_pressed(ui, &response) {
+                        self.midi_rename.start(midi_id, name.clone());
                     }
                 });
             }
@@ -2442,19 +2416,8 @@ impl SlimphonicApp {
                     }
                 });
 
-                if response.is_pointer_button_down_on() && !response.dragged() {
-                    let now = ui.input(|i| i.time);
-                    match self.automation_long_press {
-                        Some((id, start)) if id == clip_id => {
-                            if now - start >= LONG_PRESS_SECONDS {
-                                self.automation_rename.start(clip_id, name.clone());
-                                self.automation_long_press = None;
-                            }
-                        }
-                        _ => self.automation_long_press = Some((clip_id, now)),
-                    }
-                } else if self.automation_long_press.map(|(id, _)| id) == Some(clip_id) {
-                    self.automation_long_press = None;
+                if long_pressed(ui, &response) {
+                    self.automation_rename.start(clip_id, name.clone());
                 }
             });
         }
