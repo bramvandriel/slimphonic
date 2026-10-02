@@ -48,8 +48,9 @@ instead of SDK crates) exist specifically to keep that true.
   gotcha this caused: that layer's "default" device advertises a
   misleadingly wide sample-rate range that doesn't reflect what its own
   shared graph actually runs natively), plus one libpulse capture per
-  bound input. Tests run the engine on `audio_backend::fake` (blocks
-  pumped by the test, no sound server).
+  input device, shared by every track bound to it. Tests run the engine
+  on `audio_backend::fake` (blocks pumped by the test, no sound server;
+  `FakeInputBackend` for scripted capture devices).
 - **Audio file decode:** `symphonia` (WAV, AIFF, MP3, AAC, MP4-container
   formats), behind `crates/audio_decode`, which the app, the Sampler and
   the Drum Kit all decode through; no separate WAV-only crate
@@ -137,8 +138,13 @@ Three layers, cleanly separated:
    reports xruns, errors and shutdown through `StreamEvents` (the
    dropout counters), and stamps every block on the engine's monotonic
    `FrameClock` (blocks and frames, kept across stream rebuilds; its
-   block count is the watchdog's heartbeat). Real-time-safety rules
-   that actually hold in this codebase, not just aspirations:
+   block count is the watchdog's heartbeat). Each block also records
+   when its first frame is heard (`FrameTiming`, from the callback time
+   and reported output latency) and, per rendered block, its output
+   frame and song position plus where playback last started and
+   stopped (`take_timing::TransportStampCell`, a seqlock of plain
+   atomics): what frame-exact takes are resolved from. Real-time-safety
+   rules that actually hold in this codebase, not just aspirations:
    - Every value the audio thread reads live (volume, pan, mute, tempo,
      ...) is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values
      stored via their bit pattern — see `store_f32`/`load_f32`), owned
@@ -711,19 +717,26 @@ in "Audio engine" above), `audio_backend/` (the `AudioBackend`/
 `AudioStream`/`Process` seam, `DuplexBlock`, `FrameClock`; `cpal_pulse.rs`
 with its libpulse input capture in `cpal_pulse/pulse_input.rs`, and the
 test-only `fake.rs`; a backend delivers inputs either in the block or
-through per-device captures, `InputDelivery`), `audio_input.rs` (a Sample
-track's external input: the `AudioInputBackend`/`InputCapture` traits,
-`CaptureCore` (the rings and loss counters any backend's capture thread
-feeds through `produce`: take audio that overflows the take ring is
+through per-device captures, `InputDelivery`; `FrameTiming` places a
+stream's frames on the wall clock), `audio_input.rs` (a Sample
+track's external input: the `AudioInputBackend`/`InputCapture` traits;
+`DeviceRegistry`/`CaptureDevice`, one capture thread per device whose
+blocks feed a `DeviceTap` per bound track, so tracks on one interface
+are sample-aligned by construction; and `CaptureCore`, a tap's rings,
+loss counters and take window, a range of the device's input frames
+cut from a short history: take audio that overflows the take ring is
 written as silence, so a take never shortens; whole frames only) —
 `crates/`-style DSP-adjacent code, but small
 enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
 rs`/`ui/audio_input_ui.rs`, which also reconnects an input whose rate
 no longer matches the engine's), `take_writer.rs` (the writer thread a running
 take drains its capture into, through `wav_writer::WavFile` like the
-Recorder plugin, plus the pure latency/pre-zero-trim placement math; a
+Recorder plugin; a
 failed write ends the take at once with its error, and the final
-`fsync` runs on that thread, never the GUI's), `clip_placement.rs` (the shared `Placement`/
+`fsync` runs on that thread, never the GUI's), `take_timing.rs` (where
+a take starts and stops: the callback's transport stamps, and mapping an
+output frame to the input frame a device captured while it was heard),
+`clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll,
 automation editor and plugin editor windows share; `param_undo.rs` is
@@ -878,7 +891,8 @@ Letters are chronological. **Done** (`plans/done/`):
   no bindgen): same lane, same placed-clip behavior as a Samples track,
   plus live monitoring mixed into `mix_callback` and, armed, a take
   written by `take_writer.rs` and placed as an ordinary sample clip on
-  Stop, latency- and pre-zero-trim-corrected. Default name "Record";
+  Stop, at the song position its first frame was heard at (frame-
+  stamped since 2026-10-02, see the JACK entry). Default name "Record";
   "Record now" always starts the transport; a take never stops on a
   song loop. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting
@@ -1197,7 +1211,8 @@ Letters are chronological. **Done** (`plans/done/`):
 
 **Open:**
 
-- **20260927. JACK and recording robustness** — step 1 built. An audit
+- **20260927. JACK and recording robustness** — steps 1, 2 and the
+  fallback's S1+S2 built. An audit
   found the recording monitor path as safe as playback, but takes not
   sample-aligned across tracks, lost input shortening takes, losses and
   writer failures unreported, and one full interface stream per track.
@@ -1217,10 +1232,19 @@ Letters are chronological. **Done** (`plans/done/`):
   during a take, the track tooltip; a muted track's monitor is drained,
   not left to overflow). Step 2 built: the `audio_backend` trait with
   cpal/libpulse as its first implementation, a fake backend for tests,
-  and the engine's `FrameClock`. Next: frame-stamped take timing and one
-  capture per device for the fallback, the JACK backend, JACK inputs,
-  drift correction for the fallback. Windows/macOS later behind the same
-  trait.
+  and the engine's `FrameClock`. S1+S2 built for the fallback (Bram:
+  takes recorded together must be perfectly synced): one capture per
+  device shared by its tracks, and frame-stamped takes (`take_timing.rs`:
+  a take's start and stop map from the callback's transport stamps to
+  an exact device frame through one delta per device, from both sides'
+  `FrameTiming` plus a per-device record offset, `settings.rs`'s
+  `input_record_offsets_us`, no UI yet), so takes armed together start
+  and stop on the same frame and sit on the grid; proven end to end in
+  `app_inputs/alignment_tests.rs`, live by `pulse_input.rs`'s ignored
+  `live_two_tracks_on_one_source_record_sample_identical_takes`, and by
+  hand with `take_writer/compare.rs` (M4 loopback). Next: the JACK
+  backend, JACK inputs, drift correction for the fallback (two devices,
+  long takes). Windows/macOS later behind the same trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
