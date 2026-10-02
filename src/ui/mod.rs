@@ -37,7 +37,7 @@ pub(crate) mod window_placement;
 mod wummsgeber_ui;
 
 pub(crate) use file_browser::{
-    BrowserFilters, FileBrowser, LeftTab, PluginTabSelection, SampleDirCache, SampleLibrary,
+    BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache, SampleLibrary,
     SampleLibraryManager,
 };
 pub(crate) use timeline::{

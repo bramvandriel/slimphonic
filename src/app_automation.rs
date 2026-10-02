@@ -188,8 +188,8 @@ impl SlimphonicApp {
             self.loaded_clip = None;
         }
         self.automation_rename.finish_if(&clip_id);
-        if self.browser_selected_automation_clip == Some(clip_id) {
-            self.browser_selected_automation_clip = None;
+        if self.browser_selection.automation_clip == Some(clip_id) {
+            self.browser_selection.automation_clip = None;
         }
     }
 

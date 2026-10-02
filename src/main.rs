@@ -1164,16 +1164,7 @@ struct SlimphonicApp {
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
-    browser_selected_sample: Option<PathBuf>,
-    browser_instrument_selection: ui::PluginTabSelection,
-    browser_effect_selection: ui::PluginTabSelection,
-    browser_selected_midi_clip: Option<u64>,
-    browser_selected_automation_clip: Option<u64>,
-    /// A selected row in the Clips tab's MIDI "Browse for more" section.
-    browser_selected_midi_browse: Option<PathBuf>,
-    /// One-frame flag after Up/Down moved the sample selection: scroll it
-    /// into view. Not set on clicks.
-    browser_scroll_to_selection: bool,
+    browser_selection: ui::BrowserSelection,
 
     /// Previous frame's main-window focus, for rising-edge detection.
     main_window_was_focused: bool,
@@ -1336,6 +1327,7 @@ impl SlimphonicApp {
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filters: ui::BrowserFilters::default(),
+            browser_selection: Default::default(),
             browser_active: true,
             dragging: None,
             loaded_clip: None,
@@ -1359,13 +1351,6 @@ impl SlimphonicApp {
             track_long_press: None,
             sample_rename: Default::default(),
             sample_long_press: None,
-            browser_selected_sample: None,
-            browser_instrument_selection: None,
-            browser_effect_selection: None,
-            browser_selected_midi_clip: None,
-            browser_selected_automation_clip: None,
-            browser_selected_midi_browse: None,
-            browser_scroll_to_selection: false,
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             window_placements: Default::default(),

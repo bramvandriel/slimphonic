@@ -37,6 +37,23 @@ pub(crate) enum NavItem<T> {
 /// row of its "Browse for more" section, never both.
 pub(crate) type PluginTabSelection = Option<NavItem<AnyPluginInfo>>;
 
+/// What each Browser tab has selected; a click or Up/Down moves it,
+/// double-click or Enter acts.
+#[derive(Default)]
+pub(crate) struct BrowserSelection {
+    pub(crate) sample: Option<PathBuf>,
+    pub(crate) instrument: PluginTabSelection,
+    pub(crate) effect: PluginTabSelection,
+    /// The Clips tab: a MIDI clip, an automation clip, or a row of MIDI's
+    /// "Browse for more" section (one at a time).
+    pub(crate) midi_clip: Option<u64>,
+    pub(crate) automation_clip: Option<u64>,
+    pub(crate) midi_browse: Option<PathBuf>,
+    /// One-frame flag after Up/Down moved the sample selection: scroll it
+    /// into view. Not set on clicks.
+    pub(crate) scroll_to_selection: bool,
+}
+
 /// The Clips tab's color dot for a MIDI clip: it carries no color of its
 /// own, so it shows the color of the first track it's placed on
 /// (`tracks::track_color`, the same color that track's row wears), and
@@ -68,7 +85,7 @@ enum ClipsNavItem {
 /// clamped at the ends; no valid selection picks the first item.
 /// Returns `(enter_pressed, moved)`: Enter means "activate the
 /// selection" (same as double-click); `moved` can only be acted on next
-/// frame, see `browser_scroll_to_selection`. `active == false` is a
+/// frame, see `BrowserSelection::scroll_to_selection`. `active == false` is a
 /// complete no-op, so a stray Enter (confirming a rename elsewhere) can
 /// never activate a stale Browser selection.
 fn handle_list_navigation<T: PartialEq + Clone>(
@@ -1267,7 +1284,7 @@ impl SlimphonicApp {
         self.sample_libraries[i].expanded.insert(dir.to_path_buf());
         let (dirs, wavs) = self.sample_dir_cache.listing(dir);
         if let Some(first) = dirs.into_iter().next().or_else(|| wavs.into_iter().next()) {
-            self.browser_selected_sample = Some(first);
+            self.browser_selection.sample = Some(first);
         }
     }
 
@@ -1285,7 +1302,7 @@ impl SlimphonicApp {
         if let Some(parent) = path.parent() {
             if parent != root {
                 self.sample_libraries[i].expanded.remove(parent);
-                self.browser_selected_sample = Some(parent.to_path_buf());
+                self.browser_selection.sample = Some(parent.to_path_buf());
             }
         }
     }
@@ -1351,7 +1368,7 @@ impl SlimphonicApp {
         for child in &dirs {
             order.push(child.clone());
             let is_expanded = expanded.contains(child);
-            let is_selected = self.browser_selected_sample.as_deref() == Some(child.as_path());
+            let is_selected = self.browser_selection.sample.as_deref() == Some(child.as_path());
             let name = child
                 .file_name()
                 .unwrap_or_default()
@@ -1380,7 +1397,7 @@ impl SlimphonicApp {
                     );
                 }
                 if response.clicked() {
-                    self.browser_selected_sample = Some(child.clone());
+                    self.browser_selection.sample = Some(child.clone());
                     if is_expanded {
                         expanded.remove(child.as_path());
                     } else {
@@ -1458,7 +1475,7 @@ impl SlimphonicApp {
                 .to_string_lossy()
                 .to_string();
             let label = format!("🎵 {display}");
-            let is_selected = self.browser_selected_sample.as_deref() == Some(wav);
+            let is_selected = self.browser_selection.sample.as_deref() == Some(wav);
             let bg_idx = ui.painter().add(egui::Shape::Noop);
             let response = truncating_label(ui, &label, egui::Sense::click_and_drag())
                 .on_hover_text(hover_text);
@@ -1483,10 +1500,10 @@ impl SlimphonicApp {
             let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
             if click.is_double() {
-                self.browser_selected_sample = Some(wav.to_path_buf());
+                self.browser_selection.sample = Some(wav.to_path_buf());
                 self.add_instrument_track_with_sample(wav);
             } else if click.is_single() && !shift_clicked {
-                self.browser_selected_sample = Some(wav.to_path_buf());
+                self.browser_selection.sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
             }
             if shift_clicked {
@@ -1567,9 +1584,9 @@ impl SlimphonicApp {
     /// caller's.
     fn draw_plugin_tab(&mut self, ui: &mut egui::Ui, instruments: bool) -> Option<AnyPluginInfo> {
         let mut selection = std::mem::take(if instruments {
-            &mut self.browser_instrument_selection
+            &mut self.browser_selection.instrument
         } else {
-            &mut self.browser_effect_selection
+            &mut self.browser_selection.effect
         });
         let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
         let mut select: Option<AnyPluginInfo> = None;
@@ -1686,9 +1703,9 @@ impl SlimphonicApp {
             selection = None;
         }
         *(if instruments {
-            &mut self.browser_instrument_selection
+            &mut self.browser_selection.instrument
         } else {
-            &mut self.browser_effect_selection
+            &mut self.browser_selection.effect
         }) = selection;
         activate
     }
@@ -2005,8 +2022,8 @@ impl SlimphonicApp {
     /// "Add sample libraries" button.
     fn draw_samples_tab(&mut self, ui: &mut egui::Ui) {
         // Consumed one frame after `handle_list_navigation` set
-        // it; see `browser_scroll_to_selection`.
-        let scroll_to_selection = std::mem::take(&mut self.browser_scroll_to_selection);
+        // it; see `BrowserSelection::scroll_to_selection`.
+        let scroll_to_selection = std::mem::take(&mut self.browser_selection.scroll_to_selection);
         self.sample_dir_cache.refresh(ui.input(|i| i.time));
         // Always visible: the one way besides the tab's right-click
         // menu to open the add flow.
@@ -2115,15 +2132,15 @@ impl SlimphonicApp {
                 // library, previewing each sample; Enter/Right expands
                 // a folder, Left collapses. Space deliberately does not
                 // preview: it's the transport's Play/Stop.
-                let had_selection = self.browser_selected_sample.clone();
+                let had_selection = self.browser_selection.sample.clone();
                 let (enter_pressed, moved) = handle_list_navigation(
                     ui.ctx(),
                     &order,
-                    &mut self.browser_selected_sample,
+                    &mut self.browser_selection.sample,
                     self.browser_active,
                 );
                 if moved {
-                    self.browser_scroll_to_selection = true;
+                    self.browser_selection.scroll_to_selection = true;
                 }
                 // Gated on `browser_active` like `handle_list_navigation`.
                 let (left_pressed, right_pressed) = if self.browser_active {
@@ -2136,7 +2153,7 @@ impl SlimphonicApp {
                 } else {
                     (false, false)
                 };
-                if let Some(path) = self.browser_selected_sample.clone() {
+                if let Some(path) = self.browser_selection.sample.clone() {
                     if path.is_dir() {
                         if enter_pressed || right_pressed {
                             self.expand_sample_dir(&path);
@@ -2145,8 +2162,8 @@ impl SlimphonicApp {
                         self.add_instrument_track_with_sample(&path);
                         // Otherwise the Enter stays pending and would
                         // re-add on the next press.
-                        self.browser_selected_sample = None;
-                    } else if self.browser_selected_sample != had_selection {
+                        self.browser_selection.sample = None;
+                    } else if self.browser_selection.sample != had_selection {
                         self.preview_sample(&path);
                     }
                     if left_pressed {
@@ -2159,7 +2176,7 @@ impl SlimphonicApp {
                 if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
                     let window = crate::sample_preview::neighbour_window(
                         &order,
-                        self.browser_selected_sample.as_deref(),
+                        self.browser_selection.sample.as_deref(),
                         |p| !self.sample_dir_cache.is_folder_row(p),
                     );
                     self.preview_decoder.set_window(window, sample_rate);
@@ -2255,7 +2272,7 @@ impl SlimphonicApp {
                     let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
                     ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
-                    let is_selected = self.browser_selected_midi_clip == Some(midi_id);
+                    let is_selected = self.browser_selection.midi_clip == Some(midi_id);
                     let bg_idx = ui.painter().add(egui::Shape::Noop);
                     let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
                         .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
@@ -2271,9 +2288,9 @@ impl SlimphonicApp {
                     if click.is_double() {
                         open_id = Some(midi_id);
                     } else if click.is_single() && !shift_clicked {
-                        self.browser_selected_midi_clip = Some(midi_id);
-                        self.browser_selected_midi_browse = None;
-                        self.browser_selected_automation_clip = None;
+                        self.browser_selection.midi_clip = Some(midi_id);
+                        self.browser_selection.midi_browse = None;
+                        self.browser_selection.automation_clip = None;
                     }
                     if shift_clicked {
                         self.midi_rename.start(midi_id, name.clone());
@@ -2394,7 +2411,7 @@ impl SlimphonicApp {
                     .unwrap_or_else(|| name_color::color_for_name(&name));
                 ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
-                let is_selected = self.browser_selected_automation_clip == Some(clip_id);
+                let is_selected = self.browser_selection.automation_clip == Some(clip_id);
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                 let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
                     .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.");
@@ -2410,9 +2427,9 @@ impl SlimphonicApp {
                 if click.is_double() {
                     open_automation_id = Some(clip_id);
                 } else if click.is_single() && !shift_clicked {
-                    self.browser_selected_automation_clip = Some(clip_id);
-                    self.browser_selected_midi_clip = None;
-                    self.browser_selected_midi_browse = None;
+                    self.browser_selection.automation_clip = Some(clip_id);
+                    self.browser_selection.midi_clip = None;
+                    self.browser_selection.midi_browse = None;
                 }
                 if shift_clicked {
                     self.automation_rename.start(clip_id, name.clone());
@@ -2464,7 +2481,7 @@ impl SlimphonicApp {
         ui.separator();
         ui.label(egui::RichText::new("Browse for more").weak());
         let mut browse_select: Option<PathBuf> = None;
-        let browse_selected = self.browser_selected_midi_browse.clone();
+        let browse_selected = self.browser_selection.midi_browse.clone();
         self.draw_midi_file_browser(
             ui,
             browse_selected.as_deref(),
@@ -2472,17 +2489,18 @@ impl SlimphonicApp {
             &mut browse_select,
         );
         if browse_select.is_some() {
-            self.browser_selected_midi_browse = browse_select;
-            self.browser_selected_midi_clip = None;
-            self.browser_selected_automation_clip = None;
+            self.browser_selection.midi_browse = browse_select;
+            self.browser_selection.midi_clip = None;
+            self.browser_selection.automation_clip = None;
         }
 
         // One combined key pass over the whole flattened order.
         let mut combined: Option<ClipsNavItem> = self
-            .browser_selected_midi_clip
+            .browser_selection
+            .midi_clip
             .map(ClipsNavItem::Midi)
             .or_else(|| {
-                self.browser_selected_midi_browse.clone().map(|p| {
+                self.browser_selection.midi_browse.clone().map(|p| {
                     if p.is_dir() {
                         ClipsNavItem::Dir(p)
                     } else {
@@ -2491,7 +2509,8 @@ impl SlimphonicApp {
                 })
             })
             .or_else(|| {
-                self.browser_selected_automation_clip
+                self.browser_selection
+                    .automation_clip
                     .map(ClipsNavItem::Automation)
             });
         let (enter_pressed, _moved) =
@@ -2508,47 +2527,47 @@ impl SlimphonicApp {
         };
         match combined {
             Some(ClipsNavItem::Midi(id)) => {
-                self.browser_selected_midi_clip = Some(id);
-                self.browser_selected_midi_browse = None;
-                self.browser_selected_automation_clip = None;
+                self.browser_selection.midi_clip = Some(id);
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
                 if enter_pressed {
                     self.open_midi_clip_piano_roll(id);
                     // Otherwise the Enter stays pending.
-                    self.browser_selected_midi_clip = None;
+                    self.browser_selection.midi_clip = None;
                 }
             }
             Some(ClipsNavItem::Dir(dir)) => {
-                self.browser_selected_midi_browse = Some(dir.clone());
-                self.browser_selected_midi_clip = None;
-                self.browser_selected_automation_clip = None;
+                self.browser_selection.midi_browse = Some(dir.clone());
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.automation_clip = None;
                 if enter_pressed || right_pressed {
                     self.midi_browser.current_dir = dir;
                     // Land on the entered folder's first row.
                     let (dirs, files) = self.midi_browser.midi_entries();
-                    self.browser_selected_midi_browse =
+                    self.browser_selection.midi_browse =
                         dirs.into_iter().next().or_else(|| files.into_iter().next());
                 }
             }
             Some(ClipsNavItem::File(file)) => {
-                self.browser_selected_midi_browse = Some(file.clone());
-                self.browser_selected_midi_clip = None;
-                self.browser_selected_automation_clip = None;
+                self.browser_selection.midi_browse = Some(file.clone());
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.automation_clip = None;
                 if enter_pressed {
                     if let Err(e) = self.import_midi_file(&file) {
                         self.status_message = Some(e);
                     }
                     // Otherwise the Enter stays pending.
-                    self.browser_selected_midi_browse = None;
+                    self.browser_selection.midi_browse = None;
                 }
             }
             Some(ClipsNavItem::Automation(id)) => {
-                self.browser_selected_automation_clip = Some(id);
-                self.browser_selected_midi_clip = None;
-                self.browser_selected_midi_browse = None;
+                self.browser_selection.automation_clip = Some(id);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.midi_browse = None;
                 if enter_pressed {
                     open_automation_id = Some(id);
                     // Otherwise the Enter stays pending.
-                    self.browser_selected_automation_clip = None;
+                    self.browser_selection.automation_clip = None;
                 }
             }
             None => {}
@@ -2559,9 +2578,9 @@ impl SlimphonicApp {
             let previous_dir = self.midi_browser.current_dir.clone();
             if let Some(parent) = previous_dir.parent() {
                 self.midi_browser.current_dir = parent.to_path_buf();
-                self.browser_selected_midi_browse = Some(previous_dir);
-                self.browser_selected_midi_clip = None;
-                self.browser_selected_automation_clip = None;
+                self.browser_selection.midi_browse = Some(previous_dir);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.automation_clip = None;
             }
         }
 
@@ -3148,10 +3167,10 @@ mod plugin_tab_tests {
         frame(&mut app, &ctx, Vec::new()); // the pointer makes the Browser active
         assert!(app.browser_active);
         let before = app.tracks.len();
-        app.browser_instrument_selection = Some(NavItem::Item(synth));
+        app.browser_selection.instrument = Some(NavItem::Item(synth));
         frame(&mut app, &ctx, vec![enter()]);
         assert_eq!(app.tracks.len(), before + 1);
-        assert!(app.browser_instrument_selection.is_none());
+        assert!(app.browser_selection.instrument.is_none());
     }
 
     #[test]
@@ -3168,13 +3187,13 @@ mod plugin_tab_tests {
             modifiers: egui::Modifiers::NONE,
         };
         frame(&mut app, &ctx, vec![down]);
-        match &app.browser_effect_selection {
+        match &app.browser_selection.effect {
             Some(NavItem::Item(p)) => assert!(!p.is_instrument(), "{} is an instrument", p.name()),
             Some(NavItem::Dir(_)) => {}
             None => panic!("ArrowDown selects the first row"),
         }
         assert!(
-            app.browser_instrument_selection.is_none(),
+            app.browser_selection.instrument.is_none(),
             "the Insts tab is untouched"
         );
     }

@@ -2463,7 +2463,7 @@ mod track_kind_tests {
             "Test".to_string(),
             std::path::PathBuf::from("/nonexistent-test-library"),
         ));
-        app.browser_selected_sample = Some(std::path::PathBuf::from(
+        app.browser_selection.sample = Some(std::path::PathBuf::from(
             "/nonexistent-test-library/kick.wav",
         ));
         app.browser_active = false;
@@ -2500,7 +2500,7 @@ mod track_kind_tests {
             "the rename itself must still go through normally"
         );
         assert_eq!(
-            app.browser_selected_sample,
+            app.browser_selection.sample,
             Some(std::path::PathBuf::from("/nonexistent-test-library/kick.wav")),
             "the Browser's own selection must be left exactly where it was, ready to resume once the user clicks back into it"
         );
