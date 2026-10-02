@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, stream_read_exact, stream_write_all, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams,
+    apply_f64_values, does_nothing, read_f64_values, returns_true, stream_read_exact,
+    stream_write_all, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -1609,19 +1609,17 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         if version != STATE_VERSION {
             return false;
         }
-        for id in 0..PARAM_COUNT {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            inst.params.set_value(id, f64::from_le_bytes(buf));
-        }
+        // Everything is read before anything is applied, so a blob cut
+        // short leaves the instance as it was.
+        let Some(values) = read_f64_values::<Shared>(stream) else {
+            return false;
+        };
         let mut len_buf = [0u8; 4];
         if !stream_read_exact(stream, &mut len_buf) {
             return false;
         }
         let len = u32::from_le_bytes(len_buf) as usize;
-        if len > 0 {
+        let path = if len > 0 {
             let mut path_buf = vec![0u8; len];
             if !stream_read_exact(stream, &mut path_buf) {
                 return false;
@@ -1629,6 +1627,12 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             let Ok(path) = String::from_utf8(path_buf) else {
                 return false;
             };
+            Some(path)
+        } else {
+            None
+        };
+        apply_f64_values(inst, &values);
+        if let Some(path) = path {
             // A missing file must not fail the whole load: keep what's loaded
             // and remember the path for a later re-point.
             if let Ok(asset) = load_audio_file(&path) {
@@ -2442,6 +2446,21 @@ mod voice_info_tests {
         process_block(&plugin, &[]);
         plugin.on_main_thread();
         assert_eq!(plugin.voice_info_changed(), (1, 0), "reported once");
+    }
+
+    /// A NaN from another host's flush, or a corrupt saved state, never
+    /// reaches a param.
+    #[test]
+    fn a_corrupt_state_or_flush_never_stores_a_non_finite_param() {
+        let plugin = sampler();
+        plugin.flush_values(&[(PARAM_ATTACK, 0.5), (PARAM_ATTACK, f64::NAN)]);
+        assert_eq!(plugin.get_value(PARAM_ATTACK), Some(0.5));
+        let mut bytes = plugin.save().expect("state saves");
+        let at = 8 + 8 * PARAM_ATTACK as usize;
+        bytes[at..at + 8].copy_from_slice(&f64::INFINITY.to_le_bytes());
+        assert!(plugin.load(&bytes));
+        let default = PARAM_SPECS[PARAM_ATTACK as usize].default as f32 as f64;
+        assert_eq!(plugin.get_value(PARAM_ATTACK), Some(default));
     }
 
     /// `params.flush` may run on the audio thread, so it defers too;

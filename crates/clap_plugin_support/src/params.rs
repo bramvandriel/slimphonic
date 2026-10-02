@@ -238,7 +238,9 @@ impl<S: PluginParams, A> Instance<S, A> {
     }
 
     /// Either thread; only `set_value` (the plugin's `process` picks the
-    /// new values up itself).
+    /// new values up itself). A NaN or infinite value is dropped; the
+    /// plugins clamp finite ones where they read them. No range clamp
+    /// here: `spec` may allocate, and this may run on the audio thread.
     unsafe extern "C" fn params_flush(
         plugin: *const ClapPlugin,
         in_events: *const ClapInputEvents,
@@ -257,7 +259,9 @@ impl<S: PluginParams, A> Instance<S, A> {
                     continue;
                 }
                 let ev = &*(header as *const ClapEventParamValue);
-                shared.set_value(ev.param_id, ev.value);
+                if ev.value.is_finite() {
+                    shared.set_value(ev.param_id, ev.value);
+                }
             }
             shared.after_flush_or_load();
         })

@@ -33,9 +33,9 @@ pub unsafe fn save_f64_params<P: PluginParams>(
 }
 
 /// Reads the format above into `params`, then calls
-/// `after_flush_or_load`. A wrong magic or version is rejected before
-/// anything is applied; a blob cut short keeps the values read so far and
-/// returns `false` without the hook.
+/// `after_flush_or_load`. Nothing is applied unless the whole blob reads:
+/// a wrong magic or version, or a blob cut short, returns `false` with
+/// `params` untouched. Each value goes through [`apply_f64_values`].
 ///
 /// # Safety
 /// `stream` must be a valid host input stream for the call.
@@ -52,17 +52,44 @@ pub unsafe fn load_f64_params<P: PluginParams>(
     if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != version {
         return false;
     }
-    for index in 0..P::COUNT {
-        let mut buf = [0u8; 8];
-        if !stream_read_exact(stream, &mut buf) {
-            return false;
-        }
-        if let Some(id) = P::id_at(index) {
-            params.set_value(id, f64::from_le_bytes(buf));
-        }
-    }
+    let Some(values) = read_f64_values::<P>(stream) else {
+        return false;
+    };
+    apply_f64_values(params, &values);
     params.after_flush_or_load();
     true
+}
+
+/// Reads one f64 per parameter, in index order; `None` if the stream
+/// ends first.
+///
+/// # Safety
+/// `stream` must be a valid host input stream for the call.
+pub unsafe fn read_f64_values<P: PluginParams>(stream: *const ClapIStream) -> Option<Vec<f64>> {
+    (0..P::COUNT)
+        .map(|_| {
+            let mut buf = [0u8; 8];
+            stream_read_exact(stream, &mut buf).then(|| f64::from_le_bytes(buf))
+        })
+        .collect()
+}
+
+/// Applies `values` (one per parameter, in index order) to `params`, each
+/// clamped to its spec's range; a NaN or infinite one (a corrupt state)
+/// sets the default instead. Main thread: `spec` may allocate.
+pub fn apply_f64_values<P: PluginParams>(params: &P, values: &[f64]) {
+    for (index, &value) in (0..P::COUNT).zip(values) {
+        let Some(id) = P::id_at(index) else {
+            continue;
+        };
+        let value = match P::spec(id) {
+            Some(spec) if value.is_finite() => value.clamp(spec.min, spec.max),
+            Some(spec) => spec.default,
+            None if value.is_finite() => value,
+            None => continue,
+        };
+        params.set_value(id, value);
+    }
 }
 
 impl<S: PluginParams, A> Instance<S, A> {
@@ -194,6 +221,32 @@ mod tests {
         assert!(!load(&params([0.0; 3]), bytes));
         assert!(!load(&params([0.0; 3]), vec![0x54, 0x53]));
         assert!(!load(&params([0.0; 3]), Vec::new()));
+    }
+
+    fn blob(values: [f64; 3]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&MAGIC.to_le_bytes());
+        bytes.extend_from_slice(&VERSION.to_le_bytes());
+        for v in values {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn non_finite_values_load_as_the_default_and_the_rest_clamp() {
+        let target = params([1.0; 3]);
+        assert!(load(&target, blob([f64::NAN, 25.0, f64::NEG_INFINITY])));
+        assert_eq!(values(&target), [0.0, 10.0, 0.0]);
+    }
+
+    #[test]
+    fn a_short_blob_applies_nothing() {
+        let mut bytes = blob([4.0, 5.0, 6.0]);
+        bytes.truncate(bytes.len() - 1);
+        let target = params([1.0; 3]);
+        assert!(!load(&target, bytes));
+        assert_eq!(values(&target), [1.0; 3]);
     }
 
     /// Ids 10, 20, 30 at indices 0..3, counting hook calls.

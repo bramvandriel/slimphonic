@@ -35,7 +35,7 @@ pub use entry::{
 pub use instance::Instance;
 pub use main_thread::MainThreadCell;
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
-pub use state::{load_f64_params, save_f64_params};
+pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};
 
 use std::ffi::c_char;
