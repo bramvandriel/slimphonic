@@ -1426,14 +1426,9 @@ mod pad_rename_tests {
     fn every_heading_rule_fits_inside_its_pane() {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
-        let ctx = egui::Context::default();
-        let out = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                draw_panel(ui, &handle, &track, None);
-            });
+        let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            draw_panel(ui, &handle, &track, None);
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
-        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
         assert_eq!(rules, 2);
     }
 }
@@ -1476,11 +1471,7 @@ mod pad_settings_height_check {
         let mut rect = egui::Rect::NOTHING;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let mut probe = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(ui.available_rect_before_wrap())
-                        .invisible(),
-                );
+                let mut probe = super::super::panel_probe::invisible_probe(ui, "pad_settings");
                 let (r, ()) = titled_pane(
                     &mut probe,
                     &pad_settings_title(0),

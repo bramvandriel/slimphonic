@@ -52,10 +52,42 @@ pub(crate) fn probe_effect_slot(
     )
 }
 
+/// Added to a panel's widget-id salt for an invisible probe pass drawn in
+/// the same frame as the real one, so the two never share widget ids
+/// (`StyleGuideAndTips.md` section 3).
+pub(crate) const PROBE_SALT: usize = 0x9E37_79B9;
+
+/// An invisible child of `ui` over its remaining space (real layout, no
+/// paint), for measuring part of a panel in the frame it's drawn. Draw
+/// into it with the panel's salt plus `PROBE_SALT`. `id_salt` keeps
+/// several probes' children apart.
+pub(crate) fn invisible_probe(ui: &mut egui::Ui, id_salt: impl std::hash::Hash) -> egui::Ui {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id_salt)
+            .max_rect(ui.available_rect_before_wrap())
+            .invisible(),
+    )
+}
+
 /// Runs `draw` in one fresh headless frame (a default `Context`, a
 /// `CentralPanel`) and returns what it returns.
 pub(crate) fn probe_frame<R>(draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    probe_frame_in(egui::Context::default(), draw)
+}
+
+/// `probe_frame` with `style`, for a panel measuring with the style it's
+/// drawn in.
+pub(crate) fn probe_frame_styled<R>(
+    style: impl Into<std::sync::Arc<egui::Style>>,
+    draw: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let ctx = egui::Context::default();
+    ctx.set_style(style);
+    probe_frame_in(ctx, draw)
+}
+
+fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut draw = Some(draw);
     let mut out = None;
     let _ = ctx.run(Default::default(), |ctx| {
@@ -75,6 +107,25 @@ pub(crate) fn measure_once<T: Clone>(
     draw: impl FnOnce(&mut egui::Ui) -> T,
 ) -> T {
     cell.get_or_init(|| probe_frame(draw)).clone()
+}
+
+/// Draws `draw` in one headless frame and checks every pane heading's
+/// rule fits inside its pane (`widgets::assert_heading_rules_fit_their_
+/// panes`, against `accent`, or the default theme's accent); returns how
+/// many rules there are.
+#[cfg(test)]
+pub(crate) fn heading_rules_in(
+    accent: Option<egui::Color32>,
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> usize {
+    let ctx = egui::Context::default();
+    // Every pass draws: a panel may ask egui for a second (sizing) pass,
+    // and the shapes are the last pass's.
+    let out = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    });
+    let accent = accent.unwrap_or(ctx.style().visuals.selection.bg_fill);
+    crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent)
 }
 
 /// Asserts that every control in `probe` exists, by name, on the bundled

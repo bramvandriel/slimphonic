@@ -150,14 +150,9 @@ mod taper_tests {
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
         let slot = probe_effect_slot("Gate", probe_controls());
-        let ctx = egui::Context::default();
-        let out = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                draw_panel(ui, &slot);
-            });
+        let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            draw_panel(ui, &slot);
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
-        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
         assert_eq!(rules, 4);
     }
 }

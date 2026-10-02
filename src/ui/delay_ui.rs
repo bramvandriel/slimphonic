@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{
+    invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
+};
 use super::widgets::{
     commit_control_edit, control_pill_row, control_toggle_pill, indexed_pills, knob_control_ui,
     knob_ui, labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PILL_SPACING,
@@ -28,10 +30,6 @@ const DIVISION_LABELS: [&str; 13] = [
 ];
 
 const ROW_GAP: f32 = 3.0;
-
-/// Added to `salt` for every measurement probe so it never reuses a
-/// widget id the real draw allocates in the same frame.
-const PROBE_SALT: usize = 0x9E37_79B9;
 
 /// Column width for "Time L"/"Time R" at `KnobSize::L`, measured.
 const TIME_KNOB_WIDTH_FACTOR: f32 = 1.7;
@@ -89,21 +87,13 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // Row 1's pane rects and Character's natural height, measured with
     // invisible probe passes so Row 2 aligns with Row 1.
     let time_rect = {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, "delay_probe");
         draw_time_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT))
     };
     let time_width = time_rect.width();
     // Feedback forced to Time's height (Time has a third readout row).
     let feedback_rect = {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, "delay_probe");
         draw_feedback_pane(
             &mut probe,
             c_probe,
@@ -114,11 +104,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     // Filter measured with `min_height` already forced, the same call the
     // real draw makes.
     let filter_width = {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, "delay_probe");
         draw_filter_pane(
             &mut probe,
             c_probe,
@@ -128,11 +114,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
         .width()
     };
     let character_height = {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, "delay_probe");
         let (rect, ()) = titled_pane(&mut probe, "Character", 0.0, None, |ui| {
             character_contents(ui, c_probe, salt.wrapping_add(PROBE_SALT))
         });
@@ -659,14 +641,9 @@ mod taper_tests {
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
         let controls = probe_controls();
-        let ctx = egui::Context::default();
-        let out = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                draw_panel_contents(ui, &controls, 1);
-            });
+        let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            draw_panel_contents(ui, &controls, 1);
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
-        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
         assert_eq!(rules, 5);
     }
 }

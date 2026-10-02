@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{
+    invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
+};
 use super::widgets::{
     label_knob_row, label_knob_row_width, pane_horizontal_margins, titled_pane,
     titled_pane_inner_width, KnobFormat, KnobSize,
@@ -18,9 +20,6 @@ use crate::effects;
 const ROW_GAP: f32 = 3.0;
 /// Room between two panes.
 const PANE_GAP: f32 = 4.0;
-/// Offsets the Character height probe's widget ids from the real draw's
-/// (`StyleGuideAndTips.md` section 3).
-const PROBE_SALT: usize = 0x5ee5;
 
 /// One knob row: the param's name, the row's label, its id key, size and
 /// format.
@@ -256,12 +255,7 @@ fn tallest_pane_height(
         ("character", draw_character_pane as PaneFn),
         ("output", draw_output_pane),
     ] {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("reverb_height_probe", name))
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, ("reverb_height_probe", name));
         height = height.max(draw(&mut probe, c, probe_salt, layout, 0.0).height());
     }
     height

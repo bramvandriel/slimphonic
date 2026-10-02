@@ -20,7 +20,8 @@ use waveshaping::{Waveshaper, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS};
 
 use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTimes};
 use super::panel_probe::{
-    measure_once, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
+    invisible_probe, measure_once, probe_controls_from, probe_effect_slot,
+    MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
@@ -346,10 +347,6 @@ const PANES: [PaneFn; 3] = [
     draw_output_pane,
 ];
 
-/// Offsets the height probes' widget ids from the real draw's
-/// (`StyleGuideAndTips.md` section 3).
-const PROBE_SALT: usize = 0x5a7;
-
 /// Character, Oversampling and Output, all as tall as the tallest, each
 /// with its content on the shared floor; every pane's natural size comes
 /// from an invisible probe. Given `row_width`, the last pane widens to
@@ -362,12 +359,7 @@ fn draw_controls_row(
 ) {
     ui.spacing_mut().item_spacing.x = PANE_GAP;
     let natural = PANES.map(|draw| {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("saturation_pane_probe", draw as usize))
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, ("saturation_pane_probe", draw as usize));
         draw(
             &mut probe,
             c,

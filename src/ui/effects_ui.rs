@@ -149,10 +149,22 @@ const CENTRAL_PANEL_MARGIN: f32 = 8.0;
 /// `ppp`. Shared by the snap-to-native-size on embed and the min-size
 /// floor for a non-resizable plugin.
 fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
-    egui::vec2(
-        native_size.0 as f32 / ppp + 2.0 * CENTRAL_PANEL_MARGIN,
-        native_size.1 as f32 / ppp + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-    )
+    wrapper_window_size(egui::vec2(
+        native_size.0 as f32 / ppp,
+        native_size.1 as f32 / ppp,
+    ))
+}
+
+/// The wrapper window's size for `content` drawn inside it: the content
+/// plus the `CentralPanel` margin on every side (a measured panel probes
+/// inside one, so without it the window insets the content twice) and
+/// the wrapper bar.
+fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
+    content
+        + egui::vec2(
+            2.0 * CENTRAL_PANEL_MARGIN,
+            WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        )
 }
 
 // Shared native-GUI embedding, driving both the instrument-editor and
@@ -683,9 +695,8 @@ fn draw_instrument_panel(
                 // panel's measured size for the new state.
                 let content = super::luthier_ui::measure_panel_size(&handle.controls, workshop);
                 ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
+                        content,
                     )));
             }
             // Keep the readouts live while notes sound, even with the
@@ -1016,10 +1027,7 @@ fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
         K::Wummsgeber => super::wummsgeber_ui::measure_panel_size(),
         K::Saturation => super::saturation_ui::measure_panel_size(),
     };
-    [
-        content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-        content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-    ]
+    wrapper_window_size(content).into()
 }
 
 /// One effect slot's editor window: a control per parameter, writing the
@@ -2521,15 +2529,9 @@ fn draw_instrument_window(
     } else if let InstrumentSlot::Clap(handle) = &track.slot {
         match bundled_kind {
             Some(BundledInstrumentKind::TriadicSynth) => {
-                // Sized from `measure_panel_size`'s real layout pass,
-                // with the `CentralPanel` margin added back (the
-                // probe draws inside one; without this the real
-                // window insets the content a second time).
+                // Sized from `measure_panel_size`'s real layout pass.
                 let content = super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                [
-                    content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                ]
+                wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::Sampler) => {
                 // The Sampler's panel: envelope row, waveform view
@@ -2540,20 +2542,13 @@ fn draw_instrument_window(
             Some(BundledInstrumentKind::DrumKit) => {
                 // The Drum Kit's panel, from its layout constants.
                 let content = super::drumkit_ui::measure_panel_size();
-                [
-                    content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                ]
+                wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::Luthier) => {
-                // Measured like TriadicSynth's, CentralPanel margin
-                // added back.
+                // Measured like TriadicSynth's.
                 let workshop = super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
                 let content = super::luthier_ui::measure_panel_size(&handle.controls, workshop);
-                [
-                    content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                ]
+                wrapper_window_size(content).into()
             }
             None => generic_default,
         }

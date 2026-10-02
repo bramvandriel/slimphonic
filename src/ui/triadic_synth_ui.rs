@@ -18,7 +18,7 @@ use eframe::egui;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
-use super::panel_probe::{measure_once, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{control_choice_pill, control_pill_row, indexed_pills, PillLook};
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
@@ -150,19 +150,11 @@ pub(crate) fn draw_triadic_synth_panel(
     // the taller/wider combined row — they must share one size even
     // though their extra content differs in shape.
     let (osc_row_width, pane_height) = {
-        let mut mod_probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut mod_probe = invisible_probe(ui, "mod_probe");
         let (mod_rect, ()) = styled_pane(&mut mod_probe, 0.0, None, |ui| {
             osc_row_contents(ui, c, 1, salt.wrapping_add(OSC_MOD_PROBE_SALT));
         });
-        let mut unison_probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut unison_probe = invisible_probe(ui, "unison_probe");
         let (unison_rect, ()) = styled_pane(&mut unison_probe, 0.0, None, |ui| {
             osc_row_contents(ui, c, 3, salt.wrapping_add(OSC_UNISON_PROBE_SALT));
         });
@@ -180,11 +172,7 @@ pub(crate) fn draw_triadic_synth_panel(
         (width, height)
     };
     let envelope_width = {
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(ui.available_rect_before_wrap())
-                .invisible(),
-        );
+        let mut probe = invisible_probe(ui, "probe");
         let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
             envelope_contents(
                 ui,
@@ -1824,14 +1812,9 @@ mod measure_panel_size_regression {
             panic!("expected a Clap slot");
         };
         let track = app.tracks[idx].track.clone();
-        let ctx = eframe::egui::Context::default();
-        let out = ctx.run(Default::default(), |ctx| {
-            eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                super::draw_triadic_synth_panel(ui, handle, &track, &mut false);
-            });
+        let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            super::draw_triadic_synth_panel(ui, handle, &track, &mut false);
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
-        let rules = crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent);
         // Mod -> Osc 2, Mod -> Osc 3, Unison, Amp Envelope, Filter.
         assert_eq!(rules, 5);
     }

@@ -44,6 +44,7 @@
 
 use eframe::egui;
 
+use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{control_pill_row, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
     knob_control_ui, pan_knob_control_ui, percent_of_control, pill_button_sized, step_fine_knobs,
@@ -1640,37 +1641,33 @@ fn pane_heights(ui: &egui::Ui, cx: Ctx<'_>) -> [f32; PANE_ROWS.len()] {
             return heights;
         }
     }
-    let ctx = egui::Context::default();
-    ctx.set_style(ui.style().clone());
     let mut heights = [0.0f32; PANE_ROWS.len()];
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            apply_warm_visuals(ui);
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-            for (r, row) in PANE_ROWS.iter().enumerate() {
-                for pane in row.iter() {
-                    for e in 0..EXCITERS {
-                        let probe = Ctx {
-                            readout: None,
-                            sel: Selection {
-                                exciter: e,
-                                ..cx.sel
-                            },
-                            ..cx
-                        };
-                        let mut scratch = cx.sel;
-                        // Each pass on its own spot, so it never overlaps
-                        // (or clashes with) the last one.
-                        ui.push_id((r, e), |ui| {
-                            let (rect, ()) = titled_pane(ui, pane.title, 0.0, None, |ui| {
-                                pane_contents(ui, pane, probe, &mut scratch)
-                            });
-                            heights[r] = heights[r].max(rect.height());
+    probe_frame_styled(ui.style().clone(), |ui| {
+        apply_warm_visuals(ui);
+        ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+        for (r, row) in PANE_ROWS.iter().enumerate() {
+            for pane in row.iter() {
+                for e in 0..EXCITERS {
+                    let probe = Ctx {
+                        readout: None,
+                        sel: Selection {
+                            exciter: e,
+                            ..cx.sel
+                        },
+                        ..cx
+                    };
+                    let mut scratch = cx.sel;
+                    // Each pass on its own spot, so it never overlaps
+                    // (or clashes with) the last one.
+                    ui.push_id((r, e), |ui| {
+                        let (rect, ()) = titled_pane(ui, pane.title, 0.0, None, |ui| {
+                            pane_contents(ui, pane, probe, &mut scratch)
                         });
-                    }
+                        heights[r] = heights[r].max(rect.height());
+                    });
                 }
             }
-        });
+        }
     });
     ui.ctx()
         .memory_mut(|m| m.data.insert_temp(id, (key, heights)));
@@ -1725,10 +1722,6 @@ pub(crate) fn draw_luthier_panel(
     })
 }
 
-/// A small pad on the measured size: egui's float slack could otherwise
-/// leave the window a fraction short and trigger scrollbars.
-const MEASURED_SIZE_SAFETY_MARGIN: f32 = 4.0;
-
 /// This panel's real content size with Workshop `workshop`, laid out once
 /// headlessly and cached; the layout depends only on which named
 /// controls exist (every exciter's columns are reserved).
@@ -1738,17 +1731,11 @@ pub(crate) fn measure_panel_size(
 ) -> egui::Vec2 {
     static MEASURED: [std::sync::OnceLock<egui::Vec2>; 2] =
         [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    *MEASURED[usize::from(workshop)].get_or_init(|| {
-        let ctx = egui::Context::default();
-        let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let mut shown = workshop;
-                let mut selection = Selection::default();
-                size = draw_panel(ui, controls, None, 0, &mut shown, &mut selection);
-            });
-        });
-        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    measure_once(&MEASURED[usize::from(workshop)], |ui| {
+        let mut shown = workshop;
+        let mut selection = Selection::default();
+        draw_panel(ui, controls, None, 0, &mut shown, &mut selection)
+            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -2178,16 +2165,11 @@ mod tests {
         };
         let panes: usize = PANE_ROWS.iter().map(|row| row.len()).sum();
         for workshop in [false, true] {
-            let ctx = egui::Context::default();
-            let out = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut shown = workshop;
-                    let mut selection = Selection::default();
-                    draw_panel(ui, &handle.controls, None, 0, &mut shown, &mut selection);
-                });
+            let rules = crate::ui::panel_probe::heading_rules_in(Some(BRASS), |ui| {
+                let mut shown = workshop;
+                let mut selection = Selection::default();
+                draw_panel(ui, &handle.controls, None, 0, &mut shown, &mut selection);
             });
-            let rules =
-                crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, BRASS);
             assert_eq!(rules, panes, "workshop {workshop}");
         }
     }
