@@ -1,0 +1,756 @@
+//! The waveform view (peaks, markers, regions, tempo grid, drag helpers)
+//! shared by the Sampler and the Recorder, and the AHDSR envelope overlay.
+
+use super::*;
+
+// Waveform view: a peaks-based plot with draggable markers, shared by
+// the Sampler and the Recorder.
+
+/// Downsamples `frame_count` frames read through `read(channel, frame)`
+/// (extra channels averaged in) into `bucket_count` `(min, max)` pairs,
+/// one per pixel column. Reading through a closure lets a caller bucket
+/// a zoomed sub-range or an edit-applied view without a second buffer.
+/// Zero buckets or frames return an empty `Vec`.
+pub(crate) fn compute_waveform_peaks_with(
+    frame_count: usize,
+    channels: u16,
+    bucket_count: usize,
+    read: impl Fn(usize, i64) -> f32,
+) -> Vec<(f32, f32)> {
+    let channels = channels.max(1) as usize;
+    if bucket_count == 0 || frame_count == 0 {
+        return Vec::new();
+    }
+    (0..bucket_count)
+        .map(|b| {
+            let start = b * frame_count / bucket_count;
+            let end = ((b + 1) * frame_count / bucket_count)
+                .max(start + 1)
+                .min(frame_count);
+            let mut lo = 0.0f32;
+            let mut hi = 0.0f32;
+            for frame in start..end {
+                let mut v = 0.0f32;
+                for ch in 0..channels {
+                    v += read(ch, frame as i64);
+                }
+                v /= channels as f32;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            (lo, hi)
+        })
+        .collect()
+}
+
+/// Allocates a waveform plot's rect and draws only its background and
+/// border; the caller layers [`waveform_peaks_ui`], markers and overlays
+/// on top.
+pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let visuals = ui.visuals();
+    ui.painter()
+        .rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color),
+    );
+    response
+}
+
+/// Draws `peaks` as a filled min/max bar per bucket into `rect`; the
+/// layerable half, so traces can stack.
+pub(crate) fn waveform_peaks_ui(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    peaks: &[(f32, f32)],
+    color: egui::Color32,
+) {
+    if peaks.is_empty() {
+        return;
+    }
+    let mid_y = rect.center().y;
+    let half_h = rect.height() * 0.5 - 1.0;
+    // Each bar's edges come from its own fraction of the width; clamping
+    // sub-pixel bars up to 1px let the last bar drift past `rect.right()`.
+    for (i, &(lo, hi)) in peaks.iter().enumerate() {
+        let x0 = rect.left() + i as f32 * rect.width() / peaks.len() as f32;
+        let x1 = rect.left() + (i + 1) as f32 * rect.width() / peaks.len() as f32;
+        let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
+        let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x0, y_top.min(y_bot).min(mid_y)),
+                egui::pos2(x1, y_top.max(y_bot).max(mid_y)),
+            ),
+            0.0,
+            color,
+        );
+    }
+}
+
+/// A read-only vertical playhead line at `0.0..=1.0` across `plot_rect`.
+pub(crate) fn waveform_playhead_ui(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    position: f32,
+    color: egui::Color32,
+) {
+    let x = plot_rect.left() + position.clamp(0.0, 1.0) * plot_rect.width();
+    ui.painter().line_segment(
+        [
+            egui::pos2(x, plot_rect.top()),
+            egui::pos2(x, plot_rect.bottom()),
+        ],
+        egui::Stroke::new(2.0f32, color),
+    );
+}
+
+/// One draggable vertical marker at normalized `*pos`, with a handle and
+/// `label`. Updates `*pos` and returns whether it changed this frame.
+pub(crate) fn waveform_marker_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    plot_rect: egui::Rect,
+    pos: &mut f32,
+    color: egui::Color32,
+    label: &str,
+) -> bool {
+    const HANDLE_SIZE: f32 = 8.0;
+    let x = plot_rect.left() + pos.clamp(0.0, 1.0) * plot_rect.width();
+    let handle_center = egui::pos2(x, plot_rect.top() + HANDLE_SIZE * 0.5);
+    let grab_rect = egui::Rect::from_center_size(
+        handle_center,
+        egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()),
+    );
+    let response = ui
+        .interact(grab_rect, id, egui::Sense::drag())
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+
+    let mut changed = false;
+    if response.dragged() {
+        let new_x = (x + response.drag_delta().x).clamp(plot_rect.left(), plot_rect.right());
+        let new_pos = ((new_x - plot_rect.left()) / plot_rect.width().max(1.0)).clamp(0.0, 1.0);
+        if (new_pos - *pos).abs() > f32::EPSILON {
+            *pos = new_pos;
+            changed = true;
+        }
+    }
+
+    let painter = ui.painter();
+    let stroke_color = if response.hovered() || response.dragged() {
+        ui.visuals().strong_text_color()
+    } else {
+        color
+    };
+    painter.line_segment(
+        [
+            egui::pos2(x, plot_rect.top()),
+            egui::pos2(x, plot_rect.bottom()),
+        ],
+        egui::Stroke::new(1.5f32, stroke_color),
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()),
+            egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()),
+            egui::pos2(x, plot_rect.top() + HANDLE_SIZE),
+        ],
+        stroke_color,
+        egui::Stroke::NONE,
+    ));
+    changed
+}
+
+/// A shaded band between normalized `from`/`to` (either order).
+pub(crate) fn waveform_region_ui(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    from: f32,
+    to: f32,
+    color: egui::Color32,
+) {
+    let (lo, hi) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(plot_rect.left() + lo * plot_rect.width(), plot_rect.top()),
+        egui::pos2(
+            plot_rect.left() + hi * plot_rect.width(),
+            plot_rect.bottom(),
+        ),
+    );
+    ui.painter().rect_filled(rect, 0.0, color);
+}
+
+/// A dark-to-red "hot" colormap over `t` in `0.0..=1.0`, shared by the
+/// EQ heatmap and the Recorder spectrogram.
+pub(crate) fn heat_color(t: f32) -> egui::Color32 {
+    const STOPS: [(f32, egui::Color32); 5] = [
+        (0.0, egui::Color32::from_rgb(12, 14, 26)),
+        (0.25, egui::Color32::from_rgb(35, 42, 130)),
+        (0.5, egui::Color32::from_rgb(20, 165, 175)),
+        (0.75, egui::Color32::from_rgb(235, 205, 45)),
+        (1.0, egui::Color32::from_rgb(235, 55, 40)),
+    ];
+    let t = t.clamp(0.0, 1.0);
+    for pair in STOPS.windows(2) {
+        let (t0, c0) = pair[0];
+        let (t1, c1) = pair[1];
+        if t <= t1 {
+            let local = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+            let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * local).round() as u8;
+            return egui::Color32::from_rgb(
+                lerp(c0.r(), c1.r()),
+                lerp(c0.g(), c1.g()),
+                lerp(c0.b(), c1.b()),
+            );
+        }
+    }
+    STOPS[STOPS.len() - 1].1
+}
+
+/// Converts a `0.0..=1.0` position across the whole file into a
+/// fraction of the visible zoom window; `total_secs <= 0.0` returns
+/// `whole_frac` unchanged.
+pub(crate) fn whole_frac_to_visible_frac(
+    whole_frac: f32,
+    total_secs: f32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) -> f32 {
+    if total_secs <= 0.0 {
+        return whole_frac;
+    }
+    let time_secs = whole_frac * total_secs;
+    (time_secs - scroll_secs) / visible_secs.max(0.0001)
+}
+
+/// The inverse of [`whole_frac_to_visible_frac`].
+pub(crate) fn visible_frac_to_whole_frac(
+    visible_frac: f32,
+    total_secs: f32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) -> f32 {
+    if total_secs <= 0.0 {
+        return visible_frac;
+    }
+    let time_secs = scroll_secs + visible_frac * visible_secs;
+    (time_secs / total_secs).clamp(0.0, 1.0)
+}
+
+/// Bar lines (numbered) and beat lines (only once far enough apart to
+/// read) across a plot's visible window, computed fresh every call so a
+/// tempo change moves the grid next frame.
+pub(crate) fn draw_tempo_grid(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) {
+    if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
+        return;
+    }
+    let beats_per_bar = beats_per_bar.max(1);
+    let secs_per_beat = 60.0 / tempo_bpm;
+    let secs_per_bar = secs_per_beat * beats_per_bar as f32;
+    let visuals = ui.visuals();
+    let painter = ui.painter().with_clip_rect(plot_rect);
+
+    let px_per_beat = plot_rect.width() * secs_per_beat / visible_secs;
+    if px_per_beat >= 6.0 {
+        let first_beat = (scroll_secs / secs_per_beat).floor() as i64;
+        let last_beat = ((scroll_secs + visible_secs) / secs_per_beat).ceil() as i64;
+        for beat in first_beat.max(0)..=last_beat.max(0) {
+            if beat % beats_per_bar as i64 == 0 {
+                continue; // bar lines below are drawn more prominently
+            }
+            let x = super::super::timeline::span_to_x(
+                plot_rect,
+                beat as f32 * secs_per_beat,
+                scroll_secs,
+                visible_secs,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(x, plot_rect.top()),
+                    egui::pos2(x, plot_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)),
+            );
+        }
+    }
+
+    let first_bar = (scroll_secs / secs_per_bar).floor() as i64;
+    let last_bar = ((scroll_secs + visible_secs) / secs_per_bar).ceil() as i64;
+    for bar in first_bar.max(0)..=last_bar.max(0) {
+        let x = super::super::timeline::span_to_x(
+            plot_rect,
+            bar as f32 * secs_per_bar,
+            scroll_secs,
+            visible_secs,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x, plot_rect.top()),
+                egui::pos2(x, plot_rect.bottom()),
+            ],
+            egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6)),
+        );
+        painter.text(
+            egui::pos2(x + 2.0, plot_rect.top() + 1.0),
+            egui::Align2::LEFT_TOP,
+            format!("{}", bar + 1),
+            egui::FontId::proportional(9.0),
+            visuals.weak_text_color(),
+        );
+    }
+}
+
+/// One axis of a "drag a point on a mapped canvas" gesture: re-derives
+/// the domain value at the new screen position (clamped to the canvas)
+/// rather than scaling the delta, so it's correct for a nonlinear axis.
+pub(crate) fn drag_axis_value(
+    current_screen: f32,
+    delta: f32,
+    screen_range: std::ops::RangeInclusive<f32>,
+    to_domain: impl Fn(f32) -> f32,
+) -> f32 {
+    to_domain((current_screen + delta).clamp(*screen_range.start(), *screen_range.end()))
+}
+
+/// Resolves what a press on a canvas of points grabbed and remembers it
+/// for the whole press (re-hit-testing every frame drifts once the
+/// dragged point stops being nearest). `candidates` yields ids and
+/// screen positions; the closest within `hit_test_radius` of the press
+/// origin wins. `None` once nothing is pressed or nothing was in range.
+pub(crate) fn drag_point_2d<T: Copy + PartialEq + Send + Sync + 'static>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    canvas_rect: egui::Rect,
+    hit_test_radius: f32,
+    candidates: impl Iterator<Item = (T, egui::Pos2)>,
+) -> Option<T> {
+    let grabbed_key = id.with("drag_point_2d_grabbed");
+    let Some(press_pos) = ui
+        .input(|i| i.pointer.press_origin())
+        .filter(|p| canvas_rect.contains(*p))
+    else {
+        ui.memory_mut(|m| m.data.remove::<T>(grabbed_key));
+        return None;
+    };
+    if let Some(grabbed) = ui.memory(|m| m.data.get_temp::<T>(grabbed_key)) {
+        return Some(grabbed);
+    }
+    let hit = candidates
+        .map(|(item, pos)| (item, pos.distance(press_pos)))
+        .filter(|&(_, d)| d <= hit_test_radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(item, _)| item);
+    if let Some(item) = hit {
+        ui.memory_mut(|m| m.data.insert_temp(grabbed_key, item));
+    }
+    hit
+}
+
+// AHDSR envelope curve overlay, generic over `resampling::AdsrParams`.
+
+/// One point of an envelope's shape: normalized `x`, `0.0..=1.0` level.
+pub(crate) struct EnvelopePoint {
+    pub x: f32,
+    pub level: f32,
+}
+
+/// `params` as points across `total_secs`, releasing at
+/// `release_at_secs`, with about `sample_count` points spread over the
+/// stages by duration. Every stage boundary is an exact point and a
+/// stage contributes both its start and end level even when it lasts no
+/// time, so a zero Attack/Decay/Release draws as a full vertical edge
+/// rather than a partial slope. Levels come from
+/// `resampling::envelope_curve`, the shaping `AdsrEnvelope` plays with
+/// (`matches_the_real_envelope` checks they agree). Returns empty for
+/// `total_secs <= 0.0` or fewer than 2 points.
+pub(crate) fn envelope_curve_points(
+    params: resampling::AdsrParams,
+    total_secs: f32,
+    release_at_secs: f32,
+    sample_count: usize,
+) -> Vec<EnvelopePoint> {
+    use resampling::envelope_curve;
+    if total_secs <= 0.0 || sample_count < 2 {
+        return Vec::new();
+    }
+    let attack = params.attack_secs.max(0.0);
+    let hold = params.hold_secs.max(0.0);
+    let decay = params.decay_secs.max(0.0);
+    let release = params.release_secs.max(0.0);
+    let sustain = params.sustain_level.clamp(0.0, 1.0);
+    let release_at = release_at_secs.clamp(0.0, total_secs);
+
+    // One stage: where it starts, how long it lasts, and its level across
+    // `u` in `0..=1`.
+    type Shape<'a> = &'a dyn Fn(f32) -> f32;
+    let attack_shape = |u: f32| envelope_curve(u, params.attack_tension);
+    let hold_shape = |_: f32| 1.0;
+    let decay_shape = |u: f32| 1.0 - envelope_curve(u, params.decay_tension) * (1.0 - sustain);
+    let sustain_shape = |_: f32| sustain;
+    let held: [(f32, f32, Shape); 4] = [
+        (0.0, attack, &attack_shape),
+        (attack, hold, &hold_shape),
+        (attack + hold, decay, &decay_shape),
+        (attack + hold + decay, f32::INFINITY, &sustain_shape),
+    ];
+    // The held part's level at `t`, as if the key stayed down.
+    let held_at = |t: f32| {
+        held.iter()
+            .find(|(start, len, _)| t < start + len)
+            .map(|(start, len, shape)| {
+                let u = if *len > 0.0 { (t - start) / len } else { 1.0 };
+                shape(u)
+            })
+            .unwrap_or(sustain)
+    };
+    // Release starts where the held part actually was (a note-off
+    // mid-Attack releases from there) and, like `envelope::Envelope`,
+    // never rises above the held curve.
+    let release_from = held_at(release_at);
+    let release_shape = |u: f32| {
+        let released = release_from * (1.0 - envelope_curve(u, params.release_tension));
+        released.min(held_at(release_at + u * release))
+    };
+    let silence = |_: f32| 0.0;
+    let after: [(f32, f32, Shape); 2] = [
+        (release_at, release, &release_shape),
+        (release_at + release, f32::INFINITY, &silence),
+    ];
+
+    let mut points = Vec::with_capacity(sample_count + 16);
+    let stages = held
+        .iter()
+        .map(|&(start, len, shape)| (start, len, shape, release_at))
+        .chain(
+            after
+                .iter()
+                .map(|&(start, len, shape)| (start, len, shape, total_secs)),
+        );
+    for (start, len, shape, cut) in stages {
+        if start > cut {
+            continue;
+        }
+        let end = (start + len).min(cut);
+        let steps = ((sample_count as f32 * (end - start) / total_secs).ceil() as usize).max(1);
+        for i in 0..=steps {
+            let t = start + (end - start) * i as f32 / steps as f32;
+            let u = if len > 0.0 && len.is_finite() {
+                (t - start) / len
+            } else if i == 0 {
+                0.0
+            } else {
+                1.0
+            };
+            points.push(EnvelopePoint {
+                x: t / total_secs,
+                level: shape(u),
+            });
+        }
+    }
+    points
+}
+
+/// Draws an envelope curve as a line over a plot rect; `x` may fall
+/// outside `0.0..=1.0` (the envelope can be shorter or longer than the
+/// window), clipped clean at the box's edge.
+pub(crate) fn envelope_curve_overlay_ui(
+    ui: &mut egui::Ui,
+    plot_rect: egui::Rect,
+    points: &[EnvelopePoint],
+    color: egui::Color32,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let pts: Vec<egui::Pos2> = points
+        .iter()
+        .map(|p| {
+            egui::pos2(
+                plot_rect.left() + p.x * plot_rect.width(),
+                plot_rect.bottom() - p.level.clamp(0.0, 1.0) * plot_rect.height(),
+            )
+        })
+        .collect();
+    // Clipped a stroke's width outside the box, so an edge lying on the
+    // box's border (a zero Attack at the sample start, full level at the
+    // top) draws whole rather than half-cut.
+    let stroke = egui::Stroke::new(1.5f32, color);
+    ui.painter()
+        .with_clip_rect(plot_rect.expand(stroke.width))
+        .add(egui::Shape::line(pts, stroke));
+}
+
+/// A slider over a MIDI note number, handle only, with the note name
+/// ("C4", "D#4") as a plain label beside it.
+pub(crate) fn note_name_slider_ui(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+) -> egui::Response {
+    let response = ui.add(egui::Slider::new(value, min..=max).show_value(false));
+    ui.label(crate::midi_clip::note_name(
+        value.round().clamp(0.0, 127.0) as u8
+    ));
+    response
+}
+
+#[cfg(test)]
+mod envelope_curve_points_tests {
+    use super::*;
+    use resampling::AdsrParams;
+
+    #[test]
+    fn empty_for_non_positive_duration_or_too_few_samples() {
+        let params = AdsrParams::default();
+        assert!(envelope_curve_points(params, 0.0, 0.0, 10).is_empty());
+        assert!(envelope_curve_points(params, 1.0, 0.0, 1).is_empty());
+    }
+
+    #[test]
+    fn reaches_full_level_after_attack_and_holds_until_release() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.2,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 1.0, 0.8, 100);
+        // Well after attack, well before release: should be at (or very
+        // near) full level.
+        let mid = points
+            .iter()
+            .min_by(|a, b| (a.x - 0.5).abs().total_cmp(&(b.x - 0.5).abs()))
+            .unwrap();
+        assert!(
+            mid.level > 0.95,
+            "expected near-full level mid-sustain, got {}",
+            mid.level
+        );
+    }
+
+    #[test]
+    fn drops_toward_zero_after_release_point() {
+        let params = AdsrParams {
+            attack_secs: 0.01,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.05,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 1.0, 0.5, 200);
+        let last = points.last().unwrap();
+        assert!(
+            last.level < 0.1,
+            "expected the envelope to have released to near-silence by the end, got {}",
+            last.level
+        );
+    }
+
+    #[test]
+    fn starts_near_zero_with_a_slow_attack() {
+        let params = AdsrParams {
+            attack_secs: 0.5,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.1,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 1.0, 0.9, 100);
+        assert!(
+            points[0].level < 0.1,
+            "expected a slow attack to start near silence, got {}",
+            points[0].level
+        );
+    }
+
+    /// The levels drawn at exactly `x`, in drawing order.
+    fn levels_at(points: &[EnvelopePoint], x: f32) -> Vec<f32> {
+        points
+            .iter()
+            .filter(|p| (p.x - x).abs() < 1e-6)
+            .map(|p| p.level)
+            .collect()
+    }
+
+    fn assert_vertical_edge(points: &[EnvelopePoint], x: f32, from: f32, to: f32) {
+        let levels = levels_at(points, x);
+        let has = |want: f32| levels.iter().any(|l| (l - want).abs() < 1e-6);
+        assert!(
+            has(from) && has(to),
+            "expected a vertical edge at x={x} from {from} to {to}, got levels {levels:?}"
+        );
+    }
+
+    #[test]
+    fn a_zero_attack_draws_a_full_vertical_edge_at_the_start() {
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.2,
+            sustain_level: 0.5,
+            release_secs: 0.3,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 0.5, 0.2, 200);
+        assert_eq!((points[0].x, points[0].level), (0.0, 0.0));
+        assert_vertical_edge(&points, 0.0, 0.0, 1.0);
+    }
+
+    #[test]
+    fn a_zero_release_draws_a_full_vertical_edge_to_silence() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            hold_secs: 0.0,
+            decay_secs: 0.1,
+            sustain_level: 0.6,
+            release_secs: 0.0,
+            ..Default::default()
+        };
+        // The Sampler's layout: release at A+H+D, which is also the end.
+        let points = envelope_curve_points(params, 0.2, 0.2, 200);
+        assert_vertical_edge(&points, 1.0, 0.6, 0.0);
+        assert_eq!(points.last().unwrap().level, 0.0);
+    }
+
+    #[test]
+    fn a_zero_decay_draws_a_vertical_edge_down_to_sustain() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            hold_secs: 0.1,
+            decay_secs: 0.0,
+            sustain_level: 0.25,
+            release_secs: 0.2,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 0.6, 0.4, 200);
+        assert_vertical_edge(&points, 0.2 / 0.6, 1.0, 0.25);
+    }
+
+    #[test]
+    fn every_stage_zero_draws_a_rectangle() {
+        let params = AdsrParams {
+            attack_secs: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        };
+        let points = envelope_curve_points(params, 1.0, 0.5, 50);
+        assert_vertical_edge(&points, 0.0, 0.0, 1.0);
+        assert_vertical_edge(&points, 0.5, 1.0, 0.0);
+    }
+
+    /// With every stage longer than the real envelope's 1 ms floor, the
+    /// drawn curve is what `AdsrEnvelope` plays.
+    #[test]
+    fn matches_the_real_envelope() {
+        let params = AdsrParams {
+            attack_secs: 0.1,
+            attack_tension: 0.6,
+            hold_secs: 0.05,
+            decay_secs: 0.2,
+            decay_tension: -0.4,
+            sustain_level: 0.4,
+            release_secs: 0.25,
+            release_tension: 0.3,
+        };
+        let total = 0.7;
+        let release_at = 0.3; // mid-Decay
+        let points = envelope_curve_points(params, total, release_at, 400);
+        let rate = 1000.0;
+        let mut env = resampling::AdsrEnvelope::new(params, rate);
+        let mut released = false;
+        for n in 1..(total * rate) as usize {
+            let t = n as f32 / rate;
+            if !released && t > release_at {
+                env.note_off();
+                released = true;
+            }
+            let played = env.advance();
+            // The drawn level at `t`, interpolated between its points.
+            let x = t / total;
+            let i = points
+                .partition_point(|p| p.x < x)
+                .clamp(1, points.len() - 1);
+            let (a, b) = (&points[i - 1], &points[i]);
+            let f = if b.x > a.x {
+                (x - a.x) / (b.x - a.x)
+            } else {
+                1.0
+            };
+            let drawn = a.level + (b.level - a.level) * f;
+            assert!(
+                (drawn - played).abs() < 0.02,
+                "at t={t}: drawn {drawn}, played {played}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod waveform_peaks_tests {
+    use super::*;
+
+    /// A flat-slice wrapper; real call sites read through a closure.
+    fn peaks_of(samples: &[f32], channels: u16, bucket_count: usize) -> Vec<(f32, f32)> {
+        let channels_n = channels.max(1) as usize;
+        let frame_count = samples.len() / channels_n;
+        compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| {
+            samples[frame as usize * channels_n + ch]
+        })
+    }
+
+    #[test]
+    fn empty_input_produces_no_peaks() {
+        assert!(peaks_of(&[], 1, 10).is_empty());
+        assert!(peaks_of(&[1.0, 2.0], 1, 0).is_empty());
+    }
+
+    #[test]
+    fn mono_peaks_capture_min_and_max_per_bucket() {
+        // 8 mono frames split into 2 buckets of 4 each.
+        let samples = [0.1, -0.5, 0.9, 0.2, -0.9, 0.3, 0.1, 0.0];
+        let peaks = peaks_of(&samples, 1, 2);
+        assert_eq!(peaks.len(), 2);
+        assert!((peaks[0].0 - -0.5).abs() < 1e-6 && (peaks[0].1 - 0.9).abs() < 1e-6);
+        assert!((peaks[1].0 - -0.9).abs() < 1e-6 && (peaks[1].1 - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stereo_channels_are_averaged() {
+        // One stereo frame: L=1.0, R=-1.0 -> averaged to 0.0.
+        let samples = [1.0, -1.0];
+        let peaks = peaks_of(&samples, 2, 1);
+        assert_eq!(peaks, vec![(0.0, 0.0)]);
+    }
+
+    #[test]
+    fn bucket_count_larger_than_frame_count_still_covers_every_frame() {
+        let samples = [0.5, -0.5];
+        let peaks = peaks_of(&samples, 1, 10);
+        assert_eq!(peaks.len(), 10);
+        // Every frame still ends up in *some* bucket — the overall min/max
+        // across all buckets should match the data's own.
+        let overall_min = peaks.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let overall_max = peaks.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+        assert!((overall_min - -0.5).abs() < 1e-6);
+        assert!((overall_max - 0.5).abs() < 1e-6);
+    }
+}

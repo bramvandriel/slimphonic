@@ -1,0 +1,286 @@
+//! Picker and dialog popups, and the computer-keyboard root/scale picker.
+
+use super::*;
+
+/// A pick-one-item popup below `anchor`, in the look of an egui menu:
+/// flat, full-width items with a hover highlight and no button frames,
+/// exactly as a track's "Change Instrument" submenu. `popup_below_widget`
+/// alone draws its items as ordinary framed grey buttons, which every
+/// Add menu ("+ Add track", the effect chain's "+", an Automation
+/// track's connect list) used to look like. `add_contents` draws plain
+/// `ui.button`s; the popup closes on any click. `None` while closed.
+pub(crate) fn picker_popup<R>(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    min_width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    picker_popup_with(
+        ui,
+        popup_id,
+        anchor,
+        min_width,
+        egui::PopupCloseBehavior::CloseOnClick,
+        add_contents,
+    )
+}
+
+/// `picker_popup` with its own close rule: `CloseOnClickOutside` for a
+/// dialog the user browses inside of (the Automation targets dialog).
+pub(crate) fn picker_popup_with<R>(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    min_width: f32,
+    close_behavior: egui::PopupCloseBehavior,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    egui::popup_below_widget(ui, popup_id, anchor, close_behavior, |ui| {
+        // egui's own (private) menu style, so the items read as menu
+        // entries rather than buttons.
+        let style = ui.style_mut();
+        style.spacing.button_padding = egui::vec2(2.0, 0.0);
+        style.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        ui.set_min_width(min_width);
+        add_contents(ui)
+    })
+}
+
+/// A self-contained dialog popup below `anchor`, for content that may
+/// itself open another `egui`-managed popup (a `ComboBox`, in
+/// practice). `egui::Memory` only ever tracks ONE open popup globally
+/// (`Memory::popup: Option<Id>`, "only one can be open at a time" per
+/// its own doc comment) — `picker_popup_with` above is built on that
+/// single slot (via `egui::popup_below_widget`), so a `ComboBox` opening
+/// its own dropdown *inside* a `picker_popup_with` dialog steals the
+/// slot out from under the dialog itself, and the whole dialog vanishes
+/// the instant that inner dropdown opens (reported live: TriadicSynth's
+/// Save dialog's own Category dropdown "closes the entire Save
+/// dialog"). This owns its open/closed state itself (`open: &mut bool`,
+/// the caller's own persisted flag, e.g. a `ui.memory().data` bool) and
+/// detects a click outside itself directly, rather than through `Memory
+/// ::open_popup`/`is_popup_open`/`close_popup` — so nothing a nested
+/// `ComboBox` does can ever close this dialog by accident. `None` only
+/// while `*open` is already false; unlike `picker_popup_with` this never
+/// closes itself mid-call before `add_contents` runs, so a caller can
+/// rely on `add_contents` having drawn exactly when this returns `Some`.
+pub(crate) fn dialog_popup_with<R>(
+    ui: &egui::Ui,
+    id: egui::Id,
+    open: &mut bool,
+    anchor: &egui::Response,
+    min_width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    if !*open {
+        return None;
+    }
+    let area = egui::Area::new(id)
+        .kind(egui::UiKind::Popup)
+        // `Order::Tooltip`, not the more usual `Order::Foreground`: the
+        // Mixer's own routing-cable painter (`mixer.rs`) also draws at
+        // `Order::Foreground`, and since the Mixer pane is laid out
+        // after the top bar every frame, same-order layers are
+        // composited in that same submission order -- the cables ended
+        // up drawn over this popup instead of under it (reported live:
+        // the root/scale picker "does not land on top of a
+        // connector"). `Order::Tooltip` is the level this codebase
+        // already uses for "must always be on top regardless of what
+        // else is Foreground" (`draw_drag_ghost`'s own drag-ghost
+        // overlay).
+        .order(egui::Order::Tooltip)
+        .fixed_pos(anchor.rect.left_bottom())
+        .default_width(min_width)
+        .pivot(egui::Align2::LEFT_TOP)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style())
+                .show(ui, |ui| {
+                    let style = ui.style_mut();
+                    style.spacing.button_padding = egui::vec2(2.0, 0.0);
+                    style.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+                    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                    style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                    ui.set_min_width(min_width);
+                    add_contents(ui)
+                })
+                .inner
+        });
+
+    let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+    let clicked_outside = ui.ctx().input(|i| i.pointer.any_click())
+        && ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !area.response.rect.contains(p) && !anchor.rect.contains(p));
+    // A `ComboBox` (or anything else built on the same single-slot
+    // popup system) opened somewhere inside `add_contents` this frame
+    // steals `Memory`'s one global popup slot; skip the outside-click
+    // check while that's the case, since its own dropdown commonly
+    // extends past this dialog's own rect, and a click inside IT would
+    // otherwise read as "outside" this dialog and close it too.
+    let nested_popup_open = ui.ctx().memory(|m| m.any_popup_open());
+    if !nested_popup_open && (escape || clicked_outside) {
+        *open = false;
+    }
+    Some(area.inner)
+}
+
+// Computer-keyboard-as-MIDI root/scale picker
+// (`plans/20260923.ComputerKeyboardAsMidi.md`).
+
+const SCALE_KEYBOARD_WHITE_KEY_PC: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+const SCALE_KEYBOARD_BLACK_KEY_PC: [i32; 5] = [1, 3, 6, 8, 10];
+/// Column position (in white-key units) of each black key, left to
+/// right -- the two gaps (after index 2 and after index 6) are the
+/// real E/F and B/C piano gaps, not evenly spaced.
+const SCALE_KEYBOARD_BLACK_KEY_COLS: [f32; 5] = [0.5, 1.5, 3.5, 4.5, 5.5];
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+/// One octave of a real piano drawn as uniformly-sized circles, on top
+/// of an ordinary `egui::Button`'s own chrome (its grey-pill fill and
+/// hover/press states, the same as every other top-bar button, "Audio"
+/// included) rather than a hand-painted background -- only the circles
+/// themselves are custom-drawn. White fill = the root, accent fill =
+/// another note in the scale, outline only (transparent fill) = not in
+/// the scale. The root's dot sits at wherever that pitch class actually
+/// falls on the drawn keyboard (root D highlights the second white
+/// key); the keyboard shape itself never rearranges. The whole button
+/// is a single click target -- the 12 circles are painted, never laid
+/// out as separate widgets, so nothing about them is individually
+/// clickable.
+fn scale_keyboard_icon(
+    ui: &mut egui::Ui,
+    root: u8,
+    scale: crate::computer_keyboard::KeyboardScale,
+) -> egui::Response {
+    let width = 58.0;
+    // The same height egui gives any other default single-line button
+    // in this context (e.g. "Audio") -- not a fixed guess, so it always
+    // matches, theme changes included.
+    let height = ui.spacing().interact_size.y;
+    // Fully transparent rather than a solid fill: a nice hitbox with no
+    // extra visual clutter at this small a size (requested live after
+    // an intermediate black-fill pass).
+    let response = ui.add_sized(
+        [width, height],
+        egui::Button::new("").fill(egui::Color32::TRANSPARENT),
+    );
+    if ui.is_rect_visible(response.rect) {
+        let rect = response.rect;
+        let painter = ui.painter();
+        let accent = ui.visuals().selection.bg_fill;
+        let outline = ui.visuals().text_color();
+        let key_color = |pc: i32| {
+            let rel = (pc - root as i32).rem_euclid(12);
+            if rel == 0 {
+                egui::Color32::WHITE
+            } else if scale.contains_pitch_class(rel) {
+                accent
+            } else {
+                egui::Color32::TRANSPARENT
+            }
+        };
+        // Both rows share one radius (a row-dependent radius read as
+        // "not all circles are the same size"), a bit smaller than the
+        // first pass. Each row is pushed to its own extreme instead of
+        // huddling near center: the black-key row's top pixels touch
+        // the button's own top edge, the white-key row's bottom pixels
+        // touch its bottom edge.
+        let r = (height * 0.16).min(width / 7.0 * 0.36);
+        // A further 1px inward from each edge (requested live) -- the
+        // black-key row now sits a shade below the button's own top
+        // edge, the white-key row a shade above its bottom edge.
+        let white_cy = rect.bottom() - r - 3.0;
+        let black_cy = rect.top() + r + 1.0;
+        for (i, &pc) in SCALE_KEYBOARD_WHITE_KEY_PC.iter().enumerate() {
+            let cx = rect.left() + (i as f32 + 0.5) * rect.width() / 7.0;
+            painter.circle(
+                egui::pos2(cx, white_cy),
+                r,
+                key_color(pc),
+                egui::Stroke::new(1.0_f32, outline),
+            );
+        }
+        for (i, &pc) in SCALE_KEYBOARD_BLACK_KEY_PC.iter().enumerate() {
+            let cx = rect.left() + (SCALE_KEYBOARD_BLACK_KEY_COLS[i] + 0.5) * rect.width() / 7.0;
+            painter.circle(
+                egui::pos2(cx, black_cy),
+                r,
+                key_color(pc),
+                egui::Stroke::new(1.0_f32, outline),
+            );
+        }
+    }
+    response
+}
+
+/// The icon above plus its picker popup: a root-note "options list" (12
+/// plain selectable buttons, immediate write) and a scale `ComboBox`
+/// (`KeyboardScale::ALL`, immediate write) -- both changes are visible
+/// at once through the icon's own live-redrawn colors, the same way a
+/// knob's paint always reflects its control's current value. Built on
+/// `dialog_popup_with` specifically because the scale `ComboBox` must
+/// live safely inside this dialog without stealing `egui::Memory`'s
+/// single popup slot out from under it (see that function's own doc
+/// comment).
+pub(crate) fn scale_keyboard_picker_button(
+    ui: &mut egui::Ui,
+    root: &mut u8,
+    scale: &mut crate::computer_keyboard::KeyboardScale,
+) -> egui::Response {
+    let response = scale_keyboard_icon(ui, *root, *scale);
+    let response =
+        response.on_hover_text("Computer keyboard root note and scale -- click to change");
+    let open_id = response.id.with("scale_keyboard_popup_open");
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if response.clicked() {
+        open = !open;
+    }
+    dialog_popup_with(
+        ui,
+        response.id.with("scale_keyboard_popup"),
+        &mut open,
+        &response,
+        200.0,
+        |ui| {
+            ui.label("Root note");
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in NOTE_NAMES.iter().enumerate() {
+                    if ui.selectable_label(*root == i as u8, *name).clicked() {
+                        *root = i as u8;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.separator();
+            ui.label("Scale");
+            egui::Grid::new(response.id.with("scale_keyboard_scale_grid"))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (i, candidate) in crate::computer_keyboard::KeyboardScale::ALL
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if ui
+                            .selectable_label(*scale == candidate, candidate.name())
+                            .clicked()
+                        {
+                            *scale = candidate;
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+        },
+    );
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+    response
+}

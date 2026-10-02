@@ -1,0 +1,667 @@
+//! Panes (`styled_pane`, `titled_pane`, pane headings), pill buttons and
+//! rows, label-knob rows and the neutral checkbox: the look every
+//! dedicated plugin panel shares.
+
+use super::*;
+
+// Pane + pill button: the look shared by every dedicated plugin panel.
+
+/// The top/right/bottom margin — briefly asymmetric (extra room on the
+/// left, to clear and then pad past the accent strip) before being
+/// reported as "a bit too much... make it symmetric with the right" and
+/// made plain and symmetric; asymmetric again on request (`PANE_LEFT_
+/// MARGIN`, 50% wider), so every pane's own content sits noticeably
+/// clear of its left-edge accent strip without also padding the other
+/// three sides to match.
+pub(crate) const PANE_MARGIN: f32 = 8.0;
+/// The left margin specifically — 50% wider than `PANE_MARGIN`, applied
+/// via `styled_pane`'s own `margin` (see its doc comment).
+pub(crate) const PANE_LEFT_MARGIN: f32 = PANE_MARGIN * 1.5;
+/// The width of the accent strip visible down a pane's own left edge —
+/// purely a paint detail of `styled_pane`'s plate/fill geometry now
+/// (see `pane_fill_rect`); no longer part of the content margin.
+pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
+/// The corner radius every pane (and its accent plate) shares.
+const PANE_ROUNDING: f32 = 2.0;
+/// epaint's own default anti-aliasing feather width
+/// (`TessellationOptions::feathering_size_in_pixels`'s default, confirmed
+/// against the pinned epaint 0.29.1's own source), in *physical* pixels.
+/// Two independently-tessellated, independently anti-aliased filled
+/// shapes don't perfectly cancel each other's edge feathering just
+/// because their boundary coordinates are numerically identical — a
+/// faint seam of the plate's own color leaks through a merely-flush
+/// edge, for roughly this many physical pixels. The fill must overlap
+/// the plate by at least this much, converted to *logical points* via
+/// `pixels_per_point` (`styled_pane`'s own `PANE_FILL_OVERLAP` local),
+/// not a fixed logical-point constant: at 1x scaling one physical pixel
+/// is one point, but on a HiDPI display a fixed 1.0-point overlap is
+/// several physical pixels wider than the seam it's covering, cutting
+/// the visible accent strip down more than actually necessary.
+const AA_FEATHER_PHYSICAL_PIXELS: f32 = 1.0;
+/// Set once on every pane's content `Ui` (see [`styled_pane`]).
+pub(crate) const KNOB_SPACING: f32 = 4.0;
+/// Every pill button is this wide so a row lines up as equal segments.
+pub(crate) const PILL_WIDTH: f32 = 26.0;
+/// Same height as `KnobSize::M` (kept a literal, not `KnobSize::M.px()`,
+/// since `px()` isn't `const fn` — `pill_height_matches_knob_size_m`
+/// below guards the two staying in sync) so a pill row and a mid-sized
+/// knob row placed side by side line up without extra per-caller
+/// vertical-centering math.
+pub(crate) const PILL_HEIGHT: f32 = 20.0;
+pub(crate) const PILL_SPACING: f32 = 2.0;
+
+#[cfg(test)]
+mod pill_height_tests {
+    use super::*;
+
+    #[test]
+    fn pill_height_matches_knob_size_m() {
+        assert_eq!(PILL_HEIGHT, KnobSize::M.px());
+    }
+}
+
+/// The shared box for a dedicated plugin panel: the pane's own flat fill
+/// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on
+/// top of a full accent-colored "backing plate". The fill is bigger than
+/// the plate on every side (`PANE_FILL_OVERLAP`) except the left, where
+/// it's inset by `PANE_ACCENT_EDGE_WIDTH` (less that same overlap) so a
+/// rounded accent strip — corners included — shows down that side only;
+/// everywhere else the fill fully swallows the plate, seam included. Both
+/// shapes share the exact same `PANE_ROUNDING` on every corner — no
+/// per-corner asymmetry — so the fill's own left corners round
+/// identically to the plate's (a per-corner mismatch there is what makes
+/// the two shapes read as not belonging to one consistently-rounded
+/// object). No separate border stroke at all — between the fill/plate
+/// contrast and the accent strip there's nothing left for a plain neutral
+/// outline to add. `min_height` height-matches boxes in a row (`0.0`
+/// sizes to content); `fixed_width` forces a width. The accent color is
+/// already sitting in `ui.visuals().selection.bg_fill` by the time any
+/// pane is drawn, so this needs no extra parameter.
+pub(crate) fn styled_pane<R>(
+    ui: &mut egui::Ui,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
+    let margin = egui::Margin {
+        left: PANE_LEFT_MARGIN,
+        right: PANE_MARGIN,
+        top: PANE_MARGIN,
+        bottom: PANE_MARGIN,
+    };
+    // Two placeholders, reserved before `add_contents` runs, so both end up
+    // behind the real widgets it draws — `plate_idx` first (bottom),
+    // `fill_idx` second (middle), in that paint order.
+    let plate_idx = ui.painter().add(egui::Shape::Noop);
+    let fill_idx = ui.painter().add(egui::Shape::Noop);
+
+    let outer_bounds = ui.available_rect_before_wrap();
+    let mut inner_rect = outer_bounds - margin;
+    if let Some(w) = fixed_width {
+        inner_rect.set_width(w - margin.sum().x);
+    }
+    inner_rect.set_height((min_height - margin.sum().y).max(0.0));
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
+    content_ui.set_min_height(inner_rect.height());
+    if let Some(w) = fixed_width {
+        content_ui.set_min_width(w - margin.sum().x);
+    }
+    content_ui.spacing_mut().item_spacing = egui::vec2(KNOB_SPACING, KNOB_SPACING);
+    let ret = add_contents(&mut content_ui);
+    let mut final_rect = content_ui.min_rect() + margin;
+    final_rect.max.y = final_rect.max.y.max(outer_bounds.min.y + min_height);
+    if let Some(w) = fixed_width {
+        final_rect.max.x = final_rect.min.x + w;
+    }
+
+    ui.painter().set(
+        plate_idx,
+        egui::Shape::rect_filled(final_rect, PANE_ROUNDING, ui.visuals().selection.bg_fill),
+    );
+    // The minimum overlap that still fully covers the AA seam (section
+    // 6d), scaled for this viewport's own DPI rather than a fixed guess —
+    // see `AA_FEATHER_PHYSICAL_PIXELS`'s own doc comment.
+    let overlap = AA_FEATHER_PHYSICAL_PIXELS / ui.ctx().pixels_per_point();
+    let fill_rect = pane_fill_rect(final_rect, overlap);
+    ui.painter().set(
+        fill_idx,
+        egui::Shape::rect_filled(
+            fill_rect,
+            PANE_ROUNDING,
+            ui.visuals().widgets.noninteractive.bg_fill,
+        ),
+    );
+    ui.allocate_rect(final_rect, egui::Sense::hover());
+
+    (final_rect, ret)
+}
+
+/// The fill rect `styled_pane` paints over its own accent "backing
+/// plate" — strictly larger on the top/right/bottom by `overlap` (see
+/// `AA_FEATHER_PHYSICAL_PIXELS`'s own doc comment for why equal-sized
+/// isn't enough, and why `overlap` is computed per-viewport rather than
+/// a fixed constant), inset on the left by `PANE_ACCENT_EDGE_WIDTH` less
+/// that same overlap, so a rounded accent strip shows only down that one
+/// side. Its own function so a test can assert the shape relationship
+/// directly rather than only eyeballing a screenshot.
+fn pane_fill_rect(plate_rect: egui::Rect, overlap: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(
+            plate_rect.min.x + PANE_ACCENT_EDGE_WIDTH - overlap,
+            plate_rect.min.y - overlap,
+        ),
+        plate_rect.max + egui::vec2(overlap, overlap),
+    )
+}
+
+#[cfg(test)]
+mod pane_fill_rect_tests {
+    use super::*;
+
+    /// Regression guard for the pane-background bug this shape fixed
+    /// twice (see `2026-PluginLayout.md` section 6): the fill must be
+    /// strictly larger than the plate on every edge except the left
+    /// (where it's deliberately inset to expose the accent strip), never
+    /// merely flush/equal — a flush edge leaks a visible seam of the
+    /// plate's own color even when the fill is fully opaque.
+    #[test]
+    fn fill_overlaps_the_plate_on_every_edge_but_the_left() {
+        let plate = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 50.0));
+        let overlap = 1.0; // 1x-scaling stand-in for `AA_FEATHER_PHYSICAL_PIXELS`.
+        let fill = pane_fill_rect(plate, overlap);
+        assert!(fill.min.y < plate.min.y, "top must overlap, not be flush");
+        assert!(
+            fill.max.y > plate.max.y,
+            "bottom must overlap, not be flush"
+        );
+        assert!(fill.max.x > plate.max.x, "right must overlap, not be flush");
+        assert_eq!(
+            fill.min.x,
+            plate.min.x + PANE_ACCENT_EDGE_WIDTH - overlap,
+            "left is deliberately inset to expose the accent strip"
+        );
+    }
+
+    /// A HiDPI viewport needs a *smaller* logical-point overlap for the
+    /// exact same physical-pixel seam coverage — pins the relationship
+    /// (not just that it changed) so a future edit can't silently invert
+    /// it (e.g. multiplying by `pixels_per_point` instead of dividing).
+    #[test]
+    fn a_smaller_overlap_shrinks_the_visible_seam_coverage_proportionally() {
+        let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
+        let at_1x = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS / 1.0);
+        let at_2x = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS / 2.0);
+        let strip_1x = at_1x.min.x - plate.min.x;
+        let strip_2x = at_2x.min.x - plate.min.x;
+        assert!(
+            strip_2x > strip_1x,
+            "halving the physical-pixel overlap should widen the visible \
+             strip (less of it eaten by the overlap), got {strip_1x} then {strip_2x}"
+        );
+    }
+
+    /// A per-corner rounding mismatch between the plate and its fill (the
+    /// second rejected attempt) reads as two shapes that don't belong
+    /// together — `styled_pane` applies the same `PANE_ROUNDING` to both
+    /// uniformly, so there's no per-corner value here to diverge; this
+    /// just pins the fill rect's own geometry so a future edit can't
+    /// silently reintroduce per-corner asymmetry in `styled_pane` itself
+    /// without this test's shape assertions moving too.
+    #[test]
+    fn visible_accent_strip_is_narrower_than_the_nominal_edge_width() {
+        let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
+        let fill = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS);
+        let visible_strip = fill.min.x - plate.min.x;
+        assert!(
+            visible_strip < PANE_ACCENT_EDGE_WIDTH,
+            "the overlap trades a bit of nominal strip width for no seam"
+        );
+        assert!(visible_strip > 0.0, "the strip must still be visible");
+    }
+}
+
+/// The gap between a pane heading's accent rule and the pane's content.
+const PANE_HEADING_GAP: f32 = 5.0;
+/// How far below the heading text its accent rule sits.
+const PANE_HEADING_RULE_OFFSET: f32 = 2.0;
+
+/// A pane heading's text: uppercase, strong, letter-spaced, at the same
+/// size as every other label (`crate::UI_FONT_SIZE`), so it differs from
+/// body text by weight only.
+fn pane_heading_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text.into().to_uppercase())
+        .strong()
+        .size(crate::UI_FONT_SIZE)
+        .extra_letter_spacing(1.1)
+}
+
+/// The single-line width a pane heading's text takes in `ui`'s style, so
+/// a fixed-width pane can be made at least that wide.
+pub(crate) fn pane_heading_width(ui: &egui::Ui, text: &str) -> f32 {
+    let widget_text: egui::WidgetText = pane_heading_text(text).into();
+    widget_text
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
+}
+
+/// A pane heading whose accent rule isn't painted yet: its width is the
+/// pane's, known only once the pane's content has been laid out. Made by
+/// [`pane_heading`], finished by [`PaneHeading::finish`]; [`titled_pane`]
+/// does both.
+pub(crate) struct PaneHeading {
+    rule: egui::layers::ShapeIdx,
+    left: f32,
+    y: f32,
+}
+
+/// Draws a pane heading — uppercase, letter-spaced, with a thin rule in
+/// the accent every knob ring and `styled_pane`'s left edge use, so the
+/// heading reads as belonging to its pane — and reserves the rule, to be
+/// finished once the width it spans is known. Never read that width off
+/// `available_width()`: in a content-sized pane that is the window's,
+/// and the rule runs across the whole window. [`titled_pane`] heads a
+/// whole pane; a section inside one finishes its heading itself.
+pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
+    let resp = ui.label(pane_heading_text(text));
+    let rule = ui.painter().add(egui::Shape::Noop);
+    ui.add_space(PANE_HEADING_GAP);
+    PaneHeading {
+        rule,
+        left: resp.rect.left(),
+        y: resp.rect.bottom() + PANE_HEADING_RULE_OFFSET,
+    }
+}
+
+impl PaneHeading {
+    /// Paints the rule from the heading's left edge to `right`.
+    pub(crate) fn finish(self, ui: &egui::Ui, right: f32) {
+        let accent = ui.visuals().selection.bg_fill;
+        ui.painter().set(
+            self.rule,
+            egui::Shape::hline(
+                self.left..=right.max(self.left),
+                self.y,
+                egui::Stroke::new(1.0_f32, accent),
+            ),
+        );
+    }
+
+    /// Paints the rule to the inner right edge of `pane`, the rect of the
+    /// [`styled_pane`] this heading sits in.
+    pub(crate) fn finish_in_pane(self, ui: &egui::Ui, pane: egui::Rect) {
+        self.finish(ui, pane.max.x - PANE_MARGIN);
+    }
+}
+
+/// A [`styled_pane`] headed by `title`, whose accent rule spans exactly
+/// the pane's inner width: from the content's left edge to the right
+/// margin. The content closure runs top-down under the heading (never
+/// inheriting a parent row's horizontal layout, section 6 of
+/// `StyleGuideAndTips.md`), and in it `ui.min_rect().width()` is the
+/// pane's content width so far: a button spanning the pane takes that.
+/// The standard pane for every plugin panel.
+pub(crate) fn titled_pane<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
+    let (rect, (heading, ret)) = styled_pane(ui, min_height, fixed_width, |ui| {
+        ui.vertical(|ui| {
+            // So `ui.min_rect().width()` is the content width in a fixed-
+            // width pane too, for content that spans it.
+            if fixed_width.is_some() {
+                ui.set_min_width(ui.available_width());
+            }
+            let heading = pane_heading(ui, title);
+            let ret = add_contents(ui);
+            (heading, ret)
+        })
+        .inner
+    });
+    heading.finish_in_pane(ui, rect);
+    (rect, ret)
+}
+
+/// The inner width a [`titled_pane`] needs to fit both `title` and
+/// content `content_width` wide; add `pane_horizontal_margins()` for its
+/// `fixed_width`.
+pub(crate) fn titled_pane_inner_width(ui: &egui::Ui, title: &str, content_width: f32) -> f32 {
+    pane_heading_width(ui, title).max(content_width).ceil()
+}
+
+/// A pane's left plus right content margin.
+pub(crate) const fn pane_horizontal_margins() -> f32 {
+    PANE_LEFT_MARGIN + PANE_MARGIN
+}
+
+/// One "label ... knob" row `width` wide: the label flush left, the knob
+/// flush right, both vertically centred on the knob. Self-bounding (an
+/// exact-size allocation, section 1), so it's safe in any pane.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn label_knob_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    width: f32,
+) -> LabelKnobRow {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size.px()), egui::Sense::hover());
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let label = row.label(label).rect;
+    let knob = row
+        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            knob_control_ui(ui, egui::Id::new(salt), control, size, format).rect
+        })
+        .inner;
+    LabelKnobRow { rect, label, knob }
+}
+
+/// Where [`label_knob_row`] put its row, label and knob; read by the
+/// panels' layout tests.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct LabelKnobRow {
+    pub(crate) rect: egui::Rect,
+    pub(crate) label: egui::Rect,
+    pub(crate) knob: egui::Rect,
+}
+
+/// The row width [`label_knob_row`] needs for the widest of `labels`
+/// beside a `size` knob, with a clear gap between them.
+pub(crate) fn label_knob_row_width(ui: &egui::Ui, labels: &[&str], size: KnobSize) -> f32 {
+    const LABEL_KNOB_GAP: f32 = 12.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let widest = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    (widest + LABEL_KNOB_GAP + size.px()).ceil()
+}
+
+/// Test support: every horizontal accent-coloured rule in `shapes` (a
+/// pane heading's underline) lies inside the inner area of some pane,
+/// a pane being an accent-filled rect (`styled_pane`'s plate). Returns
+/// how many rules it checked.
+#[cfg(test)]
+pub(crate) fn assert_heading_rules_fit_their_panes(
+    shapes: &[egui::epaint::ClippedShape],
+    accent: egui::Color32,
+) -> usize {
+    let mut plates = Vec::new();
+    let mut rules = Vec::new();
+    fn walk(
+        shape: &egui::Shape,
+        accent: egui::Color32,
+        plates: &mut Vec<egui::Rect>,
+        rules: &mut Vec<[egui::Pos2; 2]>,
+    ) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, accent, plates, rules)),
+            egui::Shape::Rect(r) if r.fill == accent => plates.push(r.rect),
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == egui::epaint::ColorMode::Solid(accent)
+                    && (points[0].y - points[1].y).abs() < 0.01 =>
+            {
+                rules.push(*points)
+            }
+            _ => {}
+        }
+    }
+    for clipped in shapes {
+        walk(&clipped.shape, accent, &mut plates, &mut rules);
+    }
+    for [a, b] in &rules {
+        let (left, right) = (a.x.min(b.x), a.x.max(b.x));
+        let fits = plates.iter().any(|p| {
+            left >= p.min.x + PANE_LEFT_MARGIN - 0.5
+                && right <= p.max.x - PANE_MARGIN + 0.5
+                && a.y > p.min.y
+                && a.y < p.max.y
+        });
+        assert!(
+            fits,
+            "heading rule {left}..{right} at y={} fits no pane's inner width; panes: {plates:?}",
+            a.y
+        );
+    }
+    rules.len()
+}
+
+#[cfg(test)]
+mod titled_pane_tests {
+    use super::*;
+
+    fn shapes_of(
+        draw: impl FnOnce(&mut egui::Ui),
+    ) -> (Vec<egui::epaint::ClippedShape>, egui::Color32) {
+        let ctx = egui::Context::default();
+        let mut draw = Some(draw);
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(3000.0);
+                if let Some(draw) = draw.take() {
+                    ui.horizontal(draw);
+                }
+            });
+        });
+        (out.shapes, ctx.style().visuals.selection.bg_fill)
+    }
+
+    /// The bug this widget fixes: in a content-sized pane, a rule as wide
+    /// as `available_width()` ran on to the window's edge.
+    #[test]
+    fn the_rule_spans_a_content_sized_pane_not_the_window() {
+        let mut rect = egui::Rect::NOTHING;
+        let (shapes, accent) = shapes_of(|ui| {
+            rect = titled_pane(ui, "Space", 0.0, None, |ui| {
+                ui.allocate_exact_size(egui::vec2(150.0, 20.0), egui::Sense::hover());
+            })
+            .0;
+        });
+        assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 1);
+        assert!(rect.width() < 200.0, "{rect:?}");
+    }
+
+    #[test]
+    fn the_rule_fits_a_fixed_width_pane_with_a_longer_title() {
+        let (shapes, accent) = shapes_of(|ui| {
+            titled_pane(ui, "A rather long heading", 0.0, Some(60.0), |_| {});
+            titled_pane(ui, "Short", 0.0, Some(160.0), |_| {});
+        });
+        assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 2);
+    }
+
+    /// A rule run on past its pane is what the checker exists to catch.
+    #[test]
+    #[should_panic(expected = "fits no pane")]
+    fn a_rule_overrunning_its_pane_is_caught() {
+        let (shapes, accent) = shapes_of(|ui| {
+            styled_pane(ui, 0.0, None, |ui| {
+                ui.vertical(|ui| {
+                    let right = ui.available_rect_before_wrap().right();
+                    pane_heading(ui, "Space").finish(ui, right);
+                });
+            });
+        });
+        assert_heading_rules_fit_their_panes(&shapes, accent);
+    }
+
+    #[test]
+    fn a_label_knob_row_puts_the_label_left_and_the_knob_right() {
+        let control = effects::EffectControl::new(
+            "Size".to_string(),
+            std::sync::Arc::new(crate::atomic_value::AtomicF32::new(1.0)),
+            0.0,
+            2.0,
+            1.0,
+        );
+        let ctx = egui::Context::default();
+        let mut rows = Vec::new();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(3000.0);
+                let width = label_knob_row_width(ui, &["Size", "Modulation"], KnobSize::M);
+                for label in ["Size", "Modulation"] {
+                    rows.push(label_knob_row(
+                        ui,
+                        label,
+                        label,
+                        &control,
+                        KnobSize::M,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "",
+                        },
+                        width,
+                    ));
+                }
+            });
+        });
+        for row in &rows {
+            assert!((row.label.left() - row.rect.left()).abs() < 0.5, "{row:?}");
+            assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{row:?}");
+            assert!(row.label.right() < row.knob.left(), "{row:?}");
+            assert!(row.rect.width() < 200.0, "self-bounded: {row:?}");
+        }
+        assert_eq!(rows[0].knob.left(), rows[1].knob.left(), "knobs line up");
+    }
+}
+
+/// Pushes `add_contents` to the floor of the remaining vertical space
+/// with a plain `add_space` gap. Not `Layout::bottom_up`: a bottom-up
+/// region over-reports its height by ~10px in this egui version (probed
+/// headlessly), which made panes grow past the card they should match.
+pub(crate) fn push_to_floor(
+    ui: &mut egui::Ui,
+    content_height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let gap = (ui.available_height() - content_height - 1.0).max(0.0);
+    ui.add_space(gap);
+    add_contents(ui);
+}
+
+/// A small hand-painted pill button that always shows its border,
+/// selected or not, so a row reads as buttons.
+pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    pill_button_sized(ui, text, selected, PILL_WIDTH)
+}
+
+/// [`pill_button`] with an explicit width, for a label too long for
+/// `PILL_WIDTH`.
+pub(crate) fn pill_button_sized(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
+    let visuals = ui.visuals().clone();
+    let bg = if selected {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
+    // Plugin-panel-only (no `mixer.rs`/`tracks.rs` caller), so the accent
+    // is always sitting in `selection.bg_fill` here — full-strength for
+    // both the unselected border and the selected fill, not dimmed: a
+    // dimmed unselected border was tried and read as muddy once seen.
+    let stroke_color = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.selection.bg_fill
+    };
+    let text_color = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, bg);
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(crate::UI_FONT_SIZE),
+        text_color,
+    );
+    response
+}
+
+/// A row of [`pill_button`]s at `PILL_WIDTH` each with `PILL_SPACING`
+/// between them, driving a stepped param whose value is the row index.
+pub(crate) fn pill_row(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
+    let pills: Vec<(usize, &str)> = labels.iter().copied().enumerate().collect();
+    pill_row_ordered(ui, control, &pills);
+}
+
+/// [`pill_row`] with the pills in a chosen left-to-right order, each a
+/// `(param value, label)` pair -- for a param whose value order isn't
+/// the order a user reads it in.
+pub(crate) fn pill_row_ordered(
+    ui: &mut egui::Ui,
+    control: &effects::EffectControl,
+    pills: &[(usize, &str)],
+) {
+    let current = control.value.get().round() as i32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = PILL_SPACING;
+        for &(value, label) in pills {
+            if pill_button(ui, label, current == value as i32).clicked() {
+                parameters::apply_user_edit(control, value as f32);
+            }
+        }
+    });
+}
+
+/// The width that fits the widest of `labels` in a pill (measured at the
+/// pill's own font), never narrower than `PILL_WIDTH`.
+pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    const PILL_TEXT_PADDING: f32 = 8.0;
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    labels
+        .iter()
+        .map(|label| {
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE);
+            galley.size().x + 2.0 * PILL_TEXT_PADDING
+        })
+        .fold(PILL_WIDTH, f32::max)
+}
+
+/// A checkbox whose trailing label text stays the plain neutral text
+/// color, not the plugin's own accent. `egui::Checkbox`'s own label
+/// reads `Visuals::text_color()`, which resolves per-response-state to
+/// `widgets.{inactive,hovered,active}.fg_stroke.color` -- the exact
+/// fields the accent takeover repurposes for knob rings and pill
+/// borders, so an ordinary `ui.checkbox` picked up the accent on its
+/// text as an unwanted side effect. Reported live, not specific to one
+/// panel -- every checkbox in every plugin panel goes through this now.
+pub(crate) fn checkbox_ui(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    ui.checkbox(checked, egui::RichText::new(label).color(neutral))
+}

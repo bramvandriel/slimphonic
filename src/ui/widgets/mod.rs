@@ -1,0 +1,33 @@
+//! Cross-panel widgets: the hand-drawn knob primitives (all funneling
+//! into `knob_at_rect`), `KnobSize`/`KnobFormat`, the AHDSR knob cluster,
+//! panes and pill buttons, waveform plots, and the dynamics graph.
+
+use std::sync::Arc;
+
+use eframe::egui;
+
+use crate::effects;
+use crate::metering;
+use crate::name_color;
+use crate::parameters;
+use crate::taper::Taper;
+use crate::theme;
+use crate::ClapInstrumentHandle;
+use dynamics_core::{GainComputer, GainMode};
+
+mod inline_rename;
+pub(crate) use inline_rename::{InlineRename, RenameEvent};
+
+mod buttons;
+mod dynamics;
+mod knob;
+mod panes;
+mod popups;
+mod waveform;
+
+pub(crate) use buttons::*;
+pub(crate) use dynamics::*;
+pub(crate) use knob::*;
+pub(crate) use panes::*;
+pub(crate) use popups::*;
+pub(crate) use waveform::*;
