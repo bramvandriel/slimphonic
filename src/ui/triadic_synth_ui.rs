@@ -19,7 +19,9 @@ use eframe::egui;
 use super::effects_ui::WAVEFORM_ICONS;
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
-use super::widgets::{control_choice_pill, control_pill_row, indexed_pills, PillLook};
+use super::widgets::{
+    control_choice_pill, control_pill_row, indexed_pills, label_and_right_knobs, PillLook,
+};
 use super::widgets::{
     daw_toggle_button, dialog_popup_with, draw_adsr_knob_cluster, knob_control_ui, labeled_knob,
     pan_knob_control_ui, pane_heading, pane_heading_width, percent_of_control, push_to_floor,
@@ -1388,19 +1390,16 @@ struct RowKnob<'a> {
 /// A row with its one word on the left and `knobs` right-aligned, in
 /// the order given (added right-to-left, so reversed on the way in).
 fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for knob in knobs.iter().rev() {
-                let id = egui::Id::new((salt, knob.tag));
-                let response = if knob.centered {
-                    pan_knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
-                } else {
-                    knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
-                };
-                response.on_hover_text(&knob.hover);
-            }
-        });
+    label_and_right_knobs(ui, label, None, |ui| {
+        for knob in knobs.iter().rev() {
+            let id = egui::Id::new((salt, knob.tag));
+            let response = if knob.centered {
+                pan_knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
+            } else {
+                knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
+            };
+            response.on_hover_text(&knob.hover);
+        }
     });
 }
 

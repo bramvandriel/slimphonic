@@ -1089,32 +1089,6 @@ pub(crate) fn pan_knob_ui(
     )
 }
 
-/// The largest of `L`/`M`/`S` that fits `available` points, falling back
-/// to `S`; a pure function so it's testable.
-#[allow(dead_code)] // groundwork for `adaptive_knob_ui` — see its own doc comment
-fn pick_knob_size(available: f32) -> KnobSize {
-    [KnobSize::L, KnobSize::M, KnobSize::S]
-        .into_iter()
-        .find(|s| s.px() <= available)
-        .unwrap_or(KnobSize::S)
-}
-
-/// `knob_ui` that picks its own size from the space available; no call
-/// site needs it yet (toolkit groundwork).
-#[allow(dead_code)]
-pub(crate) fn adaptive_knob_ui(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    default: f32,
-    format: KnobFormat,
-) -> egui::Response {
-    let size = pick_knob_size(ui.available_size().min_elem());
-    knob_ui(ui, id, value, min, max, size, default, format, None, None)
-}
-
 /// The clip-warning overlay's primary toggle rate; the on-screen rate
 /// is higher and irregular, see `vu_clip_flicker_on`.
 const VU_CLIP_FLICKER_HZ: f64 = 17.0;
@@ -1203,8 +1177,7 @@ fn paint_clip_flicker(ui: &mut egui::Ui, rect: egui::Rect, size: f32, id: egui::
 /// for the arc-geometry difference this makes; everything else (VU disc,
 /// clip flicker) is identical. Not wired to any real call site yet: the
 /// Mixer/Master Pan knob is still the plain disc-and-pointer style (a
-/// separate, not-yet-done pass) — groundwork ready for it, same as
-/// `adaptive_knob_ui` above.
+/// separate, not-yet-done pass) — groundwork ready for it.
 #[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vu_pan_knob_ui(
@@ -1847,16 +1820,30 @@ pub(crate) fn labeled_knob_control_sized(
     size: KnobSize,
     format: KnobFormat,
     width_factor: f32,
-) {
-    // `vertical_centered` centers within `available_rect_before_wrap`
-    // unless handed an explicit frame, and egui's placer then reports the
-    // whole frame as used, which inflated an unbounded pane to the full
-    // window. Reserve an explicit column first.
-    let desired = egui::vec2(size.px() * width_factor, ui.available_height());
+) -> egui::Response {
+    knob_column(ui, label, size.px() * width_factor, |ui| {
+        knob_control_ui(ui, egui::Id::new(salt), control, size, format)
+    })
+}
+
+/// A column `width` wide with `label` centred on top and `add` (a knob,
+/// and whatever goes under it) centred below; returns what `add` does.
+/// `vertical_centered` centres within `available_rect_before_wrap` unless
+/// handed an explicit frame, and egui's placer then reports the whole
+/// frame as used, which inflated an unbounded pane to the full window:
+/// this reserves an explicit column first.
+pub(crate) fn knob_column<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let desired = egui::vec2(width, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.label(label);
-        knob_control_ui(ui, egui::Id::new(salt), control, size, format);
-    });
+        add(ui)
+    })
+    .inner
 }
 
 /// A knob with its label to the left and the knob flush right, for
@@ -1869,17 +1856,34 @@ pub(crate) fn right_aligned_knob(
     size: KnobSize,
     format: KnobFormat,
 ) {
-    ui.horizontal(|ui| {
-        // An empty label reserves no space, so the knob doesn't shift.
-        if !label.is_empty() {
-            ui.label(label);
+    label_and_right_knobs(ui, label, None, |ui| {
+        let resp = knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+        if label.is_empty() {
+            resp.on_hover_text("Amount");
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let resp = knob_control_ui(ui, egui::Id::new(salt), control, size, format);
-            if label.is_empty() {
-                resp.on_hover_text("Amount");
+    });
+}
+
+/// The "label ... knobs" row the right-aligned knobs share: `label` on
+/// the left (`label_hover` on hover; an empty label reserves no space, so
+/// the knobs don't shift) and `add_knobs` flush right, drawn right to
+/// left. It takes the whole available width, so it belongs in a
+/// width-bounded pane (`StyleGuideAndTips.md` section 1); `label_knob_
+/// row` is the self-bounding single-knob form.
+pub(crate) fn label_and_right_knobs(
+    ui: &mut egui::Ui,
+    label: &str,
+    label_hover: Option<&str>,
+    add_knobs: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            let response = ui.label(label);
+            if let Some(hover) = label_hover {
+                response.on_hover_text(hover);
             }
-        });
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add_knobs);
     });
 }
 
@@ -1899,13 +1903,9 @@ pub(crate) fn warmth_knob(
     control: &effects::EffectControl,
     size: KnobSize,
 ) {
-    ui.horizontal(|ui| {
-        ui.label("warmth").on_hover_text(WARMTH_HELP);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let format = percent_of_control(control);
-            knob_control_ui(ui, egui::Id::new(salt), control, size, format)
-                .on_hover_text(WARMTH_HELP);
-        });
+    label_and_right_knobs(ui, "warmth", Some(WARMTH_HELP), |ui| {
+        let format = percent_of_control(control);
+        knob_control_ui(ui, egui::Id::new(salt), control, size, format).on_hover_text(WARMTH_HELP);
     });
 }
 
@@ -1920,16 +1920,11 @@ pub(crate) fn pan_right_aligned_knob(
     size: KnobSize,
     format: KnobFormat,
 ) {
-    ui.horizontal(|ui| {
-        if !label.is_empty() {
-            ui.label(label);
+    label_and_right_knobs(ui, label, None, |ui| {
+        let resp = pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+        if label.is_empty() {
+            resp.on_hover_text("Amount");
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let resp = pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
-            if label.is_empty() {
-                resp.on_hover_text("Amount");
-            }
-        });
     });
 }
 

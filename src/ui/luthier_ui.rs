@@ -995,9 +995,7 @@ fn knob_column(
     width: f32,
     cx: Ctx<'_>,
 ) {
-    let desired = egui::vec2(width, ui.available_height());
-    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
-        ui.label(knob.label);
+    super::widgets::knob_column(ui, knob.label, width, |ui| {
         let id = egui::Id::new((cx.salt, control.name.as_str()));
         let format = (knob.format)(control);
         if knob.centered {

@@ -16,7 +16,7 @@ use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{
-    control_pill_row, control_toggle_pill, indexed_pills, knob_control_ui,
+    control_pill_row, control_toggle_pill, indexed_pills, knob_column, knob_control_ui,
     labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PILL_SPACING,
     PILL_WIDTH,
 };
@@ -185,12 +185,7 @@ fn time_knob(
     division_control: &effects::EffectControl,
     is_synced: bool,
 ) {
-    let desired = egui::vec2(
-        KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR,
-        ui.available_height(),
-    );
-    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
-        ui.label(label);
+    knob_column(ui, label, KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR, |ui| {
         let id = egui::Id::new(salt);
         let value_text = if is_synced {
             // Stepped through the shared core (`knob_control_ui`): the knob

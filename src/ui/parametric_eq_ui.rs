@@ -18,7 +18,7 @@ use biquad::{FilterKind, FilterParams};
 
 use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::{
-    drag_axis_value, heat_color, knob_control_ui, knob_control_ui_in_range,
+    drag_axis_value, heat_color, knob_column, knob_control_ui, knob_control_ui_in_range,
     labeled_knob_control_sized, KnobFormat, KnobSize,
 };
 
@@ -1356,12 +1356,7 @@ fn labeled_column(
     width_factor: f32,
     knob: impl FnOnce(&mut egui::Ui) -> egui::Response,
 ) -> egui::Response {
-    let desired = egui::vec2(KnobSize::L.px() * width_factor, ui.available_height());
-    ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
-        ui.label(label);
-        knob(ui)
-    })
-    .inner
+    knob_column(ui, label, KnobSize::L.px() * width_factor, knob)
 }
 
 /// The selected band's control row: "Band N", a Type knob whose title
