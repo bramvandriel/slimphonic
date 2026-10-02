@@ -6,6 +6,45 @@ use super::*;
 // Dynamics transfer-curve graph + gain-reduction meter, shared by the
 // Gate/Compressor/Limiter panels; generic over `dynamics_core::GainComputer`.
 
+/// The frame an input-vs-output graph draws its curve over: the
+/// background on `rect`, then, over `plot` (where `range` spans both
+/// axes), a faint grid line each way at every value of `grid` and the
+/// unity diagonal, the baseline a transfer curve reads against.
+pub(crate) fn io_graph_frame(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    plot: egui::Rect,
+    range: std::ops::RangeInclusive<f32>,
+    grid: impl IntoIterator<Item = f32>,
+) {
+    let (lo, hi) = (*range.start(), *range.end());
+    let span = hi - lo;
+    let to_x = |v: f32| plot.left() + (v - lo) / span * plot.width();
+    let to_y = |v: f32| plot.bottom() - (v - lo) / span * plot.height();
+    let weak_text_color = ui.visuals().weak_text_color();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    let grid_stroke = egui::Stroke::new(1.0_f32, weak_text_color.gamma_multiply(0.25));
+    for v in grid {
+        let (x, y) = (to_x(v), to_y(v));
+        painter.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            grid_stroke,
+        );
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            grid_stroke,
+        );
+    }
+    painter.line_segment(
+        [
+            egui::pos2(to_x(lo), to_y(lo)),
+            egui::pos2(to_x(hi), to_y(hi)),
+        ],
+        egui::Stroke::new(1.0_f32, weak_text_color),
+    );
+}
+
 /// Which of [`transfer_curve_graph`]'s handles a press grabbed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferCurveHandle {
@@ -32,12 +71,8 @@ pub(crate) fn transfer_curve_graph(
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     // Owned colors up front: `drag_point_2d` needs `&mut ui`.
-    let bg_color = ui.visuals().extreme_bg_color;
-    let weak_text_color = ui.visuals().weak_text_color();
     let strong_text_color = ui.visuals().strong_text_color();
     let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    ui.painter().rect_filled(rect, 2.0, bg_color);
-
     let db_min = *db_range.start();
     let db_max = *db_range.end();
     let span = (db_max - db_min).max(1.0);
@@ -47,31 +82,10 @@ pub(crate) fn transfer_curve_graph(
 
     // Gridlines every 20dB; a dB axis never needs to adapt to tempo.
     const GRID_STEP_DB: f32 = 20.0;
-    let grid_color = weak_text_color.gamma_multiply(0.25);
-    let mut grid_db = (db_min / GRID_STEP_DB).ceil() * GRID_STEP_DB;
-    while grid_db <= db_max {
-        let x = to_x(grid_db);
-        let y = to_y(grid_db);
-        ui.painter().line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(1.0_f32, grid_color),
-        );
-        ui.painter().line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            egui::Stroke::new(1.0_f32, grid_color),
-        );
-        grid_db += GRID_STEP_DB;
-    }
-
-    // The unity diagonal — the baseline reference every researched
-    // dynamics-plugin transfer graph draws the real curve against.
-    ui.painter().line_segment(
-        [
-            egui::pos2(to_x(db_min), to_y(db_min)),
-            egui::pos2(to_x(db_max), to_y(db_max)),
-        ],
-        egui::Stroke::new(1.0_f32, weak_text_color),
-    );
+    let first_grid_db = (db_min / GRID_STEP_DB).ceil() * GRID_STEP_DB;
+    let grid = std::iter::successors(Some(first_grid_db), |db| Some(db + GRID_STEP_DB))
+        .take_while(|db| *db <= db_max);
+    io_graph_frame(ui, rect, rect, db_range.clone(), grid);
 
     // One segment per pixel column, recomputed every frame.
     let accent = theme::palette().active_note;

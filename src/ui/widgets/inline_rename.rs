@@ -28,6 +28,20 @@ impl<Id> Default for InlineRename<Id> {
     }
 }
 
+/// Selects all `char_count` characters of the `TextEdit` with widget id
+/// `id`, so typing replaces them.
+pub(crate) fn select_all_text(ctx: &egui::Context, id: egui::Id, char_count: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(char_count),
+            )));
+        egui::TextEdit::store_state(ctx, id, state);
+    }
+}
+
 /// What one frame of `InlineRename::show` came to.
 #[derive(Debug, PartialEq)]
 pub(crate) enum RenameEvent {
@@ -98,15 +112,7 @@ impl<Id: PartialEq> InlineRename<Id> {
         if self.needs_focus {
             response.request_focus();
             if self.select_all {
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(self.buffer.chars().count()),
-                        )));
-                    egui::TextEdit::store_state(ui.ctx(), response.id, state);
-                }
+                select_all_text(ui.ctx(), response.id, self.buffer.chars().count());
             }
             self.needs_focus = false;
         }

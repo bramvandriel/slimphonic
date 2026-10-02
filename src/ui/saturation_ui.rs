@@ -26,7 +26,7 @@ use super::panel_probe::{
     MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook, PANEL_ROW_GAP};
-use super::widgets::{db_format, PERCENT_FORMAT};
+use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
     titled_pane, KnobFormat, KnobSize, ParamCurve, PILL_SPACING,
@@ -193,39 +193,11 @@ fn saturation_curve_graph(
     rect: egui::Rect,
     c: &[effects::EffectControl],
 ) {
-    let weak_text_color = ui.visuals().weak_text_color();
     let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    ui.painter()
-        .rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-
     let plot = rect.shrink(PLOT_INSET);
     let to_x = |v: f32| plot.left() + (v + 1.0) * 0.5 * plot.width();
     let to_y = |v: f32| plot.bottom() - (v + 1.0) * 0.5 * plot.height();
-
-    for &g in &[-1.0, -0.5, 0.0, 0.5, 1.0] {
-        let stroke = egui::Stroke::new(1.0_f32, weak_text_color.gamma_multiply(0.25));
-        ui.painter().line_segment(
-            [
-                egui::pos2(to_x(g), plot.top()),
-                egui::pos2(to_x(g), plot.bottom()),
-            ],
-            stroke,
-        );
-        ui.painter().line_segment(
-            [
-                egui::pos2(plot.left(), to_y(g)),
-                egui::pos2(plot.right(), to_y(g)),
-            ],
-            stroke,
-        );
-    }
-    ui.painter().line_segment(
-        [
-            egui::pos2(to_x(-1.0), to_y(-1.0)),
-            egui::pos2(to_x(1.0), to_y(1.0)),
-        ],
-        egui::Stroke::new(1.0_f32, weak_text_color),
-    );
+    io_graph_frame(ui, rect, plot, -1.0..=1.0, [-1.0, -0.5, 0.0, 0.5, 1.0]);
 
     let character_index = get(c, "Character", 1.0).round() as i32;
     match custom_curve_controls(c) {

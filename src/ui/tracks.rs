@@ -1921,14 +1921,12 @@ impl SlimphonicApp {
             // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
             // right after opening read as a plain scroll.
             let size = egui::vec2(700.0, 560.0);
-            let mut builder = egui::ViewportBuilder::default()
+            let builder = egui::ViewportBuilder::default()
                 .with_title(format!("MIDI — {}", clip.name))
                 .with_inner_size(size)
                 .with_active(true);
             let placement_key = EditorWindow::PianoRoll(midi_id);
-            if let Some(pos) = window_placements.position_for(placement_key, viewport_id, size) {
-                builder = builder.with_position(pos);
-            }
+            let builder = window_placements.place(builder, placement_key, viewport_id, size);
 
             let mut close_requested = false;
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();

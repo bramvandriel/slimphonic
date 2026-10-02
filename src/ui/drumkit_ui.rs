@@ -464,6 +464,16 @@ pub(crate) fn draw_panel(
 /// with a centered letter, the same language as the pad grid; `selected`
 /// draws a brighter border.
 const CHOKE_GROUP_BUTTON_SIZE: f32 = 22.0;
+/// The outline of a selected pad or choke-group button, and of an
+/// unselected one.
+const SELECTED_OUTLINE: egui::Stroke = egui::Stroke {
+    width: 2.0,
+    color: egui::Color32::from_gray(220),
+};
+const UNSELECTED_OUTLINE: egui::Stroke = egui::Stroke {
+    width: 1.0,
+    color: egui::Color32::from_gray(20),
+};
 
 fn choke_group_button(
     ui: &mut egui::Ui,
@@ -476,9 +486,9 @@ fn choke_group_button(
         egui::Sense::click(),
     );
     let border = if selected {
-        egui::Stroke::new(2.0_f32, egui::Color32::from_gray(230))
+        SELECTED_OUTLINE
     } else {
-        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20))
+        UNSELECTED_OUTLINE
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, color);
@@ -939,9 +949,9 @@ fn draw_pad(
         // A thick bright "drop here" cue, distinct from the other states.
         egui::Stroke::new(3.0_f32, egui::Color32::WHITE)
     } else if is_selected {
-        egui::Stroke::new(2.0_f32, egui::Color32::from_gray(220))
+        SELECTED_OUTLINE
     } else {
-        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20))
+        UNSELECTED_OUTLINE
     };
 
     let pad_label = pad_grid_label(pad, names);

@@ -388,20 +388,13 @@ fn draw_toolbar(
     } = clip;
     ui.horizontal(|ui| {
         ui.label("Name");
-        let mut output = egui::TextEdit::singleline(name_edit)
+        let output = egui::TextEdit::singleline(name_edit)
             .desired_width(160.0)
             .show(ui);
         if *name_needs_focus {
             output.response.request_focus();
-            let end = name_edit.chars().count();
-            output
-                .state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(end),
-                )));
-            output.state.store(ui.ctx(), output.response.id);
+            let char_count = name_edit.chars().count();
+            crate::ui::select_all_text(ui.ctx(), output.response.id, char_count);
             *name_needs_focus = false;
         }
         // Live on every edit, final on focus loss. Only the final commit

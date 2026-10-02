@@ -231,6 +231,21 @@ impl WindowPlacements {
         }
     }
 
+    /// `builder` with `position_for`'s position, if it has one: how an
+    /// editor window's viewport builder gets placed.
+    pub(crate) fn place(
+        &mut self,
+        builder: egui::ViewportBuilder,
+        key: EditorWindow,
+        viewport: egui::ViewportId,
+        inner_size: egui::Vec2,
+    ) -> egui::ViewportBuilder {
+        match self.position_for(key, viewport, inner_size) {
+            Some(pos) => builder.with_position(pos),
+            None => builder,
+        }
+    }
+
     /// Reports `key`'s window's current outer position (`ViewportInfo::
     /// outer_rect.min`, read inside its viewport). Remembers it once the
     /// user has moved the window.

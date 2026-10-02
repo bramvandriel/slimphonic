@@ -1110,14 +1110,10 @@ fn draw_effect_editor_window(
     } else {
         [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let mut builder =
+    let builder =
         plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_inner_size(size);
     let placement_key = EditorWindow::Effect(slot.id);
-    if let Some(pos) =
-        window_placements.position_for(placement_key, viewport_id, egui::vec2(size[0], size[1]))
-    {
-        builder = builder.with_position(pos);
-    }
+    let builder = window_placements.place(builder, placement_key, viewport_id, size.into());
     let mut close_requested = false;
     let mut space_toggled = false;
     let mut recorder_action = None;
@@ -2625,13 +2621,7 @@ fn draw_instrument_window(
     // so an instrument swap's new viewport keeps the spot.
     let placement_key = EditorWindow::Instrument(track.id);
     if editor_visible_now {
-        if let Some(pos) = window_placements.position_for(
-            placement_key,
-            viewport_id,
-            egui::vec2(default_size[0], default_size[1]),
-        ) {
-            builder = builder.with_position(pos);
-        }
+        builder = window_placements.place(builder, placement_key, viewport_id, default_size.into());
     }
 
     // The editor window's own parameter undo, over the panel it

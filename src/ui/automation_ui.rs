@@ -104,14 +104,12 @@ impl SlimphonicApp {
             }
             let viewport_id = egui::ViewportId::from_hash_of(("automation_editor", clip.id));
             let size = egui::vec2(700.0, 320.0);
-            let mut builder = egui::ViewportBuilder::default()
+            let builder = egui::ViewportBuilder::default()
                 .with_title(format!("Automation — {}", clip.name))
                 .with_inner_size(size)
                 .with_active(true);
             let placement_key = EditorWindow::Automation(clip.id);
-            if let Some(pos) = window_placements.position_for(placement_key, viewport_id, size) {
-                builder = builder.with_position(pos);
-            }
+            let builder = window_placements.place(builder, placement_key, viewport_id, size);
             let mut close_requested = false;
             let target_name = target_names
                 .iter()
