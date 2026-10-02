@@ -43,6 +43,21 @@ pub(super) struct Vst3Parts {
     pub(super) controls: Vec<EffectControl>,
 }
 
+/// Releases the controller `load_vst3` got on a failure path. A separate
+/// controller object was `initialize`d by `load_vst3` itself, so the spec
+/// requires `terminate` before the release; a same-object one shares the
+/// component's, which the caller terminates.
+pub(super) unsafe fn cleanup_controller(controller: Option<*mut c_void>, is_separate: bool) {
+    let Some(controller) = controller else {
+        return;
+    };
+    if is_separate {
+        let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+        (controller_vtbl.terminate)(controller);
+    }
+    release(controller);
+}
+
 /// Loads `info`'s bundle for real (never unloaded), instantiates its
 /// class and brings it up through the spec's sequence (`initialize` ->
 /// `activateBus` -> `setActive` -> `setupProcessing` -> `setProcessing`),
@@ -183,9 +198,7 @@ pub(super) unsafe fn load_vst3(
     }
 
     let Some(processor_obj) = qi(component_obj, &IID_IAUDIO_PROCESSOR) else {
-        if let Some(c) = controller {
-            release(c);
-        }
+        cleanup_controller(controller, controller_is_separate_object);
         (component_vtbl.terminate)(component_obj);
         release(component_obj);
         release(host_app_ptr);
@@ -195,9 +208,7 @@ pub(super) unsafe fn load_vst3(
 
     if (processor_vtbl.can_process_sample_size)(processor_obj, SAMPLE_SIZE_32) != K_RESULT_TRUE {
         release(processor_obj);
-        if let Some(c) = controller {
-            release(c);
-        }
+        cleanup_controller(controller, controller_is_separate_object);
         (component_vtbl.terminate)(component_obj);
         release(component_obj);
         release(host_app_ptr);
@@ -230,9 +241,7 @@ pub(super) unsafe fn load_vst3(
     // One main stereo output bus: anything else is declined.
     if !has_out || out_info.channel_count != 2 {
         release(processor_obj);
-        if let Some(c) = controller {
-            release(c);
-        }
+        cleanup_controller(controller, controller_is_separate_object);
         (component_vtbl.terminate)(component_obj);
         release(component_obj);
         release(host_app_ptr);

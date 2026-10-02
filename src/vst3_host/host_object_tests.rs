@@ -317,6 +317,7 @@ struct FakeEditController {
     set_calls: RefCell<Vec<(u32, f64)>>,
     /// A `FakeInfoListener` handed out for `IID_IINFO_LISTENER`, or null.
     info_listener: *mut c_void,
+    terminate_calls: AtomicU32,
 }
 
 fn new_fake_edit_controller() -> *mut c_void {
@@ -329,6 +330,7 @@ fn new_fake_edit_controller_with_listener(info_listener: *mut c_void) -> *mut c_
         ref_count: AtomicU32::new(1),
         set_calls: RefCell::new(Vec::new()),
         info_listener,
+        terminate_calls: AtomicU32::new(0),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -370,7 +372,9 @@ unsafe extern "C" fn fec_release(this: *mut c_void) -> u32 {
 unsafe extern "C" fn fec_initialize(_this: *mut c_void, _ctx: *mut c_void) -> TResult {
     K_RESULT_OK
 }
-unsafe extern "C" fn fec_terminate(_this: *mut c_void) -> TResult {
+unsafe extern "C" fn fec_terminate(this: *mut c_void) -> TResult {
+    let s = &*(this as *mut FakeEditController);
+    s.terminate_calls.fetch_add(1, Ordering::Relaxed);
     K_RESULT_OK
 }
 unsafe extern "C" fn fec_set_component_state(_this: *mut c_void, _s: *mut c_void) -> TResult {
@@ -908,4 +912,21 @@ fn saved_state_decode_rejects_truncated_bytes() {
     // corrupt/truncated file must not panic or silently succeed.
     assert!(Vst3SavedState::decode(&full[..full.len() - 1]).is_none());
     assert!(Vst3SavedState::decode(&[]).is_none());
+}
+
+// ---- load_vst3's failure paths ---------------------------------------
+
+/// A separate controller `load_vst3` initialized is terminated before its
+/// release on a late load error; a same-object one is only released.
+#[test]
+fn a_failed_load_terminates_a_separate_controller() {
+    for (is_separate, terminated) in [(true, 1), (false, 0)] {
+        let controller = new_fake_edit_controller();
+        let fake = unsafe { &*(controller as *mut FakeEditController) };
+        fake.ref_count.fetch_add(1, Ordering::AcqRel); // kept alive to inspect
+        unsafe { super::load::cleanup_controller(Some(controller), is_separate) };
+        assert_eq!(fake.terminate_calls.load(Ordering::Relaxed), terminated);
+        assert_eq!(fake.ref_count.load(Ordering::Relaxed), 1, "released once");
+        unsafe { release(controller) };
+    }
 }
