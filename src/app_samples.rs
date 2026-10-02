@@ -560,7 +560,7 @@ impl SlimphonicApp {
                 bundled_id,
                 InstrumentKind::Sampler.label(),
                 &[],
-                &None,
+                None,
                 None,
                 true,
             );

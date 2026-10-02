@@ -107,6 +107,8 @@ impl SlimphonicApp {
     /// restore. `force_instrument_kind` stamps the track
     /// `TrackKind::Instrument`; `false` only for a Sample or Recording
     /// track's hidden Sampler, which must stay that track's own kind.
+    /// `sample` is the sample to load and the warnings its decode reports
+    /// into (non-finite samples played as silence).
     /// Never opens the editor (project open and undo must not pop one up);
     /// a user pick follows it with `open_editor_after_pick`. Returns
     /// whether the instrument loaded.
@@ -118,10 +120,10 @@ impl SlimphonicApp {
         plugin_id: &str,
         display_name: &str,
         params: &[(String, f32)],
-        sample_path: &Option<PathBuf>,
+        sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
         // A saved `clap.state` blob (project load): restores the whole
         // plugin (a synth's patch, the Drum Kit's pads) in place of
-        // `params`. Applied before `sample_path`, so the project's own
+        // `params`. Applied before `sample`, so the project's own
         // copy of a sample wins over any path inside the blob.
         saved_state: Option<&[u8]>,
         force_instrument_kind: bool,
@@ -157,8 +159,11 @@ impl SlimphonicApp {
                         }
                     }
                 }
-                if let Some(path) = sample_path {
-                    if let Ok(buffer) = audio::load_audio_file_resampled(path, sample_rate) {
+                let sample_path = sample.as_ref().map(|(path, _)| path.to_path_buf());
+                if let Some((path, warnings)) = sample {
+                    if let Ok(buffer) =
+                        audio::load_audio_file_resampled_reporting(path, sample_rate, warnings)
+                    {
                         if let Some(main) = main_thread(&mut instrument) {
                             main.load_sample(&buffer);
                         }
@@ -169,7 +174,7 @@ impl SlimphonicApp {
                     plugin_id: plugin_id.to_string(),
                     display_name: display_name.to_string(),
                     controls,
-                    sample_path: Mutex::new(sample_path.clone()),
+                    sample_path: Mutex::new(sample_path),
                 });
                 if let Some(track) = self.tracks.get_mut(idx) {
                     if track.reset_editor_for_new_instrument() {
@@ -521,7 +526,7 @@ impl SlimphonicApp {
                 sampler_id,
                 InstrumentKind::Sampler.label(),
                 &hidden_sampler_params(),
-                &None,
+                None,
                 None,
                 false,
             );
@@ -533,7 +538,7 @@ impl SlimphonicApp {
                 id,
                 kind.label(),
                 &[],
-                &None,
+                None,
                 None,
                 true,
             ) {
@@ -638,7 +643,7 @@ impl SlimphonicApp {
                 sampler_id,
                 InstrumentKind::Sampler.label(),
                 &hidden_sampler_params(),
-                &None,
+                None,
                 None,
                 false,
             );
@@ -654,7 +659,7 @@ impl SlimphonicApp {
             id,
             kind.label(),
             &[],
-            &None,
+            None,
             None,
             true,
         ) {
@@ -682,7 +687,7 @@ impl SlimphonicApp {
             plugin_id,
             display_name,
             &[],
-            &None,
+            None,
             None,
             true,
         ) {
@@ -710,7 +715,7 @@ impl SlimphonicApp {
             plugin_id,
             display_name,
             &[],
-            &None,
+            None,
             None,
             true,
         ) {

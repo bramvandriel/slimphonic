@@ -472,13 +472,15 @@ impl SlimphonicApp {
                         Some(SavedInstrumentState::Clap(bytes)) => Some(bytes.as_slice()),
                         _ => None,
                     };
+                    // Its first load already reported the sample's warnings.
+                    let mut ignored = crate::load_safety::LoadWarnings::default();
                     self.load_clap_instrument_onto_track(
                         idx,
                         &plugin_path,
                         &plugin_id,
                         &display_name,
                         &params,
-                        &sample_path,
+                        sample_path.as_deref().map(|p| (p, &mut ignored)),
                         bytes,
                         force_instrument_kind,
                     );

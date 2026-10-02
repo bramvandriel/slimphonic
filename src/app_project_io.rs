@@ -429,16 +429,23 @@ impl SlimphonicApp {
                     let params: Vec<(String, f32)> = params.into_iter().collect();
                     let sample_path_abs = sample_path.map(|rel| dir.join(rel));
                     let saved_state = load_clap_saved_state(&dir, state_path.as_deref());
+                    let mut sample_warnings = LoadWarnings::default();
                     self.load_clap_instrument_onto_track(
                         idx,
                         Path::new(&plugin_path),
                         &plugin_id,
                         &display_name,
                         &params,
-                        &sample_path_abs,
+                        sample_path_abs
+                            .as_deref()
+                            .map(|p| (p, &mut sample_warnings)),
                         saved_state.as_deref(),
                         !TrackKind::from_project_str(&td.kind).supports_sample_clips(),
                     );
+                    if let Some(path) = &sample_path_abs {
+                        let prefix = format!("track {}: {}", idx + 1, path.display());
+                        warnings.extend_from(sample_warnings, &prefix);
+                    }
                     if saved_state.is_some() {
                         self.report_unloaded_drum_pads(idx, &mut warnings);
                     }
@@ -1557,6 +1564,37 @@ mod clap_state_project_tests {
             assert_eq!(reopened.tracks.len(), 2);
             assert!(reopened.tracks.iter().all(|t| !t.show_editor));
             std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// A Sampler's sample with NaN in it plays as silence, and opening the
+    /// project says so, as loading it the first time did.
+    #[test]
+    fn non_finite_samples_in_a_sampler_sample_are_reported_on_open() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let wav = std::env::temp_dir().join(format!(
+                "slimphonic_test_nan_sample_{}.wav",
+                std::process::id()
+            ));
+            wav_writer::write_wav_f32(&wav, 2, 48_000, &[0.5, f32::NAN, 0.25, 0.0]).unwrap();
+            app.load_wav_as_sampler(idx, &wav);
+            assert!(app
+                .status_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("invalid"));
+
+            let dir = empty_dir("nan_sample");
+            let reopened = save_and_reopen(&mut app, &dir);
+            let msg = reopened.status_message.as_deref().unwrap_or_default();
+            assert!(
+                msg.contains("track 1") && msg.contains("1 invalid (NaN or infinite) samples"),
+                "got: {msg:?}"
+            );
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_file(&wav).ok();
         });
     }
 
