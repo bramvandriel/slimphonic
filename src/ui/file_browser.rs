@@ -130,6 +130,29 @@ pub(crate) fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
     }
 }
 
+/// A Browser row drawn by `add`, with the selected-row fill behind it
+/// while `selected` (`selected_row_fill`'s `active` look while the
+/// Browser has the keyboard). The fill is painted under the row,
+/// through a placeholder shape, since the row's rect is only known once
+/// it's drawn.
+fn selectable_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    active: bool,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let response = add(ui);
+    if selected {
+        let fill = selected_row_fill(ui, active);
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, fill),
+        );
+    }
+    response
+}
+
 /// A query only filters from this many characters: a single character
 /// matches too broadly and made the first keystroke feel laggy.
 const MIN_SEARCH_CHARS: usize = 2;
@@ -843,21 +866,11 @@ pub(crate) fn draw_file_picker(
                 let name = shown.unwrap_or_default().to_string_lossy().to_string();
                 let is_selected =
                     pick_on_double_click && selected.as_deref() == Some(file.as_path());
-                let bg_idx = ui.painter().add(egui::Shape::Noop);
-                let response =
-                    truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click());
+                let response = selectable_row(ui, is_selected, true, |ui| {
+                    truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click())
+                });
                 if is_selected && keyboard_moved {
                     response.scroll_to_me(None);
-                }
-                if is_selected {
-                    ui.painter().set(
-                        bg_idx,
-                        egui::Shape::rect_filled(
-                            response.rect.expand(1.0),
-                            2.0,
-                            selected_row_fill(ui, true),
-                        ),
-                    );
                 }
                 if pick_on_double_click {
                     match list_click(ui, egui::Id::new(("file_picker", file)), &response) {
@@ -1189,23 +1202,14 @@ fn plugin_row_ui(
     } else {
         "🔌"
     };
-    let bg_idx = ui.painter().add(egui::Shape::Noop);
-    let response = truncating_label(
-        ui,
-        format!("{icon} {}", plugin.name()),
-        egui::Sense::click_and_drag(),
-    )
-    .on_hover_text(plugin.hover_text());
-    if selected {
-        ui.painter().set(
-            bg_idx,
-            egui::Shape::rect_filled(
-                response.rect.expand(1.0),
-                2.0,
-                selected_row_fill(ui, active),
-            ),
-        );
-    }
+    let response = selectable_row(ui, selected, active, |ui| {
+        truncating_label(
+            ui,
+            format!("{icon} {}", plugin.name()),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text(plugin.hover_text())
+    });
     if response.drag_started() {
         *dragging = Some(DragPayload::Plugin(plugin.clone()));
     }
@@ -1383,24 +1387,9 @@ impl SlimphonicApp {
                 ui.add_space(indent);
                 let arrow = if is_expanded { "▼" } else { "▶" };
                 let label = format!("{arrow} 📁 {name}");
-                let bg_idx = ui.painter().add(egui::Shape::Noop);
-                let response = ui
-                    .add(
-                        egui::Label::new(label)
-                            .sense(egui::Sense::click())
-                            .truncate(),
-                    )
-                    .on_hover_text(&name);
-                if is_selected {
-                    ui.painter().set(
-                        bg_idx,
-                        egui::Shape::rect_filled(
-                            response.rect.expand(1.0),
-                            2.0,
-                            selected_row_fill(ui, active),
-                        ),
-                    );
-                }
+                let response = selectable_row(ui, is_selected, active, |ui| {
+                    truncating_label(ui, label, egui::Sense::click()).on_hover_text(&name)
+                });
                 if response.clicked() {
                     self.browser_selection.sample = Some(child.clone());
                     if is_expanded {
@@ -1481,18 +1470,11 @@ impl SlimphonicApp {
                 .to_string();
             let label = format!("🎵 {display}");
             let is_selected = self.browser_selection.sample.as_deref() == Some(wav);
-            let bg_idx = ui.painter().add(egui::Shape::Noop);
-            let response = truncating_label(ui, &label, egui::Sense::click_and_drag())
-                .on_hover_text(hover_text);
+            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                truncating_label(ui, &label, egui::Sense::click_and_drag())
+                    .on_hover_text(hover_text)
+            });
             if is_selected {
-                ui.painter().set(
-                    bg_idx,
-                    egui::Shape::rect_filled(
-                        response.rect.expand(1.0),
-                        2.0,
-                        selected_row_fill(ui, self.browser_active),
-                    ),
-                );
                 // Keyboard Up/Down pulls the new selection into view, only
                 // if it isn't already; see `draw_sample_tree_node`.
                 if scroll_to_selection {
@@ -1760,24 +1742,9 @@ impl SlimphonicApp {
                         .to_string();
                     let label = format!("📁 {name}");
                     let is_selected = selected_dir == Some(dir.as_path());
-                    let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = ui
-                        .add(
-                            egui::Label::new(label)
-                                .sense(egui::Sense::click())
-                                .truncate(),
-                        )
-                        .on_hover_text(name);
-                    if is_selected {
-                        ui.painter().set(
-                            bg_idx,
-                            egui::Shape::rect_filled(
-                                response.rect.expand(1.0),
-                                2.0,
-                                selected_row_fill(ui, self.browser_active),
-                            ),
-                        );
-                    }
+                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                        truncating_label(ui, label, egui::Sense::click()).on_hover_text(name)
+                    });
                     if response.clicked() {
                         self.plugin_browser.current_dir = dir.clone();
                         *select_dir = Some(dir.clone());
@@ -1839,24 +1806,9 @@ impl SlimphonicApp {
                         .to_string();
                     let label = format!("📁 {name}");
                     let is_selected = selected == Some(dir.as_path());
-                    let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = ui
-                        .add(
-                            egui::Label::new(label)
-                                .sense(egui::Sense::click())
-                                .truncate(),
-                        )
-                        .on_hover_text(name);
-                    if is_selected {
-                        ui.painter().set(
-                            bg_idx,
-                            egui::Shape::rect_filled(
-                                response.rect.expand(1.0),
-                                2.0,
-                                selected_row_fill(ui, self.browser_active),
-                            ),
-                        );
-                    }
+                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                        truncating_label(ui, label, egui::Sense::click()).on_hover_text(name)
+                    });
                     if response.clicked() {
                         self.midi_browser.current_dir = dir.clone();
                         *select = Some(dir.clone());
@@ -1874,26 +1826,11 @@ impl SlimphonicApp {
                         .to_string();
                     let label = format!("🎼 {name}");
                     let is_selected = selected == Some(file.as_path());
-                    let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = ui
-                        .add(
-                            egui::Label::new(label)
-                                .sense(egui::Sense::click())
-                                .truncate(),
-                        )
-                        .on_hover_text(
+                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                        truncating_label(ui, label, egui::Sense::click()).on_hover_text(
                             "Click to import into the MIDI library and open its piano roll",
-                        );
-                    if is_selected {
-                        ui.painter().set(
-                            bg_idx,
-                            egui::Shape::rect_filled(
-                                response.rect.expand(1.0),
-                                2.0,
-                                selected_row_fill(ui, self.browser_active),
-                            ),
-                        );
-                    }
+                        )
+                    });
                     if response.clicked() {
                         *select = Some(file.clone());
                         if let Err(e) = self.import_midi_file(file) {
@@ -2227,12 +2164,10 @@ impl SlimphonicApp {
                     ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
                     let is_selected = self.browser_selection.midi_clip == Some(midi_id);
-                    let bg_idx = ui.painter().add(egui::Shape::Noop);
-                    let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                        .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.");
-                    if is_selected {
-                        ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
-                    }
+                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                        truncating_label(ui, &name, egui::Sense::click_and_drag())
+                            .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.")
+                    });
 
                     if response.drag_started() {
                         self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
@@ -2354,12 +2289,10 @@ impl SlimphonicApp {
                 ui.painter().rect_filled(dot_rect, 2.0, dot_color);
 
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
-                let bg_idx = ui.painter().add(egui::Shape::Noop);
-                let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                    .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.");
-                if is_selected {
-                    ui.painter().set(bg_idx, egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, selected_row_fill(ui, self.browser_active)));
-                }
+                let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                    truncating_label(ui, &name, egui::Sense::click_and_drag())
+                        .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.")
+                });
 
                 if response.drag_started() {
                     self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
