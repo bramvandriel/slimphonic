@@ -216,8 +216,10 @@ impl LoopRegion {
     const MIN_PERIOD: f32 = 1.0 / 64.0;
 
     /// `None` without an end marker; a start past `end` is pulled back.
+    /// `None` too where `MIN_PERIOD` isn't representable (an infinite end,
+    /// or one so far out that `end - MIN_PERIOD` rounds back to `end`).
     pub(crate) fn new(start: f32, end: f32) -> Option<Self> {
-        if end.is_nan() || end <= 0.0 {
+        if !end.is_finite() || end <= 0.0 {
             return None;
         }
         let end = end.max(Self::MIN_PERIOD);
@@ -226,7 +228,8 @@ impl LoopRegion {
         } else {
             start.clamp(0.0, end - Self::MIN_PERIOD)
         };
-        Some(Self { start, end })
+        let region = Self { start, end };
+        (region.period() > 0.0).then_some(region)
     }
 
     fn period(&self) -> f32 {
@@ -510,6 +513,22 @@ mod loop_tests {
     /// (pitch, offset) of every expanded note, for compact asserts.
     fn onsets(notes: &[ExpandedNote]) -> Vec<(u8, f32)> {
         notes.iter().map(|n| (n.note, n.offset)).collect()
+    }
+
+    /// A start at an end so far out that `end - MIN_PERIOD` rounds back
+    /// to `end` (a crafted file) gave a zero period, which
+    /// `content_segments` tiled forever; it, and an infinite end, is no
+    /// loop.
+    #[test]
+    fn an_unrepresentably_short_loop_is_no_loop() {
+        let far = 2f32.powi(20);
+        assert_eq!(region(far, far), None);
+        assert_eq!(region(0.0, f32::INFINITY), None);
+        assert!(region(0.0, far).is_some());
+        assert!(
+            region(1024.0, 1024.0).is_some(),
+            "pulled back, still a loop"
+        );
     }
 
     #[test]
