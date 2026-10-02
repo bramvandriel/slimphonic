@@ -10,11 +10,9 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use crate::app_midi::make_unique_name;
+use crate::audio_input::{self, InputCapture, InputChannels, InputPick, InputSource};
 #[cfg(test)]
-use crate::audio_input::InputSourceKind;
-use crate::audio_input::{
-    self, AudioInputBackend, InputCapture, InputChannels, InputPick, InputSource,
-};
+use crate::audio_input::{AudioInputBackend, InputSourceKind};
 use crate::take_writer::{self, TakeWriter};
 use crate::{ArmState, AudioInputBinding, SampleClipInstance, SlimphonicApp, TrackKind};
 
@@ -46,12 +44,6 @@ pub(crate) struct SyncingTake {
 /// The status-bar text for a take that a failed write ended.
 fn take_error_message(track_name: &str, error: &str) -> String {
     format!("Recording on {track_name} stopped: {error}. The audio recorded until then is kept.")
-}
-
-/// Only backend today; a Windows one would plug in here (`plans/
-/// 20260919.AudioInput.md`'s "Windows alternative" -- not built).
-fn backend() -> audio_input::PulseInputBackend {
-    audio_input::PulseInputBackend::new()
 }
 
 /// One in-flight `AudioInputBackend::open` call.
@@ -118,10 +110,11 @@ impl SlimphonicApp {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        let backend = self.input_backend.clone();
         let spawned = std::thread::Builder::new()
             .name("audio-input-list".to_string())
             .spawn(move || {
-                let _ = tx.send(backend().list_sources());
+                let _ = tx.send(backend.list_sources());
             });
         if spawned.is_ok() {
             self.input_sources_rx = Some(rx);
@@ -238,7 +231,7 @@ impl SlimphonicApp {
             source_channels: source.channels,
             channels,
         };
-        let output_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        let output_rate = self.input_rate();
         self.status_message = Some(format!("Connecting to {}…", source.display_name));
 
         if let Some(track) = self.tracks.get_mut(track_idx) {
@@ -278,16 +271,63 @@ impl SlimphonicApp {
             source_channels: binding.source_channels,
             channels: binding.channels,
         };
-        let output_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        let output_rate = self.input_rate();
         self.spawn_connect(track_id, pick, output_rate);
+    }
+
+    /// The rate inputs are opened at: the engine's, so monitoring and
+    /// takes run at the song's rate.
+    fn input_rate(&self) -> u32 {
+        self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100)
+    }
+
+    /// Reconnects every input whose capture runs at another rate than the
+    /// engine now does (a sample-rate change, a stream rebuilt at another
+    /// rate, a connect that landed after one): such a capture would
+    /// monitor at the wrong speed and record takes with a wrong header.
+    /// A take on it finishes first, at its own rate. Called once per
+    /// frame from `update_recording`; a track whose connect is still in
+    /// flight waits for it.
+    fn reconcile_input_rates(&mut self) {
+        let rate = self.input_rate();
+        let stale: Vec<usize> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.audio_input.is_some()
+                    && t.track
+                        .input_capture()
+                        .is_some_and(|c| c.sample_rate() != rate)
+                    && !self
+                        .pending_input_connects
+                        .iter()
+                        .any(|p| p.track_id == t.id)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for &idx in &stale {
+            let track_id = self.tracks[idx].id;
+            self.finish_take(track_id);
+            self.tracks[idx].track.set_input(None);
+            self.reconnect_track_input(idx);
+        }
+        self.status_message = Some(format!(
+            "Reconnecting {} input(s) at {rate} Hz…",
+            stale.len()
+        ));
     }
 
     fn spawn_connect(&mut self, track_id: u64, pick: InputPick, output_rate: u32) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let backend = self.input_backend.clone();
         let spawned = std::thread::Builder::new()
             .name("audio-input-connect".to_string())
             .spawn(move || {
-                let _ = tx.send(backend().open(&pick, output_rate));
+                let _ = tx.send(backend.open(&pick, output_rate));
             });
         match spawned {
             Ok(_) => self
@@ -402,6 +442,7 @@ impl SlimphonicApp {
     /// runs on the capture clock, not the song's -- it never stops on a
     /// song loop and may outgrow the song (`plans/20260919.AudioInput.md`).
     pub(crate) fn update_recording(&mut self) {
+        self.reconcile_input_rates();
         let playing = self.playing;
         let recording_button = self.recording;
 
@@ -470,7 +511,7 @@ impl SlimphonicApp {
     }
 
     fn start_take(&mut self, track_idx: usize) {
-        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
+        let engine_rate = self.input_rate();
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
@@ -478,6 +519,10 @@ impl SlimphonicApp {
             self.status_message = Some(format!("{}: no input connected yet", track.name));
             return;
         };
+        // The capture's own rate, not the engine's: the file holds what the
+        // capture delivers. The two only differ until
+        // `reconcile_input_rates` has reconnected it.
+        let sample_rate = capture.sample_rate().max(1);
         let Some(channels) = track.audio_input.as_ref().map(|b| b.channels.count()) else {
             return;
         };
@@ -490,7 +535,10 @@ impl SlimphonicApp {
             .audio
             .as_ref()
             .and_then(|a| a.buffer_size_frames)
-            .unwrap_or(0);
+            .unwrap_or(0) as u64
+            * sample_rate as u64
+            / engine_rate.max(1) as u64;
+        let output_latency = output_latency.min(u32::MAX as u64) as u32;
         let latency = capture.latency_frames().saturating_add(output_latency);
         let (start_beat, trim_start_beats) = take_writer::take_start_placement(
             self.playhead_beats,
@@ -926,6 +974,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod take_tests {
     use super::*;
+    use crate::lock::LockIgnorePoison;
     use crate::take_writer::tests::{wait_for, ScriptedSink};
     use eframe::egui;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -937,14 +986,41 @@ pub(crate) mod take_tests {
         pub(crate) take: rt_handoff::SpscRing,
         pub(crate) recording: AtomicBool,
         pub(crate) alive: AtomicBool,
+        pub(crate) rate: u32,
     }
     impl FakeCapture {
+        /// At 44.1 kHz, the rate an app without an audio engine opens
+        /// inputs at, so it isn't reconnected.
         pub(crate) fn new() -> Arc<Self> {
+            Self::with_rate(44_100)
+        }
+        pub(crate) fn with_rate(rate: u32) -> Arc<Self> {
             Arc::new(Self {
                 take: rt_handoff::SpscRing::new(1 << 16),
                 recording: AtomicBool::new(false),
                 alive: AtomicBool::new(true),
+                rate,
             })
+        }
+    }
+
+    /// Opens a `FakeCapture` at whatever rate it's asked for, and
+    /// remembers each rate.
+    #[derive(Default)]
+    pub(crate) struct FakeBackend {
+        pub(crate) opened_at: Mutex<Vec<u32>>,
+    }
+    impl AudioInputBackend for FakeBackend {
+        fn list_sources(&self) -> Vec<InputSource> {
+            Vec::new()
+        }
+        fn open(
+            &self,
+            _pick: &InputPick,
+            output_rate: u32,
+        ) -> Result<Arc<dyn InputCapture>, String> {
+            self.opened_at.lock_ignore_poison().push(output_rate);
+            Ok(FakeCapture::with_rate(output_rate))
         }
     }
     impl InputCapture for FakeCapture {
@@ -965,6 +1041,9 @@ pub(crate) mod take_tests {
         }
         fn latency_frames(&self) -> u32 {
             0
+        }
+        fn sample_rate(&self) -> u32 {
+            self.rate
         }
         fn underruns(&self) -> u32 {
             0
@@ -1102,6 +1181,110 @@ pub(crate) mod take_tests {
         assert!(wait_for(|| writer.is_finished()));
         app.update_recording();
         assert!(app.syncing_takes.is_empty());
+    }
+
+    /// Runs `update_recording` and `poll_pending_input_connects` until
+    /// `done` holds (at most 5 s).
+    fn update_until(app: &mut SlimphonicApp, done: impl Fn(&SlimphonicApp) -> bool) {
+        for _ in 0..2500 {
+            app.poll_pending_input_connects();
+            app.update_recording();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("never got there");
+    }
+
+    fn capture_rate(app: &SlimphonicApp, idx: usize) -> Option<u32> {
+        app.tracks[idx]
+            .track
+            .input_capture()
+            .map(|c| c.sample_rate())
+    }
+
+    /// After a sample-rate change, an input still capturing at the old
+    /// rate is reconnected at the new one, once; a take running on it
+    /// finishes first and is placed at the rate it was recorded at.
+    #[test]
+    fn an_input_at_another_rate_is_reconnected_at_the_engine_rate() {
+        let (mut app, idx) = app_with_armed_track("rate");
+        let backend = Arc::new(FakeBackend::default());
+        app.input_backend = backend.clone();
+        // Captured at 48 kHz; the engine (none here) runs at 44.1 kHz.
+        let old = FakeCapture::with_rate(48_000);
+        app.tracks[idx].track.set_input(Some(old.clone()));
+        old.take.push(&[0.5; 4800]);
+        let sink = ScriptedSink {
+            written: Arc::new(Mutex::new(Vec::new())),
+            capacity: usize::MAX,
+            sync_gate: None,
+        };
+        insert_take(&mut app, idx, old.clone(), sink);
+        let writer = app.active_takes.values().next().unwrap().writer.clone();
+        assert!(wait_for(|| writer.frames_written() == 4800));
+        app.playing = true;
+
+        // Still playing and armed, so a fresh take may start on the new
+        // capture once it lands; that's fine.
+        update_until(&mut app, |app| {
+            !app.tracks[idx].sample_instances.is_empty() && capture_rate(app, idx) == Some(44_100)
+        });
+        assert!(
+            !old.recording.load(Ordering::Relaxed),
+            "the old take stopped"
+        );
+        assert_eq!(*backend.opened_at.lock_ignore_poison(), vec![44_100]);
+        let placed = &app.tracks[idx].sample_instances;
+        assert_eq!(placed.len(), 1, "the take on the old capture is placed");
+        // 4800 frames at the rate it was captured at: 0.1 s.
+        let expected = take_writer::frames_to_beats(4800, 48_000, app.tempo_bpm);
+        assert!((pinned_length(&placed[0]) - expected).abs() < 1e-4);
+
+        // Settled: no reconnect loop.
+        for _ in 0..5 {
+            app.poll_pending_input_connects();
+            app.update_recording();
+        }
+        assert_eq!(backend.opened_at.lock_ignore_poison().len(), 1);
+        let fresh: Vec<_> = app
+            .active_takes
+            .values()
+            .map(|t| t.writer.path().to_path_buf())
+            .collect();
+        app.finish_takes_for_exit();
+        for path in fresh {
+            let _ = std::fs::remove_file(path);
+        }
+        for instance in &app.tracks[idx].sample_instances {
+            if let Some(clip) = app
+                .sample_library
+                .iter()
+                .find(|c| c.id == instance.sample_id)
+            {
+                let _ = std::fs::remove_file(&clip.path);
+            }
+        }
+    }
+
+    /// A take's WAV header carries the rate its capture delivers.
+    #[test]
+    fn a_take_header_uses_the_capture_rate() {
+        let (mut app, idx) = app_with_armed_track("header");
+        let capture = FakeCapture::with_rate(96_000);
+        app.tracks[idx].track.set_input(Some(capture.clone()));
+        app.start_take(idx);
+        let take = app.active_takes.values().next().expect("the take started");
+        assert_eq!(take.sample_rate, 96_000);
+        let path = take.writer.path().to_path_buf();
+        app.finish_takes_for_exit();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            96_000
+        );
     }
 
     /// Audio left in the take ring from before (a block in flight when

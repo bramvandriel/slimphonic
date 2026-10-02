@@ -459,6 +459,9 @@ pub(crate) mod tests {
         fn clear_take(&self) {
             self.remaining.lock_ignore_poison().clear();
         }
+        fn sample_rate(&self) -> u32 {
+            8_000
+        }
         fn set_recording(&self, _recording: bool) {}
         fn peak(&self) -> f32 {
             0.0

@@ -1041,6 +1041,8 @@ struct SlimphonicApp {
     /// (`app_inputs::poll_pending_input_connects`) so the actual Pulse
     /// connect never happens on the GUI thread.
     pending_input_connects: Vec<app_inputs::PendingInputConnect>,
+    /// Where inputs are listed and opened: libpulse, or a fake in tests.
+    input_backend: Arc<dyn audio_input::AudioInputBackend>,
     /// The input dialog's source list, refreshed on a worker
     /// (`app_inputs::refresh_input_sources`); empty until the first
     /// refresh lands.
@@ -1266,6 +1268,7 @@ impl SlimphonicApp {
                 .collect(),
             sample_library_manager: None,
             pending_input_connects: Vec::new(),
+            input_backend: Arc::new(audio_input::PulseInputBackend::new()),
             input_sources: Vec::new(),
             input_sources_rx: None,
             pending_feedback_confirm: None,

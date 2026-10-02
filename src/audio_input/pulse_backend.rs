@@ -338,6 +338,9 @@ pub struct PulseInputCapture {
 /// thread is still inside a blocking read.
 struct CaptureShared {
     pick: InputChannels,
+    /// The record stream's rate (Pulse resamples to it if the source
+    /// runs at another).
+    sample_rate: u32,
     monitor: rt_handoff::SpscRing,
     take: rt_handoff::SpscRing,
     peak: AtomicF32,
@@ -353,6 +356,7 @@ impl CaptureShared {
         let rate = output_rate.max(1) as usize;
         Self {
             pick,
+            sample_rate: output_rate.max(1),
             monitor: rt_handoff::SpscRing::new(rate * MONITOR_RING_SECONDS * 2),
             take: rt_handoff::SpscRing::new(rate * TAKE_RING_SECONDS * pick.count() as usize),
             peak: AtomicF32::new(0.0),
@@ -401,6 +405,10 @@ impl InputCapture for PulseInputCapture {
 
     fn latency_frames(&self) -> u32 {
         self.shared.latency_frames.load(Ordering::Relaxed)
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.shared.sample_rate
     }
 
     fn underruns(&self) -> u32 {

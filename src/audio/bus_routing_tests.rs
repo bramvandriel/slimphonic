@@ -843,6 +843,9 @@ impl crate::audio_input::InputCapture for ToneCapture {
         0
     }
     fn clear_take(&self) {}
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
     fn set_recording(&self, _recording: bool) {}
     fn peak(&self) -> f32 {
         self.level

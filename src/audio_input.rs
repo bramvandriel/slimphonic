@@ -175,9 +175,13 @@ pub trait InputCapture: Send + Sync {
     /// Instantaneous input peak (0..~a few, unclamped) for the input
     /// knob's VU disc.
     fn peak(&self) -> f32;
-    /// Capture + output latency, in output-device frames, for take
-    /// placement math.
+    /// Capture latency, in frames at `sample_rate`, for take placement
+    /// math.
     fn latency_frames(&self) -> u32;
+    /// The rate this capture delivers, fixed when it was opened: a take's
+    /// WAV header and length use it, and a capture at another rate than
+    /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).
+    fn sample_rate(&self) -> u32;
     /// Ring overruns (producer outran a consumer) since connection.
     fn underruns(&self) -> u32;
     /// Whether the capture thread is still alive (a vanished device, a
@@ -188,7 +192,7 @@ pub trait InputCapture: Send + Sync {
 /// Discovers sources and opens a capture; the seam a Windows backend
 /// (`plans/20260919.AudioInput.md`'s "Windows alternative") would
 /// implement instead of `PulseInputBackend`.
-pub trait AudioInputBackend: Send {
+pub trait AudioInputBackend: Send + Sync {
     fn list_sources(&self) -> Vec<InputSource>;
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String>;
 }
