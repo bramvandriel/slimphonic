@@ -492,7 +492,7 @@ mod tests {
             "slimphonic_preview_{name}_{}.wav",
             std::process::id()
         ));
-        audio::write_wav_stereo_f32(&path, 44_100, &vec![0.0; frames * 2]).unwrap();
+        wav_writer::write_wav_f32(&path, 2, 44_100, &vec![0.0; frames * 2]).unwrap();
         path
     }
 

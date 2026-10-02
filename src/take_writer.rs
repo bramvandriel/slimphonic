@@ -1,14 +1,11 @@
 //! The take writer: turns a Recording track's bound input into a real
 //! WAV file in the project's `samples/` folder while it's live, then
 //! `app_inputs::update_recording` registers the finished file through
-//! `find_or_create_sample_clip` like any other dropped sample. The
-//! crash-safe WAV-writing shape (`WavFile`, periodic header flush so a
-//! crash mid-take leaves a playable file) is copied from `plugins/
-//! slimphonic_recorder`'s own writer -- not reused or loaded, since this
-//! is a plain GUI-side file, not a hosted plugin.
+//! `find_or_create_sample_clip` like any other dropped sample. It writes
+//! through `wav_writer::WavFile` (periodic header flush, so a crash
+//! mid-take leaves a playable file), the writer the Recorder plugin uses
+//! too.
 
-use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,10 +13,8 @@ use std::sync::{Arc, Mutex};
 use crate::audio_input::InputCapture;
 use crate::lock::LockIgnorePoison;
 use crate::waveform_overview::{self, OverviewFoldState, WaveformOverview};
+use wav_writer::WavFile;
 
-const WAV_HEADER_LEN: u64 = 44;
-const WAV_BITS_PER_SAMPLE: u16 = 32;
-const WAV_FORMAT_IEEE_FLOAT: u16 = 3;
 /// Short enough that a crash loses at most this much of a take's tail;
 /// long enough not to be a disk-write hot path.
 const HEADER_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -28,87 +23,6 @@ const HEADER_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_sec
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 /// One poll's worth of samples, in the take's own channel count.
 const POLL_CHUNK_FRAMES: usize = 2048;
-
-/// A plain float32 WAV file, header rewritten on each flush so an
-/// unclean shutdown mid-take still leaves a playable file up to the last
-/// flush -- see `WavFile::flush_header`.
-struct WavFile {
-    file: File,
-    channels: u16,
-    sample_rate: u32,
-    frames_written: u64,
-}
-
-impl WavFile {
-    fn create(path: &Path, channels: u16, sample_rate: u32) -> std::io::Result<Self> {
-        let mut file = File::create(path)?;
-        Self::write_header(&mut file, channels, sample_rate, 0)?;
-        Ok(Self {
-            file,
-            channels,
-            sample_rate,
-            frames_written: 0,
-        })
-    }
-
-    fn write_header(
-        file: &mut File,
-        channels: u16,
-        sample_rate: u32,
-        frames: u64,
-    ) -> std::io::Result<()> {
-        let block_align: u16 = channels * (WAV_BITS_PER_SAMPLE / 8);
-        let byte_rate: u32 = sample_rate * block_align as u32;
-        let data_size = frames.saturating_mul(block_align as u64);
-        let riff_size = (36u64 + data_size).min(u32::MAX as u64) as u32;
-        let data_size = data_size.min(u32::MAX as u64) as u32;
-
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(b"RIFF")?;
-        file.write_all(&riff_size.to_le_bytes())?;
-        file.write_all(b"WAVE")?;
-        file.write_all(b"fmt ")?;
-        file.write_all(&16u32.to_le_bytes())?;
-        file.write_all(&WAV_FORMAT_IEEE_FLOAT.to_le_bytes())?;
-        file.write_all(&channels.to_le_bytes())?;
-        file.write_all(&sample_rate.to_le_bytes())?;
-        file.write_all(&byte_rate.to_le_bytes())?;
-        file.write_all(&block_align.to_le_bytes())?;
-        file.write_all(&WAV_BITS_PER_SAMPLE.to_le_bytes())?;
-        file.write_all(b"data")?;
-        file.write_all(&data_size.to_le_bytes())?;
-        debug_assert_eq!(file.stream_position().unwrap(), WAV_HEADER_LEN);
-        Ok(())
-    }
-
-    fn append_samples(&mut self, samples: &[f32], scratch: &mut Vec<u8>) -> std::io::Result<()> {
-        scratch.clear();
-        scratch.reserve(samples.len() * 4);
-        for &s in samples {
-            scratch.extend_from_slice(&s.to_le_bytes());
-        }
-        self.file.seek(SeekFrom::End(0))?;
-        self.file.write_all(scratch)?;
-        self.frames_written += samples.len() as u64 / self.channels.max(1) as u64;
-        Ok(())
-    }
-
-    fn flush_header(&mut self) -> std::io::Result<()> {
-        Self::write_header(
-            &mut self.file,
-            self.channels,
-            self.sample_rate,
-            self.frames_written,
-        )?;
-        self.file.seek(SeekFrom::End(0))?;
-        Ok(())
-    }
-
-    fn finalize(mut self) {
-        let _ = self.flush_header();
-        let _ = self.file.sync_all();
-    }
-}
 
 /// A running take: owns the writer thread, shares `frames_written` with
 /// the GUI thread (for the growing placeholder clip) through a plain
@@ -227,7 +141,7 @@ fn run_writer(
     let mut bytes_scratch = Vec::new();
     let mut since_flush = std::time::Instant::now();
     let overview_channels = if channels <= 1 { 1 } else { 2 };
-    let mut fold_state = OverviewFoldState::new(file.sample_rate, overview_channels);
+    let mut fold_state = OverviewFoldState::new(file.sample_rate(), overview_channels);
     // How much of `fold_state.completed()` the shared copy already holds,
     // and at which rate: publishing is append-only per block (a long take
     // must not re-copy its whole overview every 40 ms), except after a
@@ -245,7 +159,7 @@ fn run_writer(
             }
             writer
                 .frames_written
-                .store(file.frames_written, Ordering::Relaxed);
+                .store(file.frames_written(), Ordering::Relaxed);
             // Fold this same block into the overview as it's written, so
             // the finished take needs no decode at all and the growing
             // clip has a real live waveform meanwhile.

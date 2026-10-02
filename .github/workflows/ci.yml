@@ -47,6 +47,7 @@ jobs:
         with:
           workspaces: |
             crates/alloc_counter
+            crates/audio_decode
             crates/biquad
             crates/clap_abi
             crates/clap_plugin_support
@@ -66,6 +67,7 @@ jobs:
             crates/sample_asset
             crates/sfz
             crates/vst3_abi
+            crates/wav_writer
             crates/warmth
             crates/waveshaping
             crates/wummsgeber_core

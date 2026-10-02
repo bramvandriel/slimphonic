@@ -1,0 +1,344 @@
+//! Decodes audio files through `symphonia` (WAV, AIFF, FLAC, MP3, AAC/MP4,
+//! Ogg Vorbis), for the app and the bundled Sampler and Drum Kit.
+//!
+//! - `AudioFileDecoder` decodes a packet at a time: `next_chunk` hands
+//!   back interleaved stereo (the app's preview, waveform overview and
+//!   sample import), `next_packet` the packet as decoded.
+//! - `decode_audio_file` runs it to the end as stereo;
+//!   `decode_mono_or_stereo` keeps a mono file mono (the plugins' sample
+//!   loads).
+//!
+//! Every file is foreign input: a truncated trailing packet ends the
+//! decode with what came before it, a single bad packet mid-stream is
+//! skipped, and a file that yields no audio is an error, never an empty
+//! result.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::errors::Error as SymphoniaError;
+
+/// One decoded packet, interleaved at the file's own channel count.
+pub struct Packet<'a> {
+    pub samples: &'a [f32],
+    /// At least 1.
+    pub channels: usize,
+    pub sample_rate: u32,
+}
+
+/// An open audio file being decoded a packet at a time, at the file's own
+/// rate.
+pub struct AudioFileDecoder {
+    format: Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    track_id: u32,
+    /// Known once the first packet has decoded (a container may not say
+    /// up front); `sample_rate()` falls back to the track's own header.
+    sample_rate: Option<u32>,
+    header_sample_rate: Option<u32>,
+    /// Same two-stage shape as `sample_rate`/`header_sample_rate`:
+    /// `channels()` is the source track's real channel count (not the
+    /// 2-channel shape `next_chunk` always hands back), so a caller can
+    /// tell whether a file is mono.
+    channels: Option<u16>,
+    header_channels: Option<u16>,
+    /// The container's own frame count, when it says one up front (WAV/
+    /// AIFF/MP4 do; a plain MP3/OGG stream usually doesn't) -- lets a
+    /// caller get a file's duration without decoding it at all.
+    frame_count: Option<u64>,
+}
+
+impl AudioFileDecoder {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+        use symphonia::core::formats::FormatOptions;
+        use symphonia::core::io::MediaSourceStream;
+        use symphonia::core::meta::MetadataOptions;
+        use symphonia::core::probe::Hint;
+
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| format!("unrecognized audio format: {e}"))?;
+        let format = probed.format;
+
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or("no supported audio track found in this file")?;
+        let track_id = track.id;
+        let header_sample_rate = track.codec_params.sample_rate;
+        let header_channels = track.codec_params.channels.map(|c| c.count() as u16);
+        let frame_count = track.codec_params.n_frames;
+        let decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            format,
+            decoder,
+            track_id,
+            sample_rate: None,
+            header_sample_rate,
+            channels: None,
+            header_channels,
+            frame_count,
+        })
+    }
+
+    /// The file's own rate, once known (see the field's doc comment).
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.sample_rate.or(self.header_sample_rate)
+    }
+
+    /// The file's own channel count, once known (see the field's doc
+    /// comment) -- 1 for mono, 2+ for anything `next_chunk` reduces to
+    /// stereo.
+    pub fn channels(&self) -> Option<u16> {
+        self.channels.or(self.header_channels)
+    }
+
+    /// The container's own reported frame count, if it has one (see the
+    /// field's doc comment); `None` when only a full decode would know.
+    pub fn frame_count(&self) -> Option<u64> {
+        self.frame_count
+    }
+
+    /// Decodes the next packet of the track and hands it to `visit`;
+    /// `Ok(None)` at the end of the file.
+    pub fn next_packet<R>(
+        &mut self,
+        visit: impl FnOnce(Packet<'_>) -> R,
+    ) -> Result<Option<R>, String> {
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(p) => p,
+                // A truncated trailing packet and a clean end of stream
+                // both surface as an IO error; keep what was decoded.
+                Err(SymphoniaError::IoError(_)) => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(d) => d,
+                // A single bad packet mid-stream shouldn't sink an
+                // otherwise-decodable file.
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let spec = *decoded.spec();
+            self.sample_rate.get_or_insert(spec.rate);
+            self.channels.get_or_insert(spec.channels.count() as u16);
+            let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            sample_buf.copy_interleaved_ref(decoded);
+            return Ok(Some(visit(Packet {
+                samples: sample_buf.samples(),
+                channels: spec.channels.count().max(1),
+                sample_rate: spec.rate,
+            })));
+        }
+    }
+
+    /// The next packet's worth of interleaved stereo frames (mono
+    /// duplicated, channels past the second dropped); `Ok(None)` at the
+    /// end of the file.
+    pub fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
+        self.next_packet(|packet| {
+            let channels = packet.channels;
+            let mut stereo = Vec::with_capacity(packet.samples.len() / channels * 2);
+            for frame in packet.samples.chunks(channels) {
+                let (l, r) = if channels == 1 {
+                    (frame[0], frame[0])
+                } else {
+                    (frame[0], frame[1])
+                };
+                stereo.push(l);
+                stereo.push(r);
+            }
+            stereo
+        })
+    }
+}
+
+/// Decodes a whole file to interleaved stereo plus its native rate.
+pub fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    decode_audio_file_cancellable(path, None)
+}
+
+/// `decode_audio_file` that gives up (with `DECODE_CANCELLED`) as soon as
+/// `cancel` reads true between packets, so a background decode the user
+/// no longer wants stops within one packet.
+pub fn decode_audio_file_cancellable(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<f32>, u32), String> {
+    let mut decoder = AudioFileDecoder::open(path)?;
+    let mut stereo_src: Vec<f32> = Vec::new();
+    while let Some(chunk) = decoder.next_chunk()? {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(DECODE_CANCELLED.to_string());
+        }
+        stereo_src.extend_from_slice(&chunk);
+    }
+    let src_rate = decoder
+        .sample_rate()
+        .ok_or("file contained no decodable audio")?;
+    Ok((stereo_src, src_rate))
+}
+
+/// The error text a cancelled decode returns; callers that cancelled on
+/// purpose match on it to stay quiet.
+pub const DECODE_CANCELLED: &str = "decode cancelled";
+
+/// A whole file as `decode_mono_or_stereo` returns it.
+pub struct DecodedAudio {
+    /// 1 or 2.
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// Interleaved at `channels`; never empty.
+    pub samples: Vec<f32>,
+}
+
+/// Decodes a whole file keeping a mono file mono; 3+ channels keep only
+/// the first two. The rate is the decoded audio's own (never just the
+/// header's), and a file that decodes to no samples at all is an error.
+pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
+    let mut decoder = AudioFileDecoder::open(path)?;
+    let mut interleaved: Vec<f32> = Vec::new();
+    let mut src_rate: Option<u32> = None;
+    let mut channels: usize = 1;
+    while decoder
+        .next_packet(|packet| {
+            src_rate.get_or_insert(packet.sample_rate);
+            channels = packet.channels.clamp(1, 2);
+            for frame in packet.samples.chunks(packet.channels) {
+                if channels == 1 {
+                    interleaved.push(frame[0]);
+                } else {
+                    interleaved.push(frame[0]);
+                    interleaved.push(frame[1]);
+                }
+            }
+        })?
+        .is_some()
+    {}
+
+    let src_rate = src_rate.ok_or("file contained no decodable audio")?;
+    // `src_rate` alone doesn't guarantee `interleaved` is non-empty: a
+    // decoded packet with a real spec but zero samples sets the rate and
+    // leaves nothing, which would otherwise load silently as a zero-length
+    // sample.
+    if interleaved.is_empty() {
+        return Err("file contained no audio data".to_string());
+    }
+    Ok(DecodedAudio {
+        channels: channels as u16,
+        sample_rate: src_rate,
+        samples: interleaved,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test_fixtures")
+            .join(name)
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("audio_decode_{name}_{}", std::process::id()))
+    }
+
+    #[test]
+    fn every_fixture_decodes_to_real_audio() {
+        for name in [
+            "tone.wav",
+            "tone.aiff",
+            "tone.flac",
+            "tone.mp3",
+            "tone.ogg",
+            "tone.m4a",
+        ] {
+            let (stereo, rate) = decode_audio_file(&fixture(name)).unwrap();
+            assert_eq!(rate, 44_100, "{name}");
+            assert!(stereo.iter().any(|s| s.abs() > 0.1), "{name}: silence");
+            let mono = decode_mono_or_stereo(&fixture(name)).unwrap();
+            assert_eq!(mono.channels, 1, "{name} is a mono file");
+            assert_eq!(mono.samples.len() * 2, stereo.len(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stereo_file_stays_stereo_and_three_channels_keep_the_first_two() {
+        let frames: Vec<f32> = (0..300).map(|i| i as f32 / 1000.0).collect();
+        let stereo = temp("stereo.wav");
+        wav_writer::write_wav_f32(&stereo, 2, 48_000, &frames).unwrap();
+        let d = decode_mono_or_stereo(&stereo).unwrap();
+        assert_eq!((d.channels, d.sample_rate), (2, 48_000));
+        assert_eq!(d.samples, frames);
+        assert_eq!(decode_audio_file(&stereo).unwrap().0, frames);
+
+        let three = temp("three.wav");
+        wav_writer::write_wav_f32(&three, 3, 48_000, &frames).unwrap();
+        let kept: Vec<f32> = frames.chunks(3).flat_map(|f| [f[0], f[1]]).collect();
+        let d = decode_mono_or_stereo(&three).unwrap();
+        assert_eq!(d.channels, 2);
+        assert_eq!(d.samples, kept);
+        assert_eq!(decode_audio_file(&three).unwrap().0, kept);
+        std::fs::remove_file(stereo).ok();
+        std::fs::remove_file(three).ok();
+    }
+
+    #[test]
+    fn a_file_with_no_audio_is_an_error() {
+        let empty = temp("empty.wav");
+        wav_writer::write_wav_f32(&empty, 2, 48_000, &[]).unwrap();
+        assert!(decode_mono_or_stereo(&empty).is_err());
+        let junk = temp("junk.wav");
+        std::fs::write(&junk, b"not audio at all").unwrap();
+        assert!(decode_mono_or_stereo(&junk).is_err());
+        assert!(decode_audio_file(&junk).is_err());
+        std::fs::remove_file(empty).ok();
+        std::fs::remove_file(junk).ok();
+    }
+
+    #[test]
+    fn a_truncated_file_keeps_what_decoded() {
+        let frames: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.001).sin()).collect();
+        let path = temp("truncated.wav");
+        wav_writer::write_wav_f32(&path, 2, 48_000, &frames).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        let d = decode_mono_or_stereo(&path).unwrap();
+        assert!(!d.samples.is_empty() && d.samples.len() < frames.len());
+        assert_eq!(&d.samples[..], &frames[..d.samples.len()]);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_set_cancel_flag_stops_the_decode() {
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            decode_audio_file_cancellable(&fixture("tone.wav"), Some(&cancel)).unwrap_err(),
+            DECODE_CANCELLED
+        );
+    }
+}

@@ -655,8 +655,8 @@ mod drumkit_hosting_tests {
         let interleaved: Vec<f32> = (0..frames * 2)
             .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
             .collect();
-        crate::audio::write_wav_stereo_f32(&path, sample_rate, &interleaved)
-            .expect("write_wav_stereo_f32 failed");
+        wav_writer::write_wav_f32(&path, 2, sample_rate, &interleaved)
+            .expect("write_wav_f32 failed");
         path
     }
 

@@ -91,7 +91,7 @@ fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
     let pad_wav = dir.join("pad.wav");
     let tone: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
     let interleaved: Vec<f32> = tone.iter().flat_map(|&s| [s, s]).collect();
-    crate::audio::write_wav_stereo_f32(&pad_wav, 48_000, &interleaved).unwrap();
+    wav_writer::write_wav_f32(&pad_wav, 2, 48_000, &interleaved).unwrap();
 
     let plugins: Vec<ClapPluginInfo> = bundled_plugin_files()
         .iter()

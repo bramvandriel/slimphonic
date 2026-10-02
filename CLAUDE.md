@@ -45,7 +45,8 @@ instead of SDK crates) exist specifically to keep that true.
   advertises a misleadingly wide sample-rate range that doesn't reflect
   what its own shared graph actually runs natively)
 - **Audio file decode:** `symphonia` (WAV, AIFF, MP3, AAC, MP4-container
-  formats) — no separate WAV-only crate
+  formats), behind `crates/audio_decode`, which the app, the Sampler and
+  the Drum Kit all decode through; no separate WAV-only crate
 - **MIDI I/O:** `midir` for device I/O; MIDI clips round-trip through
   real Standard MIDI Files on disk (`midi_file.rs`), not a custom format
 - **GUI:** `egui` + `eframe` — immediate-mode, self-contained (X11/
@@ -536,7 +537,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 23 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 25 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 14 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -549,6 +550,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   bundled plugins): the counting `#[global_allocator]` (allocations,
   frees and reallocs, per thread) that lets a test prove a hot path
   neither allocates nor frees; never linked into a real build.
+- `audio_decode` — `AudioFileDecoder` (packet-at-a-time decode, as
+  stereo or as decoded), `decode_audio_file` (whole file, stereo) and
+  `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
+  sample loads), with the foreign-input rules written once: a truncated
+  tail keeps what decoded, a bad packet is skipped, no audio is an error.
 - `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
   every other plugin's Tone/DC-block stage).
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
@@ -616,6 +622,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `process_stereo`/`process_mono(.., amount 0..1)` once per block (it
   smooths the amount itself); draw the param with `ui/widgets.rs`'s
   `warmth_knob` (label, 0-100 % of the control's range, hover help).
+- `wav_writer` — float WAV output: `write_wav_f32` (one shot) and
+  `WavFile`, the crash-safe streaming writer (header re-flushed
+  periodically) the take writer and the Recorder plugin record through.
 - `waveshaping` — the Saturation plugin's own ADAA/oversampled curve
   library (hard clip, soft clip, tanh, tube, diode, bitcrusher,
   custom-curve).
@@ -681,11 +690,9 @@ in "Audio engine" above), `audio_input.rs` (a Sample track's external
 input: the `AudioInputBackend`/`InputCapture` traits and the libpulse
 backend — `crates/`-style DSP-adjacent code, but small
 enough to stay a plain `src/` module; the model/UI glue is `app_inputs.
-rs`/`ui/audio_input_ui.rs`), `take_writer.rs` (the crash-safe WAV
-writer thread a running take drains its capture into — the same
-periodic-header-flush pattern as `plugins/slimphonic_recorder`'s own
-writer, copied rather than shared, plus the pure latency/pre-zero-trim
-placement math), `clip_placement.rs` (the shared `Placement`/
+rs`/`ui/audio_input_ui.rs`), `take_writer.rs` (the writer thread a running
+take drains its capture into, through `wav_writer::WavFile` like the
+Recorder plugin, plus the pure latency/pre-zero-trim placement math), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll,
 automation editor and plugin editor windows share; `param_undo.rs` is

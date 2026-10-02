@@ -1,0 +1,10 @@
+[package]
+name = "wav_writer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
+[workspace]

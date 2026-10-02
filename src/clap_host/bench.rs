@@ -369,7 +369,7 @@ fn drumkit_subject(path: &Path, preset: &[(&str, f32)]) -> Subject<'static> {
     for (pad, mono) in pads.iter().enumerate() {
         let wav = dir.join(format!("pad{pad}.wav"));
         let interleaved: Vec<f32> = mono.iter().flat_map(|&s| [s, s]).collect();
-        crate::audio::write_wav_stereo_f32(&wav, 48_000, &interleaved).unwrap();
+        wav_writer::write_wav_f32(&wav, 2, 48_000, &interleaved).unwrap();
         assert!(
             main.load_drum_pad(pad as u32, &wav.to_string_lossy()),
             "pad {pad} loads"

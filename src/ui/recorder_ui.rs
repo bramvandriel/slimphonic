@@ -238,7 +238,7 @@ fn undo(tv: &mut TakeView) {
 
 /// Writes `tv.asset` back to `tv.path`, clearing `dirty`.
 fn save_take(tv: &mut TakeView) -> Result<(), String> {
-    crate::audio::write_wav_stereo_f32(&tv.path, tv.asset.sample_rate, tv.asset.raw_data())
+    wav_writer::write_wav_f32(&tv.path, 2, tv.asset.sample_rate, tv.asset.raw_data())
         .map_err(|e| format!("Couldn't save {}: {e}", tv.path.display()))?;
     tv.dirty = false;
     Ok(())
@@ -279,8 +279,9 @@ fn export_selection(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let out_path = out_dir.join(format!("{name_hint} {timestamp}.wav"));
-    crate::audio::write_wav_stereo_f32(
+    wav_writer::write_wav_f32(
         &out_path,
+        2,
         asset.sample_rate,
         &raw[start * channels..end * channels],
     )

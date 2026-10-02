@@ -2333,174 +2333,11 @@ impl StreamingResampler {
     }
 }
 
-/// An open audio file being decoded a packet at a time (any format
-/// `symphonia` supports, see the feature list in `Cargo.toml`), yielding
-/// interleaved stereo at the file's own rate. `decode_audio_file` is this
-/// run to the end; the streaming preview (`sample_preview.rs`) pulls
-/// chunks as playback needs them.
-pub(crate) struct AudioFileDecoder {
-    format: Box<dyn symphonia::core::formats::FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::Decoder>,
-    track_id: u32,
-    /// Known once the first packet has decoded (a container may not say
-    /// up front); `sample_rate()` falls back to the track's own header.
-    sample_rate: Option<u32>,
-    header_sample_rate: Option<u32>,
-    /// Same two-stage shape as `sample_rate`/`header_sample_rate`:
-    /// `channels()` is the source track's real channel count (not the
-    /// 2-channel shape `next_chunk` always hands back), used by
-    /// `waveform_overview.rs` to know whether a file is mono.
-    channels: Option<u16>,
-    header_channels: Option<u16>,
-    /// The container's own frame count, when it says one up front (WAV/
-    /// AIFF/MP4 do; a plain MP3/OGG stream usually doesn't) -- lets a
-    /// caller get a file's duration without decoding it at all.
-    frame_count: Option<u64>,
-}
-
-impl AudioFileDecoder {
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-        use symphonia::core::formats::FormatOptions;
-        use symphonia::core::io::MediaSourceStream;
-        use symphonia::core::meta::MetadataOptions;
-        use symphonia::core::probe::Hint;
-
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-        let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
-        }
-
-        let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
-            )
-            .map_err(|e| format!("unrecognized audio format: {e}"))?;
-        let format = probed.format;
-
-        let track = format
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or("no supported audio track found in this file")?;
-        let track_id = track.id;
-        let header_sample_rate = track.codec_params.sample_rate;
-        let header_channels = track.codec_params.channels.map(|c| c.count() as u16);
-        let frame_count = track.codec_params.n_frames;
-        let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            format,
-            decoder,
-            track_id,
-            sample_rate: None,
-            header_sample_rate,
-            channels: None,
-            header_channels,
-            frame_count,
-        })
-    }
-
-    /// The file's own rate, once known (see the field's doc comment).
-    pub(crate) fn sample_rate(&self) -> Option<u32> {
-        self.sample_rate.or(self.header_sample_rate)
-    }
-
-    /// The file's own channel count, once known (see the field's doc
-    /// comment) -- 1 for mono, 2+ for anything `next_chunk` reduces to
-    /// stereo.
-    pub(crate) fn channels(&self) -> Option<u16> {
-        self.channels.or(self.header_channels)
-    }
-
-    /// The container's own reported frame count, if it has one (see the
-    /// field's doc comment); `None` when only a full decode would know.
-    pub(crate) fn frame_count(&self) -> Option<u64> {
-        self.frame_count
-    }
-
-    /// The next packet's worth of interleaved stereo frames; `Ok(None)`
-    /// at the end of the file.
-    pub(crate) fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
-        use symphonia::core::audio::SampleBuffer;
-        use symphonia::core::errors::Error as SymphoniaError;
-
-        loop {
-            let packet = match self.format.next_packet() {
-                Ok(p) => p,
-                // A truncated trailing packet and a clean end of stream
-                // both surface as an IO error; keep what was decoded.
-                Err(SymphoniaError::IoError(_)) => return Ok(None),
-                Err(e) => return Err(e.to_string()),
-            };
-            if packet.track_id() != self.track_id {
-                continue;
-            }
-            let decoded = match self.decoder.decode(&packet) {
-                Ok(d) => d,
-                // A single bad packet mid-stream shouldn't sink an
-                // otherwise-decodable file.
-                Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(e) => return Err(e.to_string()),
-            };
-            let spec = *decoded.spec();
-            self.sample_rate.get_or_insert(spec.rate);
-            self.channels.get_or_insert(spec.channels.count() as u16);
-            let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-            sample_buf.copy_interleaved_ref(decoded);
-            let samples = sample_buf.samples();
-            let channels = spec.channels.count().max(1);
-            let mut stereo = Vec::with_capacity(samples.len() / channels * 2);
-            for frame in samples.chunks(channels) {
-                let (l, r) = if channels == 1 {
-                    (frame[0], frame[0])
-                } else {
-                    (frame[0], frame[1])
-                };
-                stereo.push(l);
-                stereo.push(r);
-            }
-            return Ok(Some(stereo));
-        }
-    }
-}
-
-/// Decodes a whole file to interleaved stereo plus its native rate.
-pub(crate) fn decode_audio_file(path: &Path) -> Result<(Vec<f32>, u32), String> {
-    decode_audio_file_cancellable(path, None)
-}
-
-/// `decode_audio_file` that gives up (with an error) as soon as `cancel`
-/// reads true between packets, so a background decode the user no
-/// longer wants stops within one packet.
-pub(crate) fn decode_audio_file_cancellable(
-    path: &Path,
-    cancel: Option<&AtomicBool>,
-) -> Result<(Vec<f32>, u32), String> {
-    let mut decoder = AudioFileDecoder::open(path)?;
-    let mut stereo_src: Vec<f32> = Vec::new();
-    while let Some(chunk) = decoder.next_chunk()? {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(DECODE_CANCELLED.to_string());
-        }
-        stereo_src.extend_from_slice(&chunk);
-    }
-    let src_rate = decoder
-        .sample_rate()
-        .ok_or("file contained no decodable audio")?;
-    Ok((stereo_src, src_rate))
-}
-
-/// The error text a cancelled decode returns; callers that cancelled on
-/// purpose match on it to stay quiet.
-pub(crate) const DECODE_CANCELLED: &str = "decode cancelled";
+// Decoding lives in `crates/audio_decode`, shared with the Sampler and
+// Drum Kit plugins.
+pub(crate) use audio_decode::{
+    decode_audio_file, decode_audio_file_cancellable, AudioFileDecoder, DECODE_CANCELLED,
+};
 
 /// Loads any supported audio file as stereo at `target_sample_rate`
 /// (band-limited sinc conversion) so the callback never resamples.
@@ -2545,40 +2382,6 @@ pub fn load_audio_file_resampled_cancellable(
         samples: resampled,
         frames,
     }))
-}
-
-/// Writes stereo f32 as a plain 44-byte-header IEEE-float WAV.
-/// Hand-rolled: one call site, no dependency worth it.
-pub(crate) fn write_wav_stereo_f32(
-    path: &Path,
-    sample_rate: u32,
-    interleaved: &[f32],
-) -> std::io::Result<()> {
-    use std::io::Write;
-    let channels: u16 = 2;
-    let bits_per_sample: u16 = 32;
-    let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
-    let block_align = channels * (bits_per_sample / 8);
-    let data_size = (interleaved.len() * 4) as u32;
-    let file = std::fs::File::create(path)?;
-    let mut w = std::io::BufWriter::new(file);
-    w.write_all(b"RIFF")?;
-    w.write_all(&(36 + data_size).to_le_bytes())?;
-    w.write_all(b"WAVE")?;
-    w.write_all(b"fmt ")?;
-    w.write_all(&16u32.to_le_bytes())?;
-    w.write_all(&3u16.to_le_bytes())?; // IEEE float
-    w.write_all(&channels.to_le_bytes())?;
-    w.write_all(&sample_rate.to_le_bytes())?;
-    w.write_all(&byte_rate.to_le_bytes())?;
-    w.write_all(&block_align.to_le_bytes())?;
-    w.write_all(&bits_per_sample.to_le_bytes())?;
-    w.write_all(b"data")?;
-    w.write_all(&data_size.to_le_bytes())?;
-    for &s in interleaved {
-        w.write_all(&s.to_le_bytes())?;
-    }
-    w.flush()
 }
 
 /// `test_fixtures/` holds one self-generated tone in every supported
@@ -2705,13 +2508,13 @@ mod multi_format_decode_tests {
     }
 
     #[test]
-    fn write_wav_stereo_f32_round_trips_through_decode_audio_file() {
+    fn write_wav_f32_round_trips_through_decode_audio_file() {
         let path = std::env::temp_dir().join(format!(
             "slimphonic_test_write_wav_{}.wav",
             std::process::id()
         ));
         let interleaved: Vec<f32> = vec![0.0, 0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25];
-        write_wav_stereo_f32(&path, 44100, &interleaved).expect("write_wav_stereo_f32 failed");
+        wav_writer::write_wav_f32(&path, 2, 44100, &interleaved).expect("write_wav_f32 failed");
 
         let (decoded, sample_rate) =
             decode_audio_file(&path).expect("decode_audio_file failed to read it back");
