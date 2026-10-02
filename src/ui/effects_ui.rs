@@ -2385,604 +2385,26 @@ impl SlimphonicApp {
         let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
+        let frame = InstrumentWindowFrame {
+            any_gui_destroyed_at,
+            tempo_bpm,
+            beats_per_bar,
+            keyboard_as_midi_enabled,
+            keyboard_root,
+            keyboard_scale,
+            main_window_focused: self.main_window_focused,
+            browser_drag_active,
+            dragging_wav_path,
+            root_drag_released,
+            root_global_cursor_pos,
+        };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
-            // `with_native_gui_mut`: a blocking lock is fine, the audio
-            // thread never touches this mutex. `clap.undo` has no VST3
-            // equivalent (`plans/20260920.Vst3Gui.md`'s "Out of scope"),
-            // hence the `as_clap_main_mut` downcast -- `None` for a VST3
-            // instrument's `Vst3Gui`.
-            if let Some(events) = track
-                .track
-                .with_native_gui_mut(|gui| gui.as_clap_main_mut().map(|g| g.drain_undo_events()))
-                .flatten()
-            {
-                undo_events.extend(events);
-            }
-            // Keep the wrapper's OS window alive (invisible) as long as the
-            // plugin's native GUI is: not calling `show_viewport_immediate`
-            // closes a viewport for good, and a companion window reparenting
-            // against a mid-teardown wrapper produced a `BadWindow` panic.
-            // The wrapper closes only once `embedded_gui` is `None` too.
-            let editor_visible_now = track.show_editor;
-            let viewport_id = track.editor_viewport_id();
-            let visible_sent_id = egui::Id::new("instrument_window_visible_sent").with(viewport_id);
-            if !editor_visible_now && track.embedded_gui.is_none() {
-                // The viewport closes; a new one starts from its builder.
-                ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
-                continue;
-            }
-            // This instrument's own accent is its owning track's color
-            // (`plans/2026-PluginLayout.md` section 2) -- computed early,
-            // before any of `track`'s individual fields start being
-            // mutably borrowed below (`track_color` only reads `track`
-            // immutably; interleaving that with a later `&mut track.
-            // some_field` borrow within the same expression doesn't
-            // compile, even though the two are logically disjoint).
-            let accent = track_color(track);
-            let slot_label = match &track.slot {
-                InstrumentSlot::Empty => "Empty".to_string(),
-                InstrumentSlot::Clap(handle) => handle.display_name.clone(),
-                InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
-            };
-            // Checked up front (cached) so the default size and tab strip
-            // can be decided before the viewport opens.
-            let InstrumentEditorView {
-                gui_supported,
-                bundled_kind,
-                effective_tab,
-            } = instrument_editor_view(track);
-            let has_preferred_view = gui_supported || bundled_kind.is_some();
-
-            let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
-            // `gui_create` takes no window handle, so it can run before
-            // the viewport exists purely to learn the preferred size; it's
-            // idempotent. Opening at the real size avoids the visible
-            // resize hop. The generic default fits the two-per-oscillator
-            // layout plus the wrapper bar.
-            let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
-            let native_size_hint = if gui_supported {
-                track
-                    .track
-                    .with_native_gui_mut(|gui| gui.create())
-                    .flatten()
-            } else {
-                None
-            };
-            let default_size = if let Some(native_size) = native_size_hint {
-                let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
-                [v.x, v.y]
-            } else if gui_supported {
-                // No size reported: a reasonable guess, corrected by
-                // the per-frame sync later.
-                [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
-            } else if let InstrumentSlot::Clap(handle) = &track.slot {
-                match bundled_kind {
-                    Some(BundledInstrumentKind::TriadicSynth) => {
-                        // Sized from `measure_panel_size`'s real layout pass,
-                        // with the `CentralPanel` margin added back (the
-                        // probe draws inside one; without this the real
-                        // window insets the content a second time).
-                        let content =
-                            super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                        [
-                            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                        ]
-                    }
-                    Some(BundledInstrumentKind::Sampler) => {
-                        // The Sampler's panel: envelope row, waveform view
-                        // with its rows, and the pitch/tune rows, without
-                        // pre-scrolling.
-                        [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
-                    }
-                    Some(BundledInstrumentKind::DrumKit) => {
-                        // The Drum Kit's panel, from its layout constants.
-                        let content = super::drumkit_ui::measure_panel_size();
-                        [
-                            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                        ]
-                    }
-                    Some(BundledInstrumentKind::Luthier) => {
-                        // Measured like TriadicSynth's, CentralPanel margin
-                        // added back.
-                        let workshop =
-                            super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
-                        let content =
-                            super::luthier_ui::measure_panel_size(&handle.controls, workshop);
-                        [
-                            content.x + 2.0 * CENTRAL_PANEL_MARGIN,
-                            content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-                        ]
-                    }
-                    None => generic_default,
-                }
-            } else {
-                generic_default
-            };
-            // `with_drag_and_drop(true)`: off by default per viewport, needed
-            // for the Drum Kit's pad drag-and-drop.
-            let mut builder =
-                plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
-                    .with_inner_size(default_size)
-                    .with_visible(editor_visible_now)
-                    .with_drag_and_drop(true);
-            // Placed on opening (and on reappearing after being hidden), or
-            // where the user last moved this track's editor; keyed by track,
-            // so an instrument swap's new viewport keeps the spot.
-            let placement_key = EditorWindow::Instrument(track.id);
-            if editor_visible_now {
-                if let Some(pos) = window_placements.position_for(
-                    placement_key,
-                    viewport_id,
-                    egui::vec2(default_size[0], default_size[1]),
-                ) {
-                    builder = builder.with_position(pos);
-                }
-            }
-
-            let main_window_focused = self.main_window_focused;
-            // The editor window's own parameter undo, over the panel it
-            // draws (never a plugin's own native GUI: that has its own).
-            let controls: &[effects::EffectControl] = match &track.slot {
-                InstrumentSlot::Clap(h) => &h.controls,
-                InstrumentSlot::Vst3(h) => &h.controls,
-                InstrumentSlot::Empty => &[],
-            };
-            track.param_undo.bind(controls);
-            let param_undo = &mut track.param_undo;
-            let host_panel_shown = !(effective_tab == crate::WrapperTab::Native && gui_supported)
-                && !controls.is_empty();
-            let mut undo_step = None;
-            let slot = &track.slot;
-            let test_note_held = &mut track.test_note_held;
-            let sampler_waveform_cache = &mut track.sampler_waveform_cache;
-            let wrapper_tab = &mut track.wrapper_tab;
-            let embedded_gui = &mut track.embedded_gui;
-            let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
-            let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
-            // The engine's handle, named apart from the GUI-side `track`.
-            let track_handle = &track.track;
-            let mut close_requested = false;
-            // Only meaningful for the Drum Kit arm below; every other
-            // plugin ignores both. `drumkit_drag_path` is `Some` only
-            // for a Drum Kit track, so a sample dragged from the Browser
-            // pane can never accidentally "land" on some other open
-            // editor's window.
-            let drumkit_drag_path = is_drumkit.then_some(dragging_wav_path.as_deref()).flatten();
-            let mut drumkit_drag_resolved = false;
-            // The same drag, offered to every *other* open instrument
-            // editor generically — see the `if !is_drumkit` block inside
-            // the closure below for what "resolved" means here (either
-            // an app-internal drop or a real OS file drop), and
-            // `generic_sample_drops`, collected after the whole loop,
-            // for how it's applied.
-            let generic_drag_path = (!is_drumkit)
-                .then_some(dragging_wav_path.as_deref())
-                .flatten();
-            let mut generic_drag_resolved: Option<PathBuf> = None;
-            // Translated into this viewport's own local space from
-            // *inside* its own `show_viewport_immediate` closure below,
-            // since only there is its own current outer rect known —
-            // see `root_global_cursor_pos`'s own doc comment above.
-
-            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-                // `with_visible` only sets the initial state; keep it in
-                // sync, sending only a change: every viewport command also
-                // requests a repaint, so a per-frame send kept the app
-                // repainting at the display's full rate.
-                if ctx.memory(|m| m.data.get_temp::<bool>(visible_sent_id))
-                    != Some(editor_visible_now)
-                {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
-                    ctx.memory_mut(|m| m.data.insert_temp(visible_sent_id, editor_visible_now));
-                }
-                if !editor_visible_now {
-                    // Hidden but alive: nothing else to do this frame.
-                    return;
-                }
-                window_placements.observe(
-                    placement_key,
-                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
-                );
-                // Re-evaluated from *this* viewport's own frame, not the
-                // root window's: if the main window goes idle (loses
-                // focus, stops repainting -- ordinary reactive-GUI
-                // behavior), a command sent only from its own pass would
-                // never fire again, leaving whatever `WindowLevel` was
-                // last sent stuck at the OS level with nothing left to
-                // correct it. `main_window_focused || this window's own
-                // focus` covers both click-to-focus and focus-follows-
-                // mouse window managers -- a drag that's moved onto this
-                // window without a click yet (focus-follows-mouse) or
-                // still in flight from the Browser pane under click-to-
-                // focus (this window was never clicked, so the main
-                // window plausibly still has focus) must both still count.
-                let this_focused = ctx.input(|i| i.focused);
-                let level = if browser_drag_active && (main_window_focused || this_focused) {
-                    egui::WindowLevel::AlwaysOnTop
-                } else {
-                    egui::WindowLevel::Normal
-                };
-                // Sent only on an actual change, not every frame:
-                // `egui-winit` forwards this straight to `winit`'s own
-                // `Window::set_window_level`, an X11 `_NET_WM_STATE`
-                // client message under the hood -- sending that every
-                // single frame (most of them a no-op re-affirming the
-                // same level) was reported live to be enough window-
-                // manager churn that a drag *starting* in the main
-                // window's own Browser pane never got past its own
-                // drag-threshold detection at all while this window
-                // was open, even before the drag ever reached here.
-                // Keyed per viewport (not a single shared id) since every
-                // open instrument editor now runs this independently.
-                let level_id = egui::Id::new("instrument_window_level_sent").with(viewport_id);
-                if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-                    ctx.memory_mut(|m| m.data.insert_temp(level_id, level));
-                }
-                // This viewport's own local view of the in-flight
-                // app-internal drag, built from the ROOT window's
-                // authoritative position and release state (`root_
-                // global_cursor_pos`/`root_drag_released`, captured
-                // before the loop) rather than this window's own
-                // `ctx.input()` — see `AppDrag`'s own doc comment for why
-                // that's necessary. Shared by the Drum Kit arm below and
-                // the generic drop handling right after it.
-                let this_viewport_inner_rect = ctx.input(|i| i.viewport().inner_rect);
-                let this_local_pos = root_global_cursor_pos.and_then(|global| {
-                    this_viewport_inner_rect.map(|rect| global - rect.min.to_vec2())
-                });
-                let drumkit_drag = drumkit_drag_path.map(|path| AppDrag {
-                    path,
-                    local_pos: this_local_pos,
-                    released: root_drag_released,
-                });
-                // Every *other* open instrument editor — not Drum Kit,
-                // which resolves its own drop per-pad above and ignores
-                // this — is a plausible drop target too, CLAP or VST3,
-                // bundled or third-party alike: a sample landing anywhere
-                // on the window loads the same way dropping it on the
-                // track's own lane in the Tracks pane already does
-                // (`SlimphonicApp::load_wav_as_sampler`, applied once per
-                // the whole loop, below), regardless of which specific
-                // plugin is loaded — this block never inspects `slot` to
-                // decide whether to offer the visual/drop at all, only
-                // whether one actually lands. `arrived` mirrors the same
-                // "inside this window's own bounds" check `AppDrag`'s
-                // consumers already use for their own ghost visuals,
-                // since `this_local_pos` is known well before the cursor
-                // has actually reached this window. An OS-level file drop
-                // needs no such check: unlike Drum Kit's sixteen pads,
-                // there's only one drop target here, so the position-less
-                // XDND protocol (see `AppDrag`'s doc comment) is no
-                // obstacle at all.
-                if !is_drumkit {
-                    let arrived =
-                        this_local_pos.is_some_and(|p| ctx.input(|i| i.screen_rect()).contains(p));
-                    if let Some(path) = generic_drag_path.filter(|_| arrived) {
-                        let text = format!(
-                            "🎵 {}",
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        );
-                        super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
-                    }
-                    let os_dropped_path =
-                        ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
-                    if let Some(path) = os_dropped_path {
-                        generic_drag_resolved = Some(path);
-                    } else if arrived && root_drag_released {
-                        if let Some(path) = generic_drag_path {
-                            generic_drag_resolved = Some(path.to_path_buf());
-                        }
-                    }
-                }
-                // The wrapper bar: the Native/Generic tab strip every
-                // instrument gets, real `clap.gui` or one of our own
-                // bundled instruments' dedicated panel alike (labeled
-                // "Slimphonic" instead of "Native" for the latter --
-                // it's a genuinely different first tab, drawn in-process
-                // rather than a real embedded window, but the same
-                // two-tab *shape*). Only when neither applies (a
-                // third-party plugin with no `clap.gui` at all) does the
-                // bar collapse to a single, permanently-active Generic
-                // tab.
-                egui::TopBottomPanel::top("instrument_wrapper_bar")
-                    .exact_height(WRAPPER_BAR_HEIGHT)
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(4.0);
-                            if has_preferred_view {
-                                let first_tab_label = if gui_supported {
-                                    "Native"
-                                } else {
-                                    "Slimphonic"
-                                };
-                                if wrapper_tab_button(
-                                    ui,
-                                    effective_tab == crate::WrapperTab::Native,
-                                    first_tab_label,
-                                )
-                                .clicked()
-                                {
-                                    *wrapper_tab = Some(crate::WrapperTab::Native);
-                                }
-                                if wrapper_tab_button(
-                                    ui,
-                                    effective_tab == crate::WrapperTab::Generic,
-                                    "Generic",
-                                )
-                                .clicked()
-                                {
-                                    *wrapper_tab = Some(crate::WrapperTab::Generic);
-                                }
-                                // Computer keyboard alphanumeric passthrough
-                                // (`plans/` computer-keyboard work): while the
-                                // plugin's own native GUI has X11 focus, plain
-                                // alphanumeric keys normally never reach egui
-                                // at all (they go straight to the plugin's own
-                                // toolkit). This toggle grabs them at the X11
-                                // level instead, the same technique already
-                                // used for Space (`EmbeddedPluginGui`), so they
-                                // reach the DAW's own computer-keyboard-as-MIDI
-                                // feature on this track instead. Space itself
-                                // is unaffected either way -- it's always
-                                // grabbed for the transport, independent of
-                                // this toggle. Gated on real `gui_supported`
-                                // specifically, not `has_preferred_view`: a
-                                // dedicated panel (TriadicSynth/Sampler/Drum
-                                // Kit) is drawn in-process, so it never steals
-                                // X11 keyboard focus the way a real embedded
-                                // native window can -- showing this toggle
-                                // there would be a control with nothing to do.
-                                if gui_supported {
-                                    ui.add_space(6.0);
-                                    ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
-                                        "On: alphanumeric keys play this track from the \
-                                         computer keyboard, even while this window's own \
-                                         native GUI has focus.\n\
-                                         Off: alphanumeric keys go to the plugin's own GUI \
-                                         (e.g. to type into it).\n\
-                                         Space always goes to the DAW either way.",
-                                    );
-                                }
-                            } else {
-                                // No preferred view at all (a third-party
-                                // plugin with no `clap.gui`): just the
-                                // Generic tab, permanently active. Ordinary
-                                // egui keyboard input already reaches the DAW
-                                // here (this viewport has no X11-grabbing
-                                // companion window to steal it), so the
-                                // passthrough toggle has nothing to do.
-                                let _ = wrapper_tab_button(ui, true, "Generic");
-                            }
-                            if host_panel_shown {
-                                ui.separator();
-                                undo_step = super::widgets::undo_redo_request(
-                                    ui,
-                                    param_undo.can_undo(),
-                                    param_undo.can_redo(),
-                                    !ctx.wants_keyboard_input(),
-                                );
-                            }
-
-                            // `clap.preset-load`, as in the effect wrapper.
-                            if track_handle.instrument_preset_load_supported() {
-                                ui.separator();
-                                let path_id = egui::Id::new(("preset_load_path", track.id));
-                                let status_id = egui::Id::new(("preset_load_status", track.id));
-                                let mut path = ui
-                                    .memory(|m| m.data.get_temp::<String>(path_id))
-                                    .unwrap_or_default();
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut path)
-                                        .hint_text("preset file path...")
-                                        .desired_width(180.0),
-                                );
-                                if ui.button("Load").clicked() {
-                                    let trimmed = path.trim().to_string();
-                                    if !trimmed.is_empty() {
-                                        track_handle.with_clap_main_thread(|main| {
-                                            main.load_preset(&trimmed)
-                                        });
-                                    }
-                                }
-                                ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                                if let Some(result) = track_handle
-                                    .with_native_gui_mut(|gui| {
-                                        gui.as_clap_main_mut().and_then(|g| g.take_preset_result())
-                                    })
-                                    .flatten()
-                                {
-                                    let text = match result {
-                                        Ok(()) => "Preset loaded.".to_string(),
-                                        Err(msg) => format!("Preset load failed: {msg}"),
-                                    };
-                                    ui.memory_mut(|m| m.data.insert_temp(status_id, text));
-                                }
-                                if let Some(status) =
-                                    ui.memory(|m| m.data.get_temp::<String>(status_id))
-                                {
-                                    ui.weak(status);
-                                }
-                            }
-                        });
-                    });
-                if let Some(step) = undo_step {
-                    param_undo.step(step, controls);
-                }
-                let values_before = ParamUndo::snapshot(controls);
-                // Same nested theme scope as the effect editor, this
-                // instrument's own accent (its owning track's color).
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.scope(|ui| {
-                        *ui.visuals_mut() = theme::plugin_visuals(accent);
-                        draw_plugin_error(ui, &track_handle.instrument_readouts());
-                        match slot {
-                            InstrumentSlot::Clap(handle) => {
-                                let access = NativeGuiAccess(&**track_handle);
-                                draw_native_gui_or_fallback(
-                                    ctx,
-                                    ui,
-                                    effective_tab == crate::WrapperTab::Native && gui_supported,
-                                    &access,
-                                    embedded_gui,
-                                    any_gui_destroyed_at,
-                                    viewport_id,
-                                    &slot_label,
-                                    |ui| {
-                                        draw_instrument_panel(
-                                            ui,
-                                            handle,
-                                            track_handle,
-                                            test_note_held,
-                                            sampler_waveform_cache,
-                                            tempo_bpm,
-                                            beats_per_bar,
-                                            drumkit_drag,
-                                            &mut drumkit_drag_resolved,
-                                            effective_tab == crate::WrapperTab::Generic,
-                                        )
-                                    },
-                                );
-                            }
-                            InstrumentSlot::Vst3(handle) => {
-                                // Was drawing the generic panel unconditionally
-                                // regardless of `effective_tab`/`gui_supported` --
-                                // the wrapper opened but a VST3 instrument's own
-                                // native editor never actually got a chance to
-                                // embed. `NativeGuiAccess` is already format-
-                                // agnostic (`with_native_gui_mut`), so this is
-                                // the exact same shape as the `Clap` arm above.
-                                let access = NativeGuiAccess(&**track_handle);
-                                draw_native_gui_or_fallback(
-                                    ctx,
-                                    ui,
-                                    effective_tab == crate::WrapperTab::Native && gui_supported,
-                                    &access,
-                                    embedded_gui,
-                                    any_gui_destroyed_at,
-                                    viewport_id,
-                                    &slot_label,
-                                    |ui| {
-                                        draw_vst3_instrument_panel(
-                                            ui,
-                                            handle,
-                                            track_handle,
-                                            test_note_held,
-                                        )
-                                    },
-                                );
-                            }
-                            InstrumentSlot::Empty => {
-                                ui.weak("No instrument loaded.");
-                            }
-                        }
-                    });
-                });
-                observe_param_edits(ctx, param_undo, &values_before, controls);
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    close_requested = true;
-                }
-                // A Space press grabbed by the embedded GUI arrives on its
-                // own event queue, never via `ctx.input`.
-                if embedded_gui
-                    .as_mut()
-                    .is_some_and(|w| w.take_space_pressed())
-                {
-                    space_toggled = true;
-                }
-                // Its own OS window. Ctrl+Space always reaches the main
-                // transport, whatever has keyboard focus here.
-                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
-                    space_toggled = true;
-                }
-                // Plain Space toggles the main transport, as everywhere; the
-                // Sampler's wrapper used to retrigger the sample instead.
-                if !ctx.wants_keyboard_input()
-                    && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
-                {
-                    space_toggled = true;
-                }
-                // Computer-keyboard-as-MIDI wrapper passthrough: only
-                // meaningful while the plugin's own native GUI is
-                // embedded (a Generic-only instrument's wrapper is an
-                // ordinary egui viewport, already reachable through the
-                // main window's own handler with no X11 grab to
-                // manage). The grab also requires the global feature to
-                // be on -- otherwise keys would be grabbed away from
-                // the plugin for a feature that isn't even active.
-                match embedded_gui.as_mut() {
-                    Some(gui) => {
-                        // Same signal `draw_native_gui_or_fallback` uses to
-                        // decide whether the companion window should even
-                        // stay mapped: has this app's own OS focus
-                        // genuinely left to another application (not just
-                        // moved to a different one of our own windows)?
-                        // Without this, a note started here then never
-                        // released -- the user alt-tabbed away mid-note,
-                        // so the eventual key-up never reaches this
-                        // window's own X11 grab -- sustained indefinitely
-                        // (reported live with Vital).
-                        let own_app_focused = main_window_focused
-                            || ctx.input(|i| i.focused)
-                            || gui.has_input_focus();
-                        gui.set_keys_to_daw(
-                            *wrapper_keys_to_daw && keyboard_as_midi_enabled && own_app_focused,
-                        );
-                        if keyboard_as_midi_enabled && own_app_focused {
-                            // Raw X11 events from the plugin GUI's own
-                            // connection, where auto-repeat arrives as
-                            // release+press pairs (`HeldKeys` absorbs them).
-                            let now = ctx.input(|i| i.time);
-                            for (key, pressed) in gui.take_alphanumeric_events() {
-                                if pressed {
-                                    let note = crate::computer_keyboard::note_for_physical_key(
-                                        key,
-                                        keyboard_root,
-                                        keyboard_scale,
-                                    );
-                                    if let Some(note) = wrapper_keyboard_held_notes.press(key, note)
-                                    {
-                                        track_handle.note_on(note, 100);
-                                    }
-                                } else {
-                                    wrapper_keyboard_held_notes.release(key, now);
-                                }
-                            }
-                            for note in wrapper_keyboard_held_notes.due_offs(now) {
-                                track_handle.note_off(note);
-                            }
-                            if wrapper_keyboard_held_notes.has_pending_release() {
-                                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                                    crate::computer_keyboard::RELEASE_GRACE_SECS,
-                                ));
-                            }
-                        } else if !wrapper_keyboard_held_notes.is_empty() {
-                            for note in wrapper_keyboard_held_notes.release_all() {
-                                track_handle.note_off(note);
-                            }
-                        }
-                    }
-                    None if !wrapper_keyboard_held_notes.is_empty() => {
-                        // The embedded GUI just closed/was torn down with
-                        // keys still held -- release them rather than
-                        // stranding a note.
-                        for note in wrapper_keyboard_held_notes.release_all() {
-                            track_handle.note_off(note);
-                        }
-                    }
-                    None => {}
-                }
-            });
-
-            if close_requested {
-                // The window's [X]: a hide, see `Track::hide_editor`.
-                track.hide_editor();
-            }
-            any_drumkit_drag_resolved |= drumkit_drag_resolved;
-            if let Some(path) = generic_drag_resolved {
+            let outcome = draw_instrument_window(ctx, track, &frame, window_placements);
+            undo_events.extend(outcome.undo_events);
+            space_toggled |= outcome.space_toggled;
+            any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
+            if let Some(path) = outcome.generic_drop {
                 generic_sample_drops.push((track_index, path));
             }
         }
@@ -3007,6 +2429,641 @@ impl SlimphonicApp {
         }
         apply_undo_events(self, undo_events);
     }
+}
+
+/// What every instrument editor window reads this frame, captured before
+/// the loop over `self.tracks` borrows it (see `draw_instrument_windows`
+/// for why each is read where it is).
+struct InstrumentWindowFrame {
+    any_gui_destroyed_at: Option<f64>,
+    tempo_bpm: f32,
+    beats_per_bar: u32,
+    keyboard_as_midi_enabled: bool,
+    keyboard_root: u8,
+    keyboard_scale: crate::computer_keyboard::KeyboardScale,
+    main_window_focused: bool,
+    /// A sample drag from the Browser is in flight, and its file.
+    browser_drag_active: bool,
+    dragging_wav_path: Option<PathBuf>,
+    /// The ROOT window's view of that drag, in screen space.
+    root_drag_released: bool,
+    root_global_cursor_pos: Option<egui::Pos2>,
+}
+
+/// What one instrument editor window decided this frame, applied after
+/// the loop (it needs `&mut self` beyond the track).
+#[derive(Default)]
+struct WindowOutcome {
+    undo_events: Vec<crate::clap_host::PendingUndoEvent>,
+    space_toggled: bool,
+    drumkit_drag_resolved: bool,
+    /// A sample dropped onto this (non-Drum Kit) editor.
+    generic_drop: Option<PathBuf>,
+}
+
+/// One track's instrument editor: its OS window (kept alive, invisible,
+/// while the plugin's native GUI is), the wrapper bar, the native GUI or
+/// panel, drag-and-drop onto it, and its keyboard passthrough.
+fn draw_instrument_window(
+    ctx: &egui::Context,
+    track: &mut crate::Track,
+    frame: &InstrumentWindowFrame,
+    window_placements: &mut WindowPlacements,
+) -> WindowOutcome {
+    let &InstrumentWindowFrame {
+        any_gui_destroyed_at,
+        tempo_bpm,
+        beats_per_bar,
+        keyboard_as_midi_enabled,
+        keyboard_root,
+        keyboard_scale,
+        main_window_focused,
+        browser_drag_active,
+        ref dragging_wav_path,
+        root_drag_released,
+        root_global_cursor_pos,
+    } = frame;
+    let mut outcome = WindowOutcome::default();
+    // `with_native_gui_mut`: a blocking lock is fine, the audio
+    // thread never touches this mutex. `clap.undo` has no VST3
+    // equivalent (`plans/20260920.Vst3Gui.md`'s "Out of scope"),
+    // hence the `as_clap_main_mut` downcast -- `None` for a VST3
+    // instrument's `Vst3Gui`.
+    if let Some(events) = track
+        .track
+        .with_native_gui_mut(|gui| gui.as_clap_main_mut().map(|g| g.drain_undo_events()))
+        .flatten()
+    {
+        outcome.undo_events.extend(events);
+    }
+    // Keep the wrapper's OS window alive (invisible) as long as the
+    // plugin's native GUI is: not calling `show_viewport_immediate`
+    // closes a viewport for good, and a companion window reparenting
+    // against a mid-teardown wrapper produced a `BadWindow` panic.
+    // The wrapper closes only once `embedded_gui` is `None` too.
+    let editor_visible_now = track.show_editor;
+    let viewport_id = track.editor_viewport_id();
+    let visible_sent_id = egui::Id::new("instrument_window_visible_sent").with(viewport_id);
+    if !editor_visible_now && track.embedded_gui.is_none() {
+        // The viewport closes; a new one starts from its builder.
+        ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
+        return outcome;
+    }
+    // This instrument's own accent is its owning track's color
+    // (`plans/2026-PluginLayout.md` section 2) -- computed early,
+    // before any of `track`'s individual fields start being
+    // mutably borrowed below (`track_color` only reads `track`
+    // immutably; interleaving that with a later `&mut track.
+    // some_field` borrow within the same expression doesn't
+    // compile, even though the two are logically disjoint).
+    let accent = track_color(track);
+    let slot_label = match &track.slot {
+        InstrumentSlot::Empty => "Empty".to_string(),
+        InstrumentSlot::Clap(handle) => handle.display_name.clone(),
+        InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
+    };
+    // Checked up front (cached) so the default size and tab strip
+    // can be decided before the viewport opens.
+    let InstrumentEditorView {
+        gui_supported,
+        bundled_kind,
+        effective_tab,
+    } = instrument_editor_view(track);
+    let has_preferred_view = gui_supported || bundled_kind.is_some();
+
+    let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
+    // `gui_create` takes no window handle, so it can run before
+    // the viewport exists purely to learn the preferred size; it's
+    // idempotent. Opening at the real size avoids the visible
+    // resize hop. The generic default fits the two-per-oscillator
+    // layout plus the wrapper bar.
+    let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
+    let native_size_hint = if gui_supported {
+        track
+            .track
+            .with_native_gui_mut(|gui| gui.create())
+            .flatten()
+    } else {
+        None
+    };
+    let default_size = if let Some(native_size) = native_size_hint {
+        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
+        [v.x, v.y]
+    } else if gui_supported {
+        // No size reported: a reasonable guess, corrected by
+        // the per-frame sync later.
+        [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
+    } else if let InstrumentSlot::Clap(handle) = &track.slot {
+        match bundled_kind {
+            Some(BundledInstrumentKind::TriadicSynth) => {
+                // Sized from `measure_panel_size`'s real layout pass,
+                // with the `CentralPanel` margin added back (the
+                // probe draws inside one; without this the real
+                // window insets the content a second time).
+                let content = super::triadic_synth_ui::measure_panel_size(handle, &track.track);
+                [
+                    content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                ]
+            }
+            Some(BundledInstrumentKind::Sampler) => {
+                // The Sampler's panel: envelope row, waveform view
+                // with its rows, and the pitch/tune rows, without
+                // pre-scrolling.
+                [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
+            }
+            Some(BundledInstrumentKind::DrumKit) => {
+                // The Drum Kit's panel, from its layout constants.
+                let content = super::drumkit_ui::measure_panel_size();
+                [
+                    content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                ]
+            }
+            Some(BundledInstrumentKind::Luthier) => {
+                // Measured like TriadicSynth's, CentralPanel margin
+                // added back.
+                let workshop = super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
+                let content = super::luthier_ui::measure_panel_size(&handle.controls, workshop);
+                [
+                    content.x + 2.0 * CENTRAL_PANEL_MARGIN,
+                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+                ]
+            }
+            None => generic_default,
+        }
+    } else {
+        generic_default
+    };
+    // `with_drag_and_drop(true)`: off by default per viewport, needed
+    // for the Drum Kit's pad drag-and-drop.
+    let mut builder =
+        plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
+            .with_inner_size(default_size)
+            .with_visible(editor_visible_now)
+            .with_drag_and_drop(true);
+    // Placed on opening (and on reappearing after being hidden), or
+    // where the user last moved this track's editor; keyed by track,
+    // so an instrument swap's new viewport keeps the spot.
+    let placement_key = EditorWindow::Instrument(track.id);
+    if editor_visible_now {
+        if let Some(pos) = window_placements.position_for(
+            placement_key,
+            viewport_id,
+            egui::vec2(default_size[0], default_size[1]),
+        ) {
+            builder = builder.with_position(pos);
+        }
+    }
+
+    // The editor window's own parameter undo, over the panel it
+    // draws (never a plugin's own native GUI: that has its own).
+    let controls: &[effects::EffectControl] = match &track.slot {
+        InstrumentSlot::Clap(h) => &h.controls,
+        InstrumentSlot::Vst3(h) => &h.controls,
+        InstrumentSlot::Empty => &[],
+    };
+    track.param_undo.bind(controls);
+    let param_undo = &mut track.param_undo;
+    let host_panel_shown =
+        !(effective_tab == crate::WrapperTab::Native && gui_supported) && !controls.is_empty();
+    let mut undo_step = None;
+    let slot = &track.slot;
+    let test_note_held = &mut track.test_note_held;
+    let sampler_waveform_cache = &mut track.sampler_waveform_cache;
+    let wrapper_tab = &mut track.wrapper_tab;
+    let embedded_gui = &mut track.embedded_gui;
+    let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
+    let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
+    // The engine's handle, named apart from the GUI-side `track`.
+    let track_handle = &track.track;
+    let mut close_requested = false;
+    // Only meaningful for the Drum Kit arm below; every other
+    // plugin ignores both. `drumkit_drag_path` is `Some` only
+    // for a Drum Kit track, so a sample dragged from the Browser
+    // pane can never accidentally "land" on some other open
+    // editor's window.
+    let drumkit_drag_path = is_drumkit.then_some(dragging_wav_path.as_deref()).flatten();
+    let mut drumkit_drag_resolved = false;
+    // The same drag, offered to every *other* open instrument
+    // editor generically — see the `if !is_drumkit` block inside
+    // the closure below for what "resolved" means here (either
+    // an app-internal drop or a real OS file drop), and
+    // `generic_sample_drops`, collected after the whole loop,
+    // for how it's applied.
+    let generic_drag_path = (!is_drumkit)
+        .then_some(dragging_wav_path.as_deref())
+        .flatten();
+    let mut generic_drag_resolved: Option<PathBuf> = None;
+    // Translated into this viewport's own local space from
+    // *inside* its own `show_viewport_immediate` closure below,
+    // since only there is its own current outer rect known —
+    // see `root_global_cursor_pos`'s own doc comment above.
+
+    ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+        // `with_visible` only sets the initial state; keep it in
+        // sync, sending only a change: every viewport command also
+        // requests a repaint, so a per-frame send kept the app
+        // repainting at the display's full rate.
+        if ctx.memory(|m| m.data.get_temp::<bool>(visible_sent_id)) != Some(editor_visible_now) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
+            ctx.memory_mut(|m| m.data.insert_temp(visible_sent_id, editor_visible_now));
+        }
+        if !editor_visible_now {
+            // Hidden but alive: nothing else to do this frame.
+            return;
+        }
+        window_placements.observe(
+            placement_key,
+            ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+        );
+        // Re-evaluated from *this* viewport's own frame, not the
+        // root window's: if the main window goes idle (loses
+        // focus, stops repainting -- ordinary reactive-GUI
+        // behavior), a command sent only from its own pass would
+        // never fire again, leaving whatever `WindowLevel` was
+        // last sent stuck at the OS level with nothing left to
+        // correct it. `main_window_focused || this window's own
+        // focus` covers both click-to-focus and focus-follows-
+        // mouse window managers -- a drag that's moved onto this
+        // window without a click yet (focus-follows-mouse) or
+        // still in flight from the Browser pane under click-to-
+        // focus (this window was never clicked, so the main
+        // window plausibly still has focus) must both still count.
+        let this_focused = ctx.input(|i| i.focused);
+        let level = if browser_drag_active && (main_window_focused || this_focused) {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        // Sent only on an actual change, not every frame:
+        // `egui-winit` forwards this straight to `winit`'s own
+        // `Window::set_window_level`, an X11 `_NET_WM_STATE`
+        // client message under the hood -- sending that every
+        // single frame (most of them a no-op re-affirming the
+        // same level) was reported live to be enough window-
+        // manager churn that a drag *starting* in the main
+        // window's own Browser pane never got past its own
+        // drag-threshold detection at all while this window
+        // was open, even before the drag ever reached here.
+        // Keyed per viewport (not a single shared id) since every
+        // open instrument editor now runs this independently.
+        let level_id = egui::Id::new("instrument_window_level_sent").with(viewport_id);
+        if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            ctx.memory_mut(|m| m.data.insert_temp(level_id, level));
+        }
+        // This viewport's own local view of the in-flight
+        // app-internal drag, built from the ROOT window's
+        // authoritative position and release state (`root_
+        // global_cursor_pos`/`root_drag_released`, captured
+        // before the loop) rather than this window's own
+        // `ctx.input()` — see `AppDrag`'s own doc comment for why
+        // that's necessary. Shared by the Drum Kit arm below and
+        // the generic drop handling right after it.
+        let this_viewport_inner_rect = ctx.input(|i| i.viewport().inner_rect);
+        let this_local_pos = root_global_cursor_pos
+            .and_then(|global| this_viewport_inner_rect.map(|rect| global - rect.min.to_vec2()));
+        let drumkit_drag = drumkit_drag_path.map(|path| AppDrag {
+            path,
+            local_pos: this_local_pos,
+            released: root_drag_released,
+        });
+        // Every *other* open instrument editor — not Drum Kit,
+        // which resolves its own drop per-pad above and ignores
+        // this — is a plausible drop target too, CLAP or VST3,
+        // bundled or third-party alike: a sample landing anywhere
+        // on the window loads the same way dropping it on the
+        // track's own lane in the Tracks pane already does
+        // (`SlimphonicApp::load_wav_as_sampler`, applied once per
+        // the whole loop, below), regardless of which specific
+        // plugin is loaded — this block never inspects `slot` to
+        // decide whether to offer the visual/drop at all, only
+        // whether one actually lands. `arrived` mirrors the same
+        // "inside this window's own bounds" check `AppDrag`'s
+        // consumers already use for their own ghost visuals,
+        // since `this_local_pos` is known well before the cursor
+        // has actually reached this window. An OS-level file drop
+        // needs no such check: unlike Drum Kit's sixteen pads,
+        // there's only one drop target here, so the position-less
+        // XDND protocol (see `AppDrag`'s doc comment) is no
+        // obstacle at all.
+        if !is_drumkit {
+            let arrived =
+                this_local_pos.is_some_and(|p| ctx.input(|i| i.screen_rect()).contains(p));
+            if let Some(path) = generic_drag_path.filter(|_| arrived) {
+                let text = format!(
+                    "🎵 {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+                super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
+            }
+            let os_dropped_path =
+                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+            if let Some(path) = os_dropped_path {
+                generic_drag_resolved = Some(path);
+            } else if arrived && root_drag_released {
+                if let Some(path) = generic_drag_path {
+                    generic_drag_resolved = Some(path.to_path_buf());
+                }
+            }
+        }
+        // The wrapper bar: the Native/Generic tab strip every
+        // instrument gets, real `clap.gui` or one of our own
+        // bundled instruments' dedicated panel alike (labeled
+        // "Slimphonic" instead of "Native" for the latter --
+        // it's a genuinely different first tab, drawn in-process
+        // rather than a real embedded window, but the same
+        // two-tab *shape*). Only when neither applies (a
+        // third-party plugin with no `clap.gui` at all) does the
+        // bar collapse to a single, permanently-active Generic
+        // tab.
+        egui::TopBottomPanel::top("instrument_wrapper_bar")
+            .exact_height(WRAPPER_BAR_HEIGHT)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    if has_preferred_view {
+                        let first_tab_label = if gui_supported {
+                            "Native"
+                        } else {
+                            "Slimphonic"
+                        };
+                        if wrapper_tab_button(
+                            ui,
+                            effective_tab == crate::WrapperTab::Native,
+                            first_tab_label,
+                        )
+                        .clicked()
+                        {
+                            *wrapper_tab = Some(crate::WrapperTab::Native);
+                        }
+                        if wrapper_tab_button(
+                            ui,
+                            effective_tab == crate::WrapperTab::Generic,
+                            "Generic",
+                        )
+                        .clicked()
+                        {
+                            *wrapper_tab = Some(crate::WrapperTab::Generic);
+                        }
+                        // Computer keyboard alphanumeric passthrough
+                        // (`plans/` computer-keyboard work): while the
+                        // plugin's own native GUI has X11 focus, plain
+                        // alphanumeric keys normally never reach egui
+                        // at all (they go straight to the plugin's own
+                        // toolkit). This toggle grabs them at the X11
+                        // level instead, the same technique already
+                        // used for Space (`EmbeddedPluginGui`), so they
+                        // reach the DAW's own computer-keyboard-as-MIDI
+                        // feature on this track instead. Space itself
+                        // is unaffected either way -- it's always
+                        // grabbed for the transport, independent of
+                        // this toggle. Gated on real `gui_supported`
+                        // specifically, not `has_preferred_view`: a
+                        // dedicated panel (TriadicSynth/Sampler/Drum
+                        // Kit) is drawn in-process, so it never steals
+                        // X11 keyboard focus the way a real embedded
+                        // native window can -- showing this toggle
+                        // there would be a control with nothing to do.
+                        if gui_supported {
+                            ui.add_space(6.0);
+                            ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
+                                "On: alphanumeric keys play this track from the \
+                                 computer keyboard, even while this window's own \
+                                 native GUI has focus.\n\
+                                 Off: alphanumeric keys go to the plugin's own GUI \
+                                 (e.g. to type into it).\n\
+                                 Space always goes to the DAW either way.",
+                            );
+                        }
+                    } else {
+                        // No preferred view at all (a third-party
+                        // plugin with no `clap.gui`): just the
+                        // Generic tab, permanently active. Ordinary
+                        // egui keyboard input already reaches the DAW
+                        // here (this viewport has no X11-grabbing
+                        // companion window to steal it), so the
+                        // passthrough toggle has nothing to do.
+                        let _ = wrapper_tab_button(ui, true, "Generic");
+                    }
+                    if host_panel_shown {
+                        ui.separator();
+                        undo_step = super::widgets::undo_redo_request(
+                            ui,
+                            param_undo.can_undo(),
+                            param_undo.can_redo(),
+                            !ctx.wants_keyboard_input(),
+                        );
+                    }
+
+                    // `clap.preset-load`, as in the effect wrapper.
+                    if track_handle.instrument_preset_load_supported() {
+                        ui.separator();
+                        let path_id = egui::Id::new(("preset_load_path", track.id));
+                        let status_id = egui::Id::new(("preset_load_status", track.id));
+                        let mut path = ui
+                            .memory(|m| m.data.get_temp::<String>(path_id))
+                            .unwrap_or_default();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut path)
+                                .hint_text("preset file path...")
+                                .desired_width(180.0),
+                        );
+                        if ui.button("Load").clicked() {
+                            let trimmed = path.trim().to_string();
+                            if !trimmed.is_empty() {
+                                track_handle
+                                    .with_clap_main_thread(|main| main.load_preset(&trimmed));
+                            }
+                        }
+                        ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                        if let Some(result) = track_handle
+                            .with_native_gui_mut(|gui| {
+                                gui.as_clap_main_mut().and_then(|g| g.take_preset_result())
+                            })
+                            .flatten()
+                        {
+                            let text = match result {
+                                Ok(()) => "Preset loaded.".to_string(),
+                                Err(msg) => format!("Preset load failed: {msg}"),
+                            };
+                            ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                        }
+                        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+                            ui.weak(status);
+                        }
+                    }
+                });
+            });
+        if let Some(step) = undo_step {
+            param_undo.step(step, controls);
+        }
+        let values_before = ParamUndo::snapshot(controls);
+        // Same nested theme scope as the effect editor, this
+        // instrument's own accent (its owning track's color).
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.scope(|ui| {
+                *ui.visuals_mut() = theme::plugin_visuals(accent);
+                draw_plugin_error(ui, &track_handle.instrument_readouts());
+                match slot {
+                    InstrumentSlot::Clap(handle) => {
+                        let access = NativeGuiAccess(&**track_handle);
+                        draw_native_gui_or_fallback(
+                            ctx,
+                            ui,
+                            effective_tab == crate::WrapperTab::Native && gui_supported,
+                            &access,
+                            embedded_gui,
+                            any_gui_destroyed_at,
+                            viewport_id,
+                            &slot_label,
+                            |ui| {
+                                draw_instrument_panel(
+                                    ui,
+                                    handle,
+                                    track_handle,
+                                    test_note_held,
+                                    sampler_waveform_cache,
+                                    tempo_bpm,
+                                    beats_per_bar,
+                                    drumkit_drag,
+                                    &mut drumkit_drag_resolved,
+                                    effective_tab == crate::WrapperTab::Generic,
+                                )
+                            },
+                        );
+                    }
+                    InstrumentSlot::Vst3(handle) => {
+                        // Was drawing the generic panel unconditionally
+                        // regardless of `effective_tab`/`gui_supported` --
+                        // the wrapper opened but a VST3 instrument's own
+                        // native editor never actually got a chance to
+                        // embed. `NativeGuiAccess` is already format-
+                        // agnostic (`with_native_gui_mut`), so this is
+                        // the exact same shape as the `Clap` arm above.
+                        let access = NativeGuiAccess(&**track_handle);
+                        draw_native_gui_or_fallback(
+                            ctx,
+                            ui,
+                            effective_tab == crate::WrapperTab::Native && gui_supported,
+                            &access,
+                            embedded_gui,
+                            any_gui_destroyed_at,
+                            viewport_id,
+                            &slot_label,
+                            |ui| {
+                                draw_vst3_instrument_panel(ui, handle, track_handle, test_note_held)
+                            },
+                        );
+                    }
+                    InstrumentSlot::Empty => {
+                        ui.weak("No instrument loaded.");
+                    }
+                }
+            });
+        });
+        observe_param_edits(ctx, param_undo, &values_before, controls);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            close_requested = true;
+        }
+        // A Space press grabbed by the embedded GUI arrives on its
+        // own event queue, never via `ctx.input`.
+        if embedded_gui
+            .as_mut()
+            .is_some_and(|w| w.take_space_pressed())
+        {
+            outcome.space_toggled = true;
+        }
+        // Its own OS window. Ctrl+Space always reaches the main
+        // transport, whatever has keyboard focus here.
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
+            outcome.space_toggled = true;
+        }
+        // Plain Space toggles the main transport, as everywhere; the
+        // Sampler's wrapper used to retrigger the sample instead.
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
+        {
+            outcome.space_toggled = true;
+        }
+        // Computer-keyboard-as-MIDI wrapper passthrough: only
+        // meaningful while the plugin's own native GUI is
+        // embedded (a Generic-only instrument's wrapper is an
+        // ordinary egui viewport, already reachable through the
+        // main window's own handler with no X11 grab to
+        // manage). The grab also requires the global feature to
+        // be on -- otherwise keys would be grabbed away from
+        // the plugin for a feature that isn't even active.
+        match embedded_gui.as_mut() {
+            Some(gui) => {
+                // Same signal `draw_native_gui_or_fallback` uses to
+                // decide whether the companion window should even
+                // stay mapped: has this app's own OS focus
+                // genuinely left to another application (not just
+                // moved to a different one of our own windows)?
+                // Without this, a note started here then never
+                // released -- the user alt-tabbed away mid-note,
+                // so the eventual key-up never reaches this
+                // window's own X11 grab -- sustained indefinitely
+                // (reported live with Vital).
+                let own_app_focused =
+                    main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
+                gui.set_keys_to_daw(
+                    *wrapper_keys_to_daw && keyboard_as_midi_enabled && own_app_focused,
+                );
+                if keyboard_as_midi_enabled && own_app_focused {
+                    // Raw X11 events from the plugin GUI's own
+                    // connection, where auto-repeat arrives as
+                    // release+press pairs (`HeldKeys` absorbs them).
+                    let now = ctx.input(|i| i.time);
+                    for (key, pressed) in gui.take_alphanumeric_events() {
+                        if pressed {
+                            let note = crate::computer_keyboard::note_for_physical_key(
+                                key,
+                                keyboard_root,
+                                keyboard_scale,
+                            );
+                            if let Some(note) = wrapper_keyboard_held_notes.press(key, note) {
+                                track_handle.note_on(note, 100);
+                            }
+                        } else {
+                            wrapper_keyboard_held_notes.release(key, now);
+                        }
+                    }
+                    for note in wrapper_keyboard_held_notes.due_offs(now) {
+                        track_handle.note_off(note);
+                    }
+                    if wrapper_keyboard_held_notes.has_pending_release() {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                            crate::computer_keyboard::RELEASE_GRACE_SECS,
+                        ));
+                    }
+                } else if !wrapper_keyboard_held_notes.is_empty() {
+                    for note in wrapper_keyboard_held_notes.release_all() {
+                        track_handle.note_off(note);
+                    }
+                }
+            }
+            None if !wrapper_keyboard_held_notes.is_empty() => {
+                // The embedded GUI just closed/was torn down with
+                // keys still held -- release them rather than
+                // stranding a note.
+                for note in wrapper_keyboard_held_notes.release_all() {
+                    track_handle.note_off(note);
+                }
+            }
+            None => {}
+        }
+    });
+
+    if close_requested {
+        // The window's [X]: a hide, see `Track::hide_editor`.
+        track.hide_editor();
+    }
+    outcome.drumkit_drag_resolved = drumkit_drag_resolved;
+    outcome.generic_drop = generic_drag_resolved;
+    outcome
 }
 
 #[cfg(all(test, target_os = "linux"))]
