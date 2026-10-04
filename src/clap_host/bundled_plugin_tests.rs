@@ -1,47 +1,157 @@
-//! Hosts each bundled plugin through the real CLAP path (skipping any
-//! whose `.clap` isn't built).
+//! Hosts each bundled plugin through the real CLAP path. The `.clap` files
+//! are committed, so a missing one fails rather than skips.
 
 use super::*;
+
+/// The committed bundled plugin `plugins/<dir>/<file>`, loaded by path.
+fn bundled(dir: &str, file: &str) -> ClapPluginInfo {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("plugins")
+        .join(dir)
+        .join(file);
+    plugins_in_file(&path)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("{} must load (it is committed)", path.display()))
+}
+
+/// Each bundled effect, hosted through the real instantiate path, is an
+/// effect (never offered as an instrument slot) and exposes its declared
+/// parameters by the names the panels look them up by. Their full list
+/// and order is the golden contract's (`contract_tests`).
+#[test]
+fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
+    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let mut saturation = names(&[
+        "Character",
+        "Drive",
+        "Tone",
+        "Mix",
+        "Output",
+        "Auto-Gain",
+        "Punish",
+        "Oversampling",
+        "Curve Points",
+    ]);
+    for point in 1..=16 {
+        for field in ["In", "Out", "Tension"] {
+            saturation.push(format!("Curve Point {point} {field}"));
+        }
+    }
+    let cases = [
+        (
+            bundled("slimphonic_parametric_eq", "parametric_eq.clap"),
+            // 7 bands x (Type, Freq, Gain, Q, Slope) + Output Gain.
+            36,
+            names(&["Band 1 Freq", "Band 7 Slope", "Output Gain"]),
+        ),
+        (
+            bundled("slimphonic_gate", "gate.clap"),
+            12,
+            names(&[
+                "Threshold",
+                "Range",
+                "Attack",
+                "Hold",
+                "Release",
+                "Hysteresis",
+                "Ratio",
+                "Knee",
+                "Lookahead",
+                "Sidechain HP",
+                "Sidechain LP",
+                "External Sidechain",
+            ]),
+        ),
+        (
+            bundled("slimphonic_compressor", "compressor.clap"),
+            13,
+            names(&[
+                "Threshold",
+                "Ratio",
+                "Knee",
+                "Attack",
+                "Release",
+                "Auto Release",
+                "Makeup Gain",
+                "Auto Makeup",
+                "Mix",
+                "Sidechain HP",
+                "Sidechain LP",
+                "External Sidechain",
+                "Stereo Link",
+            ]),
+        ),
+        (
+            bundled("slimphonic_limiter", "limiter.clap"),
+            10,
+            names(&[
+                "Ceiling",
+                "Release",
+                "Auto Release",
+                "Lookahead",
+                "True Peak",
+                "Stereo Link",
+                "Knee",
+                "Delta Monitor",
+                "Dither",
+                "Dither Bit Depth",
+            ]),
+        ),
+        (
+            bundled("slimphonic_wummsgeber", "wummsgeber.clap"),
+            7 + 3 * wummsgeber_core::MAX_SHAPE_POINTS,
+            names(&[
+                "Rate",
+                "Mix",
+                "Trigger Mode",
+                "Sensitivity",
+                "Smooth",
+                "Retrigger Guard",
+                "Shape Points",
+                "Shape Point 1 Time",
+                "Shape Point 1 Level",
+                "Shape Point 1 Tension",
+                "Shape Point 16 Tension",
+            ]),
+        ),
+        (
+            bundled("slimphonic_saturation", "saturation.clap"),
+            57,
+            saturation,
+        ),
+    ];
+    for (info, count, expected) in cases {
+        assert!(!info.is_instrument, "{} is an effect", info.name);
+        let (_effect, controls) = instantiate(&info, 48_000, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        assert_eq!(controls.len(), count, "{}: {names:?}", info.name);
+        for name in &expected {
+            assert!(
+                names.contains(&name),
+                "{}: no {name:?} among {names:?}",
+                info.name
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod parametric_eq_hosting_tests {
     use super::*;
 
-    /// Hosts the bundled EQ through the real scan/instantiate path; skips
-    /// if the plugin binary isn't built.
-    fn find_parametric_eq() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Parametric EQ")
+    fn find_parametric_eq() -> ClapPluginInfo {
+        super::bundled("slimphonic_parametric_eq", "parametric_eq.clap")
     }
 
+    /// `ui/parametric_eq_ui.rs` indexes `controls[band*5+slot]` directly,
+    /// so the host's control order is the real contract.
     #[test]
-    fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-            return;
-        };
-        assert!(!info.is_instrument, "a 7-band EQ is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
-
+    fn controls_follow_the_panels_band_layout() {
+        let info = find_parametric_eq();
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
-        // 7 bands x (Type, Freq, Gain, Q, Slope) + Output Gain.
-        assert_eq!(
-            controls.len(),
-            36,
-            "expected 36 total parameters, got {}: {:?}",
-            controls.len(),
-            controls.iter().map(|c| &c.name).collect::<Vec<_>>()
-        );
-        assert!(
-            controls.iter().any(|c| c.name == "Band 1 Freq"),
-            "expected a \"Band 1 Freq\" parameter among {:?}",
-            controls.iter().map(|c| &c.name).collect::<Vec<_>>()
-        );
-        assert!(controls.iter().any(|c| c.name == "Output Gain"));
-
-        // `ui/parametric_eq_ui.rs` indexes `controls[band*5+slot]` directly,
-        // so the order is the real contract.
         for band in 0..7 {
             let expect = |slot: usize, suffix: &str| {
                 assert_eq!(
@@ -65,10 +175,7 @@ mod parametric_eq_hosting_tests {
     /// Low Pass.
     #[test]
     fn bands_default_to_the_users_own_starting_template() {
-        let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-            return;
-        };
+        let info = find_parametric_eq();
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         // FILTER_KIND_ORDER: LowPass=1, HighPass=2, BandPass=3, Notch=4,
@@ -94,10 +201,7 @@ mod parametric_eq_hosting_tests {
 
     #[test]
     fn a_low_shelf_boost_audibly_raises_a_low_frequency_tone() {
-        let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-            return;
-        };
+        let info = find_parametric_eq();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -156,10 +260,7 @@ mod parametric_eq_hosting_tests {
     /// the transition and steady state must stay finite and still filter.
     #[test]
     fn a_band_above_fs_over_4_still_filters_correctly_once_oversampling_engages() {
-        let Some(info) = find_parametric_eq() else {
-            eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-            return;
-        };
+        let info = find_parametric_eq();
         let sample_rate = 48_000u32; // fs/4 = 12kHz
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -225,55 +326,13 @@ mod parametric_eq_hosting_tests {
 mod gate_hosting_tests {
     use super::*;
 
-    fn find_gate() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| p.name == "Slim Gate")
-    }
-
-    #[test]
-    fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_gate() else {
-            eprintln!("skipping: Slim Gate not found by scan_plugins (build plugins/slimphonic_gate first)");
-            return;
-        };
-        assert!(!info.is_instrument, "a gate is an effect, not an instrument — it must not offer to load onto a track's instrument slot");
-        let (_effect, controls) = instantiate(&info, 48_000, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(
-            controls.len(),
-            12,
-            "expected 12 parameters, got {}: {:?}",
-            controls.len(),
-            names
-        );
-        for name in [
-            "Threshold",
-            "Range",
-            "Attack",
-            "Hold",
-            "Release",
-            "Hysteresis",
-            "Ratio",
-            "Knee",
-            "Lookahead",
-            "Sidechain HP",
-            "Sidechain LP",
-            "External Sidechain",
-        ] {
-            assert!(
-                controls.iter().any(|c| c.name == name),
-                "expected a {name:?} parameter among {:?}",
-                names
-            );
-        }
+    fn find_gate() -> ClapPluginInfo {
+        super::bundled("slimphonic_gate", "gate.clap")
     }
 
     #[test]
     fn gates_a_quiet_signal_and_lets_a_loud_one_through() {
-        let Some(info) = find_gate() else {
-            eprintln!("skipping: Slim Gate not found by scan_plugins (build plugins/slimphonic_gate first)");
-            return;
-        };
+        let info = find_gate();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -330,10 +389,7 @@ mod gate_hosting_tests {
     /// closes it.
     #[test]
     fn external_sidechain_drives_gating_off_the_second_port_not_the_main_one() {
-        let Some(info) = find_gate() else {
-            eprintln!("skipping: Slim Gate not found by scan_plugins (build plugins/slimphonic_gate first)");
-            return;
-        };
+        let info = find_gate();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -393,58 +449,13 @@ mod gate_hosting_tests {
 mod compressor_hosting_tests {
     use super::*;
 
-    fn find_compressor() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Compressor")
-    }
-
-    #[test]
-    fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_compressor() else {
-            eprintln!("skipping: Slim Compressor not found by scan_plugins (build plugins/slimphonic_compressor first)");
-            return;
-        };
-        assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(
-            controls.len(),
-            13,
-            "expected 13 parameters, got {}: {:?}",
-            controls.len(),
-            names
-        );
-        for name in [
-            "Threshold",
-            "Ratio",
-            "Knee",
-            "Attack",
-            "Release",
-            "Auto Release",
-            "Makeup Gain",
-            "Auto Makeup",
-            "Mix",
-            "Sidechain HP",
-            "Sidechain LP",
-            "External Sidechain",
-            "Stereo Link",
-        ] {
-            assert!(
-                controls.iter().any(|c| c.name == name),
-                "expected a {name:?} parameter among {:?}",
-                names
-            );
-        }
+    fn find_compressor() -> ClapPluginInfo {
+        super::bundled("slimphonic_compressor", "compressor.clap")
     }
 
     #[test]
     fn compresses_a_loud_signal_toward_the_threshold() {
-        let Some(info) = find_compressor() else {
-            eprintln!("skipping: Slim Compressor not found by scan_plugins (build plugins/slimphonic_compressor first)");
-            return;
-        };
+        let info = find_compressor();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -485,10 +496,7 @@ mod compressor_hosting_tests {
 
     #[test]
     fn mix_zero_leaves_the_signal_completely_dry() {
-        let Some(info) = find_compressor() else {
-            eprintln!("skipping: Slim Compressor not found by scan_plugins (build plugins/slimphonic_compressor first)");
-            return;
-        };
+        let info = find_compressor();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -520,55 +528,13 @@ mod compressor_hosting_tests {
 mod limiter_hosting_tests {
     use super::*;
 
-    fn find_limiter() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Limiter")
-    }
-
-    #[test]
-    fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_limiter() else {
-            eprintln!("skipping: Slim Limiter not found by scan_plugins (build plugins/slimphonic_limiter first)");
-            return;
-        };
-        assert!(!info.is_instrument);
-        let (_effect, controls) = instantiate(&info, 48_000, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(
-            controls.len(),
-            10,
-            "expected 10 parameters, got {}: {:?}",
-            controls.len(),
-            names
-        );
-        for name in [
-            "Ceiling",
-            "Release",
-            "Auto Release",
-            "Lookahead",
-            "True Peak",
-            "Stereo Link",
-            "Knee",
-            "Delta Monitor",
-            "Dither",
-            "Dither Bit Depth",
-        ] {
-            assert!(
-                controls.iter().any(|c| c.name == name),
-                "expected a {name:?} parameter among {:?}",
-                names
-            );
-        }
+    fn find_limiter() -> ClapPluginInfo {
+        super::bundled("slimphonic_limiter", "limiter.clap")
     }
 
     #[test]
     fn never_lets_a_hot_signal_exceed_the_ceiling_once_settled() {
-        let Some(info) = find_limiter() else {
-            eprintln!("skipping: Slim Limiter not found by scan_plugins (build plugins/slimphonic_limiter first)");
-            return;
-        };
+        let info = find_limiter();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -603,10 +569,7 @@ mod limiter_hosting_tests {
 
     #[test]
     fn delta_monitor_reports_only_the_removed_signal() {
-        let Some(info) = find_limiter() else {
-            eprintln!("skipping: Slim Limiter not found by scan_plugins (build plugins/slimphonic_limiter first)");
-            return;
-        };
+        let info = find_limiter();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -640,10 +603,8 @@ mod limiter_hosting_tests {
 mod drumkit_hosting_tests {
     use super::*;
 
-    fn find_drum_kit() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Drum Kit")
+    fn find_drum_kit() -> ClapPluginInfo {
+        super::bundled("slimphonic_drumkit", "drumkit.clap")
     }
 
     fn temp_wav(name: &str, sample_rate: u32, frames: usize) -> std::path::PathBuf {
@@ -662,10 +623,7 @@ mod drumkit_hosting_tests {
 
     #[test]
     fn discovers_and_hosts_the_real_drum_kit() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         assert!(
             info.is_instrument,
             "a drum kit is an instrument — it must offer to load onto a track's instrument slot"
@@ -689,10 +647,7 @@ mod drumkit_hosting_tests {
 
     #[test]
     fn a_fresh_kit_names_no_pad() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let (mut instrument, _controls) =
             instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let clap_instrument = instrument
@@ -708,10 +663,7 @@ mod drumkit_hosting_tests {
 
     #[test]
     fn loading_a_sample_updates_that_pads_own_note_name() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let (mut instrument, _controls) =
             instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let clap_instrument = instrument
@@ -751,10 +703,7 @@ mod drumkit_hosting_tests {
 
     #[test]
     fn a_choke_group_actually_stops_the_other_pad_not_just_a_graceful_fade() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let (mut instrument, controls) =
             instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
 
@@ -810,10 +759,7 @@ mod drumkit_hosting_tests {
 
     #[test]
     fn note_off_stops_a_pad_only_when_its_own_setting_is_on() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let (mut instrument, controls) =
             instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let wav = temp_wav("note_off", 48_000, 48_000);
@@ -874,10 +820,7 @@ mod drumkit_hosting_tests {
     /// dropped).
     #[test]
     fn velocity_actually_scales_pad_loudness() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let wav = temp_wav("velocity", 48_000, 48_000);
         let transport = crate::instrument::TransportInfo {
             tempo_bpm: 120.0,
@@ -922,10 +865,7 @@ mod drumkit_hosting_tests {
     /// `time`: frames before it stay silent, frames after it sound.
     #[test]
     fn a_note_on_with_a_sample_offset_starts_sounding_at_that_offset() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let wav = temp_wav("offset", 48_000, 48_000);
         let transport = crate::instrument::TransportInfo {
             tempo_bpm: 120.0,
@@ -962,10 +902,7 @@ mod drumkit_hosting_tests {
 
     #[test]
     fn glue_and_warmth_never_produce_non_finite_output() {
-        let Some(info) = find_drum_kit() else {
-            eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-            return;
-        };
+        let info = find_drum_kit();
         let (mut instrument, controls) =
             instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let wav = temp_wav("glue_warmth", 48_000, 4800);
@@ -1018,56 +955,20 @@ mod drumkit_hosting_tests {
 mod wummsgeber_hosting_tests {
     use super::*;
 
-    fn find_wummsgeber() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Wummsgeber")
+    fn find_wummsgeber() -> ClapPluginInfo {
+        super::bundled("slimphonic_wummsgeber", "wummsgeber.clap")
     }
 
+    /// The retired params stay gone, and the shape defaults to the core's
+    /// own default shape.
     #[test]
-    fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphonic_wummsgeber first)");
-            return;
-        };
-        assert!(
-            !info.is_instrument,
-            "Wummsgeber is an effect, not an instrument"
-        );
+    fn the_shape_defaults_to_the_cores_default_shape() {
+        let info = find_wummsgeber();
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        let expected_count = 7 + 3 * wummsgeber_core::MAX_SHAPE_POINTS;
-        assert_eq!(
-            controls.len(),
-            expected_count,
-            "expected {expected_count} parameters, got {}: {:?}",
-            controls.len(),
-            names
-        );
-        for name in [
-            "Rate",
-            "Mix",
-            "Trigger Mode",
-            "Sensitivity",
-            "Smooth",
-            "Retrigger Guard",
-            "Shape Points",
-            "Shape Point 1 Time",
-            "Shape Point 1 Level",
-            "Shape Point 1 Tension",
-            "Shape Point 16 Tension",
-        ] {
-            assert!(
-                controls.iter().any(|c| c.name == name),
-                "expected a {name:?} parameter among {:?}",
-                names
-            );
-        }
         for gone in ["Depth", "Output Gain"] {
             assert!(!controls.iter().any(|c| c.name == gone), "{gone} is gone");
         }
-        // The shape's defaults are the core's own default shape.
         let value = |name: &str| {
             controls
                 .iter()
@@ -1088,16 +989,13 @@ mod wummsgeber_hosting_tests {
 
     /// Instantiates the Wummsgeber at 48 kHz with Rate 1/4 (one beat per
     /// cycle at 120 bpm) and Mix 12 dB, plus a setter for its controls.
-    fn hosted() -> Option<(Box<dyn Effect>, Vec<crate::effects::EffectControl>)> {
-        let Some(info) = find_wummsgeber() else {
-            eprintln!("skipping: Slim Wummsgeber not found by scan_plugins (build plugins/slimphonic_wummsgeber first)");
-            return None;
-        };
+    fn hosted() -> (Box<dyn Effect>, Vec<crate::effects::EffectControl>) {
+        let info = find_wummsgeber();
         let (effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         set(&controls, "Rate", 2.0);
         set(&controls, "Mix", 12.0);
-        Some((effect, controls))
+        (effect, controls)
     }
 
     fn set(controls: &[crate::effects::EffectControl], name: &str, v: f32) {
@@ -1155,9 +1053,7 @@ mod wummsgeber_hosting_tests {
     /// cycle.
     #[test]
     fn a_flat_full_level_shape_passes_unity() {
-        let Some((mut effect, controls)) = hosted() else {
-            return;
-        };
+        let (mut effect, controls) = hosted();
         set_shape(&controls, &[(0.0, 100.0, 0.0), (1.0, 100.0, 0.0)]);
         for start in [0.0, 1.1, 1.5, 1.9] {
             let (gain, _) = gain_at(&mut effect, start);
@@ -1170,9 +1066,7 @@ mod wummsgeber_hosting_tests {
     /// core computes it.
     #[test]
     fn the_default_shape_ducks_on_the_beat_and_passes_unity_on_its_flat_top() {
-        let Some((mut effect, _controls)) = hosted() else {
-            return;
-        };
+        let (mut effect, _controls) = hosted();
         let default = wummsgeber_core::DEFAULT_SHAPE;
         let mut read = |start: f64| {
             let (gain, phase) = gain_at(&mut effect, start);
@@ -1195,9 +1089,7 @@ mod wummsgeber_hosting_tests {
     /// -24 dB, 0 no ducking at all.
     #[test]
     fn mix_sets_how_deep_a_zero_level_ducks() {
-        let Some((mut effect, controls)) = hosted() else {
-            return;
-        };
+        let (mut effect, controls) = hosted();
         set_shape(&controls, &[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
         for mix in [24.0f32, 0.0] {
             set(&controls, "Mix", mix);
@@ -1211,9 +1103,7 @@ mod wummsgeber_hosting_tests {
     /// cycle.
     #[test]
     fn envelope_follows_song_position_and_repeats_every_cycle() {
-        let Some((mut effect, controls)) = hosted() else {
-            return;
-        };
+        let (mut effect, controls) = hosted();
         // Full depth at the cycle start, a straight rise to unity by 70 %,
         // back down at the very end (the ends share one level).
         let shape = [
@@ -1282,9 +1172,7 @@ mod wummsgeber_hosting_tests {
     /// shape ends ducked.
     #[test]
     fn audio_trigger_mode_ducks_off_the_sidechain_input_not_song_position() {
-        let Some((mut effect, controls)) = hosted() else {
-            return;
-        };
+        let (mut effect, controls) = hosted();
         assert!(
             effect
                 .as_any_mut()
@@ -1358,68 +1246,14 @@ mod wummsgeber_hosting_tests {
 mod saturation_hosting_tests {
     use super::*;
 
-    fn find_saturation() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.name == "Slim Saturation")
-    }
-
-    #[test]
-    fn loads_and_exposes_every_declared_parameter() {
-        let Some(info) = find_saturation() else {
-            eprintln!("skipping: Slim Saturation not found by scan_plugins (build plugins/slimphonic_saturation first)");
-            return;
-        };
-        assert!(
-            !info.is_instrument,
-            "Saturation is an effect, not an instrument"
-        );
-        let (_effect, controls) = instantiate(&info, 48_000, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
-        assert_eq!(
-            controls.len(),
-            57,
-            "expected 57 parameters, got {}: {:?}",
-            controls.len(),
-            names
-        );
-        for name in [
-            "Character",
-            "Drive",
-            "Tone",
-            "Mix",
-            "Output",
-            "Auto-Gain",
-            "Punish",
-            "Oversampling",
-            "Curve Points",
-        ] {
-            assert!(
-                controls.iter().any(|c| c.name == name),
-                "expected a {name:?} parameter among {:?}",
-                names
-            );
-        }
-        for point in 1..=16 {
-            for field in ["In", "Out", "Tension"] {
-                let name = format!("Curve Point {point} {field}");
-                assert!(
-                    controls.iter().any(|c| c.name == name),
-                    "expected a {name:?} parameter among {:?}",
-                    names
-                );
-            }
-        }
+    fn find_saturation() -> ClapPluginInfo {
+        super::bundled("slimphonic_saturation", "saturation.clap")
     }
 
     /// High Drive on Digital Clip must change the signal and stay finite.
     #[test]
     fn hosted_plugin_processes_audio_without_producing_non_finite_output() {
-        let Some(info) = find_saturation() else {
-            eprintln!("skipping: Slim Saturation not found by scan_plugins (build plugins/slimphonic_saturation first)");
-            return;
-        };
+        let info = find_saturation();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
             .expect("hosting our own plugin through our own host must succeed");
@@ -1455,10 +1289,7 @@ mod saturation_hosting_tests {
     /// `clap.latency` end to end: Off reports zero, Heavy nonzero.
     #[test]
     fn hosted_plugin_reports_latency_through_the_real_host_path() {
-        let Some(info) = find_saturation() else {
-            eprintln!("skipping: Slim Saturation not found by scan_plugins (build plugins/slimphonic_saturation first)");
-            return;
-        };
+        let info = find_saturation();
         let sample_rate = 48_000u32;
 
         let latency_for = |oversampling_value: f32| -> u32 {

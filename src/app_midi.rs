@@ -731,17 +731,17 @@ mod midi_instance_placement_tests {
         );
     }
 
-    /// `song_length_bars` must grow past the old fixed `TIMELINE_BARS`
-    /// cap.
+    /// `song_length_bars` falls back to `TIMELINE_BARS` for an empty song
+    /// and grows past it when content needs it.
     #[test]
-    pub(crate) fn song_length_bars_grows_past_the_old_fixed_span_when_content_needs_it() {
+    pub(crate) fn song_length_bars_grows_past_the_default_span_when_content_needs_it() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
         assert_eq!(
             app.song_length_bars(),
             audio::TIMELINE_BARS as f32,
-            "an empty song should fall back to the old default span"
+            "an empty song should fall back to the default span"
         );
 
         let midi_id = app.create_midi_clip(Some(idx));

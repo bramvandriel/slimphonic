@@ -1255,18 +1255,6 @@ mod vu_clip_flicker_tests {
     use super::*;
 
     #[test]
-    fn is_deterministic_for_the_same_inputs() {
-        let hz = VU_CLIP_FLICKER_HZ;
-        for t in [0.0, 0.123, 0.5, 1.777] {
-            assert_eq!(
-                vu_clip_flicker_on(t, 0.0, hz),
-                vu_clip_flicker_on(t, 0.0, hz),
-                "the same (time, phase, hz) must always agree with itself"
-            );
-        }
-    }
-
-    #[test]
     fn toggles_more_often_than_the_primary_wave_alone() {
         // The combined wave should toggle at least as often as either
         // alone.

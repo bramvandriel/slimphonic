@@ -4298,12 +4298,12 @@ mod central_panel_smoke_tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// On the real layout, each zone is exactly what the drop sites used
-    /// to test: the lane side is the lane rect, the header side the rest
-    /// of the row, nothing between rows, and below the tracks both sides
-    /// reach from the add row's top down to the footer.
+    /// On the real layout, the lane side of each zone is the lane rect,
+    /// the header side the rest of the row, nothing between rows, and
+    /// below the tracks both sides reach from the add row's top down to
+    /// the footer.
     #[test]
-    fn the_zones_match_the_old_row_and_lane_hit_tests() {
+    fn the_zones_match_the_row_and_lane_rects() {
         let (mut app, path) = populated_app();
         let ctx = egui::Context::default();
         let probe = layout_at(&mut app, &ctx, 1200.0);

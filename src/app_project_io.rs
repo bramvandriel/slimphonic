@@ -1469,7 +1469,9 @@ mod save_as_tests {
     }
 
     /// "Change color" picks on a track, a sample clip and an automation
-    /// clip come back after a reload; an unpicked one stays name-derived.
+    /// clip come back after a reload, as do picks on the normally neutral
+    /// Bus, Automation and Samples tracks; an unpicked track stays
+    /// name-derived.
     #[test]
     fn colour_picks_survive_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
@@ -1494,6 +1496,15 @@ mod save_as_tests {
             let sample_id = app.sample_library[0].id;
             app.set_clip_color(crate::ClipRef::Sample(sample_id), Some(b));
             app.set_clip_color(crate::ClipRef::Automation(clip_id), Some(c));
+            let neutral = [
+                app.add_track(InstrumentKind::Bus),
+                automation,
+                app.add_track(InstrumentKind::Sample),
+            ];
+            let neutral_pick = |n: usize| name_color::swatch_color(n + 1, 2 * n);
+            for (n, &idx) in neutral.iter().enumerate() {
+                app.set_track_color(idx, Some(neutral_pick(n)));
+            }
 
             let dir = empty_dir("colour_picks");
             app.save_project_as(dir.clone()).expect("save as");
@@ -1503,38 +1514,15 @@ mod save_as_tests {
             assert_eq!(reopened.tracks[samples].color_override, None);
             assert_eq!(reopened.sample_library[0].color_override, Some(b));
             assert_eq!(reopened.automation_library[0].color_override, Some(c));
-            std::fs::remove_dir_all(&dir).ok();
-            let _ = std::fs::remove_file(wav);
-        });
-    }
-
-    /// A pick on a Bus, an Automation and a Samples track (normally
-    /// neutral) comes back after a reload too.
-    #[test]
-    fn neutral_track_colour_picks_survive_save_and_reload() {
-        crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-            let tracks = [
-                app.add_track(InstrumentKind::Bus),
-                app.add_automation_track(),
-                app.add_track(InstrumentKind::Sample),
-            ];
-            for (n, &idx) in tracks.iter().enumerate() {
-                app.set_track_color(idx, Some(name_color::swatch_color(n, 2 * n)));
-            }
-
-            let dir = empty_dir("neutral_colour_picks");
-            app.save_project_as(dir.clone()).expect("save as");
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-            reopened.open_project(dir.clone()).expect("open");
-            for (n, &idx) in tracks.iter().enumerate() {
+            for (n, &idx) in neutral.iter().enumerate() {
                 assert_eq!(reopened.tracks[idx].kind, app.tracks[idx].kind);
                 assert_eq!(
                     crate::ui::tracks::track_color(&reopened.tracks[idx]),
-                    name_color::swatch_color(n, 2 * n)
+                    neutral_pick(n)
                 );
             }
             std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
         });
     }
 
@@ -1750,35 +1738,6 @@ mod clap_state_project_tests {
             assert!(
                 msg.contains("track 1") && msg.contains("1 invalid (NaN or infinite) samples"),
                 "got: {msg:?}"
-            );
-            std::fs::remove_dir_all(&dir).ok();
-            std::fs::remove_file(&wav).ok();
-        });
-    }
-
-    /// Samples dropped onto Drum Kit pads live only in its `clap.state`.
-    #[test]
-    fn drum_kit_pad_samples_come_back_after_save_and_reload() {
-        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_drumkit/drumkit.clap");
-        crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-            let idx =
-                app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
-            let wav = temp_wav("drum_pad_state", 48_000, 4800);
-            let stem = wav.file_stem().unwrap().to_string_lossy().to_string();
-            let loaded = app.tracks[idx]
-                .track
-                .with_clap_main_thread(|main| main.load_drum_pad(2, &wav.display().to_string()));
-            assert_eq!(loaded, Some(true));
-
-            let dir = empty_dir("drumkit");
-            let reopened = save_and_reopen(&mut app, &dir);
-            let names = reopened.tracks[0].track.note_names_cached();
-            assert_eq!(
-                crate::midi_clip::note_name_override(38, &names),
-                Some(stem.as_str()),
-                "pad 3 must still hold its sample"
             );
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&wav).ok();

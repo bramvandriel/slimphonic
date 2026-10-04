@@ -184,16 +184,6 @@ fn sine(freq: f32, peak: f32, frames: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The Drum Kit warmth this crate replaced (`saturation::warm`), for the
-/// report.
-fn legacy_warm(x: f32, amount: f32) -> f32 {
-    if amount <= 0.0 {
-        return x;
-    }
-    let drive = 1.0 + amount * 5.0;
-    (drive * x).tanh() / drive.tanh()
-}
-
 // Tests
 
 #[test]
@@ -367,67 +357,4 @@ fn hostile_input_stays_finite() {
     w.process_stereo(&mut l, &mut r, 1.0);
     w.process_stereo(&mut l, &mut r, f32::NAN);
     assert!(l.iter().chain(&r).all(|v| v.is_finite()));
-}
-
-/// Before/after numbers for the report:
-/// `cargo test --release -- --ignored --nocapture warmth_report`.
-#[test]
-#[ignore]
-fn warmth_report() {
-    let from = (2.0 * SR) as usize;
-    let cases = [
-        ("pink -18 dBFS RMS", pink_noise(4.0, -18.0)),
-        ("drums peak -3 dBFS", drum_loop(6.0, -3.0)),
-        ("drums peak 0 dBFS", drum_loop(6.0, 0.0)),
-    ];
-    for (name, dry) in &cases {
-        let dry_lufs = loudness(&dry.0, &dry.1, from);
-        println!("{name}: dry {dry_lufs:.1} LUFS");
-        println!("  amount   old warm (dB)   new Warmth (dB)");
-        let new = loudness_deltas(dry, from);
-        for (amount, new_delta) in new {
-            let l: Vec<f32> = dry.0.iter().map(|&x| legacy_warm(x, amount)).collect();
-            let r: Vec<f32> = dry.1.iter().map(|&x| legacy_warm(x, amount)).collect();
-            let old_delta = loudness(&l, &r, from) - dry_lufs;
-            println!("  {amount:4.1}     {old_delta:+7.2}         {new_delta:+7.2}");
-        }
-    }
-
-    // Aliasing at full amount: a 4.97 kHz sine, the harmonics that fold
-    // back below Nyquist, ADAA residual against plain evaluation.
-    let n = 4800;
-    let settle = 24_000;
-    let k0 = 497;
-    let x = sine(4970.0, 0.9, settle + n);
-    let c = Coeffs::new(SR);
-    let mut adaa = Channel::default();
-    let with_adaa: Vec<f32> = x.iter().map(|&v| adaa.process(v, 1.0, &c)).collect();
-    let naive: Vec<f32> = {
-        let mut lp = 0.0f32;
-        x.iter()
-            .map(|&v| {
-                lp += c.tilt * (v - lp);
-                let t = v - TILT_DEPTH * (v - lp);
-                let u = MAX_DRIVE * t as f64;
-                t + (residual(u, c.tanh_bias, c.slope) / (MAX_DRIVE * c.slope)) as f32
-            })
-            .collect()
-    };
-    for (label, y) in [("ADAA", &with_adaa), ("naive", &naive)] {
-        let y = &y[settle..];
-        let fund = bin_magnitude(y, k0);
-        let mut alias = 0.0;
-        for h in 2..=12 {
-            let k = h * k0;
-            let folded = k % n;
-            let folded = if folded > n / 2 { n - folded } else { folded };
-            if k > n / 2 {
-                alias += bin_magnitude(y, folded).powi(2);
-            }
-        }
-        println!(
-            "aliasing ({label}): {:.1} dB below the fundamental",
-            -20.0 * (alias.sqrt() / fund).log10()
-        );
-    }
 }

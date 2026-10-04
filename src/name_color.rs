@@ -323,11 +323,6 @@ mod tests {
     }
 
     #[test]
-    fn same_name_always_gives_the_same_hue() {
-        assert_eq!(weighted_hue("Vital"), weighted_hue("Vital"));
-    }
-
-    #[test]
     fn restricted_range_never_lands_on_purple() {
         // A brute-force sweep of the full input circle: every mapped
         // output must stay within [0, WARM_TO_BLUE_RANGE_DEGREES), never
@@ -395,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn leading_digits_are_ignored_like_before() {
+    fn leading_digits_are_ignored() {
         assert_eq!(weighted_hue("3. Bass"), weighted_hue("Bass"));
         assert_eq!(weighted_hue("12 Bass"), weighted_hue("Bass"));
     }
@@ -494,11 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn cpu_load_color_is_deterministic() {
-        assert_eq!(cpu_load_color(0.65), cpu_load_color(0.65));
-    }
-
-    #[test]
     fn cpu_load_color_at_and_past_ninety_percent_stays_pinned_to_red() {
         let at_90 = cpu_load_color(0.9);
         let past_90 = cpu_load_color(0.97);
@@ -565,11 +555,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn same_group_always_gives_the_same_color() {
-        assert_eq!(choke_group_color(3), choke_group_color(3));
     }
 
     /// Regression test for a real, reported bug: `assert_ne` alone (the

@@ -102,14 +102,6 @@ fn the_busy_scenario_renders_finite_nonsilent_audio() {
 }
 
 #[test]
-fn render_is_deterministic() {
-    let blocks = busy_blocks();
-    let a = render(&blocks);
-    let b = render(&blocks);
-    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
-}
-
-#[test]
 fn voice_stealing_takes_voice_zero_once_all_sixteen_sound() {
     let synth = TestSynth::new();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);

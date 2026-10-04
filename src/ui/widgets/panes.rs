@@ -42,26 +42,14 @@ const AA_FEATHER_PHYSICAL_PIXELS: f32 = 1.0;
 pub(crate) const KNOB_SPACING: f32 = 4.0;
 /// Every pill button is this wide so a row lines up as equal segments.
 pub(crate) const PILL_WIDTH: f32 = 26.0;
-/// Same height as `KnobSize::M` (kept a literal, not `KnobSize::M.px()`,
-/// since `px()` isn't `const fn` — `pill_height_matches_knob_size_m`
-/// below guards the two staying in sync) so a pill row and a mid-sized
-/// knob row placed side by side line up without extra per-caller
+/// Same height as `KnobSize::M`, so a pill row and a mid-sized knob row
+/// placed side by side line up without extra per-caller
 /// vertical-centering math.
-pub(crate) const PILL_HEIGHT: f32 = 20.0;
+pub(crate) const PILL_HEIGHT: f32 = KnobSize::M.px();
 pub(crate) const PILL_SPACING: f32 = 2.0;
 /// The gap between a plugin panel's rows and panes (the Triadic Synth
 /// and the Luthier use 4.0 of their own).
 pub(crate) const PANEL_ROW_GAP: f32 = 3.0;
-
-#[cfg(test)]
-mod pill_height_tests {
-    use super::*;
-
-    #[test]
-    fn pill_height_matches_knob_size_m() {
-        assert_eq!(PILL_HEIGHT, KnobSize::M.px());
-    }
-}
 
 /// The shared box for a dedicated plugin panel: the pane's own flat fill
 /// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on

@@ -200,10 +200,6 @@ impl PluginInstance {
         self.0.shared().set_value(id, value)
     }
 
-    fn value(&self, id: u32) -> Option<f64> {
-        self.0.shared().value(id)
-    }
-
     fn activate(&mut self, sample_rate: f64) {
         let (shared, audio) = self.0.parts_mut();
         audio.activate(shared, sample_rate)
@@ -451,36 +447,6 @@ mod tests {
             (peak - expected).abs() < 0.02,
             "expected -6dB output trim to halve-ish the peak, got {peak} (expected ~{expected})"
         );
-    }
-
-    #[test]
-    fn state_round_trips_every_parameter() {
-        let inst = PluginInstance::new();
-        inst.set_value(PARAM_DRIVE_DB, 12.0);
-        inst.set_value(PARAM_OUTPUT_DB, -3.0);
-
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&STATE_MAGIC.to_le_bytes());
-        bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = index;
-            bytes.extend_from_slice(&inst.value(id).unwrap().to_le_bytes());
-        }
-
-        let loaded = PluginInstance::new();
-        let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        assert_eq!(magic, STATE_MAGIC);
-        assert_eq!(version, STATE_VERSION);
-        let mut offset = 8;
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = index;
-            let value = f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
-            loaded.set_value(id, value);
-            offset += 8;
-        }
-        assert_eq!(loaded.value(PARAM_DRIVE_DB), Some(12.0));
-        assert_eq!(loaded.value(PARAM_OUTPUT_DB), Some(-3.0));
     }
 }
 

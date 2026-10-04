@@ -314,48 +314,103 @@ mod browser_filters_tests {
 #[cfg(test)]
 mod search_skips_collapsing_header_tests {
     use super::*;
-    use egui::collapsing_header::CollapsingState;
+    use crate::app_samples::sample_clip_instance_tests::write_test_wav;
 
-    /// Regression test for a real, reported bug: the filter/search box
-    /// only searched sample libraries the user had manually left open,
-    /// since a library's whole section was drawn inside an `egui::
-    /// CollapsingHeader::show(..)`, whose body closure simply never runs
-    /// while collapsed. The fix skips that `CollapsingHeader` entirely
-    /// while a query is active (`draw_file_browser`'s own `searching`
-    /// branch) rather than forcing it open, which is what this proves:
-    /// a `CollapsingState` that's never shown a given frame is left
-    /// completely untouched, so a manually collapsed library reverts to
-    /// exactly that once the query is cleared, with no state to secretly
-    /// save and restore.
+    /// Every text the Browser draws this frame, with where.
+    fn frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+        let mut texts = Vec::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|c| walk(&c.shape, &mut texts));
+        texts
+    }
+
+    fn lists(texts: &[(String, egui::Rect)], needle: &str) -> bool {
+        texts.iter().any(|(text, _)| text.contains(needle))
+    }
+
+    /// The search covers a library the user collapsed (its
+    /// `CollapsingHeader` body never runs while collapsed, so the search
+    /// skips the header rather than forcing it open), and once the query
+    /// clears the library is collapsed again, as the user left it.
     #[test]
-    fn a_collapsing_state_never_shown_a_frame_is_left_completely_untouched() {
+    fn a_search_lists_a_collapsed_librarys_samples_and_leaves_it_collapsed() {
+        let root =
+            std::env::temp_dir().join(format!("slimphonic_browser_search_{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        write_test_wav(&root.join("kick_drum.wav"), 44100, 441);
         let ctx = egui::Context::default();
-        let id = egui::Id::new("some_sample_library");
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Samples;
+        app.sample_libraries = vec![SampleLibrary::new("Drums".into(), root.clone())];
 
-        // Establish a known, non-default state: manually collapsed.
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
-                state.set_open(false);
-                state.store(ui.ctx());
-            });
-        });
-
-        // A "searching" frame that never touches `id` at all -- the
-        // stand-in for skipping the `CollapsingHeader` outright.
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |_ui| {
-                // Deliberately empty.
-            });
-        });
-
-        let restored = CollapsingState::load(&ctx, id)
-            .expect("the state from the first frame must still exist");
-        assert!(
-            !restored.is_open(),
-            "a library manually collapsed before a search must still be \
-             collapsed after it, with no code needed to make that true"
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&texts, "kick_drum"), "open by default: {texts:?}");
+        let (_, header) = texts
+            .iter()
+            .find(|(text, _)| text == "Drums")
+            .expect("the library's header")
+            .clone();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: header.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(header.center()), press(true)],
         );
+        frame(&mut app, &ctx, vec![press(false)]);
+        // Past the collapse animation.
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(
+            !lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+            "collapsed by the click"
+        );
+
+        app.browser_filters
+            .get_mut(LeftTab::Samples)
+            .push_str("kick");
+        assert!(
+            lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+            "the search lists the collapsed library's sample"
+        );
+
+        app.browser_filters.get_mut(LeftTab::Samples).clear();
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(
+            !lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+            "collapsed again once the query clears"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -2904,31 +2959,12 @@ mod truncating_label_tests {
     /// adds its own `on_hover_text` whenever the layout actually elides
     /// text, so a caller's *own* `.on_hover_text(...)` on a truncated
     /// label stacks a second, separate tooltip `Area` under the first
-    /// rather than replacing it. This proves it with real egui layer
-    /// bookkeeping, not just a source-reading argument: the old pattern
-    /// (`egui::Label::new(text).truncate()` widget + an explicit `.on_
-    /// hover_text`) must open two tooltip layers when the text actually
-    /// elides at a 30px width, while `truncating_label` (this module's
-    /// fix, now used at every one of the Samples/Instruments/Effects/
-    /// Clips row sites that had this) opens exactly one.
+    /// rather than replacing it. This counts real egui tooltip layers:
+    /// `truncating_label` (used at every Samples/Instruments/Effects/
+    /// Clips row) opens exactly one when its text elides at a 30px width.
     #[test]
-    fn truncating_label_shows_one_tooltip_where_the_old_pattern_showed_two() {
+    fn truncating_label_shows_one_tooltip_when_its_text_elides() {
         let long_text = "a_genuinely_long_name_that_must_elide_at_30px.wav";
-
-        let old_pattern_count = open_tooltip_layer_count(|ui| {
-            ui.add(
-                egui::Label::new(long_text)
-                    .sense(egui::Sense::click_and_drag())
-                    .selectable(false)
-                    .truncate(),
-            )
-            .on_hover_text("richer hover text")
-        });
-        assert_eq!(
-            old_pattern_count, 2,
-            "sanity check: the old buggy pattern must actually reproduce \
-             two stacked tooltips at this width, or this test proves nothing"
-        );
 
         let fixed_count = open_tooltip_layer_count(|ui| {
             truncating_label(ui, long_text, egui::Sense::click_and_drag())

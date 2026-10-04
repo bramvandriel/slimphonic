@@ -542,15 +542,4 @@ mod surge_xt_hosting_tests {
             }
         }
     }
-
-    #[test]
-    fn scan_plugins_finds_at_least_one_audio_module_class_if_any_vst3_is_installed() {
-        // Discovery alone, independent of which plugin is installed.
-        let found = scan_plugins();
-        if found.is_empty() {
-            eprintln!(
-                "no VST3 plugins found under /usr/lib/vst3 or ~/.vst3 — nothing to assert here"
-            );
-        }
-    }
 }

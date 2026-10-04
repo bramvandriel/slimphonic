@@ -799,69 +799,8 @@ mod automation_persistence_tests {
         dir
     }
 
-    /// An Automation track's target names another track by runtime id,
-    /// reassigned on every load; this exercises the position resolution.
-    #[test]
-    pub(crate) fn automation_target_and_clip_survive_save_and_reload() {
-        // `save_project`/`open_project` write the real settings file
-        // unless sandboxed.
-        crate::settings::with_temp_config_home(|| {
-            let ctx = egui::Context::default();
-            let mut app = SlimphonicApp::new(ctx, None, None);
-            let synth_idx = app.add_track(InstrumentKind::Sampler);
-            let synth_id = app.tracks[synth_idx].id;
-
-            let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_targets = vec![parameters::ParameterId::PluginParam(
-                parameters::ParameterOwner::TrackStrip(synth_id),
-                0,
-            )];
-            app.add_automation_clip_at(auto_idx, 4.0);
-
-            let dir = temp_project_dir("basic");
-            app.project_dir = Some(dir.clone());
-            app.save_project().expect("save should succeed");
-
-            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
-            reloaded
-                .open_project(dir.clone())
-                .expect("reload should succeed");
-
-            let reloaded_auto = reloaded
-                .tracks
-                .iter()
-                .find(|t| t.kind == TrackKind::Automation)
-                .expect("automation track should survive reload");
-            assert_eq!(
-                reloaded_auto.automation_instances.len(),
-                1,
-                "the placed automation clip instance should survive reload"
-            );
-            assert_eq!(reloaded_auto.automation_instances[0].start_beat, 4.0);
-            assert_eq!(
-                reloaded.automation_library.len(),
-                1,
-                "the library clip itself should survive reload"
-            );
-
-            let reloaded_synth_id = reloaded
-                .tracks
-                .iter()
-                .find(|t| t.kind == TrackKind::Instrument)
-                .expect("instrument track should survive reload")
-                .id;
-            assert_eq!(
-                reloaded_auto.automation_targets,
-                vec![parameters::ParameterId::PluginParam(parameters::ParameterOwner::TrackStrip(reloaded_synth_id), 0)],
-                "the target should resolve to the *reloaded* track's own freshly-assigned id, not the old (now-meaningless) one"
-            );
-
-            std::fs::remove_dir_all(&dir).ok();
-        });
-    }
-
-    /// The same round trip for a target on an instrument slot, which
-    /// resolves by two levels of position.
+    /// An automation target on an instrument slot survives save and
+    /// reload, resolved by two levels of position.
     #[test]
     pub(crate) fn plugin_param_automation_target_survives_save_and_reload() {
         crate::settings::with_temp_config_home(|| {
@@ -1263,6 +1202,14 @@ mod automation_persistence_tests {
                 "the automation target should resolve to the reloaded Sampler track"
             );
             assert_eq!(r_auto.automation_instances.len(), 1);
+            assert_eq!(r_auto.automation_instances[0].start_beat, 4.0);
+            assert!(
+                reloaded
+                    .automation_library
+                    .iter()
+                    .any(|c| c.id == r_auto.automation_instances[0].clip_id),
+                "its library clip should survive reload"
+            );
 
             // Effect chains.
             if eq_available {

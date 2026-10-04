@@ -1411,7 +1411,7 @@ fn master_output_is_hard_clipped_to_full_scale() {
 
 /// The loop must wrap at `loop_length_beats`, not a fixed span.
 #[test]
-fn playback_wraps_at_the_custom_loop_length_not_the_old_fixed_span() {
+fn playback_wraps_at_the_custom_loop_length() {
     // 120 BPM: a 2-beat loop is 48000 samples.
     let harness = MixHarness::new(vec![]);
     harness.tempo_bpm.set(120f32);
@@ -1825,75 +1825,6 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
     );
 }
 
-/// A tempo change mid-note used to leave the note stuck on: its end
-/// sample was recomputed each block from the live tempo, so a big
-/// tempo increase moved the end behind the playhead. The deadline is
-/// now frozen at onset time and rescaled together with the playhead on a
-/// tempo change (`begin_block`): the note neither releases early nor
-/// stays stuck; it releases on its own end beat.
-#[test]
-fn tempo_change_mid_note_does_not_leave_it_stuck_on() {
-    let on = Arc::new(Mutex::new(Vec::new()));
-    let off = Arc::new(Mutex::new(Vec::new()));
-    let track = TrackHandle::new(0);
-    track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(
-        on.clone(),
-        off.clone(),
-    ))));
-    track.set_input_gain(100.0);
-    track.set_output_gain(100.0);
-    track.set_pan(50.0);
-    track.set_routes_to_master(true);
-    // At 20bpm one beat is 144_000 samples: this note's frozen deadline.
-    track.set_midi_notes(vec![PlacedMidiNote {
-        note: 60,
-        velocity: 100,
-        start_beat: 0.0,
-        length_beats: 1.0,
-    }]);
-
-    let harness = MixHarness::new(vec![track]);
-    harness.tempo_bpm.set(20f32);
-    harness.playing.store(true, Ordering::Relaxed);
-
-    // ~99_840 samples in: sounding, deadline not reached.
-    for _ in 0..390 {
-        harness.render_block();
-    }
-    assert_eq!(
-        *on.lock_ignore_poison(),
-        vec![60],
-        "note should have started"
-    );
-    assert!(
-        off.lock_ignore_poison().is_empty(),
-        "note should still be sounding at this point, under the original tempo"
-    );
-
-    // 20 -> 300bpm: the playhead (beat 0.69) is rescaled to 6_656 and
-    // the deadline (beat 1) to 9_600.
-    harness.tempo_bpm.set(300f32);
-
-    // Still short of the end beat: no release yet.
-    for _ in 0..5 {
-        harness.render_block();
-    }
-    assert!(
-        off.lock_ignore_poison().is_empty(),
-        "note should not release early just because tempo changed"
-    );
-
-    // Advance well past the end beat.
-    for _ in 0..200 {
-        harness.render_block();
-    }
-    assert_eq!(
-        *off.lock_ignore_poison(),
-        vec![60],
-        "note should release once the playhead reaches its end beat -- not stay stuck on forever"
-    );
-}
-
 /// A seek and a tempo change landing in the same block (a MIDI clock
 /// Song Position and tempo adoption in one GUI frame) put the playhead
 /// on the seek's beat at the new tempo.
@@ -1917,60 +1848,66 @@ fn a_seek_alongside_a_tempo_change_lands_on_its_beat() {
     );
 }
 
-/// The playhead is kept in samples; a tempo change rescales it so the
-/// song stays on the same beat (it used to jump: 8 beats at bar 33 for
-/// 120 -> 128 BPM), and a note sounding across the change still ends on
-/// its own beat, not where its old-tempo sample deadline would be.
+/// The playhead is kept in samples; a tempo change rescales it, and every
+/// frozen note-off deadline with it (`begin_block`), so the song stays on
+/// the same beat and a note sounding across the change ends in the block
+/// holding its own end beat: not at its old-tempo sample deadline (late
+/// on a slowdown, stuck on when a big speedup puts that deadline behind
+/// the playhead), and not early.
 #[test]
 fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
-    let on = Arc::new(Mutex::new(Vec::new()));
-    let off = Arc::new(Mutex::new(Vec::new()));
-    let track = TrackHandle::new(0);
-    track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(
-        on.clone(),
-        off.clone(),
-    ))));
-    track.set_routes_to_master(true);
-    track.set_midi_notes(vec![PlacedMidiNote {
-        note: 60,
-        velocity: 100,
-        start_beat: 0.0,
-        length_beats: 8.0,
-    }]);
-    let harness = MixHarness::new(vec![track]);
-    harness.playing.store(true, Ordering::Relaxed);
-    let beats = |tempo: f64| {
-        harness.playhead_samples.load(Ordering::Relaxed) as f64 / 48_000.0 / 60.0 * tempo
-    };
-    for _ in 0..200 {
-        harness.render_block();
-    }
-    let before = beats(120.0);
-    assert!((before - 2.1333).abs() < 1e-3, "{before}");
-
-    harness.tempo_bpm.set(240f32);
-    harness.render_block();
-    let after = beats(240.0);
-    let one_block_at_240 = 256.0 / 48_000.0 * 4.0;
-    assert!(
-        (after - (before + one_block_at_240)).abs() < 1.0 / 48_000.0 * 4.0,
-        "beat position kept: {before} -> {after}"
-    );
-
-    // The note (beats 0..8) ends at beat 8 at the new tempo: song sample
-    // 96_000, not its old-tempo deadline 192_000.
-    let mut ended_at = None;
-    for _ in 0..800 {
-        harness.render_block();
-        if ended_at.is_none() && !off.lock_ignore_poison().is_empty() {
-            ended_at = Some(beats(240.0));
+    // (from BPM, to BPM, note length in beats, blocks before the change)
+    for (from, to, length, blocks_before) in [(120.0, 240.0, 8.0, 200), (20.0, 300.0, 1.0, 390)] {
+        let on = Arc::new(Mutex::new(Vec::new()));
+        let off = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(0);
+        track.set_instrument(Some(Box::new(NoteTrackingInstrument::with_off_tracking(
+            on.clone(),
+            off.clone(),
+        ))));
+        track.set_routes_to_master(true);
+        track.set_midi_notes(vec![PlacedMidiNote {
+            note: 60,
+            velocity: 100,
+            start_beat: 0.0,
+            length_beats: length,
+        }]);
+        let harness = MixHarness::new(vec![track]);
+        harness.tempo_bpm.set(from as f32);
+        harness.playing.store(true, Ordering::Relaxed);
+        let beats = |tempo: f64| {
+            harness.playhead_samples.load(Ordering::Relaxed) as f64 / 48_000.0 / 60.0 * tempo
+        };
+        for _ in 0..blocks_before {
+            harness.render_block();
         }
+        assert_eq!(*on.lock_ignore_poison(), vec![60], "{from} BPM: started");
+        assert!(off.lock_ignore_poison().is_empty(), "{from} BPM: sounding");
+        let before = beats(from);
+
+        harness.tempo_bpm.set(to as f32);
+        harness.render_block();
+        let after = beats(to);
+        let one_block = 256.0 / 48_000.0 / 60.0 * to;
+        assert!(
+            (after - (before + one_block)).abs() < 1.0 / 48_000.0 / 60.0 * to,
+            "{from} -> {to} BPM: beat position kept: {before} -> {after}"
+        );
+
+        let mut ended_at = None;
+        for _ in 0..1000 {
+            harness.render_block();
+            if !off.lock_ignore_poison().is_empty() {
+                ended_at = Some(beats(to));
+                break;
+            }
+        }
+        let ended_at = ended_at.unwrap_or_else(|| panic!("{from} -> {to} BPM: stuck on"));
+        assert!(
+            (length as f64..length as f64 + one_block + 1e-9).contains(&ended_at),
+            "{from} -> {to} BPM: ended in the block holding beat {length}: {ended_at}"
+        );
     }
-    let ended_at = ended_at.expect("the note ended");
-    assert!(
-        (8.0..8.0 + one_block_at_240 + 1e-9).contains(&ended_at),
-        "ended in the block holding beat 8: {ended_at}"
-    );
 }
 
 /// "Send MIDI clock" through the real callback: Start, ticks, a loop

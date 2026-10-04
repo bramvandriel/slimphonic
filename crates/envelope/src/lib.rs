@@ -266,6 +266,29 @@ mod tests {
         assert!(env.is_idle());
     }
 
+    #[test]
+    fn the_hold_stage_keeps_full_level_before_decay_starts() {
+        let p = AdsrParams {
+            attack_secs: 0.001,
+            hold_secs: 0.01,
+            decay_secs: 0.001,
+            sustain_level: 0.0,
+            ..Default::default()
+        };
+        let mut env = Envelope::triggered();
+        // Past the 1 ms attack, then well inside the 10 ms hold.
+        for _ in 0..60 {
+            env.advance(DT, &p);
+        }
+        for _ in 0..300 {
+            let level = env.advance(DT, &p);
+            assert!(
+                (level - 1.0).abs() < 1e-4,
+                "full level during Hold, got {level}"
+            );
+        }
+    }
+
     /// Short attack, some hold, short decay, low sustain, long release:
     /// the settings where a tap used to ring past a held note.
     fn plucky() -> AdsrParams {

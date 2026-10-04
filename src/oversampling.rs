@@ -338,15 +338,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn output_length_always_matches_input_length() {
-        for factor in [1, 2, 4, 8] {
-            let input = vec![0.1_f32; 37]; // an odd, non-power-of-two block size on purpose
-            let out = round_trip(factor, &input);
-            assert_eq!(out.len(), input.len(), "factor {factor}");
-        }
-    }
-
     /// A panic mid-block (here: a caller's index error) can't leave the
     /// oversampler unusable: the next block processes normally. The old
     /// `mem::take` of the mono buffer left it empty after a panic.

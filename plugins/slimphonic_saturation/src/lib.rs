@@ -532,10 +532,6 @@ impl PluginInstance {
         self.0.shared().set_value(id, value)
     }
 
-    fn value(&self, id: u32) -> Option<f64> {
-        self.0.shared().value(id)
-    }
-
     fn custom_rebuilds(&mut self) -> u32 {
         self.0.audio_mut().custom_rebuilds
     }
@@ -1163,47 +1159,6 @@ mod tests {
         let (out_l, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
         let peak = peak_after_settling(&out_l);
         assert!(peak > 0.6 && peak < 1.0, "soft clip lifts 0.5, got {peak}");
-    }
-
-    #[test]
-    fn state_round_trips_every_parameter() {
-        let inst = PluginInstance::new();
-        let test_values: Vec<(u32, f64)> = (0..TOTAL_PARAM_COUNT)
-            .map(|i| (i, (i as f64 * 3.0) % 7.0 - 2.0))
-            .collect();
-        for &(id, value) in &test_values {
-            inst.set_value(id, value);
-        }
-        // Round-trip through the real save/load logic with a `Vec<u8>`
-        // stand-in for the CLAP stream.
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&STATE_MAGIC.to_le_bytes());
-        bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = index;
-            bytes.extend_from_slice(&inst.value(id).unwrap().to_le_bytes());
-        }
-
-        let loaded = PluginInstance::new();
-        let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        assert_eq!(magic, STATE_MAGIC);
-        assert_eq!(version, STATE_VERSION);
-        let mut offset = 8;
-        for index in 0..TOTAL_PARAM_COUNT {
-            let id = index;
-            let value = f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
-            loaded.set_value(id, value);
-            offset += 8;
-        }
-
-        for &(id, expected) in &test_values {
-            assert!(
-                (loaded.value(id).unwrap() - expected).abs() < 1e-9,
-                "param {id} did not round-trip: expected {expected}, got {:?}",
-                loaded.value(id)
-            );
-        }
     }
 }
 
