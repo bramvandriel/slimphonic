@@ -65,11 +65,11 @@ impl Instrument for NoteTrackingInstrument {
 /// `EngineShared`, so tests read and write the transport directly.
 struct MixHarness {
     shared: EngineShared,
-    /// Persisted across blocks like the real callback's, so the
-    /// allocation test exercises the reuse (and so a metronome click
-    /// can be tested continuing to ring across a `render_block` call).
-    routing_scratch: Mutex<RoutingScratch>,
-    metronome: Mutex<Metronome>,
+    /// The callback's state, kept across `render_block` calls like the
+    /// real callback's: routing, metronome, meters and oversamplers carry
+    /// over from block to block, and building it (weighting filters,
+    /// oversamplers) stays out of every block.
+    scratch: Mutex<CallbackScratch>,
 }
 
 impl std::ops::Deref for MixHarness {
@@ -86,8 +86,7 @@ impl MixHarness {
         shared.publish_tracks(tracks);
         Self {
             shared,
-            routing_scratch: Mutex::new(RoutingScratch::new()),
-            metronome: Mutex::new(Metronome::new()),
+            scratch: Mutex::new(CallbackScratch::new(2, 48_000)),
         }
     }
 
@@ -98,17 +97,12 @@ impl MixHarness {
 
     /// Renders one `frames`-frame stereo block and returns it.
     fn render_frames(&self, frames: usize) -> Vec<f32> {
-        // The routing scratch and metronome persist across calls, as in
-        // the real callback (see the fields).
-        let mut scratch = BlockScratch::new(frames);
-        let mut routing = self.routing_scratch.lock_ignore_poison();
-        let mut metronome = self.metronome.lock_ignore_poison();
-        std::mem::swap(&mut scratch.callback.routing, &mut routing);
-        std::mem::swap(&mut scratch.callback.metronome, &mut metronome);
-        self.render_into(&mut scratch);
-        std::mem::swap(&mut scratch.callback.routing, &mut routing);
-        std::mem::swap(&mut scratch.callback.metronome, &mut metronome);
-        scratch.output
+        let mut output = vec![0.0f32; frames * 2];
+        let mut scratch = self.scratch.lock_ignore_poison();
+        crate::lock::as_audio_thread(|| {
+            mix_callback(&mut output, 2, 48000, &self.shared, &mut scratch)
+        });
+        output
     }
 
     /// Renders one block into `scratch.output`, reusing every buffer
@@ -1562,7 +1556,7 @@ fn a_stream_rebuild_keeps_user_overrides() {
                 harness.reset_generation.load(Ordering::Acquire),
             );
         }
-        *harness.routing_scratch.lock_ignore_poison() = fresh;
+        harness.scratch.lock_ignore_poison().routing = fresh;
         harness.render_block();
     };
     rebuild(true);
