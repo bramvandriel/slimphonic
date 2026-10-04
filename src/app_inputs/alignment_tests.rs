@@ -48,6 +48,37 @@ struct Device {
     /// Records a sine of this frequency, of the capture's wall-clock
     /// time, instead of the ramp.
     sine_hz: Option<f64>,
+    /// How its reads come back, like libpulse on PipeWire; `None`: every
+    /// read exactly `latency_ns` after its last frame, reporting exactly
+    /// that.
+    reads: Option<ReadScript>,
+}
+
+/// Reads as measured live (`clock_drift::CaptureLatency`'s doc): late
+/// against `latency_ns` by a sawtooth of `SAWTOOTH_STEPS` steps of
+/// `SAWTOOTH_STEP_NS` (the server's quantum against the reads' blocks),
+/// which the reported latency follows, plus a slow zero-mean sawtooth
+/// wander of the reported latency alone.
+#[derive(Clone, Copy)]
+struct ReadScript {
+    wander_period_s: f64,
+    wander_ns: f64,
+}
+
+const SAWTOOTH_STEPS: u64 = 7;
+const SAWTOOTH_STEP_NS: i64 = 700_000;
+
+impl ReadScript {
+    /// The `block`th read's lateness, and the error its reported latency
+    /// has at wall time `ns`.
+    fn lateness_ns(block: u64) -> i64 {
+        (block % SAWTOOTH_STEPS) as i64 * SAWTOOTH_STEP_NS
+    }
+
+    fn wander_at(&self, ns: f64) -> f64 {
+        let phase = (ns * 1e-9 / self.wander_period_s).fract();
+        self.wander_ns * (2.0 * phase - 1.0)
+    }
 }
 
 impl Device {
@@ -156,7 +187,16 @@ impl Rig {
             for device in &mut self.devices {
                 loop {
                     let end = device.captured + IN_BLOCK as u64;
-                    let read_done = device.capture_ns(end, rate) as i64 + device.latency_ns as i64;
+                    let on_time = device.capture_ns(end, rate) as i64 + device.latency_ns as i64;
+                    let (read_done, reported) = match device.reads {
+                        None => (on_time, device.latency_ns),
+                        Some(script) => {
+                            let late = ReadScript::lateness_ns(end / IN_BLOCK as u64);
+                            let wander = script.wander_at(on_time as f64).round() as i64;
+                            let read = on_time + late;
+                            (read, (device.latency_ns as i64 + late + wander) as u64)
+                        }
+                    };
                     if read_done > now {
                         break;
                     }
@@ -164,7 +204,7 @@ impl Rig {
                         .flat_map(|k| std::iter::repeat_n(device.sample(k, rate), device.channels))
                         .collect();
                     self.inputs
-                        .pump(device.id, &raw, read_done as u64, device.latency_ns);
+                        .pump(device.id, &raw, read_done as u64, reported);
                     device.captured = end;
                 }
             }
@@ -253,6 +293,7 @@ fn m4() -> Device {
         captured: 0,
         ppm: 0.0,
         sine_hz: None,
+        reads: None,
     }
 }
 
@@ -265,6 +306,7 @@ fn mic() -> Device {
         captured: 0,
         ppm: 0.0,
         sine_hz: None,
+        reads: None,
     }
 }
 
@@ -442,6 +484,7 @@ fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
         captured: 0,
         ppm,
         sine_hz: Some(HZ),
+        reads: None,
     };
     let devices = vec![
         device("fast", 2_000_000, 4_000_000, 100.0),
@@ -526,4 +569,58 @@ fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
     assert!(takes[3].iter().enumerate().all(|(k, &s)| {
         s == locked_device.sample((start as i64 + k as i64 + delta) as u64, DRIFT_RATE)
     }));
+}
+
+/// Takes on two devices armed together start on the same moment, from
+/// reads timed like libpulse's: each device's latency estimate wanders
+/// by ±1.5 ms if taken from the reported latency over a short window,
+/// differently per device; the long average puts both within 0.2 ms
+/// (10 frames) of where their audio was heard, and of each other. Two
+/// tracks on one of them stay sample-identical.
+#[test]
+fn takes_on_two_devices_with_wandering_latency_start_together() {
+    const TOLERANCE_FRAMES: i64 = RATE as i64 / 5_000; // 0.2 ms
+    let script = |wander_period_s, wander_ns| {
+        Some(ReadScript {
+            wander_period_s,
+            wander_ns,
+        })
+    };
+    let devices = vec![
+        Device {
+            reads: script(2.3, 1_300_000.0),
+            ..m4()
+        },
+        Device {
+            reads: script(4.1, 1_500_000.0),
+            ..mic()
+        },
+    ];
+    let mut rig = Rig::new("wander", devices);
+    let on_m4 = [rig.add_track("m4", 0), rig.add_track("m4", 1)];
+    let on_mic = rig.add_track("mic", 0);
+    // Connected a while before recording, as in a session.
+    rig.advance(12 * RATE as usize / OUT_BLOCK);
+    rig.record_from_stopped();
+    rig.advance(40);
+    rig.stop();
+    let start = rig.stamps().play_start_frame;
+    let mut errors = Vec::new();
+    for (track, device) in [(on_m4[0], "m4"), (on_m4[1], "m4"), (on_mic, "mic")] {
+        let (start_beat, samples) = rig.take(track);
+        assert_eq!(start_beat, 0.0);
+        let error = (samples[0] - ramp_at(rig.device(device), start)) as i64;
+        println!("{device}: starts {error:+} frames from where it was heard");
+        assert!(samples.windows(2).all(|w| w[1] == w[0] + 1.0), "contiguous");
+        errors.push((error, samples));
+    }
+    assert_eq!(errors[0].1, errors[1].1, "one device: sample-identical");
+    for (error, _) in &errors {
+        assert!(error.abs() <= TOLERANCE_FRAMES, "{error} frames off");
+    }
+    let apart = errors[0].0 - errors[2].0;
+    assert!(
+        apart.abs() <= TOLERANCE_FRAMES,
+        "the devices start {apart} frames apart"
+    );
 }

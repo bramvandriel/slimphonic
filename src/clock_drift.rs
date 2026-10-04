@@ -25,13 +25,14 @@
 //! output's callback time plus cpal's reported latency is clean (the
 //! moment each block is heard, from ALSA's own timestamps; a median per
 //! point). A capture's read time minus libpulse's reported latency is
-//! not: that latency is a sawtooth several milliseconds deep that does
-//! not follow the read's own lateness, and its mean wanders by a few
-//! milliseconds. The read times alone are late by scheduling only, never
-//! early, so their lower envelope (the earliest read per point) is a
-//! clean line (0.13 ms spread against 1.5 ms), one fixed latency away
-//! from the capture; drift only needs the line's slope and how it moves,
-//! never that constant.
+//! not: that latency is a sawtooth several milliseconds deep, and what
+//! is left once the read's own lateness is taken out still wanders by a
+//! few milliseconds. The read times alone are late by scheduling only,
+//! never early, so their lower envelope (the earliest read per point) is
+//! a clean line (0.15 ms spread against 1.5 ms), one fixed latency away
+//! from the capture. Drift only needs the line's slope and how it moves;
+//! where a take starts needs that constant too, which [`CaptureLatency`]
+//! averages out of the reported latencies over minutes.
 
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 
@@ -426,6 +427,13 @@ impl DriftEstimator {
         Some((x0, slope, stderr))
     }
 
+    /// The current timeline's line, at `frame`, and whether the latest
+    /// observation was on it; `None` from a timeline jump until the new
+    /// timeline's first point.
+    pub fn line_at(&self, frame: u64) -> Option<(DriftFit, bool)> {
+        self.publish(frame).map(|fit| (fit, self.jumps == 0))
+    }
+
     fn publish(&self, frame: u64) -> Option<DriftFit> {
         let (base_frame, base_wall) = self.base?;
         let (line_frame, line_x, slope) = self.line?;
@@ -444,6 +452,133 @@ impl DriftEstimator {
             converged,
             epoch: self.epoch,
         })
+    }
+}
+
+/// [`CaptureLatency`] averages over this many slots of
+/// [`LATENCY_SLOT_SECONDS`]: two minutes, several periods of the
+/// reported latency's slow wander (live, its one-second means swing by
+/// 3 ms in a pattern that repeats every 25-30 s), and a sliding window,
+/// so what the server reports while a stream settles (its first ~15 s
+/// read up to 5 ms off) is gone after two minutes rather than fading.
+const LATENCY_SLOTS: usize = 120;
+const LATENCY_SLOT_SECONDS: f64 = 1.0;
+/// A latency this far from the average is a garbled report, left out.
+/// Never a real change: a device whose latency changes delivers its
+/// frames at other times, which moves the read-time line instead.
+const LATENCY_OUTLIER_NS: f64 = 50_000_000.0;
+
+/// When a capture device's frames were captured, from its reads: the
+/// read-time line (a [`DriftEstimator`] with [`Reduce::LowerEnvelope`])
+/// less one constant latency, the long average of what the API reports.
+///
+/// Measured on this machine (libpulse on PipeWire), per read: the read
+/// returns late against the line by a sawtooth of 0 to ~5 ms (the graph
+/// delivers in its own quantum, not in the reads' blocks), and the
+/// reported latency follows that lateness to a few tens of
+/// microseconds, so `reported - lateness` is the latency from capture to
+/// the line. That value wanders by several milliseconds over seconds,
+/// differently per device, while the line itself stays within 0.15 ms:
+/// the wander is the report's, not the audio's. So the line gives the
+/// shape, the long average of `reported - lateness` the constant, and
+/// the capture time of frame `f` is `line(f) - average`: steady, and the
+/// same method on every device, so takes on different devices start
+/// together.
+///
+/// Stream start: until the line has its first point (a quarter second)
+/// there is no estimate ([`CaptureLatency::observe`] returns `None`, and
+/// the caller uses the raw `read - reported` instead); after that, the
+/// mean of every read so far, the best there is. A take locks its
+/// device's mapping at its start (`take_drift::DeviceTakeMap`), so a
+/// later, better estimate never moves a running take.
+///
+/// A read off the line (the deepest teeth of the sawtooth, a late
+/// wakeup, or the first reads after a timeline break: an xrun, a dropped
+/// capture block) is left out of the average; the line stands until the
+/// estimator confirms a new timeline, then there is no estimate again
+/// until that timeline's first point. The average carries over a break:
+/// the device's latency didn't change. A reconnected device is a new
+/// stream with a new estimator, starting over.
+///
+/// Owned by the capture thread: `observe` allocates, frees and locks
+/// nothing.
+pub struct CaptureLatency {
+    slot_frames: f64,
+    /// Completed slots, a ring of `(sum of latency × frames, frames)`.
+    slots: [(f64, f64); LATENCY_SLOTS],
+    head: usize,
+    len: usize,
+    /// Their total, recomputed as a slot completes.
+    total: (f64, f64),
+    /// The slot being filled.
+    current: (f64, f64),
+}
+
+impl CaptureLatency {
+    pub fn new(sample_rate: u32) -> Self {
+        Self {
+            slot_frames: LATENCY_SLOT_SECONDS * sample_rate.max(1) as f64,
+            slots: [(0.0, 0.0); LATENCY_SLOTS],
+            head: 0,
+            len: 0,
+            total: (0.0, 0.0),
+            current: (0.0, 0.0),
+        }
+    }
+
+    /// One read of `frames` frames, ending at input frame `end`, returned
+    /// at `read_ns` with `latency_ns` reported; `line` is the device's
+    /// read-time line at `end` and whether this read was on it
+    /// ([`DriftEstimator::line_at`]). Returns when input frame 0 was
+    /// captured, as `capture(end) - end * nominal` (local, so drift since
+    /// frame 0 doesn't enter it, like `audio_backend::FrameTiming`'s own
+    /// value), or `None` without a line.
+    pub fn observe(
+        &mut self,
+        line: Option<(DriftFit, bool)>,
+        end: u64,
+        read_ns: i64,
+        latency_ns: i64,
+        frames: u64,
+    ) -> Option<i64> {
+        let (fit, on_line) = line?;
+        let line_ns = fit.wall_ns_at(end as f64);
+        let latency = latency_ns as f64 - (read_ns as f64 - line_ns);
+        let garbled = self
+            .mean_ns()
+            .is_some_and(|mean| (latency - mean).abs() > LATENCY_OUTLIER_NS);
+        if on_line && !garbled {
+            self.add(latency, frames.max(1));
+        }
+        let nominal = end as f64 * 1e9 / fit.sample_rate.max(1) as f64;
+        Some((line_ns - self.mean_ns()? - nominal).round() as i64)
+    }
+
+    fn add(&mut self, latency: f64, frames: u64) {
+        let frames = frames as f64;
+        self.current.0 += latency * frames;
+        self.current.1 += frames;
+        if self.current.1 < self.slot_frames {
+            return;
+        }
+        let at = (self.head + self.len) % LATENCY_SLOTS;
+        self.slots[at] = self.current;
+        if self.len < LATENCY_SLOTS {
+            self.len += 1;
+        } else {
+            self.head = (self.head + 1) % LATENCY_SLOTS;
+        }
+        self.current = (0.0, 0.0);
+        self.total = (0..self.len)
+            .map(|k| self.slots[(self.head + k) % LATENCY_SLOTS])
+            .fold((0.0, 0.0), |t, s| (t.0 + s.0, t.1 + s.1));
+    }
+
+    /// The averaged latency from capture to the read-time line, ns;
+    /// `None` before the first read on a line.
+    pub fn mean_ns(&self) -> Option<f64> {
+        let frames = self.total.1 + self.current.1;
+        (frames > 0.0).then(|| (self.total.0 + self.current.0) / frames)
     }
 }
 

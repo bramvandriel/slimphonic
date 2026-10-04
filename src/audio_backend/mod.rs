@@ -145,7 +145,10 @@ impl FrameClock {
 ///
 /// The writer also runs a `clock_drift::DriftEstimator`, whose line --
 /// the stream's actual rate -- is published here too (`publish_fit`,
-/// `fit`).
+/// `fit`). A capture device's reported latency wanders too slowly for
+/// that average, so its writer sets the estimate itself once it has a
+/// line (`set_frame0`, from `clock_drift::CaptureLatency`), and only
+/// observes until then or while the line is stale.
 #[derive(Debug)]
 pub struct FrameTiming {
     frame0_ns: std::sync::atomic::AtomicI64,
@@ -182,6 +185,14 @@ impl FrameTiming {
             x
         };
         self.frame0_ns.store(estimate, Ordering::Relaxed);
+        self.valid.store(true, Ordering::Release);
+    }
+
+    /// Writer, instead of `observe`: frame 0 was heard or captured at
+    /// `frame0_ns`, as estimated elsewhere. A later `observe` averages on
+    /// from it.
+    pub fn set_frame0(&self, frame0_ns: i64) {
+        self.frame0_ns.store(frame0_ns, Ordering::Relaxed);
         self.valid.store(true, Ordering::Release);
     }
 

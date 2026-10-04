@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, Weak};
 use super::capture_core::{CaptureCore, History, TakeScratch};
 use super::{InputCapture, InputClock, InputLosses, InputPick};
 use crate::audio_backend::FrameTiming;
-use crate::clock_drift::{DriftEstimator, DriftFit, Reduce};
+use crate::clock_drift::{CaptureLatency, DriftEstimator, DriftFit, Reduce};
 use crate::lock::LockIgnorePoison;
 use crate::published::Published;
 
@@ -75,6 +75,7 @@ impl CaptureDevice {
             monitor_buf: Vec::with_capacity(max_block_frames.max(1) * 2),
             take_scratch: TakeScratch::default(),
             drift: DriftEstimator::new(sample_rate, Reduce::LowerEnvelope),
+            latency: CaptureLatency::new(sample_rate),
         };
         (device, producer)
     }
@@ -142,6 +143,9 @@ pub(crate) struct DeviceProducer {
     /// The device's rate against the wall clock (`clock_drift`), from when
     /// each block's read returned.
     drift: DriftEstimator,
+    /// When the device's frames were captured, from that line
+    /// (`clock_drift::CaptureLatency`).
+    latency: CaptureLatency,
 }
 
 impl DeviceProducer {
@@ -169,17 +173,28 @@ impl DeviceProducer {
         }
         let end = self.history.end();
         device.frames_captured.store(end, Ordering::Release);
-        // At `read_done_ns`, `latency_ns` of audio still waited to be
-        // read: frame `end` was captured that long before.
-        device.timing.observe(
-            end,
-            read_done_ns as i64 - latency_ns as i64,
-            device.sample_rate,
-        );
         // The read time alone: see `clock_drift`'s module doc for why not
         // with the latency.
         if let Some(fit) = self.drift.observe(end, read_done_ns as i64) {
             device.timing.publish_fit(&fit);
+        }
+        let frames = (raw.len() / device.channels) as u64;
+        match self.latency.observe(
+            self.drift.line_at(end),
+            end,
+            read_done_ns as i64,
+            latency_ns as i64,
+            frames,
+        ) {
+            Some(frame0_ns) => device.timing.set_frame0(frame0_ns),
+            // No usable line yet: at `read_done_ns`, `latency_ns` of audio
+            // still waited to be read, so frame `end` was captured that
+            // long before.
+            None => device.timing.observe(
+                end,
+                read_done_ns as i64 - latency_ns as i64,
+                device.sample_rate,
+            ),
         }
     }
 

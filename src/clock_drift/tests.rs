@@ -216,3 +216,142 @@ fn observing_never_allocates() {
         before
     );
 }
+
+/// A capture device read like libpulse on PipeWire (`CaptureLatency`'s
+/// doc): reads late by a quantum sawtooth the reported latency follows,
+/// plus an error of the report alone, through a `DriftEstimator` and a
+/// `CaptureLatency` as the capture thread runs them.
+struct PulseLikeReads {
+    estimator: DriftEstimator,
+    latency: CaptureLatency,
+    end: u64,
+    /// Input lost so far: frame `end` was captured this much later.
+    lost_ns: f64,
+}
+
+const READ_BLOCK: u64 = 480;
+const CAPTURE_LATENCY_NS: f64 = 4_000_000.0;
+const CAPTURE_PPM: f64 = 50.0;
+
+impl PulseLikeReads {
+    fn new() -> Self {
+        Self {
+            estimator: DriftEstimator::new(RATE, Reduce::LowerEnvelope),
+            latency: CaptureLatency::new(RATE),
+            end: 0,
+            lost_ns: 0.0,
+        }
+    }
+
+    fn seconds(&self) -> f64 {
+        self.end as f64 / RATE as f64
+    }
+
+    /// The next read, `extra_late_ns` later than the sawtooth puts it and
+    /// its report off by `report_error_ns`: the estimate of frame 0's
+    /// capture, and the truth in the same local form.
+    fn read_with(&mut self, extra_late_ns: f64, report_error_ns: f64) -> (Option<i64>, f64) {
+        self.end += READ_BLOCK;
+        let capture = true_wall_ns(0, self.end, RATE, CAPTURE_PPM) + self.lost_ns;
+        let late = ((self.end / READ_BLOCK) % 7) as f64 * 700_000.0 + extra_late_ns;
+        let read_ns = (capture + CAPTURE_LATENCY_NS + late) as i64;
+        let _ = self.estimator.observe(self.end, read_ns);
+        let reported = (CAPTURE_LATENCY_NS + late + report_error_ns) as i64;
+        let estimate = self.latency.observe(
+            self.estimator.line_at(self.end),
+            self.end,
+            read_ns,
+            reported,
+            READ_BLOCK,
+        );
+        (estimate, capture - self.end as f64 * 1e9 / RATE as f64)
+    }
+
+    /// A read whose report is off as measured live: about 15 s of
+    /// settling 2.5 ms low, then a ±1.5 ms sawtooth repeating every 27 s.
+    fn read(&mut self) -> (Option<i64>, f64) {
+        let s = self.seconds();
+        let error = if s < 15.0 {
+            -2_500_000.0
+        } else {
+            1_500_000.0 * (2.0 * (s / 27.0).fract() - 1.0)
+        };
+        self.read_with(0.0, error)
+    }
+
+    /// Reads until `seconds` of input; the worst error from `from_s` on.
+    fn read_until(&mut self, seconds: f64, from_s: f64) -> f64 {
+        let mut worst: f64 = 0.0;
+        while self.seconds() < seconds {
+            let (estimate, truth) = self.read();
+            if self.seconds() >= from_s {
+                worst = worst.max((estimate.expect("an estimate") as f64 - truth).abs());
+            }
+        }
+        worst
+    }
+}
+
+/// The report's wander, as measured live, averages out: never further
+/// off than the report itself while the stream settles, and within
+/// 0.1 ms once the settling has left the two-minute window, where the
+/// raw `read - reported` stays off by up to 1.5 ms.
+#[test]
+fn the_capture_latency_averages_out_a_wandering_report() {
+    let mut reads = PulseLikeReads::new();
+    assert_eq!(reads.read().0, None, "no line yet");
+    let early = reads.read_until(120.0, 1.0);
+    assert!(
+        early < 2_600_000.0,
+        "{early} ns off in the first two minutes"
+    );
+    reads.read_until(135.0, 135.0);
+    let settled = reads.read_until(400.0, 135.0);
+    assert!(settled < 100_000.0, "{settled} ns off once settled");
+}
+
+/// A timeline break (50 ms of input lost): the line stands until the
+/// estimator confirms the jump, then no estimate until the new line's
+/// first point, then the same average on the new line.
+#[test]
+fn the_capture_latency_carries_over_a_timeline_break() {
+    let mut reads = PulseLikeReads::new();
+    reads.read_until(150.0, 150.0);
+    let before = reads.latency.mean_ns().unwrap();
+    reads.lost_ns = 50e6;
+    let (mut stale, mut none) = (0, 0);
+    loop {
+        let (estimate, truth) = reads.read();
+        match estimate {
+            None => none += 1,
+            Some(e) if none == 0 => {
+                stale += 1;
+                assert!((e as f64 - truth + 50e6).abs() < 200_000.0, "the old line");
+            }
+            Some(e) => {
+                assert!((e as f64 - truth).abs() < 100_000.0, "on the new line");
+                break;
+            }
+        }
+    }
+    assert!(stale <= 8, "{stale} reads on the old line");
+    assert!(none <= 40, "{none} reads without an estimate");
+    let after = reads.latency.mean_ns().unwrap();
+    assert!(
+        (after - before).abs() < 20_000.0,
+        "the average carried over"
+    );
+}
+
+/// A late wakeup (a read 6 ms late, its report following) and a garbled
+/// report (500 ms) are left out of the average.
+#[test]
+fn the_capture_latency_ignores_a_late_read_and_a_garbled_report() {
+    let mut reads = PulseLikeReads::new();
+    reads.read_until(130.0, 130.0);
+    let mean = reads.latency.mean_ns().unwrap();
+    let (late, _) = reads.read_with(6_000_000.0, 0.0);
+    let (garbled, _) = reads.read_with(0.0, 500e6);
+    assert!(late.is_some() && garbled.is_some(), "the line stands");
+    assert_eq!(reads.latency.mean_ns().unwrap(), mean);
+}
