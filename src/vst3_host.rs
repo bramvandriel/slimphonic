@@ -303,15 +303,20 @@ mod surge_xt_hosting_tests {
     }
 
     /// The GUI-hosting path (`plans/20260920.Vst3Gui.md`) against the
-    /// same real Surge XT Effects class: view create/destroy twice in a
-    /// row (the plan's own testing note, since a fast recreate is
-    /// exactly the class of bug `clap_host.rs`'s own GUI once had with
-    /// Vital's EGL surface setup) must not crash or leave the second
-    /// `create` unable to recover. Deliberately never calls `embed`:
-    /// that needs a real X11 window, and this suite has no isolated
-    /// display to create one against safely.
+    /// same real Surge XT Effects class, on one instance:
+    /// - view create/destroy twice in a row (the plan's own testing note,
+    ///   since a fast recreate is exactly the class of bug `clap_host.rs`'s
+    ///   own GUI once had with Vital's EGL surface setup) must not crash
+    ///   or leave the second `create` unable to recover;
+    /// - then `attached()` (real X11 window reparenting) and `pump()`'s
+    ///   own run-loop servicing. Safe to run unattended because
+    ///   `EmbeddedPluginGui::new()`'s companion window stays unmapped
+    ///   until the first `sync_rect` call, which this test never makes:
+    ///   an unmapped X11 window, and everything the plugin reparents
+    ///   beneath it, is invisible by the X11 protocol itself. Skipped
+    ///   without a real `DISPLAY` (a headless CI runner).
     #[test]
-    fn surge_xt_effect_gui_creates_and_tears_down_twice_cleanly() {
+    fn surge_xt_effect_gui_recreates_then_attaches_and_pumps_without_mapping_a_window() {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
 
@@ -364,7 +369,35 @@ mod surge_xt_hosting_tests {
             size2.is_some(),
             "recreating the view right after destroying it should succeed the same way"
         );
+
+        let win = if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("note: no DISPLAY (headless CI runner) -- not attaching");
+            None
+        } else {
+            crate::embedded_gui::EmbeddedPluginGui::new()
+                .map_err(|e| {
+                    eprintln!(
+                        "note: couldn't open an X11 connection to create a companion window ({e})"
+                    )
+                })
+                .ok()
+        };
+        if let Some(win) = &win {
+            // Deliberately never `sync_rect`: see the doc comment on why
+            // that keeps it unmapped (invisible) throughout.
+            assert!(
+                gui.embed(win.window_id()),
+                "attached() should succeed against a real (if unmapped) X11 window"
+            );
+            // Repeated pumping (servicing the plugin's own run-loop
+            // fds/timers) must not panic or hang, which needs no real
+            // elapsed time to prove.
+            for _ in 0..10 {
+                gui.pump();
+            }
+        }
         gui.destroy();
+        drop(win);
 
         // Drops here while `effect` (component/processor) is still
         // alive, the same ordering `TrackHandle::set_instrument` uses --
@@ -375,83 +408,8 @@ mod surge_xt_hosting_tests {
         drop(effect);
     }
 
-    /// The one piece of the GUI path the tests above deliberately never
-    /// touch: `attached()` (real X11 window reparenting) and `pump()`'s
-    /// own run-loop servicing, against a real plugin. Safe to run
-    /// unattended precisely because `EmbeddedPluginGui::new()`'s own doc
-    /// comment already says it: the companion window it creates is
-    /// unmapped until the first `sync_rect` call, which this test never
-    /// makes. An unmapped X11 window -- and everything the plugin
-    /// reparents beneath it -- is invisible by the X11 protocol itself,
-    /// not merely off-screen or behind something else; this isn't a
-    /// judgment call about what a user might notice, it's the actual
-    /// mapped/unmapped state a window manager and the X server both
-    /// honor. Skips without a real `DISPLAY` (a headless CI runner),
-    /// same convention as the rest of this suite.
-    #[test]
-    fn surge_xt_effect_attaches_pumps_and_detaches_without_ever_mapping_a_window() {
-        use crate::plugin_gui::NativeGui;
-        let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
-
-        if std::env::var_os("DISPLAY").is_none() {
-            eprintln!("skipping: no DISPLAY (headless CI runner)");
-            return;
-        }
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
-            return;
-        };
-        let (mut effect, _controls) = instantiate(&info, 48_000, 512, None)
-            .expect("Surge XT effect should instantiate cleanly");
-        let vst3_effect = effect
-            .as_any_mut()
-            .downcast_mut::<Vst3Effect>()
-            .expect("instantiate() for a VST3 plugin must return a Vst3Effect");
-        let mut gui = vst3_effect
-            .take_gui_state()
-            .expect("a Vst3Gui is always built, even before any view is created");
-
-        if !gui.supported() {
-            eprintln!("note: Surge XT Effects' editor doesn't report X11 XEmbed support in this environment -- nothing further to exercise");
-            return;
-        }
-        assert!(
-            gui.create().is_some(),
-            "a supported view should create cleanly"
-        );
-
-        let win = match crate::embedded_gui::EmbeddedPluginGui::new() {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!(
-                    "skipping: couldn't open an X11 connection to create a companion window ({e})"
-                );
-                return;
-            }
-        };
-        // Deliberately never `sync_rect` -- see this test's own doc
-        // comment on why that keeps it unmapped (invisible) throughout.
-        assert!(
-            gui.embed(win.window_id()),
-            "attached() should succeed against a real (if unmapped) X11 window"
-        );
-
-        // A real "pump for a second" would just be ten 100ms sleeps in
-        // disguise; what actually matters is that repeated pumping
-        // (servicing the plugin's own run-loop fds/timers) doesn't panic
-        // or hang, which needs no real elapsed time to prove.
-        for _ in 0..10 {
-            gui.pump();
-        }
-
-        gui.destroy();
-        drop(win);
-        drop(gui);
-        drop(effect);
-    }
-
-    /// Same discipline as `surge_xt_effect_gui_creates_and_tears_down_
-    /// twice_cleanly`, for the instrument side's own `Vst3Instrument::
+    /// Same discipline as `surge_xt_effect_gui_recreates_then_attaches_
+    /// and_pumps_without_mapping_a_window`, for the instrument side's own `Vst3Instrument::
     /// take_gui_state` path -- a genuinely different code path
     /// (`instantiate_instrument`, not `instantiate`), so this isn't
     /// redundant with the effect test above.

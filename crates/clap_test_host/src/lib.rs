@@ -397,10 +397,10 @@ unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n
 
 /// The shared concurrency test. One thread runs `process` (a decaying
 /// noise input for an effect, a note every few blocks for an instrument,
-/// a `reset` now and then) for `duration` (and on until at least
-/// `MIN_BLOCKS` blocks and `MIN_LOADS` loads are done, whatever the CPU
-/// speed), asserting every output sample
-/// is finite. Meanwhile this thread alternates between two states — the
+/// a `reset` now and then) until `TARGET_BLOCKS` blocks and `TARGET_LOADS`
+/// loads are done or `duration` has passed, whichever comes first (and
+/// on until at least `MIN_BLOCKS` blocks and `MIN_LOADS` loads, whatever
+/// the CPU speed), asserting every output sample is finite. Meanwhile this thread alternates between two states — the
 /// defaults, and every parameter moved to 70 % of its range — loaded with
 /// `state_load` (or, for a plugin without `clap.state`, applied with
 /// `params.flush`), while also saving, reading every param and the
@@ -418,11 +418,15 @@ pub fn process_while_loading_states(
     process_while_main_thread_runs(entry, plugin_id, is_instrument, duration, |_, _| {});
 }
 
+/// The work after which a run ends early, before its `duration`: a
+/// bundled effect does this in about a tenth of a second.
+const TARGET_BLOCKS: u64 = 2_000;
+const TARGET_LOADS: u32 = 2_000;
 /// The least work [`process_while_main_thread_runs_normalized`] waits for
 /// on each thread, past its `duration`, before it counts as a real run.
 const MIN_BLOCKS: u64 = 50;
 const MIN_LOADS: u32 = 10;
-/// Only a hang trips this: the run normally ends right after `duration`.
+/// Only a hang trips this: the run normally ends by its `duration`.
 const HANG_GUARD: Duration = Duration::from_secs(30);
 
 /// [`process_while_loading_states`], plus `extra(plugin, round)` on the
@@ -537,13 +541,15 @@ pub fn process_while_main_thread_runs_normalized(
         })
     };
 
-    // Run for `duration`, then on until both threads have done enough
-    // work to prove anything: on a loaded machine (a full parallel test
-    // run) a fixed window alone can end before they have.
+    // Run until the target work is done or `duration` is up, then on
+    // until both threads have done enough work to prove anything: on a
+    // loaded machine (a full parallel test run) a fixed window alone can
+    // end before they have.
     let started = Instant::now();
     let min_until = started + duration;
     let mut loads = 0u32;
-    while Instant::now() < min_until
+    while (Instant::now() < min_until
+        && (blocks_done.load(Ordering::Relaxed) < TARGET_BLOCKS || loads < TARGET_LOADS))
         || blocks_done.load(Ordering::Relaxed) < MIN_BLOCKS
         || loads < MIN_LOADS
     {

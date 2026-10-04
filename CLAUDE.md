@@ -1407,7 +1407,7 @@ Letters are chronological. **Done** (`plans/done/`):
   through `TrackHandle::native_gui`/`EffectSlot::native_gui`. Parameters
   mirror both ways (`Vst3Gui::pump`, skipping a control mid-drag).
   Verified against real Surge XT Effects/Surge XT (`vst3_host.rs`'s own
-  `surge_xt_*_gui_creates_and_tears_down_twice_cleanly` tests): view
+  `surge_xt_*_gui_*` tests): view
   create → destroy → recreate → destroy, then drop while the processor
   is still alive, all clean. `poll_plugin_params` now also covers VST3
   instruments/effects (`Vst3Gui::live_param_value` off the controller,

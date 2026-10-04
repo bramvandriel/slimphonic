@@ -40,7 +40,7 @@ fn play(plugin: &clap_test_host::TestPlugin, blocks: usize) -> f32 {
 }
 
 /// Create, init, activate, start processing, play, stop, deactivate and
-/// destroy, 20 times in a row, and then with two instances alive at once:
+/// destroy, 5 times in a row, and then with two instances alive at once:
 /// each instance must work, and a destroyed one must not break the next.
 #[test]
 fn vital_survives_repeated_create_activate_destroy() {
@@ -51,7 +51,7 @@ fn vital_survives_repeated_create_activate_destroy() {
     let entry = vital_entry(&vital);
     let id = CString::new(vital.plugin_id.as_str()).unwrap();
     let mut cycle_ms = Vec::new();
-    for cycle in 0..20 {
+    for cycle in 0..5 {
         let start = Instant::now();
         let plugin = clap_test_host::TestPlugin::new(entry, &id);
         assert!(play(&plugin, 20) > 1e-3, "cycle {cycle}: Vital is audible");

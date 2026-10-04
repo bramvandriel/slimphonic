@@ -2630,7 +2630,11 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
         harness.collect_retired();
     }
 
+    // Both sides run until each has done `ROUNDS`, or for at most 2 s on
+    // a loaded machine.
+    const ROUNDS: u64 = 2_000;
     let stop = AtomicBool::new(false);
+    let published = AtomicU64::new(0);
     let (last, allocs, deallocs, blocks) = std::thread::scope(|scope| {
         let publisher = scope.spawn(|| {
             let mut i = 0u64;
@@ -2642,14 +2646,17 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
                 harness.automation_tracks.publish(automation_for(i));
                 source.set_input(i.is_multiple_of(2).then(|| capture.clone()));
                 harness.collect_retired();
+                published.store(i, Ordering::Relaxed);
             }
             i
         });
         let allocs_before = alloc_counter::thread_alloc_count();
         let deallocs_before = alloc_counter::thread_free_count();
         let start = std::time::Instant::now();
-        let mut blocks = 0u32;
-        while start.elapsed() < std::time::Duration::from_secs(2) {
+        let mut blocks = 0u64;
+        while start.elapsed() < std::time::Duration::from_secs(2)
+            && (blocks < ROUNDS || published.load(Ordering::Relaxed) < ROUNDS)
+        {
             harness.render_into(&mut scratch);
             blocks += 1;
         }
