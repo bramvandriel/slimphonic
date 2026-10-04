@@ -81,6 +81,17 @@ fn open_device(
     rate: u32,
     producer: DeviceProducer,
 ) -> Result<Box<dyn Send + Sync>, String> {
+    let simple = open_record_stream(source_id, source_channels, rate)?;
+    let handle = std::thread::Builder::new()
+        .name("audio-input-capture".to_string())
+        .spawn(move || capture_thread_body(simple, producer, source_channels.max(1) as usize))
+        .map_err(|e| format!("Failed to start the capture thread: {e}"))?;
+    Ok(Box::new(CaptureThread(Some(handle))))
+}
+
+/// `source_id`'s record stream, every channel at `rate`, as a device's
+/// capture thread reads it.
+fn open_record_stream(source_id: &str, source_channels: u8, rate: u32) -> Result<Simple, String> {
     let source_channels = source_channels.max(1);
     let spec = Spec {
         format: Format::FLOAT32NE,
@@ -114,7 +125,7 @@ fn open_device(
         minreq: u32::MAX,
         fragsize: fragment_bytes,
     };
-    let simple = Simple::new(
+    Simple::new(
         None,
         "Slimphonic",
         Direction::Record,
@@ -124,12 +135,7 @@ fn open_device(
         None,
         Some(&attr),
     )
-    .map_err(|e| format!("Failed to open {source_id}: {e}"))?;
-    let handle = std::thread::Builder::new()
-        .name("audio-input-capture".to_string())
-        .spawn(move || capture_thread_body(simple, producer, source_channels as usize))
-        .map_err(|e| format!("Failed to start the capture thread: {e}"))?;
-    Ok(Box::new(CaptureThread(Some(handle))))
+    .map_err(|e| format!("Failed to open {source_id}: {e}"))
 }
 
 /// Joins its capture thread on drop. The thread only notices its device's
@@ -364,6 +370,37 @@ fn capture_thread_body(simple: Simple, mut producer: DeviceProducer, source_chan
         producer.produce(&raw, read_done_ns, latency_ns);
     }
     producer.mark_dead();
+}
+
+/// One read as the capture thread stamps it: the input frame it ended
+/// at, when it returned, and the latency reported then.
+#[cfg(test)]
+pub(crate) type ReadStamp = (u64, u64, u64);
+
+/// `seconds` of reads from `source_id`, stamped as `capture_thread_body`
+/// stamps them (`clock_drift`'s live tests).
+#[cfg(test)]
+pub(crate) fn record_read_stamps(
+    source_id: &str,
+    source_channels: u8,
+    rate: u32,
+    seconds: f64,
+) -> Result<Vec<ReadStamp>, String> {
+    let simple = open_record_stream(source_id, source_channels, rate)?;
+    let mut raw_bytes = vec![0u8; BLOCK_FRAMES * source_channels.max(1) as usize * 4];
+    let mut stamps = Vec::new();
+    let start = Instant::now();
+    let mut end = 0;
+    while start.elapsed().as_secs_f64() < seconds {
+        simple
+            .read(&mut raw_bytes)
+            .map_err(|e| format!("Read failed: {e}"))?;
+        let read_done_ns = crate::live_events::now_ns();
+        let latency_ns = simple.get_latency().map_or(0, |l| l.0.saturating_mul(1000));
+        end += BLOCK_FRAMES as u64;
+        stamps.push((end, read_done_ns, latency_ns));
+    }
+    Ok(stamps)
 }
 
 #[cfg(test)]

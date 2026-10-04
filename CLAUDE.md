@@ -748,7 +748,10 @@ output frame to the input frame a device captured while it was heard),
 stream thread fits frames against the wall clock, robust to jitter,
 outliers and xruns, published through `FrameTiming`; the output from
 its heard times, a capture from its read times' lower envelope, since
-libpulse's reported capture latency is a sawtooth that wanders),
+libpulse's reported capture latency is a sawtooth that wanders; a
+capture's frame 0 is that line less `CaptureLatency`, the reported
+latency net of each read's lateness averaged over a sliding two
+minutes, its first 20 s dropped, so devices' takes start together),
 `take_drift.rs` (clock-drift correction for takes on the fallback: one
 `DeviceTakeMap` per device with takes running moves the stop by the
 drift measured between start and stop, and the writer then resamples
@@ -1270,7 +1273,13 @@ Letters are chronological. **Done** (`plans/done/`):
   stopped by the measured drift and resampled onto the output's clock
   after Stop (`take_drift.rs`; two devices at +100/-80 ppm stay within a
   sample over 10 minutes, `alignment_tests.rs`), and the monitor rate-
-  steered (`monitor_rate.rs`). Next: the JACK backend, JACK inputs.
+  steered (`monitor_rate.rs`). Takes on different devices start
+  together (`clock_drift::CaptureLatency`; live, M4 vs onboard: their
+  capture times moved 4-5 ms apart under the old 160 ms average, now
+  about 0.3 ms once a device has been connected two minutes, 1-2 ms in
+  its second half minute, no better than before in its first 30 s;
+  `clock_drift/live_tests.rs`'s ignored
+  `live_capture_offset`). Next: the JACK backend, JACK inputs.
   Windows/macOS later behind the same trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual

@@ -227,11 +227,23 @@ struct PulseLikeReads {
     end: u64,
     /// Input lost so far: frame `end` was captured this much later.
     lost_ns: f64,
+    /// The report's error at a number of seconds into the stream.
+    report_error: fn(f64) -> f64,
 }
 
 const READ_BLOCK: u64 = 480;
 const CAPTURE_LATENCY_NS: f64 = 4_000_000.0;
 const CAPTURE_PPM: f64 = 50.0;
+
+/// The report's error as measured live: about 15 s of settling 2.5 ms
+/// low, then a ±1.5 ms sawtooth repeating every 27 s.
+fn live_like_report_error(s: f64) -> f64 {
+    if s < 15.0 {
+        -2_500_000.0
+    } else {
+        1_500_000.0 * (2.0 * (s / 27.0).fract() - 1.0)
+    }
+}
 
 impl PulseLikeReads {
     fn new() -> Self {
@@ -240,6 +252,7 @@ impl PulseLikeReads {
             latency: CaptureLatency::new(RATE),
             end: 0,
             lost_ns: 0.0,
+            report_error: live_like_report_error,
         }
     }
 
@@ -267,16 +280,9 @@ impl PulseLikeReads {
         (estimate, capture - self.end as f64 * 1e9 / RATE as f64)
     }
 
-    /// A read whose report is off as measured live: about 15 s of
-    /// settling 2.5 ms low, then a ±1.5 ms sawtooth repeating every 27 s.
+    /// A read whose report is off by `report_error`.
     fn read(&mut self) -> (Option<i64>, f64) {
-        let s = self.seconds();
-        let error = if s < 15.0 {
-            -2_500_000.0
-        } else {
-            1_500_000.0 * (2.0 * (s / 27.0).fract() - 1.0)
-        };
-        self.read_with(0.0, error)
+        self.read_with(0.0, (self.report_error)(self.seconds()))
     }
 
     /// Reads until `seconds` of input; the worst error from `from_s` on.
@@ -308,6 +314,17 @@ fn the_capture_latency_averages_out_a_wandering_report() {
     reads.read_until(135.0, 135.0);
     let settled = reads.read_until(400.0, 135.0);
     assert!(settled < 100_000.0, "{settled} ns off once settled");
+}
+
+/// The stream's first 20 s leave the average as soon as 20 more are in.
+#[test]
+fn the_capture_latency_drops_the_settling_seconds() {
+    let mut reads = PulseLikeReads::new();
+    reads.report_error = |s| if s < 20.0 { 3_000_000.0 } else { 0.0 };
+    let before = reads.read_until(39.9, 39.0);
+    assert!(before > 1_000_000.0, "{before} ns off: still averaged in");
+    let after = reads.read_until(60.0, 41.0);
+    assert!(after < 20_000.0, "{after} ns off once dropped");
 }
 
 /// A timeline break (50 ms of input lost): the line stands until the

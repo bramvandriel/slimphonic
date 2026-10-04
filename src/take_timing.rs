@@ -10,7 +10,9 @@
 //! - each capture device's input frames, counted by its capture thread;
 //! - the wall clock both sides observe their frames on
 //!   (`audio_backend::FrameTiming`): when output frame 0 is heard, when a
-//!   device's input frame 0 was captured.
+//!   device's input frame 0 was captured (its read-time line less its
+//!   averaged latency, `clock_drift::CaptureLatency`: the same method on
+//!   every device, so takes on different devices start together too).
 //!
 //! A take starts at the output frame where its song position is rendered.
 //! What the performer heard at that moment, the input captured at the same

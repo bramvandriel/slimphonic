@@ -21,6 +21,8 @@ use crate::rt_priority::{
 
 mod pulse_input;
 pub use pulse_input::PulseInputBackend;
+#[cfg(test)]
+pub(crate) use pulse_input::{record_read_stamps, ReadStamp};
 
 /// See the module doc.
 pub struct CpalPulseBackend {

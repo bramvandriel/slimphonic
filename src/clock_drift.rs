@@ -459,10 +459,13 @@ impl DriftEstimator {
 /// [`LATENCY_SLOT_SECONDS`]: two minutes, several periods of the
 /// reported latency's slow wander (live, its one-second means swing by
 /// 3 ms in a pattern that repeats every 25-30 s), and a sliding window,
-/// so what the server reports while a stream settles (its first ~15 s
-/// read up to 5 ms off) is gone after two minutes rather than fading.
+/// so nothing older than two minutes counts.
 const LATENCY_SLOTS: usize = 120;
 const LATENCY_SLOT_SECONDS: f64 = 1.0;
+/// A stream's first slots, what the server reports while it settles
+/// (live: the first 10-20 s read 2-5 ms off, either way), are dropped
+/// from the average once as many later ones are in.
+const LATENCY_SETTLING_SLOTS: usize = 20;
 /// A latency this far from the average is a garbled report, left out.
 /// Never a real change: a device whose latency changes delivers its
 /// frames at other times, which moves the read-time line instead.
@@ -512,6 +515,8 @@ pub struct CaptureLatency {
     total: (f64, f64),
     /// The slot being filled.
     current: (f64, f64),
+    /// Slots completed since the stream started.
+    completed: usize,
 }
 
 impl CaptureLatency {
@@ -523,6 +528,7 @@ impl CaptureLatency {
             len: 0,
             total: (0.0, 0.0),
             current: (0.0, 0.0),
+            completed: 0,
         }
     }
 
@@ -569,6 +575,11 @@ impl CaptureLatency {
             self.head = (self.head + 1) % LATENCY_SLOTS;
         }
         self.current = (0.0, 0.0);
+        self.completed += 1;
+        if self.completed == 2 * LATENCY_SETTLING_SLOTS {
+            self.head = (self.head + LATENCY_SETTLING_SLOTS) % LATENCY_SLOTS;
+            self.len -= LATENCY_SETTLING_SLOTS;
+        }
         self.total = (0..self.len)
             .map(|k| self.slots[(self.head + k) % LATENCY_SLOTS])
             .fold((0.0, 0.0), |t, s| (t.0 + s.0, t.1 + s.1));
