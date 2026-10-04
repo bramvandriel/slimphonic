@@ -2261,6 +2261,62 @@ mod handoff_tests {
             "destroy joined it"
         );
     }
+
+    /// A Sampler holding a second of stereo noise, installed by one
+    /// `process`.
+    fn sampler_with_noise() -> clap_test_host::TestPlugin {
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(plugin.load(&noise_pcm(48_000)));
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        // SAFETY: nothing else processes this instance while it's read here.
+        let audio = unsafe { super::Plugin::audio_of(plugin.ptr()) };
+        assert_eq!(audio.asset.frame_count(), 48_000, "installed");
+        plugin
+    }
+
+    /// A note-on at frame 100 is silent before it and sounds from it.
+    #[test]
+    fn a_note_starts_on_its_own_frame() {
+        use clap_test_host::TimedEvent::On;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler_with_noise();
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_timed(None, &mut l, &mut r, &[On(100, 60, 1.0)]);
+        assert!(
+            l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0),
+            "silent before frame 100"
+        );
+        assert!(
+            l[100..].iter().any(|s| s.abs() > 0.001),
+            "sounds from frame 100"
+        );
+    }
+
+    /// A release mid-block renders exactly as if the block had been split
+    /// at its frame: the same audio, bit for bit.
+    #[test]
+    fn a_mid_block_release_matches_a_block_split_at_its_frame() {
+        use clap_test_host::TimedEvent::{Off, On};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (whole, split) =
+            clap_test_host::whole_and_split(sampler_with_noise, &[On(0, 57, 0.8)], &[Off(70, 57)]);
+        assert_eq!(whole, split);
+    }
+
+    /// The same with a param change: it should land on its own frame too.
+    #[test]
+    #[ignore = "the Sampler applies every param event at the block's start, not on its frame"]
+    fn mid_block_events_match_a_block_split_at_their_frames() {
+        use clap_test_host::TimedEvent::{Off, On, Param};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (whole, split) = clap_test_host::whole_and_split(
+            sampler_with_noise,
+            &[On(0, 57, 0.8)],
+            &[Off(70, 57), Param(190, PARAM_OUTPUT_GAIN, -6.0)],
+        );
+        assert_eq!(whole, split);
+    }
 }
 
 /// `process`'s install rule for a finished build, without a worker.

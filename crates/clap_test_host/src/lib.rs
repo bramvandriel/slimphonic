@@ -213,6 +213,58 @@ impl TestPlugin {
         self.process_with(input, out_l, out_r, &in_events)
     }
 
+    /// One block like [`TestPlugin::process`], with `events` (at most
+    /// [`MAX_TIMED_EVENTS`], time-ordered) as its input events, each on its
+    /// own frame. Allocates nothing itself.
+    pub fn process_timed(
+        &self,
+        input: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        events: &[TimedEvent],
+    ) -> i32 {
+        assert!(events.len() <= MAX_TIMED_EVENTS, "too many events");
+        let note = |event_type: u16, time: u32, key: i16, velocity: f64| ClapEventNote {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventNote>() as u32,
+                time,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity,
+        };
+        let notes: [ClapEventNote; MAX_TIMED_EVENTS] =
+            std::array::from_fn(|i| match events.get(i) {
+                Some(&TimedEvent::On(time, key, velocity)) => {
+                    note(CLAP_EVENT_NOTE_ON, time, key, velocity)
+                }
+                Some(&TimedEvent::Off(time, key)) => note(CLAP_EVENT_NOTE_OFF, time, key, 0.0),
+                _ => note(CLAP_EVENT_NOTE_ON, 0, 0, 0.0),
+            });
+        let params: [ClapEventParamValue; MAX_TIMED_EVENTS] =
+            std::array::from_fn(|i| match events.get(i) {
+                Some(&TimedEvent::Param(time, id, value)) => param_event(time, id, value),
+                _ => param_event(0, 0, 0.0),
+            });
+        let headers: [*const ClapEventHeader; MAX_TIMED_EVENTS] =
+            std::array::from_fn(|i| match events.get(i) {
+                Some(TimedEvent::Param(..)) => &params[i].header as *const ClapEventHeader,
+                _ => &notes[i].header as *const ClapEventHeader,
+            });
+        let list = HeaderList(&headers[..events.len()]);
+        let in_events = ClapInputEvents {
+            ctx: &list as *const HeaderList as *mut c_void,
+            size: header_list_size,
+            get: header_list_get,
+        };
+        self.process_with(input, out_l, out_r, &in_events)
+    }
+
     fn process_with(
         &self,
         input: Option<(&[f32], &[f32])>,
@@ -358,6 +410,33 @@ impl Drop for TestPlugin {
     }
 }
 
+/// The most events one [`TestPlugin::process_timed`] block takes.
+pub const MAX_TIMED_EVENTS: usize = 16;
+
+/// One input event for [`TestPlugin::process_timed`], each with its frame.
+#[derive(Clone, Copy, Debug)]
+pub enum TimedEvent {
+    /// `(frame, key, velocity 0..1)`.
+    On(u32, i16, f64),
+    /// `(frame, key)`.
+    Off(u32, i16),
+    /// `(frame, param id, value)`.
+    Param(u32, u32, f64),
+}
+
+struct HeaderList<'a>(&'a [*const ClapEventHeader]);
+unsafe extern "C" fn header_list_size(list: *const ClapInputEvents) -> u32 {
+    let list = &*((*list).ctx as *const HeaderList);
+    list.0.len() as u32
+}
+unsafe extern "C" fn header_list_get(
+    list: *const ClapInputEvents,
+    i: u32,
+) -> *const ClapEventHeader {
+    let list = &*((*list).ctx as *const HeaderList);
+    list.0[i as usize]
+}
+
 /// A `CLAP_EVENT_PARAM_VALUE` for param `id` at frame `time`.
 pub fn param_event(time: u32, id: u32, value: f64) -> ClapEventParamValue {
     ClapEventParamValue {
@@ -428,6 +507,48 @@ unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n
     std::ptr::copy_nonoverlapping(r.0[r.1..].as_ptr(), buf as *mut u8, n);
     r.1 += n;
     n as i64
+}
+
+/// Both channels of one block.
+pub type StereoBlock = (Vec<f32>, Vec<f32>);
+
+/// The shared sample-accuracy check for an instrument: on a fresh `new()`
+/// plugin, a block of `setup` events, then one 256-frame block of `events`
+/// (time-ordered, on distinct frames) rendered whole; and on another, the
+/// same with that block split at its events' frames, each piece starting
+/// with its own event. Returns both renders of the block: a plugin that
+/// puts every event on its own frame makes them bit-identical.
+pub fn whole_and_split(
+    new: impl Fn() -> TestPlugin,
+    setup: &[TimedEvent],
+    events: &[TimedEvent],
+) -> (StereoBlock, StereoBlock) {
+    const BLOCK: usize = 256;
+    let frame = |event: &TimedEvent| match *event {
+        TimedEvent::On(t, ..) | TimedEvent::Off(t, _) | TimedEvent::Param(t, ..) => t as usize,
+    };
+    let at_zero = |event: &TimedEvent| match *event {
+        TimedEvent::On(_, key, velocity) => TimedEvent::On(0, key, velocity),
+        TimedEvent::Off(_, key) => TimedEvent::Off(0, key),
+        TimedEvent::Param(_, id, value) => TimedEvent::Param(0, id, value),
+    };
+    let render = |split: bool| {
+        let plugin = new();
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        plugin.process_timed(None, &mut l, &mut r, setup);
+        if !split {
+            plugin.process_timed(None, &mut l, &mut r, events);
+            return (l, r);
+        }
+        let first = events.first().map_or(BLOCK, frame);
+        plugin.process_timed(None, &mut l[..first], &mut r[..first], &[]);
+        for (i, event) in events.iter().enumerate() {
+            let (from, to) = (frame(event), events.get(i + 1).map_or(BLOCK, frame));
+            plugin.process_timed(None, &mut l[from..to], &mut r[from..to], &[at_zero(event)]);
+        }
+        (l, r)
+    };
+    (render(false), render(true))
 }
 
 /// The shared allocation test: once warmed up, `process` neither

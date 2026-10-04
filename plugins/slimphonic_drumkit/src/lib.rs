@@ -1815,4 +1815,83 @@ mod handoff_tests {
         plugin.on_main_thread();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A Drum Kit whose first pad holds a second of noise, installed by one
+    /// `process`.
+    fn kit_with_noise() -> clap_test_host::TestPlugin {
+        let dir = temp_dir("sample_accurate");
+        let wav = dir.join("noise.wav");
+        let mut seed = 0x1234_5678u32;
+        let samples: Vec<i16> = (0..48_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 17) as i16
+            })
+            .collect();
+        write_wav_samples(&wav, &samples);
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let path = wav.to_str().unwrap();
+        assert!(unsafe { drumkit_pad_load(plugin.ptr(), 0, path.as_ptr(), path.len() as u32) });
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        // SAFETY: nothing else processes this instance while it's read here.
+        let audio = unsafe { super::Plugin::audio_of(plugin.ptr()) };
+        assert_eq!(
+            audio.pads[0].sample.as_ref().map(|s| s.frame_count()),
+            Some(48_000),
+            "installed"
+        );
+        plugin.on_main_thread();
+        let _ = std::fs::remove_dir_all(&dir);
+        plugin
+    }
+
+    /// A pad hit at frame 100 is silent before it and sounds from it.
+    #[test]
+    fn a_note_starts_on_its_own_frame() {
+        use clap_test_host::TimedEvent::On;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = kit_with_noise();
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let pad = FIRST_PAD_NOTE as i16;
+        plugin.process_timed(None, &mut l, &mut r, &[On(100, pad, 1.0)]);
+        assert!(
+            l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0),
+            "silent before frame 100"
+        );
+        assert!(
+            l[100..].iter().any(|s| s.abs() > 0.001),
+            "sounds from frame 100"
+        );
+    }
+
+    /// A second hit mid-block renders exactly as if the block had been
+    /// split at its frame: the same audio, bit for bit.
+    #[test]
+    fn a_mid_block_hit_matches_a_block_split_at_its_frame() {
+        use clap_test_host::TimedEvent::On;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pad = FIRST_PAD_NOTE as i16;
+        let (whole, split) = clap_test_host::whole_and_split(
+            kit_with_noise,
+            &[On(0, pad, 0.8)],
+            &[On(70, pad, 0.5)],
+        );
+        assert_eq!(whole, split);
+    }
+
+    /// The same with a param change: it should land on its own frame too.
+    #[test]
+    #[ignore = "the Drum Kit applies every param event at the block's start, not on its frame"]
+    fn mid_block_events_match_a_block_split_at_their_frames() {
+        use clap_test_host::TimedEvent::{On, Param};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pad = FIRST_PAD_NOTE as i16;
+        let (whole, split) = clap_test_host::whole_and_split(
+            kit_with_noise,
+            &[On(0, pad, 0.8)],
+            &[On(70, pad, 0.5), Param(190, SLOT_VOLUME_DB, -6.0)],
+        );
+        assert_eq!(whole, split);
+    }
 }
