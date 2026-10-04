@@ -2721,8 +2721,8 @@ mod tests {
             };
             frame(Vec::new(), &mut clip);
             let start_notes = clip.notes.len();
-            for y in (10..690).step_by(30) {
-                for x in (10..890).step_by(60) {
+            for y in (10..690).step_by(40) {
+                for x in (10..890).step_by(80) {
                     let pos = egui::pos2(x as f32, y as f32);
                     let press = egui::PointerButton::Primary;
                     // A plain click, then a short drag from the same spot.

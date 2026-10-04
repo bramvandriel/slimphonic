@@ -3875,18 +3875,42 @@ mod central_panel_smoke_tests {
             .sum()
     }
 
-    /// Clicks across the lanes until one lands on a placed clip body.
-    fn select_some_placement(app: &mut SlimphonicApp, ctx: &egui::Context) {
-        frame(app, ctx, Vec::new());
-        for y in (40..400).step_by(15) {
-            for x in (150..1190).step_by(20) {
-                click(app, ctx, egui::pos2(x as f32, y as f32));
-                if app.selected_clip_instance().is_some() {
-                    return;
-                }
+    /// Every placed clip's body centre on screen, from the real layout,
+    /// in track order.
+    fn placement_centres(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Pos2> {
+        let probe = layout_at(app, ctx, 1200.0);
+        let view = view_of(app);
+        let beats_per_bar = app.time_sig_num as f32;
+        let mut centres = Vec::new();
+        for (track, (_, lane)) in app.tracks.iter().zip(&probe.rows) {
+            let midi = track.midi_instances.iter().map(|c| {
+                let length = c.effective_length(&app.midi_library, beats_per_bar);
+                (c.start_beat, length)
+            });
+            let samples = track
+                .sample_instances
+                .iter()
+                .map(|c| (c.start_beat, c.length_beats(&app.sample_library)));
+            let automation = track
+                .automation_instances
+                .iter()
+                .map(|c| (c.start_beat, c.effective_length(&app.automation_library)));
+            for (start, length) in midi.chain(samples).chain(automation) {
+                let x = view.beat_to_x(*lane, start + length / 2.0);
+                centres.push(egui::pos2(x, lane.center().y));
             }
         }
-        panic!("no click selected a placement");
+        centres
+    }
+
+    /// Clicks the first placed clip's body, selecting it.
+    fn select_some_placement(app: &mut SlimphonicApp, ctx: &egui::Context) {
+        let centre = placement_centres(app, ctx)[0];
+        click(app, ctx, centre);
+        assert!(
+            app.selected_clip_instance().is_some(),
+            "the click selected a placement"
+        );
     }
 
     /// Delete and Backspace each remove just the clicked placement (its
@@ -3958,32 +3982,30 @@ mod central_panel_smoke_tests {
             )
         };
         let before_libraries = libraries(&app);
-        let mut removed = 0;
-        for y in (40..400).step_by(15) {
-            for x in (150..1190).step_by(20) {
-                let pos = egui::pos2(x as f32, y as f32);
-                let press = |pressed| egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Secondary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                let (count, depth) = (placement_count(&app), app.app_undo_stack.len());
-                frame(
-                    &mut app,
-                    &ctx,
-                    vec![egui::Event::PointerMoved(pos), press(true)],
-                );
-                frame(&mut app, &ctx, vec![press(false)]);
-                frame(&mut app, &ctx, Vec::new());
-                if placement_count(&app) != count {
-                    assert_eq!(placement_count(&app), count - 1, "one at a time");
-                    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
-                    removed += 1;
-                }
-            }
+        let centres = placement_centres(&mut app, &ctx);
+        assert_eq!(centres.len(), 4, "one placement of every kind");
+        for pos in centres {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (count, depth) = (placement_count(&app), app.app_undo_stack.len());
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+            );
+            frame(&mut app, &ctx, vec![press(false)]);
+            frame(&mut app, &ctx, Vec::new());
+            assert_eq!(
+                placement_count(&app),
+                count - 1,
+                "one at a time, at {pos:?}"
+            );
+            assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
         }
-        assert_eq!(removed, 4, "every kind of placement is removable");
         assert_eq!(placement_count(&app), 0);
         assert_eq!(libraries(&app), before_libraries, "the library clips stay");
         let _ = std::fs::remove_file(path);
@@ -4135,12 +4157,23 @@ mod central_panel_smoke_tests {
         let (mut app, path) = populated_app();
         let track_count = app.tracks.len();
         let ctx = egui::Context::default();
-        frame(&mut app, &ctx, Vec::new());
-        for y in (20..420).step_by(12) {
-            for x in (10..1190).step_by(90) {
-                let pos = egui::pos2(x as f32, y as f32);
-                frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
-            }
+        // Every row's centre line (the ruler, each track, the add row):
+        // every header control, the lane every 80 px, and every placed
+        // clip's body.
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let mut points = Vec::new();
+        let rows = std::iter::once(probe.ruler)
+            .chain(probe.rows.iter().map(|(row, _)| *row))
+            .chain(std::iter::once(probe.add_slot));
+        for row in rows {
+            let y = row.center().y;
+            let header = (row.left() as i32 + 5..probe.split_x as i32).step_by(20);
+            let lane = (probe.split_x as i32 + 10..row.right() as i32).step_by(80);
+            points.extend(header.chain(lane).map(|x| egui::pos2(x as f32, y)));
+        }
+        points.extend(placement_centres(&mut app, &ctx));
+        for &pos in &points {
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
         }
         let press = |pressed, pos| egui::Event::PointerButton {
             pos,
@@ -4166,15 +4199,12 @@ mod central_panel_smoke_tests {
                 app.draw_central_panel(ctx);
             });
         };
-        for y in (40..400).step_by(15) {
-            for x in (150..1190).step_by(25) {
-                let pos = egui::pos2(x as f32, y as f32);
-                timed_frame(
-                    &mut app,
-                    vec![egui::Event::PointerMoved(pos), press(true, pos)],
-                );
-                timed_frame(&mut app, vec![press(false, pos)]);
-            }
+        for &pos in &points {
+            timed_frame(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos), press(true, pos)],
+            );
+            timed_frame(&mut app, vec![press(false, pos)]);
         }
         assert_eq!(app.tracks.len(), track_count);
         // Proves the sweep reached real rows and a placed clip's body.
