@@ -25,6 +25,7 @@ dependencies = [
 name = "clap_test_host"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "clap_abi",
 ]
 

@@ -1746,47 +1746,12 @@ mod tests {
 }
 
 #[cfg(test)]
-mod scratch_alloc_tests {
-    use super::*;
-
-    /// The bug this guards: `segments`/`finished_notes` used to be
-    /// local `Vec::new()`s rebuilt every `plugin_process` call (found
-    /// by an adversarial performance review). Now they're persisted
-    /// `AudioState` fields, moved out via `mem::take` and back
-    /// rather than reallocated. Exercises the same push/drain/mem::take
-    /// cycle directly on the fields, rather than through the full
-    /// C-ABI `plugin_process` entry point (no existing harness for
-    /// that in this crate) -- the property under test is these two
-    /// fields' own allocation behavior.
+mod alloc_tests {
+    /// Once warmed up, `process` neither allocates nor frees, with notes
+    /// and every param moving mid-block.
     #[test]
-    fn segments_and_finished_notes_do_not_reallocate_once_warmed_up() {
-        let mut instance = new_instance(std::ptr::null());
-        let inst = instance.audio_mut();
-
-        // Warm-up: each Vec grows once, deliberately excluded from the
-        // count.
-        inst.segments.push((0, 0, Pending::Choke));
-        inst.finished_notes.push((0, 60, 0));
-        let mut segments = std::mem::take(&mut inst.segments);
-        let mut finished_notes = std::mem::take(&mut inst.finished_notes);
-        segments.clear();
-        finished_notes.clear();
-        inst.segments = segments;
-        inst.finished_notes = finished_notes;
-
-        let before = alloc_counter::thread_alloc_count();
-        for _ in 0..50 {
-            let mut segments = std::mem::take(&mut inst.segments);
-            let mut finished_notes = std::mem::take(&mut inst.finished_notes);
-            segments.push((0, 0, Pending::Choke));
-            finished_notes.push((0, 60, 0));
-            for _ in segments.drain(..) {}
-            for _ in finished_notes.drain(..) {}
-            inst.segments = segments;
-            inst.finished_notes = finished_notes;
-        }
-        let after = alloc_counter::thread_alloc_count();
-        assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once both Vecs have grown past zero capacity once");
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);
     }
 }
 

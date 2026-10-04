@@ -1158,38 +1158,12 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
-mod scratch_alloc_tests {
-    use super::*;
-
-    /// The bug this guards: `segments` used to be a local `Vec::new()`
-    /// rebuilt every `plugin_process` call (found by an adversarial
-    /// performance review). Now it's a persisted `AudioState`
-    /// field, moved out via `mem::take` and back rather than
-    /// reallocated. Exercises the same push/drain/mem::take cycle
-    /// directly on the field, rather than through the full C-ABI
-    /// `plugin_process` entry point (no existing harness for that in
-    /// this crate).
+mod alloc_tests {
+    /// Once warmed up, `process` neither allocates nor frees, with notes
+    /// and every param moving mid-block.
     #[test]
-    fn segments_does_not_reallocate_once_warmed_up() {
-        let mut instance = new_instance(std::ptr::null());
-        let inst = instance.audio_mut();
-
-        // Warm-up: the Vec grows once, deliberately excluded from the
-        // count.
-        inst.segments.push((0, 0, PadEvent::ChokeAll));
-        let mut segments = std::mem::take(&mut inst.segments);
-        segments.clear();
-        inst.segments = segments;
-
-        let before = alloc_counter::thread_alloc_count();
-        for _ in 0..50 {
-            let mut segments = std::mem::take(&mut inst.segments);
-            segments.push((0, 0, PadEvent::ChokeAll));
-            for _ in segments.drain(..) {}
-            inst.segments = segments;
-        }
-        let after = alloc_counter::thread_alloc_count();
-        assert_eq!(before, after, "expected zero heap allocations across 50 repeated take/push/drain/put-back cycles once segments has grown past zero capacity once");
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);
     }
 }
 

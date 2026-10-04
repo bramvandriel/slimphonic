@@ -18,6 +18,7 @@ delay_line = { path = "../../crates/delay_line" }
 mix_law = { path = "../../crates/mix_law" }
 
 [dev-dependencies]
+alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
 
 [profile.release]

@@ -945,6 +945,20 @@ mod tests {
 }
 
 #[cfg(test)]
+mod alloc_tests {
+    /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
+    #[global_allocator]
+    static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+    /// Once warmed up, `process` neither allocates nor frees, with every
+    /// param moving mid-block.
+    #[test]
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+}
+
+#[cfg(test)]
 mod thread_safety_tests {
     #[test]
     fn process_runs_safely_while_state_is_loaded_and_read() {

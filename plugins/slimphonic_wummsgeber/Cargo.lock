@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "biquad"
 version = "0.1.0"
 
@@ -21,6 +25,7 @@ dependencies = [
 name = "clap_test_host"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "clap_abi",
 ]
 
@@ -32,6 +37,7 @@ version = "0.1.0"
 name = "slimphonic_wummsgeber"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "biquad",
  "clap_abi",
  "clap_plugin_support",

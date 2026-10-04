@@ -8,7 +8,8 @@
 //! [`process_while_loading_states`] is the shared concurrency test every
 //! bundled plugin runs: `process` on one thread while another thread keeps
 //! saving and loading state and reading params and latency, as CLAP allows
-//! for `[main-thread]` calls.
+//! for `[main-thread]` calls. [`assert_process_never_allocates`] is the
+//! shared allocation test.
 
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
@@ -190,6 +191,35 @@ impl TestPlugin {
             size: note_list_size,
             get: note_list_get,
         };
+        self.process_with(input, out_l, out_r, &in_events)
+    }
+
+    /// One block like [`TestPlugin::process`], with `events` (time-ordered,
+    /// see [`param_event`]) as its input events instead of note-ons.
+    /// Allocates nothing itself.
+    pub fn process_params(
+        &self,
+        input: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        events: &[ClapEventParamValue],
+    ) -> i32 {
+        let list = ParamList(events);
+        let in_events = ClapInputEvents {
+            ctx: &list as *const ParamList as *mut c_void,
+            size: param_list_size,
+            get: param_list_get,
+        };
+        self.process_with(input, out_l, out_r, &in_events)
+    }
+
+    fn process_with(
+        &self,
+        input: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        in_events: &ClapInputEvents,
+    ) -> i32 {
         let frames = out_l.len().min(out_r.len());
         let mut in_channels = [std::ptr::null_mut::<f32>(); 2];
         let input_buffer = input.map(|(l, r)| {
@@ -221,7 +251,7 @@ impl TestPlugin {
             audio_outputs: &mut output,
             audio_inputs_count: input_buffer.is_some() as u32,
             audio_outputs_count: 1,
-            in_events: &in_events,
+            in_events,
             out_events: &out_events,
         };
         unsafe { ((*self.ptr).process)(self.ptr, &process) }
@@ -264,22 +294,7 @@ impl TestPlugin {
             };
             let events: Vec<ClapEventParamValue> = values
                 .iter()
-                .map(|&(id, value)| ClapEventParamValue {
-                    header: ClapEventHeader {
-                        size: std::mem::size_of::<ClapEventParamValue>() as u32,
-                        time: 0,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        event_type: CLAP_EVENT_PARAM_VALUE,
-                        flags: 0,
-                    },
-                    param_id: id,
-                    cookie: std::ptr::null_mut(),
-                    note_id: -1,
-                    port_index: -1,
-                    channel: -1,
-                    key: -1,
-                    value,
-                })
+                .map(|&(id, value)| param_event(0, id, value))
                 .collect();
             let list = ParamList(&events);
             let in_events = ClapInputEvents {
@@ -343,6 +358,26 @@ impl Drop for TestPlugin {
     }
 }
 
+/// A `CLAP_EVENT_PARAM_VALUE` for param `id` at frame `time`.
+pub fn param_event(time: u32, id: u32, value: f64) -> ClapEventParamValue {
+    ClapEventParamValue {
+        header: ClapEventHeader {
+            size: std::mem::size_of::<ClapEventParamValue>() as u32,
+            time,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type: CLAP_EVENT_PARAM_VALUE,
+            flags: 0,
+        },
+        param_id: id,
+        cookie: std::ptr::null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    }
+}
+
 struct NoteList<'a>(&'a [ClapEventNote]);
 unsafe extern "C" fn note_list_size(list: *const ClapInputEvents) -> u32 {
     let list = &*((*list).ctx as *const NoteList);
@@ -393,6 +428,89 @@ unsafe extern "C" fn reader_read(stream: *const ClapIStream, buf: *mut c_void, n
     std::ptr::copy_nonoverlapping(r.0[r.1..].as_ptr(), buf as *mut u8, n);
     r.1 += n;
     n as i64
+}
+
+/// The shared allocation test: once warmed up, `process` neither
+/// allocates nor frees on the processing thread, over blocks of noise
+/// input (an effect) or note-ons (an instrument) in which every parameter
+/// moves mid-block, alternating between its default and 70 % of its
+/// range, and a `reset` now and then.
+///
+/// The calling test binary must install `alloc_counter::CountingAllocator`
+/// as its global allocator; this checks that it counts.
+pub fn assert_process_never_allocates(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    is_instrument: bool,
+) {
+    const BLOCK: usize = 256;
+    let before = alloc_counter::thread_alloc_count();
+    drop(std::hint::black_box(Box::new(0u64)));
+    assert!(
+        alloc_counter::thread_alloc_count() > before,
+        "install alloc_counter::CountingAllocator as the test binary's global allocator"
+    );
+
+    let plugin = TestPlugin::new(entry, plugin_id);
+    let params = plugin.params();
+    let defaults: Vec<f64> = params
+        .iter()
+        .map(|&(id, _, _)| plugin.get_value(id).expect("get_value"))
+        .collect();
+    // Each param's change on its own frame, spread over the block, in
+    // time order.
+    let at = |i: usize| (i * BLOCK / params.len().max(1)) as u32;
+    let to_defaults: Vec<ClapEventParamValue> = params
+        .iter()
+        .zip(&defaults)
+        .enumerate()
+        .map(|(i, (&(id, _, _), &value))| param_event(at(i), id, value))
+        .collect();
+    let to_moved: Vec<ClapEventParamValue> = params
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, min, max))| param_event(at(i), id, min + (max - min) * 0.7))
+        .collect();
+    let mut seed = 0x9e37_79b9u32;
+    let input: Vec<f32> = (0..BLOCK)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 - 0.5) * 1.5
+        })
+        .collect();
+    let input = (!is_instrument).then_some((input.as_slice(), input.as_slice()));
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let mut block = |n: usize| {
+        if is_instrument && n.is_multiple_of(4) {
+            plugin.process(input, &mut l, &mut r, &[48, 55, 60, 64]);
+        } else {
+            let events = if n.is_multiple_of(2) {
+                &to_defaults
+            } else {
+                &to_moved
+            };
+            plugin.process_params(input, &mut l, &mut r, events);
+        }
+        assert!(
+            l.iter().chain(&r).all(|s| s.is_finite()),
+            "non-finite output in block {n}"
+        );
+        if n % 29 == 28 {
+            plugin.reset();
+        }
+    };
+    for n in 0..32 {
+        block(n);
+    }
+    let allocs = alloc_counter::thread_alloc_count();
+    let frees = alloc_counter::thread_free_count();
+    for n in 32..96 {
+        block(n);
+    }
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+    assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
 }
 
 /// The shared concurrency test. One thread runs `process` (a decaying

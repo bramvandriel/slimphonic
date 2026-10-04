@@ -954,52 +954,12 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
-mod band_events_alloc_tests {
-    use super::*;
-
-    /// The bug this guards: `band_events` used to be a local
-    /// `vec![Vec::new(); BAND_COUNT]` rebuilt every `plugin_process`
-    /// call, unconditionally heap-allocating the outer `Vec` on the
-    /// real-time audio thread every block regardless of whether any
-    /// param event existed (found by an adversarial performance
-    /// review). Now it's a persisted instance field, `clear()`-ed
-    /// rather than reallocated. This test exercises the same clear/
-    /// push cycle `plugin_process` does directly on `AudioState`,
-    /// rather than through the full C-ABI `plugin_process` entry point
-    /// (which would need a hand-built `ClapProcess`/event-list harness
-    /// this crate doesn't otherwise have) -- the property under test is
-    /// specifically about `band_events`'s own allocation behavior, not
-    /// `plugin_process`'s full FFI surface.
+mod alloc_tests {
+    /// Once warmed up, `process` neither allocates nor frees, with every
+    /// param moving mid-block.
     #[test]
-    fn band_events_does_not_reallocate_once_warmed_up() {
-        let mut instance = new_instance(std::ptr::null());
-        let inst = instance.audio_mut();
-        let sample_event = ParamEvent {
-            sample_offset: 0,
-            kind: ParamEventKind::Freq,
-            value: 0.0,
-        };
-
-        // Warm-up: each band's inner `Vec` grows once, deliberately
-        // excluded from the count.
-        for events in inst.band_events.iter_mut() {
-            events.push(sample_event);
-        }
-        for events in inst.band_events.iter_mut() {
-            events.clear();
-        }
-
-        let before = alloc_counter::thread_alloc_count();
-        for _ in 0..50 {
-            for events in inst.band_events.iter_mut() {
-                events.clear();
-            }
-            for events in inst.band_events.iter_mut() {
-                events.push(sample_event);
-            }
-        }
-        let after = alloc_counter::thread_alloc_count();
-        assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once every band's Vec has grown past zero capacity once");
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
     }
 }
 

@@ -497,29 +497,12 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
-mod scratch_alloc_tests {
-    use super::*;
-
-    /// `events` used to be a local `Vec::new()` rebuilt every
-    /// `plugin_process` call (found by an adversarial performance
-    /// review) -- now a persisted `AudioState` field, `clear()`-ed
-    /// rather than reallocated.
+mod alloc_tests {
+    /// Once warmed up, `process` neither allocates nor frees, with every
+    /// param moving mid-block.
     #[test]
-    fn events_does_not_reallocate_once_warmed_up() {
-        let mut instance = new_instance(std::ptr::null());
-        let inst = instance.audio_mut();
-
-        // Warm-up, deliberately excluded from the count.
-        inst.events.push((0, 0, 0.0));
-        inst.events.clear();
-
-        let before = alloc_counter::thread_alloc_count();
-        for _ in 0..50 {
-            inst.events.clear();
-            inst.events.push((0, 0, 0.0));
-        }
-        let after = alloc_counter::thread_alloc_count();
-        assert_eq!(before, after, "expected zero heap allocations across 50 repeated clear+push cycles once events has grown past zero capacity once");
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
     }
 }
 
