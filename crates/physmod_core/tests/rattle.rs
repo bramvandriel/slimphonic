@@ -235,3 +235,118 @@ fn strain_creaks_on_loud_notes_only() {
     assert_eq!(a, b, "creak must be reproducible");
     assert!(aged > young, "Age must lower the threshold");
 }
+
+/// Every rattle and the creak on, gaps nearly closed, so the cabinet's
+/// own state (parts in flight, the creak's joint and RNG) is busy.
+fn busy_cabinet() -> Instrument {
+    let mut set = vec![
+        (params::EXCITER, 2.0),
+        (params::SHAPE, 2.0),
+        (params::RATTLE_COUNT, params::MAX_RATTLES as f64),
+        (params::STRAIN, 1.0),
+        (params::AGE, 1.0),
+    ];
+    for slot in 0..params::MAX_RATTLES {
+        set.push((rattle_param(slot, rattle::GAP), 0.005));
+    }
+    instrument(&set)
+}
+
+fn strikes(inst: &Instrument) -> u32 {
+    (0..params::MAX_RATTLES)
+        .map(|s| inst.rattle(s).impacts())
+        .sum()
+}
+
+/// CLAUDE.md's instrument rule with the cabinet busy: an event lands on
+/// its own frame, so a block with mid-block events renders exactly as
+/// the same block split at those frames.
+#[test]
+fn mid_block_events_match_a_block_split_at_their_frames() {
+    // (block, frame, kind, key): kind 0 note on, 1 note off, 2 Size.
+    let events: [(usize, usize, u8, u8); 5] = [
+        (0, 0, 0, 45),
+        (0, 137, 0, 57),
+        (1, 301, 2, 0),
+        (2, 77, 1, 45),
+        (3, 455, 0, 64),
+    ];
+    let apply = |inst: &mut Instrument, i: usize, frame: u32| match events[i].2 {
+        0 => inst.note_on(events[i].3, 1.0, frame),
+        1 => inst.note_off(events[i].3, frame),
+        _ => inst.set_param_at(params::SIZE, 1.5, frame),
+    };
+    const BLOCK: usize = 512;
+    let mut whole = busy_cabinet();
+    let mut split = busy_cabinet();
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for block in 0..60 {
+        let here: Vec<usize> = (0..events.len())
+            .filter(|&i| events[i].0 == block)
+            .collect();
+        let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+        for &i in &here {
+            apply(&mut whole, i, events[i].1 as u32);
+        }
+        whole.process(&mut l, &mut r);
+        a.extend_from_slice(&l);
+
+        let mut from = 0;
+        for &i in &here {
+            let frame = events[i].1;
+            if frame > from {
+                split.process(&mut l[from..frame], &mut r[from..frame]);
+                from = frame;
+            }
+            apply(&mut split, i, 0);
+        }
+        split.process(&mut l[from..], &mut r[from..]);
+        b.extend_from_slice(&l);
+    }
+    assert!(peak(&a) > 0.01, "the test needs sound");
+    assert!(strikes(&whole) > 0, "the test needs strikes");
+    assert!(whole.creak_slips() > 0, "the test needs a creak");
+    let first = a
+        .iter()
+        .zip(&b)
+        .position(|(x, y)| x.to_bits() != y.to_bits());
+    assert_eq!(first, None, "differs at sample {first:?}");
+}
+
+/// `reset` after playing with the cabinet busy (parts in flight, the
+/// creak mid-slip, a Shape crossfade) is a fresh instance, bit for bit.
+#[test]
+fn reset_with_the_cabinet_busy_is_a_fresh_instance() {
+    let phrase = |inst: &mut Instrument| {
+        inst.note_on(45, 1.0, 0);
+        inst.note_on(52, 0.9, 100);
+        let mut out = run(inst, 0.5);
+        inst.note_off(45, 0);
+        out.extend(run(inst, 0.5));
+        out
+    };
+    let mut fresh = busy_cabinet();
+    let expected = phrase(&mut fresh);
+    assert!(strikes(&fresh) > 0 && fresh.creak_slips() > 0);
+
+    let mut played = busy_cabinet();
+    played.note_on(40, 1.0, 0);
+    played.note_on(47, 1.0, 10);
+    run(&mut played, 0.6);
+    // Away and back, so reset lands mid-crossfade on the same Shape
+    // (reset keeps parameter values, only the state restarts).
+    played.set_param_at(params::SHAPE, 0.0, 0);
+    run(&mut played, 0.01);
+    played.set_param_at(params::SHAPE, 2.0, 0);
+    run(&mut played, 0.01);
+    played.reset();
+    let got = phrase(&mut played);
+    let first = got
+        .iter()
+        .zip(&expected)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(
+        first, None,
+        "differs from a fresh instance at sample {first:?}"
+    );
+}
