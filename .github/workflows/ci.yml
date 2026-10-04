@@ -1,6 +1,7 @@
 # The before-commit ritual from CONTRIBUTING.md, minus the 20-second
-# smoke run (it needs an audio device and a display). Three jobs so a
-# DSP crate failure is reported separately from the app's own.
+# smoke run (it needs an audio device and a display). Two jobs, so a DSP
+# crate or plugin failure is reported separately from the app's own; the
+# crates and the plugins are separate steps of the second.
 name: CI
 
 on:
@@ -35,9 +36,14 @@ jobs:
       - run: cargo test --quiet
       - run: cargo clippy --quiet --all-targets
 
-  crates:
-    name: DSP crates (fmt, test)
+  crates_and_plugins:
+    name: DSP crates and bundled plugins (fmt, test, clippy)
     runs-on: ubuntu-latest
+    env:
+      # Every crate and plugin is its own Cargo project, but they share
+      # most dependencies: one target dir builds each of those once, and
+      # one cache holds it.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-shared
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -45,32 +51,8 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            crates/alloc_counter
-            crates/audio_decode
-            crates/biquad
-            crates/clap_abi
-            crates/clap_plugin_support
-            crates/clap_test_host
-            crates/compressor
-            crates/curve
-            crates/delay_line
-            crates/dither
-            crates/dynamics_core
-            crates/envelope
-            crates/fft
-            crates/idf
-            crates/mix_law
-            crates/physmod_core
-            crates/resampling
-            crates/rt_handoff
-            crates/sample_asset
-            crates/sfz
-            crates/vst3_abi
-            crates/wav_writer
-            crates/warmth
-            crates/waveshaping
-            crates/wummsgeber_core
+          workspaces: ". -> target-shared"
+          key: ${{ hashFiles('crates/*/Cargo.lock', 'plugins/*/Cargo.lock') }}
       - name: Test every crate on its own
         run: |
           set -euo pipefail
@@ -79,32 +61,6 @@ jobs:
             (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets)
             echo "::endgroup::"
           done
-
-  plugins:
-    name: Bundled plugins (build, test)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            plugins/slimphonic_compressor
-            plugins/slimphonic_delay
-            plugins/slimphonic_drumkit
-            plugins/slimphonic_gate
-            plugins/slimphonic_limiter
-            plugins/slimphonic_luthier
-            plugins/slimphonic_parametric_eq
-            plugins/slimphonic_portable_gain
-            plugins/slimphonic_recorder
-            plugins/slimphonic_reverb
-            plugins/slimphonic_sampler
-            plugins/slimphonic_saturation
-            plugins/slimphonic_triadic_synth
-            plugins/slimphonic_wummsgeber
       - name: Build and test every plugin on its own
         run: |
           set -euo pipefail
