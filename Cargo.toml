@@ -75,3 +75,11 @@ winit = { version = "0.30", default-features = false, features = ["x11"] }
 opt-level = 2
 lto = true
 codegen-units = 1
+
+# The Parametric EQ panel's analyzer tests run thousands of FFTs: at the
+# dev opt-level they take 6-10 s each, optimized about 1 s. The crate is
+# small and rarely edited, so the extra compile time is negligible.
+# (Tried the other DSP path crates too, biquad to symphonia: no
+# measurable test-time win.)
+[profile.dev.package.fft]
+opt-level = 3
