@@ -3,7 +3,7 @@
 //! (Test 13 for this path is in `no_alloc.rs`.)
 
 use physmod_core::engine::Engine;
-use physmod_core::instrument::{Instrument, POLYPHONY};
+use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS, POLYPHONY};
 use physmod_core::params::{self, PARAMS};
 
 const FS: f64 = 48_000.0;
@@ -54,10 +54,11 @@ fn peak(x: &[f32]) -> f64 {
     x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64
 }
 
-/// Plan 18: the Init patch sits at -12 dBFS peak at velocity 100 (A3,
+/// Plan 18: the Init patch sits at -12 dBFS peak less the output
+/// headroom (`INIT_PEAK_DBFS`) at velocity 100 (A3,
 /// where it is calibrated; +-1.5 dB), on both tiers.
 #[test]
-fn init_patch_sits_at_minus_12_dbfs() {
+fn init_patch_sits_at_the_init_level() {
     // Eco is the Init tier (Bram #2); High must sit at the same level.
     for tier in [0.0, 1.0] {
         let mut inst = Instrument::new();
@@ -67,7 +68,7 @@ fn init_patch_sits_at_minus_12_dbfs() {
         let out = render(&mut inst, 48_000);
         let db = 20.0 * peak(&out).log10();
         println!("Init A3 v100, tier {tier}: peak {db:.2} dBFS");
-        assert!((db + 12.0).abs() <= 1.5, "{db} dBFS");
+        assert!((db - INIT_PEAK_DBFS).abs() <= 1.5, "{db} dBFS");
         assert!(out.iter().all(|v| v.is_finite()));
     }
 }

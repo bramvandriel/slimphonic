@@ -7,7 +7,7 @@
 mod common;
 
 use physmod_core::bridge::Template;
-use physmod_core::instrument::Instrument;
+use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS};
 use physmod_core::params;
 
 const FS: f64 = 48_000.0;
@@ -34,7 +34,7 @@ fn shaped(shape: f64, exciter: f64) -> Instrument {
 }
 
 /// Each Shape's per-template trim puts the Init A3 (pick, v100) at the
-/// Init level, -12 dBFS peak within 1.5 dB (plan 18), on both tiers.
+/// Init level (`INIT_PEAK_DBFS`) within 1.5 dB (plan 18), on both tiers.
 #[test]
 fn every_shape_plays_the_init_note_at_the_init_level() {
     for tier in [0.0, 1.0] {
@@ -49,7 +49,7 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
                 "{} tier {tier}: A3 v100 peak {peak:.1} dBFS, loudness {lufs:.1} LUFS",
                 params::SHAPE_LABELS[shape]
             );
-            assert!((peak + 12.0).abs() <= 1.5, "{shape}: {peak}");
+            assert!((peak - INIT_PEAK_DBFS).abs() <= 1.5, "{shape}: {peak}");
         }
     }
 }

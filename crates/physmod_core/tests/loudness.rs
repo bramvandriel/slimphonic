@@ -44,17 +44,21 @@ fn v127_peak(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> f64 {
     20.0 * (l.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
 }
 
-/// Plan 27.10's headroom (phase 4 unit 2): the loudest cases measured
-/// before the output stage — +6.6 dBFS (Eco Violin hammer at 17.5 cm,
-/// C#5), +4.1 (High Violin pick at 17.5 cm, C#5), +1.1 (Eco Upright
-/// finger at 1 cm, A7), a 6-note v127 finger chord +7.6 — all peak at or
-/// under -1 dBFS now, while the Init A3 at v100 (-12 dBFS) and a pick's
-/// v127 A3 (-8.5) never reach the -6 dBFS knee, so the pick's loudness is
-/// what it was.
+/// Plan 27.10's headroom, revised (Bram 2026-10-04: "a little more
+/// headroom to avoid compression unless really necessary"): with
+/// `OUTPUT_HEADROOM_DB` every single v127 note stays under the output
+/// stage's -6 dBFS knee, so the soft ceiling never shapes one. The
+/// loudest cases of `diag_headroom_survey` (before the headroom: +8.1
+/// dBFS Eco Violin hammer at 17.5 cm on the wolf, A#4; +4.8 High Violin
+/// pick there; +2.7 Eco Rounded hammer at 17.5 cm, G3; +1.3 Eco Upright
+/// finger, C8) are swept key by key around their worst note. The
+/// ceiling stays the last guard: the loudest 6-note v127 chord with the
+/// Output knob at its +12 dB top still peaks at or under -1 dBFS. The
+/// Init A3 at v100 sits at `INIT_PEAK_DBFS`.
 #[test]
-fn the_output_stage_bounds_every_v127_note() {
+fn single_v127_notes_stay_under_the_knee() {
     use params::{EXCITER, POSITION, SHAPE, TIER};
-    type Case = (&'static str, [(u32, f64); 4], &'static [u8]);
+    type Case = (&'static str, [(u32, f64); 4], std::ops::RangeInclusive<u8>);
     let cases: [Case; 4] = [
         (
             "Eco Violin hammer",
@@ -64,12 +68,12 @@ fn the_output_stage_bounds_every_v127_note() {
                 (EXCITER, 2.0),
                 (POSITION + 4, 17.5),
             ],
-            &[73],
+            65..=81,
         ),
         (
             "High Violin pick",
             [(TIER, 1.0), (SHAPE, 2.0), (EXCITER, 0.0), (POSITION, 17.5)],
-            &[73],
+            65..=81,
         ),
         (
             "Eco Upright finger",
@@ -79,32 +83,126 @@ fn the_output_stage_bounds_every_v127_note() {
                 (EXCITER, 1.0),
                 (POSITION + 2, 1.0),
             ],
-            &[105],
+            97..=108,
         ),
         (
-            "Eco finger chord",
+            "Eco Rounded hammer",
             [
                 (TIER, 0.0),
                 (SHAPE, 1.0),
-                (EXCITER, 1.0),
-                (POSITION + 2, 6.0),
+                (EXCITER, 2.0),
+                (POSITION + 4, 17.5),
             ],
-            &[48, 52, 55, 60, 64, 67],
+            47..=63,
         ),
     ];
     for (name, set, keys) in cases {
-        let peak = v127_peak(&set, keys, 1.0);
-        println!("{name}: v127 peak {peak:+.2} dBFS");
-        assert!(peak <= -1.0 + 1e-6, "{name}: {peak}");
+        let (key, peak) = keys
+            .map(|k| (k, v127_peak(&set, &[k], 0.4)))
+            .fold((0, f64::MIN), |a, b| if b.1 > a.1 { b } else { a });
+        println!("{name}: loudest v127 peak {peak:+.2} dBFS (key {key})");
+        assert!(peak < instrument::OUTPUT_KNEE_DB, "{name} {key}: {peak}");
+    }
+    let chord = [
+        (TIER, 0.0),
+        (SHAPE, 0.0),
+        (EXCITER, 1.0),
+        (POSITION + 2, 6.0),
+        (params::OUTPUT, 12.0),
+    ];
+    let peak = v127_peak(&chord, &[48, 52, 55, 60, 64, 67], 1.0);
+    println!("Eco Upright finger chord, Output +12 dB: v127 peak {peak:+.2} dBFS");
+    assert!(
+        peak <= instrument::OUTPUT_CEILING_DB + 1e-6,
+        "chord: {peak}"
+    );
+    let (init, _) = level(0.0, 0, V100);
+    println!("Init A3 v100 {init:.2} dBFS");
+    assert!((init - instrument::INIT_PEAK_DBFS).abs() <= 1.5);
+}
+
+/// Renders `keys` at v127 for `seconds` with the knobs `set`.
+fn v127_render(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> Vec<f32> {
+    let mut inst = Instrument::new();
+    for &(id, v) in set {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, 256);
+    for &k in keys {
+        inst.note_on(k, 1.0, 0);
+    }
+    let n = (seconds * FS) as usize;
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        inst.process(cl, cr);
+    }
+    l
+}
+
+/// The headroom survey behind `OUTPUT_HEADROOM_DB`: the loudest single
+/// v127 note per tier, Shape, exciter and position (min, default, 10,
+/// 14 and 17.5 cm; every key 21..108) as it reaches the output stage (rendered
+/// with Output at -24 dB, so the ceiling never acts, then +24 dB), and
+/// the share of samples a 6-note v127 chord (C3 E3 G3 C4 E4 G4, default
+/// position, 2 s) spends above the knee. `cargo test --test loudness
+/// diag_headroom -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn diag_headroom_survey() {
+    use params::{EXCITER, OUTPUT, POSITION, SHAPE, TIER};
+    let knee = 10f64.powf(instrument::OUTPUT_KNEE_DB / 20.0) as f32;
+    let mut worst = f64::MIN;
+    for tier in [0.0, 1.0] {
+        for shape in 0..3 {
+            for exciter in 0..4 {
+                let pos = POSITION + 2 * exciter as u32;
+                let spec = params::spec(pos).unwrap();
+                let mut line = format!(
+                    "tier {tier} {:<7} {:<6}:",
+                    params::SHAPE_LABELS[shape],
+                    params::EXCITER_LABELS[exciter]
+                );
+                for p in [spec.min, spec.default, 10.0, 14.0, spec.max] {
+                    let seconds = if exciter == 3 { 1.0 } else { 0.4 };
+                    let set = [
+                        (TIER, tier),
+                        (SHAPE, shape as f64),
+                        (EXCITER, exciter as f64),
+                        (pos, p),
+                        (OUTPUT, -24.0),
+                    ];
+                    let (key, peak) = (21u8..=108)
+                        .map(|k| {
+                            let y = v127_render(&set, &[k], seconds);
+                            let peak = y.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+                            (k, 20.0 * peak.log10() + 24.0)
+                        })
+                        .fold((0, f64::MIN), |a, b| if b.1 > a.1 { b } else { a });
+                    worst = worst.max(peak);
+                    line += &format!(" {p:>5.2}cm {peak:+5.1} @{key:<3}");
+                }
+                let chord = v127_render(
+                    &[
+                        (TIER, tier),
+                        (SHAPE, shape as f64),
+                        (EXCITER, exciter as f64),
+                    ],
+                    &[48, 52, 55, 60, 64, 67],
+                    2.0,
+                );
+                let over = chord.iter().filter(|v| v.abs() > knee).count();
+                let peak = chord.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+                line += &format!(
+                    " | chord {:+5.1} dBFS, {:.2} % over the knee",
+                    20.0 * peak.log10(),
+                    100.0 * over as f64 / chord.len() as f64
+                );
+                println!("{line}");
+            }
+        }
     }
     let (init, _) = level(0.0, 0, V100);
-    let (pick_loud, _) = level(0.0, 0, 1.0);
-    println!("Init A3 v100 {init:.2} dBFS, pick A3 v127 {pick_loud:.2} dBFS");
-    assert!((init + 12.0).abs() <= 1.5);
-    assert!(
-        pick_loud < instrument::OUTPUT_KNEE_DB,
-        "the pick's v127 A3 hits the knee"
-    );
+    println!("worst single v127 note {worst:+.1} dBFS before the stage; Init A3 v100 {init:.2}");
 }
 
 #[test]

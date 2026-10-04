@@ -3,7 +3,7 @@
 
 use physmod_core::analysis::{band_envelope_db, fit_t60};
 use physmod_core::background;
-use physmod_core::instrument::Instrument;
+use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS};
 use physmod_core::params;
 use physmod_core::units::midi_to_hz;
 
@@ -95,7 +95,7 @@ fn resonance_blooms_near_and_wide() {
 }
 
 /// The pedal thump (plan 19.12): a CC64 transition knocks low, about
-/// -30 dB re the Init note's -12 dBFS peak at the default Mechanics, and
+/// -30 dB re the Init note's peak (`INIT_PEAK_DBFS`) at the default Mechanics, and
 /// not at all with Mechanics off.
 #[test]
 fn the_pedal_thumps_quietly() {
@@ -109,7 +109,7 @@ fn the_pedal_thumps_quietly() {
     };
     let level = thump(0.25);
     println!("pedal thump at the default Mechanics: {level:.1} dBFS");
-    assert!((level + 42.0).abs() <= 3.0, "{level}");
+    assert!((level - (INIT_PEAK_DBFS - 30.0)).abs() <= 3.0, "{level}");
     assert!(thump(0.0) < -120.0);
 }
 

@@ -8,7 +8,7 @@ mod common;
 use common::{single, FS};
 use physmod_core::engine::{Engine, ExciterSpec, StringModel};
 use physmod_core::exciters::plectrum::PlectrumParams;
-use physmod_core::instrument::Instrument;
+use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS};
 use physmod_core::{defaults, params};
 
 fn pick(protrusion_mm: f64, stiffness: f64, finger: bool) -> PlectrumParams {
@@ -284,7 +284,7 @@ fn test_27_the_dulcimer_hammer_bounces() {
 }
 
 /// Every exciter's default plays at a usable level through the whole
-/// instrument (A3, v100): within 6 dB of the Init pick's -12 dBFS, so
+/// instrument (A3, v100): within 6 dB of the Init pick's level, so
 /// switching the pill never jumps the level by much or clips.
 #[test]
 fn each_exciter_sits_near_the_init_level() {
@@ -301,7 +301,7 @@ fn each_exciter_sits_near_the_init_level() {
         }
         let db = 20.0 * (peak as f64).log10();
         println!("{}: peak {db:.1} dBFS", params::EXCITER_LABELS[kind]);
-        assert!((db + 12.0).abs() <= 6.0, "{db}");
+        assert!((db - INIT_PEAK_DBFS).abs() <= 6.0, "{db}");
     }
 }
 

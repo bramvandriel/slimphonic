@@ -256,13 +256,27 @@ const DAMPER_SOFT_SPEED: f64 = 0.05;
 const DAMPER_RELEASE_SPAN: f64 = 20.0;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
-/// (tests/instrument.rs, `init_patch_sits_at_minus_12_dbfs`).
+/// (tests/instrument.rs, `init_patch_sits_at_the_init_level`).
 const BODY_TO_OUTPUT: f64 = 150.0;
 /// Bridge force (N) to the same unit level as the body, before the mic's
 /// -12 dB direct gain; calibrated the same way.
 const FORCE_TO_OUTPUT: f64 = 1.75;
-/// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak.
+/// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak
+/// before `OUTPUT_HEADROOM_DB`.
 const OUTPUT_CALIBRATION: f64 = 0.0666;
+/// Headroom (dB) under the output stage's knee, so the soft ceiling is a
+/// rarely touched safety net and not part of the normal sound (Bram
+/// 2026-10-04: "a little more headroom to avoid compression unless
+/// really necessary"). The loudest single v127 note on any tier, Shape,
+/// exciter and position reached +8.1 dBFS before it (Eco Violin hammer
+/// at 17.5 cm on the Violin's wolf, A#4; `tests/loudness.rs`'s
+/// `diag_headroom_survey`), so this puts every single note at least
+/// 0.9 dB under the -6 dBFS knee and the Init A3 at v100 at -12 + this
+/// dBFS. Only loud chords still reach the ceiling.
+pub const OUTPUT_HEADROOM_DB: f64 = -15.0;
+/// The Init patch's A3 at v100, peak dBFS (plan 18's -12, less the
+/// headroom); the level tests hold every exciter and Shape to it.
+pub const INIT_PEAK_DBFS: f64 = -12.0 + OUTPUT_HEADROOM_DB;
 
 /// The *Exciter* pill: what plays the string.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -882,13 +896,14 @@ impl Instrument {
         })
     }
 
-    /// The output level (dB): the Output knob and the trim for the tier
-    /// and the exciter of the latest note (`OUTPUT_TRIM_DB`). The latest
-    /// note's, not the pill's: switching the pill leaves a held note alone
-    /// until the next note starts.
+    /// The output level (dB): the Output knob, the headroom
+    /// (`OUTPUT_HEADROOM_DB`) and the trim for the tier and the exciter
+    /// of the latest note (`OUTPUT_TRIM_DB`). The latest note's, not the
+    /// pill's: switching the pill leaves a held note alone until the next
+    /// note starts.
     fn output_db(&self) -> f64 {
         let trim = OUTPUT_TRIM_DB[usize::from(self.high_tier())][self.last_kind as usize];
-        self.params.get(params::OUTPUT) + trim
+        self.params.get(params::OUTPUT) + OUTPUT_HEADROOM_DB + trim
     }
 
     /// How many sympathetic strings are placed.
