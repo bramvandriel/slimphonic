@@ -112,11 +112,24 @@ const BOW_GRIP_SPAN: f64 = 2.0;
 /// whatever level their physics gave: Eco's finger 5.0 LU and bow 4.4 LU
 /// under its pick, High's finger 3.3 LU over. Eco's bow stops 0.5 LU
 /// short: its loudest v127 stroke (C#6 at 6.5 cm) then peaks -3.5 dBFS,
-/// under the single-voice ceiling.
+/// under the single-voice ceiling. High's row also takes back what the
+/// horizontal polarisation's share of the board drive added
+/// (`engine::HORIZONTAL_RADIATION`, physics review A2), the same on
+/// every Shape within 0.1 LU: pick 2.3, finger 2.4, hammer 1.7, bow 0.4
+/// LU, so a tier switch keeps the loudness. Eco's hammer gives up 0.4 dB
+/// (-0.4 LU re its pick) for the knee: the horizontal node, rung through
+/// the node's rotation even on Eco, lifted its loudest v127 note (G3 on
+/// Rounded at 17.5 cm) from -6.3 to -5.9 dBFS (`diag_headroom_survey`).
 const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
-    [-2.0, -2.0 + 5.0, -2.0 + 1.4, -2.0 + 3.9],
-    [0.0, -3.3, -1.1, -1.2],
+    [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4, -2.0 + 3.9],
+    [-2.3, -3.3 - 2.4, -1.1 - 1.7, -1.2 - 0.4],
 ];
+/// High's further trim (dB) per Shape (Upright, Rounded, Violin), so the
+/// Init A3 at v100 is as loud on both tiers on every Shape, not only on
+/// Rounded where `OUTPUT_TRIM_DB` was set: the second polarisation and
+/// its node lift Upright's Init 1.9 LU and Violin's 1.1 LU more than
+/// Rounded's (`tests/loudness.rs`'s `diag_shape_levels`).
+const HIGH_SHAPE_TRIM_DB: [f64; 3] = [-1.9, 0.0, -1.1];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -804,7 +817,13 @@ impl Instrument {
     /// pill's: switching the pill leaves a held note alone until the next
     /// note starts.
     fn output_db(&self) -> f64 {
-        let trim = OUTPUT_TRIM_DB[usize::from(self.high_tier())][self.last_kind as usize];
+        let high = self.high_tier();
+        let trim = OUTPUT_TRIM_DB[usize::from(high)][self.last_kind as usize]
+            + if high {
+                HIGH_SHAPE_TRIM_DB[self.template() as usize]
+            } else {
+                0.0
+            };
         self.params.get(params::OUTPUT) + OUTPUT_HEADROOM_DB + trim
     }
 
@@ -2244,9 +2263,10 @@ impl Instrument {
         let into_body = SCRAPE_TO_BODY * (scrape + hair) + KNOCK_TO_BODY * knock;
         // The sympathetic strings' nodes drive the soundboard where they
         // sit, beside the main node.
-        let resonance = self.background.tick(step.force);
+        let board_force = step.board_force();
+        let resonance = self.background.tick(board_force);
         let thump = self.thump.tick();
-        let bridge_force = step.force + step.sympathetic_force + resonance;
+        let bridge_force = board_force + step.sympathetic_force + resonance;
         // Strain: the joint is loaded by the strings' pull on the bridge,
         // bent through the board's static compliance there, and pushes
         // into the board at that point. Fed from the string side, not

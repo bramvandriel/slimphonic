@@ -39,6 +39,7 @@ fn shaped(shape: f64, exciter: f64) -> Instrument {
 /// the Violin's sits `VIOLIN_LEVEL_DB` under it.
 #[test]
 fn every_shape_plays_the_init_note_at_the_init_level() {
+    let mut failures = Vec::new();
     for tier in [0.0, 1.0] {
         for shape in 0..3 {
             let mut inst = shaped(shape as f64, 0.0);
@@ -52,12 +53,12 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
                 params::SHAPE_LABELS[shape]
             );
             let level = if shape == 2 { VIOLIN_LEVEL_DB } else { 0.0 };
-            assert!(
-                (peak - INIT_PEAK_DBFS - level).abs() <= 1.5,
-                "{shape}: {peak}"
-            );
+            if (peak - INIT_PEAK_DBFS - level).abs() > 1.5 {
+                failures.push(format!("shape {shape} tier {tier}: {peak:.1} dBFS"));
+            }
         }
     }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 /// Third-octave band levels (dB) of `x`, 80 Hz to 2.5 kHz.

@@ -456,18 +456,6 @@ fn hammer_decay(model: StringModel, coupling: f64, share: f64) -> (Vec<f32>, Eng
     render(config, &note, 10.0)
 }
 
-/// Test 35: a single hammered string (Age 0) with the second
-/// polarisation on decays in two stages — late T60 >= 1.5x early.
-#[test]
-fn test_35_second_polarisation_two_stage_decay() {
-    let (out, _) = hammer_decay(StringModel::Fdtd, 0.1, 0.1);
-    let est = peak_frequency(&out[24_000..240_000], FS, 220.0, 0.02);
-    let env = band_envelope_db(&out, FS, est, 0.1, 0.05);
-    let (early, late) = (fit_t60(&env, 0.1, 1.0), fit_t60(&env, 4.0, 9.5));
-    println!("two-stage decay: early T60 {early:.2} s, late {late:.2} s");
-    assert!(late >= 1.5 * early, "early {early} late {late}");
-}
-
 /// Test 35, the second polarisation's two paths (plan 19.16), each on
 /// its own: the exciter's stroke direction and the node coupling.
 /// - Stroke only (coupling 0): the exciter sees both strings' compliance

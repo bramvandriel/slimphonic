@@ -71,9 +71,17 @@ const SYMPATHETIC_FADE_S: f64 = 0.02;
 const SEGMENT_SLEW_S: f64 = 0.02;
 /// DC blocker corner on [`Engine::process`]'s output (plan 3).
 const DC_BLOCK_HZ: f64 = 15.0;
-/// How much of the horizontal bridge motion radiates (it moves the
-/// soundboard edge-on, far less efficiently than the vertical).
-const HORIZONTAL_RADIATION: f64 = 0.5;
+/// How much of the horizontal bridge motion radiates, and how much of the
+/// horizontal node force drives the soundboard. The vertical force pushes
+/// the board straight down; the horizontal one acts along it at the top
+/// of the bridge, which turns it into a rocking couple on its feet of
+/// about (bridge height / foot spacing) x F_h: 0.5-0.75 for violin and
+/// guitar bridges, less for a piano's low, long bridge. 0.5, the low end:
+/// the review measured late/early 1.63x on a single High Upright A3 and
+/// 2.53x on a Rounded 3-string unison in the output with it (both 1.0x
+/// and 1.96x without: the secondary's slow decay never reached the body
+/// or the directs).
+pub const HORIZONTAL_RADIATION: f64 = 0.5;
 /// A stolen voice's fade reaches -60 dB in this long (plan 4.1).
 pub const STEAL_FADE_S: f64 = 0.005;
 
@@ -433,12 +441,23 @@ pub struct EngineStats {
 pub struct StepOut {
     /// Radiating bridge velocity (m/s), as [`Engine::process`] outputs.
     pub velocity: f64,
-    /// Force the strings put on the main node, vertical (N): what drives
-    /// the body.
+    /// Force the strings put on the main node, vertical (N).
     pub force: f64,
+    /// The same, horizontal (N). The soundboard feels the vertical plus
+    /// [`HORIZONTAL_RADIATION`] of this ([`StepOut::board_force`]).
+    pub horizontal_force: f64,
     /// Force on the sympathetic strings' own nodes, summed (N): the other
     /// places they drive the soundboard.
     pub sympathetic_force: f64,
+}
+
+impl StepOut {
+    /// The main node's force as the soundboard feels it (N): what drives
+    /// the body, the background and the directs.
+    #[inline]
+    pub fn board_force(&self) -> f64 {
+        self.force + HORIZONTAL_RADIATION * self.horizontal_force
+    }
 }
 
 /// One placed sympathetic string: its waveguide, its node, the segment to
@@ -1635,6 +1654,7 @@ impl Engine {
                 + HORIZONTAL_RADIATION * self.horizontal.velocity()
                 + sym_velocity,
             force: force[0],
+            horizontal_force: force[1],
             sympathetic_force: sym_force,
         }
     }

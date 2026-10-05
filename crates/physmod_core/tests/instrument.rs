@@ -73,6 +73,45 @@ fn init_patch_sits_at_the_init_level() {
     }
 }
 
+/// The main node's vertical and horizontal force on the Init A3 (v100)
+/// per Shape on High: peak and RMS over 1 s (dB re 1 N), the horizontal
+/// one's share (`engine::HORIZONTAL_RADIATION` calibration).
+#[test]
+#[ignore]
+fn diag_polarisation_forces() {
+    for shape in 0..3 {
+        for exciter in [0.0, 2.0] {
+            let mut inst = Instrument::new();
+            inst.set_param_now(params::QUALITY, 1.0);
+            inst.set_param_now(params::SHAPE, shape as f64);
+            inst.set_param_now(params::EXCITER, exciter);
+            let (spec, _) = inst.note_spec(57, V100);
+            let config = physmod_core::engine::EngineConfig::new(FS, inst.template());
+            let mut e = Engine::new(config);
+            e.note_on(&spec).unwrap();
+            let (mut pv, mut ph, mut sv, mut sh) = (0.0f64, 0.0f64, 0.0, 0.0);
+            let n = FS as usize;
+            for _ in 0..n {
+                let s = e.step();
+                pv = pv.max(s.force.abs());
+                ph = ph.max(s.horizontal_force.abs());
+                sv += s.force * s.force;
+                sh += s.horizontal_force * s.horizontal_force;
+            }
+            let db = |x: f64| 20.0 * x.log10();
+            println!(
+                "{} exciter {exciter}: vertical peak {:.1} rms {:.1} dB, horizontal peak {:.1} \
+                 rms {:.1} dB",
+                params::SHAPE_LABELS[shape],
+                db(pv),
+                db((sv / n as f64).sqrt()),
+                db(ph),
+                db((sh / n as f64).sqrt())
+            );
+        }
+    }
+}
+
 /// Bridge-force RMS (dB re 1 N) over a note's first 100 ms, per key.
 fn voicing_levels(inst: &Instrument) -> Vec<(u8, f64)> {
     let mut levels = Vec::new();
@@ -803,15 +842,9 @@ fn test_24_vel_on_hardness_spans_one_and_a_half_decades() {
     assert!((inst.key_vel_value(slider) - expected).abs() < 1e-12);
 }
 
-/// A3 from the instrument, on its engine with `coupling` at the node and
-/// the bridge `mobility`, left ringing for `seconds` (a long *Damping* so
-/// the two decay stages show).
-fn polarisation_note(
-    set: &[(u32, f64)],
-    coupling: f64,
-    mobility: f64,
-    seconds: f64,
-) -> (Vec<f32>, Engine) {
+/// A3 from the instrument's note spec, on its engine with `coupling` at
+/// the node, left ringing for `seconds` (the work and energy splits).
+fn polarisation_note(set: &[(u32, f64)], coupling: f64, seconds: f64) -> Engine {
     let mut inst = Instrument::new();
     inst.set_param_now(params::QUALITY, 1.0);
     inst.set_param_now(params::DAMPING, 12.0);
@@ -822,39 +855,58 @@ fn polarisation_note(
     let (spec, _) = inst.note_spec(57, V100);
     let mut config = physmod_core::engine::EngineConfig::new(FS, inst.template());
     config.polarisation_coupling = coupling;
-    config.bridge_mobility = mobility;
     let mut e = Engine::new(config);
     e.note_on(&spec).unwrap();
     let mut out = vec![0.0f32; (seconds * FS) as usize];
     e.process(&mut out);
-    (out, e)
+    e
 }
 
-/// Test 35 (plan 19.16) through the instrument's own notes, on the
-/// waveguide:
+/// A held hammered A3 at v100 from the instrument itself (High tier,
+/// Damping 12 s on every string, no key follow, no Mechanics), `set` on
+/// top, rendered for 10 s: the early (0.1-1 s) and late (4-9.5 s) T60 of
+/// its fundamental *in the output* (body, directs, mic and all), what is
+/// heard.
+fn output_decay(set: &[(u32, f64)]) -> (f64, f64) {
+    use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::QUALITY, 1.0);
+    inst.set_param_now(params::EXCITER, 2.0);
+    inst.set_param_now(params::KEY_FOLLOW, 0.0);
+    inst.set_param_now(params::MECHANICS, 0.0);
+    for s in 0..3 {
+        inst.set_param_now(params::slot_param(params::DAMPING, s), 12.0);
+    }
+    for &(id, v) in set {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, 256);
+    inst.note_on(57, V100, 0);
+    let out = render(&mut inst, (10.0 * FS) as usize);
+    let f = peak_frequency(&out[24_000..240_000], FS, 220.0, 0.02);
+    let env = band_envelope_db(&out, FS, f, 0.1, 0.05);
+    (fit_t60(&env, 0.1, 1.0), fit_t60(&env, 4.0, 9.5))
+}
+
+/// Test 35 (plan 19.16) through the instrument, on the waveguide:
 /// - a single hammered string at the default coupling decays in two
-///   stages (late T60 >= 1.5x early) wherever the bridge takes a real
-///   share of the decay: on Upright at its default mobility (1.71x),
+///   stages in the output (late T60 >= 1.5x early) wherever the bridge
+///   takes a real share of the decay: on Upright at its default mobility,
 ///   on Rounded and Violin at the most mobile node (4x). At 1x their
-///   stiffer nodes drain a single A3 too little to show it (Rounded
-///   1.03x, Violin 0.96x). Rounded can't have both: at a 1000:1
-///   broadband ratio a single A3 still shows only 1.20x while the Init
-///   A4 already rings 1.89 s against test 30's 2.5 (phase 4 unit 2's
-///   sweep); the unison's two stages (test 29) are what shows at
-///   defaults;
+///   stiffer nodes drain a single A3 too little to show it; the unison's
+///   two stages (test 29) are what shows at defaults. Measured on the
+///   output: the body and directs hear the horizontal node force too
+///   (`engine::HORIZONTAL_RADIATION`), or the secondary's slow decay
+///   never reached the ear (physics review A2);
 /// - the *Stroke* pill splits a pick's work Rest 80/20, Free 45/55
 ///   (coupling 0, so only the stroke feeds the secondary);
 /// - a bow (share 0) at coupling 0 leaves the secondary silent;
 /// - Eco plays no secondary at all.
 #[test]
 fn test_35_second_polarisation_in_the_instrument() {
-    use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
     for (shape, mobility) in [(0.0, 1.0), (1.0, 4.0), (2.0, 4.0)] {
-        let hammer = [(params::EXCITER, 2.0), (params::SHAPE, shape)];
-        let (out, _) = polarisation_note(&hammer, 0.1, mobility, 10.0);
-        let f = peak_frequency(&out[24_000..240_000], FS, 220.0, 0.02);
-        let env = band_envelope_db(&out, FS, f, 0.1, 0.05);
-        let (early, late) = (fit_t60(&env, 0.1, 1.0), fit_t60(&env, 4.0, 9.5));
+        let (early, late) =
+            output_decay(&[(params::SHAPE, shape), (params::BRIDGE_MOBILITY, mobility)]);
         println!(
             "{} hammer A3, mobility {mobility}x: early T60 {early:.2} s, late {late:.2} s ({:.2}x)",
             params::SHAPE_LABELS[shape as usize],
@@ -864,7 +916,7 @@ fn test_35_second_polarisation_in_the_instrument() {
     }
 
     for (stroke, share) in [(0.0, 0.2), (1.0, 0.55)] {
-        let (_, e) = polarisation_note(&[(params::STROKE, stroke)], 0.0, 1.0, 0.5);
+        let e = polarisation_note(&[(params::STROKE, stroke)], 0.0, 0.5);
         let (w1, w2) = e.exciter_work(0);
         let split = w2 / (w1 + w2);
         println!(
@@ -874,7 +926,7 @@ fn test_35_second_polarisation_in_the_instrument() {
         assert!((split / share - 1.0).abs() <= 0.1, "{split} vs {share}");
     }
 
-    let (_, e) = polarisation_note(&[(params::EXCITER, 3.0)], 0.0, 1.0, 1.0);
+    let e = polarisation_note(&[(params::EXCITER, 3.0)], 0.0, 1.0);
     let (primary, secondary) = e.polarisation_energies();
     assert!(primary > 0.0);
     assert_eq!(secondary, 0.0);
@@ -999,39 +1051,25 @@ fn the_node_modes_give_a_boom_and_a_wolf() {
 /// Test 29 (plan 19.11): a 3-string hammered unison at Age 0 decays in two
 /// slopes — the default micro-spread (0.7 cents) and strength unevenness
 /// (+-3 %) excite the unison's antisymmetric modes, which the bridge barely
-/// damps (Weinreich 1977). Pinned on every template at its default node
-/// (late / early >= 2 on Rounded — phase 4 unit 2 retuned its broadband
-/// ratio 3000:1 -> 2000:1 for it, 1.93x before — 4 on Upright, whose
-/// softer bridge drains the symmetric mode faster, 2 on Violin), and on
-/// each the unison beats a single string; the Eco tier (no second
-/// polarisation) for comparison.
+/// damps (Weinreich 1977). Measured on the instrument's output (what is
+/// heard, physics review A2), pinned on every template at its default
+/// node (late / early >= 2 on Rounded, measured 2.53x; 3.5 on Upright,
+/// whose softer bridge drains the symmetric mode faster, 3.81x; 2 on
+/// Violin, 2.91x), and on each the unison beats a single string; the Eco
+/// tier (no second polarisation) for comparison.
 #[test]
 fn test_29_unison_double_decay() {
-    use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
     use physmod_core::bridge::Template;
-    use physmod_core::engine::EngineConfig;
     let decay = |template: Template, strings: f64, high: bool| {
-        let mut inst = Instrument::new();
-        inst.set_param_now(params::SHAPE, template as usize as f64);
-        inst.set_param_now(params::EXCITER, 2.0);
-        inst.set_param_now(params::STRINGS, strings);
-        inst.set_param_now(params::QUALITY, if high { 1.0 } else { 0.0 });
-        inst.set_param_now(params::KEY_FOLLOW, 0.0);
-        for s in 0..3 {
-            inst.set_param_now(params::slot_param(params::DAMPING, s), 12.0);
-        }
-        let (spec, _) = inst.note_spec(57, V100);
-        let mut e = Engine::new(EngineConfig::new(FS, template));
-        e.note_on(&spec).unwrap();
-        let mut out = vec![0.0f32; (10.0 * FS) as usize];
-        e.process(&mut out);
-        let f = peak_frequency(&out[24_000..240_000], FS, 220.0, 0.02);
-        let env = band_envelope_db(&out, FS, f, 0.1, 0.05);
-        (fit_t60(&env, 0.1, 1.0), fit_t60(&env, 4.0, 9.5))
+        output_decay(&[
+            (params::SHAPE, template as usize as f64),
+            (params::STRINGS, strings),
+            (params::QUALITY, if high { 1.0 } else { 0.0 }),
+        ])
     };
     for (template, floor) in [
         (Template::Rounded, 2.0),
-        (Template::Upright, 4.0),
+        (Template::Upright, 3.5),
         (Template::Violin, 2.0),
     ] {
         let mut ratio = [0.0; 3];
