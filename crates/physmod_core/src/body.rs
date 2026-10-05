@@ -582,6 +582,7 @@ pub fn residual_modes(
 ) -> Vec<ModeSpec> {
     let law = dense_law_of(template);
     let spec = template_spec(template);
+    let norm = level_norm(&spec, shape);
     let mass = shape.modal_mass();
     let mat = material(shape.material);
     let plate = plate_factor(shape);
@@ -605,7 +606,7 @@ pub fn residual_modes(
                 freq_hz: running,
                 q: law.q_top.min(q_fit) * mat.q * shape.age_q(),
                 drive: m.shape(bx, by) / mass,
-                listen: law.listen.unwrap_or_else(|| m.listen()),
+                listen: law.listen.unwrap_or_else(|| m.listen()) * norm,
             }
         })
         .collect()
@@ -874,8 +875,87 @@ pub fn open_board_radiation(spec: &TemplateSpec, freq_hz: f64, size_m: f64) -> f
     r2 / (1.0 + r2 * r2).sqrt()
 }
 
-/// Every mode of `spec` under `shape`, as the bank runs them.
+/// Every mode of `spec` under `shape`, as the bank runs them: Size and
+/// Thickness move the modes, not the level (`level_norm`).
 pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
+    let mut modes = raw_modes(spec, shape);
+    let norm = level_norm(spec, shape);
+    for m in modes.iter_mut().take(spec.count) {
+        m.listen *= norm;
+    }
+    modes
+}
+
+/// The band `level_norm` weighs the body's response over (Hz): where the
+/// notes' fundamentals and their strong partials sit.
+const LEVEL_BAND_HZ: (f64, f64) = (80.0, 4_000.0);
+const LEVEL_POINTS: usize = 24;
+const LEVEL_Q: f64 = 4.0;
+
+/// The radiated velocity per bridge force of `modes`, RMS over
+/// `LEVEL_BAND_HZ` x `scale` (log-spaced points).
+fn band_response(modes: &[ModeSpec], scale: f64) -> f64 {
+    let (lo, hi) = (LEVEL_BAND_HZ.0 * scale, LEVEL_BAND_HZ.1 * scale);
+    let mut sum = 0.0;
+    for k in 0..LEVEL_POINTS {
+        let f = lo * (hi / lo).powf((k as f64 + 0.5) / LEVEL_POINTS as f64);
+        let w = 2.0 * PI * f;
+        let (mut re, mut im) = (0.0, 0.0);
+        for m in modes {
+            let wi = 2.0 * PI * m.freq_hz;
+            // Velocity over force of a resonator: j w / (wi^2 - w^2 + j w wi / Q),
+            // its Q held to LEVEL_Q: the band's level, not where a sharp
+            // peak happens to fall between the points (a Size glide would
+            // zipper with it).
+            let (a, b) = (wi * wi - w * w, w * wi / m.q.clamp(0.5, LEVEL_Q));
+            let g = m.drive * m.listen * w / (a * a + b * b);
+            re += g * b;
+            im += g * a;
+        }
+        sum += re * re + im * im;
+    }
+    (sum / LEVEL_POINTS as f64).sqrt()
+}
+
+/// Size and Thickness move a body's modes, not its level (Bram's play
+/// test #8): a bigger or thicker board is heavier, so its mobility above
+/// its modes falls, and a bigger one's modes slide under the notes; a
+/// smaller one's climb into them. Over Size 0.5-2.7 and Thickness 3-9 mm
+/// the Init A3 moved 10-21 dB per template (the Concert Grand's 2.7 m,
+/// 9 mm board sat 10 dB under Size 1, the Upright's 0.5 m one 10 dB
+/// over). This gain puts `shape`'s response over the notes' band
+/// (`band_response`) back at the same body's at the default Size and
+/// Thickness (Material, Age and holes as they are): half read at the
+/// notes' fixed frequencies and half at frequencies moved with the modes,
+/// because the explicit modes alone thin out under a big board's notes
+/// (the residual's dense modes take over there) and the fixed reading
+/// alone over-lifts it. The Init A3 now stays within 5-6.5 dB per
+/// template over that range (`tests/bughunt.rs` `diag_body_level`).
+pub fn level_norm(spec: &TemplateSpec, shape: &Shape) -> f64 {
+    let reference = Shape {
+        size_m: DEFAULT_SIZE_M,
+        thickness_m: DEFAULT_THICKNESS_M,
+        ..*shape
+    };
+    if *shape == reference {
+        return 1.0;
+    }
+    let count = spec.count;
+    let modes = raw_modes(spec, shape);
+    let want = band_response(&raw_modes(spec, &reference)[..count], 1.0);
+    let fixed = band_response(&modes[..count], 1.0);
+    let moved = band_response(
+        &modes[..count],
+        plate_factor(shape) / plate_factor(&reference),
+    );
+    if fixed > 0.0 && moved > 0.0 && want.is_finite() {
+        (want / (fixed * moved).sqrt()).clamp(0.05, 20.0)
+    } else {
+        1.0
+    }
+}
+
+fn raw_modes(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
     let mass = shape.modal_mass();
     let mat = material(shape.material);
     // Plan 7: plate modes x (L0 / L)^2 (Size), x t / t0 (Thickness), x

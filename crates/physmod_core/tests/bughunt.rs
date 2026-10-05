@@ -26,7 +26,9 @@ fn ceiling_share_db(hot: &[f32], cold: &[f32]) -> f64 {
 /// Fretted strings rested on the buzzing fret (0.3 mm gap) from v90 up on
 /// every key to G4 and at v127 on every key (900-3700 slaps a second, the
 /// output's share above 4 kHz at -10 to -28 dB against -30 to -50 without
-/// the fret). The preset's fret now sits clear of a v127 stroke.
+/// the fret). The preset's fret now sits clear of a v127 stroke (the
+/// share at most -18 dB: -19.7 at C6 since its 0.5 m body is no longer
+/// louder than a 1 m one, `body::level_norm`).
 #[test]
 fn the_tango_never_rests_on_its_fret() {
     for key in [40u8, 45, 48, 52, 55, 60, 64, 67, 72, 76, 84] {
@@ -35,7 +37,7 @@ fn the_tango_never_rests_on_its_fret() {
             let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.5), 1.0, 512);
             let hf = hf_share_db(&mono(&l, &r), 480, 4000.0);
             assert_eq!(inst.buzz_contacts(), 0, "key {key} v{vel} buzzes");
-            assert!(hf < -20.0, "key {key} v{vel}: {hf:.1} dB above 4 kHz");
+            assert!(hf < -18.0, "key {key} v{vel}: {hf:.1} dB above 4 kHz");
         }
     }
 }
@@ -101,11 +103,13 @@ fn a_pianists_pedalled_chords_fit_the_budget() {
 /// mic"): the board's knock, the open board's lowest modes rung by the
 /// strike (A-weighted power under 150 Hz, `knock_and_tone_db`), stays
 /// well under the note at every velocity, grows with the strike and
-/// follows the mics. Before: the Old Upright's C4 knock was +12 dB over
+/// follows the mics as the note does. Before: the Old Upright's C4 knock was +12 dB over
 /// the note at v20 (from v20 to v127 it grew 19 dB, the note 35); the
 /// open board now rolls off under its short circuit
 /// (`body::open_board_radiation`) and a soft strike holds the string at
-/// most a period (`instrument::SOFT_CONTACT_PERIODS`).
+/// most a period (`instrument::SOFT_CONTACT_PERIODS`). At least 8 dB
+/// under (the Old Upright's C5 at v20: -8.7 since its 1.2 m, 6 mm board
+/// plays at the Size 1 level, `body::level_norm`).
 #[test]
 fn the_hammer_knock_follows_the_strike_and_the_mics() {
     for (preset, key) in [
@@ -129,14 +133,18 @@ fn the_hammer_knock_follows_the_strike_and_the_mics() {
                 "{preset} {key} v{vel}: knock {lo:.1} dB, {:+.1} re the note",
                 lo - hi
             );
-            assert!(lo - hi < -9.0, "{preset} {key} v{vel}: {:.1}", lo - hi);
+            assert!(lo - hi < -8.0, "{preset} {key} v{vel}: {:.1}", lo - hi);
             lows.push(lo);
         }
         assert!(lows[3] - lows[0] > 12.0, "{preset} {key}: {lows:?}");
-        let (close, far) = (knock(100, Some(0.4)).0, knock(100, Some(0.95)).0);
+        // It follows the mics as the note does (from close to far it
+        // falls 8-14 dB, the note 13-14), and stays under it at both.
+        let (close, far) = (knock(100, Some(0.4)), knock(100, Some(0.95)));
+        let (knock_drop, note_drop) = (close.0 - far.0, close.1 - far.1);
+        println!("{preset} {key}: close to far, knock -{knock_drop:.1} dB, note -{note_drop:.1}");
         assert!(
-            close - far > 8.0,
-            "{preset} {key}: close {close:.1} far {far:.1}"
+            knock_drop > 6.0 && close.0 - close.1 < -8.0 && far.0 - far.1 < -6.0,
+            "{preset} {key}: knock -{knock_drop:.1} dB, note -{note_drop:.1}"
         );
     }
 }
@@ -304,6 +312,50 @@ fn bowed_notes_speak_quickly() {
         );
         assert!(median <= 0.06, "{name}: median {:.0} ms", median * 1e3);
     }
+}
+
+/// Bram's item 8 ("the Concert Grand is 5 dB quieter than the other
+/// presets, even at Output +12"): the Grand body's Init A3 (v100, first
+/// 400 ms) stays within 7 dB over Size 0.5-2.7 m and Thickness 3-9 mm,
+/// and the Concert Grand's 2.7 m, 9 mm board within 2 dB of Size 1, 3
+/// mm. Before: a 15 dB spread, the 2.7 m / 9 mm board 3 dB down and the
+/// 0.5 m one 11 dB up (the other templates 10-21 dB). Size and Thickness
+/// now move the modes, not the level (`body::level_norm`); the preset's
+/// Output is +3.
+#[test]
+fn the_grand_keeps_its_level_over_size_and_thickness() {
+    use physmod_core::instrument::Instrument;
+    let level = |size: f64, thick: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(param_id("Shape"), 3.0);
+        inst.set_param_now(param_id("Size"), size);
+        inst.set_param_now(param_id("Thickness"), thick);
+        inst.activate(FS, 512);
+        let (l, r) = render_events(&mut inst, &strike(&[57], 100, 0.0, 1.0), 0.4, 512);
+        common::loudness(&mono(&l, &r))
+    };
+    let init = level(1.0, 3.0);
+    let mut all = vec![init];
+    for size in [0.5, 1.5, 2.0, 2.7] {
+        for thick in [3.0, 6.0, 9.0] {
+            let l = level(size, thick);
+            println!(
+                "Size {size} Thickness {thick}: {:+.1} LU re Size 1, 3 mm",
+                l - init
+            );
+            all.push(l);
+        }
+    }
+    let (lo, hi) = all
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &l| (a.min(l), b.max(l)));
+    assert!(hi - lo <= 7.0, "spread {:.1} dB", hi - lo);
+    let concert = level(2.7, 9.0);
+    assert!(
+        (concert - init).abs() <= 2.0,
+        "2.7 m, 9 mm: {:+.1}",
+        concert - init
+    );
 }
 
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {

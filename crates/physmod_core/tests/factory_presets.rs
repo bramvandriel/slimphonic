@@ -51,7 +51,7 @@ const PRESETS: &[Preset] = &[
             ("String 3 fine", -0.6),
             ("Damping", 25.0),
             ("Brightness", 0.95),
-            ("Output", 0.3),
+            ("Output", 3.0),
             ("Key follow", 0.6),
             ("Dynamics", 0.7),
             ("Mics", 1.0),
@@ -90,7 +90,7 @@ const PRESETS: &[Preset] = &[
             ("String 3 fine", -2.0),
             ("Damping", 8.0),
             ("Brightness", 0.45),
-            ("Output", 8.2),
+            ("Output", 3.5),
             ("Mechanics", 0.45),
             ("Mics", 1.0),
             ("Mic 1 angle", -60.0),
@@ -119,7 +119,7 @@ const PRESETS: &[Preset] = &[
                   vibrato. Slim Reverb: Hall, decay 1.8 s, pre-delay 20 ms, mix 20 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -5.6),
+            ("Output", -9.4),
             ("Shape", 2.0),
             ("Size", 1.8),
             ("Thickness", 4.5),
@@ -159,7 +159,7 @@ const PRESETS: &[Preset] = &[
                   pre-delay 12 ms, mix 15 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -8.0),
+            ("Output", -5.0),
             ("Shape", 1.0),
             ("Size", 0.5),
             ("Thickness", 2.6),
@@ -195,7 +195,7 @@ const PRESETS: &[Preset] = &[
                   Reverb: Hall, decay 2.0 s, pre-delay 20 ms, mix 22 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -11.6),
+            ("Output", -10.8),
             ("Shape", 2.0),
             ("Size", 0.9),
             ("Thickness", 2.8),
