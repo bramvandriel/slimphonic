@@ -5,7 +5,10 @@ config/git_token_*
 
 # Third-party/sourced sample audio (settings/config live in config/ instead,
 # and stay tracked) — check each sample's own license before distributing.
-/assets/
+/assets/*
+# Factory presets are our own work and ship with the app: tracked, so an
+# edit or removal shows up in git.
+!/assets/presets/
 /tools/*/target
 /crates/*/target
 /plugins/*/target
