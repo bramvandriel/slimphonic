@@ -341,6 +341,87 @@ pub fn two_mics(values: &ParamValues) -> bool {
     values.get(MICS) >= 0.5
 }
 
+/// A mic setup (plan 29, Pianoteq's AB / XY starting points): a pair,
+/// mirrored about the player's line, as (angle, distance travel,
+/// cardioid, level dB) for the right-hand mic.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicSetup {
+    pub name: &'static str,
+    pub angle_deg: f64,
+    pub travel: f64,
+    pub cardioid: bool,
+    pub level_db: f64,
+}
+
+/// The mic setups, beginners' starting points (plan 29): *Close pair*,
+/// the Init's two cardioids off the board's front; *Spaced*, two omnis
+/// wider and half a Size out (an AB pair); *Inside*, two omnis over the
+/// board, the strings loud and near, the board's top bright; *Far*, two
+/// cardioids ~1.8 Size away, low-passed by the zone law (add Slim Reverb
+/// for the room). Each Level brings its Init A3 within ~2 LU of the
+/// Close pair's, so switching compares sound, not loudness: without it
+/// (`tests/mics.rs`, `diag_mic_setups`, Rounded, Eco) Spaced played -2.3
+/// LU, Inside -2.4, Far -7.6 (-7.6 to -7.7 on every Shape).
+pub const MIC_SETUPS: [MicSetup; 4] = [
+    MicSetup {
+        name: "Close pair",
+        angle_deg: INIT_MIC_ANGLE_DEG,
+        travel: INIT_MIC_TRAVEL,
+        cardioid: true,
+        level_db: 0.0,
+    },
+    MicSetup {
+        name: "Spaced",
+        angle_deg: 40.0,
+        travel: crate::canvas::CLOSE_END,
+        cardioid: false,
+        level_db: 2.0,
+    },
+    MicSetup {
+        name: "Inside",
+        angle_deg: 60.0,
+        travel: 0.2,
+        cardioid: false,
+        level_db: 2.0,
+    },
+    MicSetup {
+        name: "Far",
+        angle_deg: 15.0,
+        travel: 0.85,
+        cardioid: true,
+        // The Level knob's top: the zone law's -7.6 LU, less what fits.
+        level_db: 6.0,
+    },
+];
+
+/// What choosing `setup` writes: two mics, mirrored, aimed at the box.
+pub fn mic_setup_values(setup: &MicSetup) -> [(u32, f64); 1 + MAX_MICS * mic::COUNT] {
+    let mut out = [(MICS, 1.0); 1 + MAX_MICS * mic::COUNT];
+    for m in 0..MAX_MICS {
+        let side = if m == 0 { -1.0 } else { 1.0 };
+        let values = [
+            (mic::ANGLE, side * setup.angle_deg),
+            (mic::DISTANCE, setup.travel),
+            (mic::AIM, 0.0),
+            (mic::PATTERN, f64::from(u8::from(setup.cardioid))),
+            (mic::LEVEL, setup.level_db),
+        ];
+        for (k, (offset, v)) in values.into_iter().enumerate() {
+            out[1 + m * mic::COUNT + k] = (mic_param(m, offset), v);
+        }
+    }
+    out
+}
+
+/// The setup `values` hold exactly, if any.
+pub fn mic_setup_of(values: &ParamValues) -> Option<usize> {
+    MIC_SETUPS.iter().position(|setup| {
+        mic_setup_values(setup)
+            .iter()
+            .all(|&(id, v)| (values.get(id) - v).abs() < 1e-6)
+    })
+}
+
 macro_rules! mic_names {
     ($n:literal) => {
         [
@@ -1298,6 +1379,20 @@ mod tests {
         }
         assert!(two_mics(&v));
         assert!((0..MAX_RATTLES).all(|s| !rattle_on(&v, s)));
+        // The Init is the Close pair setup; every setup is a valid,
+        // mirrored pair in its zone.
+        assert_eq!(mic_setup_of(&v), Some(0));
+        for (i, setup) in MIC_SETUPS.iter().enumerate() {
+            let mut w = ParamValues::default();
+            for (id, x) in mic_setup_values(setup) {
+                w.set(id, x);
+            }
+            assert_eq!(mic_setup_of(&w), Some(i), "{}", setup.name);
+            assert_eq!(
+                w.get(mic_param(0, mic::ANGLE)),
+                -w.get(mic_param(1, mic::ANGLE))
+            );
+        }
     }
 
     #[test]

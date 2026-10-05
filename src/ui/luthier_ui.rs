@@ -646,6 +646,8 @@ enum Pills {
     SymReadout,
     /// A small hint line.
     Hint(&'static str),
+    /// The mic setups (`params::MIC_SETUPS`): a click sets both mics.
+    MicSetups,
 }
 
 /// A pill row, per exciter (`None`: left empty for that exciter, its
@@ -1003,13 +1005,15 @@ const MIC_PILLS: &[Pills] = &[
     Pills::Choice(Name::Fixed("Mics"), lp::MICS_LABELS),
 ];
 const PATTERN_PILLS: &[Pills] = &[Pills::Choice(Name::Mic("pattern"), lp::PATTERN_LABELS)];
+const SETUP_PILLS: &[Pills] = &[Pills::MicSetups];
 
-/// The inspector's mic (plan 29): mono or a pair, its pattern, Level and
+/// The inspector's mic (plan 29): mono or a pair, its pattern, the
+/// setups (where beginners start: both mics at once), Level and
 /// Distance; the Workshop adds Angle and Aim (the canvas's handle and
 /// drag, as knobs).
 const MIC_PANE: Pane = Pane {
     title: "Mics",
-    pills: &[pills(MIC_PILLS), pills(PATTERN_PILLS)],
+    pills: &[pills(MIC_PILLS), pills(PATTERN_PILLS), pills(SETUP_PILLS)],
     rows: &[
         KnobRow {
             tuning: false,
@@ -1426,6 +1430,11 @@ fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
         Pills::EcoHint(text) => text_width_in(ui, text, egui::TextStyle::Small),
         Pills::Impacts => text_width_in(ui, WIDEST_IMPACTS, egui::TextStyle::Small),
         Pills::SymReadout => text_width_in(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small),
+        Pills::MicSetups => {
+            let labels = lp::MIC_SETUPS.map(|m| m.name);
+            let n = labels.len() as f32;
+            n * pill_width(ui, &labels) + (n - 1.0) * PILL_SPACING
+        }
         Pills::Hint(text) => text_width_in(ui, text, egui::TextStyle::Small),
         Pills::Selector(s) => {
             let n = s.most() as f32;
@@ -1513,6 +1522,7 @@ fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selec
                         let width = text_width_in(ui, hint, egui::TextStyle::Small);
                         fixed_label(ui, width, text);
                     }
+                    Pills::MicSetups => mic_setup_pills(ui, cx.controls),
                 }
             }
         },
@@ -1709,6 +1719,42 @@ fn key_vel_slider(
         painter.circle_filled(egui::pos2(rect.right() - KV_DOT_WIDTH * 0.5, y), 2.0, BRASS);
     }
 }
+
+/// The mic setup the controls hold exactly, if any.
+fn mic_setup_shown(controls: &[effects::EffectControl]) -> Option<usize> {
+    lp::MIC_SETUPS.iter().position(|setup| {
+        lp::mic_setup_values(setup)
+            .iter()
+            .all(|&(id, v)| (canvas::value_of(controls, id) - v).abs() < 1e-4)
+    })
+}
+
+/// The mic setups' pills (plan 29, Pianoteq's AB / XY): one lit while
+/// both mics stand as it puts them; a click writes every mic param in one
+/// frame (one undo entry) and keeps the inspector on the mic.
+fn mic_setup_pills(ui: &mut egui::Ui, controls: &[effects::EffectControl]) {
+    let labels = lp::MIC_SETUPS.map(|m| m.name);
+    let width = pill_width(ui, &labels);
+    let shown = mic_setup_shown(controls);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = PILL_SPACING;
+        for (i, setup) in lp::MIC_SETUPS.iter().enumerate() {
+            let resp = pill_button_sized(ui, setup.name, shown == Some(i), width)
+                .on_hover_text(MIC_SETUP_TIPS[i]);
+            if resp.clicked() {
+                top_view::write(controls, &lp::mic_setup_values(setup));
+            }
+        }
+    });
+}
+
+/// What each mic setup is for.
+const MIC_SETUP_TIPS: [&str; 4] = [
+    "Two cardioids just off the front, aimed at the box: the Init",
+    "Two omnis wider and further out: more of the whole body, less of the strings",
+    "Two omnis over the board: the strings close and bright",
+    "Two cardioids well back: softer and darker (add Slim Reverb for the room)",
+];
 
 /// The longest the sympathetic readout gets (its room is kept).
 const WIDEST_SYM_READOUT: &str = "Sym 4 · 45/32 x1/2 over the lowest note played: C#-1";
@@ -2383,7 +2429,8 @@ mod tests {
                             Pills::EcoHint(_)
                             | Pills::Impacts
                             | Pills::SymReadout
-                            | Pills::Hint(_) => {}
+                            | Pills::Hint(_)
+                            | Pills::MicSetups => {}
                         }
                     }
                 }
@@ -2893,6 +2940,82 @@ mod tests {
         ctx.memory_mut(|m| m.data.insert_temp(workshop_id(7), true));
         assert!(workshop_on(&ctx, 7));
         assert!(!workshop_on(&ctx, 8), "per instance");
+    }
+
+    /// The Mics inspector's setups: the Init lights Close pair; a click on
+    /// Spaced writes both mics in one gesture (one undo entry, which puts
+    /// the Init pair back) and lights it.
+    #[test]
+    fn a_mic_setup_click_sets_both_mics_as_one_gesture() {
+        let controls = top_view::tests::all_controls();
+        assert_eq!(mic_setup_shown(&controls), Some(0));
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|m| {
+            m.data.insert_temp(
+                selection_id(4),
+                Selection {
+                    inspected: canvas::Inspected::Mic(0),
+                    ..Selection::default()
+                },
+            )
+        });
+        let mut undo = crate::param_undo::ParamUndo::default();
+        undo.bind(&controls);
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, undo: &mut crate::param_undo::ParamUndo| {
+            time += 0.05;
+            let before = crate::param_undo::ParamUndo::snapshot(&controls);
+            let input = egui::RawInput {
+                events,
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1_400.0, 1_000.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_luthier_panel(ui, &controls, None, 4, None);
+                });
+            });
+            undo.observe(
+                &before,
+                &controls,
+                crate::param_undo::GestureInput::from_ctx(&ctx),
+            );
+            out
+        };
+        let mut spaced = None;
+        for _ in 0..3 {
+            let out = frame(Vec::new(), &mut undo);
+            for clipped in out.shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    if t.galley.text() == "Spaced" {
+                        spaced = Some(t.visual_bounding_rect().center());
+                    }
+                }
+            }
+        }
+        let at = spaced.expect("the Mics inspector shows the setups");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)], &mut undo);
+        frame(vec![button(true)], &mut undo);
+        frame(vec![button(false)], &mut undo);
+        frame(Vec::new(), &mut undo);
+        assert_eq!(mic_setup_shown(&controls), Some(1));
+        assert!(undo.undo(&controls, None));
+        assert_eq!(
+            mic_setup_shown(&controls),
+            Some(0),
+            "one entry for both mics"
+        );
+        assert!(!undo.undo(&controls, None));
     }
 
     /// The panel's copy of the plugin's Stiffness map: the numbers the

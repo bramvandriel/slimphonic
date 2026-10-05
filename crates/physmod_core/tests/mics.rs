@@ -498,3 +498,81 @@ fn diag_residual_width() {
         );
     }
 }
+
+/// The Init A3 v100 (Eco) through mic setup `i`: (left, right) channels.
+fn through_setup(i: usize, shape: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SHAPE, shape as f64);
+    for (id, v) in params::mic_setup_values(&params::MIC_SETUPS[i]) {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, 64);
+    inst.note_on(57, V100, 0);
+    render(&mut inst, 48_000)
+}
+
+/// L/R correlation of `l` and `r` (1: mono).
+fn correlation(l: &[f32], r: &[f32]) -> f64 {
+    let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+    for (x, y) in l.iter().zip(r) {
+        let (x, y) = (*x as f64, *y as f64);
+        a += x * x;
+        b += y * y;
+        c += x * y;
+    }
+    c / (a * b).sqrt().max(1e-30)
+}
+
+/// Each mic setup through every Shape (Init A3 v100, Eco): its loudness,
+/// L/R correlation and top re the Close pair. `cargo test --test mics
+/// diag_mic_setups -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn diag_mic_setups() {
+    for shape in 0..3 {
+        let (l0, _) = through_setup(0, shape);
+        let base = common::loudness(&l0[..19_200]);
+        let base_top = band_db(&l0, 4_000.0, 12_000.0) - band_db(&l0, 100.0, 1_000.0);
+        for (i, setup) in params::MIC_SETUPS.iter().enumerate() {
+            let (l, r) = through_setup(i, shape);
+            let lufs = common::loudness(&l[..19_200]);
+            let top = band_db(&l, 4_000.0, 12_000.0) - band_db(&l, 100.0, 1_000.0);
+            println!(
+                "{:<8} {:<10}: {lufs:6.1} LUFS ({:+.1} LU), L/R correlation {:.3}, top {:+.1} dB, peak {:.1} dBFS",
+                params::SHAPE_LABELS[shape],
+                setup.name,
+                lufs - base,
+                correlation(&l, &r),
+                top - base_top,
+                peak_db(&l).max(peak_db(&r)),
+            );
+        }
+    }
+}
+
+/// Every mic setup plays the Init note: a stereo pair (the channels
+/// differ) within 2.5 LU of the Close pair (their Levels), the inside one
+/// brighter, the far one no brighter, none over the output stage's knee.
+#[test]
+fn every_mic_setup_plays() {
+    let (l0, _) = through_setup(0, 1);
+    let base = common::loudness(&l0[..19_200]);
+    let base_top = band_db(&l0, 4_000.0, 12_000.0) - band_db(&l0, 100.0, 1_000.0);
+    for (i, setup) in params::MIC_SETUPS.iter().enumerate() {
+        let (l, r) = through_setup(i, 1);
+        let lufs = common::loudness(&l[..19_200]);
+        let top = band_db(&l, 4_000.0, 12_000.0) - band_db(&l, 100.0, 1_000.0);
+        assert!(l != r, "{}", setup.name);
+        assert!(
+            (lufs - base).abs() <= 2.5,
+            "{}: {lufs} vs {base}",
+            setup.name
+        );
+        assert!(peak_db(&l).max(peak_db(&r)) < -6.0, "{}", setup.name);
+        match setup.name {
+            "Far" => assert!(top <= base_top + 0.5, "{top} vs {base_top}"),
+            "Inside" => assert!(top > base_top + 3.0, "{top} vs {base_top}"),
+            _ => {}
+        }
+    }
+}

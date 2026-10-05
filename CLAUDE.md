@@ -621,7 +621,13 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
 - `mix_law` — the one shared dry/wet mixing curve.
 - `physmod_core` — the Luthier's physical-modelling string DSP and its
-  parameter table (`physmod_core::params`).
+  parameter table (`physmod_core::params`), its canvas geometry
+  (`physmod_core::canvas`: the cabinet outlines in Size units, bridge
+  points, hole layouts, polar mic placement with the inside / close /
+  far distance travel, signed distance to the outline) and its mics
+  (`mics.rs`: one or two, each mode heard by its nearness to the mic).
+  The app links it too, so the Luthier panel's canvas draws the same
+  geometry and ids the plugin computes with.
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
   own voice architecture.
 - `rt_handoff` — wait-free handoff to the audio thread with no
@@ -673,7 +679,9 @@ table and whatever extensions are its own.
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
-`gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs`, `parametric_eq_ui.rs`,
+`gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
+top-view `canvas.rs`, its gestures in `top_view.rs`, the string
+`ruler.rs`), `parametric_eq_ui.rs`,
 `recorder_ui.rs`, `reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
 `triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
@@ -1232,6 +1240,22 @@ Letters are chronological. **Done** (`plans/done/`):
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
+
+- **20260925. Luthier** — the physically modelled string instrument
+  (plan `20260925.Luthier.md`; phases 0-4 merged). Phase 5 + the canvas
+  part of 6 built on one branch (plan 29, Bram's five recommendations):
+  placed mics (one, or a pair to left and right; Omni / Cardioid with
+  proximity; plan 9's zone law on the true signed distance; only the
+  difference between the mics delays a channel, no latency; the Init a
+  close cardioid pair at the phase-1 loudness), the top-view canvas
+  (drag mics, aim handles, rattles, sympathetic strings, the exciter;
+  palette, context menu, Delete, snapping, an info line), the string
+  ruler, an inspector following the canvas's selection, the panel laid
+  out wide (980 x 532 pt, 1167 x 729 with Workshop), and four mic
+  setups. Every position is a param (no canvas extension, no layout
+  mailbox). Open: factory presets (Bram's phase), MPE (phase 7), a
+  symmetric pair's width (near mono today: each mode is heard at one
+  antinode; a multipole radiation model is the proposed next step).
 
 - **20260927. JACK and recording robustness** — steps 1, 2 and the
   fallback's S1+S2 built. An audit
