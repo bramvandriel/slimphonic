@@ -1117,7 +1117,8 @@ mod tests {
             peak = l.iter().fold(peak, |m, v| m.max(v.abs()));
         }
         assert!(peak > 0.05, "peak {peak}");
-        assert_eq!(l, r);
+        // The Init mics are a stereo pair: the channels differ.
+        assert_ne!(l, r);
         let ext = unsafe {
             plugin
                 .extension::<ClapPluginLuthierReadouts>(CLAP_EXT_LUTHIER_READOUTS)

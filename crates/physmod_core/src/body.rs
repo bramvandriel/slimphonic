@@ -32,7 +32,8 @@ use std::f64::consts::PI;
 use crate::bridge::Template;
 use crate::canvas;
 use crate::mics::SPEED_OF_SOUND;
-use crate::modal_bank::{ModalBank, ModeSpec, MAX_MODES};
+use crate::modal_bank::{ModalBank, ModeSpec, LISTENERS, MAX_MODES};
+use crate::params::MAX_RATTLES;
 use crate::rattle::{Rattle, RattleCoupling};
 use crate::residual::{self, ResidualFir, ResidualKey, ResidualTable};
 
@@ -78,6 +79,9 @@ const LEAK_AREA_RANGE_M2: (f64, f64) = (PI * 0.005 * 0.005, 6.0 * PI * 0.06 * 0.
 /// `tests/cabinet.rs` (`every_shape_plays_the_init_note_at_the_init_level`)
 /// with no trim: Upright -11.0 dBFS, Rounded -12.2, Violin -18.2 (the
 /// violin radiates weakly below its A0 at ~266 Hz, under A3's 220 Hz).
+/// They hold for the Init mic pair (plan 29) too: its per-mode nearness
+/// weights move each template within 0.5 dB of the others (Upright -21.4,
+/// Rounded -20.9, Violin -27.1 dBFS on Eco).
 const UPRIGHT_TRIM_DB: f64 = -1.0;
 const VIOLIN_TRIM_DB: f64 = 6.0;
 /// The Violin's level against the other templates, on top of its Init
@@ -753,6 +757,108 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
     out
 }
 
+/// A mic as the body's modes hear it (plan 9): where it stands (canvas
+/// units, `canvas`) and how far that is from the centre (Size units).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Listener {
+    pub pos: (f64, f64),
+    pub centre: f64,
+}
+
+/// Plan 9's nearness law: a source at `d` (Size units) from a mic weighs
+/// 1 / (1 + d / 0.25), here re a source at the body's centre (`centre`
+/// from the mic), so the breathing (1, 1) mode, whose antinode is the
+/// centre, keeps its level wherever the mic stands, a mode whose antinode
+/// is nearer than the centre is louder and a farther one quieter; far
+/// away every mode tends to 1.
+pub fn locality(centre: f64, d: f64) -> f64 {
+    (1.0 + centre / MODE_REACH) / (1.0 + d / MODE_REACH)
+}
+/// Plan 9's 0.25 Size.
+const MODE_REACH: f64 = 0.25;
+
+/// How listener `l` hears each mode of `spec` (`template`'s) with `holes`
+/// holes: the nearness law (`locality`) to the mode's nearest antinode,
+/// times the phase the listener hears the mode with
+/// (`canvas::mode_phase`), so two mics either side of a dipole hear it in
+/// opposite phase (a stereo pair's width); the air mode radiates from the
+/// nearest hole and the bridge hill from the bridge, both in phase.
+pub fn listener_weights(
+    spec: &TemplateSpec,
+    template: Template,
+    l: &Listener,
+    holes: usize,
+) -> [f32; MAX_MODES] {
+    let plate = canvas::canvas_to_plate(template, l.pos);
+    let (hole_list, hole_count) = canvas::holes(template, holes);
+    let bridge = canvas::plate_to_canvas(template, spec.bridge);
+    let dist = |p: (f64, f64)| (p.0 - l.pos.0).hypot(p.1 - l.pos.1);
+    let mut w = [0.0f32; MAX_MODES];
+    for (i, m) in spec.modes().iter().enumerate() {
+        let (d, sign) = match m.kind {
+            ModeKind::Plate => {
+                let a = canvas::nearest_antinode(m.px, m.py, plate);
+                (
+                    dist(canvas::plate_to_canvas(template, a)),
+                    canvas::mode_phase(m.px, m.py, plate),
+                )
+            }
+            ModeKind::Air => (
+                hole_list[..hole_count.max(1)]
+                    .iter()
+                    .map(|&h| dist(canvas::plate_to_canvas(template, h)))
+                    .fold(f64::INFINITY, f64::min),
+                1.0,
+            ),
+            ModeKind::Bridge => (dist(bridge), 1.0),
+        };
+        w[i] = (sign * locality(l.centre, d)) as f32;
+    }
+    w
+}
+
+/// How strongly listener weights `w` hear the residual (plan 19.17): the
+/// dense modes it continues sit among the explicit set's top, so it
+/// takes their mean nearness weight, the `RESIDUAL_NEIGHBOURS` highest
+/// plate modes' (unsigned: the residual is diffuse). Without it a close
+/// mic lifted the explicit modes over the Upright's residual top, which
+/// carries that template's highs (-2.5 dB of "top", `tests/residual.rs`).
+pub fn residual_weight(spec: &TemplateSpec, w: &[f32; MAX_MODES]) -> f64 {
+    let mut top = [(0.0f64, 0.0f64); RESIDUAL_NEIGHBOURS];
+    for (m, w) in spec.modes().iter().zip(w) {
+        if m.kind != ModeKind::Plate {
+            continue;
+        }
+        // Keep the highest RESIDUAL_NEIGHBOURS by frequency.
+        let lowest = (0..RESIDUAL_NEIGHBOURS)
+            .min_by(|&a, &b| top[a].0.total_cmp(&top[b].0))
+            .unwrap_or(0);
+        if m.freq_hz > top[lowest].0 {
+            top[lowest] = (m.freq_hz, w.abs() as f64);
+        }
+    }
+    let (sum, n) = top
+        .iter()
+        .filter(|t| t.0 > 0.0)
+        .fold((0.0, 0usize), |(s, n), t| (s + t.1, n + 1));
+    if n == 0 {
+        1.0
+    } else {
+        sum / n as f64
+    }
+}
+const RESIDUAL_NEIGHBOURS: usize = 8;
+
+/// One sample of the body as the two listeners hear it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BodyOut {
+    /// The radiated body signal per listener (weighted modal velocity,
+    /// m/s, trimmed per template and shelved).
+    pub radiated: [f64; LISTENERS],
+    /// Each rattle's clink (its parts' velocities, m/s); 0 out of play.
+    pub clinks: [f64; MAX_RATTLES],
+}
+
 /// The instrument's body: one template's bank, the previous template's
 /// while a switch crossfades, the Material shelf and the Upright's leak.
 pub struct Body {
@@ -774,7 +880,7 @@ pub struct Body {
     /// couplings) refreshes when it moves.
     generation: u32,
     shelf_a: f64,
-    shelf_lp: f64,
+    shelf_lp: [f64; LISTENERS],
     shelf_gain: f64,
     leak: f64,
     leak_target: f64,
@@ -786,6 +892,18 @@ pub struct Body {
     /// The dense residual above the explicit modes (plan 19.17); its
     /// tables come from the main thread (`install_residual`).
     residual: ResidualFir,
+    /// The mics as the modes hear them (none: every mode at weight 1, a
+    /// bare body's radiation), the hole count their air mode radiates
+    /// from, and the per-mode weights: gliding (`weights`) to the
+    /// `weights_target` the running template asks for.
+    listeners: Option<[Listener; LISTENERS]>,
+    holes: usize,
+    weights: [[f32; MAX_MODES]; LISTENERS],
+    weights_target: [[f32; MAX_MODES]; LISTENERS],
+    /// The residual's weight per listener (`residual_weight`), gliding
+    /// with the modes'.
+    residual_weights: [f64; LISTENERS],
+    residual_weights_target: [f64; LISTENERS],
 }
 
 fn index(template: Template) -> usize {
@@ -814,7 +932,7 @@ impl Body {
             current: shape,
             generation: 0,
             shelf_a: (-2.0 * PI * corner / sample_rate).exp(),
-            shelf_lp: 0.0,
+            shelf_lp: [0.0; LISTENERS],
             shelf_gain: 1.0,
             leak: 1.0,
             leak_target: 1.0,
@@ -826,6 +944,12 @@ impl Body {
                 residual::design(ResidualKey::new(template, &shape), sample_rate),
             ),
             specs,
+            listeners: None,
+            holes: 1,
+            weights: [[1.0; MAX_MODES]; LISTENERS],
+            weights_target: [[1.0; MAX_MODES]; LISTENERS],
+            residual_weights: [1.0; LISTENERS],
+            residual_weights_target: [1.0; LISTENERS],
         };
         body.snap();
         body
@@ -873,7 +997,41 @@ impl Body {
         self.old.reset();
         self.residual.reset();
         self.leak = self.leak_target;
-        self.shelf_lp = 0.0;
+        self.shelf_lp = [0.0; LISTENERS];
+        self.aim_listeners();
+        self.weights = self.weights_target;
+        self.residual_weights = self.residual_weights_target;
+        self.bank.set_weights(&self.weights);
+    }
+
+    /// Where the mics stand (plan 9) and how many holes there are: the
+    /// per-mode weights glide to what they ask for (`sub_block`).
+    pub fn set_listeners(&mut self, listeners: [Listener; LISTENERS], holes: usize) {
+        if (Some(listeners), holes) != (self.listeners, self.holes) {
+            self.listeners = Some(listeners);
+            self.holes = holes;
+            self.aim_listeners();
+        }
+    }
+
+    /// The running template's weights for the listeners.
+    fn aim_listeners(&mut self) {
+        let spec = &self.specs[index(self.template)];
+        self.weights_target = match &self.listeners {
+            Some(listeners) => {
+                listeners.map(|l| listener_weights(spec, self.template, &l, self.holes))
+            }
+            None => [[1.0; MAX_MODES]; LISTENERS],
+        };
+        self.residual_weights_target = match self.listeners {
+            Some(_) => self.weights_target.map(|w| residual_weight(spec, &w)),
+            None => [1.0; LISTENERS],
+        };
+    }
+
+    /// Listener `l`'s per-mode weights now (tests).
+    pub fn listener_weights_now(&self, l: usize) -> [f32; MAX_MODES] {
+        self.weights[l]
     }
 
     /// The residual table the knobs ask for: the Shape asked for (a
@@ -944,6 +1102,24 @@ impl Body {
         if self.current != before {
             self.retune();
         }
+        if self.weights != self.weights_target {
+            let step = step as f32;
+            for (w, t) in self.weights.iter_mut().zip(&self.weights_target) {
+                for (w, t) in w.iter_mut().zip(t) {
+                    let next = *w + (t - *w) * step;
+                    *w = if (next - t).abs() < 1e-4 { *t } else { next };
+                }
+            }
+            self.bank.set_weights(&self.weights);
+        }
+        for (w, t) in self
+            .residual_weights
+            .iter_mut()
+            .zip(self.residual_weights_target)
+        {
+            let next = *w + (t - *w) * step;
+            *w = if (next - t).abs() < 1e-4 { t } else { next };
+        }
     }
 
     /// How many times the bank has retuned (see the field).
@@ -966,6 +1142,10 @@ impl Body {
         self.bank.reset();
         self.bank.set_count(spec.count);
         self.retune();
+        // The incoming bank starts from rest: its weights jump.
+        self.aim_listeners();
+        self.weights = self.weights_target;
+        self.bank.set_weights(&self.weights);
         self.fade_left = self.fade_len;
     }
 
@@ -1004,16 +1184,18 @@ impl Body {
     /// body only (the outgoing one is fading out).
     #[inline]
     pub fn tick_with(&mut self, force: f64, rattles: &mut [Rattle]) -> (f64, f64) {
-        self.tick_masked(force, rattles, u32::MAX)
+        let out = self.tick_masked(force, rattles, u32::MAX);
+        (out.radiated[0], out.clinks.iter().sum())
     }
 
     /// [`Body::tick_with`] for the rattles whose bit is set in `mask`
-    /// (bit i: `rattles[i]`).
+    /// (bit i: `rattles[i]`), heard by both listeners, each rattle's clink
+    /// apart (the mics place them).
     #[inline]
-    pub fn tick_masked(&mut self, force: f64, rattles: &mut [Rattle], mask: u32) -> (f64, f64) {
-        let mut own = self.bank.tick(force);
-        let mut clink = 0.0;
-        for (i, r) in rattles.iter_mut().enumerate() {
+    pub fn tick_masked(&mut self, force: f64, rattles: &mut [Rattle], mask: u32) -> BodyOut {
+        let mut own = self.bank.tick2(force);
+        let mut out = BodyOut::default();
+        for (i, r) in rattles.iter_mut().enumerate().take(MAX_RATTLES) {
             if mask & (1 << i) == 0 {
                 continue;
             }
@@ -1021,29 +1203,44 @@ impl Body {
             let (f, c) = r.step(w_free);
             if f != 0.0 {
                 // The board is pushed down at the rattle's point.
-                own += self
+                let heard = self
                     .bank
-                    .add_impulse_after_tick(&r.coupling.impulse_per_newton, -f as f32);
+                    .add_impulse_after_tick2(&r.coupling.impulse_per_newton, -f as f32);
+                own[0] += heard[0];
+                own[1] += heard[1];
             }
-            clink += c;
+            out.clinks[i] = c;
         }
-        let mut y = self.trim * own;
+        let mut y = [self.trim * own[0], self.trim * own[1]];
         if self.fade_left > 0 {
             // Raised cosine: the old bank from 1 to 0 over the fade.
             let w = 0.5 - 0.5 * (PI * self.fade_left as f64 / self.fade_len as f64).cos();
-            y = (1.0 - w) * y + w * self.old_trim * self.old.tick(force);
+            let old = self.old.tick2(force);
+            for (y, old) in y.iter_mut().zip(old) {
+                *y = (1.0 - w) * *y + w * self.old_trim * old;
+            }
             self.fade_left -= 1;
             if self.fade_left == 0 {
                 self.old.reset();
             }
         }
         // The dense residual, already at its template's level: diffuse,
-        // so it crossfades on its own table swap, not the bank's.
-        y += self.residual.tick(force);
+        // so it crossfades on its own table swap, not the bank's; both
+        // listeners hear the same one.
+        let residual = self.residual.tick(force);
         self.leak += (self.leak_target - self.leak) * self.leak_rate;
         // First-order shelf: y = LP + g (y - LP), corner 5 kHz.
-        self.shelf_lp = self.shelf_a * self.shelf_lp + (1.0 - self.shelf_a) * y;
-        (self.shelf_lp + self.shelf_gain * (y - self.shelf_lp), clink)
+        for (((y, lp), radiated), rw) in y
+            .iter()
+            .zip(self.shelf_lp.iter_mut())
+            .zip(out.radiated.iter_mut())
+            .zip(self.residual_weights)
+        {
+            let y = y + rw * residual;
+            *lp = self.shelf_a * *lp + (1.0 - self.shelf_a) * y;
+            *radiated = *lp + self.shelf_gain * (y - *lp);
+        }
+        out
     }
 
     /// How a rattle at (x, y) on the unit plate meets the running modes:
@@ -1105,8 +1302,10 @@ impl Body {
     pub fn flush_denormals(&mut self) {
         self.bank.flush_denormals();
         self.old.flush_denormals();
-        if self.shelf_lp.abs() < 1e-30 {
-            self.shelf_lp = 0.0;
+        for lp in self.shelf_lp.iter_mut() {
+            if lp.abs() < 1e-30 {
+                *lp = 0.0;
+            }
         }
     }
 }

@@ -1273,7 +1273,11 @@ mod tests {
                 let p = rattle_params(&v, s);
                 let c = canvas::plate_to_canvas(outline.template, (p.x, p.y));
                 let inside = outline.signed_distance(c);
-                assert!(inside < -0.02, "{:?} rattle {s}: {inside}", outline.template);
+                assert!(
+                    inside < -0.02,
+                    "{:?} rattle {s}: {inside}",
+                    outline.template
+                );
             }
             for m in 0..MAX_MICS {
                 let travel = v.get(mic_param(m, mic::DISTANCE));
@@ -1281,7 +1285,11 @@ mod tests {
                 assert_eq!(canvas::zone_of_travel(travel), Zone::Close);
                 let pos = canvas::mic_position(&outline, angle, travel);
                 let s = outline.signed_distance(pos);
-                assert!((0.1..=0.16).contains(&s), "{:?} mic {m}: s {s}", outline.template);
+                assert!(
+                    (0.1..=0.16).contains(&s),
+                    "{:?} mic {m}: s {s}",
+                    outline.template
+                );
             }
             assert_eq!(
                 v.get(mic_param(0, mic::ANGLE)),

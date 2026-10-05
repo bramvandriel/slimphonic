@@ -105,6 +105,21 @@ pub const CREAK_NS: f64 = 35.0;
 pub const RESIDUAL_NS: f64 = 39.0;
 pub const RESIDUAL_TAP_NS: f64 = 0.042;
 
+/// The mics (plan 9, 29) per sample, on top of `NETWORK_NS` (which
+/// held the phase-1 mic, a few ns): both output chains (gains, case
+/// leak, the hole and proximity shelves, the delay line's Lagrange read,
+/// the far low-pass, DC blockers, clinks) and the body bank's second
+/// listener. Measured by `tests/bench.rs` (`bench_mics`, balanced
+/// profile, 2026-10-05, three runs): chains 30.0-33.4 ns, the bank heard
+/// by two listeners 45.7-46.6 ns against 37.8-38.3 for one.
+pub const MICS_NS: f64 = 40.0;
+/// While a mic moves (a drag, automation, a Mics, Shape, Size or Holes
+/// change): placed again and both listeners' per-mode weights worked out,
+/// once per sub-block. 5.0-5.1 us in the same bench, so 156 ns a sample
+/// while it lasts. A note landing at a new place along the bridge only
+/// reworks the gains (unpriced, as the other sub-block work).
+pub const MIC_MOVE_NS: f64 = 5_000.0;
+
 /// A budget given at 48 kHz, per host sample at `sample_rate` (the same
 /// share of a core at any rate: fewer nanoseconds per sample as the rate
 /// rises).

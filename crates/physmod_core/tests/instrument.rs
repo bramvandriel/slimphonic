@@ -2,6 +2,9 @@
 //! stealing, note addressing and the guards through the instrument path.
 //! (Test 13 for this path is in `no_alloc.rs`.)
 
+mod common;
+
+use common::worst_step_db;
 use physmod_core::engine::Engine;
 use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS, POLYPHONY};
 use physmod_core::params::{self, PARAMS};
@@ -46,7 +49,8 @@ fn render(inst: &mut Instrument, samples: usize) -> Vec<f32> {
     for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
         inst.process(cl, cr);
     }
-    assert_eq!(l, r, "dual-mono");
+    // The Init pair (two mics) is stereo: the left channel is mic 1.
+    assert!(r.iter().all(|v| v.is_finite()));
     l
 }
 
@@ -305,28 +309,6 @@ fn test_08_instrument_renders_are_deterministic() {
     let b = phrase(&mut Instrument::new());
     assert!(a.iter().any(|v| *v != 0.0));
     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
-}
-
-/// Largest sample-to-sample step inside `range`, relative to the largest
-/// step in the +-10 ms around it (the local envelope of the signal's own
-/// motion; a click stands out of it). Returns the worst ratio in dB.
-fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
-    let d: Vec<f64> = y.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
-    let win = (0.01 * FS) as usize;
-    let mut worst = f64::MIN;
-    for n in range {
-        let lo = n.saturating_sub(win);
-        let hi = (n + win).min(d.len());
-        let around = d[lo..n.saturating_sub(1)]
-            .iter()
-            .chain(d[(n + 2).min(hi)..hi].iter())
-            .fold(0.0f64, |m, v| m.max(*v));
-        if around < 1e-7 {
-            continue; // silence: nothing to click against
-        }
-        worst = worst.max(20.0 * (d[n] / around).log10());
-    }
-    worst
 }
 
 /// Test 14 (plan 3's smoothing): sweeping every parameter across a held

@@ -6,6 +6,8 @@
 
 mod common;
 
+use common::worst_step_db;
+
 use physmod_core::body::VIOLIN_LEVEL_DB;
 use physmod_core::bridge::Template;
 use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS};
@@ -162,25 +164,6 @@ fn test_16b_age_ages_the_body() {
     let (a, b) = (aged(1.0), aged(1.0));
     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
     assert!(a.iter().zip(&aged(0.0)).any(|(x, y)| x != y));
-}
-
-/// Largest sample-to-sample step in `range`, relative to the largest step
-/// in the +-10 ms around it (dB): a click stands out of the signal's own
-/// motion.
-fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
-    let d: Vec<f64> = y.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
-    let win = (0.01 * FS) as usize;
-    let mut worst = f64::MIN;
-    for n in range {
-        let around = d[n - win..n - 1]
-            .iter()
-            .chain(d[n + 2..n + win].iter())
-            .fold(0.0f64, |m, v| m.max(*v));
-        if around > 1e-7 {
-            worst = worst.max(20.0 * (d[n] / around).log10());
-        }
-    }
-    worst
 }
 
 /// Test 12's "no click": under a held note (a hammered A2 at Damping

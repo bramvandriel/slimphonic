@@ -3,7 +3,7 @@
 //! f32 waveguide strings for the Eco tier / second polarisation /
 //! sympathetic strings, pluck/hammer/bow exciters, the passive bridge
 //! network they all couple through, and (`instrument`) the playable
-//! instrument on top: voices, parameters, body, mic. Pure DSP — no CLAP,
+//! instrument on top: voices, parameters, body, mics. Pure DSP — no CLAP,
 //! no UI.
 //!
 //! Real-time rules: everything is sized at construction (`Engine::new`,

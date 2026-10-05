@@ -302,3 +302,79 @@ fn bench_residual() {
         println!("residual at 48 kHz, {taps} taps: {ns:.1} ns/sample ({acc:e})");
     }
 }
+
+/// The mics (plan 9, 29): the two output chains per sample (`MICS_NS`,
+/// two mics apart so one channel delays, two rattles' clinks), the body
+/// bank heard by two listeners against one (part of `MICS_NS`), and the
+/// work while a mic moves, once per sub-block: the scene worked out again
+/// and both listeners' per-mode weights (`MIC_MOVE_NS`).
+#[test]
+#[ignore]
+fn bench_mics() {
+    use physmod_core::body::{self, Shape};
+    use physmod_core::bridge::Template;
+    use physmod_core::canvas::Outline;
+    use physmod_core::mics::{self, Mics, Scene};
+    use physmod_core::modal_bank::{ModalBank, LISTENERS, MAX_MODES};
+    let values = params::ParamValues::default();
+    let outline = Outline::new(Template::Rounded);
+    let mut v = values;
+    v.set(params::mic_param(1, params::mic::DISTANCE), 0.8);
+    let scene = Scene::from_params(&v, &outline, 0.0, 0b101);
+    let setup = mics::setup(&scene);
+    let samples = 1_000_000;
+    let input = |n: usize| ((n * 7919) % 1000) as f64 * 1e-3 - 0.5;
+    let mut m = Mics::new(FS);
+    m.snap(&setup.channels);
+    let mut clinks = [0.0; params::MAX_RATTLES];
+    let start = Instant::now();
+    let mut acc = 0.0;
+    for n in 0..samples {
+        if n % 32 == 0 {
+            m.sub_block(&setup.channels, 32);
+        }
+        let x = input(n);
+        clinks[0] = 0.1 * x;
+        clinks[2] = -0.1 * x;
+        let [l, r] = m.tick([x, -x], &clinks, 0b101, 0.3 * x, 1.0);
+        acc += l + r;
+    }
+    let chains = start.elapsed().as_nanos() as f64 / samples as f64;
+
+    let spec = body::template_spec(Template::Rounded);
+    let modes = body::modes_for(&spec, &Shape::default());
+    let mut bank = ModalBank::new(&modes[..spec.count], FS);
+    bank.set_weights(&[[0.7; MAX_MODES]; LISTENERS]);
+    let start = Instant::now();
+    for n in 0..samples {
+        acc += bank.tick(input(n));
+    }
+    let one = start.elapsed().as_nanos() as f64 / samples as f64;
+    let start = Instant::now();
+    for n in 0..samples {
+        let [a, b] = bank.tick2(input(n));
+        acc += a + b;
+    }
+    let two = start.elapsed().as_nanos() as f64 / samples as f64;
+
+    let moves = 20_000;
+    let start = Instant::now();
+    for i in 0..moves {
+        let mut v = values;
+        v.set(
+            params::mic_param(0, params::mic::ANGLE),
+            -180.0 + i as f64 * 0.01,
+        );
+        let scene = Scene::from_params(&v, &outline, 0.0, 0b101);
+        let s = mics::setup(&scene);
+        for l in &s.listeners {
+            acc += body::listener_weights(&spec, Template::Rounded, l, 1)[3] as f64;
+        }
+        acc += s.channels[0].body;
+    }
+    let moving = start.elapsed().as_nanos() as f64 / moves as f64;
+    println!(
+        "mic chains {chains:.1} ns/sample; body bank one listener {one:.1}, two {two:.1} \
+         ns/sample; a mic move {moving:.0} ns per sub-block ({acc:e})"
+    );
+}

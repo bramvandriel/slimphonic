@@ -50,7 +50,10 @@ impl Instrument {
                 r.settle();
             }
             self.creak.rest();
-            self.mic.reset();
+            self.mics.reset();
+            // As a fresh instance: the next note's place along the bridge
+            // (where the directs come from) glides in from the A4 spot.
+            self.last_x = 0.0;
             self.asleep = true;
             self.peak_since_wake = 0.0;
             self.govern_skip = true;

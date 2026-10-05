@@ -447,19 +447,31 @@ pub fn holes(template: Template, count: usize) -> ([(f64, f64); MAX_HOLES], usiz
 }
 
 /// The nearest antinode of plate mode (p, q) to the plate point (u, v)
-/// (clamped onto the plate), and the mode shape's sign there (+1 or -1):
-/// sin(pi p u) sin(pi q v) peaks at u = (a + 1/2) / p, v = (b + 1/2) / q
-/// with sign (-1)^(a + b).
-pub fn nearest_antinode(p: u32, q: u32, (u, v): (f64, f64)) -> ((f64, f64), f64) {
-    let pick = |x: f64, n: u32| -> (f64, u32) {
+/// (clamped onto the plate): sin(pi p u) sin(pi q v) peaks at
+/// u = (a + 1/2) / p, v = (b + 1/2) / q.
+pub fn nearest_antinode(p: u32, q: u32, (u, v): (f64, f64)) -> (f64, f64) {
+    let pick = |x: f64, n: u32| -> f64 {
         let n = n.max(1);
         let a = ((x.clamp(0.0, 1.0) * n as f64).floor() as u32).min(n - 1);
-        ((a as f64 + 0.5) / n as f64, a)
+        (a as f64 + 0.5) / n as f64
     };
-    let (ua, a) = pick(u, p);
-    let (vb, b) = pick(v, q);
-    let sign = if (a + b) % 2 == 0 { 1.0 } else { -1.0 };
-    ((ua, vb), sign)
+    (pick(u, p), pick(v, q))
+}
+
+/// The phase a listener at plate point (u, v) hears mode (p, q) with,
+/// -1..1: its shape sin(pi p u) sin(pi q v) with (u, v) held inside the
+/// outermost antinodes, so over the board it follows the shape (through
+/// 0 on a node line, continuously: a dragged mic never flips a mode's
+/// sign in a step) and beyond the board it takes the nearest edge's
+/// antinode (+-1). Two mics either side of a dipole hear it in opposite
+/// phase, and a mic on its node plane not at all.
+pub fn mode_phase(p: u32, q: u32, (u, v): (f64, f64)) -> f64 {
+    let along = |x: f64, n: u32| -> f64 {
+        let n = n.max(1) as f64;
+        let edge = 0.5 / n;
+        (std::f64::consts::PI * n * x.clamp(edge, 1.0 - edge)).sin()
+    };
+    along(u, p) * along(v, q)
 }
 
 /// A sympathetic string's plate u at *place* (0 on the bridge, 1 near the
@@ -646,10 +658,19 @@ mod tests {
 
     #[test]
     fn antinodes_and_clamping() {
-        assert_eq!(nearest_antinode(1, 1, (0.1, 0.9)), ((0.5, 0.5), 1.0));
-        assert_eq!(nearest_antinode(2, 1, (0.9, 0.5)), ((0.75, 0.5), -1.0));
-        assert_eq!(nearest_antinode(2, 1, (0.1, 0.5)), ((0.25, 0.5), 1.0));
-        assert_eq!(nearest_antinode(3, 2, (2.0, -1.0)).0, ((2.5 / 3.0), 0.25));
+        assert_eq!(nearest_antinode(1, 1, (0.1, 0.9)), (0.5, 0.5));
+        assert_eq!(nearest_antinode(2, 1, (0.9, 0.5)), (0.75, 0.5));
+        assert_eq!(nearest_antinode(3, 2, (2.0, -1.0)), ((2.5 / 3.0), 0.25));
+        // The phase: +-1 off the board, 0 on a node line, continuous.
+        assert!((mode_phase(2, 1, (-0.3, 0.5)) - 1.0).abs() < 1e-12);
+        assert!((mode_phase(2, 1, (1.3, 0.5)) + 1.0).abs() < 1e-12);
+        assert!(mode_phase(2, 1, (0.5, 0.5)).abs() < 1e-12);
+        assert_eq!(mode_phase(1, 1, (0.2, 2.0)), 1.0);
+        for i in 0..1_000 {
+            let u = i as f64 / 1_000.0;
+            let step = mode_phase(7, 3, (u + 0.001, 0.4)) - mode_phase(7, 3, (u, 0.4));
+            assert!(step.abs() <= 7.0 * std::f64::consts::PI * 0.001 + 1e-12);
+        }
         let o = Outline::new(Template::Violin);
         let p = o.clamp_inside((0.5, 0.0), 0.02);
         assert!(o.signed_distance(p) <= -0.02 + 1e-9 && o.signed_distance(p) > -0.03);

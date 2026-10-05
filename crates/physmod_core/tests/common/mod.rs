@@ -191,3 +191,28 @@ pub fn worst_difference_s(reference: &[f32], variant: &[f32]) -> f64 {
     let i = (0..d.len()).fold(0, |m, i| if d[i] > d[m] { i } else { m });
     (i * 1024) as f64 / FS
 }
+
+/// Largest sample-to-sample step inside `range`, relative to the largest
+/// step in the +-10 ms around it (the local envelope of the signal's own
+/// motion; a click stands out of it). Returns the worst ratio in dB.
+pub fn worst_step_db(y: &[f32], range: std::ops::Range<usize>) -> f64 {
+    let d: Vec<f64> = y.windows(2).map(|w| (w[1] - w[0]).abs() as f64).collect();
+    let win = (0.01 * FS) as usize;
+    let mut worst = f64::MIN;
+    for n in range {
+        if n >= d.len() {
+            break;
+        }
+        let lo = n.saturating_sub(win);
+        let hi = (n + win).min(d.len());
+        let around = d[lo..n.saturating_sub(1)]
+            .iter()
+            .chain(d[(n + 2).min(hi)..hi].iter())
+            .fold(0.0f64, |m, v| m.max(*v));
+        if around < 1e-7 {
+            continue; // silence: nothing to click against
+        }
+        worst = worst.max(20.0 * (d[n] / around).log10());
+    }
+    worst
+}

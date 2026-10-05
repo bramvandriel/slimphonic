@@ -37,6 +37,9 @@ pub const MIN_MODE_HZ: f64 = 20.0;
 const MUTE_SPAN_LOW: f64 = 0.8;
 const MUTE_FRACTION_END: f64 = 0.5;
 
+/// How many listeners (mics) a bank feeds at once (plan 9: two).
+pub const LISTENERS: usize = 2;
+
 /// One mode as the bank runs it: frequency, Q, and how strongly the drive
 /// point excites it and the listening point hears it (mode shape values,
 /// with the modal mass folded into the drive).
@@ -65,6 +68,11 @@ pub struct ModalBank {
     radius: [f32; MAX_MODES],
     drive: [f32; MAX_MODES],
     listen: [f32; MAX_MODES],
+    /// Each listener's weight per mode (plan 9: how near a mic is to the
+    /// mode's antinode, signed by the shape there; 1 until set), and the
+    /// product `listen * weight` the listeners' sums run on.
+    weights: [[f32; MAX_MODES]; LISTENERS],
+    heard: [[f32; MAX_MODES]; LISTENERS],
     /// 1 / omega (s) at the running frequency: `im / omega` is the modal
     /// displacement.
     inv_omega: [f32; MAX_MODES],
@@ -87,6 +95,8 @@ impl ModalBank {
             radius: [0.0; MAX_MODES],
             drive: [0.0; MAX_MODES],
             listen: [0.0; MAX_MODES],
+            weights: [[1.0; MAX_MODES]; LISTENERS],
+            heard: [[0.0; MAX_MODES]; LISTENERS],
             inv_omega: [0.0; MAX_MODES],
             running_hz: [0.0; MAX_MODES],
             gain: [0.0; MAX_MODES],
@@ -111,6 +121,9 @@ impl ModalBank {
             self.drive[i] = 0.0;
             self.listen[i] = 0.0;
             self.gain[i] = 0.0;
+            for h in self.heard.iter_mut() {
+                h[i] = 0.0;
+            }
         }
         self.count = count;
     }
@@ -147,6 +160,9 @@ impl ModalBank {
         self.radius[i] = (-PI * running / m.q.max(0.5) / fs).exp() as f32;
         self.drive[i] = (gain * m.drive) as f32;
         self.listen[i] = (gain * m.listen) as f32;
+        for (h, w) in self.heard.iter_mut().zip(&self.weights) {
+            h[i] = self.listen[i] * w[i];
+        }
         self.inv_omega[i] = (1.0 / (2.0 * PI * running)) as f32;
         self.running_hz[i] = running;
         self.gain[i] = gain;
@@ -187,6 +203,60 @@ impl ModalBank {
             }
         }
         ((acc[0] + acc[1]) + (acc[2] + acc[3])) as f64
+    }
+
+    /// Sets each listener's per-mode weights (the modes keep their state).
+    pub fn set_weights(&mut self, weights: &[[f32; MAX_MODES]; LISTENERS]) {
+        self.weights = *weights;
+        for (h, w) in self.heard.iter_mut().zip(&self.weights) {
+            for i in 0..self.count {
+                h[i] = self.listen[i] * w[i];
+            }
+        }
+    }
+
+    /// [`ModalBank::tick`] heard by both listeners: each sums the modal
+    /// velocities with its own weights. Same state update, so the bank
+    /// rings exactly as with `tick`.
+    #[inline]
+    pub fn tick2(&mut self, force: f64) -> [f64; LISTENERS] {
+        let impulse = (force * self.k) as f32;
+        let lanes = self.count.div_ceil(4);
+        let mut a = [0.0f32; 4];
+        let mut b = [0.0f32; 4];
+        for g in 0..lanes {
+            for l in 0..4 {
+                let i = 4 * g + l;
+                let re = self.re[i] + impulse * self.drive[i];
+                let im = self.im[i];
+                a[l] += self.heard[0][i] * re;
+                b[l] += self.heard[1][i] * re;
+                self.re[i] = self.radius[i] * (self.cos[i] * re - self.sin[i] * im);
+                self.im[i] = self.radius[i] * (self.sin[i] * re + self.cos[i] * im);
+            }
+        }
+        [
+            ((a[0] + a[1]) + (a[2] + a[3])) as f64,
+            ((b[0] + b[1]) + (b[2] + b[3])) as f64,
+        ]
+    }
+
+    /// [`ModalBank::add_impulse_after_tick`] heard by both listeners.
+    #[inline]
+    pub fn add_impulse_after_tick2(
+        &mut self,
+        dv: &[f32; MAX_MODES],
+        scale: f32,
+    ) -> [f64; LISTENERS] {
+        let (mut a, mut b) = (0.0f32, 0.0f32);
+        for (i, dv) in dv.iter().enumerate().take(self.count) {
+            let d = scale * dv;
+            self.re[i] += self.radius[i] * self.cos[i] * d;
+            self.im[i] += self.radius[i] * self.sin[i] * d;
+            a += self.heard[0][i] * d;
+            b += self.heard[1][i] * d;
+        }
+        [a as f64, b as f64]
     }
 
     /// Adds `dv` (m/s) to each mode's velocity: a force F acting for one
@@ -336,6 +406,41 @@ mod tests {
         let expect = 1.0 / (2.0 * PI * 100.0);
         assert!((peak / expect - 1.0).abs() < 0.01, "{peak} vs {expect}");
         assert!(worst < 0.02 * expect, "{worst}");
+    }
+
+    /// Each listener hears the bank through its own weights, and the bank
+    /// rings exactly as with one listener.
+    #[test]
+    fn two_listeners_weight_the_same_modes() {
+        let fs = 48_000.0;
+        let modes = [
+            ModeSpec {
+                freq_hz: 200.0,
+                q: 20.0,
+                drive: 1.0,
+                listen: 1.0,
+            },
+            ModeSpec {
+                freq_hz: 450.0,
+                q: 20.0,
+                drive: 1.0,
+                listen: 0.5,
+            },
+        ];
+        let mut one = ModalBank::new(&modes, fs);
+        let mut two = one.clone();
+        let mut w = [[1.0f32; MAX_MODES]; LISTENERS];
+        w[1][1] = -2.0;
+        two.set_weights(&w);
+        let mut only_second = ModalBank::new(&modes[1..], fs);
+        for n in 0..2_000 {
+            let f = if n == 0 { fs } else { 0.0 };
+            let y = one.tick(f);
+            let [a, b] = two.tick2(f);
+            let second = only_second.tick(f);
+            assert!((a - y).abs() < 1e-6, "{n}");
+            assert!((b - (y - 3.0 * second)).abs() < 1e-5, "{n}");
+        }
     }
 
     /// Retuning keeps the state: the output continues without a step.

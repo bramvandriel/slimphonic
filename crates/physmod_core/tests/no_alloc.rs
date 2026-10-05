@@ -194,6 +194,23 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.set_param_at(params::rattle_param(3, params::rattle::GAP), 0.0, 2);
             inst.set_param_at(params::rattle_param(3, params::rattle::X), 0.1, 3);
         }
+        // The mics walked around and through the board, the second one
+        // switched off and on, a pattern swapped.
+        if (30..70).contains(&block) {
+            use params::{mic, mic_param};
+            let t = (block - 30) as f64 / 40.0;
+            inst.set_param_at(mic_param(0, mic::ANGLE), -180.0 + 360.0 * t, 3);
+            inst.set_param_at(mic_param(1, mic::DISTANCE), t, 4);
+            inst.set_param_at(mic_param(0, mic::AIM), 90.0 * t, 5);
+            inst.set_param_at(mic_param(0, mic::DISTANCE), 1.0 - t, 6);
+        }
+        if block == 45 {
+            inst.set_param_at(params::MICS, 0.0, 9);
+            inst.set_param_at(params::mic_param(0, params::mic::PATTERN), 0.0, 10);
+        }
+        if block == 55 {
+            inst.set_param_at(params::MICS, 1.0, 9);
+        }
         if block == 50 {
             inst.set_param_at(params::ROOT, 40.0, 0);
             inst.set_param_at(params::BG_RANGE, 1.0, 100);

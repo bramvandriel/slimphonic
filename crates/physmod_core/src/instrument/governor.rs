@@ -176,7 +176,15 @@ impl Instrument {
             } else {
                 0.0
             };
+        // The mics; while their scene moves, worked out once a sub-block.
+        let mics = cost::MICS_NS
+            + if self.mic_moved {
+                cost::MIC_MOVE_NS / SUB_BLOCK as f64
+            } else {
+                0.0
+            };
         (cost::NETWORK_NS
+            + mics
             + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
             + bank
             + retune

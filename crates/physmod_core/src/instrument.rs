@@ -3,9 +3,10 @@
 //! hammer or a bow — the physical exciters with both string polarisations on the
 //! High tier, the cheap ones without the second polarisation on Eco — all
 //! on the cabinet template's two-way main node, the one-way modal body
-//! driven by the node's force, each exciter's Mechanics layer and one
-//! fixed close mic. What a plugin needs: `activate`, timed note and
-//! parameter events, block `process` into two channels.
+//! driven by the node's force, each exciter's Mechanics layer and the
+//! mics (one, or a pair to left and right, placed on the canvas). What a
+//! plugin needs: `activate`, timed note and parameter events, block
+//! `process` into two channels.
 //!
 //! Real-time rules: `activate` allocates everything; nothing after it
 //! does (test 13). Deterministic from `activate` (test 8): voice RNGs are
@@ -40,7 +41,7 @@ use crate::exciters::hammer::{HammerParams, HammerRest};
 use crate::exciters::plectrum::PlectrumParams;
 use crate::fdtd_string::StringParams;
 use crate::mechanics::{self, BowNoise, Knock, Scrape, Thump};
-use crate::mics::{self, CloseMic};
+use crate::mics::{self, ChannelTargets, Mics, Scene};
 use crate::params::{self, kv, sym, ParamValues};
 use crate::playability::{self, BowModel};
 use crate::rattle::{Rattle, CLINK_LISTEN};
@@ -182,6 +183,12 @@ const HAMMER_SHARE: f64 = 0.1;
 const HAMMER_SHARE_JITTER: f64 = 0.05;
 /// "Unit excitation": MIDI velocity 100 (plan 4.2).
 const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
+/// What the mics' scene is keyed on: Mics, Shape, Size, Holes, the latest
+/// note's place, the rattles in play, the mic knobs and the rattles'
+/// places.
+const MIC_PLACE_LEN: usize = 4 + params::MAX_MICS * params::mic::COUNT;
+const MIC_SCENE_LEN: usize = MIC_PLACE_LEN + 2 + 2 * params::MAX_RATTLES;
+
 /// Mechanics sends (plan 4.5: mostly to the mic, a little into the body;
 /// the hammer's knock at -12 dB into the body, the scrape lower).
 const MECHANICS_TO_MIC: f64 = 2.0;
@@ -586,7 +593,16 @@ pub struct Instrument {
     creak_key: Option<(Option<f64>, f64)>,
     /// Rattle strikes counted into the impacts/s readout so far.
     impacts_seen: u32,
-    mic: CloseMic,
+    /// The mics (plan 9): the two output channels' chains, what they glide
+    /// to, and the scene that was last worked out (the params and the
+    /// latest note's place it came from).
+    mics: Mics,
+    mic_targets: [ChannelTargets; 2],
+    mic_scene: Option<[f64; MIC_SCENE_LEN]>,
+    mic_placement: Option<mics::Placement>,
+    /// The mics were placed again in the last sub-block (the governor
+    /// prices it).
+    mic_moved: bool,
     /// The directs' gain at the mic (`mics::DIRECT_GAIN_DB`; a test hook
     /// moves it for the direct-share measurements).
     direct_gain: f64,
@@ -720,7 +736,11 @@ impl Instrument {
             creak: Creak::new(sample_rate),
             creak_key: None,
             impacts_seen: 0,
-            mic: CloseMic::new(sample_rate),
+            mics: Mics::new(sample_rate),
+            mic_targets: [ChannelTargets::default(); 2],
+            mic_scene: None,
+            mic_placement: None,
+            mic_moved: false,
             direct_gain: db_to_gain(mics::DIRECT_GAIN_DB),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
             knocks: [Knock::new(sample_rate); MAX_VOICES],
@@ -764,7 +784,9 @@ impl Instrument {
             stretch_for: None,
             thump: Thump::new(sample_rate),
             last_x: 0.0,
-            snap_pending: false,
+            // A fresh instance is a reset one: the first block's events
+            // land before its first sub-block, which snaps to them.
+            snap_pending: true,
             note_counter: 0,
             detached: [false; 2 * kv::COUNT],
             voices: [Voice::default(); MAX_VOICES],
@@ -868,7 +890,7 @@ impl Instrument {
             r.settle();
         }
         self.creak.reset();
-        self.mic.reset();
+        self.mics.reset();
         self.scrapes = [Scrape::new(self.sample_rate); MAX_VOICES];
         self.knocks = [Knock::new(self.sample_rate); MAX_VOICES];
         self.scraping = 0;
@@ -926,7 +948,64 @@ impl Instrument {
         self.engine.land_bridge();
         self.body.set_template(template);
         self.body.set_shape(params::body_shape(&self.params));
+        self.update_rattles();
+        self.update_mics();
         self.body.snap();
+        self.mics.snap(&self.mic_targets);
+    }
+
+    /// The mics follow their knobs, the cabinet and the latest note's
+    /// place (per sub-block): the scene is worked out again only when one
+    /// of those moved; the body's listeners and the channels' targets
+    /// follow it.
+    fn update_mics(&mut self) {
+        let p = &self.params;
+        // The placement's part first (`MIC_PLACE_LEN`), then what the
+        // mics hear.
+        let mut key = [0.0; MIC_SCENE_LEN];
+        let placing = [
+            p.get(params::MICS),
+            p.get(params::SHAPE),
+            p.get(params::SIZE),
+            p.get(params::HOLE_COUNT),
+        ];
+        let mic_ids = (0..params::MAX_MICS)
+            .flat_map(|m| (0..params::mic::COUNT as u32).map(move |o| params::mic_param(m, o)));
+        let heard = [self.last_x, self.rattles_live as f64];
+        let rattle_ids = (0..params::MAX_RATTLES).flat_map(|s| {
+            [params::rattle::X, params::rattle::Y].map(|o| params::rattle_param(s, o))
+        });
+        let values = placing
+            .into_iter()
+            .chain(mic_ids.map(|id| p.get(id)))
+            .chain(heard)
+            .chain(rattle_ids.map(|id| p.get(id)));
+        for (k, v) in key.iter_mut().zip(values) {
+            *k = v;
+        }
+        if self.mic_scene == Some(key) {
+            self.mic_moved = false;
+            return;
+        }
+        // The mics themselves moved (their knobs, Mics, Shape, Size,
+        // Holes) or only what they hear (a note's place, a rattle).
+        self.mic_moved = self
+            .mic_scene
+            .map(|k| k[..MIC_PLACE_LEN] != key[..MIC_PLACE_LEN])
+            != Some(false);
+        self.mic_scene = Some(key);
+        let outline = self.outlines[self.template() as usize];
+        let scene = Scene::from_params(p, &outline, self.last_x, self.rattles_live);
+        let placement = match (self.mic_moved, self.mic_placement) {
+            (false, Some(placed)) => placed,
+            _ => mics::place(&scene),
+        };
+        self.mic_placement = Some(placement);
+        let setup = mics::setup_placed(&scene, &placement);
+        if self.mic_moved {
+            self.body.set_listeners(setup.listeners, scene.holes);
+        }
+        self.mic_targets = setup.channels;
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -2135,6 +2214,8 @@ impl Instrument {
         self.body.set_shape(params::body_shape(&self.params));
         self.body.sub_block(step);
         self.update_rattles();
+        self.update_mics();
+        self.mics.sub_block(&self.mic_targets, SUB_BLOCK);
         let key = (
             creak::threshold(
                 self.params.get(params::STRAIN),
@@ -2186,8 +2267,8 @@ impl Instrument {
     }
 
     /// Renders `min(out_l.len(), out_r.len())` samples of every event
-    /// queued since the last call, in frame order. The mic is mono;
-    /// both channels get it.
+    /// queued since the last call, in frame order: mic 1 left and mic 2
+    /// right, or one mic on both (plan 9).
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let len = out_l.len().min(out_r.len());
         if self.asleep {
@@ -2219,11 +2300,11 @@ impl Instrument {
                 self.sub_block();
             }
             self.sub_phase = (self.sub_phase + 1) % SUB_BLOCK;
-            let y = self.tick();
-            block_peak = block_peak.max(y.abs());
+            let [l, r] = self.tick();
+            block_peak = block_peak.max(l.abs()).max(r.abs());
             self.clock += 1;
-            out_l[i] = y as f32;
-            out_r[i] = y as f32;
+            out_l[i] = l as f32;
+            out_r[i] = r as f32;
         }
         // Events past the block's end (a host bug) land at its end.
         while next < self.events.len() {
@@ -2234,6 +2315,7 @@ impl Instrument {
         self.engine.end_block();
         self.body.flush_denormals();
         self.background.flush_denormals();
+        self.mics.flush_denormals();
         // Impacts/s: this block's new strikes as a rate, averaged over ~1 s.
         let impacts: u32 = self.rattles.iter().map(|r| r.impacts()).sum();
         let fresh = impacts.wrapping_sub(self.impacts_seen) as f64;
@@ -2263,7 +2345,7 @@ impl Instrument {
         self.maybe_sleep(block_peak);
     }
 
-    fn tick(&mut self) -> f64 {
+    fn tick(&mut self) -> [f64; 2] {
         let step = self.engine.step();
         let onsets = self.engine.onsets();
         if onsets != 0 {
@@ -2310,22 +2392,33 @@ impl Instrument {
         } else {
             0.0
         };
-        let (radiated, clink) = self.body.tick_masked(
+        let mut out = self.body.tick_masked(
             bridge_force + into_body + thump + creak,
             &mut self.rattles,
             self.rattles_live,
         );
-        let body = BODY_TO_OUTPUT * (radiated + CLINK_LISTEN * clink);
-        // On Upright the holes decide how much of the direct and
-        // mechanics sound leaks out of the case (plan 7).
+        let body = out.radiated.map(|r| BODY_TO_OUTPUT * r);
+        for c in out.clinks.iter_mut() {
+            *c *= BODY_TO_OUTPUT * CLINK_LISTEN;
+        }
         let direct = self.direct_gain
-            * self.body.direct_leak()
             * FORCE_TO_OUTPUT
             * (bridge_force + MECHANICS_TO_MIC * (scrape + knock + hair));
+        // On Upright the holes decide how much of the direct and
+        // mechanics sound leaks out of the case (plan 7), to a mic
+        // outside it.
+        let heard = self.mics.tick(
+            body,
+            &out.clinks,
+            self.rattles_live,
+            direct,
+            self.body.direct_leak(),
+        );
         // Output follows its knob per sample (a gain, not a coefficient),
         // toward the target the sub-block set.
         self.gain += (self.gain_target - self.gain) / (SMOOTHING_S * self.sample_rate);
-        soft_ceiling(OUTPUT_CALIBRATION * self.gain * self.mic.tick(body, direct))
+        let g = OUTPUT_CALIBRATION * self.gain;
+        heard.map(|y| soft_ceiling(g * y))
     }
 
     /// The bows' hair noise this sample (plan 4.5): each bow on its
