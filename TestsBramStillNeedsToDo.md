@@ -122,6 +122,14 @@ Legend: `[ ]` to do, `[x]` done, `→` what to report back if it is off.
 - [ ] Undo in the editor window: one Ctrl+Z per drag, add, remove or
   setup click.
 
+### Grand body (master 32eafe7; the lid follows)
+- [ ] Shape Grand: the wing outline on the canvas, no holes; the cabinet
+  pane shows a hint where Holes / Hole size would be.
+- [ ] Grand vs Upright with a Hammer, C2 / C4 / C6 and a chord: the
+  Grand is fuller and deeper in the bass, less boxy; same loudness on A3.
+- [ ] Switch Shape while notes ring: no click.
+- [ ] Size / Material / Age on the Grand do what they do on the others.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
