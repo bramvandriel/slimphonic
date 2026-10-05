@@ -59,11 +59,33 @@ Legend: `[ ]` to do, `[x]` done, `→` what to report back if it is off.
 - [ ] The Eco/High pill is now called "Quality"; Budget knob gone; Global
   Workshop row shows only Key spread. → Name OK?
 
-### Review fixes and savings (in progress, not merged yet)
-- [ ] (Claude adds the ear tests here when the batch lands: creak that
-  stops after release, two-stage decay now audible on the output,
-  background sleeping sooner, fewer background resonances on High,
-  released notes stopping at -60 dB, residual FIR variant.)
+### Review fixes and savings (master, 2026-10-05)
+- [ ] Creak stops: Violin, Thickness 1.5 mm, Strain 1, v127 hammered chord,
+  release: the creak stops within ~1 s and the voice readout drops to 0
+  (before: it creaked for half a minute). Strain 0.5 on Upright (now very
+  creaky) and Rounded still feels right on loud notes? → threshold.
+- [ ] Two-stage decay: Quality High, Rounded, Strings 3, hammered A3 v100,
+  hold ~10 s: fast first drop, then a long soft "aftersound". Compare with
+  Quality Eco (no tail). Also a single Upright string.
+- [ ] Loudness Eco ↔ High: switch Quality on the Init pick and the hammer,
+  per Shape: about the same loudness.
+- [ ] Background sleeps: Background Wide, hammered chord, release: voice/CPU
+  readout idle within ~1 s, tail not audibly cut.
+- [ ] Rattles: 2-4 rattles with large gaps, play softly: no change in sound
+  (only CPU). Small gaps, loud: clinks as before.
+- [ ] Mic delay removed: a fast part against the click feels ~2 ms tighter,
+  nothing else changes.
+- [ ] Background High 6 → 3 resonances: Quality High, Background Wide,
+  pedal down, arpeggio: has the halo lost shimmer/sparkle? → bring back.
+- [ ] Notes retire at -60 dB: Init pick, slow single notes in silence,
+  headphones loud: tails cut short or a click as each note dies? Pedal
+  down, arpeggio, pedal up: pedal-up thump about the same.
+- [ ] Bow at the top: Bow grip 1, MIDI 108-120, High: stable, no whistle or
+  chatter.
+- [ ] Residual body filter: on the Upright pick its 21 ms table is slightly
+  audible (-48.8 dBA vs a longer one); judge whether it matters. Possible
+  CPU saving if you accept per-Shape settings: drop it on Violin (~83 ns)
+  and halve it on Rounded (~23 ns), both measured inaudible.
 
 ---
 
