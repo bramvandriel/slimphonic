@@ -359,6 +359,63 @@ pub(crate) fn factory_preset_dir(plugin_id: &str) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// Whether the Load dialog lists `path` for `plugin_id`: a preset file
+/// of that plugin, but not the bundled Factory `Init` (the Init button
+/// stands in for it). The arrows step through the same list.
+pub(crate) fn is_listed_preset(plugin_id: &str, path: &Path) -> bool {
+    let factory_init = factory_preset_dir(plugin_id)
+        .map(|dir| dir.join(format!("Init.{}", preset_extension(plugin_id))));
+    is_preset_file(plugin_id, path) && factory_init.as_deref() != Some(path)
+}
+
+/// The presets the Load dialog lists in `dir` (no subfolders), in its
+/// order: sorted by path, as `file_browser::draw_file_picker` sorts.
+pub(crate) fn listed_presets(plugin_id: &str, dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| !path.is_dir() && is_listed_preset(plugin_id, path))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+/// The folder the Load dialog opens on before it has been browsed: its
+/// first library, Factory when there is one, else User.
+pub(crate) fn default_load_dir(plugin_id: &str) -> PathBuf {
+    factory_preset_dir(plugin_id).unwrap_or_else(|| user_preset_dir(plugin_id))
+}
+
+/// The preset the bar's arrows load next in `list` (sorted, as
+/// `listed_presets` returns it): the one after `current` (`forward`) or
+/// before it, wrapping around at either end. With nothing loaded, forward
+/// is the first and back the last; a `current` no longer in the list
+/// (renamed, deleted) steps from where it would sort. `None` for an
+/// empty list.
+pub(crate) fn step_preset(
+    list: &[PathBuf],
+    current: Option<&Path>,
+    forward: bool,
+) -> Option<PathBuf> {
+    let n = list.len();
+    if n == 0 {
+        return None;
+    }
+    let index = match current.map(|c| list.binary_search_by(|p| p.as_path().cmp(c))) {
+        None if forward => 0,
+        None => n - 1,
+        Some(Ok(i)) if forward => (i + 1) % n,
+        Some(Ok(i)) => (i + n - 1) % n,
+        Some(Err(i)) if forward => i % n,
+        Some(Err(i)) => (i + n - 1) % n,
+    };
+    Some(list[index].clone())
+}
+
 /// The always-present "User" library every plugin's Save writes a
 /// preset into by default — a per-plugin subfolder under the platform's
 /// own Documents folder (never a hand-written `~/Documents` join —
@@ -556,6 +613,60 @@ mod tests {
             .unwrap_err()
             .contains("valid preset"));
         assert!(read_preset(&dir.join("missing.triadic"), "x").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn step_preset_walks_the_list_in_order_and_wraps() {
+        let list: Vec<PathBuf> = ["a.x", "b.x", "c.x"].iter().map(PathBuf::from).collect();
+        let at = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(step_preset(&list, Some(Path::new("a.x")), true), at("b.x"));
+        assert_eq!(step_preset(&list, Some(Path::new("b.x")), false), at("a.x"));
+        assert_eq!(
+            step_preset(&list, Some(Path::new("c.x")), true),
+            at("a.x"),
+            "wraps"
+        );
+        assert_eq!(
+            step_preset(&list, Some(Path::new("a.x")), false),
+            at("c.x"),
+            "wraps"
+        );
+    }
+
+    #[test]
+    fn step_preset_with_nothing_loaded_starts_at_an_end() {
+        let list: Vec<PathBuf> = ["a.x", "b.x"].iter().map(PathBuf::from).collect();
+        assert_eq!(step_preset(&list, None, true), Some(PathBuf::from("a.x")));
+        assert_eq!(step_preset(&list, None, false), Some(PathBuf::from("b.x")));
+        assert_eq!(step_preset(&[], None, true), None, "empty list");
+        assert_eq!(step_preset(&[], Some(Path::new("a.x")), false), None);
+    }
+
+    #[test]
+    fn step_preset_from_a_preset_no_longer_listed_steps_from_its_place() {
+        let list: Vec<PathBuf> = ["a.x", "c.x"].iter().map(PathBuf::from).collect();
+        let gone = Some(Path::new("b.x"));
+        assert_eq!(step_preset(&list, gone, true), Some(PathBuf::from("c.x")));
+        assert_eq!(step_preset(&list, gone, false), Some(PathBuf::from("a.x")));
+        let past_end = Some(Path::new("d.x"));
+        assert_eq!(
+            step_preset(&list, past_end, true),
+            Some(PathBuf::from("a.x"))
+        );
+    }
+
+    #[test]
+    fn listed_presets_are_this_plugins_files_sorted_without_folders() {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_preset_list_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Sub.triadic")).unwrap();
+        for name in ["b.triadic", "A.triadic", "c.luthier", "notes.txt"] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        let listed = listed_presets(crate::BUNDLED_TRIADIC_SYNTH_ID, &dir);
+        assert_eq!(listed, vec![dir.join("A.triadic"), dir.join("b.triadic")]);
+        assert!(listed_presets(crate::BUNDLED_TRIADIC_SYNTH_ID, &dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 

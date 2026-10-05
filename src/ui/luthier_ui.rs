@@ -2203,6 +2203,16 @@ mod tests {
             draw_panel(ui, &controls, None, 0, None, &mut shown, &mut selection);
         });
         assert!(crate::ui::preset_ui::shows_preset_bar(&texts), "{texts:?}");
+        let bar = crate::ui::panel_probe::probe_frame(|ui| {
+            apply_warm_visuals(ui);
+            let target = PresetTarget {
+                plugin_id: crate::BUNDLED_LUTHIER_ID,
+                controls: &controls,
+                host: None,
+            };
+            preset_bar(ui, &target, 0)
+        });
+        println!("preset bar: {:?}", bar.size());
         assert_eq!(
             crate::presets::preset_extension(crate::BUNDLED_LUTHIER_ID),
             "luthier"

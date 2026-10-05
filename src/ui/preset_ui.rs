@@ -170,6 +170,7 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
             });
         }
         draw_load_popup(ui, &load_resp, target, load_open_id, last_id);
+        step_buttons(ui, target, load_open_id, last_id);
 
         let save_resp = ui.button("Save");
         // egui's own platform-abstracted primary modifier: Cmd+S on Mac,
@@ -205,12 +206,123 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
             });
         }
         draw_save_popup(ui, &save_resp, target, save_open_id, draft_id, last_id);
+        // The loaded (or last saved) preset's name.
+        let name = ui
+            .memory(|m| m.data.get_temp::<LastPreset>(last_id))
+            .map(|l| l.name)
+            .unwrap_or_default();
+        if !name.is_empty() {
+            ui.label(egui::RichText::new(name).weak());
+        }
     })
     .response
     .rect
 }
 
-/// Which of `libraries` `path` lives under, by name -- for the Load
+/// The folder the arrows step through: the loaded preset's, else the
+/// one the Load dialog is (or would open) on.
+fn step_dir(ui: &egui::Ui, plugin_id: &str, load_open_id: egui::Id, last_id: egui::Id) -> PathBuf {
+    let last: Option<LastPreset> = ui.memory(|m| m.data.get_temp(last_id));
+    last.and_then(|l| l.source_dir)
+        .or_else(|| ui.memory(|m| m.data.get_temp::<PathBuf>(load_open_id.with("dir"))))
+        .unwrap_or_else(|| presets::default_load_dir(plugin_id))
+}
+
+/// The loaded preset's file, from `LastPreset`.
+fn current_preset_path(ui: &egui::Ui, plugin_id: &str, last_id: egui::Id) -> Option<PathBuf> {
+    let last: LastPreset = ui.memory(|m| m.data.get_temp(last_id))?;
+    let dir = last.source_dir?;
+    Some(dir.join(format!(
+        "{}.{}",
+        last.name,
+        presets::preset_extension(plugin_id)
+    )))
+}
+
+/// The id of the arrows' cached listing: (folder, its presets). Dropped
+/// whenever the Load dialog is open or a save lands, so the listing never
+/// runs per frame otherwise.
+fn step_list_id(last_id: egui::Id) -> egui::Id {
+    last_id.with("step_list")
+}
+
+/// The previous / next preset arrows. A
+/// step loads at once, like a pick in the Load dialog (one undo entry),
+/// through the same list the dialog shows (`presets::step_preset` for the
+/// order: wrapping, from either end with nothing loaded). Disabled with
+/// no presets in the folder.
+fn step_buttons(
+    ui: &mut egui::Ui,
+    target: &PresetTarget<'_>,
+    load_open_id: egui::Id,
+    last_id: egui::Id,
+) {
+    let plugin_id = target.plugin_id;
+    let dir = step_dir(ui, plugin_id, load_open_id, last_id);
+    let list_id = step_list_id(last_id);
+    let dialog_open: bool = ui
+        .memory(|m| m.data.get_temp(load_open_id))
+        .unwrap_or(false);
+    let cached: Option<(PathBuf, std::sync::Arc<Vec<PathBuf>>)> =
+        ui.memory(|m| m.data.get_temp(list_id));
+    let list = match cached {
+        Some((cached_dir, list)) if cached_dir == dir && !dialog_open => list,
+        _ => {
+            let list = std::sync::Arc::new(presets::listed_presets(plugin_id, &dir));
+            ui.memory_mut(|m| m.data.insert_temp(list_id, (dir.clone(), list.clone())));
+            list
+        }
+    };
+    let enabled = !list.is_empty();
+    let mut step = None;
+    if ui
+        .add_enabled(enabled, egui::Button::new(PREVIOUS_GLYPH))
+        .on_hover_text("Load the previous preset")
+        .clicked()
+    {
+        step = Some(false);
+    }
+    if ui
+        .add_enabled(enabled, egui::Button::new(NEXT_GLYPH))
+        .on_hover_text("Load the next preset")
+        .clicked()
+    {
+        step = Some(true);
+    }
+    if let Some(forward) = step {
+        step_and_load(ui, target, load_open_id, last_id, forward);
+    }
+}
+
+/// One arrow click: loads the previous or next preset. Lists the folder
+/// afresh (a click is rare), so a file added or removed since the cache
+/// was filled is stepped over correctly, and drops the cache.
+fn step_and_load(
+    ui: &egui::Ui,
+    target: &PresetTarget<'_>,
+    load_open_id: egui::Id,
+    last_id: egui::Id,
+    forward: bool,
+) -> bool {
+    let plugin_id = target.plugin_id;
+    let dir = step_dir(ui, plugin_id, load_open_id, last_id);
+    let list = presets::listed_presets(plugin_id, &dir);
+    let current = current_preset_path(ui, plugin_id, last_id);
+    let loaded = presets::step_preset(&list, current.as_deref(), forward)
+        .is_some_and(|path| load_preset_file(ui, &path, target, last_id));
+    ui.memory_mut(|m| {
+        m.data
+            .remove::<(PathBuf, std::sync::Arc<Vec<PathBuf>>)>(step_list_id(last_id))
+    });
+    loaded
+}
+
+/// The arrow buttons' glyphs (checked present in egui's bundled fonts by
+/// `step_glyphs_are_in_the_font`).
+const PREVIOUS_GLYPH: &str = "\u{23F4}";
+const NEXT_GLYPH: &str = "\u{23F5}";
+
+/// Which of `libraries` `path` lives under, by name/// Which of `libraries` `path` lives under, by name -- for the Load
 /// dialog's own details column, so a previewed preset's "Library" field
 /// reads the same name its own tab in the browser above uses.
 fn library_containing<'a>(libraries: &'a [(String, PathBuf)], path: &Path) -> Option<&'a str> {
@@ -279,10 +391,6 @@ pub(crate) fn draw_load_popup(
     // The bundled "Init" template is deliberately not offered here any
     // more -- reset to it via the dedicated Init button left of Load
     // instead ("I do not want people to Load the init state").
-    let factory_init_path = factory
-        .as_ref()
-        .map(|dir| dir.join(format!("Init.{}", presets::preset_extension(plugin_id))));
-
     let mut libraries: Vec<(String, PathBuf)> = Vec::new();
     if let Some(factory) = factory {
         libraries.push(("Factory".to_string(), factory));
@@ -294,12 +402,7 @@ pub(crate) fn draw_load_popup(
 
     let mut current_dir = ui
         .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(|| {
-            libraries
-                .first()
-                .map(|(_, path)| path.clone())
-                .unwrap_or_else(|| presets::user_preset_dir(plugin_id))
-        });
+        .unwrap_or_else(|| presets::default_load_dir(plugin_id));
     let mut selected: Option<PathBuf> = ui.memory(|m| m.data.get_temp(selected_id)).flatten();
     let selected_before = selected.clone();
     let mut add_lib_open: bool = ui
@@ -348,10 +451,7 @@ pub(crate) fn draw_load_popup(
                                         &mut current_dir,
                                         open_id.with("scroll"),
                                         &libraries,
-                                        |path| {
-                                            presets::is_preset_file(plugin_id, path)
-                                                && factory_init_path.as_deref() != Some(path)
-                                        },
+                                        |path| presets::is_listed_preset(plugin_id, path),
                                         "🎛",
                                         "No presets here.",
                                         true,
@@ -763,7 +863,11 @@ fn draw_save_popup(
                     category: draft.category.clone(),
                     comment: draft.comment.clone(),
                 };
-                ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(last_id, last);
+                    m.data
+                        .remove::<(PathBuf, std::sync::Arc<Vec<PathBuf>>)>(step_list_id(last_id));
+                });
                 close = true;
             }
             Err(e) => draft.error = Some(e),
@@ -800,10 +904,10 @@ pub(crate) fn painted_texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
     texts
 }
 
-/// Whether `texts` holds the bar's three buttons.
+/// Whether `texts` holds the bar's buttons, the arrows included.
 #[cfg(test)]
 pub(crate) fn shows_preset_bar(texts: &[String]) -> bool {
-    ["Init", "Load", "Save"]
+    ["Init", "Load", "Save", PREVIOUS_GLYPH, NEXT_GLYPH]
         .iter()
         .all(|label| texts.iter().any(|t| t == label))
 }
@@ -977,6 +1081,94 @@ mod tests {
         let status = host.status.take().expect("reported");
         assert!(status.contains("Couldn't load preset"), "{status}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn step_glyphs_are_in_the_font() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |_| {});
+        });
+        for glyph in [PREVIOUS_GLYPH, NEXT_GLYPH] {
+            let c = glyph.chars().next().unwrap();
+            assert!(
+                ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                "{glyph}"
+            );
+        }
+    }
+
+    /// The arrows walk the folder's presets in the Load dialog's order,
+    /// from the first with nothing loaded, wrapping at the end; each step
+    /// is one undo entry. An empty folder steps nowhere.
+    #[test]
+    fn the_arrows_load_the_next_preset_and_wrap() {
+        let (_app, handle, track) = track_with(
+            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+        );
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: &handle.plugin_id,
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let control = &handle.controls[0];
+        let at = |t: f32| control.min() + t * (control.max() - control.min());
+        let dir = temp_dir("arrows");
+        let ext = presets::preset_extension(&handle.plugin_id);
+        for (name, t) in [("B", 0.75), ("A", 0.25)] {
+            let preset = presets::PresetFile::new(
+                handle.plugin_id.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                [(control.name.clone(), at(t))].into_iter().collect(),
+            );
+            presets::save_preset(&dir.join(format!("{name}.{ext}")), &preset).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let open_id = egui::Id::new("arrows_probe");
+        let last_id = open_id.with("last");
+        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), dir.clone()));
+        let mut undo = ParamUndo::default();
+        undo.bind(target.controls);
+        let mut step = |forward: bool| {
+            let before = ParamUndo::snapshot(target.controls);
+            let mut loaded = false;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    loaded = step_and_load(ui, &target, open_id, last_id, forward);
+                });
+            });
+            undo.observe(&before, target.controls, GestureInput::default());
+            loaded
+        };
+        assert!(step(true));
+        assert_eq!(
+            control.value.get(),
+            at(0.25),
+            "nothing loaded: the first, A"
+        );
+        assert!(step(true));
+        assert_eq!(control.value.get(), at(0.75), "then B");
+        assert!(step(true));
+        assert_eq!(control.value.get(), at(0.25), "wraps to A");
+        assert!(step(false));
+        assert_eq!(control.value.get(), at(0.75), "back wraps to B");
+        assert!(undo.undo(target.controls, None));
+        assert_eq!(control.value.get(), at(0.25), "each step is one undo entry");
+
+        let empty = temp_dir("arrows_empty");
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), empty.clone()));
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!step_and_load(ui, &target, open_id, last_id, true));
+            });
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&empty).ok();
     }
 
     /// A Triadic preset has no state and needs none: its params load and
