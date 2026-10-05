@@ -44,13 +44,13 @@ fn v127_peak(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> f64 {
     20.0 * (l.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
 }
 
-/// Plan 27.10's headroom, revised (Bram 2026-10-04: "a little more
-/// headroom to avoid compression unless really necessary"): with
-/// `OUTPUT_HEADROOM_DB` every single v127 note stays under the output
-/// stage's -6 dBFS knee, so the soft ceiling never shapes one. The
-/// loudest cases of `diag_headroom_survey` (before the headroom: +8.1
-/// dBFS Eco Violin hammer at 17.5 cm on the wolf, A#4; +4.8 High Violin
-/// pick there; +2.7 Eco Rounded hammer at 17.5 cm, G3; +1.3 Eco Upright
+/// Plan 27.10's headroom, revised (Bram 2026-10-05: about 9 dB less
+/// overall, a quieter Violin only): with `OUTPUT_HEADROOM_DB`, and the
+/// Violin's `VIOLIN_LEVEL_DB`, every single v127 note stays under the
+/// output stage's -6 dBFS knee, so the soft ceiling never shapes one.
+/// The loudest cases of `diag_headroom_survey` (with neither: +8.1 dBFS
+/// Eco Violin hammer at 17.5 cm on the wolf, A#4; +4.8 High Violin pick
+/// there; +2.7 Eco Rounded hammer at 17.5 cm, G3; +1.3 Eco Upright
 /// finger, C8) are swept key by key around their worst note. The
 /// ceiling stays the last guard: the loudest 6-note v127 chord with the
 /// Output knob at its +12 dB top still peaks at or under -1 dBFS. The
@@ -221,6 +221,68 @@ fn every_exciter_is_as_loud_as_the_pick() {
                 "{name} {}: {:+.1} LU",
                 params::EXCITER_LABELS[e],
                 lufs - pick
+            );
+        }
+    }
+}
+
+/// Per Shape and tier: the Init A3 v100 (peak, loudness), the mean
+/// loudness of each exciter at v100 over six keys (G2 to E5), and the
+/// loudest v127 note at 17.5 cm (hammer, pick) over G4..C6, around the
+/// Violin's wolf. `cargo test --release --test loudness diag_shape --
+/// --ignored --nocapture`.
+#[test]
+#[ignore]
+fn diag_shape_levels() {
+    use params::{EXCITER, POSITION, SHAPE, TIER};
+    let pk = |x: &[f32]| 20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10();
+    for shape in 0..3 {
+        for tier in [0.0, 1.0] {
+            let render = |key: u8, vel: f64, set: &[(u32, f64)], secs: f64| {
+                let mut inst = Instrument::new();
+                inst.set_param_now(SHAPE, shape as f64);
+                inst.set_param_now(TIER, tier);
+                for &(id, v) in set {
+                    inst.set_param_now(id, v);
+                }
+                inst.activate(FS, 256);
+                inst.note_on(key, vel, 0);
+                let n = (secs * FS) as usize;
+                let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+                for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+                    inst.process(cl, cr);
+                }
+                l
+            };
+            let init = render(57, V100, &[], 1.0);
+            let keys = [43u8, 50, 57, 64, 69, 76];
+            let mut typical = [0.0; 4];
+            for (e, t) in typical.iter_mut().enumerate() {
+                let set = [(EXCITER, e as f64)];
+                let sum: f64 = keys
+                    .iter()
+                    .map(|&k| loudness(&render(k, V100, &set, 0.4)[..19_200]))
+                    .sum();
+                *t = sum / keys.len() as f64;
+            }
+            let worst = |set: &[(u32, f64)]| {
+                (67u8..=84)
+                    .map(|k| (k, pk(&render(k, 1.0, set, 0.4))))
+                    .fold((0, f64::MIN), |a, b| if b.1 > a.1 { b } else { a })
+            };
+            let (hk, hp) = worst(&[(EXCITER, 2.0), (POSITION + 4, 17.5)]);
+            let (ck, cp) = worst(&[(EXCITER, 0.0), (POSITION, 17.5)]);
+            println!(
+                "{:<7} tier {tier}: Init {:+5.1} dBFS {:5.1} LUFS | v100 LUFS pick {:5.1} \
+                 finger {:5.1} hammer {:5.1} bow {:5.1} | v127 hammer {hp:+5.1} @{hk} \
+                 pick {cp:+5.1} @{ck}",
+                params::SHAPE_LABELS[shape],
+                pk(&init),
+                loudness(&init[..19_200]),
+                typical[0],
+                typical[1],
+                typical[2],
+                typical[3],
             );
         }
     }

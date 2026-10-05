@@ -1268,9 +1268,9 @@ mod app_instrument_flow_tests {
                 .render_for_test(&mut block, 2, 48_000, 1.0, 1.0);
             peak = block.iter().fold(peak, |m, v| m.max(v.abs()));
         }
-        // The Init A3 at v100 peaks about -27 dBFS (the Luthier's output
-        // headroom, `physmod_core::instrument::OUTPUT_HEADROOM_DB`).
-        assert!(peak > 0.02, "the Init patch plays: peak {peak}");
+        // The Init A3 at v100 peaks about -21 dBFS (0.09; the Luthier's
+        // output headroom, `physmod_core::instrument::OUTPUT_HEADROOM_DB`).
+        assert!(peak > 0.05, "the Init patch plays: peak {peak}");
         let readout = app.tracks[idx]
             .track
             .luthier_readouts()

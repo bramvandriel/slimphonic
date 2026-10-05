@@ -67,6 +67,17 @@ const LEAK_AREA_RANGE_M2: (f64, f64) = (PI * 0.005 * 0.005, 6.0 * PI * 0.06 * 0.
 /// violin radiates weakly below its A0 at ~266 Hz, under A3's 220 Hz).
 const UPRIGHT_TRIM_DB: f64 = -1.0;
 const VIOLIN_TRIM_DB: f64 = 6.0;
+/// The Violin's level against the other templates, on top of its Init
+/// trim (Bram 2026-10-05: a quieter Violin only). Its B1- corpus mode at
+/// 462 Hz (Q 30) makes a wolf on A#4: a v127 hammer at 17.5 cm there
+/// peaked 5.4 dB over the other templates' loudest single note, and this
+/// keeps it under the output stage's knee (`tests/loudness.rs`,
+/// `single_v127_notes_stay_under_the_knee`). A plain gain on the body,
+/// which carries all of the Violin's output but the top octave's direct
+/// sound, so not a peak-only trim: the Init A3 at v100 sits 6 dB under
+/// the Init level (2.6 LU under Rounded's), a v100 pick or bow over
+/// G2..E5 within about 1 LU of the other templates' (2-4 LU over before).
+pub const VIOLIN_LEVEL_DB: f64 = -6.0;
 /// A template switch crossfades over this long (s).
 const TEMPLATE_FADE_S: f64 = 0.05;
 /// Material's HF shelf corner (plan 7), Hz; kept under 0.4 f_s.
@@ -142,7 +153,8 @@ pub struct TemplateSpec {
     pub bridge: (f64, f64),
     pub air: Option<AirCalibration>,
     /// Output trim (dB) that puts the Init A3 at v100 at the same level
-    /// on every template (`tests/cabinet.rs`).
+    /// on every template (`tests/cabinet.rs`), less the Violin's
+    /// `VIOLIN_LEVEL_DB`.
     pub trim_db: f64,
 }
 
@@ -355,7 +367,7 @@ fn violin() -> TemplateSpec {
             holes: 2,
             diameter_m: 0.055,
         }),
-        VIOLIN_TRIM_DB,
+        VIOLIN_TRIM_DB + VIOLIN_LEVEL_DB,
     )
 }
 

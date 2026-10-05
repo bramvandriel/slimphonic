@@ -266,16 +266,17 @@ const FORCE_TO_OUTPUT: f64 = 1.75;
 const OUTPUT_CALIBRATION: f64 = 0.0666;
 /// Headroom (dB) under the output stage's knee, so the soft ceiling is a
 /// rarely touched safety net and not part of the normal sound (Bram
-/// 2026-10-04: "a little more headroom to avoid compression unless
-/// really necessary"). The loudest single v127 note on any tier, Shape,
-/// exciter and position reached +8.1 dBFS before it (Eco Violin hammer
-/// at 17.5 cm on the Violin's wolf, A#4; `tests/loudness.rs`'s
-/// `diag_headroom_survey`), so this puts every single note at least
-/// 0.9 dB under the -6 dBFS knee and the Init A3 at v100 at -12 + this
-/// dBFS. Only loud chords still reach the ceiling.
-pub const OUTPUT_HEADROOM_DB: f64 = -15.0;
+/// 2026-10-05: about 9 dB less overall, a quieter Violin only). The
+/// loudest single v127 note on any tier, Shape, exciter and position
+/// but the Violin's reached +2.7 dBFS before it (Eco Rounded hammer at
+/// 17.5 cm, G3; `tests/loudness.rs`'s `diag_headroom_survey`), so this
+/// puts every such note at least 0.3 dB under the -6 dBFS knee; the
+/// Violin's wolf (+8.1) takes `body::VIOLIN_LEVEL_DB` too. The Init A3
+/// at v100 sits at -12 + this dBFS. Only loud chords reach the ceiling.
+pub const OUTPUT_HEADROOM_DB: f64 = -9.0;
 /// The Init patch's A3 at v100, peak dBFS (plan 18's -12, less the
-/// headroom); the level tests hold every exciter and Shape to it.
+/// headroom); the level tests hold every exciter and Shape to it (the
+/// Violin less its `body::VIOLIN_LEVEL_DB`).
 pub const INIT_PEAK_DBFS: f64 = -12.0 + OUTPUT_HEADROOM_DB;
 
 /// The *Exciter* pill: what plays the string.

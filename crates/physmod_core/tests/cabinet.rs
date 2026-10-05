@@ -6,6 +6,7 @@
 
 mod common;
 
+use physmod_core::body::VIOLIN_LEVEL_DB;
 use physmod_core::bridge::Template;
 use physmod_core::instrument::{Instrument, INIT_PEAK_DBFS};
 use physmod_core::params;
@@ -34,7 +35,8 @@ fn shaped(shape: f64, exciter: f64) -> Instrument {
 }
 
 /// Each Shape's per-template trim puts the Init A3 (pick, v100) at the
-/// Init level (`INIT_PEAK_DBFS`) within 1.5 dB (plan 18), on both tiers.
+/// Init level (`INIT_PEAK_DBFS`) within 1.5 dB (plan 18), on both tiers;
+/// the Violin's sits `VIOLIN_LEVEL_DB` under it.
 #[test]
 fn every_shape_plays_the_init_note_at_the_init_level() {
     for tier in [0.0, 1.0] {
@@ -49,7 +51,11 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
                 "{} tier {tier}: A3 v100 peak {peak:.1} dBFS, loudness {lufs:.1} LUFS",
                 params::SHAPE_LABELS[shape]
             );
-            assert!((peak - INIT_PEAK_DBFS).abs() <= 1.5, "{shape}: {peak}");
+            let level = if shape == 2 { VIOLIN_LEVEL_DB } else { 0.0 };
+            assert!(
+                (peak - INIT_PEAK_DBFS - level).abs() <= 1.5,
+                "{shape}: {peak}"
+            );
         }
     }
 }
