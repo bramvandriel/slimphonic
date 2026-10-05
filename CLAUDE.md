@@ -1253,9 +1253,15 @@ Letters are chronological. **Done** (`plans/done/`):
   ruler, an inspector following the canvas's selection, the panel laid
   out wide (980 x 532 pt, 1167 x 729 with Workshop), and four mic
   setups. Every position is a param (no canvas extension, no layout
-  mailbox). Open: factory presets (Bram's phase), MPE (phase 7), a
-  symmetric pair's width (near mono today: each mode is heard at one
-  antinode; a multipole radiation model is the proposed next step).
+  mailbox). A fourth Shape, Grand (a concert grand's ribbed board from
+  49 Hz, no air mode, the wing outline on the canvas), carries the lid
+  as a body property: `body::radiation_toward` gives the mic stage a
+  level and a high shelf toward each point (open side brighter, the
+  spine side shaded, closed darker all round), so a pair either side
+  of an open Grand differs ~11 dB at 1-4 kHz. Open: factory presets
+  (Bram's phase), MPE (phase 7), a symmetric pair's width on the other
+  Shapes (near mono today: each mode is heard at one antinode; a
+  multipole radiation model is the proposed next step).
 
 - **20260927. JACK and recording robustness** — steps 1, 2 and the
   fallback's S1+S2 built. An audit

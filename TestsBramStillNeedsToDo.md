@@ -122,13 +122,25 @@ Legend: `[ ]` to do, `[x]` done, `→` what to report back if it is off.
 - [ ] Undo in the editor window: one Ctrl+Z per drag, add, remove or
   setup click.
 
-### Grand body (master 32eafe7; the lid follows)
-- [ ] Shape Grand: the wing outline on the canvas, no holes; the cabinet
-  pane shows a hint where Holes / Hole size would be.
-- [ ] Grand vs Upright with a Hammer, C2 / C4 / C6 and a chord: the
-  Grand is fuller and deeper in the bass, less boxy; same loudness on A3.
-- [ ] Switch Shape while notes ring: no click.
-- [ ] Size / Material / Age on the Grand do what they do on the others.
+### Grand body and its lid (master, 2026-10-05)
+- [ ] Shape Grand: the canvas draws a grand's wing (keyboard edge at the
+  bottom, straight spine on the left, bentside curving in, round tail),
+  no holes; the inspector shows Lid instead of Hole size and a hint
+  instead of the Holes pills. Rounded / Upright / Violin unchanged.
+- [ ] Hammer, Strings 2-3, C2..C6 and a loud v110 chord: a full, deep
+  board (49 Hz first mode), not boomy or boxy; the bass less "clangy"
+  than the Upright; level like the other Shapes.
+- [ ] Lid Full stick / Half stick / Closed while a chord rings: no
+  clicks; Closed darker and a little quieter everywhere.
+- [ ] Mics on both sides (one at +60..+110, the bentside, one at -90,
+  the spine): lid open, the bentside mic clearly brighter, the spine
+  one shaded; lid closed, the two nearly alike. The canvas's dashed lid
+  outline narrows toward the bentside as it opens; "lid open" /
+  "lid closed" label.
+- [ ] Size and Material on the Grand: Size up lowers the board, Material
+  corners voice it like on the other Shapes; Age darkens/shortens it.
+- [ ] Switch Shape to and from Grand under a held note: crossfades, no
+  click. Listening WAVs: `target/live/grand/`.
 
 ## Recording (fallback path, no JACK)
 
