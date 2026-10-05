@@ -1,0 +1,701 @@
+//! The preset bar every bundled instrument panel with presets draws at
+//! its top (Init / Load / Save) and its two dialogs: one implementation,
+//! so a fix reaches every synth at once. Panels hand it a `PresetTarget`
+//! (plugin id and controls); the file format lives in `presets.rs`.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+
+use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
+use super::widgets::dialog_popup_with;
+use crate::{effects, parameters, presets, settings};
+
+/// What the preset bar reads and writes: one plugin instance's id and
+/// controls.
+pub(crate) struct PresetTarget<'a> {
+    pub(crate) plugin_id: &'a str,
+    pub(crate) controls: &'a [effects::EffectControl],
+}
+
+// Preset load/save: `plans/20260922.PresetManagement.md` (gitignored
+// local plan notes, not in this tree). A menu bar above the plugin
+// content, matching Drum Kit's own "buttons first, content below"
+// convention (`drumkit_ui.rs::draw_panel`) rather than a separate
+// `TopBottomPanel` -- Init/Load/Save are just the first row drawn.
+
+/// Info about the preset last loaded or saved this session, so the Save
+/// shortcut pre-fills the dialog with it instead of opening blank, and
+/// so Save knows whether to target the Factory folder directly (see
+/// `presets::save_target_dir`). Never persisted to the project file:
+/// reloading a project only needs the current param values (already
+/// saved in full), not which preset it started from.
+#[derive(Clone, Default)]
+struct LastPreset {
+    /// The exact directory this preset was loaded from or last saved
+    /// to -- `None` until something's happened this session.
+    source_dir: Option<PathBuf>,
+    name: String,
+    author: String,
+    category: String,
+    comment: String,
+}
+
+/// The Save dialog's own in-progress field values, kept in `ui.memory`
+/// between frames while the popup is open. No library/folder fields any
+/// more (removed on request, "it is confusing") -- `target_dir` is
+/// resolved once, when Save is opened (`presets::save_target_dir`), and
+/// shown as a plain caption rather than something to choose.
+#[derive(Clone, Default)]
+struct SaveDraft {
+    target_dir: PathBuf,
+    name: String,
+    author: String,
+    category: String,
+    comment: String,
+    error: Option<String>,
+    /// `Some(path)` once Save has found a same-name preset already
+    /// there (case-insensitively) and is waiting for Overwrite/Cancel;
+    /// `path` is the *actual* on-disk file, which may differ in case
+    /// from what was typed -- confirming overwrites that exact file,
+    /// never creates a second, differently-cased one next to it (ext4
+    /// is case-sensitive; NTFS/APFS aren't, so this can't be skipped
+    /// just because Linux alone would tolerate it).
+    confirm_overwrite: Option<PathBuf>,
+}
+
+/// Resets every control to the plugin's own declared default
+/// (`EffectControl::default`, the same value a knob's own double-click
+/// reset already uses) -- left of Load, replacing "browse to the
+/// bundled Init preset and load it" ("I do not want people to Load the
+/// init state of our Synth"). Reads straight off each control rather
+/// than applying the bundled `Init.<ext>` file, so it works identically
+/// even if that file were ever missing from a checkout; `Init.<ext>`'s
+/// own content is written to match these same defaults, but is no
+/// longer the mechanism this button uses.
+fn reset_to_init(controls: &[effects::EffectControl]) {
+    for control in controls {
+        parameters::apply_user_edit(control, control.default());
+    }
+}
+
+/// The Init/Load/Save bar itself. Returns the row's own rect so the
+/// panel can add its height back into its total measured size (it's
+/// drawn outside the `ScrollArea` whose own `content_size` that
+/// measurement otherwise relies on).
+pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usize) -> egui::Rect {
+    let plugin_id = target.plugin_id;
+    // A plain `ui.memory().data` boolean, not `egui::Memory`'s own
+    // single-slot `open_popup`/`is_popup_open`/`close_popup` -- see
+    // `widgets::dialog_popup_with`'s own doc comment for why: a
+    // `ComboBox` opened inside a dialog built on that single slot (the
+    // Save dialog's own Category dropdown) steals it and closes the
+    // whole dialog, reported live.
+    let load_open_id = egui::Id::new((salt, "preset_load_open"));
+    let save_open_id = egui::Id::new((salt, "preset_save_open"));
+    let draft_id = egui::Id::new((salt, "preset_save_draft"));
+    let last_id = egui::Id::new((salt, "preset_last"));
+
+    ui.horizontal(|ui| {
+        if ui
+            .button("Init")
+            .on_hover_text("Reset every parameter to its default")
+            .clicked()
+        {
+            reset_to_init(target.controls);
+        }
+
+        let load_resp = ui.button("Load");
+        if load_resp.clicked() {
+            // Opens with nothing selected: selecting loads, so a stale
+            // selection would make re-clicking that same preset (after
+            // tweaking knobs) a no-op.
+            ui.memory_mut(|m| {
+                m.data.insert_temp(load_open_id, true);
+                m.data
+                    .insert_temp::<Option<PathBuf>>(load_open_id.with("selected"), None);
+            });
+        }
+        draw_load_popup(ui, &load_resp, target, load_open_id, last_id);
+
+        let save_resp = ui.button("Save");
+        // egui's own platform-abstracted primary modifier: Cmd+S on Mac,
+        // Ctrl+S on Windows/Linux, no hand-rolled per-OS branching.
+        // Scoped to this viewport automatically -- `ui.input_mut` here
+        // only ever sees this plugin editor's own separate OS window's
+        // key events, never the main window's.
+        let shortcut = ui.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::S,
+            ))
+        });
+        if save_resp.clicked() || shortcut {
+            let last: LastPreset = ui.memory(|m| m.data.get_temp(last_id)).unwrap_or_default();
+            let author = if last.author.is_empty() {
+                settings::load_default_preset_author().unwrap_or_default()
+            } else {
+                last.author.clone()
+            };
+            let draft = SaveDraft {
+                target_dir: presets::save_target_dir(plugin_id, last.source_dir.as_deref()),
+                name: last.name.clone(),
+                author,
+                category: last.category.clone(),
+                comment: last.comment.clone(),
+                error: None,
+                confirm_overwrite: None,
+            };
+            ui.memory_mut(|m| {
+                m.data.insert_temp(draft_id, draft);
+                m.data.insert_temp(save_open_id, true);
+            });
+        }
+        draw_save_popup(ui, &save_resp, target, save_open_id, draft_id, last_id);
+    })
+    .response
+    .rect
+}
+
+/// Which of `libraries` `path` lives under, by name -- for the Load
+/// dialog's own details column, so a previewed preset's "Library" field
+/// reads the same name its own tab in the browser above uses.
+fn library_containing<'a>(libraries: &'a [(String, PathBuf)], path: &Path) -> Option<&'a str> {
+    libraries
+        .iter()
+        .find(|(_, root)| path.starts_with(root))
+        .map(|(name, _)| name.as_str())
+}
+
+/// The details column's own "label: value" row, blank fields shown as
+/// an em dash rather than an empty gap.
+fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).weak());
+        ui.label(if value.is_empty() { "—" } else { value });
+    });
+}
+
+/// The Load popup: Factory (when it exists), the always-present User
+/// folder, and every configured library, browsed with the same `draw_
+/// file_picker` Drum Kit's own sample browsers use, in a left column;
+/// a right column shows the selected preset's own Library/Name/
+/// Category/Author/Comment. Selecting a preset (a click, or Up/Down via
+/// `draw_file_picker`'s `pick_on_double_click` mode) loads it at once,
+/// overwriting the current sound, so the list can be auditioned while
+/// holding notes; a double click loads it and closes the dialog. There
+/// is no revert: Escape or a click outside just closes. Records the
+/// applied preset as `LastPreset`. Ends with its own "+ Add
+/// library…" flow, matching the Sample browser's own "Add sample
+/// libraries" button at the bottom of its picker -- moved here from
+/// Save, which no longer has any library concept left to add to (Load
+/// is the one place library membership still matters, since it's still
+/// the multi-library browser).
+const LOAD_LEFT_COLUMN_WIDTH: f32 = 240.0;
+const LOAD_RIGHT_COLUMN_WIDTH: f32 = 200.0;
+/// A floor for the preset list (it once shrank to a sliver), sized so the
+/// whole dialog fits inside the synth window: 400px made it 442px tall
+/// against a 358px panel; 267px cuts it by 30% to ~309px (about 13 rows
+/// before scrolling). Guarded by `load_dialog_fits_within_the_synth_panel`.
+const LOAD_PRESET_LIST_MIN_HEIGHT: f32 = 267.0;
+
+pub(crate) fn draw_load_popup(
+    ui: &mut egui::Ui,
+    anchor: &egui::Response,
+    target: &PresetTarget<'_>,
+    open_id: egui::Id,
+    last_id: egui::Id,
+) {
+    let plugin_id = target.plugin_id;
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+
+    let dir_id = open_id.with("dir");
+    let selected_id = open_id.with("selected");
+    let add_lib_open_id = open_id.with("add_lib_open");
+    // `true` while showing the folder browser itself; `false` once a
+    // folder's been picked and only the name is left to confirm.
+    let add_lib_browsing_id = open_id.with("add_lib_browsing");
+    let add_lib_dir_id = open_id.with("add_lib_dir");
+    let add_lib_name_id = open_id.with("add_lib_name");
+    let add_lib_new_folder_name_id = open_id.with("add_lib_new_folder_name");
+
+    let factory = presets::factory_preset_dir(plugin_id);
+    // The bundled "Init" template is deliberately not offered here any
+    // more -- reset to it via the dedicated Init button left of Load
+    // instead ("I do not want people to Load the init state").
+    let factory_init_path = factory
+        .as_ref()
+        .map(|dir| dir.join(format!("Init.{}", presets::preset_extension(plugin_id))));
+
+    let mut libraries: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(factory) = factory {
+        libraries.push(("Factory".to_string(), factory));
+    }
+    libraries.push(("User".to_string(), presets::user_preset_dir(plugin_id)));
+    for lib in settings::load_preset_libraries(plugin_id) {
+        libraries.push((lib.name, lib.path));
+    }
+
+    let mut current_dir = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+        .unwrap_or_else(|| {
+            libraries
+                .first()
+                .map(|(_, path)| path.clone())
+                .unwrap_or_else(|| presets::user_preset_dir(plugin_id))
+        });
+    let mut selected: Option<PathBuf> = ui.memory(|m| m.data.get_temp(selected_id)).flatten();
+    let selected_before = selected.clone();
+    let mut add_lib_open: bool = ui
+        .memory(|m| m.data.get_temp(add_lib_open_id))
+        .unwrap_or(false);
+    let mut add_lib_browsing: bool = ui
+        .memory(|m| m.data.get_temp(add_lib_browsing_id))
+        .unwrap_or(true);
+    let mut add_lib_dir: PathBuf = ui
+        .memory(|m| m.data.get_temp::<PathBuf>(add_lib_dir_id))
+        .unwrap_or_else(|| current_dir.clone());
+    let mut add_lib_name: String = ui
+        .memory(|m| m.data.get_temp(add_lib_name_id))
+        .unwrap_or_default();
+    let mut add_lib_new_folder_name: String = ui
+        .memory(|m| m.data.get_temp(add_lib_new_folder_name_id))
+        .unwrap_or_default();
+    let mut new_library: Option<settings::PresetLibraryEntry> = None;
+
+    let dialog_width = LOAD_LEFT_COLUMN_WIDTH + LOAD_RIGHT_COLUMN_WIDTH + 24.0;
+    let result = dialog_popup_with(
+        ui,
+        open_id.with("area"),
+        &mut open,
+        anchor,
+        dialog_width,
+        |ui| {
+            ui.horizontal(|ui| {
+                let picked = ui
+                    .vertical(|ui| {
+                        ui.set_width(LOAD_LEFT_COLUMN_WIDTH);
+                        // Reserves a floor for the preset list
+                        // itself, regardless of whatever else (the
+                        // library tabs, the Add-library flow below) sits
+                        // in this same column -- it had shrunk to a
+                        // sliver once that flow grew (reported live).
+                        // `draw_file_picker`'s own `ScrollArea` has no
+                        // height of its own; without a floor here it just
+                        // took whatever was left over.
+                        let picked = ui
+                            .allocate_ui(
+                                egui::vec2(LOAD_LEFT_COLUMN_WIDTH, LOAD_PRESET_LIST_MIN_HEIGHT),
+                                |ui| {
+                                    draw_file_picker(
+                                        ui,
+                                        &mut current_dir,
+                                        open_id.with("scroll"),
+                                        &libraries,
+                                        |path| {
+                                            presets::is_preset_file(plugin_id, path)
+                                                && factory_init_path.as_deref() != Some(path)
+                                        },
+                                        "🎛",
+                                        "No presets here.",
+                                        true,
+                                        true,
+                                        &mut selected,
+                                    )
+                                },
+                            )
+                            .inner;
+                        ui.separator();
+                        // The exact same folder-browser widget the
+                        // Samples browser's own "Manage sample
+                        // libraries" -> "+ Add Library…" flow uses
+                        // (`draw_folder_browser`, factored out of that
+                        // dialog for this) instead of a bare typed-path
+                        // text field -- requested live ("re-use that
+                        // library browser"). Two steps: browse to a
+                        // folder, then confirm/edit its name (preset
+                        // libraries keep the editable name the old
+                        // flow already had; the Samples browser's own
+                        // version skips this step and just uses the
+                        // folder's own name, since it has no separate
+                        // per-library display name).
+                        if add_lib_open {
+                            ui.group(|ui| {
+                                if add_lib_browsing {
+                                    match draw_folder_browser(
+                                        ui,
+                                        &add_lib_dir,
+                                        open_id.with("add_lib_browse_scroll"),
+                                        &mut add_lib_new_folder_name,
+                                        |_| None,
+                                        |_| false,
+                                        None,
+                                        "Use This Folder",
+                                        true,
+                                    ) {
+                                        FolderPick::None => {}
+                                        FolderPick::Select(_) => {}
+                                        FolderPick::BrowseInto(d) => add_lib_dir = d,
+                                        FolderPick::Confirmed(d) => {
+                                            if add_lib_name.trim().is_empty() {
+                                                add_lib_name = d
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_default();
+                                            }
+                                            add_lib_dir = d;
+                                            add_lib_browsing = false;
+                                        }
+                                        FolderPick::Cancel => {
+                                            add_lib_open = false;
+                                            add_lib_name.clear();
+                                        }
+                                    }
+                                } else {
+                                    ui.label(format!("Adding: {}", add_lib_dir.display()));
+                                    ui.horizontal(|ui| {
+                                        ui.label("Name");
+                                        ui.text_edit_singleline(&mut add_lib_name);
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !add_lib_name.trim().is_empty(),
+                                                egui::Button::new("Add"),
+                                            )
+                                            .clicked()
+                                        {
+                                            new_library = Some(settings::PresetLibraryEntry {
+                                                name: add_lib_name.trim().to_string(),
+                                                path: add_lib_dir.clone(),
+                                            });
+                                            add_lib_open = false;
+                                            add_lib_name.clear();
+                                        }
+                                        if ui.button("Change folder…").clicked() {
+                                            add_lib_browsing = true;
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            add_lib_open = false;
+                                            add_lib_name.clear();
+                                        }
+                                    });
+                                }
+                            });
+                        } else if ui.button("+ Add library…").clicked() {
+                            add_lib_open = true;
+                            add_lib_browsing = true;
+                            add_lib_dir = current_dir.clone();
+                        }
+                        picked
+                    })
+                    .inner;
+
+                ui.separator();
+
+                ui.vertical(|ui| {
+                    ui.set_width(LOAD_RIGHT_COLUMN_WIDTH);
+                    ui.strong("Details");
+                    match &selected {
+                        None => {
+                            ui.weak("Select a preset to see its details.");
+                        }
+                        Some(path) => {
+                            let name = path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let library = library_containing(&libraries, path).unwrap_or("—");
+                            detail_row(ui, "Library", library);
+                            detail_row(ui, "Name", &name);
+                            match presets::load_preset(path, plugin_id) {
+                                Some(preset) => {
+                                    detail_row(ui, "Category", &preset.category);
+                                    detail_row(ui, "Author", &preset.author);
+                                    ui.label(egui::RichText::new("Comment").weak());
+                                    ui.label(if preset.comment.is_empty() {
+                                        "—"
+                                    } else {
+                                        &preset.comment
+                                    });
+                                }
+                                None => {
+                                    ui.colored_label(
+                                        ui.visuals().error_fg_color,
+                                        "Couldn't read this preset.",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+
+                picked
+            })
+            .inner
+        },
+    );
+
+    ui.memory_mut(|m| {
+        m.data.insert_temp(dir_id, current_dir.clone());
+        m.data.insert_temp(add_lib_browsing_id, add_lib_browsing);
+        m.data.insert_temp(add_lib_dir_id, add_lib_dir.clone());
+        m.data.insert_temp(selected_id, selected.clone());
+        m.data.insert_temp(add_lib_open_id, add_lib_open);
+        m.data.insert_temp(add_lib_name_id, add_lib_name);
+        m.data
+            .insert_temp(add_lib_new_folder_name_id, add_lib_new_folder_name);
+    });
+
+    if let Some(new_lib) = new_library {
+        let mut libs = settings::load_preset_libraries(plugin_id);
+        libs.push(new_lib);
+        let _ = settings::save_preset_libraries(plugin_id, &libs);
+    }
+
+    // Selecting a preset (click or Up/Down) loads it, so browsing is
+    // auditioning; a double click loads it and closes the dialog.
+    if selected != selected_before {
+        if let Some(path) = &selected {
+            load_preset_file(ui, path, target, last_id);
+        }
+    }
+    if let Some(Some(picked_path)) = result {
+        if load_preset_file(ui, &picked_path, target, last_id) {
+            open = false;
+        }
+    }
+
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+}
+
+/// Applies the preset at `path` to the synth's controls (plain atomic
+/// writes the audio thread picks up, nothing locked) and records it as
+/// `LastPreset`. `false` if the file couldn't be read as this plugin's
+/// preset.
+fn load_preset_file(
+    ui: &egui::Ui,
+    path: &Path,
+    target: &PresetTarget<'_>,
+    last_id: egui::Id,
+) -> bool {
+    let Some(preset) = presets::load_preset(path, target.plugin_id) else {
+        return false;
+    };
+    presets::apply_preset(&preset, target.controls);
+    let last = LastPreset {
+        source_dir: path.parent().map(|p| p.to_path_buf()),
+        name: path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        author: preset.author,
+        category: preset.category,
+        comment: preset.comment,
+    };
+    ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+    true
+}
+
+/// `Ok(None)`: the name is valid and nothing collides in `draft.target_
+/// dir`, safe to save directly. `Ok(Some(path))`: a same-name preset
+/// already exists there (case-insensitively, section 5/9 of the plan),
+/// a confirm is needed before overwriting it. `Err`: the name itself is
+/// invalid.
+fn validate_and_check_save(draft: &SaveDraft, plugin_id: &str) -> Result<Option<PathBuf>, String> {
+    presets::validate_preset_name(&draft.name)?;
+    if !draft.target_dir.is_dir() {
+        // Doesn't exist yet -- `save_preset` creates it, so there's
+        // nothing it could already collide with.
+        return Ok(None);
+    }
+    Ok(presets::find_existing_preset_case_insensitive(
+        plugin_id,
+        &draft.target_dir,
+        draft.name.trim(),
+    ))
+}
+
+/// Actually writes the preset: to `draft.confirm_overwrite`'s exact
+/// path if a collision was already found and confirmed (so an
+/// overwrite lands on the real, possibly differently-cased, existing
+/// file rather than creating a second one beside it), else `draft.
+/// target_dir` joined with the typed name.
+fn perform_save(
+    draft: &SaveDraft,
+    plugin_id: &str,
+    controls: &[effects::EffectControl],
+) -> Result<(), String> {
+    let path = match &draft.confirm_overwrite {
+        Some(existing) => existing.clone(),
+        None => draft.target_dir.join(format!(
+            "{}.{}",
+            draft.name.trim(),
+            presets::preset_extension(plugin_id)
+        )),
+    };
+    let preset = presets::PresetFile::new(
+        plugin_id.to_string(),
+        draft.author.trim().to_string(),
+        draft.category.clone(),
+        draft.comment.trim().to_string(),
+        presets::capture_params(controls),
+    );
+    presets::save_preset(&path, &preset)
+}
+
+/// The Save dialog: Name, Author (pre-filled from the remembered
+/// default), Category (the fixed list) and Comment -- no library or
+/// folder fields any more ("Let's ... Remove all the library
+/// functionality for now from the Save menu; it is confusing"). `draft.
+/// target_dir` (resolved once, when Save is opened -- see `preset_bar`)
+/// decides where this lands, shown as a plain caption rather than
+/// something to choose. Validates the name and checks for a case-
+/// insensitive collision before ever confirming an overwrite.
+fn draw_save_popup(
+    ui: &mut egui::Ui,
+    anchor: &egui::Response,
+    target: &PresetTarget<'_>,
+    open_id: egui::Id,
+    draft_id: egui::Id,
+    last_id: egui::Id,
+) {
+    let plugin_id = target.plugin_id;
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+    let mut draft: SaveDraft = ui.memory(|m| m.data.get_temp(draft_id)).unwrap_or_default();
+
+    let mut close = false;
+    let mut do_save = false;
+
+    dialog_popup_with(ui, open_id.with("area"), &mut open, anchor, 260.0, |ui| {
+        ui.strong("Save preset");
+        ui.weak(format!("Saving to: {}", draft.target_dir.display()));
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.text_edit_singleline(&mut draft.name);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Author");
+            ui.text_edit_singleline(&mut draft.author);
+        });
+        // Not `egui::ComboBox` (its own dropdown popup hardcodes `egui::
+        // Order::Foreground`, with no public override -- confirmed by
+        // reading egui's own source): once `dialog_popup_with` moved to
+        // `Order::Tooltip` (to win against the Mixer's cable painter,
+        // itself `Order::Foreground`), a *nested* ComboBox popup landed
+        // *underneath* this dialog's own surface instead of above it,
+        // so a click meant for a category option fell through to
+        // whatever was actually on top -- unusable, and read as "the
+        // whole dialog closes" (reported live). Same fix as the Root
+        // note/Scale picker's own list, which hit the identical
+        // problem: an inline `selectable_label` row, no nested popup at
+        // all, so there is no second surface to misorder.
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Category:");
+            for cat in presets::PRESET_CATEGORIES {
+                if ui.selectable_label(draft.category == cat, cat).clicked() {
+                    draft.category = cat.to_string();
+                }
+            }
+        });
+        ui.label("Comment");
+        ui.text_edit_multiline(&mut draft.comment);
+
+        if let Some(err) = &draft.error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+
+        if let Some(existing) = draft.confirm_overwrite.clone() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "\"{}\" already exists.",
+                    existing.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Overwrite").clicked() {
+                    do_save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    draft.confirm_overwrite = None;
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    draft.error = None;
+                    match validate_and_check_save(&draft, plugin_id) {
+                        Ok(None) => do_save = true,
+                        Ok(Some(existing)) => draft.confirm_overwrite = Some(existing),
+                        Err(e) => draft.error = Some(e),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        }
+    });
+
+    if do_save {
+        match perform_save(&draft, plugin_id, target.controls) {
+            Ok(()) => {
+                let _ = settings::save_default_preset_author(&draft.author);
+                let last = LastPreset {
+                    source_dir: Some(draft.target_dir.clone()),
+                    name: draft.name.clone(),
+                    author: draft.author.clone(),
+                    category: draft.category.clone(),
+                    comment: draft.comment.clone(),
+                };
+                ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+                close = true;
+            }
+            Err(e) => draft.error = Some(e),
+        }
+    }
+
+    if close {
+        open = false;
+    } else {
+        ui.memory_mut(|m| m.data.insert_temp(draft_id, draft));
+    }
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+}
+
+/// Every text a frame painted, for checking a panel draws the preset bar.
+#[cfg(test)]
+pub(crate) fn painted_texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let mut draw = draw;
+    let ctx = egui::Context::default();
+    let out = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    });
+    let mut texts = Vec::new();
+    for clipped in &out.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+/// Whether `texts` holds the bar's three buttons.
+#[cfg(test)]
+pub(crate) fn shows_preset_bar(texts: &[String]) -> bool {
+    ["Init", "Load", "Save"]
+        .iter()
+        .all(|label| texts.iter().any(|t| t == label))
+}
