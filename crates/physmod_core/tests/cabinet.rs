@@ -43,7 +43,7 @@ fn shaped(shape: f64, exciter: f64) -> Instrument {
 fn every_shape_plays_the_init_note_at_the_init_level() {
     let mut failures = Vec::new();
     for tier in [0.0, 1.0] {
-        for shape in 0..3 {
+        for shape in 0..params::SHAPE_LABELS.len() {
             let mut inst = shaped(shape as f64, 0.0);
             inst.set_param_now(params::QUALITY, tier);
             inst.note_on(57, V100, 0);
@@ -54,7 +54,11 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
                 "{} tier {tier}: A3 v100 peak {peak:.1} dBFS, loudness {lufs:.1} LUFS",
                 params::SHAPE_LABELS[shape]
             );
-            let level = if shape == 2 { VIOLIN_LEVEL_DB } else { 0.0 };
+            let level = if Template::ALL[shape] == Template::Violin {
+                VIOLIN_LEVEL_DB
+            } else {
+                0.0
+            };
             if (peak - INIT_PEAK_DBFS - level).abs() > 1.5 {
                 failures.push(format!("shape {shape} tier {tier}: {peak:.1} dBFS"));
             }
@@ -91,15 +95,16 @@ fn third_octaves(x: &[f32]) -> Vec<f64> {
 fn the_shape_pill_switches_the_body_and_the_strings() {
     let mut stiffness = Vec::new();
     let mut spectra = Vec::new();
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         let mut inst = shaped(shape as f64, 2.0);
-        let expected = [Template::Upright, Template::Rounded, Template::Violin][shape];
+        let expected = Template::ALL[shape];
         assert_eq!(inst.template(), expected);
         stiffness.push(inst.note_spec(96, V100).0.string.stiffness);
         inst.note_on(57, V100, 0);
         spectra.push(third_octaves(&render(&mut inst, 36_000)));
     }
-    for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+    let n = spectra.len();
+    for (a, b) in (0..n).flat_map(|a| (a + 1..n).map(move |b| (a, b))) {
         let diff = spectra[a]
             .iter()
             .zip(&spectra[b])
@@ -113,7 +118,9 @@ fn the_shape_pill_switches_the_body_and_the_strings() {
         assert!(diff > 6.0, "{a} vs {b}: {diff}");
     }
     println!("B at C7: {stiffness:?}");
-    assert!(stiffness[0] > stiffness[1] && stiffness[1] > stiffness[2]);
+    // Grand, Upright, Rounded, Violin: steep to flat.
+    assert!(stiffness[3] > stiffness[0] && stiffness[0] > stiffness[1]);
+    assert!(stiffness[1] > stiffness[2]);
 }
 
 /// Test 16b extended (plan 19.13, Age's body half): Age 0 leaves every
@@ -126,7 +133,7 @@ fn the_shape_pill_switches_the_body_and_the_strings() {
 fn test_16b_age_ages_the_body() {
     use physmod_core::body::{modes_for, template_spec, ModeKind, Shape};
     use physmod_core::residual::ResidualKey;
-    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+    for template in Template::ALL {
         let spec = template_spec(template);
         let base = Shape::default();
         let young = modes_for(&spec, &base);
@@ -175,7 +182,7 @@ fn test_16b_age_ages_the_body() {
 #[test]
 fn cabinet_moves_under_a_ringing_note_never_click() {
     let moves: &[(&str, u32, &[f64])] = &[
-        ("Shape", params::SHAPE, &[0.0, 2.0, 1.0]),
+        ("Shape", params::SHAPE, &[0.0, 2.0, 3.0, 1.0]),
         ("Size", params::SIZE, &[3.0, 0.3, 1.0]),
         ("Thickness", params::THICKNESS, &[12.0, 1.5, 3.0]),
         ("Material x", params::MATERIAL_X, &[1.0, 0.0]),

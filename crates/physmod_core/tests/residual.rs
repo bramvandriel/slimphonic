@@ -127,6 +127,10 @@ fn render_with(
     l
 }
 
+/// The Shapes whose dense residual carries the top (the Upright and the
+/// Grand: `body::UPRIGHT_DENSE_LISTEN`), by Shape index.
+const SOUNDBOARDS: [usize; 2] = [0, 3];
+
 fn peak_db(x: &[f32]) -> f64 {
     20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
 }
@@ -141,7 +145,7 @@ fn peak_db(x: &[f32]) -> f64 {
 /// 20 dB required), +3.5, +0.2 dB.
 #[test]
 fn the_residual_fills_the_top_and_leaves_the_note() {
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         let with = render(shape as f64, 0.0, 0, 57, 0.5, true, Some(-200.0));
         let without = render(shape as f64, 0.0, 0, 57, 0.5, false, Some(-200.0));
         let top = band_db(&with, 4_000.0, 16_000.0) - band_db(&without, 4_000.0, 16_000.0);
@@ -153,7 +157,7 @@ fn the_residual_fills_the_top_and_leaves_the_note() {
              {low:+.2} dB at 125-500 Hz; peak {peak:+.2} dB",
             params::SHAPE_LABELS[shape]
         );
-        let least = [20.0, 1.0, 0.0][shape];
+        let least = [20.0, 1.0, 0.0, 20.0][shape];
         assert!(top > least, "{shape}: {top}");
         assert!(low.abs() < 0.1, "{shape}: {low}");
         assert!(peak.abs() < 0.5, "{shape}: {peak}");
@@ -206,9 +210,9 @@ fn the_upright_directs_keep_the_note() {
 #[test]
 #[ignore]
 fn diag_direct_share() {
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         // The Shape's own offset on top of the global direct gain.
-        let offset = if shape == 0 {
+        let offset = if SOUNDBOARDS.contains(&shape) {
             physmod_core::body::UPRIGHT_DIRECT_DB
         } else {
             0.0
@@ -278,7 +282,7 @@ fn the_residual_cut_is_inaudible() {
         )
     };
     let silent: fn(ResidualKey) -> ResidualTable = |k| ResidualTable::silent(k, FS);
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         for (exciter, name) in [(0, "pick"), (2, "hammer")] {
             let full = render_with(shape as f64, exciter, 57, 1.0, None);
             let none = render_with(shape as f64, exciter, 57, 1.0, Some(silent));
@@ -294,12 +298,12 @@ fn the_residual_cut_is_inaudible() {
                 cut.0,
                 cut.1
             );
-            if shape == 0 {
-                assert!(share.0 > -35.0, "Upright {name}: share {:.1}", share.0);
+            if SOUNDBOARDS.contains(&shape) {
+                assert!(share.0 > -35.0, "{shape} {name}: share {:.1}", share.0);
             } else {
                 assert!(share.0 < -60.0, "{shape} {name}: share {:.1}", share.0);
             }
-            let (overall, frame) = if (shape, exciter) == (0, 0) {
+            let (overall, frame) = if SOUNDBOARDS.contains(&shape) && exciter == 0 {
                 (-45.0, -38.0)
             } else {
                 (-60.0, -50.0)
@@ -357,7 +361,7 @@ fn diag_residual_variants() {
         ("half rate + 256 taps", both),
         ("none", none),
     ];
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         for (name, variant) in variants {
             let (mut all, mut frame) = (f64::MIN, f64::MIN);
             for exciter in [0, 2] {

@@ -950,6 +950,28 @@ const LUTHIER_SCENARIOS: &[LuthierScenario] = &[
         &[("Damping", 30.0), ("Quality", 1.0)],
         chord16,
     ),
+    // The Grand must cost no more than the Upright (same modal bank,
+    // same residual table length).
+    (
+        "16 held Eco Upright",
+        &[("Damping", 30.0), ("Shape", 0.0)],
+        chord16,
+    ),
+    (
+        "16 held Eco Grand",
+        &[("Damping", 30.0), ("Shape", 3.0)],
+        chord16,
+    ),
+    (
+        "16 held High Upright",
+        &[("Damping", 30.0), ("Quality", 1.0), ("Shape", 0.0)],
+        chord16,
+    ),
+    (
+        "16 held High Grand",
+        &[("Damping", 30.0), ("Quality", 1.0), ("Shape", 3.0)],
+        chord16,
+    ),
     ("8 held Damping moving", &[], chord8_damping),
     (
         "8 held vibrato",

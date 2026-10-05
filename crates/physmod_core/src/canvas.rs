@@ -21,8 +21,8 @@
 
 use crate::bridge::Template;
 
-/// The three templates, in the Shape pill's order.
-pub const TEMPLATES: [Template; 3] = [Template::Upright, Template::Rounded, Template::Violin];
+/// The templates, in the Shape pill's order.
+pub const TEMPLATES: [Template; Template::COUNT] = Template::ALL;
 
 /// Points on each outline polygon.
 pub const OUTLINE_POINTS: usize = 96;
@@ -49,6 +49,8 @@ pub fn board_size(template: Template) -> (f64, f64) {
         Template::Rounded => (0.76, 1.0),
         // The Violin's 0.36 x 0.2.
         Template::Violin => (0.56, 1.0),
+        // A concert grand's case, 1.57 x 2.74 m.
+        Template::Grand => (GRAND_WIDTH, 1.0),
     }
 }
 
@@ -60,6 +62,83 @@ pub fn bridge_point(template: Template) -> (f64, f64) {
         Template::Upright => (0.35, 0.45),
         Template::Rounded => (0.45, 0.3),
         Template::Violin => (0.45, 0.4),
+        // The long bridge's tenor stretch, a little left of the middle
+        // and toward the keyboard, off the (1, 2) mode's node line.
+        Template::Grand => (0.38, 0.42),
+    }
+}
+
+/// The Grand's case width re its length.
+const GRAND_WIDTH: f64 = 0.58;
+/// The Grand's outline, in canvas-y from the keyboard edge (-0.5): the
+/// cheek's end, where the bentside starts, and the bentside's end, where
+/// the tail's curve starts.
+const GRAND_CHEEK_END: f64 = -0.32;
+const GRAND_BENT_END: f64 = 0.34;
+/// How far in (share of the width) the bentside comes at the tail.
+const GRAND_BEND_IN: f64 = 0.55;
+/// Where the tail's curve meets the spine (canvas y).
+const GRAND_SPINE_TOP: f64 = 0.3;
+
+/// The Grand's bentside x at canvas height `y` (cheek end to bent end):
+/// half an S, half straight, so it is still heading for the tail where
+/// the tail's curve takes over (the outline stays star-shaped around the
+/// centre).
+fn grand_bentside(y: f64) -> (f64, f64) {
+    let w = GRAND_WIDTH;
+    let span = GRAND_BENT_END - GRAND_CHEEK_END;
+    let t = ((y - GRAND_CHEEK_END) / span).clamp(0.0, 1.0);
+    let s = 0.5 * t * t * (3.0 - 2.0 * t) + 0.5 * t;
+    let ds = (0.5 * 6.0 * t * (1.0 - t) + 0.5) / span;
+    (w / 2.0 - GRAND_BEND_IN * w * s, -GRAND_BEND_IN * w * ds)
+}
+
+/// The Grand's case seen from above, the keyboard at the bottom: the
+/// cheek (a short straight treble side), the bentside sweeping in toward
+/// the tail, the round tail and the long straight spine on the bass side,
+/// counter-clockwise from the keyboard's treble corner.
+fn grand_outline(points: &mut [(f64, f64); OUTLINE_POINTS]) {
+    let (w, h) = (GRAND_WIDTH, 1.0);
+    let (x0, x1) = (-w / 2.0, w / 2.0);
+    let (cheek, bent, tail, spine) = (6, 40, 24, 14);
+    let keys = OUTLINE_POINTS - cheek - bent - tail - spine;
+    let mut k = 0;
+    let mut push = |p: (f64, f64)| {
+        points[k] = p;
+        k += 1;
+    };
+    for i in 0..cheek {
+        let f = i as f64 / cheek as f64;
+        push((x1, -h / 2.0 + f * (GRAND_CHEEK_END + h / 2.0)));
+    }
+    for i in 0..bent {
+        let y = GRAND_CHEEK_END + (GRAND_BENT_END - GRAND_CHEEK_END) * i as f64 / bent as f64;
+        push((grand_bentside(y).0, y));
+    }
+    // The tail: a cubic from the bentside's end, along its heading, round
+    // to the spine, arriving straight down it.
+    let p0 = (grand_bentside(GRAND_BENT_END).0, GRAND_BENT_END);
+    let slope = grand_bentside(GRAND_BENT_END).1;
+    let len = (slope * slope + 1.0).sqrt();
+    let reach = 0.16;
+    let p1 = (p0.0 + reach * slope / len, p0.1 + reach / len);
+    let p3 = (x0, GRAND_SPINE_TOP);
+    let p2 = (x0, GRAND_SPINE_TOP + 0.2);
+    for i in 0..tail {
+        let t = i as f64 / tail as f64;
+        let u = 1.0 - t;
+        let b = |a: f64, b: f64, c: f64, d: f64| {
+            u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+        };
+        push((b(p0.0, p1.0, p2.0, p3.0), b(p0.1, p1.1, p2.1, p3.1)));
+    }
+    for i in 0..spine {
+        let f = i as f64 / spine as f64;
+        push((x0, GRAND_SPINE_TOP - f * (GRAND_SPINE_TOP + h / 2.0)));
+    }
+    for i in 0..keys {
+        let f = i as f64 / keys as f64;
+        push((x0 + f * w, -h / 2.0));
     }
 }
 
@@ -170,6 +249,7 @@ impl Outline {
                     points[half + k] = (-violin_half_width(v, w), (v - 0.5) * h);
                 }
             }
+            Template::Grand => grand_outline(&mut points),
         }
         Self { template, points }
     }
@@ -292,8 +372,8 @@ fn violin_half_width(v: f64, w: f64) -> f64 {
     0.5 * w * end * (1.0 - waist - upper)
 }
 
-/// The three outlines, built once.
-pub fn outlines() -> [Outline; 3] {
+/// Every template's outline, built once.
+pub fn outlines() -> [Outline; Template::COUNT] {
     TEMPLATES.map(Outline::new)
 }
 
@@ -402,7 +482,8 @@ pub fn on_axis_cosine(mic: (f64, f64), facing: (f64, f64), source: (f64, f64)) -
 /// coordinates), and how many: fixed per template and count (plan 29,
 /// Bram: not draggable in v1). A guitar's rosette above the bridge, a
 /// violin's f-holes either side of it, an upright's case openings near
-/// the top and bottom.
+/// the top and bottom. A grand has none: its case is open below and its
+/// lid opens above (`body::radiation_toward`).
 pub fn holes(template: Template, count: usize) -> ([(f64, f64); MAX_HOLES], usize) {
     let mut out = [(0.0, 0.0); MAX_HOLES];
     let list: &[(f64, f64)] = match (template, count) {
@@ -428,6 +509,7 @@ pub fn holes(template: Template, count: usize) -> ([(f64, f64); MAX_HOLES], usiz
             (0.4, 0.76),
             (0.6, 0.76),
         ],
+        (Template::Grand, _) => &[],
         (Template::Upright, 1) => &[(0.5, 0.88)],
         (Template::Upright, 2) => &[(0.25, 0.88), (0.75, 0.88)],
         (Template::Upright, 3) => &[(0.2, 0.88), (0.5, 0.88), (0.8, 0.88)],
@@ -636,7 +718,12 @@ mod tests {
         for o in outlines() {
             for count in [1, 2, 3, 6] {
                 let (h, n) = holes(o.template, count);
-                assert_eq!(n, count);
+                let want = if o.template == Template::Grand {
+                    0
+                } else {
+                    count
+                };
+                assert_eq!(n, want);
                 for &p in &h[..n] {
                     let c = plate_to_canvas(o.template, p);
                     assert!(

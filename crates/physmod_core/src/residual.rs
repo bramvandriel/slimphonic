@@ -551,7 +551,7 @@ mod tests {
     /// move (measured x1.89; x2.31 by the rule).
     #[test]
     fn test_36_the_residual_body_fir() {
-        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        for template in Template::ALL {
             let t = design(key(template), FS);
             assert_eq!(t.taps.len(), TAPS_AT_48K);
             assert!(t.level > 0.0, "{template:?}");
@@ -606,10 +606,13 @@ mod tests {
             assert!(peak <= 1.0 + 1e-3, "{template:?}: {peak}");
             assert!(below < 1e-3 * peak, "{template:?}: {below}");
             assert!(decay < -60.0, "{template:?}: {decay}");
-            let moves = if template == Template::Upright {
-                1.75
-            } else {
-                2.0
+            // The Upright's and Grand's dense modes radiate at one flat
+            // weight (`body::UPRIGHT_DENSE_LISTEN`), which moves the
+            // centroid less than the 1 / (p q) rule.
+            let moves = match template {
+                Template::Upright => 1.75,
+                Template::Grand => 1.6,
+                Template::Rounded | Template::Violin => 2.0,
             };
             assert!(c1 / c2 > moves, "{template:?}: {c1} -> {c2}");
         }

@@ -139,7 +139,7 @@ fn test_01b_frequency_dependent_loss_sweep_stays_bounded() {
 /// block, for 10 s — every template, both string models.
 #[test]
 fn test_05_network_is_passive() {
-    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+    for template in Template::ALL {
         for model in [StringModel::Fdtd, StringModel::Waveguide] {
             let f0 = 220.0;
             let string = defaults::init_string(f0);

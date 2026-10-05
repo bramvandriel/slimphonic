@@ -1,4 +1,4 @@
-//! The cabinet's modal body (plan 7): the three shape templates, the
+//! The cabinet's modal body (plan 7): the four shape templates, the
 //! continuous parameters that move their modes, and [`Body`], the one-way
 //! modal bank the instrument drives with the main node's force.
 //!
@@ -83,6 +83,10 @@ const LEAK_AREA_RANGE_M2: (f64, f64) = (PI * 0.005 * 0.005, 6.0 * PI * 0.06 * 0.
 /// weights move each template within 0.5 dB of the others (Upright -21.4,
 /// Rounded -20.9, Violin -27.1 dBFS on Eco).
 const UPRIGHT_TRIM_DB: f64 = -1.0;
+/// The Grand untrimmed played -18.8 dBFS (both tiers; loudness -35.6
+/// LUFS, Rounded's -35.8): its 49-89 Hz modes sit under A3 and ring
+/// with it, at a higher Q than the Upright's.
+const GRAND_TRIM_DB: f64 = -2.2;
 const VIOLIN_TRIM_DB: f64 = 6.0;
 /// The Violin's level against the other templates, on top of its Init
 /// trim (Bram 2026-10-05: a quieter Violin only). Its B1- corpus mode at
@@ -339,6 +343,61 @@ fn upright() -> TemplateSpec {
     )
 }
 
+/// *Grand* (a concert grand's ribbed, crowned board, ~2.2 x 1.5 m, ~9 mm
+/// spruce): no air mode (the case is open below, so the space under the
+/// board is no Helmholtz cavity; a weak, low-Q one isn't worth a slot of
+/// the 32), the measured lowest modes, then a plate law at the board's
+/// modal density.
+///
+/// Research (2026-10-05). A concert grand's board, strung and cased, is
+/// reported ringing first at about 49, 67 and 89 Hz (a secondary
+/// summary of a grand-soundboard modal analysis; the primary source was
+/// not reachable, so these are a voicing anchor inside the usual 45-110
+/// Hz for a grand's first few modes, not a citation). Ege, Boutillon &
+/// David (JSV 2013, arXiv 1212.2323): a piano board's modes below ~1 kHz
+/// are ~22 Hz apart (22.3 Hz on Suzuki's 1986 baby grand), with modal
+/// loss factors of 1-3 % (Q ~ 30-100) for the board alone; strung,
+/// coupled to the strings and loaded by radiation the installed board
+/// rings shorter. Q 20 at the bottom falling to 10 at the explicit set's
+/// top keeps a struck note's board ring under a second at 49 Hz (2.2 Q /
+/// f), as the Upright's 15 does at 60 Hz.
+///
+/// The law. A ribbed board's low modes are its long half-waves (the
+/// ribs stiffen it across): with a rectangle 0.373 wide per 1 long (q
+/// along the length), the law's (1,1), (1,2) put 49 and 67 Hz exactly,
+/// its (1,3) at 97 Hz (measured 89, kept as authored) and its density
+/// below 1 kHz at ~24 Hz per mode, the measured spacing. The bridge sits
+/// on the long bridge's tenor stretch (`canvas::bridge_point`).
+fn grand() -> TemplateSpec {
+    const SIGNATURE: [(f64, u32, u32); 3] = [(49.0, 1, 1), (67.0, 1, 2), (89.0, 1, 3)];
+    let law = dense_law(Template::Grand, 20_000.0);
+    let n = MAX_MODES as f64 - 1.0;
+    let modes: Vec<TemplateMode> = SIGNATURE
+        .into_iter()
+        .chain(law)
+        .take(MAX_MODES)
+        .enumerate()
+        .map(|(i, (f, p, q))| plate(f, GRAND_Q.0 - (GRAND_Q.0 - GRAND_Q.1) * i as f64 / n, p, q))
+        .collect();
+    spec_from(
+        &modes,
+        canvas::bridge_point(Template::Grand),
+        None,
+        GRAND_TRIM_DB,
+    )
+}
+/// The Grand's rectangle (width per length) and its Q, bottom to top.
+const GRAND_ASPECT: f64 = 0.373;
+const GRAND_Q: (f64, f64) = (20.0, 10.0);
+/// The Grand's residual rings at Q 6, not its explicit set's top 10: its
+/// explicit modes end at 771 Hz, so the residual carries everything from
+/// 1 kHz up (-5.9 dBA of the Init pick's output), and at Q 10 the
+/// residual's 14 ms decay cap shortened its 1-1.6 kHz modes audibly
+/// (`tests/residual.rs`, `the_residual_cut_is_inaudible`: -32.7 dBA re
+/// the output). At Q 6 the cap binds under ~1 kHz only, and the top sits
+/// ~4 dB under Q 10's, about the Upright's (above 2 kHz on the Init A3).
+const GRAND_RESIDUAL_Q: f64 = 6.0;
+
 /// *Violin*: the signature modes as the research file lists them — A0
 /// ~275 Hz (air), CBR ~407 (a centre-bout rotation, a (2,1)-like shape
 /// and a poor radiator), B1- ~462 and B1+ ~551 (the two corpus bending
@@ -418,7 +477,8 @@ struct DenseLaw {
     listen: Option<f64>,
 }
 
-/// The Upright's dense modes radiate at this constant weight, not by the
+/// The Upright's (and the Grand's: the same kind of ribbed board, its
+/// explicit set as short) dense modes radiate at this constant weight, not by the
 /// explicit modes' 1 / (p q) rule (Bram 2026-10-05: more top from the
 /// Upright body). That rule is the picture below a plate's coincidence
 /// frequency, where a high-order mode's cells cancel each other's
@@ -473,6 +533,16 @@ fn dense_law_of(template: Template) -> DenseLaw {
             q_top: 15.0,
             keep: |f, _, _| f > 800.0,
             listen: None,
+        },
+        // The signature modes are the law's three lowest (1, q).
+        Template::Grand => DenseLaw {
+            a: GRAND_ASPECT,
+            b: 1.0,
+            scale: 49.0 / (1.0 / (GRAND_ASPECT * GRAND_ASPECT) + 1.0),
+            explicit: MAX_MODES - 3,
+            q_top: GRAND_RESIDUAL_Q,
+            keep: |_, p, q| !(p == 1 && q <= 3),
+            listen: Some(UPRIGHT_DENSE_LISTEN),
         },
     }
 }
@@ -552,6 +622,7 @@ pub fn template_spec(template: Template) -> TemplateSpec {
         Template::Upright => upright(),
         Template::Rounded => rounded(),
         Template::Violin => violin(),
+        Template::Grand => grand(),
     }
 }
 
@@ -701,11 +772,15 @@ fn air_listen(spec: &TemplateSpec, shape: &Shape) -> f64 {
 
 /// The mechanics/direct sends' gain through the case (linear), on top of
 /// `mics::DIRECT_GAIN_DB`: on Upright its `UPRIGHT_DIRECT_DB` times the
-/// leak through the holes; 1 elsewhere (the air mode is the holes' voice
-/// there).
+/// leak through the holes; on Grand `UPRIGHT_DIRECT_DB` alone (its dense
+/// residual carries the top as the Upright's does, and its case is open:
+/// the lid shapes what leaves it, `radiation_toward`); 1 elsewhere (the
+/// air mode is the holes' voice there).
 pub fn direct_leak(template: Template, shape: &Shape) -> f64 {
-    if template != Template::Upright {
-        return 1.0;
+    match template {
+        Template::Upright => {}
+        Template::Grand => return db_to_gain(UPRIGHT_DIRECT_DB),
+        Template::Rounded | Template::Violin => return 1.0,
     }
     let (lo, hi) = LEAK_AREA_RANGE_M2;
     let t = ((shape.hole_area_m2 / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
@@ -863,7 +938,7 @@ pub struct BodyOut {
 /// while a switch crossfades, the Material shelf and the Upright's leak.
 pub struct Body {
     sample_rate: f64,
-    specs: [TemplateSpec; 3],
+    specs: [TemplateSpec; Template::COUNT],
     template: Template,
     /// A template asked for while a switch is still fading: it starts
     /// when that fade ends.
@@ -911,9 +986,9 @@ fn index(template: Template) -> usize {
 }
 
 impl Body {
-    /// Allocates the three templates; nothing after this allocates.
+    /// Allocates every template; nothing after this allocates.
     pub fn new(sample_rate: f64, template: Template, shape: Shape) -> Self {
-        let specs = [Template::Upright, Template::Rounded, Template::Violin].map(template_spec);
+        let specs = Template::ALL.map(template_spec);
         let spec = &specs[index(template)];
         let modes = modes_for(spec, &shape);
         let bank = ModalBank::new(&modes[..spec.count], sample_rate);
@@ -1356,7 +1431,11 @@ mod tests {
             .filter(|m| m.kind == ModeKind::Bridge)
             .count();
         assert_eq!(hill, 3);
-        for spec in [&r, &u, &v] {
+        let g = template_spec(Template::Grand);
+        assert!(g.air.is_none());
+        assert!(g.modes().iter().all(|m| m.kind == ModeKind::Plate));
+        assert_eq!(g.count, MAX_MODES);
+        for spec in [&r, &u, &v, &g] {
             assert!(spec.modes().iter().all(|m| m.freq_hz > 0.0 && m.q >= 8.0));
         }
     }
@@ -1385,7 +1464,7 @@ mod tests {
     /// stays within [20 Hz, 0.45 f_s] over the whole Size range.
     #[test]
     fn test_12_cabinet_maths() {
-        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        for template in Template::ALL {
             let spec = template_spec(template);
             let base = Shape::default();
             let big = Shape {
@@ -1455,7 +1534,7 @@ mod tests {
     /// starts above them.
     #[test]
     fn the_dense_law_continues_the_explicit_set() {
-        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        for template in Template::ALL {
             let spec = template_spec(template);
             let explicit: Vec<(f64, u32, u32)> = spec
                 .modes()
@@ -1465,6 +1544,7 @@ mod tests {
                 .filter(|&(f, p, q)| {
                     !(template == Template::Rounded && f < 450.0 && p + q <= 3)
                         && !(template == Template::Violin && f <= 800.0)
+                        && !(template == Template::Grand && p == 1 && q <= 3)
                 })
                 .collect();
             let law = dense_law(template, 20_000.0);
@@ -1495,6 +1575,69 @@ mod tests {
         assert!((db(&small) + 12.0 - UPRIGHT_DIRECT_DB).abs() < 1e-9);
         assert!((db(&large) - UPRIGHT_DIRECT_DB).abs() < 1e-9);
         assert_eq!(direct_leak(Template::Rounded, &small), 1.0);
+    }
+
+    /// The Grand's board as the research gives it (`grand`): no air mode,
+    /// its three lowest modes in 45-110 Hz (49, 67, 89), the explicit set
+    /// ~15-30 Hz apart below 1 kHz, Q 20 falling to 10; and the running
+    /// bank rings its lowest mode at 49 Hz.
+    #[test]
+    fn the_grand_has_a_concert_grands_board() {
+        let g = template_spec(Template::Grand);
+        assert!(g.air.is_none());
+        let mut f: Vec<f64> = g.modes().iter().map(|m| m.freq_hz).collect();
+        f.sort_by(f64::total_cmp);
+        assert!(f[..3].iter().all(|f| (45.0..=110.0).contains(f)), "{f:?}");
+        let below = f.iter().filter(|&&f| f < 1_000.0).count();
+        let spacing = (f[below - 1] - f[0]) / (below - 1) as f64;
+        println!(
+            "Grand: modes {:.0}..{:.0} Hz, {below} below 1 kHz, {spacing:.1} Hz apart",
+            f[0],
+            f[f.len() - 1]
+        );
+        assert!((15.0..=30.0).contains(&spacing), "{spacing}");
+        let q: Vec<f64> = g.modes().iter().map(|m| m.q).collect();
+        assert_eq!(q[0], 20.0);
+        assert!((q[q.len() - 1] - 10.0).abs() < 1e-9);
+        // The Upright's lowest is 60 Hz: the Grand's sits below it.
+        assert!(f[0] < template_spec(Template::Upright).modes[0].freq_hz);
+        let modes = modes_for(&g, &Shape::default());
+        let mut bank = ModalBank::new(&modes[..g.count], FS);
+        let mut out = vec![bank.tick(FS) as f32];
+        out.extend((1..96_000).map(|_| bank.tick(0.0) as f32));
+        let peak = crate::analysis::peak_frequency(&out, FS, 49.0, 0.1);
+        assert!((peak / 49.0 - 1.0).abs() < 0.02, "{peak}");
+    }
+
+    /// Switching to and from the Grand under a ringing body crossfades
+    /// like every other switch: no sample step larger than 3x the
+    /// signal's own before the switches.
+    #[test]
+    fn switching_to_and_from_the_grand_crossfades() {
+        for other in [Template::Upright, Template::Rounded, Template::Violin] {
+            let mut body = Body::new(FS, other, Shape::default());
+            let mut out = Vec::new();
+            let mut phase = 0.0f64;
+            for n in 0..24_000 {
+                if n % 32 == 0 {
+                    if n == 4_800 {
+                        body.set_template(Template::Grand);
+                    }
+                    if n == 9_600 {
+                        body.set_template(other);
+                    }
+                    body.sub_block(0.03);
+                }
+                phase += 2.0 * PI * 220.0 / FS;
+                out.push(body.tick(phase.sin()));
+            }
+            assert_eq!(body.template(), other);
+            let steps: Vec<f64> = out.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+            let before = steps[2_400..4_800].iter().cloned().fold(0.0, f64::max);
+            let during = steps[4_800..14_400].iter().cloned().fold(0.0, f64::max);
+            println!("{other:?} <-> Grand: largest step {before:.3e} -> {during:.3e}");
+            assert!(during < 3.0 * before, "{other:?}: {before} -> {during}");
+        }
     }
 
     /// The air mode rings where its formula puts it: a body driven only

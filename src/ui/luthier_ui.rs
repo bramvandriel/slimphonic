@@ -925,10 +925,7 @@ const GLOBAL_PANE: Pane = Pane {
     greyed_unless: None,
 };
 
-const SHAPE_PILLS: &[Pills] = &[Pills::Choice(
-    Name::Fixed("Shape"),
-    &["Upright", "Rounded", "Violin"],
-)];
+const SHAPE_PILLS: &[Pills] = &[Pills::Choice(Name::Fixed("Shape"), lp::SHAPE_LABELS)];
 const HOLE_PILLS: &[Pills] = &[Pills::Choice(Name::Fixed("Holes"), &["1", "2", "3", "6"])];
 // The stretch tuners derive from the strings' stiffness (plan 13) and
 // the background strings' reach (plan 6.2, Workshop since Bram #11): the
@@ -957,19 +954,49 @@ const CABINET_PANE: Pane = Pane {
                 every(&MATERIAL),
             ],
         },
+        CABINET_WORKSHOP_ROW,
+    ],
+    greyed_unless: None,
+};
+
+const CABINET_WORKSHOP_ROW: KnobRow = KnobRow {
+    tuning: false,
+    workshop: true,
+    slots: &[
+        every(&BRIDGE_MOBILITY),
+        // A cabinet param drawn on the bridge (plan 29).
+        every(&KEY_SPREAD),
+        every(&BG_AMOUNT),
+        every(&BG_DAMPING),
+        every(&BG_BRIGHTNESS),
+        every(&BG_STIFFNESS),
+    ],
+};
+
+/// The Grand's cabinet: no holes (its case is open below; the lid is its
+/// opening, `body::radiation_toward`), so a hint takes the Holes row and
+/// the Hole size column goes.
+const GRAND_HOLES_HINT: &[Pills] = &[Pills::Hint("No holes: a grand's case is open below")];
+
+const GRAND_CABINET_PANE: Pane = Pane {
+    title: "Cabinet",
+    pills: &[
+        pills(SHAPE_PILLS),
+        pills(GRAND_HOLES_HINT),
+        workshop_pills(CABINET_WORKSHOP_PILLS),
+    ],
+    rows: &[
         KnobRow {
             tuning: false,
-            workshop: true,
+            workshop: false,
             slots: &[
-                every(&BRIDGE_MOBILITY),
-                // A cabinet param drawn on the bridge (plan 29).
-                every(&KEY_SPREAD),
-                every(&BG_AMOUNT),
-                every(&BG_DAMPING),
-                every(&BG_BRIGHTNESS),
-                every(&BG_STIFFNESS),
+                every(&SIZE),
+                every(&THICKNESS),
+                every(&STRAIN),
+                every(&MATERIAL),
             ],
         },
+        CABINET_WORKSHOP_ROW,
     ],
     greyed_unless: None,
 };
@@ -1034,13 +1061,21 @@ const MIC_PANE: Pane = Pane {
 const TOP_ROW: [&Pane; 2] = [&STRING_PANE, &PLAY_PANE];
 /// The inspector's kinds, in its tabs' order.
 const INSPECTOR_KINDS: [&Pane; 4] = [&CABINET_PANE, &RATTLE_PANE, &MIC_PANE, &SYM_PANE];
+/// Every pane the inspector can show: its kinds and the Grand's cabinet.
+const INSPECTOR_PANES: [&Pane; 5] = [
+    &CABINET_PANE,
+    &GRAND_CABINET_PANE,
+    &RATTLE_PANE,
+    &MIC_PANE,
+    &SYM_PANE,
+];
 
 /// Every pane the panel can show (the inspector's kinds included).
 fn all_panes() -> impl Iterator<Item = &'static Pane> {
     TOP_ROW
         .into_iter()
         .chain([&GLOBAL_PANE])
-        .chain(INSPECTOR_KINDS)
+        .chain(INSPECTOR_PANES)
 }
 
 /// The format a Luthier knob draws the param `name` with, from the pane
@@ -2055,7 +2090,7 @@ fn draw_panel(
                         }
                     });
                     ui.horizontal(|ui| {
-                        let kind = inspector_kind(selection.inspected);
+                        let kind = inspector_kind(selection.inspected, cx.controls);
                         let width = Some(sizes.inspector_width);
                         inspector_pane(ui, kind, cx, selection, sizes.bottom, width);
                         titled_pane(ui, GLOBAL_PANE.title, sizes.bottom, None, |ui| {
@@ -2089,10 +2124,20 @@ fn top_view_contents(ui: &mut egui::Ui, cx: Ctx<'_>, selection: &mut Selection) 
     ruler::ruler(ui, cx, canvas::CANVAS_SIZE.x);
 }
 
-/// The inspector's pane for what the canvas selected.
-fn inspector_kind(inspected: canvas::Inspected) -> &'static Pane {
+/// The inspector's pane for what the canvas selected (the cabinet's for
+/// the Shape `controls` pick).
+fn inspector_kind(
+    inspected: canvas::Inspected,
+    controls: &[effects::EffectControl],
+) -> &'static Pane {
     match inspected {
-        canvas::Inspected::Cabinet => &CABINET_PANE,
+        canvas::Inspected::Cabinet => {
+            let shape = canvas::value_of(controls, lp::SHAPE).round() as i64;
+            match physmod_core::bridge::Template::from_index(shape) {
+                physmod_core::bridge::Template::Grand => &GRAND_CABINET_PANE,
+                _ => &CABINET_PANE,
+            }
+        }
         canvas::Inspected::Rattle(_) => &RATTLE_PANE,
         canvas::Inspected::Mic(_) => &MIC_PANE,
         canvas::Inspected::Sym(_) => &SYM_PANE,
@@ -2152,7 +2197,7 @@ fn inspector_tabs(
     let width = pill_width(ui, &labels);
     ui.spacing_mut().item_spacing.x = PILL_SPACING;
     for (i, label) in labels.iter().enumerate() {
-        let lit = std::ptr::eq(inspector_kind(selection.inspected), INSPECTOR_KINDS[i]);
+        let lit = inspector_kind(selection.inspected, controls).title == *label;
         if pill_button_sized(ui, label, lit, width).clicked() && !lit {
             selection.inspected = match i {
                 0 => canvas::Inspected::Cabinet,
@@ -2259,7 +2304,7 @@ fn layout_sizes(ui: &egui::Ui, cx: Ctx<'_>) -> Sizes {
             readout: None,
             ..cx
         };
-        for (i, kind) in INSPECTOR_KINDS.iter().enumerate() {
+        for (i, kind) in INSPECTOR_PANES.iter().enumerate() {
             let mut scratch = cx.sel;
             ui.push_id(("kind", i), |ui| {
                 let rect = inspector_pane(ui, kind, probe, &mut scratch, 0.0, None);

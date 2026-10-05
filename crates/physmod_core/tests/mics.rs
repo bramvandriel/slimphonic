@@ -469,7 +469,7 @@ fn diag_residual_width() {
         let c: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
         (pa, pb, c)
     };
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         let run = |silent: bool| {
             let mut inst = Instrument::new();
             inst.set_param_now(params::SHAPE, shape as f64);
@@ -529,7 +529,7 @@ fn correlation(l: &[f32], r: &[f32]) -> f64 {
 #[test]
 #[ignore]
 fn diag_mic_setups() {
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         let (l0, _) = through_setup(0, shape);
         let base = common::loudness(&l0[..19_200]);
         let base_top = band_db(&l0, 4_000.0, 12_000.0) - band_db(&l0, 100.0, 1_000.0);

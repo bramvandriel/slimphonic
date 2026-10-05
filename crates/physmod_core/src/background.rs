@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn test_28_stretch_is_monotone_and_railsback_sized() {
         use crate::bridge::Template;
-        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        for template in Template::ALL {
             let slope = template.stiffness_slope();
             let mut last = f64::NEG_INFINITY;
             for key in 24..=108 {

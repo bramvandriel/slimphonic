@@ -43,7 +43,7 @@ fn all_at(e: &mut Engine, f0: f64) {
 /// energy from block to block over 10 s, on every template.
 #[test]
 fn test_05_four_sympathetic_strings_are_passive() {
-    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+    for template in Template::ALL {
         let f0 = 220.0;
         let string = defaults::init_string(f0);
         let mut e = Engine::new(EngineConfig::new(FS, template));
@@ -83,7 +83,7 @@ fn test_05_four_sympathetic_strings_are_passive() {
 /// strings at unison — trips neither guard, on every template.
 #[test]
 fn test_06_stress_patch_trips_no_guard() {
-    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+    for template in Template::ALL {
         let mut e = Engine::new(EngineConfig::new(FS, template));
         all_at(&mut e, midi_to_hz(45.0));
         let (detune_cents, strength) = defaults::unison(3);

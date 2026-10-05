@@ -83,7 +83,7 @@ fn init_patch_sits_at_the_init_level() {
 #[test]
 #[ignore]
 fn diag_polarisation_forces() {
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         for exciter in [0.0, 2.0] {
             let mut inst = Instrument::new();
             inst.set_param_now(params::QUALITY, 1.0);

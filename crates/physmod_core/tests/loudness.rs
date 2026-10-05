@@ -51,7 +51,9 @@ fn v127_peak(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> f64 {
 /// The loudest cases of `diag_headroom_survey` (with neither: +8.1 dBFS
 /// Eco Violin hammer at 17.5 cm on the wolf, A#4; +4.8 High Violin pick
 /// there; +2.7 Eco Rounded hammer at 17.5 cm, G3; +1.3 Eco Upright
-/// finger, C8) are swept key by key around their worst note. The
+/// finger, C8; and the Grand's loudest, -6.2 dBFS with the headroom, an
+/// Eco bow at its home point on D#6) are swept key by key around their
+/// worst note. The
 /// ceiling stays the last guard: the loudest 6-note v127 chord with the
 /// Output knob at its +12 dB top still peaks at or under -1 dBFS. The
 /// Init A3 at v100 sits at `INIT_PEAK_DBFS`.
@@ -59,7 +61,7 @@ fn v127_peak(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> f64 {
 fn single_v127_notes_stay_under_the_knee() {
     use params::{EXCITER, POSITION, QUALITY, SHAPE};
     type Case = (&'static str, [(u32, f64); 4], std::ops::RangeInclusive<u8>);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             "Eco Violin hammer",
             [
@@ -100,10 +102,21 @@ fn single_v127_notes_stay_under_the_knee() {
             ],
             47..=63,
         ),
+        (
+            "Eco Grand bow",
+            [
+                (QUALITY, 0.0),
+                (SHAPE, 3.0),
+                (EXCITER, 3.0),
+                (POSITION + 6, 8.75),
+            ],
+            82..=94,
+        ),
     ];
     for (name, set, keys) in cases {
+        let seconds = if name.ends_with("bow") { 1.0 } else { 0.4 };
         let (key, peak) = keys
-            .map(|k| (k, v127_peak(&set, &[k], 0.4)))
+            .map(|k| (k, v127_peak(&set, &[k], seconds)))
             .fold((0, f64::MIN), |a, b| if b.1 > a.1 { b } else { a });
         println!("{name}: loudest v127 peak {peak:+.2} dBFS (key {key})");
         assert!(peak < instrument::OUTPUT_KNEE_DB, "{name} {key}: {peak}");
@@ -158,7 +171,7 @@ fn diag_headroom_survey() {
     let knee = 10f64.powf(instrument::OUTPUT_KNEE_DB / 20.0) as f32;
     let mut worst = f64::MIN;
     for tier in [0.0, 1.0] {
-        for shape in 0..3 {
+        for shape in 0..params::SHAPE_LABELS.len() {
             for exciter in 0..4 {
                 let pos = POSITION + 2 * exciter as u32;
                 let spec = params::spec(pos).unwrap();
@@ -241,7 +254,7 @@ fn every_exciter_is_as_loud_as_the_pick() {
 fn diag_shape_levels() {
     use params::{EXCITER, POSITION, QUALITY, SHAPE};
     let pk = |x: &[f32]| 20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10();
-    for shape in 0..3 {
+    for shape in 0..params::SHAPE_LABELS.len() {
         for tier in [0.0, 1.0] {
             let render = |key: u8, vel: f64, set: &[(u32, f64)], secs: f64| {
                 let mut inst = Instrument::new();

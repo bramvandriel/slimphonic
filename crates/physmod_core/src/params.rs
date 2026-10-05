@@ -259,7 +259,7 @@ pub const KEY_SPREAD: u32 = CABINET + 4;
 /// count (a pill) and *Hole size* (diameter, mm), and in the Workshop
 /// *Bridge mobility* (every bridge impedance divided by it).
 pub const SHAPE: u32 = CABINET + 5;
-pub const SHAPE_LABELS: &[&str] = &["Upright", "Rounded", "Violin"];
+pub const SHAPE_LABELS: &[&str] = &["Upright", "Rounded", "Violin", "Grand"];
 pub const SIZE: u32 = CABINET + 6;
 pub const THICKNESS: u32 = CABINET + 7;
 pub const MATERIAL_X: u32 = CABINET + 8;
@@ -486,9 +486,9 @@ const RATTLE_HOME: [(f64, f64); MAX_RATTLES] = [
     (0.31, 0.62),
     (0.69, 0.35),
     (0.42, 0.24),
-    (0.8, 0.71),
+    (0.84, 0.2),
     (0.23, 0.4),
-    (0.61, 0.83),
+    (0.27, 0.9),
     (0.36, 0.78),
 ];
 
@@ -545,12 +545,7 @@ const RATTLE_PARAMS: [ParamSpec; MAX_RATTLES * rattle::COUNT] = {
 
 /// The cabinet template the Shape pill names.
 pub fn template(values: &ParamValues) -> crate::bridge::Template {
-    use crate::bridge::Template;
-    match values.get(SHAPE).round() as i64 {
-        0 => Template::Upright,
-        2 => Template::Violin,
-        _ => Template::Rounded,
-    }
+    crate::bridge::Template::from_index(values.get(SHAPE).round() as i64)
 }
 
 /// The body shape the cabinet knobs ask for, in SI units.

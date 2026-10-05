@@ -43,12 +43,15 @@ pub const BROADBAND_CORNER_HZ: f64 = 5.0;
 /// Longitudinal wave speed along the grain, the coupling path (plan 5).
 pub const WOOD_WAVE_SPEED: f64 = 4000.0;
 
-/// Cabinet shape templates; the spike only needs their node modes.
+/// Cabinet shape templates, in the Shape pill's order (its stored
+/// value is the index, so Grand, added last, leaves saved Upright /
+/// Rounded / Violin patches as they were).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
     Upright,
     Rounded,
     Violin,
+    Grand,
 }
 
 /// A template's node: (frequency Hz, Q) of its strongest modes, the
@@ -61,6 +64,24 @@ pub struct NodeSpec {
 }
 
 impl Template {
+    /// Every template, in the Shape pill's order.
+    pub const ALL: [Template; 4] = [
+        Template::Upright,
+        Template::Rounded,
+        Template::Violin,
+        Template::Grand,
+    ];
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// The template at Shape pill index `i` (Rounded, the Init's, for
+    /// anything out of range).
+    pub fn from_index(i: i64) -> Template {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .unwrap_or(Template::Rounded)
+    }
+
     /// Node modes from the research file's signature modes: violin A0 /
     /// B1- / B1+, guitar-like top/air pair plus dipoles, the upright's two
     /// lowest plate modes. The broadband resistance stands for the dense
@@ -92,6 +113,18 @@ impl Template {
                 ratio: 45.0,
                 broadband_ratio: 1350.0,
             },
+            // Grand: the board's two lowest modes (`body::grand`; two,
+            // as the Upright's, so a voice costs the same: a third node
+            // mode cost 3 % on 16 held Eco notes). Its board is larger
+            // and its bridge a heavier, capped beam than an upright's,
+            // so the node is voiced a little stiffer (ratio and broadband
+            // ~1.2x the Upright's: a longer sustain). Voicing, not a
+            // measured mobility.
+            Template::Grand => NodeSpec {
+                modes: &[(49.0, 15.0), (67.0, 15.0)],
+                ratio: 360.0,
+                broadband_ratio: 480.0,
+            },
         }
     }
 
@@ -104,6 +137,11 @@ impl Template {
             Template::Upright => 0.9,
             Template::Rounded => 0.5,
             Template::Violin => 0.3,
+            // A grand's longer bass strings are less inharmonic than an
+            // upright's: B falls off faster toward the bass. (A shallower
+            // slope, 0.8, made the bass stiffer than the Upright's, and on
+            // Eco a stiff bass string costs more: 16 held notes +2.6 %.)
+            Template::Grand => 1.0,
         }
     }
 
@@ -114,6 +152,8 @@ impl Template {
             Template::Upright => Some(48.0),
             Template::Rounded => Some(45.0),
             Template::Violin => None,
+            // A grand's bass bridge break: wound from about A2 down.
+            Template::Grand => Some(45.0),
         }
     }
 

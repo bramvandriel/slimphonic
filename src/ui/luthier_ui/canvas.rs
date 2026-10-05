@@ -150,11 +150,7 @@ impl Default for Model {
 impl Model {
     /// The model `get` (a param id's value) describes.
     pub(super) fn from_values(get: &dyn Fn(u32) -> f64) -> Self {
-        let template = match get(lp::SHAPE).round() as i64 {
-            0 => Template::Upright,
-            2 => Template::Violin,
-            _ => Template::Rounded,
-        };
+        let template = Template::from_index(get(lp::SHAPE).round() as i64);
         let exciter = (get(lp::EXCITER).round().max(0.0) as usize).min(3);
         let strings = (get(lp::STRINGS).round().max(0.0) as usize + 1).min(lp::MAX_EXCITED);
         let ratio_label = |s: usize| {
@@ -967,7 +963,7 @@ mod tests {
     #[test]
     fn default_glyphs_never_overlap() {
         let v = view();
-        for shape in 0..3 {
+        for shape in 0..lp::SHAPE_LABELS.len() {
             let mut values = lp::ParamValues::default();
             values.set(lp::SHAPE, shape as f64);
             for s in 0..lp::MAX_RATTLES {
@@ -1010,7 +1006,7 @@ mod tests {
     /// rattles and sympathetic strings in, mics at the far zone's end.
     #[test]
     fn nothing_is_painted_outside_the_canvas() {
-        for shape in 0..3 {
+        for shape in 0..lp::SHAPE_LABELS.len() {
             for size in [0.3, 1.0, 3.0] {
                 let mut values = lp::ParamValues::default();
                 values.set(lp::SHAPE, shape as f64);

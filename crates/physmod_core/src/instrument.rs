@@ -136,7 +136,7 @@ const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
 /// Rounded where `OUTPUT_TRIM_DB` was set: the second polarisation and
 /// its node lift Upright's Init 1.9 LU and Violin's 1.1 LU more than
 /// Rounded's (`tests/loudness.rs`'s `diag_shape_levels`).
-const HIGH_SHAPE_TRIM_DB: [f64; 3] = [-1.9, 0.0, -1.1];
+const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-1.9, 0.0, -1.1, -1.9];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -584,7 +584,7 @@ pub struct Instrument {
     rattles_live: u32,
     /// The three templates' outlines (`canvas`): where a sympathetic
     /// string's place lands and, with the mics, where they stand.
-    outlines: [Outline; 3],
+    outlines: [Outline; Template::COUNT],
     rattle_at: [(f64, f64); params::MAX_RATTLES],
     /// The body generation the couplings were computed for.
     rattle_generation: u32,
