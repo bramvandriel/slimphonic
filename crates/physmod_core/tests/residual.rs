@@ -109,7 +109,9 @@ fn peak_db(x: &[f32]) -> f64 {
 /// (Eco) of every Shape gains energy above 4 kHz (by more than 1 dB where
 /// the explicit set ends below it: Upright at 734 Hz, Rounded at 3.5 kHz;
 /// the Violin's reaches 5 kHz), while 125-500 Hz stays within 0.1 dB and
-/// the peak level within 0.5 dB. Measured: +3.9, +3.4, +0.2 dB.
+/// the peak level within 0.5 dB. Measured: +25.5 (the Upright's dense set
+/// radiates at a constant weight, `body::UPRIGHT_DENSE_LISTEN`; more than
+/// 20 dB required), +3.5, +0.2 dB.
 #[test]
 fn the_residual_fills_the_top_and_leaves_the_note() {
     for shape in 0..3 {
@@ -124,28 +126,72 @@ fn the_residual_fills_the_top_and_leaves_the_note() {
              {low:+.2} dB at 125-500 Hz; peak {peak:+.2} dB",
             params::SHAPE_LABELS[shape]
         );
-        assert!(top > if shape < 2 { 1.0 } else { 0.0 }, "{shape}: {top}");
+        let least = [20.0, 1.0, 0.0][shape];
+        assert!(top > least, "{shape}: {top}");
         assert!(low.abs() < 0.1, "{shape}: {low}");
         assert!(peak.abs() < 0.5, "{shape}: {peak}");
     }
 }
 
-/// Unit 4's direct-share sweep (plan 27 #3 / brief unit 4): with and
-/// without the residual, the directs from -10 dB (shipped) down toward
-/// the plan's -18, per Shape: the Init A3 v100 (Eco pick) peak and
-/// loudness, the A3 centroid of Pick / Finger / Hammer on Eco and High,
-/// the worst "tok" (110/190 Hz re the fundamental, A3..A5, Eco pick) and
-/// the band above 2 kHz re 125-500 Hz. `cargo test --release --test
-/// residual diag_direct -- --ignored --nocapture`.
+/// The Upright at its shipped directs (`body::UPRIGHT_DIRECT_DB`, -18 dB
+/// in all): its body carries the top (2-16 kHz re 125-500 Hz above -31
+/// dB on the Init A3 v100 pick, Eco; -35.5 with the 1 / (p q) residual
+/// and -10 dB directs), the body's tok stays under `exciter_character.
+/// rs`'s 5 dB limit from A3 to A5, and the Eco exciters stay apart in
+/// centroid (>= 1.4x, that file's rule). Measured: top -29.4 dB, worst
+/// tok +2.4 dB, pick / finger / hammer 270 / 101 / 175 Hz.
+#[test]
+fn the_upright_directs_keep_the_note() {
+    let init = render(0.0, 0.0, 0, 57, 1.0, true, None);
+    let top = band_db(&init, 2_000.0, 16_000.0) - band_db(&init, 125.0, 500.0);
+    let c: Vec<f64> = (0..3)
+        .map(|e| centroid(&render(0.0, 0.0, e, 57, 0.4, true, None)))
+        .collect();
+    let tok = [57u8, 62, 69, 72, 76, 81]
+        .iter()
+        .map(|&k| {
+            let x = render(0.0, 0.0, 0, k, 0.15, true, None);
+            let f0 = 440.0 * 2f64.powf((k as f64 - 69.0) / 12.0);
+            20.0 * (dft(&x, 110.0).max(dft(&x, 190.0)) / dft(&x, f0)).log10()
+        })
+        .fold(f64::MIN, f64::max);
+    println!(
+        "Upright: top {top:+.1} dB, worst tok {tok:+.1} dB, Eco P/F/H {:.0}/{:.0}/{:.0} Hz",
+        c[0], c[1], c[2]
+    );
+    assert!(top > -31.0, "{top}");
+    assert!(tok <= 5.0, "{tok}");
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        let ratio = c[a].max(c[b]) / c[a].min(c[b]);
+        assert!(ratio >= 1.4, "{a} vs {b}: {ratio}");
+    }
+}
+
+/// The direct-share sweep behind `mics::DIRECT_GAIN_DB` and the
+/// Upright's `body::UPRIGHT_DIRECT_DB` (plan 27 #3, brief unit 4): with
+/// and without the residual, the directs' effective level (the global
+/// gain with the Shape's own offset) from -10 to -24 dB, per Shape: the
+/// Init A3 v100 (Eco pick) peak and loudness, the band above 2 kHz re
+/// 125-500 Hz ("top"), the A3 centroid of Pick / Finger / Hammer on Eco
+/// and High, and the worst "tok" (110/190 Hz re the fundamental, A3..A5,
+/// Eco pick). `cargo test --release --test residual diag_direct --
+/// --ignored --nocapture`.
 #[test]
 #[ignore]
 fn diag_direct_share() {
     for shape in 0..3 {
+        // The Shape's own offset on top of the global direct gain.
+        let offset = if shape == 0 {
+            physmod_core::body::UPRIGHT_DIRECT_DB
+        } else {
+            0.0
+        };
         for residual in [false, true] {
-            for db in [-10.0, -12.0, -14.0, -16.0, -18.0] {
-                let init = render(shape as f64, 0.0, 0, 57, 1.0, residual, Some(db));
+            for db in [-10.0, -12.0, -14.0, -16.0, -18.0, -20.0, -22.0, -24.0] {
+                let gain = Some(db - offset);
+                let init = render(shape as f64, 0.0, 0, 57, 1.0, residual, gain);
                 let mut line = format!(
-                    "{:<7} res {} direct {db:>5.1}: Init {:+5.1} dBFS {:5.1} LUFS | air {:+5.1} dB |",
+                    "{:<7} res {} direct {db:>5.1}: Init {:+5.1} dBFS {:5.1} LUFS | top {:+5.1} dB |",
                     params::SHAPE_LABELS[shape],
                     u8::from(residual),
                     peak_db(&init),
@@ -154,9 +200,7 @@ fn diag_direct_share() {
                 );
                 for tier in [0.0, 1.0] {
                     let c: Vec<f64> = (0..3)
-                        .map(|e| {
-                            centroid(&render(shape as f64, tier, e, 57, 0.4, residual, Some(db)))
-                        })
+                        .map(|e| centroid(&render(shape as f64, tier, e, 57, 0.4, residual, gain)))
                         .collect();
                     line += &format!(
                         " {} P/F/H {:>4.0}/{:>4.0}/{:>4.0} Hz",
@@ -169,7 +213,7 @@ fn diag_direct_share() {
                 let tok = [57u8, 62, 69, 72, 76, 81]
                     .iter()
                     .map(|&k| {
-                        let x = render(shape as f64, 0.0, 0, k, 0.15, residual, Some(db));
+                        let x = render(shape as f64, 0.0, 0, k, 0.15, residual, gain);
                         let f0 = 440.0 * 2f64.powf((k as f64 - 69.0) / 12.0);
                         20.0 * (dft(&x, 110.0).max(dft(&x, 190.0)) / dft(&x, f0)).log10()
                     })

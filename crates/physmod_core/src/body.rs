@@ -60,6 +60,17 @@ pub const HOLE_COUNTS: [usize; 4] = [1, 2, 3, 6];
 /// direct sends leaks out, -12 dB at one 10 mm hole to 0 dB at six
 /// 120 mm (plan 7), log-linear in total hole area between.
 const LEAK_MIN_DB: f64 = -12.0;
+/// The Upright's directs re `mics::DIRECT_GAIN_DB`: plan 9's -18 dB
+/// outside value. With its dense residual at `UPRIGHT_DENSE_LISTEN` the
+/// body carries the top (-30.1 dB at -10 dB of directs, -29.4 at -18,
+/// -29.0 at -24), so the directs no longer stand in for it.
+/// `tests/residual.rs` `diag_direct_share` (Init A3 v100, Eco pick) at
+/// -18: worst tok (A3..A5) +2.4 dB, under the 5 dB limit (-20 +3.7, -22
+/// +4.9, -24 +5.8); Eco pick / finger / hammer centroids 270 / 101 / 175
+/// Hz, still >= 1.4x apart (`the_upright_directs_keep_the_note`). Lower
+/// buys no top and only takes the string's own harmonics out of the
+/// onset (the pick's centroid 320 Hz at -10, 261 at -22).
+pub const UPRIGHT_DIRECT_DB: f64 = -8.0;
 const LEAK_AREA_RANGE_M2: (f64, f64) = (PI * 0.005 * 0.005, 6.0 * PI * 0.06 * 0.06);
 /// Body trims (dB) that put the Init A3 at v100 at the Init level on each
 /// template (Rounded is the reference, 0 dB). Measured by
@@ -392,7 +403,37 @@ struct DenseLaw {
     explicit: usize,
     q_top: f64,
     keep: fn(f64, u32, u32) -> bool,
+    /// The residual modes' radiation weight: `None` keeps the explicit
+    /// modes' 1 / (p q) rule, `Some(w)` radiates every one at w.
+    listen: Option<f64>,
 }
+
+/// The Upright's dense modes radiate at this constant weight, not by the
+/// explicit modes' 1 / (p q) rule (Bram 2026-10-05: more top from the
+/// Upright body). That rule is the picture below a plate's coincidence
+/// frequency, where a high-order mode's cells cancel each other's
+/// radiation and only its edges radiate, so efficiency falls with order.
+/// Above coincidence (bending waves faster than sound; ~4 kHz for 3 mm
+/// spruce, f_c ~ 1 / t) every mode radiates with an efficiency near 1
+/// whatever its order, and just below it edge and corner radiation
+/// already keeps high orders far above 1 / (p q). 0.5, half the
+/// breathing (1, 1) mode's weight, is the band's average as a flat
+/// weight: a ramp to 1 at f_c (Thickness-tracked) measured nearly the
+/// same mix (top -28.9 dB at -18 dB directs, pick centroid 268 Hz) but
+/// held the residual's centroid where Size x2 put it (x1.03: f_c ignores
+/// Size), so the Size knob stopped moving the body's top; flat it moves
+/// x1.89 (residual.rs test 36). Voicing, not a derived number. Measured on the Init A3
+/// pick, Eco (`tests/residual.rs`): the residual adds +25.5 dB above 4
+/// kHz to the bare body (+3.9 by the rule), and the mix's 2-16 kHz re
+/// 125-500 Hz ("top") goes from -35.5 to -30.1 dB with the same directs,
+/// -29.4 at `UPRIGHT_DIRECT_DB`; 0.3 gave -33.8 there, 1.0 gave -23.2
+/// with the pick's centroid at 350 Hz (303 before), brighter than the
+/// directs ever made it. The Rounded and Violin keep the rule: with 0.5
+/// their mix top moved +0.3 and -0.1 dB (their explicit sets reach 3.5
+/// and 5 kHz, the residual adds little there), and the Rounded's tok is
+/// already at +3.8 dB with the shipped directs, so a brighter body would
+/// buy no lower direct share there.
+const UPRIGHT_DENSE_LISTEN: f64 = 0.5;
 
 fn dense_law_of(template: Template) -> DenseLaw {
     match template {
@@ -403,6 +444,7 @@ fn dense_law_of(template: Template) -> DenseLaw {
             explicit: MAX_MODES,
             q_top: 8.0,
             keep: |_, _, _| true,
+            listen: Some(UPRIGHT_DENSE_LISTEN),
         },
         Template::Rounded => DenseLaw {
             a: 0.5,
@@ -411,6 +453,7 @@ fn dense_law_of(template: Template) -> DenseLaw {
             explicit: MAX_MODES - 4,
             q_top: 15.0,
             keep: |f, p, q| p + q > 3 && f > 450.0,
+            listen: None,
         },
         Template::Violin => DenseLaw {
             a: 0.36,
@@ -419,6 +462,7 @@ fn dense_law_of(template: Template) -> DenseLaw {
             explicit: MAX_MODES - 8,
             q_top: 15.0,
             keep: |f, _, _| f > 800.0,
+            listen: None,
         },
     }
 }
@@ -441,7 +485,8 @@ pub fn dense_law(template: Template, max_hz: f64) -> Vec<(f64, u32, u32)> {
 /// The residual's modes (plan 19.17): `template`'s dense law past its
 /// explicit set, under `shape` exactly as `modes_for` runs the explicit
 /// plate modes (Size, Thickness and Material move them; phi at the bridge
-/// over the modal mass drives them; the same radiation weight), running
+/// over the modal mass drives them; the same radiation weight, or the
+/// template's dense one, `DenseLaw::listen`), running
 /// up to `top_hz`, at most `max_modes` of them. Their Q continues the
 /// explicit set's top Q, capped so each decays 60 dB within `t60_max_s`
 /// (the FIR's length must hold it), then scaled by Material.
@@ -477,7 +522,7 @@ pub fn residual_modes(
                 freq_hz: running,
                 q: law.q_top.min(q_fit) * mat.q * shape.age_q(),
                 drive: m.shape(bx, by) / mass,
-                listen: m.listen(),
+                listen: law.listen.unwrap_or_else(|| m.listen()),
             }
         })
         .collect()
@@ -644,15 +689,17 @@ fn air_listen(spec: &TemplateSpec, shape: &Shape) -> f64 {
     })
 }
 
-/// The mechanics/direct leak through the holes (linear gain): Upright
-/// only, 1 elsewhere (the air mode is the holes' voice there).
+/// The mechanics/direct sends' gain through the case (linear), on top of
+/// `mics::DIRECT_GAIN_DB`: on Upright its `UPRIGHT_DIRECT_DB` times the
+/// leak through the holes; 1 elsewhere (the air mode is the holes' voice
+/// there).
 pub fn direct_leak(template: Template, shape: &Shape) -> f64 {
     if template != Template::Upright {
         return 1.0;
     }
     let (lo, hi) = LEAK_AREA_RANGE_M2;
     let t = ((shape.hole_area_m2 / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
-    10f64.powf(LEAK_MIN_DB * (1.0 - t) / 20.0)
+    10f64.powf((UPRIGHT_DIRECT_DB + LEAK_MIN_DB * (1.0 - t)) / 20.0)
 }
 
 /// Every mode of `spec` under `shape`, as the bank runs them.
@@ -998,8 +1045,8 @@ impl Body {
         self.bank.displacement(&self.bridge_shape)
     }
 
-    /// The mechanics/direct sends' leak through the holes (linear, per
-    /// sample smoothed): below 1 only on Upright.
+    /// The mechanics/direct sends' gain through the case (`direct_leak`,
+    /// linear, per sample smoothed): below 1 only on Upright.
     pub fn direct_leak(&self) -> f64 {
         self.leak
     }
@@ -1213,8 +1260,8 @@ mod tests {
         let small = Shape::new(1.0, 0.003, [0.0; 2], 1, 0.01);
         let large = Shape::new(1.0, 0.003, [0.0; 2], 6, 0.12);
         let db = |s: &Shape| 20.0 * direct_leak(Template::Upright, s).log10();
-        assert!((db(&small) + 12.0).abs() < 1e-9);
-        assert!(db(&large).abs() < 1e-9);
+        assert!((db(&small) + 12.0 - UPRIGHT_DIRECT_DB).abs() < 1e-9);
+        assert!((db(&large) - UPRIGHT_DIRECT_DB).abs() < 1e-9);
         assert_eq!(direct_leak(Template::Rounded, &small), 1.0);
     }
 

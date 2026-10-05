@@ -246,7 +246,7 @@ const DAMPER_RELEASE_SPAN: f64 = 20.0;
 /// (tests/instrument.rs, `init_patch_sits_at_the_init_level`).
 const BODY_TO_OUTPUT: f64 = 150.0;
 /// Bridge force (N) to the same unit level as the body, before the mic's
-/// -12 dB direct gain; calibrated the same way.
+/// direct gain (`mics::DIRECT_GAIN_DB`); calibrated the same way.
 const FORCE_TO_OUTPUT: f64 = 1.75;
 /// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak
 /// before `OUTPUT_HEADROOM_DB`.
