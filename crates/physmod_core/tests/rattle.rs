@@ -352,3 +352,102 @@ fn reset_with_the_cabinet_busy_is_a_fresh_instance() {
         "differs from a fresh instance at sample {first:?}"
     );
 }
+
+/// The creak's peak strain on a hammered A2 per template and velocity
+/// (the threshold calibration, `creak::THRESHOLD_AT_ONE_M`).
+#[test]
+#[ignore]
+fn strain_survey() {
+    for (name, shape) in [("Upright", 0.0), ("Rounded", 1.0), ("Violin", 2.0)] {
+        for key in [33u8, 45, 57, 69] {
+            for v in [30.0 / 127.0, 1.0] {
+                let mut inst = instrument(&[
+                    (params::EXCITER, 2.0),
+                    (params::STRAIN, 1e-9),
+                    (params::SHAPE, shape),
+                    (params::MECHANICS, 0.0),
+                ]);
+                inst.note_on(key, v, 0);
+                let mut top = 0.0f64;
+                let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+                for _ in 0..(1.0 * FS) as usize / 64 {
+                    inst.process(&mut l, &mut r);
+                    top = top.max(inst.creak_strain());
+                }
+                println!(
+                    "{name} key {key} v{:.0}: strain peak {:.2} um",
+                    v * 127.0,
+                    top * 1e6
+                );
+            }
+        }
+    }
+}
+
+/// Physics review A1: the creak is an event source downstream of the
+/// strings, so once a loud chord is released it stops within a bounded
+/// time and the instance sleeps, on every template, including the
+/// thinnest Violin top at full Strain (which used to creak on its own
+/// ringing for 35+ s and never slept).
+#[test]
+fn creak_stops_after_release_and_the_instance_sleeps() {
+    let cases: &[(&str, f64, f64)] = &[
+        ("Upright", 0.0, 3.0),
+        ("Rounded", 1.0, 3.0),
+        ("Violin", 2.0, 3.0),
+        ("Upright thin", 0.0, 1.5),
+        ("Rounded thin", 1.0, 1.5),
+        ("Violin thin", 2.0, 1.5),
+    ];
+    let chord = [45u8, 52, 57, 61, 64];
+    for &(name, shape, thickness) in cases {
+        let mut inst = instrument(&[
+            (params::EXCITER, 2.0),
+            (params::STRAIN, 1.0),
+            (params::SHAPE, shape),
+            (params::THICKNESS, thickness),
+        ]);
+        for key in chord {
+            inst.note_on(key, 1.0, 0);
+        }
+        run(&mut inst, 1.0);
+        let held = inst.creak_slips();
+        for key in chord {
+            inst.note_off(key, 0);
+        }
+        let block = 256usize;
+        let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
+        let (mut last_slip, mut slept) = (0.0f64, None);
+        let mut slips = held;
+        for b in 0..(30.0 * FS) as usize / block {
+            inst.process(&mut l, &mut r);
+            let t = ((b + 1) * block) as f64 / FS;
+            if inst.creak_slips() != slips {
+                slips = inst.creak_slips();
+                last_slip = t;
+            }
+
+            if inst.is_asleep() {
+                slept = Some(t);
+                break;
+            }
+        }
+        println!(
+            "{name}: {held} slips held, {} after release, the last at {last_slip:.2} s, \
+             asleep at {slept:?} s",
+            slips - held
+        );
+        assert!(held > 0, "{name}: the test needs a creak");
+        // The strings decay under their dampers: the joint follows them
+        // down for as long as their swing passes the threshold (Strain 1
+        // on the thinnest Upright board is the longest, ~2.3 s).
+        assert!(
+            last_slip < 4.0,
+            "{name}: creaks {last_slip:.2} s after release"
+        );
+        assert!(
+            slept.is_some_and(|t| t < 8.0),
+            "{name}: asleep at {slept:?} s"
+        );
+    }
+}

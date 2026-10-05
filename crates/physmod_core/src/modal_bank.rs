@@ -247,6 +247,16 @@ impl ModalBank {
         ((acc[0] + acc[1]) + (acc[2] + acc[3])) as f64
     }
 
+    /// Static compliance (m/N) from the drive point to a point of shape
+    /// `shape`: the displacement a steady unit force settles to, the sum
+    /// of phi_i drive_i / omega_i^2 (each mode a spring of stiffness
+    /// m_i omega_i^2). Below the lowest mode this is the whole response.
+    pub fn static_compliance(&self, shape: &[f32; MAX_MODES]) -> f64 {
+        (0..self.count)
+            .map(|i| shape[i] as f64 * self.drive[i] as f64 * (self.inv_omega[i] as f64).powi(2))
+            .sum()
+    }
+
     /// Stored energy per unit modal mass (J/kg): each mode's kinetic plus
     /// potential, 1/2 (v^2 + (omega q)^2) = 1/2 |z|^2.
     pub fn energy_per_mass(&self) -> f64 {

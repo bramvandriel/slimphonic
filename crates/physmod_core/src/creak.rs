@@ -5,9 +5,15 @@
 //! creak; soft playing never does.
 //!
 //! Model, per sample:
-//! - strain: the magnitude of the body's displacement at the bridge (m),
-//!   low-passed (two poles at 10 Hz) — the body's slow bending, not its
-//!   ringing;
+//! - strain: the strings' force on the bridge (N) times the board's
+//!   static compliance there (m/N), its static part blocked (one pole at
+//!   `STATIC_BLOCK_HZ`), rectified and low-passed (two poles at 10 Hz):
+//!   how far the vibration swings the board, its slow envelope, not its
+//!   ringing. Static loads (the strings' tension, never modelled; a
+//!   retired damper's pad holding its string deflected, which the engine
+//!   lets go over seconds) set the joint, they don't work it: unblocked,
+//!   a released chord's dampers bent an Upright board 2x further than
+//!   the notes had, and it creaked for 9 s as they let go;
 //! - load: how far that strain exceeds the knob's threshold, relative to
 //!   it, `L = max(0, s / theta - 1)` (dimensionless);
 //! - the joint: a unit-mass slider tied to the load by a unit spring,
@@ -25,12 +31,20 @@
 //!   bridge point.
 //!
 //! Energy: the creak is an event source, not part of the passive
-//! network. Its slider is driven kinematically by the load (the body's
-//! strain), and its force into the body is bounded: a slip's speed is at
-//! most (mu_s - mu_k) times the natural frequency, mu_s at most 1.5
+//! network. Its slider is driven kinematically by the load, and its
+//! force into the body is bounded: a slip's speed is at most
+//! (mu_s - mu_k) times the natural frequency, mu_s at most 1.5
 //! `STATIC_FRICTION`, so the drive stays under 0.75 `STATIC_FRICTION` and
 //! the force under `CREAK_FORCE_N` (the unit test checks the peak). It
-//! reacts into the body only (plan 7), never into the strings.
+//! reacts into the body only (plan 7), never into the strings. The load
+//! is taken from the string side, not from the board's motion: the board
+//! also carries the creak's own force, and a strain read off the board
+//! fed the creak its own ringing back (a loop gain above 1 on a thin top,
+//! creaking for good after the notes stopped). The body is one-way (the
+//! strings never feel it), so with the strings' force as the input there
+//! is no loop at all: once the strings fall quiet the load stops moving,
+//! the slider sticks after at most a few slips back, and the joint rings
+//! out at Q 4.
 
 use std::f64::consts::PI;
 
@@ -43,6 +57,9 @@ use crate::xorshift::XorShift64Star;
 /// instead of creaking: 1089 slips in a 2 s swell. Two poles at 10 Hz put
 /// a 100 Hz ring's ripple 40 dB down.
 const STRAIN_LP_HZ: f64 = 10.0;
+/// The static-load blocker's corner (Hz): below the lowest body mode
+/// (60 Hz) and the strings, far above a damper bias letting go (1 s).
+const STATIC_BLOCK_HZ: f64 = 15.0;
 /// The joint's natural frequency on its spring (Hz): a slip lasts half a
 /// period, ~1 ms, a dry click.
 const SLIP_HZ: f64 = 500.0;
@@ -61,11 +78,13 @@ const CREAK_Q: f64 = 4.0;
 /// (`tests/rattle.rs`; at 0.025 N per unit of the raw resonance it sat
 /// 64 dB under, inaudible). The bridge force of that note peaks at 2-4 N.
 pub const CREAK_FORCE_N: f64 = 2.2;
-/// The Strain knob's thresholds (m of low-passed bridge displacement):
-/// knob 1 creaks from 1 um, knob 0.5 from 10 um; knob 0 is off. Scaled to
-/// what the body does: the Rounded top moves 30-70 um at the bridge on a
-/// v127 note, 3-4 um at v30 (`tests/rattle.rs`).
-const THRESHOLD_AT_ONE_M: f64 = 1e-6;
+/// The Strain knob's thresholds (m of low-passed static bend at the
+/// bridge): knob 1 creaks from 0.3 um, knob 0.5 from 3 um; knob 0 is off.
+/// Scaled to what the strings' force bends (`tests/rattle.rs`'s
+/// `strain_survey`, hammered A1-A4 at defaults): Rounded 3.2-5.6 um at
+/// v127 and 0.2-0.4 um at v30, Violin 0.9-1.5 um at v127, Upright (the
+/// largest, softest board) 27-45 um at v127 and 2-3 um at v30.
+const THRESHOLD_AT_ONE_M: f64 = 0.3e-6;
 const THRESHOLD_DECADES: f64 = 2.0;
 /// The joint's resonance at the default Size (Hz), moving with
 /// 1 / sqrt(Size) inside plan 7's 150-400 Hz.
@@ -92,6 +111,9 @@ pub struct Creak {
     threshold: Option<f64>,
     strain: [f64; 2],
     strain_a: f64,
+    /// The input's static part (m) and its follower's coefficient.
+    static_bend: f64,
+    static_a: f64,
     /// Slider position and velocity (load units, per second).
     x: f64,
     v: f64,
@@ -111,6 +133,8 @@ impl Creak {
             threshold: None,
             strain: [0.0; 2],
             strain_a: (-2.0 * PI * STRAIN_LP_HZ / sample_rate).exp(),
+            static_bend: 0.0,
+            static_a: (-2.0 * PI * STATIC_BLOCK_HZ / sample_rate).exp(),
             x: 0.0,
             v: 0.0,
             stuck: true,
@@ -143,6 +167,11 @@ impl Creak {
         self.stuck && self.res.0.abs() + self.res.1.abs() < 1e-12
     }
 
+    /// The low-passed strain (m) the joint feels now.
+    pub fn strain(&self) -> f64 {
+        self.strain[1]
+    }
+
     /// Slips so far.
     pub fn slips(&self) -> u32 {
         self.slips
@@ -151,6 +180,7 @@ impl Creak {
     /// Back to rest, the RNG restarted (a reset or a transport start).
     pub fn reset(&mut self) {
         self.strain = [0.0; 2];
+        self.static_bend = 0.0;
         self.x = 0.0;
         self.v = 0.0;
         self.stuck = true;
@@ -164,6 +194,7 @@ impl Creak {
     /// transport start began).
     pub fn rest(&mut self) {
         self.strain = [0.0; 2];
+        self.static_bend = 0.0;
         self.x = 0.0;
         self.v = 0.0;
         self.stuck = true;
@@ -175,15 +206,17 @@ impl Creak {
         self.rng = XorShift64Star::new(SEED);
     }
 
-    /// One sample: the body's displacement at the bridge (m) in, the
+    /// One sample: the strings' static bend at the bridge (m) in, the
     /// creak's force on the body there (N) out.
     #[inline]
-    pub fn tick(&mut self, bridge_displacement: f64) -> f64 {
+    pub fn tick(&mut self, bend: f64) -> f64 {
         let Some(threshold) = self.threshold else {
             return 0.0;
         };
+        self.static_bend = self.static_a * self.static_bend + (1.0 - self.static_a) * bend;
+        let swing = bend - self.static_bend;
         let a = self.strain_a;
-        self.strain[0] = a * self.strain[0] + (1.0 - a) * bridge_displacement.abs();
+        self.strain[0] = a * self.strain[0] + (1.0 - a) * swing.abs();
         self.strain[1] = a * self.strain[1] + (1.0 - a) * self.strain[0];
         let load = (self.strain[1] / threshold - 1.0).max(0.0);
         let w2 = (2.0 * PI * SLIP_HZ).powi(2);
@@ -257,7 +290,7 @@ mod tests {
     #[test]
     fn silent_below_the_threshold_and_creaks_above() {
         let theta = threshold(0.5, 0.0).unwrap();
-        assert!((theta - 1e-5).abs() < 1e-15);
+        assert!((theta - 3e-6).abs() < 1e-15);
         let (quiet, f) = swell(0.5 * theta, 0.5);
         assert_eq!((quiet, f), (0, 0.0));
         let (loud, f) = swell(6.0 * theta, 0.5);

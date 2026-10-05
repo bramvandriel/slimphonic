@@ -775,6 +775,8 @@ pub struct Body {
     leak_rate: f64,
     /// The running template's mode shapes at its bridge point.
     bridge_shape: [f32; MAX_MODES],
+    /// The running bank's static compliance at the bridge (m/N).
+    bridge_compliance: f64,
     /// The dense residual above the explicit modes (plan 19.17); its
     /// tables come from the main thread (`install_residual`).
     residual: ResidualFir,
@@ -812,6 +814,7 @@ impl Body {
             leak_target: 1.0,
             leak_rate: 1.0 / (LEAK_SMOOTHING_S * sample_rate),
             bridge_shape: [0.0; MAX_MODES],
+            bridge_compliance: 0.0,
             residual: ResidualFir::new(
                 sample_rate,
                 residual::design(ResidualKey::new(template, &shape), sample_rate),
@@ -965,6 +968,7 @@ impl Body {
         for (i, s) in self.bridge_shape.iter_mut().enumerate().take(spec.count) {
             *s = spec.shape(i, bx, by) as f32;
         }
+        self.bridge_compliance = self.bank.static_compliance(&self.bridge_shape);
         self.shelf_gain = db_to_gain(material(self.current.material).shelf_db);
         self.leak_target = direct_leak(self.template, &self.current);
         self.generation = self.generation.wrapping_add(1);
@@ -1038,11 +1042,17 @@ impl Body {
         c
     }
 
-    /// The board's displacement at the bridge point (m): what the creak
-    /// feels.
+    /// The board's displacement at the bridge point (m).
     #[inline]
     pub fn bridge_displacement(&self) -> f64 {
         self.bank.displacement(&self.bridge_shape)
+    }
+
+    /// The board's static compliance at the bridge (m/N): how far a
+    /// slow load there bends it (what the creak's strain is made of).
+    #[inline]
+    pub fn bridge_compliance(&self) -> f64 {
+        self.bridge_compliance
     }
 
     /// The mechanics/direct sends' gain through the case (`direct_leak`,

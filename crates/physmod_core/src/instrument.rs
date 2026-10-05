@@ -926,6 +926,12 @@ impl Instrument {
         self.creak.slips()
     }
 
+    /// The creak's low-passed strain (m) now (tests).
+    #[doc(hidden)]
+    pub fn creak_strain(&self) -> f64 {
+        self.creak.strain()
+    }
+
     /// Test hook: the directs' gain at the mic in dB (the direct-share
     /// measurements; `mics::DIRECT_GAIN_DB` otherwise).
     #[doc(hidden)]
@@ -2241,10 +2247,16 @@ impl Instrument {
         let resonance = self.background.tick(step.force);
         let thump = self.thump.tick();
         let bridge_force = step.force + step.sympathetic_force + resonance;
-        // Strain: the creak feels the board's bend at the bridge (last
-        // sample's: it follows a < 20 Hz strain) and pushes back there.
+        // Strain: the joint is loaded by the strings' pull on the bridge,
+        // bent through the board's static compliance there, and pushes
+        // into the board at that point. Fed from the string side, not
+        // the board's motion: the board also carries the creak's own
+        // force, and reading it back closed a loop whose gain passed 1
+        // (a thin Violin top creaked on its own 35 s after release).
+        // The strings never hear the one-way body, so nothing loops.
         let creak = if self.creak.is_on() {
-            self.creak.tick(self.body.bridge_displacement())
+            self.creak
+                .tick(self.body.bridge_compliance() * bridge_force)
         } else {
             0.0
         };
