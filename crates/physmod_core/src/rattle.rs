@@ -63,6 +63,18 @@ const CLINK_Q: f64 = 40.0;
 /// soft, ~1 ms pulse with little energy up there — Stiffness and
 /// Edginess are what make a rattle bright. Voiced, not derived.
 pub const CLINK_LISTEN: f64 = 0.5;
+/// The felt holds a part that has come to rest on it: once it creeps
+/// slower than `HOLD_SPEED` (m/s) within `HOLD_DISTANCE` (m) of its
+/// resting height, with the board apart and its clink rung out (1e-12
+/// m/s), it is set down in its equilibrium (`settle`'s state), which
+/// the scheme keeps bit for bit from the second step on, so `step` can
+/// skip it (`parked`). Without the hold, a landed part's last
+/// nanometre of rocking (Hunt-Crossley damps it ~60 dB per 0.3 s, down
+/// to rounding) kept it computing for seconds. The distance keeps a
+/// part at the top of a flight (momentarily still) in the air; only
+/// taken when it lowers the part's energy, so the hold is passive.
+const HOLD_SPEED: f64 = 1e-6;
+const HOLD_DISTANCE: f64 = 1e-8;
 
 /// One rattle's knobs, in SI units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +150,16 @@ pub struct Rattle {
     /// over the board.
     rest_top: f64,
     impacts: u32,
+    /// The last full step left the part, its rest contact and its clink
+    /// exactly (bit for bit) where they were, with no board force: the
+    /// part sits at the scheme's own fixed point on its rest, so while
+    /// the board stays apart the rest's solve would only reproduce it
+    /// (`step` skips it then).
+    parked: bool,
+    /// Set down by the felt's hold since its last strike (it then runs
+    /// two more full steps to the fixed point; holding it again each of
+    /// them would restart that).
+    held: bool,
 }
 
 impl Rattle {
@@ -158,6 +180,8 @@ impl Rattle {
             board_peak: 0.0,
             rest_top: 0.0,
             impacts: 0,
+            parked: false,
+            held: false,
         };
         r.set_params(params);
         r.settle();
@@ -181,6 +205,8 @@ impl Rattle {
         self.clink_radius = (-PI * f / CLINK_Q / fs).exp();
         self.params = params;
         self.rest_top = params.gap_m + params.sag();
+        self.parked = false;
+        self.held = false;
     }
 
     pub fn params(&self) -> &RattleParams {
@@ -230,6 +256,7 @@ impl Rattle {
         }
         self.z = w;
         self.z_prev = w;
+        self.parked = false;
         self.board.start(0.0, 0.0);
         self.rest.start_at_rest(self.rest_top - w);
     }
@@ -245,6 +272,25 @@ impl Rattle {
         self.rest.start_at_rest(sag);
         self.clink = (0.0, 0.0);
         self.touching = false;
+        self.parked = false;
+        self.held = false;
+    }
+
+    /// The felt's hold (`HOLD_SPEED`): the part set down in its
+    /// equilibrium on the rest, the board's contact history kept, if that
+    /// doesn't raise its energy.
+    fn hold(&mut self) {
+        let (z, z_prev, rest) = (self.z, self.z_prev, self.rest);
+        let before = self.energy();
+        self.z = self.params.gap_m;
+        self.z_prev = self.z;
+        self.rest.start_at_rest(self.params.sag());
+        if self.energy() > before {
+            (self.z, self.z_prev, self.rest) = (z, z_prev, rest);
+        } else {
+            self.clink = (0.0, 0.0);
+            self.held = true;
+        }
     }
 
     /// Board strikes so far.
@@ -260,6 +306,19 @@ impl Rattle {
     /// The largest board displacement seen at its point (m, tests).
     pub fn board_peak(&self) -> f64 {
         self.board_peak
+    }
+
+    /// At its fixed point on the rest (see the field): `step` skips the
+    /// rest's solve while the board stays apart.
+    pub fn is_parked(&self) -> bool {
+        self.parked
+    }
+
+    /// Forgets the fixed point, so the next step runs in full (tests: the
+    /// skip must change nothing).
+    #[doc(hidden)]
+    pub fn unpark(&mut self) {
+        self.parked = false;
     }
 
     /// Sitting on its rest and the clink rung out: nothing to compute
@@ -288,8 +347,17 @@ impl Rattle {
             k,
             true,
         );
+        if self.parked && f == 0.0 {
+            // Exact: with no board force the rest's solve starts from the
+            // same state as last sample and so lands where it did, the
+            // part stays put and the clink stays silent. The board's own
+            // contact history above is kept, so a strike that comes
+            // later is solved exactly as without the skip.
+            return (0.0, 0.0);
+        }
         let z_mid = z_free + own * f;
         // The rest (rigid, part of the frame): compression gap - z.
+        let before = (self.z, self.z_prev, self.rest);
         let fr = self.rest.step(self.rest_top - z_mid, own, 1.0, k, true);
         let z_next = z_mid + own * fr;
         self.z_prev = self.z;
@@ -310,6 +378,22 @@ impl Rattle {
         );
         if self.clink.0.abs() + self.clink.1.abs() < 1e-30 {
             self.clink = (0.0, 0.0);
+        }
+        self.parked = f == 0.0
+            && self.clink == (0.0, 0.0)
+            && out == 0.0
+            && self.z.to_bits() == before.0.to_bits()
+            && self.z_prev.to_bits() == before.1.to_bits()
+            && self.rest.same_state(&before.2);
+        if f != 0.0 {
+            self.held = false;
+        } else if !self.parked
+            && !self.held
+            && (self.z - self.z_prev).abs() < HOLD_SPEED * k
+            && (self.z - self.params.gap_m).abs() < HOLD_DISTANCE
+            && self.clink.0.abs() + self.clink.1.abs() < 1e-12
+        {
+            self.hold();
         }
         (f, out)
     }

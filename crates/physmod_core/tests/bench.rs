@@ -216,12 +216,12 @@ fn bench_cabinet() {
     let values = params::ParamValues::default();
     let samples = 1_000_000;
     let force = |n: usize| 3.0 * (2.0 * std::f64::consts::PI * 190.0 * n as f64 / FS).sin();
-    let time = |rattles: usize| {
+    let time = |rattles: usize, gap_m: f64| {
         let mut body = Body::new(FS, Template::Rounded, Shape::default());
         let mut rs: Vec<Rattle> = (0..rattles)
             .map(|s| {
                 let mut p = params::rattle_params(&values, s);
-                p.gap_m = 5e-6;
+                p.gap_m = gap_m;
                 let mut r = Rattle::new(p, FS);
                 r.coupling = body.coupling_at(p.x, p.y);
                 r
@@ -236,9 +236,10 @@ fn bench_cabinet() {
         let strikes: u32 = rs.iter().map(|r| r.impacts()).sum();
         (ns, strikes, acc)
     };
-    let (bare, _, _) = time(0);
-    let (eight, strikes, _) = time(8);
-    let (bare2, _, _) = time(0);
+    let (bare, _, _) = time(0, 0.0);
+    let (eight, strikes, _) = time(8, 5e-6);
+    let (resting, untouched, _) = time(8, 1e-3);
+    let (bare2, _, _) = time(0, 0.0);
     let mut c = Creak::new(FS);
     c.set(creak::threshold(1.0, 0.0), 275.0);
     let start = Instant::now();
@@ -249,8 +250,10 @@ fn bench_cabinet() {
     let creak_ns = start.elapsed().as_nanos() as f64 / samples as f64;
     println!(
         "body {bare:.1}/{bare2:.1} ns, with 8 rattles {eight:.1} ns ({strikes} strikes): \
-         {:.1} ns per rattle; creak {creak_ns:.1} ns ({} slips, {acc:e})",
+         {:.1} ns per rattle; 8 out of reach {resting:.1} ns ({untouched} strikes): {:.1} ns \
+         per rattle; creak {creak_ns:.1} ns ({} slips, {acc:e})",
         (eight - 0.5 * (bare + bare2)) / 8.0,
+        (resting - 0.5 * (bare + bare2)) / 8.0,
         c.slips()
     );
 }

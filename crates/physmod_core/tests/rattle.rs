@@ -451,3 +451,70 @@ fn creak_stops_after_release_and_the_instance_sleeps() {
         );
     }
 }
+
+/// Skipping a parked rattle's rest solve (`Rattle::is_parked`) is exact:
+/// a body with four rattles (one striking often, two now and then, one
+/// never) under bursts of drive and silences renders bit for bit what it
+/// renders with every step run in full, and the skip does run.
+#[test]
+fn skipping_parked_rattles_is_bit_exact() {
+    let values = params::ParamValues::default();
+    let render = |skip: bool| {
+        let mut body = Body::new(FS, Template::Rounded, Shape::default());
+        let mut rs: Vec<Rattle> = [
+            (2e-6, 0.5, 0.5),
+            (2e-5, 0.3, 0.6),
+            (4e-5, 0.7, 0.35),
+            (1e-3, 0.25, 0.25),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(s, &(gap, x, y))| {
+            let p = RattleParams {
+                gap_m: gap,
+                x,
+                y,
+                ..params::rattle_params(&values, s)
+            };
+            let mut r = Rattle::new(p, FS);
+            r.coupling = body.coupling_at(x, y);
+            r
+        })
+        .collect();
+        let (mut out, mut parked) = (Vec::new(), 0u64);
+        let mut each = [0u64; 4];
+        for n in 0..(3.0 * FS) as usize {
+            let t = n as f64 / FS;
+            // 0.4 s notes every 0.75 s, louder each time.
+            let on = (t % 0.75) < 0.4;
+            let f = if on {
+                (1.0 + 2.0 * (t / 0.75).floor()) * (2.0 * std::f64::consts::PI * 190.0 * t).sin()
+            } else {
+                0.0
+            };
+            if !skip {
+                rs.iter_mut().for_each(|r| r.unpark());
+            }
+            parked += rs.iter().filter(|r| r.is_parked()).count() as u64;
+            for (e, r) in each.iter_mut().zip(&rs) {
+                *e += r.is_parked() as u64;
+            }
+            let (y, clink) = body.tick_with(f, &mut rs);
+            out.push((y.to_bits(), clink.to_bits()));
+        }
+        let strikes: Vec<u32> = rs.iter().map(|r| r.impacts()).collect();
+        println!("parked per rattle {each:?}");
+        (out, parked, strikes)
+    };
+    let (fast, parked, strikes) = render(true);
+    let (full, _, full_strikes) = render(false);
+    println!(
+        "strikes {strikes:?}; parked rattle-samples {parked} of {}",
+        4 * fast.len()
+    );
+    assert_eq!(strikes, full_strikes);
+    assert!(strikes[0] > 0 && strikes[3] == 0, "{strikes:?}");
+    assert!(parked > fast.len() as u64, "the skip must run");
+    let first = fast.iter().zip(&full).position(|(a, b)| a != b);
+    assert_eq!(first, None, "differs at sample {first:?}");
+}

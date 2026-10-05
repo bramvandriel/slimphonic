@@ -174,4 +174,12 @@ impl Collision {
     pub fn compression(&self) -> f64 {
         self.eta_now
     }
+
+    /// Whether `other` holds the same state (psi and both compressions)
+    /// bit for bit.
+    pub fn same_state(&self, other: &Self) -> bool {
+        self.psi.to_bits() == other.psi.to_bits()
+            && self.eta_now.to_bits() == other.eta_now.to_bits()
+            && self.eta_prev.to_bits() == other.eta_prev.to_bits()
+    }
 }
