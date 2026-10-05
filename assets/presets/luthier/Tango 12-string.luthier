@@ -27,7 +27,7 @@
     "Brightness": 0.95,
     "Brightness key": 0,
     "Brightness vel": 0,
-    "Buzz gap": 0.3,
+    "Buzz gap": 2,
     "Damper damping": 10,
     "Damper mass key": 0,
     "Damper mass vel": 0,

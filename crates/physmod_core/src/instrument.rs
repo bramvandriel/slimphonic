@@ -2498,6 +2498,15 @@ impl Instrument {
         }
     }
 
+    /// Slaps against the fret so far, over every sounding voice (tests).
+    #[doc(hidden)]
+    pub fn buzz_contacts(&self) -> u32 {
+        (0..MAX_VOICES)
+            .filter(|&v| self.engine.voice_active(v))
+            .map(|v| self.engine.buzz_contacts(v))
+            .sum()
+    }
+
     /// Test hook: a finite, unaccounted force on a sounding voice (trips
     /// its energy guard).
     #[doc(hidden)]

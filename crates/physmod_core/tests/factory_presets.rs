@@ -172,6 +172,10 @@ const PRESETS: &[Preset] = &[
             ("String 2 fine", 1.5),
             ("String 3 fine", 3.0),
             ("Termination", 2.0),
+            // The fret clear of the strings: at the default 0.3 mm this
+            // hot pick slapped it on every note from v90 up, which Bram
+            // heard as "broken" at full velocity (tests/bughunt.rs).
+            ("Buzz gap", 2.0),
             ("Damping", 3.0),
             ("Brightness", 0.95),
             ("Dynamics", 0.8),

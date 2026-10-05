@@ -1,0 +1,608 @@
+//! Bram's first play test of the factory presets (2026-10-05): each
+//! report reproduced offline through the preset files, at the app's
+//! block sizes, with keyboard-like MIDI. `diag_*` print numbers and
+//! write WAVs (`--ignored --nocapture`); the rest hold the fixes.
+
+mod common;
+#[path = "common/preset.rs"]
+mod preset;
+
+use preset::*;
+
+const KNEE: f32 = 0.501_187_2;
+/// The cold render's Output under the preset's (-8 to -24, the knob's
+/// floor).
+const COLD_DB: f32 = 16.0;
+
+/// How much of `x`'s energy the soft ceiling changed: `hot` rendered at
+/// its Output, `cold` `COLD_DB` lower and scaled back up.
+fn ceiling_share_db(hot: &[f32], cold: &[f32]) -> f64 {
+    let g = 10f32.powf(COLD_DB / 20.0);
+    let diff: Vec<f32> = hot.iter().zip(cold).map(|(h, c)| h - g * c).collect();
+    db(rms(&diff)) - db(rms(hot))
+}
+
+/// Bram's item 1 ("Tango 12-string at full velocity sounds broken"): its
+/// Fretted strings rested on the buzzing fret (0.3 mm gap) from v90 up on
+/// every key to G4 and at v127 on every key (900-3700 slaps a second, the
+/// output's share above 4 kHz at -10 to -28 dB against -30 to -50 without
+/// the fret). The preset's fret now sits clear of a v127 stroke.
+#[test]
+fn the_tango_never_rests_on_its_fret() {
+    for key in [40u8, 45, 48, 52, 55, 60, 64, 67, 72, 76, 84] {
+        for vel in [100u8, 127] {
+            let mut inst = preset_instrument("Tango 12-string", &[], 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.5), 1.0, 512);
+            let hf = hf_share_db(&mono(&l, &r), 480, 4000.0);
+            assert_eq!(inst.buzz_contacts(), 0, "key {key} v{vel} buzzes");
+            assert!(hf < -20.0, "key {key} v{vel}: {hf:.1} dB above 4 kHz");
+        }
+    }
+}
+
+fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
+    keys.iter()
+        .map(|&k| (at, Ev::On(k, vel)))
+        .chain(keys.iter().map(|&k| (off, Ev::Off(k))))
+        .collect()
+}
+
+#[test]
+#[ignore]
+fn diag_tango_v127() {
+    let name = "Tango 12-string";
+    let variant: Vec<(&str, f64)> = std::env::var("SLIMPHONIC_VARIANT")
+        .ok()
+        .map(|s| {
+            s.split('|')
+                .filter(|kv| !kv.is_empty())
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    (
+                        &*Box::leak(k.to_string().into_boxed_str()),
+                        v.parse().unwrap(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let block = 512;
+    for &(label, keys) in &[
+        ("E2", &[40u8][..]),
+        ("A2", &[45]),
+        ("C3", &[48]),
+        ("G3", &[55]),
+        ("C4", &[60]),
+        ("G4", &[67]),
+        ("C5", &[72]),
+        ("C6", &[84]),
+        ("Cmaj", &[48, 52, 55, 60]),
+        ("Emaj6", &[40, 47, 52, 56, 59, 64]),
+    ] {
+        for vel in [100u8, 127] {
+            let ev = strike(keys, vel, 0.01, 1.5);
+            let mut hot_i = preset_instrument(name, &variant, block);
+            let (hl, hr) = render_events(&mut hot_i, &ev, 2.0, block);
+            let mut cold = variant.clone();
+            cold.push(("Output", -24.0));
+            let mut cold_i = preset_instrument(name, &cold, block);
+            let (cl, cr) = render_events(&mut cold_i, &ev, 2.0, block);
+            let (h, c) = (mono(&hl, &hr), mono(&cl, &cr));
+            let over = hl.iter().chain(&hr).filter(|v| v.abs() > KNEE).count();
+            println!(
+                "{label:6} v{vel}: peak {:6.1} dBFS, cold peak {:6.1}, over knee {:5}, ceiling share {:6.1} dB, hf>4k {:5.1} dB, runaways {}",
+                db(f64::from(peak(&h))),
+                db(f64::from(peak(&c))) + f64::from(COLD_DB),
+                over,
+                ceiling_share_db(&h, &c),
+                hf_share_db(&h, 480, 4000.0),
+                hot_i.readouts().engine.runaway_voices
+            );
+            if vel == 127 && std::env::var("SLIMPHONIC_WAV_TAG").is_ok() {
+                let tag = std::env::var("SLIMPHONIC_WAV_TAG").unwrap();
+                write_wav(&format!("tango_{tag}_{label}_v127"), &hl, &hr);
+            }
+        }
+    }
+}
+
+fn variant_env() -> Vec<(&'static str, f64)> {
+    std::env::var("SLIMPHONIC_VARIANT")
+        .ok()
+        .map(|s| {
+            s.split('|')
+                .filter(|kv| !kv.is_empty())
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    (
+                        &*Box::leak(k.to_string().into_boxed_str()),
+                        v.parse().unwrap(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+#[ignore]
+fn diag_tango_buzz() {
+    let variant = variant_env();
+    for key in [40u8, 45, 48, 52, 55, 60, 64, 67, 72, 76, 84] {
+        let mut line = format!("key {key}:");
+        for vel in [40u8, 64, 90, 100, 110, 127] {
+            let mut inst = preset_instrument("Tango 12-string", &variant, 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.5), 1.0, 512);
+            line += &format!(
+                " v{vel} {:4} ({:5.1})",
+                inst.buzz_contacts(),
+                hf_share_db(&mono(&l, &r), 480, 4000.0)
+            );
+        }
+        println!("{line}");
+    }
+}
+
+/// A pianist's phrase: pedal down, three chords (10, 8, 10 notes) a
+/// little over a second apart, keys let go before each next chord, pedal
+/// up at the end.
+fn pedal_phrase(vel: u8) -> Vec<(f64, Ev)> {
+    let chords: [&[u8]; 3] = [
+        &[36, 43, 48, 52, 55, 60, 64, 67, 72, 76],
+        &[41, 48, 53, 57, 60, 65, 69, 72],
+        &[43, 50, 55, 59, 62, 67, 71, 74, 79, 83],
+    ];
+    let mut ev = vec![(0.0, Ev::Pedal(true))];
+    for (i, c) in chords.iter().enumerate() {
+        let t = 0.05 + 1.3 * i as f64;
+        ev.extend(strike(c, vel, t, t + 1.0));
+    }
+    ev.push((4.0, Ev::Pedal(false)));
+    ev
+}
+
+/// The voices a pianist's pedalled chords keep, through the plugin's
+/// real path: the governor timing every block (`set_governor(true)`).
+#[test]
+#[ignore]
+fn diag_piano_voices() {
+    let variant = variant_env();
+    let block: usize = std::env::var("SLIMPHONIC_BLOCK")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .unwrap_or(512);
+    for name in ["Concert Grand", "Old Upright"] {
+        let mut inst = preset_instrument(name, &variant, block);
+        inst.set_governor(true);
+        let ev = pedal_phrase(90);
+        let length = 5.0;
+        let n = (length * FS) as usize;
+        let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let mut start = 0;
+        let mut worst = 0.0f64;
+        let mut total = 0.0f64;
+        let mut line = String::new();
+        while start < n {
+            let len = block.min(n - start);
+            for &(t, e) in &ev {
+                let f = (t * FS).round() as usize;
+                if f >= start && f < start + len {
+                    let off = (f - start) as u32;
+                    match e {
+                        Ev::On(k, v) => inst.note_on(k, f64::from(v) / 127.0, off),
+                        Ev::Off(k) => inst.note_off(k, off),
+                        Ev::Pedal(d) => inst.sustain_pedal(d, off),
+                    }
+                }
+            }
+            let t0 = std::time::Instant::now();
+            inst.process(&mut l[start..start + len], &mut r[start..start + len]);
+            let ns = t0.elapsed().as_nanos() as f64 / len as f64;
+            worst = worst.max(ns);
+            total += ns * len as f64;
+            start += len;
+            let r = inst.readouts();
+            let t = start as f64 / FS;
+            if (t * 10.0).fract() < len as f64 / FS * 10.0 {
+                line += &format!(
+                    "\n  t {t:4.1}: voices {:2} cap {:2} load {:4.2} used {:6.0}/{:6.0} ns, steals {}, cuts {}, this block {ns:6.0} ns/smp",
+                    r.voices,
+                    r.voice_cap,
+                    inst.load_factor(),
+                    r.budget_used_ns,
+                    r.budget_ns,
+                    r.overload_steals,
+                    r.hard_cuts
+                );
+            }
+        }
+        println!(
+            "== {name} (block {block}): mean {:.0} ns/smp, worst block {worst:.0} ns/smp (period 20833){line}",
+            total / n as f64
+        );
+        if let Ok(tag) = std::env::var("SLIMPHONIC_WAV_TAG") {
+            let slug = name.to_lowercase().replace(' ', "_");
+            write_wav(&format!("{slug}_{tag}_pedal_chords"), &l, &r);
+        }
+    }
+}
+
+/// The contact sound alone: a render with the preset's Mechanics less
+/// the same with Mechanics 0 (the one-way body and the mics are linear
+/// and the strings never hear the layer, so the difference is exactly
+/// what the layer adds, under the ceiling).
+fn contact_vs_string(
+    preset: &str,
+    changes: &[(&'static str, f64)],
+    key: u8,
+    vel: u8,
+) -> (Vec<f32>, Vec<f32>) {
+    let render = |extra: &[(&'static str, f64)]| {
+        let mut set = changes.to_vec();
+        set.extend_from_slice(extra);
+        let mut inst = preset_instrument(preset, &set, 512);
+        let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 1.2, 512);
+        mono(&l, &r)
+    };
+    let with = render(&[]);
+    let without = render(&[("Mechanics", 0.0)]);
+    let layer = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+    (layer, without)
+}
+
+/// Loudness (BS.1770-ish, `common::loudness`) of the first `ms`.
+fn early_lufs(x: &[f32], ms: f64) -> f64 {
+    common::loudness(&x[..((ms * 1e-3 * FS) as usize).min(x.len())])
+}
+
+#[test]
+#[ignore]
+fn diag_contact_sounds() {
+    let variant = variant_env();
+    for (preset, key) in [
+        ("Concert Grand", 60u8),
+        ("Old Upright", 60),
+        ("Old Upright", 40),
+        ("Tango 12-string", 52),
+        ("Init", 57),
+    ] {
+        for (mic, travel) in [("close", 0.35), ("preset", -1.0), ("far", 0.95)] {
+            let mut line = format!("{preset:16} {key} mic {mic:6}:");
+            for vel in [20u8, 64, 100, 127] {
+                let mut set = variant.clone();
+                if travel >= 0.0 {
+                    set.push(("Mic 1 distance", travel));
+                    set.push(("Mic 2 distance", travel));
+                }
+                let name = if preset == "Init" {
+                    "Tango 12-string"
+                } else {
+                    preset
+                };
+                if preset == "Init" {
+                    for s in physmod_core::params::PARAMS {
+                        if !s.name.is_empty() {
+                            set.push((s.name, s.default));
+                        }
+                    }
+                    if travel >= 0.0 {
+                        set.push(("Mic 1 distance", travel));
+                        set.push(("Mic 2 distance", travel));
+                    }
+                }
+                let (layer, string) = contact_vs_string(name, &set, key, vel);
+                line += &format!(
+                    " v{vel}: string {:5.1} layer {:5.1} ({:+5.1})",
+                    early_lufs(&string, 400.0),
+                    early_lufs(&layer, 100.0),
+                    early_lufs(&layer, 100.0) - early_lufs(&string, 400.0)
+                );
+            }
+            println!("{line}");
+        }
+    }
+}
+
+/// The onset's shape: 10 ms frames' loudness (re the 50-400 ms tone) and
+/// each frame's share above 2 kHz and below 150 Hz, Mechanics as set.
+#[test]
+#[ignore]
+fn diag_onset() {
+    let variant = variant_env();
+    let preset_name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Concert Grand".into());
+    let key: u8 = std::env::var("SLIMPHONIC_KEY")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(60);
+    for vel in [20u8, 64, 127] {
+        let mut inst = preset_instrument(&preset_name, &variant, 512);
+        let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 1.0, 512);
+        let x = mono(&l, &r);
+        let tone = common::loudness(&x[(0.05 * FS) as usize..(0.4 * FS) as usize]);
+        let mut line = format!("v{vel} tone {tone:5.1}:");
+        for f in 0..8 {
+            let a = (f as f64 * 0.01 * FS) as usize;
+            let b = a + (0.01 * FS) as usize;
+            let seg = &x[a..b];
+            let pad: Vec<f32> = seg.to_vec();
+            line += &format!(
+                " [{:+5.1} hf {:5.1} lf {:5.1}]",
+                common::loudness(seg) - tone,
+                hf_share_db(&pad, 0, 2000.0),
+                lf_share_db(&pad, 150.0)
+            );
+        }
+        println!("{line}");
+        // Band levels (dB re the loudest band) of the first 60 ms and of
+        // 100-400 ms.
+        for (a, b) in [(0.0, 0.06), (0.1, 0.4)] {
+            let seg = &x[(a * FS) as usize..(b * FS) as usize];
+            let bands = [
+                30.0, 45.0, 60.0, 80.0, 110.0, 150.0, 200.0, 260.0, 350.0, 500.0, 700.0, 1000.0,
+                1400.0, 2000.0, 3000.0, 4500.0, 7000.0,
+            ];
+            let lv: Vec<f64> = bands
+                .iter()
+                .map(|&f| 20.0 * physmod_core::analysis::dtft_magnitude(seg, f, FS).log10())
+                .collect();
+            let top = lv.iter().cloned().fold(f64::MIN, f64::max);
+            let mut s = format!("   {a:.2}-{b:.2} s:");
+            for (f, l) in bands.iter().zip(&lv) {
+                s += &format!(" {f:.0}:{:+.0}", l - top);
+            }
+            println!("{s}");
+        }
+        let seg = &x[..(0.5 * FS) as usize];
+        let (f, m) = (16..120)
+            .map(|f| {
+                let f = f as f64;
+                (f, physmod_core::analysis::dtft_magnitude(seg, f, FS))
+            })
+            .fold((0.0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+        let fund = physmod_core::analysis::dtft_magnitude(seg, 261.6, FS);
+        println!(
+            "   0-0.5 s: low peak {f:.0} Hz at {:.1} dB abs, fundamental {:.1} dB abs",
+            20.0 * m.log10(),
+            20.0 * fund.log10()
+        );
+        if let Ok(tag) = std::env::var("SLIMPHONIC_WAV_TAG") {
+            let slug = preset_name.to_lowercase().replace([' ', '-'], "_");
+            write_wav(&format!("{slug}_{tag}_k{key}_v{vel}"), &l, &r);
+        }
+    }
+}
+
+/// The board force one note puts on the main node: its spectrum near the
+/// body's lowest mode vs at f0, and its running impulse.
+#[test]
+#[ignore]
+fn diag_bridge_force() {
+    use physmod_core::engine::{Engine, EngineConfig};
+    let variant = variant_env();
+    let preset_name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Old Upright".into());
+    let key: u8 = std::env::var("SLIMPHONIC_KEY")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(60);
+    let inst = preset_instrument(&preset_name, &variant, 512);
+    let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+    for vel in [10u8, 20, 32, 45, 64, 80, 100, 115, 127] {
+        let (spec, _) = inst.note_spec(key, f64::from(vel) / 127.0);
+        let mut e = Engine::new(EngineConfig::new(FS, inst.template()));
+        e.set_bridge(inst.template(), inst.param(param_id("Bridge mobility")));
+        e.note_on(&spec).unwrap();
+        let n = (0.3 * FS) as usize;
+        let mut f = vec![0.0f32; n];
+        let mut imp = 0.0;
+        let mut imp_line = String::new();
+        let mut contact = (usize::MAX, 0usize);
+        for (i, v) in f.iter_mut().enumerate() {
+            let s = e.step();
+            if e.exciter_force(0) != 0.0 {
+                contact = (contact.0.min(i), i);
+            }
+            *v = s.board_force() as f32;
+            imp += s.board_force() / FS;
+            if i % (FS as usize / 200) == 0 && i < (0.05 * FS) as usize {
+                imp_line += &format!(" {imp:+.1e}");
+            }
+            if i % 32 == 31 {
+                e.end_block();
+            }
+        }
+        let lo = |a: usize, b: usize, hz: f64| {
+            20.0 * physmod_core::analysis::dtft_magnitude(&f[a..b], hz, FS).log10()
+        };
+        let w = (0.1 * FS) as usize;
+        println!(
+            "v{vel}: contact {:.2} ms (period {:.2} ms), speed {:.3}",
+            (contact.1.saturating_sub(contact.0) + 1) as f64 / FS * 1e3,
+            1e3 / f0,
+            match spec.exciter {
+                physmod_core::engine::ExciterSpec::Hammer(h) => h.velocity,
+                _ => 0.0,
+            }
+        );
+        println!(
+            "v{vel}: force 0-0.1 s: 40 Hz {:.1} 82 Hz {:.1} f0 {:.1}; 0.1-0.3: 82 {:.1} f0 {:.1}; impulse every 5 ms:{imp_line}",
+            lo(0, w, 40.0),
+            lo(0, w, 82.0),
+            lo(0, w, f0),
+            lo(w, n, 82.0),
+            lo(w, n, f0)
+        );
+    }
+}
+
+/// Share of `x`'s power within +-3 % of the harmonics of `f0` (Hann,
+/// 8192 points from `from`), in dB: near 0 for a clean tone, low for noise.
+pub fn harmonic_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
+    let n = 8192;
+    let w = fft::hann_window(n);
+    let mut re: Vec<f32> = (0..n)
+        .map(|i| x.get(from + i).copied().unwrap_or(0.0) * w[i])
+        .collect();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    let (mut h, mut all) = (0.0f64, 1e-30f64);
+    for k in 1..n / 2 {
+        let f = k as f64 * FS / n as f64;
+        if f < 0.7 * f0 {
+            continue;
+        }
+        let p = f64::from(re[k] * re[k] + im[k] * im[k]);
+        all += p;
+        let r = f / f0;
+        if (r - r.round()).abs() < 0.03 * r.round().max(1.0) && r.round() >= 1.0 {
+            h += p;
+        }
+    }
+    10.0 * (h.max(1e-30) / all).log10()
+}
+
+/// Share (dB) of the harmonic power (n = 1..8) in the odd harmonics: a
+/// Helmholtz stroke keeps it near -3 dB; a lock on the second mode
+/// (period halved) drops it far down.
+pub fn odd_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
+    let seg = &x[from.min(x.len())..(from + 8192).min(x.len())];
+    let (mut odd, mut all) = (1e-30, 1e-30);
+    for n in 1..=8 {
+        let m = physmod_core::analysis::dtft_magnitude(seg, n as f64 * f0, FS).powi(2);
+        all += m;
+        if n % 2 == 1 {
+            odd += m;
+        }
+    }
+    10.0 * (odd / all).log10()
+}
+
+/// The strongest component in 0.7..4.5 f0 over `x[from..]`, as a
+/// multiple of f0 (1 = the note, 2 or 3 = a squeak on a higher mode).
+fn dominant_ratio(x: &[f32], from: usize, f0: f64) -> f64 {
+    let n = 8192;
+    let w = fft::hann_window(n);
+    let mut re: Vec<f32> = (0..n)
+        .map(|i| x.get(from + i).copied().unwrap_or(0.0) * w[i])
+        .collect();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    let mut best = (0.0, 0.0f32);
+    for k in 1..n / 2 {
+        let f = k as f64 * FS / n as f64;
+        if f < 0.7 * f0 || f > 4.5 * f0 {
+            continue;
+        }
+        let p = re[k] * re[k] + im[k] * im[k];
+        if p > best.1 {
+            best = (f, p);
+        }
+    }
+    best.0 / f0
+}
+
+/// Seconds until the 10 ms RMS envelope first reaches 90 % of its
+/// 0.4..0.8 s mean (the note's settled level).
+fn attack_s(x: &[f32]) -> f64 {
+    let frame = (0.01 * FS) as usize;
+    let env: Vec<f64> = x.chunks(frame).map(rms).collect();
+    let settled = env[40..80].iter().sum::<f64>() / 40.0;
+    env.iter()
+        .position(|&e| e >= 0.9 * settled)
+        .map_or(f64::NAN, |i| (i + 1) as f64 * 0.01)
+}
+
+/// Bowed presets: noise share, which mode wins, and the attack, over
+/// keys and velocities.
+#[test]
+#[ignore]
+fn diag_bow() {
+    let variant = variant_env();
+    let presets: Vec<String> = std::env::var("SLIMPHONIC_PRESET")
+        .map(|p| vec![p])
+        .unwrap_or(vec!["Resonant Cello".into(), "Three-String Violin".into()]);
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or(vec![36, 43, 48, 55, 60, 67, 72, 79, 84]);
+    for name in &presets {
+        println!("== {name}");
+        for &key in &keys {
+            let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+            let mut line = format!("key {key}:");
+            for vel in [20u8, 64, 100, 127] {
+                let mut inst = preset_instrument(name, &variant, 512);
+                let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.5), 1.6, 512);
+                let x = mono(&l, &r);
+                let from = (0.6 * FS) as usize;
+                line += &format!(
+                    " v{vel}: harm {:5.1}/{:5.1} odd {:5.1} mode {:3.1} atk {:4.2}s pk {:5.1}",
+                    harmonic_share_db(&x, 0, f0),
+                    harmonic_share_db(&x, from, f0),
+                    odd_share_db(&x, from, f0),
+                    dominant_ratio(&x, from, f0),
+                    attack_s(&x),
+                    db(f64::from(peak(&x)))
+                );
+                if let Ok(tag) = std::env::var("SLIMPHONIC_WAV_TAG") {
+                    if vel == 127 || vel == 20 {
+                        let slug = name.to_lowercase().replace([' ', '-'], "_");
+                        write_wav(&format!("{slug}_{tag}_k{key}_v{vel}"), &l, &r);
+                    }
+                }
+            }
+            println!("{line}");
+        }
+    }
+}
+
+const PRESETS: [&str; 5] = [
+    "Concert Grand",
+    "Old Upright",
+    "Resonant Cello",
+    "Tango 12-string",
+    "Three-String Violin",
+];
+
+/// Every preset's raw (pre-ceiling) peak and the ceiling's share for
+/// single notes and chords at v100 and v127.
+#[test]
+#[ignore]
+fn diag_headroom() {
+    let variant = variant_env();
+    for name in PRESETS {
+        let output = preset_values(name)
+            .iter()
+            .find(|(id, _)| *id == param_id("Output"))
+            .map(|p| p.1)
+            .unwrap();
+        for &(label, keys) in &[
+            ("C3", &[48u8][..]),
+            ("C4", &[60]),
+            ("C5", &[72]),
+            ("Cmaj4", &[48, 52, 55, 60]),
+            ("C7 6", &[36, 48, 52, 55, 58, 64]),
+            ("10", &[36, 43, 48, 52, 55, 60, 64, 67, 72, 76]),
+        ] {
+            let mut line = format!("{name:20} {label:6}");
+            for vel in [100u8, 127] {
+                let ev = strike(keys, vel, 0.01, 1.5);
+                let mut hot_i = preset_instrument(name, &variant, 512);
+                hot_i.set_budget_ns_at_48k(1e9);
+                let (hl, hr) = render_events(&mut hot_i, &ev, 2.0, 512);
+                let mut cold = variant.clone();
+                cold.push(("Output", output - f64::from(COLD_DB)));
+                let mut cold_i = preset_instrument(name, &cold, 512);
+                cold_i.set_budget_ns_at_48k(1e9);
+                let (cl, cr) = render_events(&mut cold_i, &ev, 2.0, 512);
+                let (h, c) = (mono(&hl, &hr), mono(&cl, &cr));
+                line += &format!(
+                    " / v{vel} raw {:5.1} dBFS rms {:5.1} ceil {:6.1} dB",
+                    db(f64::from(peak(&c))) + f64::from(COLD_DB),
+                    db(rms(&h[..(1.5 * FS) as usize])),
+                    ceiling_share_db(&h, &c)
+                );
+            }
+            println!("{line}");
+        }
+    }
+}
