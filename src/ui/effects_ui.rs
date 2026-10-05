@@ -3512,6 +3512,27 @@ mod knob_taper_tests {
             ),
             [Taper::Log, Taper::Log, Taper::Log, Taper::Linear]
         );
+        // The Cabinet and Rattles panes (phase 4 unit 7), any rattle slot.
+        assert_eq!(
+            seeded(
+                Some(crate::BUNDLED_LUTHIER_ID),
+                true,
+                &[
+                    "Size",
+                    "Hole size",
+                    "Rattle 8 weight",
+                    "Rattle 1 tone",
+                    "Strain"
+                ]
+            ),
+            [
+                Taper::Log,
+                Taper::Log,
+                Taper::Log,
+                Taper::Log,
+                Taper::Linear
+            ]
+        );
     }
 
     /// Any instrument with the full ADSR set gets the cluster's time
