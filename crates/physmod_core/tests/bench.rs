@@ -93,7 +93,11 @@ fn bench_instrument_costs() {
         &[(params::DAMPING, 30.0), (params::TERMINATION, 2.0)],
         &chord[..8],
     );
-    println!("network (awake, derived) {idle:.0} ns/sample; one A3 {one:.0}");
+    println!(
+        "network (awake, derived) {idle:.0} ns/sample, {:.0} without the residual FIR;          one A3 {one:.0}",
+        idle - physmod_core::cost::RESIDUAL_NS
+            - physmod_core::residual::TAPS_AT_48K as f64 * physmod_core::cost::RESIDUAL_TAP_NS
+    );
     println!(
         "16 plucks {pluck16:.0} -> {:.0} ns per voice",
         (pluck16 - idle) / 16.0
@@ -128,8 +132,8 @@ fn bench_instrument_costs() {
     );
     println!(
         "background Near {near:.0} ({:.2} ns per of 75 modes), Wide {wide:.0} ({:.2} ns per of 291)",
-        (near - one) / 75.0,
-        (wide - one) / 291.0
+        (near - idle) / 75.0,
+        (wide - idle) / 291.0
     );
     println!(
         "8 fretted {fretted:.0} vs open {strings1:.0}: {:+.0} ns per voice",

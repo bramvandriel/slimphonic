@@ -382,6 +382,9 @@ impl crate::instrument::Instrument for ClapInstrument {
                     hard_cuts: r.hard_cuts,
                     key_vel_detached: r.key_vel_detached,
                     key_vel_share: r.key_vel_share,
+                    overload_steals: r.overload_steals,
+                    sym_replacements: r.sym_replacements,
+                    rattle_impacts_per_s: r.rattle_impacts_per_s,
                 }));
         }
 

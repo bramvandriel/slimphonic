@@ -473,6 +473,14 @@ pub struct ClapLuthierReadouts {
     /// Each Key/Vel slider's macro share: the value it reads while
     /// attached, and the one that reattaches it when set.
     pub key_vel_share: [f32; CLAP_LUTHIER_KEY_VEL_SLIDERS],
+    /// Held voices the measured-time governor faded under a sustained
+    /// overload.
+    pub overload_steals: u32,
+    /// Sympathetic strings re-placed at a new pitch (a jump past their
+    /// glide's reach).
+    pub sym_replacements: u32,
+    /// Rattle strikes per second (a 1 s moving average).
+    pub rattle_impacts_per_s: f32,
 }
 
 /// How many Key/Vel sliders Slim Luthier has (11 pairs).

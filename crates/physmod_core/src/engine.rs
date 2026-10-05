@@ -691,7 +691,8 @@ impl Engine {
     /// moves to its twin slot and fades out over `SYMPATHETIC_FADE_S`,
     /// keeping its node and segment, while a new one starts at rest on the
     /// new pitch and fills from the bridge. A twin still fading from the
-    /// last re-placement is cut.
+    /// last re-placement would be cut: callers wait for it
+    /// ([`Engine::sympathetic_twin_fading`]).
     pub fn replace_sympathetic(&mut self, i: usize, spec: SympatheticSpec) {
         if i >= MAX_SYMPATHETIC {
             return;
@@ -708,6 +709,13 @@ impl Engine {
         }
         self.sympathetic[i].active = false;
         self.set_sympathetic(i, Some(spec));
+    }
+
+    /// Whether sympathetic string `i`'s twin slot still holds the string
+    /// its last re-placement is fading out (a re-placement now would cut
+    /// it).
+    pub fn sympathetic_twin_fading(&self, i: usize) -> bool {
+        i < MAX_SYMPATHETIC && self.sympathetic[i + MAX_SYMPATHETIC].fade > 0
     }
 
     /// Whether sympathetic string `i` is placed (and not fading out).

@@ -91,6 +91,10 @@ struct Shared {
     fdtd_fallbacks: AtomicU32,
     events_dropped: AtomicU32,
     hard_cuts: AtomicU32,
+    overload_steals: AtomicU32,
+    sym_replacements: AtomicU32,
+    /// f32 bits.
+    rattle_impacts_per_s: AtomicU32,
     /// Residual body tables designed on the main thread, on their way to
     /// `process` (and the replaced ones on their way back).
     residual: Mailbox<ResidualTable>,
@@ -227,6 +231,12 @@ impl Shared {
             .store(r.engine.fdtd_fallbacks, Ordering::Relaxed);
         self.events_dropped
             .store(r.events_dropped, Ordering::Relaxed);
+        self.overload_steals
+            .store(r.overload_steals, Ordering::Relaxed);
+        self.sym_replacements
+            .store(inst.sympathetic_replacements(), Ordering::Relaxed);
+        self.rattle_impacts_per_s
+            .store((r.rattle_impacts_per_s as f32).to_bits(), Ordering::Relaxed);
         self.readouts_valid.store(true, Ordering::Release);
     }
 }
@@ -319,6 +329,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             fdtd_fallbacks: AtomicU32::new(0),
             events_dropped: AtomicU32::new(0),
             hard_cuts: AtomicU32::new(0),
+            overload_steals: AtomicU32::new(0),
+            sym_replacements: AtomicU32::new(0),
+            rattle_impacts_per_s: AtomicU32::new(0),
             residual: Mailbox::new(),
             sample_rate_bits: AtomicU64::new(0),
             residual_designed: MainThreadCell::new(None),
@@ -678,6 +691,9 @@ unsafe extern "C" fn readouts_get(
                     .macro_share(params::KEY_VEL + k as u32)
                     .unwrap_or(0.0) as f32
             }),
+            overload_steals: shared.overload_steals.load(Ordering::Relaxed),
+            sym_replacements: shared.sym_replacements.load(Ordering::Relaxed),
+            rattle_impacts_per_s: f(&shared.rattle_impacts_per_s),
         };
         true
     })

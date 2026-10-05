@@ -72,6 +72,8 @@ const FLESH_RESISTANCE_R: f64 = 1.25;
 /// 0.85, ~2.8 frets). At the default 0.3 mm gap E2 still slaps once at
 /// v127 and never at v30 (test 32), as at 0.85.
 const BUZZ_POSITION: f64 = 0.944;
+/// The note the *Buzz gap* knob's value holds at (E2, test 32's note).
+const BUZZ_REFERENCE_HZ: f64 = 82.406_889;
 /// *Age* (plan 4.6): the largest unison drift of an excited string and of
 /// a sympathetic or background one (cents), how much it dulls and
 /// shortens the strings, and the false beats' stiffness jitter (above Age
@@ -583,6 +585,8 @@ pub struct Instrument {
     /// The governor's clock is `govern` alone (tests), not `process`'s
     /// measured time.
     manual_clock: bool,
+    /// Every price times this (1; a test hook skews the table).
+    price_scale: f64,
     load: f64,
     govern_skip: bool,
     /// Some bowed voice may be sounding (skips the hair-noise loop).
@@ -699,6 +703,7 @@ impl Instrument {
             peak_since_wake: 0.0,
             governor: false,
             manual_clock: false,
+            price_scale: 1.0,
             load: 1.0,
             govern_skip: true,
             bowing: false,
@@ -773,10 +778,12 @@ impl Instrument {
     /// (so a render from here is reproducible, test 8). `_max_block` is
     /// accepted for the plugin API: nothing here is sized by it.
     pub fn activate(&mut self, sample_rate: f64, _max_block: usize) {
-        let (governor, manual_clock) = (self.governor, self.manual_clock);
+        let (governor, manual_clock, price_scale) =
+            (self.governor, self.manual_clock, self.price_scale);
         *self = Self::build(sample_rate.max(8_000.0), self.params);
         self.governor = governor;
         self.manual_clock = manual_clock;
+        self.price_scale = price_scale;
         self.snap_smoothing();
         self.readouts.voice_cap = self.voice_cap();
     }
@@ -1301,7 +1308,7 @@ impl Instrument {
             secondary: high,
             damper: Some(damper),
             termination: self.termination(&string),
-            buzz: self.buzz(),
+            buzz: self.buzz(&string),
             secondary_stiffness,
         };
         let extras = NoteExtras {
@@ -1583,10 +1590,22 @@ impl Instrument {
         })
     }
 
-    /// The fret-buzz barrier (Fretted only): position and gap (m).
-    fn buzz(&self) -> Option<(f64, f64)> {
-        (self.params.get(params::TERMINATION).round() as i64 == 2)
-            .then(|| (BUZZ_POSITION, self.params.get(params::BUZZ) * 1e-3))
+    /// The fret-buzz barrier (Fretted only) for `string`: position and gap
+    /// (m). The knob is the gap from E2 up; below E2 it grows with the
+    /// vibrating length (checkpoint review #9): a string swings in
+    /// proportion to its length for the same relative excursion, so a
+    /// fixed 0.3 mm left every note below ~MIDI 30 resting on the fret at
+    /// v100 (180-340 slaps a second, +72..+105 cents). Not shrunk above
+    /// E2: a shorter treble gap made A3 and E5 buzz at every touch.
+    fn buzz(&self, string: &StringParams) -> Option<(f64, f64)> {
+        (self.params.get(params::TERMINATION).round() as i64 == 2).then(|| {
+            let scale = units::string_length(string.f0, string.length_a4)
+                / units::string_length(BUZZ_REFERENCE_HZ, string.length_a4).max(1e-9);
+            (
+                BUZZ_POSITION,
+                self.params.get(params::BUZZ) * 1e-3 * scale.max(1.0),
+            )
+        })
     }
 
     /// The Auto-stretch offset (semitones) at `key`, 0 when it is off.

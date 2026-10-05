@@ -36,6 +36,7 @@ pub struct PluginReadouts {
     luthier_present: AtomicBool,
     luthier_budget_used_ns: AtomicF32,
     luthier_budget_ns: AtomicF32,
+    luthier_impacts_per_s: AtomicF32,
     /// `LuthierReadout`'s counts, in `LuthierReadout::counts` order.
     luthier_counts: [AtomicU32; LUTHIER_COUNTS],
     luthier_key_vel_share: [AtomicF32; LUTHIER_KEY_VEL_SLIDERS],
@@ -160,10 +161,16 @@ pub struct LuthierReadout {
     /// Each Key/Vel slider's macro share (what it reads while attached;
     /// setting it reattaches it).
     pub key_vel_share: [f32; LUTHIER_KEY_VEL_SLIDERS],
+    /// Held voices the governor faded under a sustained overload.
+    pub overload_steals: u32,
+    /// Sympathetic strings re-placed at a new pitch.
+    pub sym_replacements: u32,
+    /// Rattle strikes per second.
+    pub rattle_impacts_per_s: f32,
 }
 
 pub const LUTHIER_KEY_VEL_SLIDERS: usize = clap_abi::CLAP_LUTHIER_KEY_VEL_SLIDERS;
-const LUTHIER_COUNTS: usize = 8;
+const LUTHIER_COUNTS: usize = 10;
 
 impl LuthierReadout {
     fn counts(&self) -> [u32; LUTHIER_COUNTS] {
@@ -176,6 +183,8 @@ impl LuthierReadout {
             self.fdtd_fallbacks,
             self.hard_cuts,
             self.key_vel_detached,
+            self.overload_steals,
+            self.sym_replacements,
         ]
     }
 }
@@ -286,7 +295,7 @@ impl PluginReadouts {
         if !self.luthier_present.load(Ordering::Acquire) {
             return None;
         }
-        let [voices, voice_cap, events_dropped, runaway_voices, network_resets, fdtd_fallbacks, hard_cuts, key_vel_detached] =
+        let [voices, voice_cap, events_dropped, runaway_voices, network_resets, fdtd_fallbacks, hard_cuts, key_vel_detached, overload_steals, sym_replacements] =
             std::array::from_fn(|i| self.luthier_counts[i].load(Ordering::Relaxed));
         Some(LuthierReadout {
             voices,
@@ -300,6 +309,9 @@ impl PluginReadouts {
             hard_cuts,
             key_vel_detached,
             key_vel_share: std::array::from_fn(|k| self.luthier_key_vel_share[k].get()),
+            overload_steals,
+            sym_replacements,
+            rattle_impacts_per_s: self.luthier_impacts_per_s.get(),
         })
     }
 
@@ -311,6 +323,7 @@ impl PluginReadouts {
                 }
                 self.luthier_budget_used_ns.set(r.budget_used_ns);
                 self.luthier_budget_ns.set(r.budget_ns);
+                self.luthier_impacts_per_s.set(r.rattle_impacts_per_s);
                 for (atomic, share) in self.luthier_key_vel_share.iter().zip(r.key_vel_share) {
                     atomic.set(share);
                 }

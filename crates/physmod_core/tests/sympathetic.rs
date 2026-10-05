@@ -348,6 +348,41 @@ fn resonance_scales_every_strings_coupling() {
     assert!(soft < init && init < hard);
 }
 
+/// Checkpoint review #2: two re-placements 5 ms apart (Octave x1 -> x4 ->
+/// x1/2) used to cut the first one's still-fading twin, a click. The
+/// second now waits for that 20 ms fade: one re-placement after 15 ms,
+/// two after 40, and the output never steps out of its own motion.
+#[test]
+fn a_second_jump_waits_for_the_first_fade() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SYMPATHETIC_COUNT, 1.0);
+    inst.set_param_now(params::ROOT, 45.0);
+    inst.set_param_now(params::sym_param(0, sym::RATIO), 0.0);
+    inst.set_param_now(params::sym_param(0, sym::OCTAVE), 1.0);
+    inst.set_param_now(params::SYM_RESONANCE, 4.0);
+    inst.activate(FS, 256);
+    inst.note_on(45, V100, 0);
+    let before = render(&mut inst, (0.3 * FS) as usize);
+    let octave = params::sym_param(0, sym::OCTAVE);
+    inst.set_param_at(octave, 3.0, 0);
+    inst.set_param_at(octave, 0.0, (0.005 * FS) as u32);
+    let mut after = render(&mut inst, (0.015 * FS) as usize);
+    let early = inst.sympathetic_replacements();
+    after.extend(render(&mut inst, (0.025 * FS) as usize));
+    let late = inst.sympathetic_replacements();
+    let step = |x: &[f32]| {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let (calm, jump) = (step(&before[before.len() - 4_800..]), step(&after));
+    println!(
+        "re-placed {early} after 15 ms, {late} after 40 ms; largest step {calm:.2e} -> {jump:.2e}"
+    );
+    assert_eq!((early, late), (1, 2));
+    assert!(jump <= 2.0 * calm, "{calm} -> {jump}");
+}
+
 /// Test 16 / review R1: a placed string used to stick near x1.8 of the
 /// pitch it was placed at (its nut-side read can only shorten so far).
 /// Past its reach it is now re-placed at the target, the old one fading

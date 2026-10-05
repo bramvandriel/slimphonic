@@ -169,7 +169,12 @@ impl Instrument {
             if !(SYM_REACH.0..=SYM_REACH.1).contains(&reach) {
                 // Beyond what its nut-side read can retune (review R1: it
                 // stuck near x1.8): a new string at the target, the old
-                // one fading out beside it.
+                // one fading out beside it. A second jump within the
+                // last one's 20 ms fade waits for it (checkpoint review
+                // #2: re-placing then cut the fading twin, a click).
+                if self.engine.sympathetic_twin_fading(i) {
+                    continue;
+                }
                 let spec = self.sympathetic_spec(i, target);
                 self.engine.replace_sympathetic(i, spec);
                 self.sym[i] = Glide::start(target);

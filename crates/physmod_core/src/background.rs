@@ -42,6 +42,13 @@ const SLEEP_RATIO: f64 = 1e-3;
 const WAKE_RATIO: f64 = 10.0;
 /// A drive below this never wakes the bank (N).
 const WAKE_FLOOR: f64 = 1e-9;
+/// The drive's peak, and asleep the wake threshold, forget 60 dB over this
+/// long (checkpoint review #3): a pp passage after ff, more than 60 dB
+/// apart, otherwise read as silence, put the bank to sleep under it and
+/// never woke it. Only the drive's side:
+/// the output's stays, so a tail with no drive left still sleeps 60 dB
+/// under its own peak, however long its T60.
+const DRIVE_PEAK_FORGET_S: f64 = 10.0;
 
 /// The bank's shared knobs: the Background sub-row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +161,10 @@ pub struct BackgroundBank {
     /// This block's and the waking stretch's output and drive peaks.
     block_out: f64,
     block_force: f64,
+    /// Samples ticked awake since the last block end, and the drive peak's
+    /// per-sample forgetting factor.
+    block_samples: u32,
+    forget: f64,
     peak_out: f64,
     peak_force: f64,
 }
@@ -192,6 +203,8 @@ impl BackgroundBank {
             wake_force: WAKE_FLOOR,
             block_out: 0.0,
             block_force: 0.0,
+            block_samples: 0,
+            forget: SLEEP_RATIO.powf(1.0 / (DRIVE_PEAK_FORGET_S * fs)),
             peak_out: 0.0,
             peak_force: 0.0,
         }
@@ -476,6 +489,7 @@ impl BackgroundBank {
     pub fn tick(&mut self, force: f64) -> f64 {
         if self.asleep {
             if force.abs() <= self.wake_force || self.gain_target == 0.0 || self.active_count == 0 {
+                self.block_samples += 1;
                 return 0.0;
             }
             self.asleep = false;
@@ -490,6 +504,7 @@ impl BackgroundBank {
         let out = self.run.tick(self.active_count, force as f32) as f64;
         self.block_out = self.block_out.max(out.abs());
         self.block_force = self.block_force.max(force.abs());
+        self.block_samples += 1;
         self.gain += (self.gain_target - self.gain) * self.gain_coef;
         self.gain * out
     }
@@ -499,7 +514,8 @@ impl BackgroundBank {
     pub fn flush_denormals(&mut self) {
         if !self.asleep {
             self.peak_out = self.peak_out.max(self.block_out);
-            self.peak_force = self.peak_force.max(self.block_force);
+            let forgotten = self.forget.powi(self.block_samples as i32);
+            self.peak_force = (self.peak_force * forgotten).max(self.block_force);
             let faded = self.gain_target == 0.0 && self.gain.abs() < 1e-6;
             if faded
                 || self.block_out <= SLEEP_RATIO * self.peak_out
@@ -511,8 +527,15 @@ impl BackgroundBank {
         self.block_out = 0.0;
         self.block_force = 0.0;
         if self.asleep {
+            // The wake threshold forgets too: a steady pp drive that fell
+            // asleep under an ff peak wakes the bank once it is 20 dB over
+            // the forgotten threshold (~3.3 s at 60 dB per 10 s).
+            let forgotten = self.forget.powi(self.block_samples as i32);
+            self.wake_force = (self.wake_force * forgotten).max(WAKE_FLOOR);
+            self.block_samples = 0;
             return;
         }
+        self.block_samples = 0;
         let n = self.active_count;
         for v in self.run.x[..n].iter_mut().chain(self.run.y[..n].iter_mut()) {
             if v.abs() < 1e-30 {
@@ -684,6 +707,48 @@ mod tests {
             assert!(blocks < 200, "never slept at amount 0");
         }
         assert_eq!(block(&mut bank, 1.0), 0.0);
+    }
+
+    /// Checkpoint review #3: a pp drive 80 dB under a ff one that came
+    /// before keeps (or regains) its resonance: the bank is awake and
+    /// ringing within 4 s of the pp passage's start, and stays so.
+    #[test]
+    fn pp_after_ff_keeps_its_resonance() {
+        let fs = 48_000.0;
+        let p = BankParams {
+            t60: 4.0,
+            brightness: 0.5,
+            stiffness: 0.0,
+            modes: 6,
+        };
+        let mut bank = BackgroundBank::new(fs);
+        bank.configure(&[220.0], &p, 1.0);
+        let mut n = 0usize;
+        let mut block = |bank: &mut BackgroundBank, drive: f64| {
+            let peak = (0..256).fold(0.0f64, |m, _| {
+                n += 1;
+                let f = drive * (2.0 * PI * 220.0 * n as f64 / fs).sin();
+                m.max(bank.tick(f).abs())
+            });
+            bank.flush_denormals();
+            peak
+        };
+        for _ in 0..94 {
+            block(&mut bank, 1.0);
+        }
+        let mut awake_at = None;
+        let mut slept = false;
+        for b in 0..1_500 {
+            let out = block(&mut bank, 1e-4);
+            slept |= bank.is_asleep();
+            if awake_at.is_none() && !bank.is_asleep() && out > 0.0 && slept {
+                awake_at = Some(b);
+            }
+        }
+        let t = awake_at.map(|b| b as f64 * 256.0 / fs);
+        println!("pp after ff: slept {slept}, awake again after {t:?} s");
+        assert!(!bank.is_asleep(), "asleep at the end of the pp passage");
+        assert!(t.is_none_or(|t| t < 4.0), "{t:?}");
     }
 
     /// The table equals the per-key sums (plan 26 item 6).

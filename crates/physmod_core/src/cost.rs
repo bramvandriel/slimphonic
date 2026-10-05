@@ -47,13 +47,19 @@ pub const CONTACT_NS: f64 = 65.0;
 /// fret's barrier, per string.
 pub const TERMINATION_NS: f64 = 26.0;
 /// The instance's fixed network with no voice sounding: main-node solve,
-/// body bank, mic, voice bookkeeping.
-pub const NETWORK_NS: f64 = 85.0;
+/// body bank, mic, voice bookkeeping (the residual body FIR apart, below).
+/// Re-measured 2026-10-05 after the f32 banks (`bench_instrument_costs`,
+/// balanced profile, three runs, cpu ~1.1-3.3 GHz; plucks read 59 ns a
+/// voice, as the table): 190-191 ns awake, 108 of it without the
+/// residual (was 85).
+pub const NETWORK_NS: f64 = 110.0;
 /// A placed sympathetic string: its waveguide plus its node's solve and
 /// segment (plan 6.1), always running while placed.
 pub const SYMPATHETIC_NS: f64 = 60.0;
-/// One background resonator (plan 6.2), per sample.
-pub const BACKGROUND_MODE_NS: f64 = 1.36;
+/// One background resonator (plan 6.2), per sample. Re-measured with the
+/// network above after the f32 banks: 0.96 ns (Wide, 291 resonators) to
+/// 1.15 (Near, 75); was 1.36.
+pub const BACKGROUND_MODE_NS: f64 = 1.1;
 /// Retuning one background resonator (a Root glide, a Tuning or
 /// Pure-Tempered move: plan 26 item 6), its string's pitch included:
 /// 22.6 ns measured for the resonator (`bench_background_retune`) plus

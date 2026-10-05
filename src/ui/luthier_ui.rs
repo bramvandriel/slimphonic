@@ -1471,7 +1471,10 @@ pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String,
 
 /// The engine's safety counters, one small line (plan 12): voices the
 /// energy guard faded, whole-network resets, notes the FDTD grid sent to
-/// the waveguide, steals cut short. All zero in normal playing.
+/// the waveguide, steals cut short, voices the governor shed under a
+/// sustained overload, sympathetic strings re-placed at a new pitch. All
+/// zero in normal playing but the last (a Root or Played jump past a
+/// string's glide).
 pub(crate) fn counters_line(readout: Option<LuthierReadout>) -> String {
     let r = readout.unwrap_or_default();
     let n = |v: u32| {
@@ -1482,11 +1485,13 @@ pub(crate) fn counters_line(readout: Option<LuthierReadout>) -> String {
         }
     };
     format!(
-        "guard {}  reset {}  fallback {}  cut {}",
+        "guard {}  reset {}  fallback {}  cut {}  shed {}  re-placed {}",
         n(r.runaway_voices),
         n(r.network_resets),
         n(r.fdtd_fallbacks),
-        n(r.hard_cuts)
+        n(r.hard_cuts),
+        n(r.overload_steals),
+        n(r.sym_replacements)
     )
 }
 
@@ -1494,7 +1499,8 @@ pub(crate) fn counters_line(readout: Option<LuthierReadout>) -> String {
 /// resizes the panel the window was sized from.
 const WIDEST_VOICES: &str = "voices 32 of 32";
 const WIDEST_BUDGET: &str = "CPU budget 200 %";
-const WIDEST_COUNTERS: &str = "guard 9999+  reset 9999+  fallback 9999+  cut 9999+";
+const WIDEST_COUNTERS: &str =
+    "guard 9999+  reset 9999+  fallback 9999+  cut 9999+  shed 9999+  re-placed 9999+";
 const WORKSHOP_LABEL: &str = "Workshop";
 
 /// A label `width` wide (left-aligned), so live text never moves what
@@ -1983,6 +1989,8 @@ mod tests {
             network_resets: 20_000,
             fdtd_fallbacks: 9_999,
             hard_cuts: 10_000,
+            overload_steals: 12_345,
+            sym_replacements: 99_999,
             key_vel_detached: 0b1010_1010,
             ..LuthierReadout::default()
         };
@@ -2151,7 +2159,7 @@ mod tests {
         };
         assert_eq!(
             counters_line(Some(r)),
-            "guard 0  reset 0  fallback 0  cut 2"
+            "guard 0  reset 0  fallback 0  cut 2  shed 0  re-placed 0"
         );
         let (voices, budget, fraction) = readout_lines(Some(r));
         assert_eq!(voices, "voices 3 of 11");

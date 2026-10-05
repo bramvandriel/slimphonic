@@ -56,6 +56,13 @@ impl Instrument {
         self.manual_clock = true;
     }
 
+    /// Test hook: every `cost.rs` price times `scale` (a table that is
+    /// wrong about this machine, which the governor must correct).
+    #[doc(hidden)]
+    pub fn set_price_scale(&mut self, scale: f64) {
+        self.price_scale = scale;
+    }
+
     /// The governor's measured / priced load (1 when off).
     pub fn load_factor(&self) -> f64 {
         self.load
@@ -119,7 +126,7 @@ impl Instrument {
             bowing,
             secondary: high,
             terminated: self.params.get(params::TERMINATION).round() as i64 != 0,
-        })
+        }) * self.price_scale
     }
 
     /// The instance's fixed cost: the network and its placed sympathetic
@@ -162,12 +169,13 @@ impl Instrument {
             } else {
                 0.0
             };
-        cost::NETWORK_NS
+        (cost::NETWORK_NS
             + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
             + bank
             + retune
             + body
-            + cabinet
+            + cabinet)
+            * self.price_scale
     }
 
     /// How many voices of the current patch the budget holds at this rate

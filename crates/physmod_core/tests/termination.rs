@@ -120,6 +120,36 @@ fn test_32_fret_buzz_on_loud_low_notes() {
     assert!(tight > wide);
 }
 
+/// Checkpoint review #9: below E2 the fret's gap grows with the string's
+/// length (its swing), so at the default 0.3 mm no bass note rests on the
+/// fret: across A0..E2 a v30 or v100 note never buzzes and plays within 3
+/// cents of the open string (before: A0..G1 at v100 slapped 180-340
+/// times and rang +72..+105 cents sharp), while a v127 one still buzzes.
+#[test]
+fn the_fret_gap_follows_the_string_down_the_bass() {
+    let fretted = [(params::TERMINATION, 2.0)];
+    for key in [21u8, 24, 28, 31, 35, 40] {
+        let f0 = physmod_core::units::midi_to_hz(key as f64);
+        let pitch = |x: &[f32]| peak_frequency(&x[(0.3 * FS) as usize..], FS, f0, 0.05);
+        let (open, _) = render_spec(&spec_with(&[], key, V100), 1.0);
+        let mut line = format!("key {key}:");
+        for velocity in [30.0 / 127.0, V100] {
+            let (out, e) = render_spec(&spec_with(&fretted, key, velocity), 1.0);
+            let cents = 1200.0 * (pitch(&out) / pitch(&open)).log2();
+            line += &format!(
+                " v{:.0} {} slaps {cents:+.1} cents,",
+                velocity * 127.0,
+                e.buzz_contacts(0)
+            );
+            assert_eq!(e.buzz_contacts(0), 0, "key {key} rests on the fret");
+            assert!(cents.abs() < 3.0, "key {key}: {cents}");
+        }
+        let (_, e) = render_spec(&spec_with(&fretted, key, 1.0), 1.0);
+        println!("{line} v127 {} slaps", e.buzz_contacts(0));
+        assert!(e.buzz_contacts(0) > 0, "key {key}: v127 must still buzz");
+    }
+}
+
 /// Test 16b (plan 4.6): at Age 0 a unison plays exactly the default
 /// micro-spread (Age adds nothing); at Age 1 each excited string drifts
 /// within +-15 cents of it, the same on every render of that key (fixed
@@ -266,10 +296,9 @@ fn test_21_the_termination_across_the_compass() {
             let f0 = physmod_core::units::midi_to_hz(key as f64);
             let (f_open, t_open) = measure(fs, &spec_at(fs, &[], key), f0, seconds);
             for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
-                // The node alone: the widest fret gap. At the default 0.3 mm
-                // the bass below ~MIDI 30 rests on the buzzing fret (500-800
-                // slaps a second at A0 / D#1, +45 cents): test 32's domain.
-                let set = [(params::TERMINATION, pill), (params::BUZZ, 2.0)];
+                // At the default gap, which grows below E2 so the bass no
+                // longer rests on the fret (checkpoint review #9).
+                let set = [(params::TERMINATION, pill)];
                 let spec = spec_at(fs, &set, key);
                 let (f, t) = measure(fs, &spec, f0, seconds);
                 let cents = 1200.0 * (f / f_open).log2();

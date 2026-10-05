@@ -1204,6 +1204,49 @@ fn the_governor_steals_by_measured_time() {
     assert_eq!(fine.readouts().voice_cap, cap_before);
 }
 
+/// Checkpoint review #5: the governor on its real clock (`Instant`, as
+/// the plugin runs it), against a cost table 3x optimistic about this
+/// machine. The same 16-voice High chord, priced right and priced at a
+/// third: the skewed instance learns a load about 3x the other's (>= 2x
+/// asserted, robust to the machine's clock), and its voice cap, which
+/// divides the budget by that load, ends no higher than the right one's.
+#[test]
+fn the_governor_corrects_an_optimistic_table_on_its_real_clock() {
+    let run = |scale: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::DAMPING, 30.0);
+        inst.set_price_scale(scale);
+        inst.activate(FS, 256);
+        inst.set_governor(true);
+        // The governor judges only blocks priced at a quarter of the
+        // budget or more, and nothing may be stolen: the chord at ~half
+        // the budget either way (High plucks ~110 ns a voice priced right).
+        inst.set_budget_ns_at_48k(if scale < 1.0 { 2_000.0 } else { 4_000.0 });
+        for k in 0..16u8 {
+            inst.note_on(40 + 3 * k, 0.8, 0);
+        }
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        for _ in 0..(1.5 * FS / 256.0) as usize {
+            inst.process(&mut l, &mut r);
+        }
+        let load = inst.load_factor();
+        inst.set_budget_ns_at_48k(2_600.0);
+        inst.process(&mut l, &mut r);
+        (load, inst.readouts().voice_cap, inst.readouts().voices)
+    };
+    let (right, right_cap, voices) = run(1.0);
+    let (skewed, skewed_cap, _) = run(1.0 / 3.0);
+    println!(
+        "real clock: load {right:.2} (cap {right_cap}) priced right, {skewed:.2} (cap \
+         {skewed_cap}) at a third: x{:.2}",
+        skewed / right
+    );
+    assert_eq!(voices, 16);
+    assert!(skewed / right >= 2.0, "{right} vs {skewed}");
+    assert!(skewed_cap <= right_cap);
+}
+
 /// Plan 26 item 8: under a sustained measured overload the governor
 /// sheds held voices (fading, oldest first) until the rest fit, one per
 /// block, and counts them.
