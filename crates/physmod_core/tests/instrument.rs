@@ -1285,3 +1285,56 @@ fn reset_after_playing_is_a_fresh_instance() {
         "differs from a fresh instance at sample {first:?}"
     );
 }
+
+/// A fingerprint of a busy render (every exciter on both tiers, unison
+/// strings, sympathetic strings in Played mode, the background bank,
+/// pedal, rattles, Strain, Age, Shape and Size moves, bends): equal
+/// before and after a pure refactor proves it moved code only (phase 4
+/// unit 6's `instrument.rs` split). `cargo test --release --test
+/// instrument diag_render_fingerprint -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn diag_render_fingerprint() {
+    let mut inst = Instrument::new();
+    for (id, v) in [
+        (params::STRINGS, 2.0),
+        (params::SYMPATHETIC_COUNT, 3.0),
+        (params::TUNED_TO, 1.0),
+        (params::BG_RANGE, 2.0),
+        (params::RATTLE_COUNT, 4.0),
+        (params::STRAIN, 0.6),
+        (params::AGE, 0.7),
+        (params::AUTO_STRETCH, 1.0),
+    ] {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, 256);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let key = |block: u32| 36 + (block / 40 * 7 % 48) as u8;
+    for block in 0..900u32 {
+        if block % 40 == 0 {
+            let e = (block / 40) % 4;
+            inst.set_param_at(params::EXCITER, e as f64, 3);
+            inst.set_param_at(params::TIER, ((block / 160) % 2) as f64, 3);
+            inst.note_on(key(block), 0.5 + 0.02 * (block % 23) as f64, 17);
+        }
+        if block % 40 == 30 {
+            inst.note_off(key(block - 30), 100);
+        }
+        match block {
+            200 => inst.sustain_pedal(true, 0),
+            300 => inst.sustain_pedal(false, 50),
+            400 => inst.set_param_at(params::SHAPE, 2.0, 0),
+            500 => inst.set_param_at(params::SIZE, 1.7, 9),
+            600 => inst.set_param_at(params::SHAPE, 0.0, 0),
+            _ => {}
+        }
+        inst.pitch_bend(((block % 50) as f64 - 25.0) / 100.0, 5);
+        inst.process(&mut l, &mut r);
+        for v in &l {
+            hash = (hash ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    println!("render fingerprint {hash:016x}");
+}

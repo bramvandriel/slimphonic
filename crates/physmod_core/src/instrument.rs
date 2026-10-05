@@ -49,6 +49,10 @@ use crate::units;
 use crate::waveguide_string::Termination;
 use crate::xorshift::XorShift64Star;
 
+mod governor;
+mod sleep;
+mod sym_strings;
+
 /// The *Termination* presets (plan 17C): a fingertip (flesh: a soft
 /// spring, some mass, lossy) and, fretted, a fret's stiff spring under
 /// it. Scaled with each note's string (review R2: one 4 g / 3e5 N/m node
@@ -91,13 +95,6 @@ pub fn age_draw(key: i64, slot: usize, what: u64) -> f64 {
     (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
 }
 
-/// A sympathetic string whose excited string is being played (Strings
-/// voice mode) is held quiet: it rings this long.
-const MUTED_SYMPATHETIC_T60_S: f64 = 0.05;
-/// A sympathetic string never comes nearer the played note than one
-/// segment sample allows (plan 5: 8 cm at 48 kHz).
-const MIN_COUPLING_M: f64 = 0.08;
-
 /// *Bow grip* at 1 raises the bristles' corner by this many f0 at the
 /// top of the force window. 3 until phase 4 unit 2's more mobile Rounded
 /// node, where 3 f0 tipped the top of the knob into a louder, 11.6-cent
@@ -138,19 +135,6 @@ const BOW_QUIET_HIGH: f64 = 0.5;
 /// -3 dBFS.
 const BOW_QUIET_ECO: f64 = 1.5;
 
-/// The governor's time constant, and the range of its load factor: it
-/// tracks a 7x clock swing (plan 26) without one preempted block
-/// (a page fault, the OS) throwing it far.
-const GOVERNOR_S: f64 = 0.2;
-const LOAD_RANGE: (f64, f64) = (0.5, 8.0);
-/// The governor learns only from blocks priced at this share of the
-/// budget or more.
-const GOVERN_MIN_SHARE: f64 = 0.25;
-/// Held voices are shed once the measured load passes the budget by this.
-const OVERLOAD_MARGIN: f64 = 1.25;
-/// A placed sympathetic string glides to targets within this ratio of
-/// the pitch it was placed at; past it, it is re-placed (review R1).
-const SYM_REACH: (f64, f64) = (0.5, 1.8);
 /// A background pitch move retunes the bank over this many sub-blocks.
 const BG_RETUNE_SUB_BLOCKS: usize = 8;
 /// The pedal thump's peak force into the body (N) at the default
@@ -797,111 +781,6 @@ impl Instrument {
         self.readouts.voice_cap = self.voice_cap();
     }
 
-    /// Sets the CPU budget (the *Budget* parameter, clamped to its range)
-    /// in ns per host sample at 48 kHz, scaled to the host rate. New notes
-    /// steal the oldest voices to stay inside it; one voice always plays.
-    pub fn set_budget_ns_at_48k(&mut self, ns: f64) {
-        self.params.set(params::BUDGET, ns);
-    }
-
-    fn budget_ns(&self) -> f64 {
-        cost::budget_ns(self.params.get(params::BUDGET), self.sample_rate)
-    }
-
-    /// The budget in cost.rs prices: the real one over the measured load
-    /// (1 without the governor).
-    fn effective_budget(&self) -> f64 {
-        self.budget_ns() / self.load
-    }
-
-    /// Turns the measured-time governor on or off (plan 26 item 8). On,
-    /// every block's `process` time per sample is compared with what its
-    /// voices are priced at, and a slow clock (or a dear patch cost.rs
-    /// underprices) shrinks the budget stealing judges by. Its steals
-    /// depend on the machine's timing, so a render is no longer
-    /// bit-reproducible: the plugin turns it on, offline tests leave it.
-    pub fn set_governor(&mut self, on: bool) {
-        self.governor = on;
-        if !on {
-            self.load = 1.0;
-        }
-    }
-
-    /// Test hook: the governor on, fed only by [`Instrument::govern`] —
-    /// `process` measures no real time, so a test's load is exactly what
-    /// it feeds, whatever else the machine is doing.
-    #[doc(hidden)]
-    pub fn set_governor_manual(&mut self) {
-        self.governor = true;
-        self.manual_clock = true;
-    }
-
-    /// The governor's measured / priced load (1 when off).
-    pub fn load_factor(&self) -> f64 {
-        self.load
-    }
-
-    /// Folds one block's measured time (ns per sample over `frames`) into
-    /// the load: an EMA over `GOVERNOR_S`, each block's ratio clamped.
-    #[doc(hidden)]
-    pub fn govern(&mut self, measured_ns: f64, frames: usize) {
-        let priced = self.budget_used() + self.fading_ns();
-        // Only voices say much about the clock: the network alone is a
-        // few percent of a block, mostly overhead the table can't see.
-        let sounding = (0..MAX_VOICES).any(|v| self.engine.voice_active(v));
-        // A light block says little: its time is mostly the fixed per-block
-        // work cost.rs doesn't scale (a cold first note, the body, the
-        // sub-blocks), plus whatever preempted the thread. One voice read
-        // 5-7x its price and cut the cap to 5; judge only blocks that load
-        // a real share of the budget.
-        let light = priced < GOVERN_MIN_SHARE * self.budget_ns();
-        if !measured_ns.is_finite() || priced <= 0.0 || frames == 0 || !sounding || light {
-            return;
-        }
-        let ratio = (measured_ns / priced).clamp(LOAD_RANGE.0, LOAD_RANGE.1);
-        let a = 1.0 - (-(frames as f64) / (GOVERNOR_S * self.sample_rate)).exp();
-        self.load = (self.load + a * (ratio - self.load)).clamp(LOAD_RANGE.0, LOAD_RANGE.1);
-        // A sustained overload (held notes on a clock that dropped) sheds
-        // the oldest voice, one per block, released ones first; note-ons
-        // already steal to stay inside, so this only fires past a margin.
-        if self.budget_used() > OVERLOAD_MARGIN * self.effective_budget()
-            && self.live_voices().count() > 1
-        {
-            if let Some(v) = self.steal_candidate() {
-                self.engine.fade_voice(v);
-                self.readouts.overload_steals += 1;
-            }
-        }
-    }
-
-    /// What one note of the current patch costs (ns per host sample): at
-    /// A3 for the readout's voice cap, at `key` for a note-on.
-    fn patch_price(&self) -> f64 {
-        self.price_at(57)
-    }
-
-    fn price_at(&self, key: u8) -> f64 {
-        let high = self.high_tier();
-        let bowing = match (self.exciter_kind(), high) {
-            (ExciterKind::Bow, true) => cost::Bowing::ElastoPlastic,
-            (ExciterKind::Bow, false) => cost::Bowing::Table,
-            _ => cost::Bowing::None,
-        };
-        let strings = if self.strings_mode() {
-            1
-        } else {
-            self.string_count()
-        };
-        cost::voice_ns(&cost::VoiceShape {
-            strings,
-            fdtd_points: 0,
-            loop_samples: self.sample_rate / units::midi_to_hz(key as f64),
-            bowing,
-            secondary: high,
-            terminated: self.params.get(params::TERMINATION).round() as i64 != 0,
-        })
-    }
-
     /// The output level (dB): the Output knob, the headroom
     /// (`OUTPUT_HEADROOM_DB`) and the trim for the tier and the exciter
     /// of the latest note (`OUTPUT_TRIM_DB`). The latest note's, not the
@@ -910,181 +789,6 @@ impl Instrument {
     fn output_db(&self) -> f64 {
         let trim = OUTPUT_TRIM_DB[usize::from(self.high_tier())][self.last_kind as usize];
         self.params.get(params::OUTPUT) + OUTPUT_HEADROOM_DB + trim
-    }
-
-    /// How many sympathetic strings are placed.
-    pub fn sympathetic_count(&self) -> usize {
-        (self.params.get(params::SYMPATHETIC_COUNT).round() as usize).min(MAX_SYMPATHETIC)
-    }
-
-    /// Times the *Tuned to = Played* base has moved since `activate` (test
-    /// 16: a chord retunes once).
-    #[doc(hidden)]
-    pub fn follow_retunes(&self) -> u32 {
-        self.follow_retunes
-    }
-
-    /// Sympathetic string `i`'s coupling run to the main node (m), as last
-    /// handed to the engine.
-    pub fn sympathetic_distance(&self, i: usize) -> Option<f64> {
-        self.sym_applied
-            .get(i)
-            .copied()
-            .flatten()
-            .map(|s| s.distance_m)
-    }
-
-    /// Whether sympathetic string `i` is held quiet (Strings mode: its
-    /// excited string is being played).
-    pub fn sympathetic_muted(&self, i: usize) -> bool {
-        self.sym_applied
-            .get(i)
-            .copied()
-            .flatten()
-            .is_some_and(|s| s.string.t60 == MUTED_SYMPATHETIC_T60_S)
-    }
-
-    /// Sympathetic strings re-placed so far (review R1).
-    pub fn sympathetic_replacements(&self) -> u32 {
-        self.sym_replacements
-    }
-
-    /// Sympathetic string `i`'s current pitch (Hz), if placed: where its
-    /// glide is, which the string now always reaches (re-placed past
-    /// `SYM_REACH`, review R1).
-    pub fn sympathetic_pitch(&self, i: usize) -> Option<f64> {
-        self.sym.get(i).filter(|g| g.active).map(|g| g.log_f.exp())
-    }
-
-    /// Where sympathetic string `i` should play now (Hz): its ratio over the
-    /// Root or the lowest held note, blended toward tempered.
-    fn sympathetic_target(&self, i: usize) -> f64 {
-        let p = &self.params;
-        let get = |offset: u32| p.get(params::sym_param(i, offset));
-        let tuning = params::tuning(p, 0);
-        let root = units::midi_to_hz(p.get(params::ROOT).round() + tuning);
-        let base = if p.get(params::TUNED_TO) >= 0.5 {
-            self.follow_base.unwrap_or(root)
-        } else {
-            root
-        };
-        let ratio = sympathetic::ratio(
-            get(sym::RATIO).round() as usize,
-            get(sym::OCTAVE).round() as usize,
-            get(sym::P),
-            get(sym::Q),
-        );
-        (sympathetic::blended(base, ratio, params::just_blend(p), tuning)
-            * self.age_other_drift(i as i64, 3))
-        .clamp(units::MIN_F0_HZ, 0.2 * self.sample_rate)
-    }
-
-    /// Sympathetic string `i`'s spec at pitch `f0`: its own Damping,
-    /// Brightness, Coupling and distance; the first excited string's scale
-    /// and Stiffness (plan 6.1).
-    fn sympathetic_spec(&self, i: usize, f0: f64) -> SympatheticSpec {
-        let p = &self.params;
-        let get = |offset: u32| p.get(params::sym_param(i, offset));
-        // Strings mode (plan 19.13): the sympathetic string matching an
-        // excited one is quiet while that one is played.
-        let muted = self.strings_mode() && i < self.string_count() && self.slot_played(i);
-        SympatheticSpec {
-            string: StringParams {
-                f0,
-                tension: defaults::TENSION_N,
-                length_a4: defaults::LENGTH_A4_M,
-                stiffness: units::stiffness_at(
-                    f0,
-                    params::stiffness_from_knob(p.get(params::STIFFNESS)),
-                    self.template().stiffness_slope(),
-                ),
-                t60: if muted {
-                    MUTED_SYMPATHETIC_T60_S
-                } else {
-                    get(sym::DAMPING) * self.age_t60()
-                },
-                brightness: get(sym::BRIGHTNESS) * self.age_brightness(),
-                bend_range: defaults::BEND_RANGE_ST,
-            },
-            // Placed along the bridge line on the treble side of the A4
-            // spot; the latest note's own place (Key spread) sets how far
-            // the coupling runs (plan 19.13).
-            distance_m: (get(sym::DISTANCE) - self.last_x).abs().max(MIN_COUPLING_M),
-            // The pane's Resonance scales every string's own Coupling,
-            // inside the range the node was tuned and tested for.
-            coupling: (get(sym::COUPLING) * p.get(params::SYM_RESONANCE)).clamp(0.25, 4.0),
-        }
-    }
-
-    /// The lowest note held (a sustained one counts), if any.
-    fn lowest_held(&self) -> Option<u8> {
-        let sustaining = self.sustaining();
-        (0..MAX_VOICES)
-            .filter(|&v| {
-                self.engine.voice_active(v)
-                    && !self.engine.voice_fading(v)
-                    && (!self.engine.voice_released(v) || sustaining)
-            })
-            .filter_map(|v| self.voices[v].key)
-            .min()
-    }
-
-    /// Places, removes, retunes and updates the sympathetic strings (per
-    /// sub-block).
-    fn update_sympathetic(&mut self) {
-        let settle = (sympathetic::FOLLOW_SETTLE_S * self.sample_rate) as u64;
-        if self.follow_pending && self.clock >= self.last_note_event + settle {
-            self.follow_pending = false;
-            if let Some(key) = self.lowest_held() {
-                let tuning = params::tuning(&self.params, 0);
-                let base = units::midi_to_hz(key as f64 + tuning);
-                if self.follow_base != Some(base) {
-                    self.follow_base = Some(base);
-                    self.follow_retunes += 1;
-                }
-            }
-        }
-        let count = self.sympathetic_count();
-        let glide = (sympathetic::GLIDE_S * self.sample_rate / SUB_BLOCK as f64).ceil() as u32;
-        for i in 0..MAX_SYMPATHETIC {
-            if i >= count {
-                if self.sym[i].active {
-                    self.engine.set_sympathetic(i, None);
-                    self.sym[i] = Glide::default();
-                    self.sym_applied[i] = None;
-                }
-                continue;
-            }
-            let target = self.sympathetic_target(i);
-            if !self.sym[i].active {
-                let spec = self.sympathetic_spec(i, target);
-                self.engine.set_sympathetic(i, Some(spec));
-                self.sym[i] = Glide::start(target);
-                self.sym_applied[i] = Some(spec);
-                continue;
-            }
-            let reach = target / self.sym[i].base_f0;
-            if !(SYM_REACH.0..=SYM_REACH.1).contains(&reach) {
-                // Beyond what its nut-side read can retune (review R1: it
-                // stuck near x1.8): a new string at the target, the old
-                // one fading out beside it.
-                let spec = self.sympathetic_spec(i, target);
-                self.engine.replace_sympathetic(i, spec);
-                self.sym[i] = Glide::start(target);
-                self.sym_applied[i] = Some(spec);
-                self.sym_replacements += 1;
-                continue;
-            }
-            self.sym[i].aim(target, glide);
-            if let Some(ratio) = self.sym[i].advance() {
-                self.engine.set_sympathetic_pitch(i, ratio);
-            }
-            let spec = self.sympathetic_spec(i, self.sym[i].base_f0);
-            if self.sym_applied[i] != Some(spec) {
-                self.engine.set_sympathetic(i, Some(spec));
-                self.sym_applied[i] = Some(spec);
-            }
-        }
     }
 
     /// How many excited strings a note plays (the *Strings* choice).
@@ -1096,13 +800,6 @@ impl Instrument {
     /// Eco.
     pub fn high_tier(&self) -> bool {
         self.params.get(params::TIER) >= 0.5
-    }
-
-    /// How many voices of the current patch the budget holds at this rate
-    /// (at least the one that always plays, at most POLYPHONY).
-    fn voice_cap(&self) -> usize {
-        let room = (self.effective_budget() - self.network_ns()) / self.patch_price();
-        (room.floor().max(1.0) as usize).min(POLYPHONY)
     }
 
     /// Silences everything and restarts the note counter (a host's
@@ -1341,25 +1038,6 @@ impl Instrument {
     pub fn set_param_now(&mut self, id: u32, value: f64) {
         self.params.set(id, value);
         self.wake();
-    }
-
-    /// Leaves sleep: the smoothers jump to their targets (nothing was
-    /// sounding for them to glide under).
-    fn wake(&mut self) {
-        if self.asleep {
-            self.asleep = false;
-            self.snap_smoothing();
-            // As after `reset`: the waking block's own events land before
-            // its first sub-block, which snaps to them, on a sub-block
-            // grid starting afresh (checkpoint review).
-            self.snap_pending = true;
-            self.sub_phase = 0;
-        }
-    }
-
-    /// Whether the instance is asleep (plan 26).
-    pub fn is_asleep(&self) -> bool {
-        self.asleep
     }
 
     /// A Key/Vel slider's effective value: its own when detached, its
@@ -1808,54 +1486,6 @@ impl Instrument {
             .min_by_key(|&v| (!self.engine.voice_released(v), self.engine.voice_age(v)))
     }
 
-    /// The instance's fixed cost: the network and its placed sympathetic
-    /// strings.
-    fn network_ns(&self) -> f64 {
-        let (strings, modes) = self.background_layout();
-        // While the bank retunes, an eighth of it per sub-block.
-        let retune = if self.bg_retune_left > 0 {
-            (strings * modes) as f64 * cost::BACKGROUND_RETUNE_NS
-                / (BG_RETUNE_SUB_BLOCKS * SUB_BLOCK) as f64
-        } else {
-            0.0
-        };
-        // A sleeping bank costs a comparison (checkpoint review: charging
-        // it let the governor's load sink to its floor over silent tails,
-        // then admit the next chord at 2x the budget).
-        let bank = if self.background.is_asleep() {
-            0.0
-        } else {
-            (strings * modes) as f64 * cost::BACKGROUND_MODE_NS
-        };
-        // The body retunes per sub-block while its knobs glide, and runs
-        // two banks while a Shape switch crossfades.
-        let body = if self.body.is_moving() {
-            cost::BODY_RETUNE_NS / SUB_BLOCK as f64
-        } else {
-            0.0
-        } + if self.body.is_fading() {
-            cost::BODY_BANK_NS
-        } else {
-            0.0
-        } + {
-            let (tables, taps) = self.body.residual_load();
-            tables as f64 * (cost::RESIDUAL_NS + taps as f64 * cost::RESIDUAL_TAP_NS)
-        };
-        // Rattles in play and the creak run every sample while awake.
-        let cabinet = self.rattles_live as f64 * cost::RATTLE_NS
-            + if self.creak.is_on() {
-                cost::CREAK_NS
-            } else {
-                0.0
-            };
-        cost::NETWORK_NS
-            + self.sympathetic_count() as f64 * cost::SYMPATHETIC_NS
-            + bank
-            + retune
-            + body
-            + cabinet
-    }
-
     /// Background strings and resonators per string for the current
     /// *Resonance* and tier (plan 6.2: M = 6 High, 3 Eco).
     fn background_layout(&self) -> (usize, usize) {
@@ -2097,22 +1727,6 @@ impl Instrument {
                 || key as f64 > background::UNDAMPED_ABOVE;
             self.background.set_damped(lo + j, !free);
         }
-    }
-
-    fn budget_used(&self) -> f64 {
-        self.network_ns()
-            + self
-                .live_voices()
-                .map(|v| self.voices[v].cost_ns)
-                .sum::<f64>()
-    }
-
-    /// What the voices still fading out cost (plan 26 item 10).
-    fn fading_ns(&self) -> f64 {
-        (0..MAX_VOICES)
-            .filter(|&v| self.engine.voice_fading(v))
-            .map(|v| self.voices[v].cost_ns)
-            .sum()
     }
 
     fn start_note(&mut self, key: u8, channel: i16, note_id: Option<i32>, velocity: f64) {
@@ -2563,41 +2177,6 @@ impl Instrument {
         self.readouts.budget_ns = self.budget_ns();
         self.readouts.engine = self.engine.stats();
         self.maybe_sleep(block_peak);
-    }
-
-    /// Plan 26: once no voice, fade, burst or background sounds, no
-    /// sympathetic string glides (its placement must not freeze halfway)
-    /// and the block sat 60 dB under the output's peak since waking
-    /// (Bram's amendment), the network's leftover ringing is zeroed and
-    /// the instance sleeps.
-    fn maybe_sleep(&mut self, block_peak: f64) {
-        self.peak_since_wake = self.peak_since_wake.max(block_peak);
-        let quiet = self.engine.is_idle()
-            && self.background.is_asleep()
-            && !self.thump.is_active()
-            && self.scraping == 0
-            && self.knocking == 0
-            && !self.follow_pending
-            && !self.sym.iter().any(|g| g.is_gliding())
-            && self.rattles[..self.rattles_live]
-                .iter()
-                .all(|r| r.is_resting())
-            && self.creak.is_quiet()
-            && block_peak <= 1e-3 * self.peak_since_wake;
-        if quiet {
-            self.engine.silence();
-            self.body.reset();
-            // Asleep, the rattles and the creak sleep too: set down on
-            // their rests, costing nothing until the instance wakes.
-            for r in self.rattles.iter_mut() {
-                r.settle();
-            }
-            self.creak.rest();
-            self.mic.reset();
-            self.asleep = true;
-            self.peak_since_wake = 0.0;
-            self.govern_skip = true;
-        }
     }
 
     fn tick(&mut self) -> f64 {
