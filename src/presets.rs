@@ -40,6 +40,8 @@ pub(crate) fn preset_extension(plugin_id: &str) -> &'static str {
         "triadic"
     } else if plugin_id == crate::BUNDLED_LUTHIER_ID {
         "luthier"
+    } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
+        "drumkit"
     } else {
         "slimpreset"
     }
@@ -116,9 +118,11 @@ impl PresetFile {
 /// Whether `plugin_id`'s presets store its `clap.state` blob too: only
 /// for a plugin whose state holds something its params don't. The Luthier
 /// keeps which Key/Vel sliders are detached from their macro there, which
-/// replaying the param values alone can't reproduce.
+/// replaying the param values alone can't reproduce; the Drum Kit its
+/// pads' samples (by absolute path, so a kit preset refers to the samples
+/// where they are, it doesn't copy them) and names.
 pub(crate) fn preset_carries_state(plugin_id: &str) -> bool {
-    plugin_id == crate::BUNDLED_LUTHIER_ID
+    plugin_id == crate::BUNDLED_LUTHIER_ID || plugin_id == crate::BUNDLED_DRUMKIT_ID
 }
 
 /// The largest state blob a preset may carry, decoded. Far above any

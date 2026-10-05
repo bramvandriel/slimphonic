@@ -392,6 +392,7 @@ pub(crate) fn draw_panel(
     handle: &Arc<ClapInstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     app_drag: Option<AppDrag<'_>>,
+    preset_host: Option<&dyn super::preset_ui::PresetHost>,
 ) -> bool {
     // Which pad the middle pane shows, in `ui.memory()`; defaults to pad
     // 1 so the pane is never empty. Read up front (rather than where it
@@ -402,6 +403,13 @@ pub(crate) fn draw_panel(
         .memory(|m| m.data.get_temp::<usize>(selected_id))
         .unwrap_or(0);
 
+    let target = super::preset_ui::PresetTarget {
+        plugin_id: &handle.plugin_id,
+        controls: &handle.controls,
+        host: preset_host,
+    };
+    super::preset_ui::preset_bar(ui, &target, Arc::as_ptr(handle) as usize);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         draw_kit_browser_button(ui, track);
         draw_sample_browser_button(ui, track, selected_pad);
@@ -736,7 +744,7 @@ fn pick_sample(
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     let grid_size = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
     let width = grid_size + OPTIONS_PANE_WIDTH + OUTPUT_PANE_WIDTH + 40.0;
-    let height = grid_size + 50.0;
+    let height = grid_size + 50.0 + super::preset_ui::preset_bar_height() + 4.0;
     egui::vec2(width, height)
 }
 
@@ -1240,9 +1248,20 @@ mod pad_rename_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            draw_panel(ui, &handle, &track, None);
+            draw_panel(ui, &handle, &track, None, None);
         });
         assert_eq!(rules, 2);
+    }
+
+    /// The shared preset bar (Init / Load / arrows / Save) heads the panel.
+    #[test]
+    fn panel_shows_the_preset_bar() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let texts = crate::ui::preset_ui::painted_texts(|ui| {
+            draw_panel(ui, &handle, &track, None, None);
+        });
+        assert!(crate::ui::preset_ui::shows_preset_bar(&texts), "{texts:?}");
     }
 }
 

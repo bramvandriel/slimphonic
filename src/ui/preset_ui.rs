@@ -44,6 +44,9 @@ pub(crate) trait PresetHost: StateAccess {
     fn state_replaced(&self, before: Vec<u8>);
     /// A message for the status bar.
     fn report(&self, message: String);
+    /// The files the last state load referred to but couldn't load (the
+    /// Drum Kit's pad samples), as "what: path"; empty for most plugins.
+    fn missing_files(&self) -> Vec<String>;
 }
 
 /// Loads `bytes` as the plugin's state, handing the state it replaces to
@@ -315,6 +318,20 @@ fn step_and_load(
             .remove::<(PathBuf, std::sync::Arc<Vec<PathBuf>>)>(step_list_id(last_id))
     });
     loaded
+}
+
+/// The bar's height with nothing loaded, measured once: for a panel sized
+/// from constants rather than a layout pass (the Drum Kit's).
+pub(crate) fn preset_bar_height() -> f32 {
+    static HEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    super::panel_probe::measure_once(&HEIGHT, |ui| {
+        let target = PresetTarget {
+            plugin_id: "",
+            controls: &[],
+            host: None,
+        };
+        preset_bar(ui, &target, 0).height()
+    })
 }
 
 /// The arrow buttons' glyphs (checked present in egui's bundled fonts by
@@ -650,13 +667,18 @@ fn load_preset_file(
         }
     };
     let mut warnings = LoadWarnings::default();
-    apply_preset_state(target, &preset, &mut warnings);
+    let mut missing = LoadWarnings::default();
+    apply_preset_state(target, &preset, &mut warnings, &mut missing);
     presets::apply_preset(&preset, target.controls);
-    if let (Some(host), Some(message)) = (
-        target.host,
+    let messages: Vec<String> = [
         warnings.into_status_message(&format!("Preset \"{name}\" loaded its parameters only")),
-    ) {
-        host.report(message);
+        missing.into_status_message(&format!("Preset \"{name}\" is missing samples")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let (Some(host), false) = (target.host, messages.is_empty()) {
+        host.report(messages.join(". "));
     }
     let last = LastPreset {
         source_dir: path.parent().map(|p| p.to_path_buf()),
@@ -671,11 +693,13 @@ fn load_preset_file(
 
 /// The state half of a preset load, before its params: the preset's own
 /// state, or for a plugin whose presets carry one but this file has none
-/// (or an unusable one), the Init state. A problem goes to `warnings`.
+/// (or an unusable one), the Init state. A problem goes to `warnings`, a
+/// file the state names but which couldn't be loaded to `missing`.
 fn apply_preset_state(
     target: &PresetTarget<'_>,
     preset: &presets::PresetFile,
     warnings: &mut LoadWarnings,
+    missing: &mut LoadWarnings,
 ) {
     let Some(host) = target.host else {
         return;
@@ -686,6 +710,9 @@ fn apply_preset_state(
     });
     if let Some(bytes) = state {
         if load_state(target, host, &bytes) {
+            for file in host.missing_files() {
+                missing.push(file);
+            }
             return;
         }
         warnings.push("the plugin rejected its state");
@@ -1169,6 +1196,74 @@ mod tests {
         });
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&empty).ok();
+    }
+
+    /// A Drum Kit preset is the whole kit: its pads' samples (by path)
+    /// and params. Init empties it, a load brings the sample back, and a
+    /// sample gone from disk since is reported, not silently dropped.
+    #[test]
+    fn a_drum_kit_preset_carries_its_pads_and_reports_a_missing_sample() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/slimphonic_drumkit/drumkit.clap"
+        );
+        let (_app, handle, track) = track_with(path, crate::BUNDLED_DRUMKIT_ID);
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: &handle.plugin_id,
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let dir = temp_dir("drumkit");
+        let wav = dir.join("kick.wav");
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
+        let wav_text = wav.display().to_string();
+        let names_kick = |state: &[u8]| {
+            state
+                .windows(wav_text.len())
+                .any(|w| w == wav_text.as_bytes())
+        };
+        assert!(track
+            .with_clap_main_thread(|main| main.load_drum_pad(0, &wav_text))
+            .unwrap());
+        assert!(names_kick(&host.save_state().unwrap()));
+
+        let draft = SaveDraft {
+            target_dir: dir.clone(),
+            name: "Kit".to_string(),
+            ..Default::default()
+        };
+        perform_save(&draft, &target).expect("saves");
+        let preset_path = dir.join(format!(
+            "Kit.{}",
+            presets::preset_extension(&handle.plugin_id)
+        ));
+        assert_eq!(preset_path.extension().unwrap(), "drumkit");
+
+        reset_to_init(&target);
+        assert!(
+            !names_kick(&host.save_state().unwrap()),
+            "Init empties pad 1"
+        );
+        assert!(load(&preset_path, &target));
+        assert!(
+            names_kick(&host.save_state().unwrap()),
+            "the load restores it"
+        );
+        assert!(host.status.take().is_none(), "nothing missing");
+
+        std::fs::remove_file(&wav).unwrap();
+        reset_to_init(&target);
+        assert!(load(&preset_path, &target));
+        let status = host.status.take().expect("reported");
+        assert!(
+            status.contains("missing samples")
+                && status.contains("pad 1")
+                && status.contains("kick.wav"),
+            "{status}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A Triadic preset has no state and needs none: its params load and

@@ -110,6 +110,15 @@ impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
     fn report(&self, message: String) {
         *self.status.borrow_mut() = Some(message);
     }
+
+    fn missing_files(&self) -> Vec<String> {
+        self.track
+            .with_clap_main_thread(|main| main.unloaded_drum_pads())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(pad, path)| format!("pad {}: {path}", pad + 1))
+            .collect()
+    }
 }
 
 /// Turns drained `clap.undo` host callbacks into `SlimphonicApp` undo
@@ -804,7 +813,8 @@ fn draw_instrument_panel(
             );
         }
         Some(BundledInstrumentKind::DrumKit) => {
-            *drumkit_drag_resolved = super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag);
+            *drumkit_drag_resolved =
+                super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag, Some(preset_host));
         }
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
