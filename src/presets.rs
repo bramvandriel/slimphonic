@@ -38,6 +38,8 @@ const PRESET_FORMAT_VERSION: u32 = 1;
 pub(crate) fn preset_extension(plugin_id: &str) -> &'static str {
     if plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
         "triadic"
+    } else if plugin_id == crate::BUNDLED_LUTHIER_ID {
+        "luthier"
     } else {
         "slimpreset"
     }

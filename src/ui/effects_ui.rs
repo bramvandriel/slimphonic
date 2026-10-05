@@ -809,9 +809,13 @@ fn draw_instrument_panel(
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
             let readout = track.luthier_readouts();
-            if let Some(workshop) =
-                super::luthier_ui::draw_luthier_panel(ui, &handle.controls, readout, salt)
-            {
+            if let Some(workshop) = super::luthier_ui::draw_luthier_panel(
+                ui,
+                &handle.controls,
+                readout,
+                salt,
+                Some(preset_host),
+            ) {
                 // Workshop opens or closes rows: fit the window to the
                 // panel's measured size for the new state.
                 let content = super::luthier_ui::measure_panel_size(&handle.controls, workshop);

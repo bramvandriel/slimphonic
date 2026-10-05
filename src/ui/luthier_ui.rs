@@ -47,6 +47,7 @@ use eframe::egui;
 use crate::effects::find_control as find;
 
 use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
+use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{control_pill_row, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
     knob_control_ui, pan_knob_control_ui, percent_of_control, pill_button_sized, step_fine_knobs,
@@ -1563,6 +1564,7 @@ fn draw_panel(
     controls: &[effects::EffectControl],
     readout: Option<LuthierReadout>,
     salt: usize,
+    preset_host: Option<&dyn PresetHost>,
     workshop: &mut bool,
     selection: &mut Selection,
 ) -> egui::Vec2 {
@@ -1582,6 +1584,12 @@ fn draw_panel(
         apply_warm_visuals(ui);
         ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
         ui.vertical(|ui| {
+            let target = PresetTarget {
+                plugin_id: crate::BUNDLED_LUTHIER_ID,
+                controls,
+                host: preset_host,
+            };
+            preset_bar(ui, &target, salt);
             top_strip(ui, controls, readout, workshop);
             for (r, row) in PANE_ROWS.iter().enumerate() {
                 let pane_height = heights[r];
@@ -1690,6 +1698,7 @@ pub(crate) fn draw_luthier_panel(
     controls: &[effects::EffectControl],
     readout: Option<LuthierReadout>,
     salt: usize,
+    preset_host: Option<&dyn PresetHost>,
 ) -> Option<bool> {
     let before = workshop_on(ui.ctx(), salt);
     let mut workshop = before;
@@ -1702,7 +1711,15 @@ pub(crate) fn draw_luthier_panel(
         string,
         sym,
     };
-    draw_panel(ui, controls, readout, salt, &mut workshop, &mut selection);
+    draw_panel(
+        ui,
+        controls,
+        readout,
+        salt,
+        preset_host,
+        &mut workshop,
+        &mut selection,
+    );
     ui.ctx().memory_mut(|m| {
         m.data
             .insert_temp(selection_id(salt), (selection.string, selection.sym))
@@ -1727,7 +1744,7 @@ pub(crate) fn measure_panel_size(
     measure_once(&MEASURED[usize::from(workshop)], |ui| {
         let mut shown = workshop;
         let mut selection = Selection::default();
-        draw_panel(ui, controls, None, 0, &mut shown, &mut selection)
+        draw_panel(ui, controls, None, 0, None, &mut shown, &mut selection)
             + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
@@ -1822,7 +1839,7 @@ mod tests {
                 ui.set_width(width);
                 let mut shown = workshop;
                 let mut sel = selection;
-                size = draw_panel(ui, controls, readout, 7, &mut shown, &mut sel);
+                size = draw_panel(ui, controls, readout, 7, None, &mut shown, &mut sel);
             });
         });
         size
@@ -1874,7 +1891,7 @@ mod tests {
                                 egui::Area::new(egui::Id::new("luthier_test"))
                                     .fixed_pos(egui::Pos2::ZERO)
                                     .show(ctx, |ui| {
-                                        draw_luthier_panel(ui, &controls, None, 3);
+                                        draw_luthier_panel(ui, &controls, None, 3, None);
                                         panel = ui.min_rect();
                                     });
                             }));
@@ -2101,7 +2118,7 @@ mod tests {
         let mut toggled = None;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                toggled = draw_luthier_panel(ui, &controls, None, 7);
+                toggled = draw_luthier_panel(ui, &controls, None, 7, None);
             });
         });
         assert_eq!(toggled, None);
@@ -2161,10 +2178,35 @@ mod tests {
             let rules = crate::ui::panel_probe::heading_rules_in(Some(BRASS), |ui| {
                 let mut shown = workshop;
                 let mut selection = Selection::default();
-                draw_panel(ui, &handle.controls, None, 0, &mut shown, &mut selection);
+                draw_panel(
+                    ui,
+                    &handle.controls,
+                    None,
+                    0,
+                    None,
+                    &mut shown,
+                    &mut selection,
+                );
             });
             assert_eq!(rules, panes, "workshop {workshop}");
         }
+    }
+
+    /// The shared preset bar (Init / Load / Save) heads the panel, and
+    /// Luthier presets have their own extension.
+    #[test]
+    fn panel_shows_the_preset_bar() {
+        let controls = controls();
+        let texts = crate::ui::preset_ui::painted_texts(|ui| {
+            let mut shown = false;
+            let mut selection = Selection::default();
+            draw_panel(ui, &controls, None, 0, None, &mut shown, &mut selection);
+        });
+        assert!(crate::ui::preset_ui::shows_preset_bar(&texts), "{texts:?}");
+        assert_eq!(
+            crate::presets::preset_extension(crate::BUNDLED_LUTHIER_ID),
+            "luthier"
+        );
     }
 
     #[test]
