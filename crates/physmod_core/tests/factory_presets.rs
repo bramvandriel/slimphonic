@@ -118,6 +118,8 @@ const PRESETS: &[Preset] = &[
                   sympathetic strings ringing, mic 80 cm off the f-holes. Mod wheel adds \
                   vibrato. Slim Reverb: Hall, decay 1.8 s, pre-delay 20 ms, mix 20 %.",
         set: &[
+            // Level-matched to the Old Upright (chord RMS about -27 dBFS).
+            ("Output", -6.0),
             ("Shape", 2.0),
             ("Size", 0.76),
             ("Thickness", 4.5),
@@ -156,6 +158,8 @@ const PRESETS: &[Preset] = &[
                   bright, velocity and key follow up. Slim Reverb: Room, decay 1.2 s, \
                   pre-delay 12 ms, mix 15 %.",
         set: &[
+            // Level-matched to the Old Upright (chord RMS about -27 dBFS).
+            ("Output", -8.0),
             ("Shape", 1.0),
             ("Size", 0.5),
             ("Thickness", 2.6),
@@ -186,6 +190,8 @@ const PRESETS: &[Preset] = &[
         comment: "Three bowed strings a note, a few cents apart: a small violin section. Slim \
                   Reverb: Hall, decay 2.0 s, pre-delay 20 ms, mix 22 %.",
         set: &[
+            // Level-matched to the Old Upright (chord RMS about -27 dBFS).
+            ("Output", -13.0),
             ("Shape", 2.0),
             ("Size", 0.36),
             ("Thickness", 2.8),

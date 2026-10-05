@@ -474,6 +474,33 @@ mod tests {
         )
     }
 
+    /// Every bundled Luthier preset reads, and sets every param in range
+    /// by a name the plugin really has (a renamed param would otherwise
+    /// silently stay at Init).
+    #[test]
+    fn luthier_factory_presets_load_with_known_params_in_range() {
+        let id = "com.slimphonic.luthier";
+        let dir = factory_preset_dir(id).expect("assets/presets/luthier");
+        let files = listed_presets(id, &dir);
+        assert!(files.len() >= 5, "{files:?}");
+        for path in files {
+            let preset = read_preset(&path, id).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            for (name, value) in &preset.params {
+                let spec = physmod_core::params::PARAMS
+                    .iter()
+                    .find(|s| s.name == name)
+                    .unwrap_or_else(|| panic!("{path:?}: no param {name:?}"));
+                let v = *value as f64;
+                assert!(
+                    v >= spec.min - 1e-6 && v <= spec.max + 1e-6,
+                    "{path:?}: {name} = {v} outside {}..{}",
+                    spec.min,
+                    spec.max
+                );
+            }
+        }
+    }
+
     #[test]
     fn is_preset_file_matches_extension_case_insensitively() {
         let id = "com.slimphonic.triwave_synth";
