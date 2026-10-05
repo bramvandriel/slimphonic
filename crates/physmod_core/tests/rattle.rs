@@ -220,12 +220,14 @@ fn strain_creaks_on_loud_notes_only() {
     let (soft, _) = slips(0.5, 30.0 / 127.0, 0.0);
     let (loud, a) = slips(0.5, 1.0, 0.0);
     let (_, b) = slips(0.5, 1.0, 0.0);
-    let (aged, _) = slips(0.3, 1.0, 1.0);
-    let (young, _) = slips(0.3, 1.0, 0.0);
+    // Age 1 also drops the body Q to 0.7 (less board motion), so the knob
+    // sits where only the aged threshold is crossed: 0.3 no longer was.
+    let (aged, _) = slips(0.4, 1.0, 1.0);
+    let (young, _) = slips(0.4, 1.0, 0.0);
     let creak: Vec<f32> = a.iter().zip(&dry).map(|(x, y)| x - y).collect();
     let level = 20.0 * (peak(&creak) / peak(&dry)).log10();
     println!(
-        "slips: off {off}, v30 {soft}, v127 {loud}; knob 0.3 young {young}, aged {aged}; \
+        "slips: off {off}, v30 {soft}, v127 {loud}; knob 0.4 young {young}, aged {aged}; \
          creak peak {level:+.1} dB re the note"
     );
     assert!((-35.0..=-10.0).contains(&level), "creak at {level:+.1} dB");

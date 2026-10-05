@@ -75,7 +75,7 @@ pub fn taps_at(sample_rate: f64) -> usize {
 
 /// What a table was designed for, quantised so a knob sweep asks for a
 /// new one per 1 % of Size or Thickness (a sixth of a semitone in the
-/// plate modes) or 0.02 of the Material pad, not per sub-block. The holes
+/// plate modes) or 0.02 of the Material pad or Age, not per sub-block. The holes
 /// are not in it: the residual has no air mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResidualKey {
@@ -85,6 +85,8 @@ pub struct ResidualKey {
     thickness: i32,
     /// round(50 x) and round(50 y) on the pad.
     material: [i32; 2],
+    /// round(50 Age).
+    age: i32,
 }
 
 impl ResidualKey {
@@ -94,6 +96,7 @@ impl ResidualKey {
             size: (100.0 * shape.size_m.ln()).round() as i32,
             thickness: (100.0 * (shape.thickness_m * 1e3).ln()).round() as i32,
             material: shape.material.map(|m| (50.0 * m).round() as i32),
+            age: (50.0 * shape.age).round() as i32,
         }
     }
 
@@ -103,6 +106,7 @@ impl ResidualKey {
             size_m: (self.size as f64 / 100.0).exp(),
             thickness_m: (self.thickness as f64 / 100.0).exp() * 1e-3,
             material: self.material.map(|m| m as f64 / 50.0),
+            age: self.age as f64 / 50.0,
             ..Shape::default()
         }
     }
@@ -147,10 +151,7 @@ pub fn design(key: ResidualKey, sample_rate: f64) -> ResidualTable {
     let taps = taps_at(sample_rate);
     let shape = key.shape();
     let spec = body::template_spec(key.template);
-    let mat = body::material(shape.material);
-    let plate = (body::DEFAULT_SIZE_M / shape.size_m).powi(2) * shape.thickness_m
-        / body::DEFAULT_THICKNESS_M
-        * mat.freq;
+    let plate = body::plate_factor(&shape);
     let top = TOP_HZ.min(MAX_MODE_FRACTION * sample_rate);
     let modes = body::residual_modes(key.template, &shape, top, T60_MAX_S, MAX_RESIDUAL_MODES);
     let empty = || ResidualTable::silent(key, sample_rate);

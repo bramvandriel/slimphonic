@@ -81,6 +81,14 @@ const VIOLIN_TRIM_DB: f64 = 6.0;
 pub const VIOLIN_LEVEL_DB: f64 = -6.0;
 /// A template switch crossfades over this long (s).
 const TEMPLATE_FADE_S: f64 = 0.05;
+/// *Age*'s body half (plan 19.13): at Age 1 every body mode's Q x 0.7
+/// (old glue joints and dried, checked wood lose more per cycle) and the
+/// plate modes x 0.97 (about half a semitone down: a softer, loosened
+/// top), both linear in Age and the same on every render. The air mode
+/// keeps its frequency (the cavity and holes don't age); the bridge
+/// hill too (the bridge is its own piece).
+pub const AGE_Q_LOSS: f64 = 0.3;
+pub const AGE_PLATE_DROP: f64 = 0.03;
 /// Material's HF shelf corner (plan 7), Hz; kept under 0.4 f_s.
 const SHELF_HZ: f64 = 5_000.0;
 /// The direct-send leak follows its target over this time constant (s).
@@ -448,7 +456,7 @@ pub fn residual_modes(
     let spec = template_spec(template);
     let mass = shape.modal_mass();
     let mat = material(shape.material);
-    let plate = plate_factor(shape, &mat);
+    let plate = plate_factor(shape);
     let (bx, by) = spec.bridge;
     dense_law(template, top_hz / plate)
         .into_iter()
@@ -467,7 +475,7 @@ pub fn residual_modes(
             let q_fit = running * t60_max_s / (6.907_755 / PI);
             ModeSpec {
                 freq_hz: running,
-                q: law.q_top.min(q_fit) * mat.q,
+                q: law.q_top.min(q_fit) * mat.q * shape.age_q(),
                 drive: m.shape(bx, by) / mass,
                 listen: m.listen(),
             }
@@ -476,9 +484,11 @@ pub fn residual_modes(
 }
 
 /// How far `shape` moves the plate modes from their authored frequencies:
-/// (L0 / L)^2 x t / t0 x the Material factor (plan 7).
-fn plate_factor(shape: &Shape, mat: &Material) -> f64 {
-    (DEFAULT_SIZE_M / shape.size_m).powi(2) * shape.thickness_m / DEFAULT_THICKNESS_M * mat.freq
+/// (L0 / L)^2 x t / t0 x the Material factor (plan 7) x Age's drop.
+pub fn plate_factor(shape: &Shape) -> f64 {
+    (DEFAULT_SIZE_M / shape.size_m).powi(2) * shape.thickness_m / DEFAULT_THICKNESS_M
+        * material(shape.material).freq
+        * (1.0 - AGE_PLATE_DROP * shape.age)
 }
 
 /// A template's spec (allocates: build once, outside the audio path).
@@ -548,6 +558,8 @@ pub struct Shape {
     /// Total hole area (m^2) and perimeter (m).
     pub hole_area_m2: f64,
     pub hole_perimeter_m: f64,
+    /// The *Age* knob, 0..1 (`AGE_Q_LOSS`, `AGE_PLATE_DROP`).
+    pub age: f64,
 }
 
 impl Shape {
@@ -566,7 +578,21 @@ impl Shape {
             material,
             hole_area_m2: n * PI * diameter_m * diameter_m / 4.0,
             hole_perimeter_m: n * PI * diameter_m,
+            age: 0.0,
         }
+    }
+
+    /// This shape at *Age* `age` (0..1).
+    pub fn with_age(self, age: f64) -> Self {
+        Self {
+            age: age.clamp(0.0, 1.0),
+            ..self
+        }
+    }
+
+    /// What Age leaves of every body mode's Q (1 at Age 0, exactly).
+    pub fn age_q(&self) -> f64 {
+        1.0 - AGE_Q_LOSS * self.age
     }
 
     /// Radius of one hole (m): r = 2 S / P for any number of equal holes.
@@ -637,7 +663,8 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
     // the Material factor. With the modal mass ~ L^2 t, a mode's velocity
     // mobility at resonance, 2 Q phi / (m omega), is then Size-invariant
     // and falls as (t0 / t)^2 — the plan's Thickness law, by construction.
-    let plate = plate_factor(shape, &mat);
+    let plate = plate_factor(shape);
+    let aged = shape.age_q();
     let default_mass = Shape::default().modal_mass();
     let (bx, by) = spec.bridge;
     let mut out = [ModeSpec {
@@ -650,13 +677,13 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
         *o = match m.kind {
             ModeKind::Plate => ModeSpec {
                 freq_hz: m.freq_hz * plate,
-                q: m.q * mat.q,
+                q: m.q * mat.q * aged,
                 drive: m.shape(bx, by) / mass,
                 listen: m.listen(),
             },
             ModeKind::Air => ModeSpec {
                 freq_hz: air_frequency(spec, shape).unwrap_or(m.freq_hz),
-                q: m.q,
+                q: m.q * aged,
                 drive: AIR_DRIVE / mass,
                 listen: air_listen(spec, shape),
             },
@@ -664,7 +691,7 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
             // mass stands for it, so Size leaves the hill's level alone.
             ModeKind::Bridge => ModeSpec {
                 freq_hz: m.freq_hz,
-                q: m.q * mat.q,
+                q: m.q * mat.q * aged,
                 drive: 1.0 / default_mass,
                 listen: BRIDGE_LISTEN,
             },
@@ -850,6 +877,7 @@ impl Body {
         log_follow(&mut c.hole_perimeter_m, t.hole_perimeter_m);
         lin_follow(&mut c.material[0], t.material[0]);
         lin_follow(&mut c.material[1], t.material[1]);
+        lin_follow(&mut c.age, t.age);
         if self.current != before {
             self.retune();
         }

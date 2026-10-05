@@ -386,6 +386,7 @@ pub fn body_shape(values: &ParamValues) -> crate::body::Shape {
         holes,
         values.get(HOLE_SIZE) * 1e-3,
     )
+    .with_age(values.get(AGE))
 }
 
 /// *Age* (plan 4.6): old strings — unison drift, dull and short-lived

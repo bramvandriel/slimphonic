@@ -113,6 +113,56 @@ fn the_shape_pill_switches_the_body_and_the_strings() {
     assert!(stiffness[0] > stiffness[1] && stiffness[1] > stiffness[2]);
 }
 
+/// Test 16b extended (plan 19.13, Age's body half): Age 0 leaves every
+/// body mode exactly as it was; Age 1 scales every mode's Q by 0.7 and the
+/// plate modes' frequencies by 0.97 (air mode and bridge hill keep
+/// theirs), linearly in between; the residual's key follows Age; and an
+/// aged instrument renders bit-identically twice (no randomness), unlike
+/// a young one.
+#[test]
+fn test_16b_age_ages_the_body() {
+    use physmod_core::body::{modes_for, template_spec, ModeKind, Shape};
+    use physmod_core::residual::ResidualKey;
+    for template in [Template::Upright, Template::Rounded, Template::Violin] {
+        let spec = template_spec(template);
+        let base = Shape::default();
+        let young = modes_for(&spec, &base);
+        assert_eq!(young, modes_for(&spec, &base.with_age(0.0)));
+        for (age, q_ratio, f_ratio) in [(1.0, 0.7, 0.97), (0.5, 0.85, 0.985)] {
+            let old = modes_for(&spec, &base.with_age(age));
+            for (i, m) in spec.modes().iter().enumerate() {
+                assert!(
+                    (old[i].q / young[i].q - q_ratio).abs() < 1e-12,
+                    "{template:?} {i}"
+                );
+                let f = if m.kind == ModeKind::Plate {
+                    f_ratio
+                } else {
+                    1.0
+                };
+                assert!(
+                    (old[i].freq_hz / young[i].freq_hz - f).abs() < 1e-12,
+                    "{template:?} {i}"
+                );
+                assert_eq!(old[i].drive, young[i].drive);
+            }
+        }
+        assert_ne!(
+            ResidualKey::new(template, &base),
+            ResidualKey::new(template, &base.with_age(1.0))
+        );
+    }
+    let aged = |age: f64| {
+        let mut inst = shaped(1.0, 2.0);
+        inst.set_param_now(params::AGE, age);
+        inst.note_on(57, V100, 0);
+        render(&mut inst, 24_000)
+    };
+    let (a, b) = (aged(1.0), aged(1.0));
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+    assert!(a.iter().zip(&aged(0.0)).any(|(x, y)| x != y));
+}
+
 /// Largest sample-to-sample step in `range`, relative to the largest step
 /// in the +-10 ms around it (dB): a click stands out of the signal's own
 /// motion.
@@ -148,6 +198,7 @@ fn cabinet_moves_under_a_ringing_note_never_click() {
         ("Material y", params::MATERIAL_Y, &[1.0, 0.0]),
         ("Holes", params::HOLE_COUNT, &[3.0, 0.0]),
         ("Hole size", params::HOLE_SIZE, &[10.0, 120.0]),
+        ("Age", params::AGE, &[1.0, 0.0]),
         (
             "Bridge mobility",
             params::BRIDGE_MOBILITY,
