@@ -37,7 +37,7 @@ fn peak(x: &[f32]) -> f64 {
 fn rattle_note(velocity: f64, extra: &[(u32, f64)]) -> Instrument {
     let mut set = vec![
         (params::EXCITER, 2.0),
-        (params::RATTLE_COUNT, 1.0),
+        (rattle_param(0, rattle::ON), 1.0),
         (params::MECHANICS, 0.0),
     ];
     set.extend_from_slice(extra);
@@ -55,7 +55,7 @@ fn survey() {
             for v in [30.0 / 127.0, 1.0] {
                 let mut inst = instrument(&[
                     (params::EXCITER, 2.0),
-                    (params::RATTLE_COUNT, 1.0),
+                    (rattle_param(0, rattle::ON), 1.0),
                     (rattle_param(0, rattle::X), x),
                     (rattle_param(0, rattle::Y), y),
                     (rattle_param(0, rattle::GAP), 2.0),
@@ -133,7 +133,7 @@ fn a_strike_clinks_at_its_tone() {
     let render = |count: f64, tone: f64| {
         let mut inst = instrument(&[
             (params::EXCITER, 2.0),
-            (params::RATTLE_COUNT, count),
+            (rattle_param(0, rattle::ON), count),
             (params::MECHANICS, 0.0),
             (rattle_param(0, rattle::TONE), tone),
         ]);
@@ -244,11 +244,11 @@ fn busy_cabinet() -> Instrument {
     let mut set = vec![
         (params::EXCITER, 2.0),
         (params::SHAPE, 2.0),
-        (params::RATTLE_COUNT, params::MAX_RATTLES as f64),
         (params::STRAIN, 1.0),
         (params::AGE, 1.0),
     ];
     for slot in 0..params::MAX_RATTLES {
+        set.push((rattle_param(slot, rattle::ON), 1.0));
         set.push((rattle_param(slot, rattle::GAP), 0.005));
     }
     instrument(&set)

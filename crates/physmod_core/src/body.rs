@@ -30,6 +30,7 @@
 use std::f64::consts::PI;
 
 use crate::bridge::Template;
+use crate::canvas;
 use crate::mics::SPEED_OF_SOUND;
 use crate::modal_bank::{ModalBank, ModeSpec, MAX_MODES};
 use crate::rattle::{Rattle, RattleCoupling};
@@ -297,7 +298,7 @@ fn rounded() -> TemplateSpec {
     }
     spec_from(
         &modes,
-        (0.45, 0.3),
+        canvas::bridge_point(Template::Rounded),
         Some(AirCalibration {
             a0_hz: 110.0,
             holes: 1,
@@ -326,7 +327,12 @@ fn upright() -> TemplateSpec {
         .enumerate()
         .map(|(i, (f, p, q))| plate(scale * f, 15.0 - 7.0 * i as f64 / n, p, q))
         .collect();
-    spec_from(&modes, (0.35, 0.45), None, UPRIGHT_TRIM_DB)
+    spec_from(
+        &modes,
+        canvas::bridge_point(Template::Upright),
+        None,
+        UPRIGHT_TRIM_DB,
+    )
 }
 
 /// *Violin*: the signature modes as the research file lists them — A0
@@ -381,7 +387,7 @@ fn violin() -> TemplateSpec {
     modes.extend(hill);
     spec_from(
         &modes,
-        (0.45, 0.4),
+        canvas::bridge_point(Template::Violin),
         Some(AirCalibration {
             a0_hz: 275.0,
             holes: 2,
@@ -998,9 +1004,19 @@ impl Body {
     /// body only (the outgoing one is fading out).
     #[inline]
     pub fn tick_with(&mut self, force: f64, rattles: &mut [Rattle]) -> (f64, f64) {
+        self.tick_masked(force, rattles, u32::MAX)
+    }
+
+    /// [`Body::tick_with`] for the rattles whose bit is set in `mask`
+    /// (bit i: `rattles[i]`).
+    #[inline]
+    pub fn tick_masked(&mut self, force: f64, rattles: &mut [Rattle], mask: u32) -> (f64, f64) {
         let mut own = self.bank.tick(force);
         let mut clink = 0.0;
-        for r in rattles.iter_mut() {
+        for (i, r) in rattles.iter_mut().enumerate() {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
             let w_free = self.bank.displacement(&r.coupling.shape);
             let (f, c) = r.step(w_free);
             if f != 0.0 {

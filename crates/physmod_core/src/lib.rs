@@ -15,6 +15,7 @@ pub mod analysis;
 pub mod background;
 pub mod body;
 pub mod bridge;
+pub mod canvas;
 pub mod cost;
 pub mod creak;
 pub mod defaults;

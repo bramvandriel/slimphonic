@@ -14,6 +14,11 @@
 //! | 3000 + 100 s   | rattle slot s (0..8)                           |
 //! | 4000 + 100 s   | mic slot s (0..2)                              |
 //!
+//! Positions on the canvas are parameters too (rattle x/y, a sympathetic
+//! string's place, a mic's angle, distance and aim), so a layout rides in
+//! `clap.state` and presets as plain values and every move is
+//! automatable (plan 29: no canvas extension, no layout mailbox).
+//!
 //! Inside an excited-string block: 0-3 the String row, 4 the exciter
 //! type, 6 Dynamics, 7 Key follow, 8 Release, 9 Mechanics, 10.. the
 //! Workshop tier, 40.. the Key/Vel pairs. Every exciter type has its own
@@ -159,6 +164,11 @@ pub const SYM_RESONANCE: u32 = 9;
 /// note played (plan 6.1's Follow, now one choice for every string).
 pub const TUNED_TO: u32 = 10;
 pub const TUNED_TO_LABELS: &[&str] = &["Root", "Played"];
+/// *Mics* (plan 9, 28.2): one mic (mono, its directs panned by where the
+/// strings sit) or two (mic 1 left, mic 2 right, each mono). Mic 2's
+/// params stay put while it is off, so switching back restores the pair.
+pub const MICS: u32 = 11;
+pub const MICS_LABELS: &[&str] = &["1 mic", "2 mics"];
 /// Sympathetic slot s's block starts at `SYM_0 + 100 s`; its parameters
 /// by offset ([`sym_param`]).
 pub const SYM_0: u32 = 2000;
@@ -172,9 +182,10 @@ pub mod sym {
     pub const BRIGHTNESS: u32 = 4;
     /// The string's node mobility, 0.25..4x.
     pub const COUPLING: u32 = 5;
-    /// How far from the main node on the soundboard (m); Workshop until
-    /// the canvas (phase 6).
-    pub const DISTANCE: u32 = 6;
+    /// *Place*: where the string crosses the board, 0 on the main node's
+    /// bridge to 1 near the board's treble edge (`canvas::sym_offset_m`:
+    /// its coupling segment's length follows the board's Size).
+    pub const PLACE: u32 = 6;
     /// A typed `p/q` ratio (Workshop): p = 0 uses the pill instead.
     pub const P: u32 = 7;
     pub const Q: u32 = 8;
@@ -260,9 +271,6 @@ pub const BRIDGE_MOBILITY: u32 = CABINET + 12;
 /// *Strain* (plan 7, 7a): how readily the wood creaks under load, 0 (off)
 /// to 1 (creaks from a moderate note). See `creak::threshold`.
 pub const STRAIN: u32 = CABINET + 13;
-/// How many rattle slots are in play (0-8); slot s's knobs live at
-/// [`rattle_param`] whether or not it is (plan 12: fixed per-slot ids).
-pub const RATTLE_COUNT: u32 = CABINET + 14;
 /// Rattle slot s's block starts at `RATTLE_0 + 100 s`; its parameters by
 /// offset ([`rattle`]).
 pub const RATTLE_0: u32 = 3000;
@@ -277,16 +285,103 @@ pub mod rattle {
     pub const TONE: u32 = 3;
     /// *Edginess*: the contact's power-law exponent (Workshop).
     pub const EDGINESS: u32 = 4;
-    /// Position on the plate, 0..1 each (Workshop until the canvas).
+    /// Position on the plate, 0..1 each (plate coordinates, `canvas`).
     pub const X: u32 = 5;
     pub const Y: u32 = 6;
-    pub const COUNT: usize = 7;
+    /// Whether the slot is in play: a flag per slot, not a count, so a
+    /// rattle in the middle comes off without renumbering the rest
+    /// (plan 12's fixed per-slot ids).
+    pub const ON: u32 = 7;
+    pub const COUNT: usize = 8;
 }
 /// Rattle slot `slot`'s parameter at `offset` ([`rattle`]).
 pub const fn rattle_param(slot: usize, offset: u32) -> u32 {
     RATTLE_0 + 100 * slot as u32 + offset
 }
 pub const MAX_RATTLES: usize = 8;
+
+/// Whether rattle slot `slot` is in play.
+pub fn rattle_on(values: &ParamValues, slot: usize) -> bool {
+    values.get(rattle_param(slot, rattle::ON)) >= 0.5
+}
+
+/// The mic slots (plan 9, 29): slot s's block starts at `MIC_0 + 100 s`.
+pub const MIC_0: u32 = 4000;
+pub mod mic {
+    /// Where it stands around the cabinet's centre (degrees): 0 in front
+    /// of the player, +90 on the treble side (`canvas::direction`).
+    pub const ANGLE: u32 = 0;
+    /// *Distance*, a travel 0..1: a third each for inside (centre to
+    /// outline), close (to 0.5 Size past it, linear) and far (to 5 Size,
+    /// log); `canvas::radius_for_travel`.
+    pub const DISTANCE: u32 = 1;
+    /// *Aim* (degrees) relative to facing the cabinet's centre.
+    pub const AIM: u32 = 2;
+    /// *Pattern*: Omni or Cardioid.
+    pub const PATTERN: u32 = 3;
+    /// *Level* (dB).
+    pub const LEVEL: u32 = 4;
+    pub const COUNT: usize = 5;
+}
+pub const MAX_MICS: usize = 2;
+pub const PATTERN_LABELS: &[&str] = &["Omni", "Cardioid"];
+/// Mic slot `slot`'s parameter at `offset` ([`mic`]).
+pub const fn mic_param(slot: usize, offset: u32) -> u32 {
+    MIC_0 + 100 * slot as u32 + offset
+}
+
+/// The Init pair (Bram 2026-10-05): two close cardioids 20 degrees either
+/// side of the player's line, 0.15 Size off the board, aimed at the
+/// centre (equally far from the body's centre, so the body is mono-safe).
+pub const INIT_MIC_ANGLE_DEG: f64 = 20.0;
+pub const INIT_MIC_TRAVEL: f64 = crate::canvas::INSIDE_END + 0.1;
+
+/// Two mics in play (the *Mics* choice).
+pub fn two_mics(values: &ParamValues) -> bool {
+    values.get(MICS) >= 0.5
+}
+
+macro_rules! mic_names {
+    ($n:literal) => {
+        [
+            concat!("Mic ", $n, " angle"),
+            concat!("Mic ", $n, " distance"),
+            concat!("Mic ", $n, " aim"),
+            concat!("Mic ", $n, " pattern"),
+            concat!("Mic ", $n, " level"),
+        ]
+    };
+}
+const MIC_NAMES: [[&str; mic::COUNT]; MAX_MICS] = [mic_names!("1"), mic_names!("2")];
+
+const MIC_PARAMS: [ParamSpec; MAX_MICS * mic::COUNT] = {
+    let mut out = [ParamSpec::knob(0, "", (0.0, 1.0), 0.0, "", false); MAX_MICS * mic::COUNT];
+    let mut s = 0;
+    while s < MAX_MICS {
+        let n = &MIC_NAMES[s];
+        let b = s * mic::COUNT;
+        let id = MIC_0 + 100 * s as u32;
+        let angle = if s == 0 {
+            -INIT_MIC_ANGLE_DEG
+        } else {
+            INIT_MIC_ANGLE_DEG
+        };
+        out[b] = ParamSpec::knob(id + mic::ANGLE, n[0], (-180.0, 180.0), angle, "deg", false);
+        out[b + 1] = ParamSpec::knob(
+            id + mic::DISTANCE,
+            n[1],
+            (0.0, 1.0),
+            INIT_MIC_TRAVEL,
+            "travel",
+            false,
+        );
+        out[b + 2] = ParamSpec::knob(id + mic::AIM, n[2], (-180.0, 180.0), 0.0, "deg", false);
+        out[b + 3] = ParamSpec::choice(id + mic::PATTERN, n[3], PATTERN_LABELS, 1.0);
+        out[b + 4] = ParamSpec::knob(id + mic::LEVEL, n[4], (-24.0, 6.0), 0.0, "dB", false);
+        s += 1;
+    }
+    out
+};
 
 /// Rattle slot `slot`'s knobs in SI units, its Gap closed by Age (plan
 /// 19.13: gap x (1 - 0.5 Age)).
@@ -326,6 +421,7 @@ macro_rules! rattle_names {
             concat!("Rattle ", $n, " edginess"),
             concat!("Rattle ", $n, " x"),
             concat!("Rattle ", $n, " y"),
+            concat!("Rattle ", $n, " on"),
         ]
     };
 }
@@ -360,6 +456,7 @@ const RATTLE_PARAMS: [ParamSpec; MAX_RATTLES * rattle::COUNT] = {
         out[b + 4] = ParamSpec::knob(id + rattle::EDGINESS, n[4], (1.5, 3.0), 2.0, "", false);
         out[b + 5] = ParamSpec::knob(id + rattle::X, n[5], (0.0, 1.0), x, "", false);
         out[b + 6] = ParamSpec::knob(id + rattle::Y, n[6], (0.0, 1.0), y, "", false);
+        out[b + 7] = ParamSpec::choice(id + rattle::ON, n[7], OFF_ON_LABELS, 0.0);
         s += 1;
     }
     out
@@ -718,7 +815,6 @@ const BASE_PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(STRAIN, "Strain", (0.0, 1.0), 0.0, "", false),
-    ParamSpec::steps(RATTLE_COUNT, "Rattles", (0.0, 8.0), 0.0, ""),
     ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
     ParamSpec::knob(
         BG_DAMPING,
@@ -754,6 +850,7 @@ const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(TEMPERED, "Pure-Tempered", (0.0, 1.0), 0.0, "", false),
     ParamSpec::knob(SYM_RESONANCE, "Resonance", (0.25, 4.0), 1.0, "x", true),
     ParamSpec::choice(TUNED_TO, "Tuned to", TUNED_TO_LABELS, 0.0),
+    ParamSpec::choice(MICS, "Mics", MICS_LABELS, 1.0),
     ParamSpec::choice(
         sym_param(0, sym::RATIO),
         "Sym 1 ratio",
@@ -791,12 +888,12 @@ const BASE_PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(
-        sym_param(0, sym::DISTANCE),
-        "Sym 1 distance",
-        (0.08, 3.0),
-        0.2,
-        "m",
-        true,
+        sym_param(0, sym::PLACE),
+        "Sym 1 place",
+        (0.0, 1.0),
+        0.55,
+        "",
+        false,
     ),
     ParamSpec::knob(sym_param(0, sym::P), "Sym 1 p", (0.0, 64.0), 0.0, "", false),
     ParamSpec::knob(sym_param(0, sym::Q), "Sym 1 q", (1.0, 64.0), 1.0, "", false),
@@ -837,12 +934,12 @@ const BASE_PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(
-        sym_param(1, sym::DISTANCE),
-        "Sym 2 distance",
-        (0.08, 3.0),
-        0.23,
-        "m",
-        true,
+        sym_param(1, sym::PLACE),
+        "Sym 2 place",
+        (0.0, 1.0),
+        0.64,
+        "",
+        false,
     ),
     ParamSpec::knob(sym_param(1, sym::P), "Sym 2 p", (0.0, 64.0), 0.0, "", false),
     ParamSpec::knob(sym_param(1, sym::Q), "Sym 2 q", (1.0, 64.0), 1.0, "", false),
@@ -883,12 +980,12 @@ const BASE_PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(
-        sym_param(2, sym::DISTANCE),
-        "Sym 3 distance",
-        (0.08, 3.0),
-        0.26,
-        "m",
-        true,
+        sym_param(2, sym::PLACE),
+        "Sym 3 place",
+        (0.0, 1.0),
+        0.72,
+        "",
+        false,
     ),
     ParamSpec::knob(sym_param(2, sym::P), "Sym 3 p", (0.0, 64.0), 0.0, "", false),
     ParamSpec::knob(sym_param(2, sym::Q), "Sym 3 q", (1.0, 64.0), 1.0, "", false),
@@ -929,12 +1026,12 @@ const BASE_PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(
-        sym_param(3, sym::DISTANCE),
-        "Sym 4 distance",
-        (0.08, 3.0),
-        0.29,
-        "m",
-        true,
+        sym_param(3, sym::PLACE),
+        "Sym 4 place",
+        (0.0, 1.0),
+        0.8,
+        "",
+        false,
     ),
     ParamSpec::knob(sym_param(3, sym::P), "Sym 4 p", (0.0, 64.0), 0.0, "", false),
     ParamSpec::knob(sym_param(3, sym::Q), "Sym 4 q", (1.0, 64.0), 1.0, "", false),
@@ -1019,10 +1116,15 @@ const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::choice(QUALITY, "Quality", QUALITY_LABELS, 0.0),
 ];
 
-/// Every exposed parameter: the base list, then the eight rattle slots.
+/// Every exposed parameter: the base list, then the eight rattle slots,
+/// then the two mics.
 pub const PARAMS: &[ParamSpec] = &ALL_PARAMS;
-const ALL_PARAMS: [ParamSpec; BASE_PARAMS.len() + RATTLE_PARAMS.len()] = {
-    let mut out = [RATTLE_PARAMS[0]; BASE_PARAMS.len() + RATTLE_PARAMS.len()];
+const ALL_COUNT: usize = BASE_PARAMS.len() + RATTLE_PARAMS.len() + MIC_PARAMS.len();
+// A const, not a static: `INDEX` below is built from it at compile time.
+// Only ever used behind `PARAMS`'s reference, so it exists once.
+#[allow(clippy::large_const_arrays)]
+const ALL_PARAMS: [ParamSpec; ALL_COUNT] = {
+    let mut out = [RATTLE_PARAMS[0]; ALL_COUNT];
     let mut i = 0;
     while i < BASE_PARAMS.len() {
         out[i] = BASE_PARAMS[i];
@@ -1032,6 +1134,11 @@ const ALL_PARAMS: [ParamSpec; BASE_PARAMS.len() + RATTLE_PARAMS.len()] = {
     while j < RATTLE_PARAMS.len() {
         out[i + j] = RATTLE_PARAMS[j];
         j += 1;
+    }
+    let mut k = 0;
+    while k < MIC_PARAMS.len() {
+        out[i + j + k] = MIC_PARAMS[k];
+        k += 1;
     }
     out
 };
@@ -1152,6 +1259,37 @@ mod tests {
         assert_eq!(v.get(DAMPING), 30.0);
         v.set(DAMPING, f64::NAN);
         assert_eq!(v.get(DAMPING), 30.0);
+    }
+
+    /// Plan 29 unit 1: every default position is valid on every template:
+    /// the rattles sit on the board, the Init mics stand close outside it,
+    /// a pair mirrored about the player's line.
+    #[test]
+    fn default_positions_are_valid_on_every_template() {
+        use crate::canvas::{self, Zone};
+        let v = ParamValues::default();
+        for outline in canvas::outlines() {
+            for s in 0..MAX_RATTLES {
+                let p = rattle_params(&v, s);
+                let c = canvas::plate_to_canvas(outline.template, (p.x, p.y));
+                let inside = outline.signed_distance(c);
+                assert!(inside < -0.02, "{:?} rattle {s}: {inside}", outline.template);
+            }
+            for m in 0..MAX_MICS {
+                let travel = v.get(mic_param(m, mic::DISTANCE));
+                let angle = v.get(mic_param(m, mic::ANGLE));
+                assert_eq!(canvas::zone_of_travel(travel), Zone::Close);
+                let pos = canvas::mic_position(&outline, angle, travel);
+                let s = outline.signed_distance(pos);
+                assert!((0.1..=0.16).contains(&s), "{:?} mic {m}: s {s}", outline.template);
+            }
+            assert_eq!(
+                v.get(mic_param(0, mic::ANGLE)),
+                -v.get(mic_param(1, mic::ANGLE))
+            );
+        }
+        assert!(two_mics(&v));
+        assert!((0..MAX_RATTLES).all(|s| !rattle_on(&v, s)));
     }
 
     #[test]

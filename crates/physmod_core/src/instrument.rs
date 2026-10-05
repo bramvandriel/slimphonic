@@ -26,6 +26,7 @@
 use crate::background::{self, BackgroundBank};
 use crate::body::Body;
 use crate::bridge::Template;
+use crate::canvas::{self, Outline};
 use crate::cost;
 use crate::creak::{self, Creak};
 use crate::defaults;
@@ -569,10 +570,14 @@ pub struct Instrument {
     sample_rate: f64,
     engine: Engine,
     body: Body,
-    /// The rattle slots (plan 7): the first `rattles_live` are in play,
-    /// each coupled to the body at the (x, y) in `rattle_at`.
+    /// The rattle slots (plan 7): bit s of `rattles_live` is set while
+    /// slot s is in play, coupled to the body at the (x, y) in
+    /// `rattle_at`.
     rattles: [Rattle; params::MAX_RATTLES],
-    rattles_live: usize,
+    rattles_live: u32,
+    /// The three templates' outlines (`canvas`): where a sympathetic
+    /// string's place lands and, with the mics, where they stand.
+    outlines: [Outline; 3],
     rattle_at: [(f64, f64); params::MAX_RATTLES],
     /// The body generation the couplings were computed for.
     rattle_generation: u32,
@@ -709,6 +714,7 @@ impl Instrument {
                 Rattle::new(params::rattle_params(&params, s), sample_rate)
             }),
             rattles_live: 0,
+            outlines: canvas::outlines(),
             rattle_at: [(f64::NAN, f64::NAN); params::MAX_RATTLES],
             rattle_generation: 0,
             creak: Creak::new(sample_rate),
@@ -943,6 +949,16 @@ impl Instrument {
     #[doc(hidden)]
     pub fn rattle(&self, s: usize) -> &Rattle {
         &self.rattles[s]
+    }
+
+    /// The running template's outline (`canvas`).
+    pub fn outline(&self) -> &Outline {
+        &self.outlines[self.template() as usize]
+    }
+
+    /// Which rattle slots are in play (bit s: slot s).
+    pub fn rattles_in_play(&self) -> u32 {
+        self.rattles_live
     }
 
     /// The creak's slips so far (tests).
@@ -2137,16 +2153,17 @@ impl Instrument {
     /// when it retuned or they moved; a slot leaving play is set back on
     /// its rest, so it rejoins silent.
     fn update_rattles(&mut self) {
-        let live =
-            (self.params.get(params::RATTLE_COUNT).round() as usize).min(params::MAX_RATTLES);
+        let mut live = 0u32;
         for s in 0..params::MAX_RATTLES {
-            if s >= live {
-                if s < self.rattles_live {
+            let was = self.rattles_live & (1 << s) != 0;
+            if !params::rattle_on(&self.params, s) {
+                if was {
                     self.rattles[s].settle();
                     self.rattle_at[s] = (f64::NAN, f64::NAN);
                 }
                 continue;
             }
+            live |= 1 << s;
             let p = params::rattle_params(&self.params, s);
             if *self.rattles[s].params() != p {
                 self.rattles[s].retune(p);
@@ -2155,7 +2172,7 @@ impl Instrument {
                 self.rattles[s].coupling = self.body.coupling_at(p.x, p.y);
                 self.rattle_at[s] = (p.x, p.y);
             }
-            if s >= self.rattles_live {
+            if !was {
                 // Joining under a ringing board: never inside it.
                 let w = self
                     .body
@@ -2293,9 +2310,10 @@ impl Instrument {
         } else {
             0.0
         };
-        let (radiated, clink) = self.body.tick_with(
+        let (radiated, clink) = self.body.tick_masked(
             bridge_force + into_body + thump + creak,
-            &mut self.rattles[..self.rattles_live],
+            &mut self.rattles,
+            self.rattles_live,
         );
         let body = BODY_TO_OUTPUT * (radiated + CLINK_LISTEN * clink);
         // On Upright the holes decide how much of the direct and

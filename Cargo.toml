@@ -41,6 +41,10 @@ curve = { path = "crates/curve" }
 wummsgeber_core = { path = "crates/wummsgeber_core" }
 waveshaping = { path = "crates/waveshaping" }
 rt_handoff = { path = "crates/rt_handoff" }
+# Slim Luthier's geometry and parameter tables (plan 29): the panel's
+# canvas draws and edits the same outlines, mic zones and ids the plugin
+# computes with, instead of a copy.
+physmod_core = { path = "crates/physmod_core" }
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the

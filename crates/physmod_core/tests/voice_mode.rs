@@ -33,7 +33,10 @@ fn test_25_key_spread() {
     let coupling_run = |key: u8| {
         let mut inst = Instrument::new();
         inst.set_param_now(params::SYMPATHETIC_COUNT, 1.0);
-        inst.set_param_now(params::sym_param(0, sym::DISTANCE), 0.3);
+        // The place that puts it 0.3 m along the bridge on the Init's
+        // 1 m Rounded board.
+        let room = physmod_core::canvas::sym_offset_m(inst.outline(), 1.0, 1.0);
+        inst.set_param_now(params::sym_param(0, sym::PLACE), 0.3 / room);
         inst.activate(FS, 256);
         inst.note_on(key, V100, 0);
         render(&mut inst, 4_800);

@@ -165,11 +165,11 @@ impl Instrument {
             tables as f64 * (cost::RESIDUAL_NS + taps as f64 * cost::RESIDUAL_TAP_NS)
         };
         // Rattles in play and the creak run every sample while awake.
-        let parked = self.rattles[..self.rattles_live]
-            .iter()
-            .filter(|r| r.is_parked())
+        let live = self.rattles_live.count_ones() as usize;
+        let parked = (0..params::MAX_RATTLES)
+            .filter(|&s| self.rattles_live & (1 << s) != 0 && self.rattles[s].is_parked())
             .count();
-        let cabinet = (self.rattles_live - parked) as f64 * cost::RATTLE_NS
+        let cabinet = (live - parked) as f64 * cost::RATTLE_NS
             + parked as f64 * cost::RATTLE_PARKED_NS
             + if self.creak.is_on() {
                 cost::CREAK_NS

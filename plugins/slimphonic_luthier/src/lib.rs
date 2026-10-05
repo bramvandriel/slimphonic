@@ -29,6 +29,7 @@ use clap_plugin_support::{
     does_nothing, returns_true, stream_write_all, write_c_string, Instance, MainThreadCell,
     ParamSpec, PluginInfo, PluginParams,
 };
+use physmod_core::canvas;
 use physmod_core::instrument::{self, Instrument, NoteMatch};
 use physmod_core::params::{self, ParamValues, PARAMS};
 use physmod_core::residual::{self, ResidualKey, ResidualTable};
@@ -119,9 +120,13 @@ impl PluginParams for Shared {
             "Rattle 1", "Rattle 2", "Rattle 3", "Rattle 4", "Rattle 5", "Rattle 6", "Rattle 7",
             "Rattle 8",
         ];
+        const MIC_MODULES: [&str; params::MAX_MICS] = ["Mic 1", "Mic 2"];
         let rattles = params::RATTLE_0..params::RATTLE_0 + 100 * params::MAX_RATTLES as u32;
+        let mics = params::MIC_0..params::MIC_0 + 100 * params::MAX_MICS as u32;
         let module = if rattles.contains(&spec.id) {
             RATTLE_MODULES[((spec.id - params::RATTLE_0) / 100) as usize]
+        } else if mics.contains(&spec.id) {
+            MIC_MODULES[((spec.id - params::MIC_0) / 100) as usize]
         } else if (params::CABINET..params::CABINET + 100).contains(&spec.id) {
             "Cabinet"
         } else if spec.id < params::STRING_0 {
@@ -563,7 +568,7 @@ fn note_match(ev: &ClapEventNote) -> Option<NoteMatch> {
 // are ignored.
 
 const STATE_FORMAT: &str = "slim-luthier";
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 /// Longest state blob `state_load` reads.
 const MAX_STATE_BYTES: usize = 1 << 16;
 
@@ -845,6 +850,10 @@ fn format_value(id: u32, value: f64) -> Option<String> {
         // The Key/Vel sliders, -1..1 shown as -100..+100 %.
         (_, "%") => format!("{:+.0} %", value * 100.0),
         (_, "note") => note_name(value),
+        (_, "deg") => canvas::describe_angle(value),
+        // The host has no Size to hand: the reach past the board in Size
+        // units (the panel shows cm and m).
+        (_, "travel") => canvas::describe_distance(value, None),
         (_, unit @ ("s" | "g" | "m/s" | "Hz" | "x" | "m")) => format!("{value:.2} {unit}"),
         // A rattle's gap spans a fifth of a millimetre.
         (_, "mm") if spec.max <= 1.0 => format!("{value:.3} mm"),
@@ -865,6 +874,9 @@ fn parse_value(param_id: u32, text: &str) -> Option<f64> {
             .position(|l| l.eq_ignore_ascii_case(text.trim()))?;
         return Some(i as f64);
     }
+    if spec.unit == "travel" {
+        return parse_distance(text).map(|v| v.clamp(spec.min, spec.max));
+    }
     let numeric: String = text
         .trim()
         .chars()
@@ -880,6 +892,28 @@ fn parse_value(param_id: u32, text: &str) -> Option<f64> {
         v = params::stiffness_to_knob(v * 1e-3);
     }
     Some(v.clamp(spec.min, spec.max))
+}
+
+/// A mic distance as `canvas::describe_distance` writes it without a
+/// Size ("inside 40 %", "0.15 x Size") back to its travel; a bare number
+/// is the travel itself.
+fn parse_distance(text: &str) -> Option<f64> {
+    let t = text.trim().to_ascii_lowercase();
+    let number = |s: &str| -> Option<f64> {
+        let n: String = s
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
+            .collect();
+        n.parse().ok()
+    };
+    if let Some(rest) = t.strip_prefix("inside") {
+        return Some(number(rest)? / 100.0 * canvas::INSIDE_END);
+    }
+    if t.contains("size") {
+        return Some(canvas::travel_for_radius(1.0, 1.0 + number(&t)?.max(0.0)));
+    }
+    number(&t)
 }
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();

@@ -2780,6 +2780,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "physmod_core"
+version = "0.1.0"
+dependencies = [
+ "delay_line",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3319,6 +3326,7 @@ dependencies = [
  "libpulse-simple-binding",
  "midir",
  "palette",
+ "physmod_core",
  "resampling",
  "rt_handoff",
  "sample_asset",

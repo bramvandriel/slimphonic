@@ -62,7 +62,8 @@ use super::widgets::{
     STEP_FORMAT,
 };
 use crate::effects;
-use crate::plugin_readouts::{LuthierReadout, LUTHIER_KEY_VEL_SLIDERS};
+use crate::plugin_readouts::LuthierReadout;
+use physmod_core::params::{self as lp, kv};
 
 /// The warm variant (plan 13): a walnut pane fill with brass rings.
 const WALNUT: egui::Color32 = egui::Color32::from_rgb(78, 54, 38);
@@ -135,7 +136,7 @@ impl Name {
 }
 
 /// One knob: its param, the label over it, how it reads, its Key/Vel
-/// pair (an index into [`KV_PAIRS`]) and its *Fix. Pos* pin param, if it
+/// pair (an index into `params::KEY_VEL_PAIRS`) and its *Fix. Pos* pin param, if it
 /// has them.
 struct Knob {
     param: Name,
@@ -149,35 +150,10 @@ struct Knob {
     pad: Option<&'static str>,
 }
 
-/// The Key/Vel pairs by the name their two sliders share ("<name> key",
-/// "<name> vel"), in the plugin's order (`physmod_core::params::
-/// KEY_VEL_PAIRS`, repeated since the app doesn't link physmod_core; the
-/// real-plugin test checks every slider exists).
-const KV_PAIRS: [&str; LUTHIER_KEY_VEL_SLIDERS / 2] = [
-    "Protrusion",
-    "Pick stiffness",
-    "Hammer mass",
-    "Hardness",
-    "Bow force",
-    "Bow speed",
-    "Position",
-    "Damper mass",
-    "Damper position",
-    "Damping",
-    "Brightness",
-];
-mod kv {
-    pub const PROTRUSION: usize = 0;
-    pub const PICK_STIFFNESS: usize = 1;
-    pub const HAMMER_MASS: usize = 2;
-    pub const HARDNESS: usize = 3;
-    pub const BOW_FORCE: usize = 4;
-    pub const BOW_SPEED: usize = 5;
-    pub const POSITION: usize = 6;
-    pub const DAMPER_MASS: usize = 7;
-    pub const DAMPER_POSITION: usize = 8;
-    pub const DAMPING: usize = 9;
-    pub const BRIGHTNESS: usize = 10;
+/// The Key/Vel pairs' shared name ("<name> key", "<name> vel"): the
+/// plugin's own table.
+fn kv_pair_name(pair: usize) -> &'static str {
+    lp::KEY_VEL_PAIRS[pair].0
 }
 
 const fn raw(decimals: usize, suffix: &'static str) -> KnobFormat {
@@ -236,28 +212,10 @@ const fn position(param: &'static str, label: &'static str, pin: &'static str, k
     }
 }
 
-/// Slim Luthier's Stiffness map (`physmod_core::params::stiffness_from_
-/// knob`, repeated here since the app does not link physmod_core): the
-/// knob position 0..1 onto B at A4, 0 at the bottom, 0.0005 at 40 %,
-/// 0.02 at the top, log in between. Shown in thousandths of B.
-const STIFFNESS_DEFAULT_KNOB: f32 = 0.4;
-const STIFFNESS_DEFAULT_B: f32 = 0.0005;
-const STIFFNESS_MAX_B: f32 = 0.02;
-
-fn stiffness_span() -> f32 {
-    (STIFFNESS_MAX_B / STIFFNESS_DEFAULT_B).ln() / (1.0 - STIFFNESS_DEFAULT_KNOB)
-}
-
-fn stiffness_b(t: f32) -> f32 {
-    if t <= 0.0 {
-        0.0
-    } else {
-        STIFFNESS_DEFAULT_B * (stiffness_span() * (t.min(1.0) - STIFFNESS_DEFAULT_KNOB)).exp()
-    }
-}
-
+/// The Stiffness knob's position 0..1 shown as B at A4 in thousandths
+/// (the plugin's own map, `params::stiffness_from_knob`).
 fn stiffness_number(t: f32) -> String {
-    format!("{:.3}", stiffness_b(t) * 1e3)
+    format!("{:.3}", lp::stiffness_from_knob(t as f64) * 1e3)
 }
 
 fn stiffness_show(t: f32) -> String {
@@ -266,12 +224,7 @@ fn stiffness_show(t: f32) -> String {
 
 /// A typed B in thousandths back to the knob position.
 fn stiffness_position(thousandths: f32) -> f32 {
-    let b = thousandths * 1e-3;
-    if b <= 0.0 {
-        0.0
-    } else {
-        ((b / STIFFNESS_DEFAULT_B).ln() / stiffness_span() + STIFFNESS_DEFAULT_KNOB).clamp(0.0, 1.0)
-    }
+    lp::stiffness_to_knob(thousandths as f64 * 1e-3) as f32
 }
 
 const STIFFNESS_FORMAT: fn(&effects::EffectControl) -> KnobFormat = |_| KnobFormat::Mapped {
@@ -478,7 +431,7 @@ const VIB_MOD: Knob = small("Vib mod wheel", "Mod wheel", percent_of_control, No
 const VIB_ERROR: Knob = small("Vib error", "Vib error", percent_of_control, None);
 const SYM_P: Knob = sym_knob("p", "p", |_| KnobFormat::Steps { suffix: "" });
 const SYM_Q: Knob = sym_knob("q", "q", |_| KnobFormat::Steps { suffix: "" });
-const SYM_DISTANCE: Knob = sym_knob("distance", "Distance", |_| log_raw(2, " m"));
+const SYM_PLACE: Knob = sym_knob("place", "Place", percent_of_control);
 const KEY_SPREAD: Knob = small("Key spread", "Key spread", |_| raw(1, " cm"), None);
 const BG_DAMPING: Knob = small(
     "Background damping",
@@ -572,7 +525,8 @@ enum Selector {
     Excited,
     /// The placed sympathetic strings; the count is *Sympathetic strings*.
     Sympathetic,
-    /// The rattles in play; the count is *Rattles* (0..8).
+    /// The rattles in play: a flag per slot ("Rattle n on"), so one in
+    /// the middle comes off without renumbering the rest.
     Rattle,
 }
 
@@ -585,11 +539,20 @@ impl Selector {
         }
     }
 
-    fn count_param(self) -> &'static str {
+    /// The count param (the rattles have a flag per slot instead).
+    fn count_param(self) -> Option<&'static str> {
         match self {
-            Selector::Excited => "Strings",
-            Selector::Sympathetic => "Sympathetic strings",
-            Selector::Rattle => "Rattles",
+            Selector::Excited => Some("Strings"),
+            Selector::Sympathetic => Some("Sympathetic strings"),
+            Selector::Rattle => None,
+        }
+    }
+
+    /// Whether slot `i` is in play.
+    fn placed(self, controls: &[effects::EffectControl], i: usize) -> bool {
+        match self.count_param() {
+            Some(name) => find(controls, name).is_some_and(|c| i < self.count(c.value.get())),
+            None => rattle_flag(controls, i).is_some_and(|c| c.value.get() >= 0.5),
         }
     }
 
@@ -872,7 +835,7 @@ const SYMPATHETIC_PANE: Pane = Pane {
                 every(&SYM_DAMPING),
                 every(&SYM_BRIGHTNESS),
                 every(&SYM_COUPLING),
-                every(&SYM_DISTANCE),
+                every(&SYM_PLACE),
                 every(&SYM_P),
                 every(&SYM_Q),
                 // Not the selected string's: it tunes every sympathetic
@@ -1268,16 +1231,20 @@ fn selector_pills(
     controls: &[effects::EffectControl],
     selected: &mut usize,
 ) {
-    let Some(control) = find(controls, selector.count_param()) else {
+    let control = selector.count_param().and_then(|n| find(controls, n));
+    if selector.count_param().is_some() && control.is_none() {
         return;
-    };
-    let count = selector.count(control.value.get());
+    }
+    let placed: Vec<bool> = (0..selector.most())
+        .map(|i| selector.placed(controls, i))
+        .collect();
+    let count = placed.iter().filter(|p| **p).count();
     let labels = &SELECTOR_LABELS[..selector.most()];
     let width = pill_width(ui, labels);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         for (i, label) in labels.iter().enumerate() {
-            let placed = i < count;
+            let placed = placed[i];
             let overridden = selector == Selector::Sympathetic && sym_overridden(controls, i);
             let resp = ui
                 .add_enabled_ui(placed, |ui| {
@@ -1314,8 +1281,29 @@ fn selector_pills(
             })
             .inner;
         if remove && count > selector.fewest() {
-            crate::parameters::apply_user_edit(control, selector.value_for(count - 1));
-            *selected = (*selected).min(count.saturating_sub(2));
+            match control {
+                Some(c) => {
+                    crate::parameters::apply_user_edit(c, selector.value_for(count - 1));
+                    *selected = (*selected).min(count.saturating_sub(2));
+                }
+                // A rattle: the selected one comes off (the last placed
+                // one if the selection isn't placed), the selection moves
+                // to the nearest still in play.
+                None => {
+                    let gone = if placed[*selected] {
+                        *selected
+                    } else {
+                        placed.iter().rposition(|p| *p).unwrap_or(0)
+                    };
+                    if let Some(flag) = rattle_flag(controls, gone) {
+                        crate::parameters::apply_user_edit(flag, 0.0);
+                    }
+                    *selected = (0..selector.most())
+                        .filter(|&i| i != gone && placed[i])
+                        .min_by_key(|&i| i.abs_diff(gone))
+                        .unwrap_or(gone);
+                }
+            }
         }
         let add = ui
             .add_enabled_ui(count < selector.most(), |ui| {
@@ -1325,10 +1313,31 @@ fn selector_pills(
             })
             .inner;
         if add && count < selector.most() {
-            crate::parameters::apply_user_edit(control, selector.value_for(count + 1));
-            *selected = count;
+            match control {
+                Some(c) => {
+                    crate::parameters::apply_user_edit(c, selector.value_for(count + 1));
+                    *selected = count;
+                }
+                // A rattle goes into the first free slot.
+                None => {
+                    if let Some(free) = placed.iter().position(|p| !*p) {
+                        if let Some(flag) = rattle_flag(controls, free) {
+                            crate::parameters::apply_user_edit(flag, 1.0);
+                        }
+                        *selected = free;
+                    }
+                }
+            }
         }
     });
+}
+
+/// Rattle slot `i`'s on flag.
+fn rattle_flag(controls: &[effects::EffectControl], i: usize) -> Option<&effects::EffectControl> {
+    find(
+        controls,
+        lp::spec(lp::rattle_param(i, lp::rattle::ON))?.name,
+    )
 }
 
 /// The width a set of pills takes in one row.
@@ -1440,7 +1449,7 @@ fn selected_exists(
         Selector::Sympathetic => sel.sym,
         Selector::Rattle => sel.rattle,
     };
-    find(controls, selector.count_param()).is_some_and(|c| index < selector.count(c.value.get()))
+    selector.placed(controls, index)
 }
 
 /// Whether a pill row sets the selected string's own params (greyed with
@@ -1503,7 +1512,7 @@ fn kv_dragged(start: f32, dx: f32, bar_width: f32) -> f32 {
 /// The Key and Vel mini-sliders of `pair`, stacked, `width` wide.
 fn key_vel_pair(ui: &mut egui::Ui, width: f32, pair: usize, cx: Ctx<'_>) {
     for (vel, letter) in [(false, "K"), (true, "V")] {
-        let name = format!("{} {}", KV_PAIRS[pair], if vel { "vel" } else { "key" });
+        let name = format!("{} {}", kv_pair_name(pair), if vel { "vel" } else { "key" });
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(width, KV_ROW_HEIGHT), egui::Sense::hover());
         let Some(control) = find(cx.controls, &name) else {
@@ -1874,7 +1883,9 @@ fn pane_heights(ui: &egui::Ui, cx: Ctx<'_>) -> [f32; PANE_ROWS.len()] {
         cx.sel.rattle,
         count("Strings"),
         count("Sympathetic strings"),
-        count("Rattles"),
+        (0..MAX_RATTLES)
+            .filter(|&i| Selector::Rattle.placed(cx.controls, i))
+            .fold(0, |m, i| m | 1 << i),
         ui.text_style_height(&egui::TextStyle::Body).to_bits(),
     );
     let id = egui::Id::new(("luthier_pane_heights", cx.salt));
@@ -2024,7 +2035,6 @@ mod tests {
             "Quality".into(),
             "Strings".into(),
             "Sympathetic strings".into(),
-            "Rattles".into(),
         ];
         for sel in selections() {
             for pane in all_panes() {
@@ -2037,16 +2047,19 @@ mod tests {
                     for pills in row.per_exciter[sel.exciter].unwrap_or(&[]) {
                         match *pills {
                             Pills::Choice(n, _) | Pills::Toggle(n, _) => names.push(n.resolve(sel)),
-                            Pills::Selector(s) => names.push(s.count_param().into()),
+                            Pills::Selector(s) => names.extend(s.count_param().map(String::from)),
                             Pills::EcoHint(_) | Pills::Impacts => {}
                         }
                     }
                 }
             }
         }
-        for pair in KV_PAIRS {
+        for (pair, _) in lp::KEY_VEL_PAIRS {
             names.push(format!("{pair} key"));
             names.push(format!("{pair} vel"));
+        }
+        for i in 0..MAX_RATTLES {
+            names.push(format!("Rattle {} on", i + 1));
         }
         names.sort();
         names.dedup();
@@ -2063,7 +2076,8 @@ mod tests {
                     "Exciter" => (0.0, 3.0, 0.0),
                     "Strings" => (0.0, 2.0, 1.0),
                     "Sympathetic strings" => (0.0, 4.0, 2.0),
-                    "Rattles" => (0.0, 8.0, 2.0),
+                    "Rattle 1 on" | "Rattle 3 on" => (0.0, 1.0, 1.0),
+                    n if n.starts_with("Rattle ") && n.ends_with(" on") => (0.0, 1.0, 0.0),
                     n if n.ends_with("key") || n.ends_with("vel") => (-1.0, 1.0, 0.0),
                     _ => (0.0, 1.0, 0.5),
                 };
@@ -2455,7 +2469,8 @@ mod tests {
         assert_eq!(stiffness_show(0.4), "0.500 x1e-3");
         assert_eq!(stiffness_show(1.0), "20.000 x1e-3");
         for t in [0.1, 0.4, 0.8] {
-            assert!((stiffness_position(stiffness_b(t) * 1e3) - t).abs() < 1e-4);
+            let b = lp::stiffness_from_knob(t as f64) as f32;
+            assert!((stiffness_position(b * 1e3) - t).abs() < 1e-4);
         }
     }
 

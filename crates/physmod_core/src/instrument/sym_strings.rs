@@ -108,10 +108,17 @@ impl Instrument {
                 brightness: get(sym::BRIGHTNESS) * self.age_brightness(),
                 bend_range: defaults::BEND_RANGE_ST,
             },
-            // Placed along the bridge line on the treble side of the A4
-            // spot; the latest note's own place (Key spread) sets how far
-            // the coupling runs (plan 19.13).
-            distance_m: (get(sym::DISTANCE) - self.last_x).abs().max(MIN_COUPLING_M),
+            // Placed across the board on the treble side of the A4 spot
+            // (its place, scaled by the board's Size); the latest note's
+            // own place (Key spread) sets how far the coupling runs (plan
+            // 19.13).
+            distance_m: (canvas::sym_offset_m(
+                self.outline(),
+                get(sym::PLACE),
+                p.get(params::SIZE),
+            ) - self.last_x)
+                .abs()
+                .max(MIN_COUPLING_M),
             // The pane's Resonance scales every string's own Coupling,
             // inside the range the node was tuned and tested for.
             coupling: (get(sym::COUPLING) * p.get(params::SYM_RESONANCE)).clamp(0.25, 4.0),

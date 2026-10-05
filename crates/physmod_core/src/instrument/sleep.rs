@@ -37,9 +37,8 @@ impl Instrument {
             && self.knocking == 0
             && !self.follow_pending
             && !self.sym.iter().any(|g| g.is_gliding())
-            && self.rattles[..self.rattles_live]
-                .iter()
-                .all(|r| r.is_resting())
+            && (0..params::MAX_RATTLES)
+                .all(|s| self.rattles_live & (1 << s) == 0 || self.rattles[s].is_resting())
             && self.creak.is_quiet()
             && block_peak <= 1e-3 * self.peak_since_wake;
         if quiet {
