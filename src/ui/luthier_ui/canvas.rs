@@ -28,14 +28,18 @@ pub(super) fn value_of(controls: &[crate::effects::EffectControl], id: u32) -> f
     })
 }
 
-/// The model `controls` describe, `selected_string` the String pane's.
+/// The model `controls` describe, `selected_string` the String pane's;
+/// the damper shows with Workshop on.
 pub(super) fn model_of(
     controls: &[crate::effects::EffectControl],
     selected_string: usize,
+    workshop: bool,
 ) -> Model {
+    let model = Model::from_values(&|id| value_of(controls, id));
     Model {
         selected_string,
-        ..Model::from_values(&|id| value_of(controls, id))
+        damper_cm: model.damper_cm.filter(|_| workshop),
+        ..model
     }
 }
 
@@ -116,7 +120,8 @@ pub(super) struct Model {
     /// the bridge on the A4 string), the damper's.
     pub exciter: usize,
     pub position_cm: f64,
-    pub damper_cm: f64,
+    /// The damper's position, when it is shown (Workshop: plan 29).
+    pub damper_cm: Option<f64>,
     /// Placed sympathetic strings (0..4), their places and ratio labels.
     pub syms: usize,
     pub sym_place: [f64; lp::MAX_SYMPATHETIC],
@@ -170,7 +175,7 @@ impl Model {
             selected_string: 0,
             exciter,
             position_cm: get(lp::POSITION + 2 * exciter as u32),
-            damper_cm: get(lp::DAMPER_POSITION),
+            damper_cm: Some(get(lp::DAMPER_POSITION)),
             syms: (get(lp::SYMPATHETIC_COUNT).round().max(0.0) as usize).min(lp::MAX_SYMPATHETIC),
             sym_place: std::array::from_fn(|s| get(lp::sym_param(s, lp::sym::PLACE))),
             sym_label: std::array::from_fn(ratio_label),
@@ -429,7 +434,7 @@ pub(super) fn layout(view: &View, model: &Model) -> Layout {
         strings,
         selected_string,
         exciter: glyphs.then(|| along(model.position_cm)),
-        damper: glyphs.then(|| along(model.damper_cm)),
+        damper: model.damper_cm.filter(|_| glyphs).map(along),
         syms,
         rattles,
         mics,

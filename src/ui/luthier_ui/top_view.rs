@@ -368,7 +368,10 @@ pub(super) fn info_line(
                 "{} position · {:.1} cm from the bridge",
                 EXCITER_NAMES[model.exciter], model.position_cm
             ),
-            Target::Damper => format!("Damper · {:.1} cm from the bridge", model.damper_cm),
+            Target::Damper => format!(
+                "Damper · {:.1} cm from the bridge",
+                model.damper_cm.unwrap_or(0.0)
+            ),
             _ => String::new(),
         };
     }
@@ -601,14 +604,15 @@ pub(super) fn top_view(
     controls: &[EffectControl],
     string: &mut usize,
     inspected: &mut Inspected,
+    workshop: bool,
     salt: usize,
 ) {
     let id = state_id(salt);
     let mut state: State = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
-    let model = canvas::model_of(controls, *string);
+    let model = canvas::model_of(controls, *string, workshop);
     ui.vertical(|ui| {
         palette_row(ui, controls, &model, &mut state, inspected);
-        let info = canvas_gestures(ui, controls, string, inspected, &mut state, id);
+        let info = canvas_gestures(ui, controls, string, inspected, workshop, &mut state, id);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(CANVAS_SIZE.x, INFO_HEIGHT), egui::Sense::hover());
         ui.painter().with_clip_rect(rect).text(
@@ -628,6 +632,7 @@ fn canvas_gestures(
     controls: &[EffectControl],
     string: &mut usize,
     inspected: &mut Inspected,
+    workshop: bool,
     state: &mut State,
     id: egui::Id,
 ) -> String {
@@ -635,7 +640,7 @@ fn canvas_gestures(
     let resp = ui.interact(rect, id.with("canvas"), egui::Sense::click_and_drag());
     state.canvas = Some(rect);
     let view = View::new(rect);
-    let model = canvas::model_of(controls, *string);
+    let model = canvas::model_of(controls, *string, workshop);
     let l = canvas::layout(&view, &model);
     let primary = egui::PointerButton::Primary;
     let free = ui.input(|i| i.modifiers.shift);
@@ -740,7 +745,7 @@ fn canvas_gestures(
     }
     // Draw what the gestures left (this frame's writes included).
     let model = if changed {
-        canvas::model_of(controls, *string)
+        canvas::model_of(controls, *string, workshop)
     } else {
         model
     };
@@ -963,7 +968,7 @@ pub(super) mod tests {
                 egui::Area::new(egui::Id::new("rig"))
                     .fixed_pos(egui::pos2(10.0, 10.0))
                     .show(ctx, |ui| {
-                        top_view(ui, controls, string, inspected, 1);
+                        top_view(ui, controls, string, inspected, true, 1);
                         let mut text = String::from("12");
                         let field = ui
                             .add(egui::TextEdit::singleline(&mut text).id(egui::Id::new(TEXT_ID)));
@@ -991,7 +996,7 @@ pub(super) mod tests {
         }
 
         fn model(&self) -> Model {
-            canvas::model_of(&self.controls, self.string)
+            canvas::model_of(&self.controls, self.string, true)
         }
 
         fn layout(&self) -> Layout {

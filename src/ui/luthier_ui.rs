@@ -2083,6 +2083,7 @@ fn top_view_contents(ui: &mut egui::Ui, cx: Ctx<'_>, selection: &mut Selection) 
         cx.controls,
         &mut selection.string,
         &mut selection.inspected,
+        cx.workshop,
         cx.salt,
     );
     ruler::ruler(ui, cx, canvas::CANVAS_SIZE.x);

@@ -855,6 +855,20 @@ fn plucks(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[Effe
     }
 }
 
+/// `plucks` while mic 1 walks round the box (its angle moved every
+/// block, as automation or a drag would): the mics placed again each
+/// sub-block. A Luthier without mics (an old build) just plucks.
+fn plucks_mic_walking(
+    block: usize,
+    synth: &mut dyn crate::instrument::Instrument,
+    controls: &[EffectControl],
+) {
+    plucks(block, synth, controls);
+    if let Some(c) = controls.iter().find(|c| c.name == "Mic 1 angle") {
+        c.value.set(-180.0 + (block % 360) as f32);
+    }
+}
+
 /// A note every 320 blocks (1.7 s) over 24 keys, each released after 8: with
 /// Sustain on, released voices pile up until they retire.
 fn arpeggio(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
@@ -949,6 +963,7 @@ const LUTHIER_SCENARIOS: &[LuthierScenario] = &[
         plucks,
     ),
     ("plucks + Wide", &[("Background range", 2.0)], plucks),
+    ("plucks, mic 1 walking", &[], plucks_mic_walking),
     ("idle Wide", &[("Background range", 2.0)], no_notes),
     (
         "plucks + Wide, Root gliding",
