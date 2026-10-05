@@ -119,9 +119,9 @@ const PRESETS: &[Preset] = &[
                   vibrato. Slim Reverb: Hall, decay 1.8 s, pre-delay 20 ms, mix 20 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -7.9),
+            ("Output", -5.6),
             ("Shape", 2.0),
-            ("Size", 0.76),
+            ("Size", 1.8),
             ("Thickness", 4.5),
             ("Material y", 0.2),
             ("Exciter", 3.0),
@@ -195,9 +195,9 @@ const PRESETS: &[Preset] = &[
                   Reverb: Hall, decay 2.0 s, pre-delay 20 ms, mix 22 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -13.0),
+            ("Output", -16.2),
             ("Shape", 2.0),
-            ("Size", 0.36),
+            ("Size", 0.9),
             ("Thickness", 2.8),
             ("Exciter", 3.0),
             ("Bow force", 0.55),

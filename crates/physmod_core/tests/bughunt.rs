@@ -235,6 +235,37 @@ fn a_hard_bow_keeps_its_tone() {
     }
 }
 
+/// Bram's item 6 ("Cello and Violin sometimes land in a squeaking stable
+/// state"): no held note of the bowed presets sounds an octave or two
+/// over its key (the waveform repeating at half or a quarter of its
+/// period, `sounding_multiple`). Before: the Three-String Violin's body
+/// at Size 0.36 put the template's air mode at 1.27 kHz and its B1 modes
+/// at 3.5-4.2 kHz (the Violin template's modes are a violin's at Size 1;
+/// Size scales them as 1 / Size^2, the air mode as Size^-1.5), so D4-D#4
+/// sounded their 4th harmonic, 13-24 dB over the rest (two octaves up),
+/// at v20-v115, G#5 at v20-v45, and A#6/B6 their octave; the Resonant
+/// Cello at 0.76 did the same on G2, G#2 and D4. The presets now sit at
+/// Size 0.9 and 1.8; and the table bow's top in the treble came down
+/// (`playability::TABLE_TOP_TREBLE`): a v115-v127 stroke locked the
+/// Cello's A#4 and C#5 strings onto their second mode.
+#[test]
+fn bowed_presets_never_squeak() {
+    for (name, keys) in [
+        ("Resonant Cello", 36u8..=76),
+        ("Three-String Violin", 55..=96),
+    ] {
+        for key in keys {
+            let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+            for vel in [20u8, 64, 100, 127] {
+                let mut inst = preset_instrument(name, &[], 512);
+                let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+                let m = sounding_multiple(&mono(&l, &r), f0);
+                assert!(m != 2 && m != 4, "{name} {key} v{vel}: sounds {m} x f0");
+            }
+        }
+    }
+}
+
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
     keys.iter()
         .map(|&k| (at, Ev::On(k, vel)))
@@ -659,9 +690,15 @@ pub fn harmonic_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
 /// Helmholtz stroke keeps it near -3 dB; a lock on the second mode
 /// (period halved) drops it far down.
 pub fn odd_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
+    odd_share_from_db(x, from, f0, 1)
+}
+
+/// `odd_share_db` over harmonics `first..=8`: from 2, the body's weak
+/// fundamental in the bass does not count.
+pub fn odd_share_from_db(x: &[f32], from: usize, f0: f64, first: usize) -> f64 {
     let seg = &x[from.min(x.len())..(from + 8192).min(x.len())];
     let (mut odd, mut all) = (1e-30, 1e-30);
-    for n in 1..=8 {
+    for n in first..=8 {
         let m = physmod_core::analysis::dtft_magnitude(seg, n as f64 * f0, FS).powi(2);
         all += m;
         if n % 2 == 1 {
@@ -985,9 +1022,10 @@ fn diag_bow_time() {
             let from = (t * FS) as usize;
             let seg = &x[from..from + 8192];
             line += &format!(
-                " [{t:.1}s harm {:5.1} odd {:5.1} rms {:5.1}]",
+                " [{t:.1}s harm {:5.1} odd {:5.1}/{:5.1} rms {:5.1}]",
                 harmonic_share_db(&x, from, f0),
                 odd_share_db(&x, from, f0),
+                odd_share_from_db(&x, from, f0, 2),
                 db(rms(seg))
             );
         }
@@ -1058,5 +1096,230 @@ fn diag_bow_spec() {
             }
         }
         println!("{line} beta {:.3}", inst.note_spec(key, 0.8).0.position);
+    }
+}
+
+/// A bowed note through the engine alone (the instrument's note spec):
+/// the odd harmonics' share of the bridge force from 0.5 to 1.5 s, which
+/// the body has not yet coloured. Helmholtz motion bowed at a quarter
+/// keeps it near -1 dB; a lock on the second mode (the octave squeak)
+/// drops it below -10.
+pub fn bridge_odd_share_db(inst: &physmod_core::instrument::Instrument, key: u8, vel: u8) -> f64 {
+    bridge_odd_shares_db(inst, key, vel, 1)
+}
+
+/// `bridge_odd_share_db` over harmonics `first..=8`.
+pub fn bridge_odd_shares_db(
+    inst: &physmod_core::instrument::Instrument,
+    key: u8,
+    vel: u8,
+    first: usize,
+) -> f64 {
+    use physmod_core::engine::{Engine, EngineConfig};
+    let (spec, _) = inst.note_spec(key, f64::from(vel) / 127.0);
+    let mut e = Engine::new(EngineConfig::new(FS, inst.template()));
+    e.set_bridge(inst.template(), inst.param(param_id("Bridge mobility")));
+    e.note_on(&spec).unwrap();
+    let n = (1.5 * FS) as usize;
+    let mut f = vec![0.0f32; n];
+    for (i, v) in f.iter_mut().enumerate() {
+        *v = e.step().board_force() as f32;
+        if i % 32 == 31 {
+            e.end_block();
+        }
+    }
+    odd_share_from_db(&f, n / 3, spec.string.f0, first)
+}
+
+#[test]
+#[ignore]
+fn diag_bow_slips() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Resonant Cello".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or((36..=84).collect());
+    let inst = preset_instrument(&name, &variant, 512);
+    for &key in &keys {
+        let mut line = format!("key {key}:");
+        for vel in [20u8, 45, 64, 80, 100, 115, 127] {
+            line += &format!(
+                " v{vel} {:6.1}/{:6.1}",
+                bridge_odd_share_db(&inst, key, vel),
+                bridge_odd_shares_db(&inst, key, vel, 2)
+            );
+        }
+        println!("{line}");
+    }
+}
+
+/// The bridge force's odd share (3, 5, 7 re 2..8) across the Bow force
+/// knob at v100, Dynamics 0, per key.
+#[test]
+#[ignore]
+fn diag_bow_regime() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Three-String Violin".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or(vec![48, 55, 60, 64, 67, 72, 74, 76, 79, 84, 88, 93]);
+    for &key in &keys {
+        let mut line = format!("key {key}:");
+        for knob in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
+            let mut set = variant.clone();
+            set.push(("Dynamics", 0.0));
+            set.push(("Bow force", knob));
+            let inst = preset_instrument(&name, &set, 512);
+            line += &format!(
+                " {knob:.1}: {:6.1}",
+                bridge_odd_shares_db(&inst, key, 100, 2)
+            );
+        }
+        println!("{line}");
+    }
+}
+
+/// Normalized autocorrelation of `x[from..from + n]` at `lag` seconds.
+pub fn autocorr(x: &[f32], from: usize, n: usize, lag: f64) -> f64 {
+    let l = lag * FS;
+    let (i0, frac) = (l.floor() as usize, l - l.floor());
+    // Without its mean: the bridge force carries the string's static pull.
+    let mean = x[from..from + n + i0 + 1]
+        .iter()
+        .map(|&v| f64::from(v))
+        .sum::<f64>()
+        / (n + i0 + 1) as f64;
+    let (mut num, mut a, mut b) = (0.0, 1e-30, 1e-30);
+    for i in from..from + n {
+        let p = f64::from(x[i]) - mean;
+        let q = f64::from(x[i + i0]) * (1.0 - frac) + f64::from(x[i + i0 + 1]) * frac - mean;
+        num += p * q;
+        a += p * p;
+        b += q * q;
+    }
+    num / (a * b).sqrt()
+}
+
+/// The pitch a held bowed note sounds at, as a multiple of its f0: the
+/// largest m in 1..4 whose period T / m repeats the waveform (normalized
+/// autocorrelation >= 0.9 at T / m and every multiple of it up to T),
+/// over 0.6-1.0 s. 1 is the note; 2 the octave squeak.
+pub fn sounding_multiple(x: &[f32], f0: f64) -> u32 {
+    let from = (0.6 * FS) as usize;
+    let n = (0.4 * FS) as usize;
+    let t = 1.0 / f0;
+    (1..=4u32)
+        .rev()
+        .find(|&m| (1..=m).all(|j| autocorr(x, from, n, t * f64::from(j) / f64::from(m)) >= 0.9))
+        .unwrap_or(1)
+}
+
+#[test]
+#[ignore]
+fn diag_squeak() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Three-String Violin".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or((36..=96).collect());
+    for &key in &keys {
+        let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+        let mut line = format!("key {key}:");
+        for vel in [20u8, 45, 64, 80, 100, 115, 127] {
+            let mut inst = preset_instrument(&name, &variant, 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+            let x = mono(&l, &r);
+            let from = (0.6 * FS) as usize;
+            let n = (0.4 * FS) as usize - 2000;
+            line += &format!(
+                " v{vel} {} ({:4.2}/{:4.2})",
+                sounding_multiple(&x[..], f0),
+                autocorr(&x, from, n, 1.0 / f0),
+                autocorr(&x, from, n, 0.5 / f0)
+            );
+        }
+        println!("{line}");
+    }
+}
+
+/// The bridge force of a bowed note through the engine alone, 1.05 s.
+pub fn bridge_force(
+    inst: &physmod_core::instrument::Instrument,
+    key: u8,
+    vel: u8,
+) -> (Vec<f32>, f64) {
+    use physmod_core::engine::{Engine, EngineConfig};
+    let (spec, _) = inst.note_spec(key, f64::from(vel) / 127.0);
+    let mut e = Engine::new(EngineConfig::new(FS, inst.template()));
+    e.set_bridge(inst.template(), inst.param(param_id("Bridge mobility")));
+    e.note_on(&spec).unwrap();
+    let n = (1.05 * FS) as usize;
+    let mut f = vec![0.0f32; n];
+    for (i, v) in f.iter_mut().enumerate() {
+        *v = e.step().board_force() as f32;
+        if i % 32 == 31 {
+            e.end_block();
+        }
+    }
+    (f, spec.string.f0)
+}
+
+#[test]
+#[ignore]
+fn diag_bridge_squeak() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Three-String Violin".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or((36..=96).collect());
+    let inst = preset_instrument(&name, &variant, 512);
+    for &key in &keys {
+        let mut line = format!("key {key}:");
+        for vel in [20u8, 45, 64, 80, 100, 115, 127] {
+            let (f, f0) = bridge_force(&inst, key, vel);
+            line += &format!(" v{vel} {} (f0 {f0:.1})", sounding_multiple(&f, f0));
+        }
+        println!("{line}");
+    }
+}
+
+/// Harmonics 1..8 (dB re the strongest) of the output and of the bridge
+/// force, 0.6-0.77 s.
+#[test]
+#[ignore]
+fn diag_harmonics() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Three-String Violin".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or(vec![62, 63, 80, 92]);
+    let vel: u8 = std::env::var("SLIMPHONIC_VEL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
+    for &key in &keys {
+        let mut inst = preset_instrument(&name, &variant, 512);
+        let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+        let x = mono(&l, &r);
+        let (f, f0) = bridge_force(&inst, key, vel);
+        let from = (0.6 * FS) as usize;
+        let h = |s: &[f32]| -> Vec<f64> {
+            let seg = &s[from..from + 8192];
+            let v: Vec<f64> = (1..=8)
+                .map(|n| {
+                    20.0 * physmod_core::analysis::dtft_magnitude(seg, n as f64 * f0, FS).log10()
+                })
+                .collect();
+            let top = v.iter().cloned().fold(f64::MIN, f64::max);
+            v.iter().map(|a| a - top).collect()
+        };
+        let fmt = |v: Vec<f64>| v.iter().map(|a| format!("{a:6.1}")).collect::<String>();
+        println!("key {key} v{vel} out   :{}", fmt(h(&x)));
+        println!("key {key} v{vel} bridge:{}", fmt(h(&f)));
     }
 }

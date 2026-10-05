@@ -123,6 +123,11 @@ const PITCH_CAP_F0: f64 = 220.0;
 /// louder, steadier Helmholtz stroke there than the old one did.
 const TABLE_LOW_SLOPE: f64 = 0.6;
 const TABLE_TOP_F0: f64 = 314.0;
+/// ... and from 236 Hz up at 0.75 of it: over that a v115-v127 stroke
+/// (the Key/Vel lean drives the force to the top) locked the Resonant
+/// Cello's A#4 and C#5 onto their second mode, a squeak (Bram's play
+/// test #6; `tests/bughunt.rs` `diag_bridge_squeak`).
+const TABLE_TOP_TREBLE: f64 = 0.75;
 
 /// (F_min, F_max) in newtons at bowing position `beta` (fraction of the
 /// string from the bridge) on `template`, string wave impedance `r_s`
@@ -156,7 +161,10 @@ pub fn force_window_at(
             (PITCH_CAP_F0 / f0.max(PITCH_CAP_F0)).powf(PITCH_CAP_SLOPE),
         )
     } else {
-        (below_a3.powf(TABLE_LOW_SLOPE), (f0 / TABLE_TOP_F0).min(1.0))
+        (
+            below_a3.powf(TABLE_LOW_SLOPE),
+            (f0 / TABLE_TOP_F0).min(TABLE_TOP_TREBLE),
+        )
     };
     let f_min = w.c_min * low * r_s * v_b / (beta * beta);
     let f_max = w.c_max * tracking * r_s * v_b / beta;
