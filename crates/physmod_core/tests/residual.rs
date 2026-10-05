@@ -7,7 +7,7 @@ mod common;
 
 use physmod_core::instrument::Instrument;
 use physmod_core::params;
-use physmod_core::residual::ResidualTable;
+use physmod_core::residual::{self, ResidualKey, ResidualTable};
 
 const FS: f64 = 48_000.0;
 const V100: f64 = 100.0 / 127.0;
@@ -98,6 +98,33 @@ fn dft(x: &[f32], f: f64) -> f64 {
         im += *v as f64 * (w * j as f64).sin();
     }
     re.hypot(im)
+}
+
+/// `key` at v100 for `seconds` on `shape` (Eco, `exciter`, no
+/// Mechanics), the residual FIR running `table` (None: the shipped one).
+fn render_with(
+    shape: f64,
+    exciter: usize,
+    key: u8,
+    seconds: f64,
+    table: Option<fn(ResidualKey) -> ResidualTable>,
+) -> Vec<f32> {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SHAPE, shape);
+    inst.set_param_now(params::EXCITER, exciter as f64);
+    inst.set_param_now(params::MECHANICS, 0.0);
+    inst.activate(FS, 256);
+    if let Some(design) = table {
+        let k = physmod_core::instrument::residual_key_for(inst.params());
+        inst.replace_residual(design(k));
+    }
+    inst.note_on(key, V100, 0);
+    let n = (seconds * FS) as usize;
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        inst.process(cl, cr);
+    }
+    l
 }
 
 fn peak_db(x: &[f32]) -> f64 {
@@ -221,6 +248,63 @@ fn diag_direct_share() {
                 line += &format!(" | tok {tok:+.1} dB");
                 println!("{line}");
             }
+        }
+    }
+}
+
+/// What the residual is heard to do, measured on the output instead of
+/// test 36's by-construction decay bound (its modes are authored to die
+/// within the table). On the Init A3 pick and a hammered A3 (Eco, v100,
+/// 1 s) of every Shape: the residual's share of the output (the output
+/// without it re with it, A-weighted, `common::difference_dba`), and what
+/// its T60 cap and 21 ms cut take away (the table re one twice as long
+/// with modes ringing twice as long). The share is what makes the cap
+/// matter or not. Measured: the Upright's residual is a large part of its
+/// output (pick -10.4 dBA, worst frame -2.0; hammer -27.6), the
+/// Rounded's and Violin's are inaudible (-70.9 to -83.6 dBA, worst frame
+/// -60.2 or less). So the cap and cut are inaudible on Rounded and Violin
+/// (-134 dBA or less) and the hammered Upright (-64.1, worst frame
+/// -56.5), but not quite on the Upright pick: -48.8 dBA, worst frame
+/// -41.1 (its dense modes would ring longer than 14 ms).
+#[test]
+fn the_residual_cut_is_inaudible() {
+    let relaxed: fn(ResidualKey) -> ResidualTable = |k| {
+        residual::design_with(
+            k,
+            FS,
+            2 * residual::TAPS_AT_48K,
+            2.0 * residual::T60_MAX_S,
+            residual::TOP_HZ,
+        )
+    };
+    let silent: fn(ResidualKey) -> ResidualTable = |k| ResidualTable::silent(k, FS);
+    for shape in 0..3 {
+        for (exciter, name) in [(0, "pick"), (2, "hammer")] {
+            let full = render_with(shape as f64, exciter, 57, 1.0, None);
+            let none = render_with(shape as f64, exciter, 57, 1.0, Some(silent));
+            let long = render_with(shape as f64, exciter, 57, 1.0, Some(relaxed));
+            let share = common::difference_dba(&full, &none);
+            let cut = common::difference_dba(&long, &full);
+            println!(
+                "{} {name}: residual share {:+.1} dBA (worst frame {:+.1}); cap and cut \
+                 {:+.1} dBA (worst frame {:+.1})",
+                params::SHAPE_LABELS[shape],
+                share.0,
+                share.1,
+                cut.0,
+                cut.1
+            );
+            if shape == 0 {
+                assert!(share.0 > -35.0, "Upright {name}: share {:.1}", share.0);
+            } else {
+                assert!(share.0 < -60.0, "{shape} {name}: share {:.1}", share.0);
+            }
+            let (overall, frame) = if (shape, exciter) == (0, 0) {
+                (-45.0, -38.0)
+            } else {
+                (-60.0, -50.0)
+            };
+            assert!(cut.0 < overall && cut.1 < frame, "{shape} {name}: {cut:?}");
         }
     }
 }

@@ -103,6 +103,11 @@ pub fn age_draw(key: i64, slot: usize, what: u64) -> f64 {
 /// flat regime at 0.08 m/s (A3); 2 plays the knob within +2.9 / -0.8
 /// cents there.
 const BOW_GRIP_SPAN: f64 = 2.0;
+/// The bristles' corner stays at or under this fraction of the rate:
+/// near Nyquist the discrete bristle spring is stiffer than one time step
+/// resolves (its corner no longer the one it was set to). 5 f0 passes it
+/// above ~MIDI 107 at 48 kHz, 3 f0 above ~MIDI 115.
+const BRISTLE_CORNER_MAX_FRACTION: f64 = 0.4;
 
 /// Output trim (dB) per tier (Eco, High) and exciter (Pick, Finger,
 /// Hammer, Bow), so the Init note (A3, v100) of every exciter is as loud
@@ -198,8 +203,9 @@ const KNOCK_FORCE_RATIO: f64 = 1.0;
 /// matched to the pick's. Before, at Mechanics 0.5, re the string: Eco
 /// Pick -21.2, Finger -27.2, Hammer -35.8, Bow -14.8 LU (the hair noise
 /// runs all stroke); High Pick -19.4, Finger -33.8, Hammer -36.6, Bow
-/// -29.8 LU.
-const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -6.4], [0.0, 14.4, 17.2, 10.4]];
+/// -29.8 LU. High's bow 1 dB less since the mic stopped delaying both
+/// paths (it read 2.0 LU over the pick at 0.5, the test's limit).
+const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -6.4], [0.0, 14.4, 17.2, 9.4]];
 /// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
 /// its bow speed of slip.
 const BOW_HAIR_RATIO: f64 = 0.02;
@@ -979,6 +985,13 @@ impl Instrument {
         self.body.install_residual(table)
     }
 
+    /// Test hook: runs the residual FIR on `table` at its own length
+    /// (allocates; measurements of other designs).
+    #[doc(hidden)]
+    pub fn replace_residual(&mut self, table: ResidualTable) {
+        self.body.replace_residual(table);
+    }
+
     /// Designs and installs the table the knobs ask for, here and now
     /// (allocates: for `activate`-time callers, tests and offline renders).
     pub fn design_residual_now(&mut self) {
@@ -1484,9 +1497,10 @@ impl Instrument {
         );
         let place = ((force / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
         let base = FrictionParams::default();
+        let corner =
+            base.bristle_corner + BOW_GRIP_SPAN * self.params.get(params::BOW_GRIP) * place;
         FrictionParams {
-            bristle_corner: base.bristle_corner
-                + BOW_GRIP_SPAN * self.params.get(params::BOW_GRIP) * place,
+            bristle_corner: corner.min(BRISTLE_CORNER_MAX_FRACTION * self.sample_rate / string.f0),
             ..base
         }
     }

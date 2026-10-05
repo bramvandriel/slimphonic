@@ -648,3 +648,29 @@ fn diag_bow_position_sweep() {
         }
     }
 }
+
+/// The bow's bristle corner (3 f0, up to 5 f0 with Bow grip) stays at or
+/// under 0.4 fs on every key (physics review A6: 5 f0 passed it above
+/// ~MIDI 107 at 48 kHz), and low keys keep their corner.
+#[test]
+fn the_bristle_corner_stays_under_the_rate() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::QUALITY, 1.0);
+    inst.set_param_now(params::EXCITER, 3.0);
+    inst.set_param_now(params::BOW_GRIP, 1.0);
+    inst.activate(FS, 256);
+    let mut clamped = 0;
+    for key in 21u8..=127 {
+        let (spec, _) = inst.note_spec(key, 1.0);
+        let ExciterSpec::Bow { friction, .. } = spec.exciter else {
+            panic!("{key}: not a bow");
+        };
+        let corner = friction.bristle_corner * spec.string.f0;
+        assert!(corner <= 0.4 * FS + 1e-6, "{key}: {corner} Hz");
+        if key <= 96 {
+            assert!(friction.bristle_corner >= 3.0, "{key}");
+        }
+        clamped += usize::from(friction.bristle_corner < 3.0);
+    }
+    assert!(clamped > 0, "the top keys need the clamp");
+}

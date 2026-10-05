@@ -128,3 +128,56 @@ pub fn loudness(x: &[f32]) -> f64 {
         / x.len() as f64;
     -0.691 + 10.0 * ms.log10()
 }
+
+/// IEC 61672 A-weighting gain (linear power) at `f` Hz, 0 dB at 1 kHz.
+#[allow(dead_code)]
+pub fn a_weight_power(f: f64) -> f64 {
+    let f2 = f * f;
+    let ra = 12194.0f64.powi(2) * f2 * f2
+        / ((f2 + 20.6f64.powi(2))
+            * ((f2 + 107.7f64.powi(2)) * (f2 + 737.9f64.powi(2))).sqrt()
+            * (f2 + 12194.0f64.powi(2)));
+    // +2.0 dB puts 1 kHz at 0 dB.
+    (ra * 10f64.powf(2.0 / 20.0)).powi(2)
+}
+
+/// A-weighted energy of `x` per 2048-sample frame (43 ms at 48 kHz, Hann,
+/// hop 1024): the frames a "dBA" comparison is made of.
+#[allow(dead_code)]
+pub fn a_weighted_frames(x: &[f32]) -> Vec<f64> {
+    const N: usize = 2048;
+    let window = fft::hann_window(N);
+    let weights: Vec<f64> = (0..N / 2)
+        .map(|b| a_weight_power(b as f64 * FS / N as f64))
+        .collect();
+    let mut frames = Vec::new();
+    let mut start = 0;
+    while start + N <= x.len() {
+        let mut re: Vec<f32> = x[start..start + N]
+            .iter()
+            .zip(&window)
+            .map(|(v, w)| v * w)
+            .collect();
+        let mut im = vec![0.0f32; N];
+        fft::fft_in_place(&mut re, &mut im);
+        let e: f64 = (1..N / 2)
+            .map(|b| weights[b] * ((re[b] as f64).powi(2) + (im[b] as f64).powi(2)))
+            .sum();
+        frames.push(e);
+        start += N / 2;
+    }
+    frames
+}
+
+/// How loud `variant - reference` is, A-weighted, in dB re the
+/// reference: over the whole render (total energy ratio), and in its
+/// worst frame (that frame's difference re the reference's mean frame).
+#[allow(dead_code)]
+pub fn difference_dba(reference: &[f32], variant: &[f32]) -> (f64, f64) {
+    let diff: Vec<f32> = reference.iter().zip(variant).map(|(a, b)| b - a).collect();
+    let (d, r) = (a_weighted_frames(&diff), a_weighted_frames(reference));
+    let (sd, sr) = (d.iter().sum::<f64>(), r.iter().sum::<f64>());
+    let mean = sr / r.len() as f64;
+    let worst = d.iter().fold(0.0f64, |m, v| m.max(*v));
+    (10.0 * (sd / sr).log10(), 10.0 * (worst / mean).log10())
+}

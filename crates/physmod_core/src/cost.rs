@@ -79,14 +79,22 @@ pub const BACKGROUND_RETUNE_NS: f64 = 40.0;
 /// Unit 6 re-measures the table in one process.
 pub const BODY_RETUNE_NS: f64 = 1_500.0;
 pub const BODY_BANK_NS: f64 = 42.0;
-/// One rattle in play (its displacement readout, two contact solves,
-/// its clink) and the creak (its displacement readout, stick-slip and
-/// resonance), per sample. Measured by `tests/bench.rs` (`bench_cabinet`,
-/// power-saver, cpu0 ~1.3 GHz, two runs): 33 ns per striking rattle,
-/// creak 30 ns plus its bridge readout (~5), while a bare body tick read
-/// 56 ns (42 in the table above, taken at a faster moment): priced at the
-/// slower clock, so they err expensive.
-pub const RATTLE_NS: f64 = 33.0;
+/// One rattle in play, per sample: its displacement readout, the board
+/// contact's solve, and, unless it is parked on its rest (`Rattle::
+/// is_parked`), the rest contact's solve (a powf) and its clink. Measured
+/// by `tests/bench.rs` (`bench_cabinet`, balanced, 2026-10-05): a rattle
+/// the board can't reach 52 ns unparked and 23 parked, a striking one
+/// 36 ns (mostly in flight, off its rest), against a bare body tick of
+/// 137 ns in that run (the residual FIR included). The physics review
+/// measured 54 ns per resting rattle where this table said 33: priced at
+/// that, so they err expensive.
+pub const RATTLE_NS: f64 = 54.0;
+/// A parked rattle (the same bench: 23 of the unparked 52 ns, scaled to
+/// `RATTLE_NS`).
+pub const RATTLE_PARKED_NS: f64 = 24.0;
+/// The creak per sample (its strain follower, stick-slip and resonance;
+/// its input is the bridge force times a compliance cached per retune):
+/// 32 ns in the same bench run.
 pub const CREAK_NS: f64 = 35.0;
 /// The residual body FIR (plan 19.17) per sample while awake: a fixed
 /// part (the per-sample head taps and bookkeeping) plus a part per tap of

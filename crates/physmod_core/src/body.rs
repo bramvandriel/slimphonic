@@ -898,6 +898,13 @@ impl Body {
         self.residual.install(table)
     }
 
+    /// Replaces the residual FIR with one running `table` at its own
+    /// length (allocates: measurements of other lengths only).
+    #[doc(hidden)]
+    pub fn replace_residual(&mut self, table: ResidualTable) {
+        self.residual = ResidualFir::new(self.sample_rate, table);
+    }
+
     /// One sub-block: starts a pending template switch, glides the shape
     /// `step` of the way to its target (in log for Size, Thickness and the
     /// holes) and retunes the bank if it moved.

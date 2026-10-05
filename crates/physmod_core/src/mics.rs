@@ -2,10 +2,15 @@
 //! the Rounded outline, facing the hole, Level 0 dB: the body at 0 dB and
 //! the string directs (their bridge forces, plus the Mechanics send) at
 //! -10 dB, 8 dB above plan 9's outside value (see [`DIRECT_GAIN_DB`];
-//! the Upright's at plan 9's -18 dB, `body::UPRIGHT_DIRECT_DB`), both
-//! delayed by the body's distance / 343 m/s. Proximity shelf
-//! off, dual-mono stereo, a 15 Hz DC blocker on the output. Positions,
-//! patterns and a second mic arrive in phase 5.
+//! the Upright's at plan 9's -18 dB, `body::UPRIGHT_DIRECT_DB`), each
+//! delayed by how much farther it is than the nearest source (distance /
+//! 343 m/s): only the differences between paths are heard, so the
+//! nearest arrives at once. Delaying every path by its whole distance
+//! (91 samples at 48 kHz for the 0.65 m stand-off) changed nothing but
+//! added 1.9 ms to every note, latency a played instrument shouldn't
+//! have and a host would only compensate by delaying every other track.
+//! Proximity shelf off, dual-mono stereo, a 15 Hz DC blocker on the
+//! output. Positions, patterns and a second mic arrive in phase 5.
 
 use delay_line::DelayLine;
 
@@ -44,7 +49,8 @@ pub struct CloseMic {
 
 impl CloseMic {
     pub fn new(sample_rate: f64) -> Self {
-        let samples = |d: f64| ((d / SPEED_OF_SOUND * sample_rate).round() as usize).max(1);
+        let nearest = BODY_DISTANCE_M.min(DIRECT_DISTANCE_M);
+        let samples = |d: f64| ((d - nearest) / SPEED_OF_SOUND * sample_rate).round() as usize;
         let (body_samples, direct_samples) = (samples(BODY_DISTANCE_M), samples(DIRECT_DISTANCE_M));
         Self {
             body_delay: DelayLine::new(body_samples + 2),
@@ -68,12 +74,8 @@ impl CloseMic {
     /// already in the instrument's output scale), DC-blocked.
     #[inline]
     pub fn tick(&mut self, body: f64, direct: f64) -> f64 {
-        // Read before writing: read_int(n) is then the sample written n
-        // ticks ago.
-        let x = self.body_delay.read_int(self.body_samples) as f64
-            + self.direct_delay.read_int(self.direct_samples) as f64;
-        self.body_delay.write(body as f32);
-        self.direct_delay.write(direct as f32);
+        let x = delayed(&mut self.body_delay, self.body_samples, body)
+            + delayed(&mut self.direct_delay, self.direct_samples, direct);
         let y = x - self.dc_x1 + self.dc_r * self.dc_y1;
         self.dc_x1 = x;
         self.dc_y1 = if y.abs() < 1e-30 { 0.0 } else { y };
@@ -81,20 +83,35 @@ impl CloseMic {
     }
 }
 
+/// `x` from `samples` ago (`x` itself at 0).
+#[inline]
+fn delayed(line: &mut DelayLine, samples: usize, x: f64) -> f64 {
+    if samples == 0 {
+        return x;
+    }
+    // Read before writing: read_int(n) is then the sample written n
+    // ticks ago.
+    let y = line.read_int(samples) as f64;
+    line.write(x as f32);
+    y
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn delays_follow_the_distances_and_dc_is_blocked() {
+    fn no_common_delay_and_dc_is_blocked() {
         let fs = 48_000.0;
         let mut mic = CloseMic::new(fs);
         let mut body = Vec::new();
         for i in 0..200 {
             body.push(mic.tick(if i == 0 { 1.0 } else { 0.0 }, 0.0));
         }
+        // Body and directs are equally far: neither is delayed (no
+        // latency to report).
         let arrival = body.iter().position(|v| v.abs() > 0.5).unwrap();
-        assert_eq!(arrival, (0.65 / 343.0 * fs).round() as usize);
+        assert_eq!(arrival, 0);
         let mut last = 0.0;
         for _ in 0..48_000 {
             last = mic.tick(1.0, 1.0);

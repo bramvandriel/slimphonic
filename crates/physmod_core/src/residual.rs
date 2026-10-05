@@ -59,7 +59,7 @@ const GUARD: f64 = 1.05;
 /// and its last 1/8 is the taper.
 pub const T60_MAX_S: f64 = 0.014;
 /// The highest the residual reaches (Hz), under the bank's 0.45 f_s.
-const TOP_HZ: f64 = 20_000.0;
+pub const TOP_HZ: f64 = 20_000.0;
 /// At most this many dense modes (a large Upright at 192 kHz would
 /// otherwise ask for ~10^4; above this the dense set is complete to well
 /// past audibility at the default Size).
@@ -155,13 +155,28 @@ impl ResidualTable {
 /// Designs the table for `key` at `sample_rate` (main thread: allocates,
 /// a few ms).
 pub fn design(key: ResidualKey, sample_rate: f64) -> ResidualTable {
-    let taps = taps_at(sample_rate);
+    design_with(key, sample_rate, taps_at(sample_rate), T60_MAX_S, TOP_HZ)
+}
+
+/// [`design`] with its length (`taps`), the modes' longest T60 (s) and
+/// the highest mode (Hz) chosen: the measurements of what each costs and
+/// what it is heard to change.
+pub fn design_with(
+    key: ResidualKey,
+    sample_rate: f64,
+    taps: usize,
+    t60_max_s: f64,
+    top_hz: f64,
+) -> ResidualTable {
     let shape = key.shape();
     let spec = body::template_spec(key.template);
     let plate = body::plate_factor(&shape);
-    let top = TOP_HZ.min(MAX_MODE_FRACTION * sample_rate);
-    let modes = body::residual_modes(key.template, &shape, top, T60_MAX_S, MAX_RESIDUAL_MODES);
-    let empty = || ResidualTable::silent(key, sample_rate);
+    let top = top_hz.min(MAX_MODE_FRACTION * sample_rate);
+    let modes = body::residual_modes(key.template, &shape, top, t60_max_s, MAX_RESIDUAL_MODES);
+    let empty = || ResidualTable {
+        taps: vec![0.0; taps].into_boxed_slice(),
+        ..ResidualTable::silent(key, sample_rate)
+    };
     if modes.is_empty() {
         return empty();
     }
@@ -315,9 +330,9 @@ pub struct ResidualFir {
 }
 
 impl ResidualFir {
-    /// Allocates the history for `sample_rate` and installs `table`.
+    /// Allocates the history for `table`'s length and installs it.
     pub fn new(sample_rate: f64, table: ResidualTable) -> Self {
-        let len = taps_at(sample_rate);
+        let len = table.taps.len();
         Self {
             len,
             hist: vec![0.0; len + HISTORY_SLACK].into_boxed_slice(),
@@ -524,7 +539,10 @@ mod tests {
 
     /// Test 36 (plan 11): on every template at the default shape the
     /// table's gain is <= 0 dB at every frequency, it decays more than
-    /// 60 dB within its length, contributes nothing below 1 kHz (< -60
+    /// 60 dB within its length (true by construction, `T60_MAX_S`: what
+    /// the cap and the cut are heard to change is measured on the output
+    /// by `tests/residual.rs`'s `the_residual_cut_is_inaudible`),
+    /// contributes nothing below 1 kHz (< -60
     /// dB re its peak), and Size x2 moves its spectral centroid down
     /// (plan: ~4x; measured below). By more than 2x where the dense set
     /// radiates by the 1 / (p q) rule (its energy sits near the corner,
