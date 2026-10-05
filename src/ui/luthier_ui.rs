@@ -54,6 +54,7 @@ use eframe::egui;
 use crate::effects::find_control as find;
 
 mod canvas;
+mod top_view;
 
 use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
@@ -104,6 +105,8 @@ struct Selection {
     string: usize,
     sym: usize,
     rattle: usize,
+    /// The canvas's selection: what the inspector shows.
+    inspected: canvas::Inspected,
 }
 
 /// Where a knob's or a pill's param name comes from.
@@ -984,6 +987,7 @@ pub(crate) fn knob_format_of(name: &str) -> Option<fn(&effects::EffectControl) -
                                 string,
                                 sym,
                                 rattle,
+                                ..Selection::default()
                             };
                             formats.insert(knob.param.resolve(sel), knob.format);
                         }
@@ -1847,7 +1851,20 @@ fn draw_panel(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     titled_pane(ui, CANVAS_TITLE, 0.0, None, |ui| {
-                        canvas::canvas_area(ui, controls, sel.string, canvas::Marks::default())
+                        top_view::top_view(
+                            ui,
+                            controls,
+                            &mut selection.string,
+                            &mut selection.inspected,
+                            salt,
+                        );
+                        // The panes below follow a rattle or sympathetic
+                        // string picked on the canvas.
+                        match selection.inspected {
+                            canvas::Inspected::Rattle(s) => selection.rattle = s,
+                            canvas::Inspected::Sym(s) => selection.sym = s,
+                            _ => {}
+                        }
                     });
                 });
                 ui.vertical(|ui| {
@@ -1971,16 +1988,10 @@ pub(crate) fn draw_luthier_panel(
 ) -> Option<bool> {
     let before = workshop_on(ui.ctx(), salt);
     let mut workshop = before;
-    let (string, sym, rattle) = ui
+    let mut selection = ui
         .ctx()
-        .memory(|m| m.data.get_temp::<(usize, usize, usize)>(selection_id(salt)))
-        .unwrap_or((0, 0, 0));
-    let mut selection = Selection {
-        exciter: 0,
-        string,
-        sym,
-        rattle,
-    };
+        .memory(|m| m.data.get_temp::<Selection>(selection_id(salt)))
+        .unwrap_or_default();
     draw_panel(
         ui,
         controls,
@@ -1990,12 +2001,8 @@ pub(crate) fn draw_luthier_panel(
         &mut workshop,
         &mut selection,
     );
-    ui.ctx().memory_mut(|m| {
-        m.data.insert_temp(
-            selection_id(salt),
-            (selection.string, selection.sym, selection.rattle),
-        )
-    });
+    ui.ctx()
+        .memory_mut(|m| m.data.insert_temp(selection_id(salt), selection));
     (workshop != before).then(|| {
         ui.ctx()
             .memory_mut(|m| m.data.insert_temp(workshop_id(salt), workshop));
@@ -2036,6 +2043,7 @@ mod tests {
                         string,
                         sym,
                         rattle,
+                        ..Selection::default()
                     })
                 })
             })
@@ -2241,6 +2249,7 @@ mod tests {
                         string,
                         sym,
                         rattle,
+                        ..Selection::default()
                     };
                     assert_eq!(
                         laid_out_size(&controls, 900.0, None, workshop, sel),
@@ -2401,6 +2410,7 @@ mod tests {
             string,
             sym,
             rattle: 6,
+            ..Selection::default()
         };
         assert_eq!(DAMPING.param.resolve(sel(0, 0)), "Damping");
         assert_eq!(DAMPING.param.resolve(sel(2, 0)), "String 3 damping");
@@ -2589,6 +2599,149 @@ mod tests {
             assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
             assert!(size.x > 300.0 && size.x <= 1200.0, "{size:?}");
             assert!(size.y > 40.0 && size.y < 1100.0, "{size:?}");
+        }
+    }
+
+    /// Writes what the panel paints (Workshop off and on, the real
+    /// plugin's controls) as plain shape lines to `target/live/
+    /// luthier_panel_{off,on}.txt`, for an eye check rendered outside the
+    /// app. `cargo test diag_dump_panel -- --ignored`.
+    #[test]
+    #[ignore]
+    fn diag_dump_panel() {
+        use std::fmt::Write as _;
+        fn rgba(c: egui::Color32) -> String {
+            format!("{},{},{},{}", c.r(), c.g(), c.b(), c.a())
+        }
+        fn dump(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| dump(s, out)),
+                egui::Shape::Rect(r) => {
+                    let _ = writeln!(
+                        out,
+                        "rect {} {} {} {} {} {} {} {}",
+                        r.rect.min.x,
+                        r.rect.min.y,
+                        r.rect.max.x,
+                        r.rect.max.y,
+                        r.rounding.nw,
+                        rgba(r.fill),
+                        r.stroke.width,
+                        rgba(r.stroke.color)
+                    );
+                }
+                egui::Shape::Circle(c) => {
+                    let _ = writeln!(
+                        out,
+                        "circle {} {} {} {} {} {}",
+                        c.center.x,
+                        c.center.y,
+                        c.radius,
+                        rgba(c.fill),
+                        c.stroke.width,
+                        rgba(c.stroke.color)
+                    );
+                }
+                egui::Shape::LineSegment { points, stroke } => {
+                    let color = match &stroke.color {
+                        egui::epaint::ColorMode::Solid(c) => *c,
+                        _ => egui::Color32::GRAY,
+                    };
+                    let _ = writeln!(
+                        out,
+                        "line {} {} {} {} {} {}",
+                        points[0].x,
+                        points[0].y,
+                        points[1].x,
+                        points[1].y,
+                        stroke.width,
+                        rgba(color)
+                    );
+                }
+                egui::Shape::Path(p) => {
+                    let color = match &p.stroke.color {
+                        egui::epaint::ColorMode::Solid(c) => *c,
+                        _ => egui::Color32::GRAY,
+                    };
+                    let pts: Vec<String> = p
+                        .points
+                        .iter()
+                        .map(|q| format!("{},{}", q.x, q.y))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "path {} {} {} {} {}",
+                        u8::from(p.closed),
+                        rgba(p.fill),
+                        p.stroke.width,
+                        rgba(color),
+                        pts.join(" ")
+                    );
+                }
+                egui::Shape::Mesh(m) => {
+                    for t in m.indices.chunks(3) {
+                        let v: Vec<String> = t
+                            .iter()
+                            .map(|&i| {
+                                let v = m.vertices[i as usize];
+                                format!("{},{}", v.pos.x, v.pos.y)
+                            })
+                            .collect();
+                        let c = m.vertices[t[0] as usize].color;
+                        let _ = writeln!(out, "tri {} {}", rgba(c), v.join(" "));
+                    }
+                }
+                egui::Shape::Text(t) => {
+                    let section = t.galley.job.sections.first();
+                    let size = section.map_or(12.0, |s| s.format.font_id.size);
+                    let color = t
+                        .override_text_color
+                        .or(section.map(|s| s.format.color))
+                        .unwrap_or(egui::Color32::WHITE);
+                    let _ = writeln!(
+                        out,
+                        "text {} {} {} {} {}",
+                        t.pos.x,
+                        t.pos.y,
+                        size,
+                        rgba(color),
+                        t.galley.text().replace('\n', " ")
+                    );
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = crate::SlimphonicApp::new(ctx, None, None);
+        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
+        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        for (workshop, name) in [(false, "off"), (true, "on")] {
+            let ctx = egui::Context::default();
+            ctx.memory_mut(|m| m.data.insert_temp(workshop_id(1), workshop));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1_400.0, 1_100.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = None;
+            for _ in 0..2 {
+                out = Some(ctx.run(input.clone(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        draw_luthier_panel(ui, &handle.controls, None, 1, None);
+                    });
+                }));
+            }
+            let mut text = String::new();
+            for clipped in out.unwrap().shapes {
+                dump(&clipped.shape, &mut text);
+            }
+            let file = concat!(env!("CARGO_MANIFEST_DIR"), "/target/live/luthier_panel_");
+            std::fs::write(format!("{file}{name}.txt"), text).unwrap();
         }
     }
 }

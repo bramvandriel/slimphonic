@@ -39,24 +39,6 @@ pub(super) fn model_of(
     }
 }
 
-/// Lays the canvas out at the cursor and draws it (display only); its
-/// rect.
-pub(super) fn canvas_area(
-    ui: &mut egui::Ui,
-    controls: &[crate::effects::EffectControl],
-    selected_string: usize,
-    marks: Marks,
-) -> egui::Rect {
-    let (rect, resp) = ui.allocate_exact_size(CANVAS_SIZE, egui::Sense::hover());
-    let view = View::new(rect);
-    let model = model_of(controls, selected_string);
-    let l = layout(&view, &model);
-    let hovered = resp.hover_pos().map(|p| hit(&l, p, marks.selected));
-    let marks = Marks { hovered, ..marks };
-    draw(ui.painter(), &view, &model, &l, marks);
-    rect
-}
-
 /// The canvas's own size (plan 29: 368 x 340 pt).
 pub(super) const CANVAS_SIZE: egui::Vec2 = egui::vec2(368.0, 340.0);
 /// The far band's width on screen (pt).
@@ -95,6 +77,8 @@ const INK: egui::Color32 = egui::Color32::from_rgb(70, 50, 36);
 pub(super) const BRASS: egui::Color32 = egui::Color32::from_rgb(198, 162, 84);
 pub(super) const COPPER: egui::Color32 = egui::Color32::from_rgb(184, 98, 64);
 const STRING_INK: egui::Color32 = egui::Color32::from_rgb(120, 110, 100);
+/// The selected string: a darker brass, to read on the pale woods.
+const SELECTED_STRING: egui::Color32 = egui::Color32::from_rgb(150, 104, 30);
 const HOLE_INK: egui::Color32 = egui::Color32::from_rgb(52, 36, 26);
 /// The Material pad's corner woods: Spruce, Cedar, Maple, Mahogany.
 const WOODS: [egui::Color32; 4] = [
@@ -242,7 +226,6 @@ impl View {
     }
 
     /// A screen point in canvas units.
-    #[allow(dead_code)] // the drags' inverse: wired in with them
     pub(super) fn canvas_of(&self, p: egui::Pos2) -> (f64, f64) {
         let d = p - self.centre;
         ((d.x / self.scale) as f64, (-d.y / self.scale) as f64)
@@ -262,7 +245,6 @@ impl View {
     }
 
     /// The travel a screen radius `r` stands for (the inverse; clamped).
-    #[allow(dead_code)] // the drags' inverse: wired in with them
     pub(super) fn travel_at(&self, extent: f64, r: f32) -> f64 {
         let close_end = (extent + geo::CLOSE_REACH) as f32 * self.scale;
         if r <= close_end {
@@ -285,7 +267,6 @@ impl View {
     }
 
     /// The (angle, travel) a mic dragged to `p` takes.
-    #[allow(dead_code)] // the drags' inverse: wired in with them
     pub(super) fn mic_placement(&self, outline: &Outline, p: egui::Pos2) -> (f64, f64) {
         let d = p - self.centre;
         let angle = geo::angle_of(((d.x) as f64, (-d.y) as f64));
@@ -299,7 +280,6 @@ impl View {
     }
 
     /// The aim that points a mic at `angle` drawn at `mic` toward `p`.
-    #[allow(dead_code)] // the drags' inverse: wired in with them
     pub(super) fn aim_toward(&self, mic: egui::Pos2, angle: f64, p: egui::Pos2) -> f64 {
         let d = p - mic;
         if d.length() < 1e-3 {
@@ -354,7 +334,7 @@ pub(super) struct Layout {
 }
 
 /// How long the A4 string is drawn (pt) on a board of `size_m`.
-fn string_px(view: &View, size_m: f64) -> f32 {
+pub(super) fn string_px(view: &View, size_m: f64) -> f32 {
     (defaults::LENGTH_A4_M / size_m.max(1e-3)) as f32 * view.scale
 }
 
@@ -695,7 +675,7 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
     }
     for (s, &(a, b)) in l.strings.iter().enumerate() {
         let colour = if s == l.selected_string {
-            BRASS
+            SELECTED_STRING
         } else {
             STRING_INK
         };
