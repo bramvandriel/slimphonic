@@ -1,0 +1,453 @@
+//! The Luthier's factory presets: each one's parameter set, written as a
+//! `.luthier` preset file (the app's `presets::PresetFile` JSON, params
+//! only: a preset without `state` loads the Init state, every Key/Vel
+//! slider on its macro, then these params), plus renders and a few
+//! numbers to compare with the real instrument.
+//!
+//! `SLIMPHONIC_PRESETS_OUT=<dir> SLIMPHONIC_PRESETS_WAV=<dir> cargo test
+//! --release --test factory_presets -- --ignored --nocapture`
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use physmod_core::analysis::{band_envelope_db, fit_t60};
+use physmod_core::instrument::Instrument;
+use physmod_core::params;
+
+const FS: f64 = 48_000.0;
+const BLOCK: usize = 256;
+
+struct Preset {
+    name: &'static str,
+    category: &'static str,
+    comment: &'static str,
+    set: &'static [(&'static str, f64)],
+    /// Seconds a note is held, and rendered in all.
+    hold: f64,
+    length: f64,
+    /// Mod wheel (vibrato) during notes.
+    wheel: f64,
+}
+
+const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Concert Grand",
+        category: "Keys",
+        comment: "Open lid on the full stick, three new strings a note, a spaced pair 1 m out \
+                  on the bentside. Slim Reverb: Hall, decay 2.2 s, pre-delay 25 ms, mix 18 %.",
+        set: &[
+            ("Shape", 3.0),
+            ("Size", 2.7),
+            ("Thickness", 9.0),
+            ("Lid", 1.0),
+            ("Age", 0.0),
+            ("Exciter", 2.0),
+            ("Rest", 0.0),
+            ("Hardness", 250.0),
+            ("Hammer mass", 8.0),
+            ("Felt", 0.2),
+            ("Strings", 2.0),
+            ("String 2 fine", 0.8),
+            ("String 3 fine", -0.6),
+            ("Damping", 25.0),
+            ("Brightness", 0.95),
+            ("Output", 12.0),
+            ("Key follow", 0.6),
+            ("Dynamics", 0.7),
+            ("Mics", 1.0),
+            ("Mic 1 angle", -50.0),
+            ("Mic 2 angle", 50.0),
+            ("Mic 1 distance", 0.767),
+            ("Mic 2 distance", 0.767),
+            ("Mic 1 pattern", 0.0),
+            ("Mic 2 pattern", 0.0),
+            ("Mic 1 level", 6.0),
+            ("Mic 2 level", 6.0),
+            ("Background range", 2.0),
+            ("Quality", 1.0),
+        ],
+        hold: 3.0,
+        length: 5.0,
+        wheel: 0.0,
+    },
+    Preset {
+        name: "Old Upright",
+        category: "Keys",
+        comment: "A tired cafe upright: aged strings drifting in unison, mics in close, a loose \
+                  part buzzing. Slim Reverb: Room, decay 0.8 s, pre-delay 8 ms, mix 12 %.",
+        set: &[
+            ("Shape", 0.0),
+            ("Size", 1.2),
+            ("Thickness", 6.0),
+            ("Age", 0.7),
+            ("Exciter", 2.0),
+            ("Rest", 0.0),
+            ("Hardness", 70.0),
+            ("Hammer mass", 7.0),
+            ("Felt", 0.65),
+            ("Strings", 2.0),
+            ("String 2 fine", 2.5),
+            ("String 3 fine", -2.0),
+            ("Damping", 8.0),
+            ("Brightness", 0.45),
+            ("Output", 6.0),
+            ("Mechanics", 0.45),
+            ("Mics", 1.0),
+            ("Mic 1 angle", -60.0),
+            ("Mic 2 angle", 60.0),
+            ("Mic 1 distance", 0.43),
+            ("Mic 2 distance", 0.43),
+            ("Mic 1 pattern", 0.0),
+            ("Mic 2 pattern", 0.0),
+            ("Mic 1 level", 2.0),
+            ("Mic 2 level", 2.0),
+            ("Rattle 1 on", 1.0),
+            ("Rattle 1 weight", 6.0),
+            ("Rattle 1 gap", 0.02),
+            ("Rattle 1 tone", 1800.0),
+            ("Background range", 1.0),
+        ],
+        hold: 2.5,
+        length: 4.0,
+        wheel: 0.0,
+    },
+    Preset {
+        name: "Resonant Cello",
+        category: "Strings",
+        comment: "A violin body scaled to a cello's, bowed full and slow, delayed vibrato, \
+                  sympathetic strings ringing, mic 80 cm off the f-holes. Mod wheel adds \
+                  vibrato. Slim Reverb: Hall, decay 1.8 s, pre-delay 20 ms, mix 20 %.",
+        set: &[
+            ("Shape", 2.0),
+            ("Size", 0.76),
+            ("Thickness", 4.5),
+            ("Material y", 0.2),
+            ("Exciter", 3.0),
+            ("Bow force", 0.8),
+            ("Bow speed", 0.25),
+            ("Stroke", 1.0),
+            ("Termination", 1.0),
+            ("Damping", 6.0),
+            ("Brightness", 0.9),
+            ("Vib rate", 5.2),
+            ("Vib depth", 18.0),
+            ("Vib delay", 0.25),
+            ("Vib attack", 0.5),
+            ("Vib mod wheel", 0.5),
+            ("Vib error", 0.3),
+            ("Sympathetic strings", 4.0),
+            ("Root", 36.0),
+            ("Tuned to", 0.0),
+            ("Resonance", 1.5),
+            ("Mics", 0.0),
+            ("Mic 1 angle", 0.0),
+            ("Mic 1 distance", 0.735),
+            ("Mic 1 pattern", 1.0),
+            ("Mic 1 level", 4.0),
+        ],
+        hold: 2.0,
+        length: 3.0,
+        wheel: 0.0,
+    },
+    Preset {
+        name: "Tango 12-string",
+        category: "Pluck",
+        comment: "Rounded body, picked courses: an octave and a slightly sharp unison per note, \
+                  bright, velocity and key follow up. Slim Reverb: Room, decay 1.2 s, \
+                  pre-delay 12 ms, mix 15 %.",
+        set: &[
+            ("Shape", 1.0),
+            ("Size", 0.5),
+            ("Thickness", 2.6),
+            ("Exciter", 0.0),
+            ("Protrusion", 2.5),
+            ("Pick stiffness", 2500.0),
+            ("Pick position", 5.0),
+            ("Strings", 2.0),
+            ("String 2 step", 12.0),
+            ("String 2 fine", 1.5),
+            ("String 3 fine", 3.0),
+            ("Termination", 2.0),
+            ("Damping", 3.0),
+            ("Brightness", 0.95),
+            ("Dynamics", 0.8),
+            ("Key follow", 0.6),
+            ("Mechanics", 0.35),
+            ("Mics", 1.0),
+            ("Background range", 1.0),
+        ],
+        hold: 2.0,
+        length: 3.0,
+        wheel: 0.0,
+    },
+    Preset {
+        name: "Three-String Violin",
+        category: "Strings",
+        comment: "Three bowed strings a note, a few cents apart: a small violin section. Slim \
+                  Reverb: Hall, decay 2.0 s, pre-delay 20 ms, mix 22 %.",
+        set: &[
+            ("Shape", 2.0),
+            ("Size", 0.36),
+            ("Thickness", 2.8),
+            ("Exciter", 3.0),
+            ("Bow force", 0.55),
+            ("Bow speed", 0.2),
+            ("Stroke", 1.0),
+            ("Termination", 1.0),
+            ("Strings", 2.0),
+            ("String 2 fine", 6.0),
+            ("String 3 fine", -5.0),
+            ("Damping", 4.0),
+            ("Brightness", 0.85),
+            ("Vib rate", 5.8),
+            ("Vib depth", 15.0),
+            ("Vib delay", 0.2),
+            ("Vib error", 0.5),
+            ("Mics", 1.0),
+        ],
+        hold: 2.0,
+        length: 3.0,
+        wheel: 0.0,
+    },
+];
+
+fn values(p: &Preset) -> Vec<(&'static str, u32, f64)> {
+    let mut over: HashMap<_, _> = p.set.iter().copied().collect();
+    // Strings 2 and 3 have their own rows; unless a preset sets them,
+    // they follow string 1's.
+    for (base, rows) in [
+        ("Damping", ["String 2 damping", "String 3 damping"]),
+        ("Brightness", ["String 2 brightness", "String 3 brightness"]),
+        ("Stiffness", ["String 2 stiffness", "String 3 stiffness"]),
+    ] {
+        if let Some(&v) = over.get(base) {
+            for row in rows {
+                over.entry(row).or_insert(v);
+            }
+        }
+    }
+    for name in over.keys() {
+        assert!(
+            params::PARAMS.iter().any(|s| s.name == *name),
+            "{}: no param {name:?}",
+            p.name
+        );
+    }
+    params::PARAMS
+        .iter()
+        .filter(|s| !s.name.is_empty())
+        .map(|s| {
+            let v = over.get(s.name).copied().unwrap_or(s.default);
+            assert!(
+                v >= s.min && v <= s.max,
+                "{}: {} = {v} out of range",
+                p.name,
+                s.name
+            );
+            (s.name, s.id, v)
+        })
+        .collect()
+}
+
+fn preset_json(p: &Preset) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut vals = values(p);
+    vals.sort_by(|a, b| a.0.cmp(b.0));
+    let mut out = String::from("{\n  \"format_version\": 1,\n");
+    out += "  \"plugin_id\": \"com.slimphonic.luthier\",\n";
+    out += "  \"author\": \"Slimphonic\",\n";
+    let _ = writeln!(out, "  \"category\": \"{}\",", esc(p.category));
+    let comment = p.comment.split_whitespace().collect::<Vec<_>>().join(" ");
+    let _ = writeln!(out, "  \"comment\": \"{}\",", esc(&comment));
+    out += "  \"params\": {\n";
+    let lines: Vec<_> = vals
+        .iter()
+        .map(|(n, _, v)| format!("    \"{}\": {}", esc(n), *v as f32))
+        .collect();
+    out += &lines.join(",\n");
+    out += "\n  }\n}\n";
+    out
+}
+
+/// Renders `keys` struck together at v100, held `hold` s, `length` s in all.
+fn render(p: &Preset, keys: &[u8]) -> (Vec<f32>, Vec<f32>) {
+    let mut inst = Instrument::new();
+    inst.set_budget_ns_at_48k(1e9);
+    for (_, id, v) in values(p) {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, BLOCK);
+    let n = (p.length * FS) as usize;
+    let off = (p.hold * FS) as usize;
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for (b, (bl, br)) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)).enumerate() {
+        if b == 0 {
+            inst.mod_wheel(p.wheel, 0);
+            for &k in keys {
+                inst.note_on(k, 100.0 / 127.0, 0);
+            }
+        }
+        if (b * BLOCK..(b + 1) * BLOCK).contains(&off) {
+            for &k in keys {
+                inst.note_off(k, (off - b * BLOCK) as u32);
+            }
+        }
+        inst.process(bl, br);
+    }
+    (l, r)
+}
+
+fn write_wav(path: &str, l: &[f32], r: &[f32]) {
+    let data = (l.len() * 8) as u32;
+    let mut b = Vec::with_capacity(44 + data as usize);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&3u16.to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&(FS as u32).to_le_bytes());
+    b.extend_from_slice(&((FS as u32) * 8).to_le_bytes());
+    b.extend_from_slice(&8u16.to_le_bytes());
+    b.extend_from_slice(&32u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    for (a, c) in l.iter().zip(r) {
+        b.extend_from_slice(&a.to_le_bytes());
+        b.extend_from_slice(&c.to_le_bytes());
+    }
+    std::fs::write(path, b).unwrap();
+}
+
+/// Spectral centroid (Hz) of `x` from `t0` over 0.5 s (8192-point FFT).
+fn centroid(x: &[f32], t0: f64) -> f64 {
+    let n = 8192;
+    let s = (t0 * FS) as usize;
+    let w = fft::hann_window(n);
+    let mut re: Vec<f32> = (0..n)
+        .map(|i| x.get(s + i).copied().unwrap_or(0.0) * w[i])
+        .collect();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    let (mut num, mut den) = (0.0, 0.0);
+    // From 30 Hz: below it is inaudible plate drift, not timbre.
+    for k in 6..n / 2 {
+        let p = f64::from(re[k] * re[k] + im[k] * im[k]);
+        let f = k as f64 * FS / n as f64;
+        num += f * p;
+        den += p;
+    }
+    num / den.max(1e-30)
+}
+
+/// `SLIMPHONIC_DIAG="Preset name|Param=v|Param=v"`: one preset's numbers
+/// with some params changed, for tuning.
+#[test]
+#[ignore]
+fn diag_preset_variant() {
+    let Ok(specs) = std::env::var("SLIMPHONIC_DIAG") else {
+        return;
+    };
+    for spec in specs.split(';') {
+        println!("== {spec}");
+        diag_one(spec);
+    }
+}
+
+fn diag_one(spec: &str) {
+    let mut parts = spec.split('|');
+    let name = parts.next().unwrap();
+    let base = PRESETS.iter().find(|p| p.name == name).expect("preset");
+    let mut set: Vec<(&'static str, f64)> = base.set.to_vec();
+    for kv in parts {
+        let (k, v) = kv.split_once('=').unwrap();
+        let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+        set.retain(|e| e.0 != k);
+        set.push((k, v.parse().unwrap()));
+    }
+    let p = Preset {
+        name: base.name,
+        category: base.category,
+        comment: base.comment,
+        set: Box::leak(set.into_boxed_slice()),
+        hold: base.hold,
+        length: base.length,
+        wheel: base.wheel,
+    };
+    for key in [48u8, 60] {
+        let (l, r) = render(&p, &[key]);
+        let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+        let peak = mono.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let f0 = hz(key);
+        let t = p.hold.min(2.5);
+        // Where the low-frequency energy sits: the share below 60 Hz.
+        let lp: f64 = {
+            let n = 16384;
+            let mut re: Vec<f32> = mono.iter().skip(FS as usize).take(n).copied().collect();
+            re.resize(n, 0.0);
+            let mut im = vec![0.0f32; n];
+            fft::fft_in_place(&mut re, &mut im);
+            let pw = |k: usize| f64::from(re[k] * re[k] + im[k] * im[k]);
+            let low: f64 = (0..20).map(pw).sum();
+            let all: f64 = (0..n / 2).map(pw).sum();
+            low / all
+        };
+        println!("   share below 60 Hz {lp:.2}");
+        println!(
+            "{key}: peak {peak:.3} rms {:.4} centroid {:5.0}/{:5.0} Hz T60 f0 {:5.1} h3 {:5.1}",
+            physmod_core::analysis::rms(&mono),
+            centroid(&mono, 0.1),
+            centroid(&mono, 1.0),
+            fit_t60(&band_envelope_db(&mono, FS, f0, 0.1, 0.05), 0.3, t),
+            fit_t60(&band_envelope_db(&mono, FS, 3.0 * f0, 0.1, 0.05), 0.3, t)
+        );
+    }
+}
+
+fn hz(key: u8) -> f64 {
+    440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0)
+}
+
+#[test]
+#[ignore]
+fn write_factory_presets() {
+    let json_dir = std::env::var("SLIMPHONIC_PRESETS_OUT").ok();
+    let wav_dir = std::env::var("SLIMPHONIC_PRESETS_WAV").ok();
+    for p in PRESETS {
+        if let Some(dir) = &json_dir {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(format!("{dir}/{}.luthier", p.name), preset_json(p)).unwrap();
+        }
+        let slug = p.name.to_lowercase().replace([' ', '-'], "_");
+        let notes: &[(&str, &[u8])] = &[("C3", &[48]), ("C4", &[60]), ("chord", &[48, 55, 60, 64])];
+        for (label, keys) in notes {
+            let (l, r) = render(p, keys);
+            let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+            let peak = mono.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let mut line = format!("{:<20} {label:<5} peak {:.2}", p.name, peak);
+            if keys.len() == 1 {
+                let f0 = hz(keys[0]);
+                let env = band_envelope_db(&mono, FS, f0, 0.1, 0.05);
+                let t60 = fit_t60(&env, 0.3, p.hold.min(2.5));
+                let t60_h3 = fit_t60(
+                    &band_envelope_db(&mono, FS, 3.0 * f0, 0.1, 0.05),
+                    0.3,
+                    p.hold.min(2.5),
+                );
+                let _ = write!(
+                    line,
+                    " | centroid {:5.0} Hz at 0.1 s, {:5.0} Hz at 1 s | T60 f0 {:5.1} s, h3 {:5.1} s",
+                    centroid(&mono, 0.1),
+                    centroid(&mono, 1.0),
+                    t60,
+                    t60_h3
+                );
+            }
+            println!("{line}");
+            if let Some(dir) = &wav_dir {
+                std::fs::create_dir_all(dir).unwrap();
+                write_wav(&format!("{dir}/{slug}_{label}.wav"), &l, &r);
+            }
+        }
+    }
+}
