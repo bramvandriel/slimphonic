@@ -142,6 +142,24 @@ Legend: `[ ]` to do, `[x]` done, `→` what to report back if it is off.
 - [ ] Switch Shape to and from Grand under a held note: crossfades, no
   click. Listening WAVs: `target/live/grand/`.
 
+### Factory presets (master, 2026-10-05)
+Load each from the Luthier's Load list / arrows; WAVs in
+`target/live/presets/` (C3, C4, chord C3-G3-C4-E4, v100). Add Slim Reverb
+as each preset's comment says.
+- [ ] Concert Grand: boomy or sub-heavy? Lid Full stick vs Closed. Known:
+  duller attack and shorter bass than a real grand, ~5 dB quieter than
+  the others (a large Grand board is quiet; Output already at +12).
+- [ ] Old Upright vs Grand on the same chord: duller, beating unisons, the
+  rattle buzzing on loud notes.
+- [ ] Resonant Cello: hold C3, push the mod wheel: natural delayed
+  vibrato? Sympathetic strings ringing after release?
+- [ ] Tango 12-string: octave course audible? Too dark (try Termination
+  Open)? No timing/velocity randomisation exists ("humanized" is only
+  velocity/key follow).
+- [ ] Three-String Violin: a held C4 sounds like a few players (slow
+  chorus beat), not just out of tune? Known: darker than a real violin.
+- [ ] Loudness: step through all five with the arrows: none far louder.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
