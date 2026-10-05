@@ -31,6 +31,11 @@
 //!   from the sources, a mic at the board's edge lifts little and one
 //!   brought in over the board lifts it all.
 //!
+//! - *Lid* (the Grand's, a property of the body: `body::radiation_toward`):
+//!   how the body radiates toward the mic, a high shelf above
+//!   `body::LID_CORNER_HZ` and a small level, on everything the channel
+//!   hears, fading out as the mic goes inside the case.
+//!
 //! Stereo (plan 9): with two mics, mic 1 is the left channel and mic 2
 //! the right, each mono. With one, both channels are mic 1: the body
 //! dual-mono, the directs and clinks panned by where they sit across from
@@ -144,6 +149,8 @@ pub struct Scene<'a> {
     /// Where the latest note sits along the bridge from its point (m, Key
     /// spread): where the directs come from.
     pub bridge_offset_m: f64,
+    /// The Grand's lid opening, 0..1 (`params::LID`).
+    pub lid: f64,
     /// The rattles' plate positions, and which are in play (bit s).
     pub rattles: [(f64, f64); MAX_RATTLES],
     pub rattle_mask: u32,
@@ -166,6 +173,7 @@ impl<'a> Scene<'a> {
             size_m: p.get(params::SIZE),
             holes: crate::body::HOLE_COUNTS[hole_index],
             bridge_offset_m,
+            lid: p.get(params::LID),
             rattles: std::array::from_fn(|s| {
                 let r = params::rattle_params(p, s);
                 (r.x, r.y)
@@ -192,6 +200,8 @@ pub struct ChannelTargets {
     /// The proximity shelves on the body and on the directs (dB).
     pub proximity_db: [f64; 2],
     pub hole_db: f64,
+    /// The lid's high shelf (dB, `body::radiation_toward`).
+    pub lid_db: f64,
     /// The far low-pass corner (Hz; infinite: none).
     pub lowpass_hz: f64,
 }
@@ -206,6 +216,7 @@ impl Default for ChannelTargets {
             delay_s: 0.0,
             proximity_db: [0.0; 2],
             hole_db: 0.0,
+            lid_db: 0.0,
             lowpass_hz: f64::INFINITY,
         }
     }
@@ -333,7 +344,8 @@ pub fn setup_placed(scene: &Scene, placement: &Placement) -> Setup {
     for (c, out) in channels.iter_mut().enumerate() {
         let m = &placed[source(c)];
         let w_in = smoothstep(ZONE_BLEND, -ZONE_BLEND, m.s);
-        let level = db(m.spec.level_db + MIC_TRIM_DB) / (1.0 + m.s.max(0.0));
+        let radiation = crate::body::radiation_toward(t, scene.lid, m.pos, w_in);
+        let level = radiation.level * db(m.spec.level_db + MIC_TRIM_DB) / (1.0 + m.s.max(0.0));
         let pan = |x: f64| {
             if scene.two {
                 1.0
@@ -376,6 +388,7 @@ pub fn setup_placed(scene: &Scene, placement: &Placement) -> Setup {
             .map(|&h| (1.0 - distance(m.pos, h) / HOLE_REACH).clamp(0.0, 1.0))
             .fold(0.0, f64::max);
         out.hole_db = HOLE_DB * w_in * near_hole;
+        out.lid_db = radiation.top_db;
         out.lowpass_hz = lowpass_hz(m.s);
     }
     let listener = |c: usize| {
@@ -461,11 +474,14 @@ struct Channel {
     /// Smoothed dB of the shelves and the low-pass corner's log.
     proximity_db: [f64; 2],
     hole_db: f64,
+    lid_db: f64,
     log_lowpass: f64,
     proximity_gain: [f64; 2],
     hole_gain: f64,
+    lid_gain: f64,
     proximity_lp: [OnePole; 2],
     hole_lp: OnePole,
+    lid_lp: OnePole,
     far: OnePole,
     line: DelayLine,
     dc_x1: f64,
@@ -486,11 +502,14 @@ impl Channel {
             clinks: [0.0; MAX_RATTLES],
             proximity_db: [0.0; 2],
             hole_db: 0.0,
+            lid_db: 0.0,
             log_lowpass: OPEN_LOG_HZ,
             proximity_gain: [1.0; 2],
             hole_gain: 1.0,
+            lid_gain: 1.0,
             proximity_lp: [OnePole::default(); 2],
             hole_lp: OnePole::default(),
+            lid_lp: OnePole::default(),
             far: OnePole::default(),
             line: DelayLine::new((MAX_DELAY_S * sample_rate) as usize + 8),
             dc_x1: 0.0,
@@ -500,6 +519,7 @@ impl Channel {
             lp.set_hz(PROXIMITY_HZ, sample_rate);
         }
         c.hole_lp.set_hz(HOLE_HZ, sample_rate);
+        c.lid_lp.set_hz(crate::body::LID_CORNER_HZ, sample_rate);
         c
     }
 
@@ -509,6 +529,7 @@ impl Channel {
             lp.y = 0.0;
         }
         self.hole_lp.y = 0.0;
+        self.lid_lp.y = 0.0;
         self.far.y = 0.0;
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
@@ -563,6 +584,7 @@ impl Mics {
                 *now += (target - *now) * step;
             }
             c.hole_db += (t.hole_db - c.hole_db) * step;
+            c.lid_db += (t.lid_db - c.lid_db) * step;
             c.log_lowpass += (log_corner(t.lowpass_hz) - c.log_lowpass) * step;
             Self::refilter(c, fs);
         }
@@ -579,6 +601,7 @@ impl Mics {
             c.clinks = t.clinks;
             c.proximity_db = t.proximity_db;
             c.hole_db = t.hole_db;
+            c.lid_db = t.lid_db;
             c.log_lowpass = log_corner(t.lowpass_hz);
             Self::refilter(c, fs);
         }
@@ -587,6 +610,7 @@ impl Mics {
     fn refilter(c: &mut Channel, fs: f64) {
         c.proximity_gain = c.proximity_db.map(db);
         c.hole_gain = db(c.hole_db);
+        c.lid_gain = db(c.lid_db);
         let hz = if c.log_lowpass >= OPEN_LOG_HZ - 1e-9 {
             f64::INFINITY
         } else {
@@ -620,6 +644,8 @@ impl Mics {
                 bits &= bits - 1;
                 x += c.clinks[r] * clinks[r];
             }
+            // The lid's shelf on all of it (exactly x when it is 0 dB).
+            let x = x + (c.lid_gain - 1.0) * (x - c.lid_lp.tick(x));
             c.line.write(x as f32);
             let delay = c.delay.next();
             let y = if delay <= 0.0 {
@@ -639,7 +665,7 @@ impl Mics {
     pub fn flush_denormals(&mut self) {
         for c in self.channels.iter_mut() {
             let [p0, p1] = &mut c.proximity_lp;
-            for f in [p0, p1, &mut c.hole_lp, &mut c.far] {
+            for f in [p0, p1, &mut c.hole_lp, &mut c.lid_lp, &mut c.far] {
                 if f.y.abs() < 1e-30 {
                     f.y = 0.0;
                 }
@@ -659,6 +685,7 @@ mod tests {
             size_m: 1.0,
             holes: 1,
             bridge_offset_m: 0.0,
+            lid: 1.0,
             rattles: [(0.5, 0.5); MAX_RATTLES],
             rattle_mask: 0,
             two,

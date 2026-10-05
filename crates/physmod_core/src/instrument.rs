@@ -187,7 +187,7 @@ const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
 /// note's place, the rattles in play, the mic knobs and the rattles'
 /// places.
 const MIC_PLACE_LEN: usize = 4 + params::MAX_MICS * params::mic::COUNT;
-const MIC_SCENE_LEN: usize = MIC_PLACE_LEN + 2 + 2 * params::MAX_RATTLES;
+const MIC_SCENE_LEN: usize = MIC_PLACE_LEN + 3 + 2 * params::MAX_RATTLES;
 
 /// Mechanics sends (plan 4.5: mostly to the mic, a little into the body;
 /// the hammer's knock at -12 dB into the body, the scrape lower).
@@ -971,7 +971,7 @@ impl Instrument {
         ];
         let mic_ids = (0..params::MAX_MICS)
             .flat_map(|m| (0..params::mic::COUNT as u32).map(move |o| params::mic_param(m, o)));
-        let heard = [self.last_x, self.rattles_live as f64];
+        let heard = [self.last_x, self.rattles_live as f64, p.get(params::LID)];
         let rattle_ids = (0..params::MAX_RATTLES).flat_map(|s| {
             [params::rattle::X, params::rattle::Y].map(|o| params::rattle_param(s, o))
         });

@@ -85,8 +85,11 @@ const LEAK_AREA_RANGE_M2: (f64, f64) = (PI * 0.005 * 0.005, 6.0 * PI * 0.06 * 0.
 const UPRIGHT_TRIM_DB: f64 = -1.0;
 /// The Grand untrimmed played -18.8 dBFS (both tiers; loudness -35.6
 /// LUFS, Rounded's -35.8): its 49-89 Hz modes sit under A3 and ring
-/// with it, at a higher Q than the Upright's.
-const GRAND_TRIM_DB: f64 = -2.2;
+/// with it, at a higher Q than the Upright's. -2.2 dB put it at the
+/// Init level; 0.4 dB more keeps its loudest single v127 note (an Eco
+/// bow at its home point on D#6, which the lid's open side brightens)
+/// under the output stage's knee (`tests/loudness.rs`).
+const GRAND_TRIM_DB: f64 = -2.6;
 const VIOLIN_TRIM_DB: f64 = 6.0;
 /// The Violin's level against the other templates, on top of its Init
 /// trim (Bram 2026-10-05: a quieter Violin only). Its B1- corpus mode at
@@ -786,6 +789,71 @@ pub fn direct_leak(template: Template, shape: &Shape) -> f64 {
     let t = ((shape.hole_area_m2 / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
     10f64.powf((UPRIGHT_DIRECT_DB + LEAK_MIN_DB * (1.0 - t)) / 20.0)
 }
+
+/// How the body radiates toward a point around it, re a bare board's
+/// radiation there: a level and a high shelf above [`LID_CORNER_HZ`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radiation {
+    /// Linear, on everything the point hears.
+    pub level: f64,
+    /// The shelf's gain (dB).
+    pub top_db: f64,
+}
+
+/// The Grand's lid, a property of its body (Bram: not of the mic). The
+/// lid is hinged on the spine (the bass side, -x) and props up toward
+/// the bentside (+x). Above a few hundred Hz it is large against the
+/// wavelength (a concert grand's lid is ~1.5 x 2.7 m; 0.7 m is 500 Hz),
+/// so it acts as a reflector there and lower it doesn't:
+///
+/// - Open, toward the bentside the board's top and the lid's image
+///   add: a few dB more top (the high-mid "projection" a hall hears);
+///   behind it, on the spine side, the lid shades the board: the upper
+///   harmonics as much as ~10 dB under the open side's (Bork, "Grand
+///   piano and upright piano: differences in sound and radiation", IOA;
+///   Sound On Sound's "Recording Real Pianos": strong directivity 15-35
+///   degrees up toward the open side, up to 10 dB less above and below
+///   it). Front and tail sit between, on the shelf's 0 dB.
+/// - Closed, the top leaves only through the rim's gap and the lid's
+///   wood: darker and a little quieter everywhere, the same all round
+///   (so a mic pair either side sounds alike again).
+/// - The half stick lies between (the opening is linear in the knob).
+///
+/// The canvas is a top view with no height, so the lid is a function of
+/// the direction the point lies in from the centre: `side` = its x
+/// share, +1 the bentside, -1 the spine. A mic inside the case (`inside`
+/// = the mics' w_in, 1 deep inside) is under the lid, not in its
+/// pattern, so the lid fades out there. An image source (the lid's
+/// reflection as a delayed copy) is left out: its delay depends on the
+/// mic's height, which the canvas doesn't have, and a guessed delay
+/// would comb every note the same way.
+///
+/// Other templates: unity (no lid).
+pub fn radiation_toward(template: Template, lid: f64, pos: (f64, f64), inside: f64) -> Radiation {
+    if template != Template::Grand {
+        return Radiation {
+            level: 1.0,
+            top_db: 0.0,
+        };
+    }
+    let lid = lid.clamp(0.0, 1.0);
+    let r = pos.0.hypot(pos.1);
+    let side = if r > 1e-9 { pos.0 / r } else { 0.0 };
+    let open = LID_OPEN_LIFT_DB * side.max(0.0) - LID_SHADOW_DB * (-side).max(0.0);
+    let outside = 1.0 - inside.clamp(0.0, 1.0);
+    Radiation {
+        level: db_to_gain(outside * (1.0 - lid) * LID_CLOSED_LEVEL_DB),
+        top_db: outside * (lid * open + (1.0 - lid) * LID_CLOSED_TOP_DB),
+    }
+}
+/// The lid's shelf corner (Hz): where it starts to reflect and shade.
+pub const LID_CORNER_HZ: f64 = 500.0;
+/// Full stick: the open side's lift and the spine side's shade (dB, top).
+pub const LID_OPEN_LIFT_DB: f64 = 4.0;
+pub const LID_SHADOW_DB: f64 = 10.0;
+/// Closed: the top everywhere (dB), and the level.
+pub const LID_CLOSED_TOP_DB: f64 = -6.0;
+pub const LID_CLOSED_LEVEL_DB: f64 = -1.5;
 
 /// Every mode of `spec` under `shape`, as the bank runs them.
 pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {

@@ -113,6 +113,8 @@ pub(super) struct Model {
     pub hole_mm: f64,
     /// Key spread (cm per semitone).
     pub key_spread_cm: f64,
+    /// The Grand's lid opening, 0..1 (drawn on the Grand only).
+    pub lid: f64,
     /// Excited strings (1..3) and the selected one.
     pub strings: usize,
     pub selected_string: usize,
@@ -167,6 +169,7 @@ impl Model {
                 [(get(lp::HOLE_COUNT).round().max(0.0) as usize).min(3)],
             hole_mm: get(lp::HOLE_SIZE),
             key_spread_cm: get(lp::KEY_SPREAD),
+            lid: get(lp::LID),
             strings,
             selected_string: 0,
             exciter,
@@ -332,6 +335,63 @@ pub(super) struct Layout {
     pub syms: Vec<(usize, egui::Pos2, egui::Pos2)>,
     pub rattles: Vec<(usize, egui::Pos2)>,
     pub mics: Vec<MicGlyph>,
+    /// The Grand's lid: its hinge along the spine and its outline seen
+    /// from above (narrower as it opens), with where its label goes.
+    pub lid: Option<LidGlyph>,
+}
+
+/// The Grand's lid as drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LidGlyph {
+    pub hinge: (egui::Pos2, egui::Pos2),
+    pub outline: Vec<egui::Pos2>,
+    pub open: bool,
+    pub label_at: egui::Pos2,
+}
+
+/// The lid's angle on its full stick (degrees): a concert grand's long
+/// stick holds it at about 38.
+const LID_FULL_DEG: f64 = 38.0;
+
+/// The Grand's lid on `view`: hinged on the spine (the outline's leftmost
+/// edge), raised by `lid` x the full stick's angle, so from above its
+/// free side sits cos(angle) as far from the hinge (the open side shows
+/// between it and the bentside).
+pub(super) fn lid_glyph(view: &View, outline: &Outline, lid: f64) -> LidGlyph {
+    let x0 = outline
+        .points
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::INFINITY, f64::min);
+    let spine: Vec<f64> = outline
+        .points
+        .iter()
+        .filter(|p| (p.0 - x0).abs() < 1e-9)
+        .map(|p| p.1)
+        .collect();
+    let (y0, y1) = spine
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &y| {
+            (lo.min(y), hi.max(y))
+        });
+    let lid = lid.clamp(0.0, 1.0);
+    let squeeze = (lid * LID_FULL_DEG).to_radians().cos();
+    let projected: Vec<egui::Pos2> = outline
+        .points
+        .iter()
+        .map(|&(x, y)| view.screen_of((x0 + (x - x0) * squeeze, y)))
+        .collect();
+    let right = outline
+        .points
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    LidGlyph {
+        hinge: (view.screen_of((x0, y0)), view.screen_of((x0, y1))),
+        outline: projected,
+        open: lid >= 0.02,
+        label_at: view.screen_of((x0 + (right - x0) * squeeze, -0.42)),
+    }
 }
 
 /// How long the A4 string is drawn (pt) on a board of `size_m`.
@@ -434,6 +494,7 @@ pub(super) fn layout(view: &View, model: &Model) -> Layout {
         syms,
         rattles,
         mics,
+        lid: (t == Template::Grand).then(|| lid_glyph(view, &outline, model.lid)),
     }
 }
 
@@ -724,6 +785,32 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
             INK,
         );
     }
+    if let Some(lid) = &l.lid {
+        // The hinge on the spine, the raised lid's outline from above,
+        // and which way it opens.
+        painter.line_segment([lid.hinge.0, lid.hinge.1], egui::Stroke::new(3.0_f32, INK));
+        if lid.open {
+            let mut ring = lid.outline.clone();
+            ring.push(ring[0]);
+            painter.add(egui::Shape::dashed_line(
+                &ring,
+                egui::Stroke::new(1.0_f32, INK.gamma_multiply(0.7)),
+                4.0,
+                3.0,
+            ));
+        }
+        painter.text(
+            lid.label_at,
+            egui::Align2::RIGHT_BOTTOM,
+            if lid.open {
+                "lid open ›"
+            } else {
+                "lid closed"
+            },
+            small.clone(),
+            INK,
+        );
+    }
     for g in &l.mics {
         mic_glyph(&painter, g, marks);
     }
@@ -955,6 +1042,35 @@ mod tests {
         // The damper sits nearer the bridge, just under the exciter.
         let below = l.damper.unwrap() + egui::vec2(0.0, 3.0);
         assert_eq!(hit(&l, below, Inspected::Cabinet), Target::Damper);
+    }
+
+    /// The lid shows on the Grand only: its hinge on the spine (the
+    /// outline's left edge), its outline narrower toward the bentside as
+    /// it opens (cos 38 degrees on the full stick), the case's own when
+    /// closed.
+    #[test]
+    fn the_grand_draws_its_lid() {
+        let v = view();
+        let model_at = |shape: f64, lid: f64| {
+            let mut values = lp::ParamValues::default();
+            values.set(lp::SHAPE, shape);
+            values.set(lp::LID, lid);
+            Model::from_values(&|id| values.get(id))
+        };
+        assert!(layout(&v, &model_at(1.0, 1.0)).lid.is_none());
+        let width = |g: &LidGlyph| {
+            let xs = g.outline.iter().map(|p| p.x);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        let closed = layout(&v, &model_at(3.0, 0.0)).lid.unwrap();
+        let open = layout(&v, &model_at(3.0, 1.0)).lid.unwrap();
+        let case = layout(&v, &model_at(3.0, 0.0)).outline;
+        assert!(!closed.open && open.open);
+        let left = case.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        assert!((closed.hinge.0.x - left).abs() < 1e-3);
+        let ratio = width(&open) / width(&closed);
+        assert!((ratio - 38f32.to_radians().cos()).abs() < 0.01, "{ratio}");
+        assert!(v.rect.contains(open.label_at));
     }
 
     /// No two objects' default glyphs overlap: every mic, rattle (all

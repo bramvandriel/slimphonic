@@ -257,6 +257,13 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.set_param_at(params::REST, 1.0, 0);
             inst.note_on(48, 0.9, 0);
         }
+        // The Grand, its lid closing and opening under the sound.
+        if block == 100 {
+            inst.set_param_at(params::SHAPE, 3.0, 0);
+        }
+        if (105..125).contains(&block) {
+            inst.set_param_at(params::LID, (block - 105) as f64 / 19.0, 7);
+        }
         // Dampers: sustained releases, the pedal lifting.
         if block == 130 {
             inst.sustain_pedal(true, 0);

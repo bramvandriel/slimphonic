@@ -65,6 +65,7 @@ fn scene(outline: &Outline, two: bool, mics: [MicSpec; 2]) -> Scene<'_> {
         size_m: 1.0,
         holes: 1,
         bridge_offset_m: 0.0,
+        lid: 1.0,
         rattles: [(0.5, 0.5); MAX_RATTLES],
         rattle_mask: 1,
         two,
@@ -574,5 +575,116 @@ fn every_mic_setup_plays() {
             "Inside" => assert!(top > base_top + 3.0, "{top} vs {base_top}"),
             _ => {}
         }
+    }
+}
+
+/// The Grand's lid (`body::radiation_toward`), heard: two omnis 1 m out
+/// at the same height on either side (+90, the bentside, the lid's open
+/// side; -90, the spine, behind it), a v100 hammered C-major chord
+/// (C3 E3 G3 C4). The 1-4 kHz band of the open side over the far side's
+/// (dB) is large with the lid open (full stick), smaller on the half
+/// stick and close to the bare body's own asymmetry (a Shape without a
+/// lid, the same mics) with it closed; the open side's top is above the
+/// closed lid's on that same side.
+#[test]
+fn the_grand_lid_makes_its_two_sides_differ() {
+    // 1 m out at Size 1: a reach of 1 Size, in the far zone.
+    let travel = canvas::travel_for_radius(0.0, 1.0);
+    let band = |shape: f64, lid: f64| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::SHAPE, shape);
+        inst.set_param_now(params::LID, lid);
+        inst.set_param_now(params::EXCITER, 2.0);
+        inst.set_param_now(params::MICS, 1.0);
+        for (m, angle) in [(0, -90.0), (1, 90.0)] {
+            inst.set_param_now(mic_param(m, mic::ANGLE), angle);
+            inst.set_param_now(mic_param(m, mic::DISTANCE), travel);
+            inst.set_param_now(mic_param(m, mic::PATTERN), 0.0);
+        }
+        inst.activate(FS, 64);
+        for k in [48, 52, 55, 60] {
+            inst.note_on(k, V100, 0);
+        }
+        let (spine, open) = render(&mut inst, 24_000);
+        let (s, o) = (
+            band_db(&spine, 1_000.0, 4_000.0),
+            band_db(&open, 1_000.0, 4_000.0),
+        );
+        (o - s, o, s)
+    };
+    let grand = params::SHAPE_LABELS
+        .iter()
+        .position(|&l| l == "Grand")
+        .unwrap() as f64;
+    let (open, open_top, open_spine) = band(grand, 1.0);
+    let (half, ..) = band(grand, 0.5);
+    let (closed, closed_top, closed_spine) = band(grand, 0.0);
+    let (bare, ..) = band(0.0, 1.0);
+    println!(
+        "Grand, open side re spine side at 1-4 kHz: full stick {open:+.1} dB, half stick \
+         {half:+.1}, closed {closed:+.1} (an Upright's pair {bare:+.1}); open side \
+         full vs closed {:+.1} dB, spine side {:+.1} dB",
+        open_top - closed_top,
+        open_spine - closed_spine
+    );
+    assert!(open - closed > 8.0, "{open} vs {closed}");
+    assert!(open > half && half > closed, "{open} {half} {closed}");
+    assert!(closed.abs() < 3.0, "closed lid: {closed}");
+    assert!(open_top - closed_top > 6.0, "{open_top} vs {closed_top}");
+}
+
+/// The lid moved across its range under a held, ringing Grand chord
+/// (both mics either side, the lid from full stick to closed and back
+/// within 0.4 s) never clicks: no step more than 6 dB above the local
+/// envelope (test 14's rule).
+#[test]
+fn moving_the_lid_never_clicks() {
+    let mut inst = Instrument::new();
+    let grand = params::SHAPE_LABELS
+        .iter()
+        .position(|&l| l == "Grand")
+        .unwrap() as f64;
+    inst.set_param_now(params::SHAPE, grand);
+    inst.set_param_now(params::EXCITER, 3.0);
+    inst.set_param_now(params::MICS, 1.0);
+    inst.set_param_now(mic_param(0, mic::ANGLE), -90.0);
+    inst.set_param_now(mic_param(1, mic::ANGLE), 90.0);
+    inst.activate(FS, 64);
+    for k in [48, 52, 55, 60] {
+        inst.note_on(k, V100, 0);
+    }
+    let total = (1.2 * FS) as usize;
+    let (start, stop) = ((0.3 * FS) as usize, (0.7 * FS) as usize);
+    let (mut l, mut r) = (vec![0.0f32; total], vec![0.0f32; total]);
+    for (b, (cl, cr)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+        let at = b * 64;
+        if at == start {
+            inst.set_param_at(params::LID, 0.0, 0);
+        }
+        if at == (start + stop) / 2 {
+            inst.set_param_at(params::LID, 1.0, 0);
+        }
+        inst.process(cl, cr);
+    }
+    let wl = worst_step_db(&l, start..stop + 4_800);
+    let wr = worst_step_db(&r, start..stop + 4_800);
+    println!("lid jumps: worst step L {wl:+.1} R {wr:+.1} dB re local envelope");
+    assert!(wl <= 6.0 && wr <= 6.0, "{wl} {wr}");
+}
+
+/// The lid is the Grand's alone: on every other Shape it changes nothing
+/// (bit-identical renders, lid closed vs open).
+#[test]
+fn the_lid_is_inert_on_the_other_shapes() {
+    for shape in 0..3 {
+        let play = |lid: f64| {
+            let mut inst = Instrument::new();
+            inst.set_param_now(params::SHAPE, shape as f64);
+            inst.set_param_now(params::LID, lid);
+            inst.activate(FS, 64);
+            inst.note_on(57, V100, 0);
+            render(&mut inst, 9_600)
+        };
+        assert_eq!(play(0.0), play(1.0), "{}", params::SHAPE_LABELS[shape]);
     }
 }

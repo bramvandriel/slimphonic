@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=3 preferred=1 name="Notes In"
 note_ports out 0
-params 214
+params 215
   #0 id=1000 name="Step" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "-24 st" / "+0 st" / "+24 st"
      text_to_value(text(default)) = 0.0
@@ -270,388 +270,391 @@ params 214
   #86 id=213 name="Strain" module="Cabinet" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0 %" / "0 %" / "100 %"
      text_to_value(text(default)) = 0.0
-  #87 id=200 name="Auto-stretch" module="Cabinet" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #87 id=214 name="Lid" module="Cabinet" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
+     text min/default/max: "0 %" / "100 %" / "100 %"
+     text_to_value(text(default)) = 1.0
+  #88 id=200 name="Auto-stretch" module="Cabinet" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #88 id=201 name="Background damping" module="Cabinet" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
+  #89 id=201 name="Background damping" module="Cabinet" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
      text min/default/max: "0.20 s" / "4.00 s" / "30.00 s"
      text_to_value(text(default)) = 4.0
-  #89 id=202 name="Background brightness" module="Cabinet" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #90 id=202 name="Background brightness" module="Cabinet" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #90 id=203 name="Background stiffness" module="Cabinet" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
+  #91 id=203 name="Background stiffness" module="Cabinet" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
      text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
      text_to_value(text(default)) = 0.4
-  #91 id=3 name="Sympathetic strings" module="Global" min=0.0 max=4.0 default=0.0 flags=0x21 value=0.0
+  #92 id=3 name="Sympathetic strings" module="Global" min=0.0 max=4.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "0" / "0" / "4"
      text_to_value(text(default)) = 0.0
-  #92 id=4 name="Root" module="Global" min=24.0 max=96.0 default=48.0 flags=0x20 value=48.0
+  #93 id=4 name="Root" module="Global" min=24.0 max=96.0 default=48.0 flags=0x20 value=48.0
      text min/default/max: "C1" / "C3" / "C7"
      text_to_value(text(default)) = 48.0
-  #93 id=5 name="Pure-Tempered" module="Global" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
+  #94 id=5 name="Pure-Tempered" module="Global" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0 %" / "0 %" / "100 %"
      text_to_value(text(default)) = 0.0
-  #94 id=9 name="Resonance" module="Global" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
+  #95 id=9 name="Resonance" module="Global" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.25 x" / "1.00 x" / "4.00 x"
      text_to_value(text(default)) = 1.0
-  #95 id=10 name="Tuned to" module="Global" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #96 id=10 name="Tuned to" module="Global" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Root" / "Root" / "Played"
      text_to_value(text(default)) = 0.0
-  #96 id=11 name="Mics" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+  #97 id=11 name="Mics" module="Global" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "1 mic" / "2 mics" / "2 mics"
      text_to_value(text(default)) = 1.0
-  #97 id=2000 name="Sym 1 ratio" module="String 1" min=0.0 max=11.0 default=0.0 flags=0x21 value=0.0
+  #98 id=2000 name="Sym 1 ratio" module="String 1" min=0.0 max=11.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "1/1" / "1/1" / "15/8"
      text_to_value(text(default)) = 0.0
-  #98 id=2001 name="Sym 1 octave" module="String 1" min=0.0 max=3.0 default=2.0 flags=0x21 value=2.0
+  #99 id=2001 name="Sym 1 octave" module="String 1" min=0.0 max=3.0 default=2.0 flags=0x21 value=2.0
      text min/default/max: "x1/2" / "x2" / "x4"
      text_to_value(text(default)) = 2.0
-  #99 id=2003 name="Sym 1 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
+  #100 id=2003 name="Sym 1 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
      text min/default/max: "0.20 s" / "6.00 s" / "30.00 s"
      text_to_value(text(default)) = 6.0
-  #100 id=2004 name="Sym 1 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #101 id=2004 name="Sym 1 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #101 id=2005 name="Sym 1 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
+  #102 id=2005 name="Sym 1 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.25 x" / "1.00 x" / "4.00 x"
      text_to_value(text(default)) = 1.0
-  #102 id=2006 name="Sym 1 place" module="String 1" min=0.0 max=1.0 default=0.55 flags=0x20 value=0.55
+  #103 id=2006 name="Sym 1 place" module="String 1" min=0.0 max=1.0 default=0.55 flags=0x20 value=0.55
      text min/default/max: "0 %" / "55 %" / "100 %"
      text_to_value(text(default)) = 0.55
-  #103 id=2007 name="Sym 1 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
+  #104 id=2007 name="Sym 1 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.000" / "0.000" / "64.000"
      text_to_value(text(default)) = 0.0
-  #104 id=2008 name="Sym 1 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
+  #105 id=2008 name="Sym 1 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "1.000" / "1.000" / "64.000"
      text_to_value(text(default)) = 1.0
-  #105 id=2100 name="Sym 2 ratio" module="String 1" min=0.0 max=11.0 default=7.0 flags=0x21 value=7.0
+  #106 id=2100 name="Sym 2 ratio" module="String 1" min=0.0 max=11.0 default=7.0 flags=0x21 value=7.0
      text min/default/max: "1/1" / "3/2" / "15/8"
      text_to_value(text(default)) = 7.0
-  #106 id=2101 name="Sym 2 octave" module="String 1" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
+  #107 id=2101 name="Sym 2 octave" module="String 1" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "x1/2" / "x1" / "x4"
      text_to_value(text(default)) = 1.0
-  #107 id=2103 name="Sym 2 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
+  #108 id=2103 name="Sym 2 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
      text min/default/max: "0.20 s" / "6.00 s" / "30.00 s"
      text_to_value(text(default)) = 6.0
-  #108 id=2104 name="Sym 2 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #109 id=2104 name="Sym 2 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #109 id=2105 name="Sym 2 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
+  #110 id=2105 name="Sym 2 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.25 x" / "1.00 x" / "4.00 x"
      text_to_value(text(default)) = 1.0
-  #110 id=2106 name="Sym 2 place" module="String 1" min=0.0 max=1.0 default=0.64 flags=0x20 value=0.64
+  #111 id=2106 name="Sym 2 place" module="String 1" min=0.0 max=1.0 default=0.64 flags=0x20 value=0.64
      text min/default/max: "0 %" / "64 %" / "100 %"
      text_to_value(text(default)) = 0.64
-  #111 id=2107 name="Sym 2 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
+  #112 id=2107 name="Sym 2 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.000" / "0.000" / "64.000"
      text_to_value(text(default)) = 0.0
-  #112 id=2108 name="Sym 2 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
+  #113 id=2108 name="Sym 2 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "1.000" / "1.000" / "64.000"
      text_to_value(text(default)) = 1.0
-  #113 id=2200 name="Sym 3 ratio" module="String 1" min=0.0 max=11.0 default=5.0 flags=0x21 value=5.0
+  #114 id=2200 name="Sym 3 ratio" module="String 1" min=0.0 max=11.0 default=5.0 flags=0x21 value=5.0
      text min/default/max: "1/1" / "4/3" / "15/8"
      text_to_value(text(default)) = 5.0
-  #114 id=2201 name="Sym 3 octave" module="String 1" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
+  #115 id=2201 name="Sym 3 octave" module="String 1" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "x1/2" / "x1" / "x4"
      text_to_value(text(default)) = 1.0
-  #115 id=2203 name="Sym 3 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
+  #116 id=2203 name="Sym 3 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
      text min/default/max: "0.20 s" / "6.00 s" / "30.00 s"
      text_to_value(text(default)) = 6.0
-  #116 id=2204 name="Sym 3 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #117 id=2204 name="Sym 3 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #117 id=2205 name="Sym 3 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
+  #118 id=2205 name="Sym 3 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.25 x" / "1.00 x" / "4.00 x"
      text_to_value(text(default)) = 1.0
-  #118 id=2206 name="Sym 3 place" module="String 1" min=0.0 max=1.0 default=0.72 flags=0x20 value=0.72
+  #119 id=2206 name="Sym 3 place" module="String 1" min=0.0 max=1.0 default=0.72 flags=0x20 value=0.72
      text min/default/max: "0 %" / "72 %" / "100 %"
      text_to_value(text(default)) = 0.72
-  #119 id=2207 name="Sym 3 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
+  #120 id=2207 name="Sym 3 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.000" / "0.000" / "64.000"
      text_to_value(text(default)) = 0.0
-  #120 id=2208 name="Sym 3 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
+  #121 id=2208 name="Sym 3 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "1.000" / "1.000" / "64.000"
      text_to_value(text(default)) = 1.0
-  #121 id=2300 name="Sym 4 ratio" module="String 1" min=0.0 max=11.0 default=4.0 flags=0x21 value=4.0
+  #122 id=2300 name="Sym 4 ratio" module="String 1" min=0.0 max=11.0 default=4.0 flags=0x21 value=4.0
      text min/default/max: "1/1" / "5/4" / "15/8"
      text_to_value(text(default)) = 4.0
-  #122 id=2301 name="Sym 4 octave" module="String 1" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
+  #123 id=2301 name="Sym 4 octave" module="String 1" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "x1/2" / "x1" / "x4"
      text_to_value(text(default)) = 1.0
-  #123 id=2303 name="Sym 4 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
+  #124 id=2303 name="Sym 4 damping" module="String 1" min=0.2 max=30.0 default=6.0 flags=0x20 value=6.0
      text min/default/max: "0.20 s" / "6.00 s" / "30.00 s"
      text_to_value(text(default)) = 6.0
-  #124 id=2304 name="Sym 4 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #125 id=2304 name="Sym 4 brightness" module="String 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #125 id=2305 name="Sym 4 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
+  #126 id=2305 name="Sym 4 coupling" module="String 1" min=0.25 max=4.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.25 x" / "1.00 x" / "4.00 x"
      text_to_value(text(default)) = 1.0
-  #126 id=2306 name="Sym 4 place" module="String 1" min=0.0 max=1.0 default=0.8 flags=0x20 value=0.8
+  #127 id=2306 name="Sym 4 place" module="String 1" min=0.0 max=1.0 default=0.8 flags=0x20 value=0.8
      text min/default/max: "0 %" / "80 %" / "100 %"
      text_to_value(text(default)) = 0.8
-  #127 id=2307 name="Sym 4 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
+  #128 id=2307 name="Sym 4 p" module="String 1" min=0.0 max=64.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.000" / "0.000" / "64.000"
      text_to_value(text(default)) = 0.0
-  #128 id=2308 name="Sym 4 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
+  #129 id=2308 name="Sym 4 q" module="String 1" min=1.0 max=64.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "1.000" / "1.000" / "64.000"
      text_to_value(text(default)) = 1.0
-  #129 id=1100 name="String 2 step" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
+  #130 id=1100 name="String 2 step" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "-24 st" / "+0 st" / "+24 st"
      text_to_value(text(default)) = 0.0
-  #130 id=1110 name="String 2 fine" module="String 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #131 id=1110 name="String 2 fine" module="String 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 ct" / "+0 ct" / "+100 ct"
      text_to_value(text(default)) = 0.0
-  #131 id=1101 name="String 2 damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
+  #132 id=1101 name="String 2 damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
      text min/default/max: "0.20 s" / "4.00 s" / "30.00 s"
      text_to_value(text(default)) = 4.0
-  #132 id=1102 name="String 2 brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
+  #133 id=1102 name="String 2 brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
      text min/default/max: "0 %" / "60 %" / "100 %"
      text_to_value(text(default)) = 0.6
-  #133 id=1103 name="String 2 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
+  #134 id=1103 name="String 2 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
      text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
      text_to_value(text(default)) = 0.4
-  #134 id=1200 name="String 3 step" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
+  #135 id=1200 name="String 3 step" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "-24 st" / "+0 st" / "+24 st"
      text_to_value(text(default)) = 0.0
-  #135 id=1210 name="String 3 fine" module="String 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #136 id=1210 name="String 3 fine" module="String 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 ct" / "+0 ct" / "+100 ct"
      text_to_value(text(default)) = 0.0
-  #136 id=1201 name="String 3 damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
+  #137 id=1201 name="String 3 damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
      text min/default/max: "0.20 s" / "4.00 s" / "30.00 s"
      text_to_value(text(default)) = 4.0
-  #137 id=1202 name="String 3 brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
+  #138 id=1202 name="String 3 brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
      text min/default/max: "0 %" / "60 %" / "100 %"
      text_to_value(text(default)) = 0.6
-  #138 id=1203 name="String 3 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
+  #139 id=1203 name="String 3 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
      text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
      text_to_value(text(default)) = 0.4
-  #139 id=1 name="Quality" module="Global" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #140 id=1 name="Quality" module="Global" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Eco" / "Eco" / "High"
      text_to_value(text(default)) = 0.0
-  #140 id=3000 name="Rattle 1 weight" module="Rattle 1" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #141 id=3000 name="Rattle 1 weight" module="Rattle 1" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #141 id=3001 name="Rattle 1 gap" module="Rattle 1" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #142 id=3001 name="Rattle 1 gap" module="Rattle 1" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #142 id=3002 name="Rattle 1 stiffness" module="Rattle 1" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #143 id=3002 name="Rattle 1 stiffness" module="Rattle 1" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #143 id=3003 name="Rattle 1 tone" module="Rattle 1" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #144 id=3003 name="Rattle 1 tone" module="Rattle 1" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #144 id=3004 name="Rattle 1 edginess" module="Rattle 1" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #145 id=3004 name="Rattle 1 edginess" module="Rattle 1" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #145 id=3005 name="Rattle 1 x" module="Rattle 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #146 id=3005 name="Rattle 1 x" module="Rattle 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #146 id=3006 name="Rattle 1 y" module="Rattle 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #147 id=3006 name="Rattle 1 y" module="Rattle 1" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #147 id=3007 name="Rattle 1 on" module="Rattle 1" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #148 id=3007 name="Rattle 1 on" module="Rattle 1" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #148 id=3100 name="Rattle 2 weight" module="Rattle 2" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #149 id=3100 name="Rattle 2 weight" module="Rattle 2" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #149 id=3101 name="Rattle 2 gap" module="Rattle 2" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #150 id=3101 name="Rattle 2 gap" module="Rattle 2" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #150 id=3102 name="Rattle 2 stiffness" module="Rattle 2" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #151 id=3102 name="Rattle 2 stiffness" module="Rattle 2" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #151 id=3103 name="Rattle 2 tone" module="Rattle 2" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #152 id=3103 name="Rattle 2 tone" module="Rattle 2" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #152 id=3104 name="Rattle 2 edginess" module="Rattle 2" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #153 id=3104 name="Rattle 2 edginess" module="Rattle 2" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #153 id=3105 name="Rattle 2 x" module="Rattle 2" min=0.0 max=1.0 default=0.31 flags=0x20 value=0.31
+  #154 id=3105 name="Rattle 2 x" module="Rattle 2" min=0.0 max=1.0 default=0.31 flags=0x20 value=0.31
      text min/default/max: "0 %" / "31 %" / "100 %"
      text_to_value(text(default)) = 0.31
-  #154 id=3106 name="Rattle 2 y" module="Rattle 2" min=0.0 max=1.0 default=0.62 flags=0x20 value=0.62
+  #155 id=3106 name="Rattle 2 y" module="Rattle 2" min=0.0 max=1.0 default=0.62 flags=0x20 value=0.62
      text min/default/max: "0 %" / "62 %" / "100 %"
      text_to_value(text(default)) = 0.62
-  #155 id=3107 name="Rattle 2 on" module="Rattle 2" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #156 id=3107 name="Rattle 2 on" module="Rattle 2" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #156 id=3200 name="Rattle 3 weight" module="Rattle 3" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #157 id=3200 name="Rattle 3 weight" module="Rattle 3" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #157 id=3201 name="Rattle 3 gap" module="Rattle 3" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #158 id=3201 name="Rattle 3 gap" module="Rattle 3" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #158 id=3202 name="Rattle 3 stiffness" module="Rattle 3" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #159 id=3202 name="Rattle 3 stiffness" module="Rattle 3" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #159 id=3203 name="Rattle 3 tone" module="Rattle 3" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #160 id=3203 name="Rattle 3 tone" module="Rattle 3" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #160 id=3204 name="Rattle 3 edginess" module="Rattle 3" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #161 id=3204 name="Rattle 3 edginess" module="Rattle 3" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #161 id=3205 name="Rattle 3 x" module="Rattle 3" min=0.0 max=1.0 default=0.69 flags=0x20 value=0.69
+  #162 id=3205 name="Rattle 3 x" module="Rattle 3" min=0.0 max=1.0 default=0.69 flags=0x20 value=0.69
      text min/default/max: "0 %" / "69 %" / "100 %"
      text_to_value(text(default)) = 0.69
-  #162 id=3206 name="Rattle 3 y" module="Rattle 3" min=0.0 max=1.0 default=0.35 flags=0x20 value=0.35
+  #163 id=3206 name="Rattle 3 y" module="Rattle 3" min=0.0 max=1.0 default=0.35 flags=0x20 value=0.35
      text min/default/max: "0 %" / "35 %" / "100 %"
      text_to_value(text(default)) = 0.35
-  #163 id=3207 name="Rattle 3 on" module="Rattle 3" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #164 id=3207 name="Rattle 3 on" module="Rattle 3" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #164 id=3300 name="Rattle 4 weight" module="Rattle 4" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #165 id=3300 name="Rattle 4 weight" module="Rattle 4" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #165 id=3301 name="Rattle 4 gap" module="Rattle 4" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #166 id=3301 name="Rattle 4 gap" module="Rattle 4" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #166 id=3302 name="Rattle 4 stiffness" module="Rattle 4" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #167 id=3302 name="Rattle 4 stiffness" module="Rattle 4" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #167 id=3303 name="Rattle 4 tone" module="Rattle 4" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #168 id=3303 name="Rattle 4 tone" module="Rattle 4" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #168 id=3304 name="Rattle 4 edginess" module="Rattle 4" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #169 id=3304 name="Rattle 4 edginess" module="Rattle 4" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #169 id=3305 name="Rattle 4 x" module="Rattle 4" min=0.0 max=1.0 default=0.42 flags=0x20 value=0.42
+  #170 id=3305 name="Rattle 4 x" module="Rattle 4" min=0.0 max=1.0 default=0.42 flags=0x20 value=0.42
      text min/default/max: "0 %" / "42 %" / "100 %"
      text_to_value(text(default)) = 0.42
-  #170 id=3306 name="Rattle 4 y" module="Rattle 4" min=0.0 max=1.0 default=0.24 flags=0x20 value=0.24
+  #171 id=3306 name="Rattle 4 y" module="Rattle 4" min=0.0 max=1.0 default=0.24 flags=0x20 value=0.24
      text min/default/max: "0 %" / "24 %" / "100 %"
      text_to_value(text(default)) = 0.24
-  #171 id=3307 name="Rattle 4 on" module="Rattle 4" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #172 id=3307 name="Rattle 4 on" module="Rattle 4" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #172 id=3400 name="Rattle 5 weight" module="Rattle 5" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #173 id=3400 name="Rattle 5 weight" module="Rattle 5" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #173 id=3401 name="Rattle 5 gap" module="Rattle 5" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #174 id=3401 name="Rattle 5 gap" module="Rattle 5" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #174 id=3402 name="Rattle 5 stiffness" module="Rattle 5" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #175 id=3402 name="Rattle 5 stiffness" module="Rattle 5" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #175 id=3403 name="Rattle 5 tone" module="Rattle 5" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #176 id=3403 name="Rattle 5 tone" module="Rattle 5" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #176 id=3404 name="Rattle 5 edginess" module="Rattle 5" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #177 id=3404 name="Rattle 5 edginess" module="Rattle 5" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #177 id=3405 name="Rattle 5 x" module="Rattle 5" min=0.0 max=1.0 default=0.84 flags=0x20 value=0.84
+  #178 id=3405 name="Rattle 5 x" module="Rattle 5" min=0.0 max=1.0 default=0.84 flags=0x20 value=0.84
      text min/default/max: "0 %" / "84 %" / "100 %"
      text_to_value(text(default)) = 0.84
-  #178 id=3406 name="Rattle 5 y" module="Rattle 5" min=0.0 max=1.0 default=0.2 flags=0x20 value=0.2
+  #179 id=3406 name="Rattle 5 y" module="Rattle 5" min=0.0 max=1.0 default=0.2 flags=0x20 value=0.2
      text min/default/max: "0 %" / "20 %" / "100 %"
      text_to_value(text(default)) = 0.2
-  #179 id=3407 name="Rattle 5 on" module="Rattle 5" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #180 id=3407 name="Rattle 5 on" module="Rattle 5" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #180 id=3500 name="Rattle 6 weight" module="Rattle 6" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #181 id=3500 name="Rattle 6 weight" module="Rattle 6" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #181 id=3501 name="Rattle 6 gap" module="Rattle 6" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #182 id=3501 name="Rattle 6 gap" module="Rattle 6" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #182 id=3502 name="Rattle 6 stiffness" module="Rattle 6" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #183 id=3502 name="Rattle 6 stiffness" module="Rattle 6" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #183 id=3503 name="Rattle 6 tone" module="Rattle 6" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #184 id=3503 name="Rattle 6 tone" module="Rattle 6" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #184 id=3504 name="Rattle 6 edginess" module="Rattle 6" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #185 id=3504 name="Rattle 6 edginess" module="Rattle 6" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #185 id=3505 name="Rattle 6 x" module="Rattle 6" min=0.0 max=1.0 default=0.23 flags=0x20 value=0.23
+  #186 id=3505 name="Rattle 6 x" module="Rattle 6" min=0.0 max=1.0 default=0.23 flags=0x20 value=0.23
      text min/default/max: "0 %" / "23 %" / "100 %"
      text_to_value(text(default)) = 0.23
-  #186 id=3506 name="Rattle 6 y" module="Rattle 6" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
+  #187 id=3506 name="Rattle 6 y" module="Rattle 6" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
      text min/default/max: "0 %" / "40 %" / "100 %"
      text_to_value(text(default)) = 0.4
-  #187 id=3507 name="Rattle 6 on" module="Rattle 6" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #188 id=3507 name="Rattle 6 on" module="Rattle 6" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #188 id=3600 name="Rattle 7 weight" module="Rattle 7" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #189 id=3600 name="Rattle 7 weight" module="Rattle 7" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #189 id=3601 name="Rattle 7 gap" module="Rattle 7" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #190 id=3601 name="Rattle 7 gap" module="Rattle 7" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #190 id=3602 name="Rattle 7 stiffness" module="Rattle 7" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #191 id=3602 name="Rattle 7 stiffness" module="Rattle 7" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #191 id=3603 name="Rattle 7 tone" module="Rattle 7" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #192 id=3603 name="Rattle 7 tone" module="Rattle 7" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #192 id=3604 name="Rattle 7 edginess" module="Rattle 7" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #193 id=3604 name="Rattle 7 edginess" module="Rattle 7" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #193 id=3605 name="Rattle 7 x" module="Rattle 7" min=0.0 max=1.0 default=0.27 flags=0x20 value=0.27
+  #194 id=3605 name="Rattle 7 x" module="Rattle 7" min=0.0 max=1.0 default=0.27 flags=0x20 value=0.27
      text min/default/max: "0 %" / "27 %" / "100 %"
      text_to_value(text(default)) = 0.27
-  #194 id=3606 name="Rattle 7 y" module="Rattle 7" min=0.0 max=1.0 default=0.9 flags=0x20 value=0.9
+  #195 id=3606 name="Rattle 7 y" module="Rattle 7" min=0.0 max=1.0 default=0.9 flags=0x20 value=0.9
      text min/default/max: "0 %" / "90 %" / "100 %"
      text_to_value(text(default)) = 0.9
-  #195 id=3607 name="Rattle 7 on" module="Rattle 7" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #196 id=3607 name="Rattle 7 on" module="Rattle 7" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #196 id=3700 name="Rattle 8 weight" module="Rattle 8" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
+  #197 id=3700 name="Rattle 8 weight" module="Rattle 8" min=1.0 max=50.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1.00 g" / "10.00 g" / "50.00 g"
      text_to_value(text(default)) = 10.0
-  #197 id=3701 name="Rattle 8 gap" module="Rattle 8" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
+  #198 id=3701 name="Rattle 8 gap" module="Rattle 8" min=0.0 max=0.2 default=0.03 flags=0x20 value=0.03
      text min/default/max: "0.000 mm" / "0.030 mm" / "0.200 mm"
      text_to_value(text(default)) = 0.03
-  #198 id=3702 name="Rattle 8 stiffness" module="Rattle 8" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
+  #199 id=3702 name="Rattle 8 stiffness" module="Rattle 8" min=1.0 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "1 N" / "10 N" / "100 N"
      text_to_value(text(default)) = 10.0
-  #199 id=3703 name="Rattle 8 tone" module="Rattle 8" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
+  #200 id=3703 name="Rattle 8 tone" module="Rattle 8" min=800.0 max=6000.0 default=2500.0 flags=0x20 value=2500.0
      text min/default/max: "800.00 Hz" / "2500.00 Hz" / "6000.00 Hz"
      text_to_value(text(default)) = 2500.0
-  #200 id=3704 name="Rattle 8 edginess" module="Rattle 8" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
+  #201 id=3704 name="Rattle 8 edginess" module="Rattle 8" min=1.5 max=3.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "1.500" / "2.000" / "3.000"
      text_to_value(text(default)) = 2.0
-  #201 id=3705 name="Rattle 8 x" module="Rattle 8" min=0.0 max=1.0 default=0.36 flags=0x20 value=0.36
+  #202 id=3705 name="Rattle 8 x" module="Rattle 8" min=0.0 max=1.0 default=0.36 flags=0x20 value=0.36
      text min/default/max: "0 %" / "36 %" / "100 %"
      text_to_value(text(default)) = 0.36
-  #202 id=3706 name="Rattle 8 y" module="Rattle 8" min=0.0 max=1.0 default=0.78 flags=0x20 value=0.78
+  #203 id=3706 name="Rattle 8 y" module="Rattle 8" min=0.0 max=1.0 default=0.78 flags=0x20 value=0.78
      text min/default/max: "0 %" / "78 %" / "100 %"
      text_to_value(text(default)) = 0.78
-  #203 id=3707 name="Rattle 8 on" module="Rattle 8" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #204 id=3707 name="Rattle 8 on" module="Rattle 8" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #204 id=4000 name="Mic 1 angle" module="Mic 1" min=-180.0 max=180.0 default=-20.0 flags=0x20 value=-20.0
+  #205 id=4000 name="Mic 1 angle" module="Mic 1" min=-180.0 max=180.0 default=-20.0 flags=0x20 value=-20.0
      text min/default/max: "-180°" / "-20°" / "+180°"
      text_to_value(text(default)) = -20.0
-  #205 id=4001 name="Mic 1 distance" module="Mic 1" min=0.0 max=1.0 default=0.43333333333333335 flags=0x20 value=0.43333333333333335
+  #206 id=4001 name="Mic 1 distance" module="Mic 1" min=0.0 max=1.0 default=0.43333333333333335 flags=0x20 value=0.43333333333333335
      text min/default/max: "inside 0 %" / "0.15 x Size" / "5.00 x Size"
      text_to_value(text(default)) = 0.43333333333333324
-  #206 id=4002 name="Mic 1 aim" module="Mic 1" min=-180.0 max=180.0 default=0.0 flags=0x20 value=0.0
+  #207 id=4002 name="Mic 1 aim" module="Mic 1" min=-180.0 max=180.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-180°" / "+0°" / "+180°"
      text_to_value(text(default)) = 0.0
-  #207 id=4003 name="Mic 1 pattern" module="Mic 1" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+  #208 id=4003 name="Mic 1 pattern" module="Mic 1" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Omni" / "Cardioid" / "Cardioid"
      text_to_value(text(default)) = 1.0
-  #208 id=4004 name="Mic 1 level" module="Mic 1" min=-24.0 max=6.0 default=0.0 flags=0x20 value=0.0
+  #209 id=4004 name="Mic 1 level" module="Mic 1" min=-24.0 max=6.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24 dB" / "0 dB" / "6 dB"
      text_to_value(text(default)) = 0.0
-  #209 id=4100 name="Mic 2 angle" module="Mic 2" min=-180.0 max=180.0 default=20.0 flags=0x20 value=20.0
+  #210 id=4100 name="Mic 2 angle" module="Mic 2" min=-180.0 max=180.0 default=20.0 flags=0x20 value=20.0
      text min/default/max: "-180°" / "+20°" / "+180°"
      text_to_value(text(default)) = 20.0
-  #210 id=4101 name="Mic 2 distance" module="Mic 2" min=0.0 max=1.0 default=0.43333333333333335 flags=0x20 value=0.43333333333333335
+  #211 id=4101 name="Mic 2 distance" module="Mic 2" min=0.0 max=1.0 default=0.43333333333333335 flags=0x20 value=0.43333333333333335
      text min/default/max: "inside 0 %" / "0.15 x Size" / "5.00 x Size"
      text_to_value(text(default)) = 0.43333333333333324
-  #211 id=4102 name="Mic 2 aim" module="Mic 2" min=-180.0 max=180.0 default=0.0 flags=0x20 value=0.0
+  #212 id=4102 name="Mic 2 aim" module="Mic 2" min=-180.0 max=180.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-180°" / "+0°" / "+180°"
      text_to_value(text(default)) = 0.0
-  #212 id=4103 name="Mic 2 pattern" module="Mic 2" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+  #213 id=4103 name="Mic 2 pattern" module="Mic 2" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Omni" / "Cardioid" / "Cardioid"
      text_to_value(text(default)) = 1.0
-  #213 id=4104 name="Mic 2 level" module="Mic 2" min=-24.0 max=6.0 default=0.0 flags=0x20 value=0.0
+  #214 id=4104 name="Mic 2 level" module="Mic 2" min=-24.0 max=6.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-24 dB" / "0 dB" / "6 dB"
      text_to_value(text(default)) = 0.0
-state_default 2476 bytes
+state_default 2486 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a332c22706172616d73223a7b2230223a302e302c2231223a302e302c22
     32223a302e302c2233223a302e302c2234223a34382e302c2235223a302e302c
@@ -663,74 +666,74 @@ state_default 2476 bytes
     3033223a302e342c22323034223a312e302c22323035223a312e302c22323036
     223a312e302c22323037223a332e302c22323038223a302e302c22323039223a
     302e302c22323130223a302e302c22323131223a3130302e302c22323132223a
-    312e302c22323133223a302e302c2231303030223a302e302c2231303031223a
-    342e302c2231303032223a302e362c2231303033223a302e342c223130303422
-    3a302e302c2231303035223a302e302c2231303036223a302e362c2231303037
-    223a302e342c2231303038223a302e352c2231303039223a302e32352c223130
-    3130223a302e302c2231303136223a31303030302e302c2231303137223a3130
-    2e302c2231303138223a31352e302c2231303230223a322e302c223130323122
-    3a313030302e302c2231303232223a332e302c2231303233223a3730302e302c
-    2231303234223a38302e302c2231303235223a362e302c2231303236223a302e
-    352c2231303237223a302e302c2231303238223a39302e302c2231303239223a
-    302e302c2231303330223a302e352c2231303331223a302e30382c2231303332
-    223a302e302c2231303335223a302e302c2231303336223a312e302c22313033
-    37223a312e302c2231303338223a312e302c2231303339223a302e332c223130
-    3430223a302e302c2231303431223a302e302c2231303432223a302e302c2231
-    303433223a302e302c2231303434223a302e302c2231303435223a302e302c22
-    31303436223a302e302c2231303437223a302e302c2231303438223a302e302c
-    2231303439223a302e302c2231303530223a302e302c2231303531223a302e30
-    2c2231303532223a302e302c2231303533223a302e302c2231303534223a302e
-    302c2231303535223a302e302c2231303536223a302e302c2231303537223a30
-    2e302c2231303538223a302e302c2231303539223a302e302c2231303630223a
-    302e302c2231303631223a302e302c2231303632223a362e302c223130363322
-    3a312e302c2231303634223a362e302c2231303635223a312e302c2231303636
-    223a342e3337352c2231303637223a302e302c2231303638223a382e37352c22
-    31303639223a302e302c2231303730223a332e352c2231303731223a302e302c
-    2231313030223a302e302c2231313031223a342e302c2231313032223a302e36
-    2c2231313033223a302e342c2231313130223a302e302c2231323030223a302e
-    302c2231323031223a342e302c2231323032223a302e362c2231323033223a30
-    2e342c2231323130223a302e302c2232303030223a302e302c2232303031223a
-    322e302c2232303033223a362e302c2232303034223a302e352c223230303522
-    3a312e302c2232303036223a302e35352c2232303037223a302e302c22323030
-    38223a312e302c2232313030223a372e302c2232313031223a312e302c223231
-    3033223a362e302c2232313034223a302e352c2232313035223a312e302c2232
-    313036223a302e36342c2232313037223a302e302c2232313038223a312e302c
-    2232323030223a352e302c2232323031223a312e302c2232323033223a362e30
-    2c2232323034223a302e352c2232323035223a312e302c2232323036223a302e
-    37322c2232323037223a302e302c2232323038223a312e302c2232333030223a
-    342e302c2232333031223a312e302c2232333033223a362e302c223233303422
-    3a302e352c2232333035223a312e302c2232333036223a302e382c2232333037
-    223a302e302c2232333038223a312e302c2233303030223a31302e302c223330
-    3031223a302e30332c2233303032223a31302e302c2233303033223a32353030
-    2e302c2233303034223a322e302c2233303035223a302e352c2233303036223a
-    302e352c2233303037223a302e302c2233313030223a31302e302c2233313031
-    223a302e30332c2233313032223a31302e302c2233313033223a323530302e30
-    2c2233313034223a322e302c2233313035223a302e33312c2233313036223a30
-    2e36322c2233313037223a302e302c2233323030223a31302e302c2233323031
-    223a302e30332c2233323032223a31302e302c2233323033223a323530302e30
-    2c2233323034223a322e302c2233323035223a302e36392c2233323036223a30
-    2e33352c2233323037223a302e302c2233333030223a31302e302c2233333031
-    223a302e30332c2233333032223a31302e302c2233333033223a323530302e30
-    2c2233333034223a322e302c2233333035223a302e34322c2233333036223a30
-    2e32342c2233333037223a302e302c2233343030223a31302e302c2233343031
-    223a302e30332c2233343032223a31302e302c2233343033223a323530302e30
-    2c2233343034223a322e302c2233343035223a302e38342c2233343036223a30
-    2e322c2233343037223a302e302c2233353030223a31302e302c223335303122
-    3a302e30332c2233353032223a31302e302c2233353033223a323530302e302c
-    2233353034223a322e302c2233353035223a302e32332c2233353036223a302e
-    342c2233353037223a302e302c2233363030223a31302e302c2233363031223a
-    302e30332c2233363032223a31302e302c2233363033223a323530302e302c22
-    33363034223a322e302c2233363035223a302e32372c2233363036223a302e39
-    2c2233363037223a302e302c2233373030223a31302e302c2233373031223a30
-    2e30332c2233373032223a31302e302c2233373033223a323530302e302c2233
-    373034223a322e302c2233373035223a302e33362c2233373036223a302e3738
-    2c2233373037223a302e302c2234303030223a2d32302e302c2234303031223a
-    302e34333333333333333333333333333333352c2234303032223a302e302c22
-    34303033223a312e302c2234303034223a302e302c2234313030223a32302e30
-    2c2234313031223a302e34333333333333333333333333333333352c22343130
-    32223a302e302c2234313033223a312e302c2234313034223a302e307d2c2264
-    65746163686564223a5b5d7d
-state_after_first_min_last_max 2478 bytes
+    312e302c22323133223a302e302c22323134223a312e302c2231303030223a30
+    2e302c2231303031223a342e302c2231303032223a302e362c2231303033223a
+    302e342c2231303034223a302e302c2231303035223a302e302c223130303622
+    3a302e362c2231303037223a302e342c2231303038223a302e352c2231303039
+    223a302e32352c2231303130223a302e302c2231303136223a31303030302e30
+    2c2231303137223a31302e302c2231303138223a31352e302c2231303230223a
+    322e302c2231303231223a313030302e302c2231303232223a332e302c223130
+    3233223a3730302e302c2231303234223a38302e302c2231303235223a362e30
+    2c2231303236223a302e352c2231303237223a302e302c2231303238223a3930
+    2e302c2231303239223a302e302c2231303330223a302e352c2231303331223a
+    302e30382c2231303332223a302e302c2231303335223a302e302c2231303336
+    223a312e302c2231303337223a312e302c2231303338223a312e302c22313033
+    39223a302e332c2231303430223a302e302c2231303431223a302e302c223130
+    3432223a302e302c2231303433223a302e302c2231303434223a302e302c2231
+    303435223a302e302c2231303436223a302e302c2231303437223a302e302c22
+    31303438223a302e302c2231303439223a302e302c2231303530223a302e302c
+    2231303531223a302e302c2231303532223a302e302c2231303533223a302e30
+    2c2231303534223a302e302c2231303535223a302e302c2231303536223a302e
+    302c2231303537223a302e302c2231303538223a302e302c2231303539223a30
+    2e302c2231303630223a302e302c2231303631223a302e302c2231303632223a
+    362e302c2231303633223a312e302c2231303634223a362e302c223130363522
+    3a312e302c2231303636223a342e3337352c2231303637223a302e302c223130
+    3638223a382e37352c2231303639223a302e302c2231303730223a332e352c22
+    31303731223a302e302c2231313030223a302e302c2231313031223a342e302c
+    2231313032223a302e362c2231313033223a302e342c2231313130223a302e30
+    2c2231323030223a302e302c2231323031223a342e302c2231323032223a302e
+    362c2231323033223a302e342c2231323130223a302e302c2232303030223a30
+    2e302c2232303031223a322e302c2232303033223a362e302c2232303034223a
+    302e352c2232303035223a312e302c2232303036223a302e35352c2232303037
+    223a302e302c2232303038223a312e302c2232313030223a372e302c22323130
+    31223a312e302c2232313033223a362e302c2232313034223a302e352c223231
+    3035223a312e302c2232313036223a302e36342c2232313037223a302e302c22
+    32313038223a312e302c2232323030223a352e302c2232323031223a312e302c
+    2232323033223a362e302c2232323034223a302e352c2232323035223a312e30
+    2c2232323036223a302e37322c2232323037223a302e302c2232323038223a31
+    2e302c2232333030223a342e302c2232333031223a312e302c2232333033223a
+    362e302c2232333034223a302e352c2232333035223a312e302c223233303622
+    3a302e382c2232333037223a302e302c2232333038223a312e302c2233303030
+    223a31302e302c2233303031223a302e30332c2233303032223a31302e302c22
+    33303033223a323530302e302c2233303034223a322e302c2233303035223a30
+    2e352c2233303036223a302e352c2233303037223a302e302c2233313030223a
+    31302e302c2233313031223a302e30332c2233313032223a31302e302c223331
+    3033223a323530302e302c2233313034223a322e302c2233313035223a302e33
+    312c2233313036223a302e36322c2233313037223a302e302c2233323030223a
+    31302e302c2233323031223a302e30332c2233323032223a31302e302c223332
+    3033223a323530302e302c2233323034223a322e302c2233323035223a302e36
+    392c2233323036223a302e33352c2233323037223a302e302c2233333030223a
+    31302e302c2233333031223a302e30332c2233333032223a31302e302c223333
+    3033223a323530302e302c2233333034223a322e302c2233333035223a302e34
+    322c2233333036223a302e32342c2233333037223a302e302c2233343030223a
+    31302e302c2233343031223a302e30332c2233343032223a31302e302c223334
+    3033223a323530302e302c2233343034223a322e302c2233343035223a302e38
+    342c2233343036223a302e322c2233343037223a302e302c2233353030223a31
+    302e302c2233353031223a302e30332c2233353032223a31302e302c22333530
+    33223a323530302e302c2233353034223a322e302c2233353035223a302e3233
+    2c2233353036223a302e342c2233353037223a302e302c2233363030223a3130
+    2e302c2233363031223a302e30332c2233363032223a31302e302c2233363033
+    223a323530302e302c2233363034223a322e302c2233363035223a302e32372c
+    2233363036223a302e392c2233363037223a302e302c2233373030223a31302e
+    302c2233373031223a302e30332c2233373032223a31302e302c223337303322
+    3a323530302e302c2233373034223a322e302c2233373035223a302e33362c22
+    33373036223a302e37382c2233373037223a302e302c2234303030223a2d3230
+    2e302c2234303031223a302e34333333333333333333333333333333352c2234
+    303032223a302e302c2234303033223a312e302c2234303034223a302e302c22
+    34313030223a32302e302c2234313031223a302e343333333333333333333333
+    33333333352c2234313032223a302e302c2234313033223a312e302c22343130
+    34223a302e307d2c226465746163686564223a5b5d7d
+state_after_first_min_last_max 2488 bytes
     7b22666f726d6174223a22736c696d2d6c757468696572222c2276657273696f
     6e223a332c22706172616d73223a7b2230223a302e302c2231223a302e302c22
     32223a302e302c2233223a302e302c2234223a34382e302c2235223a302e302c
@@ -742,72 +745,72 @@ state_after_first_min_last_max 2478 bytes
     3033223a302e342c22323034223a312e302c22323035223a312e302c22323036
     223a312e302c22323037223a332e302c22323038223a302e302c22323039223a
     302e302c22323130223a302e302c22323131223a3130302e302c22323132223a
-    312e302c22323133223a302e302c2231303030223a2d32342e302c2231303031
-    223a342e302c2231303032223a302e362c2231303033223a302e342c22313030
-    34223a302e302c2231303035223a302e302c2231303036223a302e362c223130
-    3037223a302e342c2231303038223a302e352c2231303039223a302e32352c22
-    31303130223a302e302c2231303136223a31303030302e302c2231303137223a
-    31302e302c2231303138223a31352e302c2231303230223a322e302c22313032
-    31223a313030302e302c2231303232223a332e302c2231303233223a3730302e
-    302c2231303234223a38302e302c2231303235223a362e302c2231303236223a
-    302e352c2231303237223a302e302c2231303238223a39302e302c2231303239
-    223a302e302c2231303330223a302e352c2231303331223a302e30382c223130
-    3332223a302e302c2231303335223a302e302c2231303336223a312e302c2231
-    303337223a312e302c2231303338223a312e302c2231303339223a302e332c22
-    31303430223a302e302c2231303431223a302e302c2231303432223a302e302c
-    2231303433223a302e302c2231303434223a302e302c2231303435223a302e30
-    2c2231303436223a302e302c2231303437223a302e302c2231303438223a302e
-    302c2231303439223a302e302c2231303530223a302e302c2231303531223a30
-    2e302c2231303532223a302e302c2231303533223a302e302c2231303534223a
-    302e302c2231303535223a302e302c2231303536223a302e302c223130353722
-    3a302e302c2231303538223a302e302c2231303539223a302e302c2231303630
-    223a302e302c2231303631223a302e302c2231303632223a362e302c22313036
-    33223a312e302c2231303634223a362e302c2231303635223a312e302c223130
-    3636223a342e3337352c2231303637223a302e302c2231303638223a382e3735
-    2c2231303639223a302e302c2231303730223a332e352c2231303731223a302e
-    302c2231313030223a302e302c2231313031223a342e302c2231313032223a30
-    2e362c2231313033223a302e342c2231313130223a302e302c2231323030223a
-    302e302c2231323031223a342e302c2231323032223a302e362c223132303322
-    3a302e342c2231323130223a302e302c2232303030223a302e302c2232303031
-    223a322e302c2232303033223a362e302c2232303034223a302e352c22323030
-    35223a312e302c2232303036223a302e35352c2232303037223a302e302c2232
-    303038223a312e302c2232313030223a372e302c2232313031223a312e302c22
-    32313033223a362e302c2232313034223a302e352c2232313035223a312e302c
-    2232313036223a302e36342c2232313037223a302e302c2232313038223a312e
-    302c2232323030223a352e302c2232323031223a312e302c2232323033223a36
-    2e302c2232323034223a302e352c2232323035223a312e302c2232323036223a
-    302e37322c2232323037223a302e302c2232323038223a312e302c2232333030
-    223a342e302c2232333031223a312e302c2232333033223a362e302c22323330
-    34223a302e352c2232333035223a312e302c2232333036223a302e382c223233
-    3037223a302e302c2232333038223a312e302c2233303030223a31302e302c22
-    33303031223a302e30332c2233303032223a31302e302c2233303033223a3235
-    30302e302c2233303034223a322e302c2233303035223a302e352c2233303036
-    223a302e352c2233303037223a302e302c2233313030223a31302e302c223331
-    3031223a302e30332c2233313032223a31302e302c2233313033223a32353030
-    2e302c2233313034223a322e302c2233313035223a302e33312c223331303622
-    3a302e36322c2233313037223a302e302c2233323030223a31302e302c223332
-    3031223a302e30332c2233323032223a31302e302c2233323033223a32353030
-    2e302c2233323034223a322e302c2233323035223a302e36392c223332303622
-    3a302e33352c2233323037223a302e302c2233333030223a31302e302c223333
-    3031223a302e30332c2233333032223a31302e302c2233333033223a32353030
-    2e302c2233333034223a322e302c2233333035223a302e34322c223333303622
-    3a302e32342c2233333037223a302e302c2233343030223a31302e302c223334
-    3031223a302e30332c2233343032223a31302e302c2233343033223a32353030
-    2e302c2233343034223a322e302c2233343035223a302e38342c223334303622
-    3a302e322c2233343037223a302e302c2233353030223a31302e302c22333530
-    31223a302e30332c2233353032223a31302e302c2233353033223a323530302e
-    302c2233353034223a322e302c2233353035223a302e32332c2233353036223a
-    302e342c2233353037223a302e302c2233363030223a31302e302c2233363031
-    223a302e30332c2233363032223a31302e302c2233363033223a323530302e30
-    2c2233363034223a322e302c2233363035223a302e32372c2233363036223a30
-    2e392c2233363037223a302e302c2233373030223a31302e302c223337303122
-    3a302e30332c2233373032223a31302e302c2233373033223a323530302e302c
-    2233373034223a322e302c2233373035223a302e33362c2233373036223a302e
-    37382c2233373037223a302e302c2234303030223a2d32302e302c2234303031
-    223a302e34333333333333333333333333333333352c2234303032223a302e30
-    2c2234303033223a312e302c2234303034223a302e302c2234313030223a3230
-    2e302c2234313031223a302e34333333333333333333333333333333352c2234
-    313032223a302e302c2234313033223a312e302c2234313034223a362e307d2c
-    226465746163686564223a5b5d7d
+    312e302c22323133223a302e302c22323134223a312e302c2231303030223a2d
+    32342e302c2231303031223a342e302c2231303032223a302e362c2231303033
+    223a302e342c2231303034223a302e302c2231303035223a302e302c22313030
+    36223a302e362c2231303037223a302e342c2231303038223a302e352c223130
+    3039223a302e32352c2231303130223a302e302c2231303136223a3130303030
+    2e302c2231303137223a31302e302c2231303138223a31352e302c2231303230
+    223a322e302c2231303231223a313030302e302c2231303232223a332e302c22
+    31303233223a3730302e302c2231303234223a38302e302c2231303235223a36
+    2e302c2231303236223a302e352c2231303237223a302e302c2231303238223a
+    39302e302c2231303239223a302e302c2231303330223a302e352c2231303331
+    223a302e30382c2231303332223a302e302c2231303335223a302e302c223130
+    3336223a312e302c2231303337223a312e302c2231303338223a312e302c2231
+    303339223a302e332c2231303430223a302e302c2231303431223a302e302c22
+    31303432223a302e302c2231303433223a302e302c2231303434223a302e302c
+    2231303435223a302e302c2231303436223a302e302c2231303437223a302e30
+    2c2231303438223a302e302c2231303439223a302e302c2231303530223a302e
+    302c2231303531223a302e302c2231303532223a302e302c2231303533223a30
+    2e302c2231303534223a302e302c2231303535223a302e302c2231303536223a
+    302e302c2231303537223a302e302c2231303538223a302e302c223130353922
+    3a302e302c2231303630223a302e302c2231303631223a302e302c2231303632
+    223a362e302c2231303633223a312e302c2231303634223a362e302c22313036
+    35223a312e302c2231303636223a342e3337352c2231303637223a302e302c22
+    31303638223a382e37352c2231303639223a302e302c2231303730223a332e35
+    2c2231303731223a302e302c2231313030223a302e302c2231313031223a342e
+    302c2231313032223a302e362c2231313033223a302e342c2231313130223a30
+    2e302c2231323030223a302e302c2231323031223a342e302c2231323032223a
+    302e362c2231323033223a302e342c2231323130223a302e302c223230303022
+    3a302e302c2232303031223a322e302c2232303033223a362e302c2232303034
+    223a302e352c2232303035223a312e302c2232303036223a302e35352c223230
+    3037223a302e302c2232303038223a312e302c2232313030223a372e302c2232
+    313031223a312e302c2232313033223a362e302c2232313034223a302e352c22
+    32313035223a312e302c2232313036223a302e36342c2232313037223a302e30
+    2c2232313038223a312e302c2232323030223a352e302c2232323031223a312e
+    302c2232323033223a362e302c2232323034223a302e352c2232323035223a31
+    2e302c2232323036223a302e37322c2232323037223a302e302c223232303822
+    3a312e302c2232333030223a342e302c2232333031223a312e302c2232333033
+    223a362e302c2232333034223a302e352c2232333035223a312e302c22323330
+    36223a302e382c2232333037223a302e302c2232333038223a312e302c223330
+    3030223a31302e302c2233303031223a302e30332c2233303032223a31302e30
+    2c2233303033223a323530302e302c2233303034223a322e302c223330303522
+    3a302e352c2233303036223a302e352c2233303037223a302e302c2233313030
+    223a31302e302c2233313031223a302e30332c2233313032223a31302e302c22
+    33313033223a323530302e302c2233313034223a322e302c2233313035223a30
+    2e33312c2233313036223a302e36322c2233313037223a302e302c2233323030
+    223a31302e302c2233323031223a302e30332c2233323032223a31302e302c22
+    33323033223a323530302e302c2233323034223a322e302c2233323035223a30
+    2e36392c2233323036223a302e33352c2233323037223a302e302c2233333030
+    223a31302e302c2233333031223a302e30332c2233333032223a31302e302c22
+    33333033223a323530302e302c2233333034223a322e302c2233333035223a30
+    2e34322c2233333036223a302e32342c2233333037223a302e302c2233343030
+    223a31302e302c2233343031223a302e30332c2233343032223a31302e302c22
+    33343033223a323530302e302c2233343034223a322e302c2233343035223a30
+    2e38342c2233343036223a302e322c2233343037223a302e302c223335303022
+    3a31302e302c2233353031223a302e30332c2233353032223a31302e302c2233
+    353033223a323530302e302c2233353034223a322e302c2233353035223a302e
+    32332c2233353036223a302e342c2233353037223a302e302c2233363030223a
+    31302e302c2233363031223a302e30332c2233363032223a31302e302c223336
+    3033223a323530302e302c2233363034223a322e302c2233363035223a302e32
+    372c2233363036223a302e392c2233363037223a302e302c2233373030223a31
+    302e302c2233373031223a302e30332c2233373032223a31302e302c22333730
+    33223a323530302e302c2233373034223a322e302c2233373035223a302e3336
+    2c2233373036223a302e37382c2233373037223a302e302c2234303030223a2d
+    32302e302c2234303031223a302e34333333333333333333333333333333352c
+    2234303032223a302e302c2234303033223a312e302c2234303034223a302e30
+    2c2234313030223a32302e302c2234313031223a302e34333333333333333333
+    333333333333352c2234313032223a302e302c2234313033223a312e302c2234
+    313034223a362e307d2c226465746163686564223a5b5d7d
 process(silence) 1
 process(silence) after reset 1

@@ -271,6 +271,20 @@ pub const BRIDGE_MOBILITY: u32 = CABINET + 12;
 /// *Strain* (plan 7, 7a): how readily the wood creaks under load, 0 (off)
 /// to 1 (creaks from a moderate note). See `creak::threshold`.
 pub const STRAIN: u32 = CABINET + 13;
+/// The Grand's *Lid* (`body::radiation_toward`): 0 closed, 0.5 on the
+/// half stick, 1 on the full stick; inert on the other Shapes.
+pub const LID: u32 = CABINET + 14;
+
+/// The Lid as its knob reads: "Closed", "Half stick", "Full stick" at
+/// those points, else how far open.
+pub fn describe_lid(lid: f64) -> String {
+    match lid {
+        l if l < 0.02 => "Closed".into(),
+        l if (l - 0.5).abs() < 0.02 => "Half stick".into(),
+        l if l > 0.98 => "Full stick".into(),
+        l => format!("{:.0} % open", 100.0 * l),
+    }
+}
 /// Rattle slot s's block starts at `RATTLE_0 + 100 s`; its parameters by
 /// offset ([`rattle`]).
 pub const RATTLE_0: u32 = 3000;
@@ -891,6 +905,7 @@ const BASE_PARAMS: &[ParamSpec] = &[
         true,
     ),
     ParamSpec::knob(STRAIN, "Strain", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::knob(LID, "Lid", (0.0, 1.0), 1.0, "", false),
     ParamSpec::choice(AUTO_STRETCH, "Auto-stretch", OFF_ON_LABELS, 0.0),
     ParamSpec::knob(
         BG_DAMPING,

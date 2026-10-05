@@ -51,7 +51,7 @@ fn v127_peak(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> f64 {
 /// The loudest cases of `diag_headroom_survey` (with neither: +8.1 dBFS
 /// Eco Violin hammer at 17.5 cm on the wolf, A#4; +4.8 High Violin pick
 /// there; +2.7 Eco Rounded hammer at 17.5 cm, G3; +1.3 Eco Upright
-/// finger, C8; and the Grand's loudest, -6.2 dBFS with the headroom, an
+/// finger, C8; and the Grand's loudest, -6.5 dBFS with the headroom, an
 /// Eco bow at its home point on D#6) are swept key by key around their
 /// worst note. The
 /// ceiling stays the last guard: the loudest 6-note v127 chord with the

@@ -453,6 +453,26 @@ const SIZE: Knob = knob("Size", "Size", |_| log_raw(2, " m"), None);
 const THICKNESS: Knob = knob("Thickness", "Thickness", |_| log_raw(1, " mm"), None);
 const HOLE_SIZE: Knob = knob("Hole size", "Hole size", |_| log_raw(0, " mm"), None);
 const STRAIN: Knob = knob("Strain", "Strain", percent_of_control, None);
+/// The Grand's lid (a body property): its stick, in words.
+const LID: Knob = knob(
+    "Lid",
+    "Lid",
+    |_| KnobFormat::Mapped {
+        show: lid_show,
+        number: lid_number,
+        from_number: identity,
+    },
+    None,
+);
+
+fn lid_show(lid: f32) -> String {
+    lp::describe_lid(lid as f64)
+}
+
+/// Typed entry edits the opening itself (0 closed .. 1 full stick).
+fn lid_number(lid: f32) -> String {
+    format!("{lid:.2}")
+}
 /// The Material pad: x Spruce -> Cedar, y -> Maple / Mahogany.
 const MATERIAL: Knob = Knob {
     pad: Some("Material y"),
@@ -975,8 +995,10 @@ const CABINET_WORKSHOP_ROW: KnobRow = KnobRow {
 
 /// The Grand's cabinet: no holes (its case is open below; the lid is its
 /// opening, `body::radiation_toward`), so a hint takes the Holes row and
-/// the Hole size column goes.
-const GRAND_HOLES_HINT: &[Pills] = &[Pills::Hint("No holes: a grand's case is open below")];
+/// the Lid takes the Hole size column.
+const GRAND_HOLES_HINT: &[Pills] = &[Pills::Hint(
+    "No holes: the lid opens toward the treble side",
+)];
 
 const GRAND_CABINET_PANE: Pane = Pane {
     title: "Cabinet",
@@ -992,6 +1014,7 @@ const GRAND_CABINET_PANE: Pane = Pane {
             slots: &[
                 every(&SIZE),
                 every(&THICKNESS),
+                every(&LID),
                 every(&STRAIN),
                 every(&MATERIAL),
             ],
@@ -2842,6 +2865,33 @@ mod tests {
                 println!("workshop {workshop}: {:<32} {size:?}", pane.title);
             }
         }
+    }
+
+    /// The cabinet inspector follows the Shape: the Grand's shows the Lid
+    /// where the others show Hole size, and a hint for the Holes pills;
+    /// the Cabinet tab stays lit on either.
+    #[test]
+    fn the_grand_cabinet_shows_the_lid_instead_of_the_holes() {
+        let controls = controls();
+        let shape = find(&controls, "Shape").unwrap();
+        let labels = |pane: &Pane| -> Vec<&str> {
+            knobs_shown(pane, 0, false)
+                .iter()
+                .map(|k| k.label)
+                .collect()
+        };
+        for (value, lid) in [(1.0, false), (3.0, true)] {
+            shape.value.set(value);
+            let pane = inspector_kind(canvas::Inspected::Cabinet, &controls);
+            assert_eq!(pane.title, "Cabinet");
+            let shown = labels(pane);
+            assert_eq!(shown.contains(&"Lid"), lid, "{shown:?}");
+            assert_eq!(shown.contains(&"Hole size"), !lid, "{shown:?}");
+        }
+        assert_eq!(lp::describe_lid(0.0), "Closed");
+        assert_eq!(lp::describe_lid(0.5), "Half stick");
+        assert_eq!(lp::describe_lid(1.0), "Full stick");
+        assert_eq!(lp::describe_lid(0.3), "30 % open");
     }
 
     /// Plan 13's intuitiveness test (plan 11, test 34): with Workshop off
