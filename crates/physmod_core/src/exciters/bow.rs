@@ -67,6 +67,13 @@ pub const TOLERANCE: f64 = 1e-9;
 pub const MAX_BRISTLE_ITERATIONS: u32 = 8;
 /// A runtime force or speed change ramps over this (plan 4.3).
 pub const BOW_CHANGE_S: f64 = 0.010;
+/// The Eco bow sets off at its speed (over [`BOW_ATTACK_S`]) and presses
+/// in over this: a player's clean start. Force and speed together, the
+/// table bow's soft friction curve built Helmholtz motion over 100-600 ms
+/// (the elasto-plastic bow speaks in 10-40 ms); a light start lets it
+/// form in a few periods: from C3 up 20-150 ms (Bram's play test #7,
+/// `tests/bughunt.rs` `diag_attack`).
+pub const TABLE_BOW_PRESS_S: f64 = 0.15;
 
 /// Linear ramp of the bow's force and speed toward a new target.
 #[derive(Clone, Copy, Debug, Default)]
@@ -454,6 +461,8 @@ pub struct TableBow {
     envelope: Envelope,
     relative_velocity: f64,
     ramp: Ramp,
+    /// The onset's share of the force (0..1, over [`TABLE_BOW_PRESS_S`]).
+    pressed: f64,
 }
 
 impl TableBow {
@@ -465,6 +474,7 @@ impl TableBow {
             envelope: Envelope::default(),
             relative_velocity: 0.0,
             ramp: Ramp::default(),
+            pressed: 0.0,
         }
     }
 
@@ -490,7 +500,8 @@ impl TableBow {
     pub fn step(&mut self, port: &ContactPort, k: f64) -> f64 {
         self.ramp.tick(&mut self.force, &mut self.speed, k);
         let level = self.envelope.tick(k);
-        let f_n = self.force * level;
+        self.pressed = (self.pressed + k / TABLE_BOW_PRESS_S).min(1.0);
+        let f_n = self.force * level * self.pressed;
         if !(port.v_free.is_finite() && f_n.is_finite()) {
             return 0.0;
         }

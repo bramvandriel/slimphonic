@@ -266,6 +266,46 @@ fn bowed_presets_never_squeak() {
     }
 }
 
+/// Bram's item 7 ("Cello and Violin: attack speed may be faster"): from
+/// G3 up a bowed preset note speaks (`speaking_time`: within 3 dB of its
+/// held level) in a median 60 ms or less, every one within 600 ms, over
+/// v20..v127. Before: a median 110-150 ms, up to 720 ms: force and speed
+/// rose together and the Eco table bow's soft friction curve built
+/// Helmholtz motion slowly; it now sets off at its speed and presses in
+/// over `TABLE_BOW_PRESS_S`. (The Three-String Violin is measured on
+/// one string: its detuned unison beats, which is not its attack. Below
+/// G3 the Cello still takes 150-700 ms.)
+#[test]
+fn bowed_notes_speak_quickly() {
+    for (name, keys, set) in [
+        ("Resonant Cello", (55u8..=84).step_by(3), vec![]),
+        (
+            "Three-String Violin",
+            (60..=88).step_by(4),
+            vec![("Strings", 0.0)],
+        ),
+    ] {
+        let mut times = Vec::new();
+        for key in keys {
+            for vel in [20u8, 64, 100, 127] {
+                let mut inst = preset_instrument(name, &set, 512);
+                let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+                let t = speaking_time(&mono(&l, &r));
+                assert!(t <= 0.6, "{name} {key} v{vel}: {:.0} ms", t * 1e3);
+                times.push(t);
+            }
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = times[times.len() / 2];
+        println!(
+            "{name}: median {:.0} ms, worst {:.0} ms",
+            median * 1e3,
+            times[times.len() - 1] * 1e3
+        );
+        assert!(median <= 0.06, "{name}: median {:.0} ms", median * 1e3);
+    }
+}
+
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
     keys.iter()
         .map(|&k| (at, Ev::On(k, vel)))
@@ -1022,7 +1062,8 @@ fn diag_bow_time() {
             let from = (t * FS) as usize;
             let seg = &x[from..from + 8192];
             line += &format!(
-                " [{t:.1}s harm {:5.1} odd {:5.1}/{:5.1} rms {:5.1}]",
+                " [{t:.1}s >8k {:5.1} harm {:5.1} odd {:5.1}/{:5.1} rms {:5.1}]",
+                hf_share_db(&x[from..from + 8192], 0, 8000.0),
                 harmonic_share_db(&x, from, f0),
                 odd_share_db(&x, from, f0),
                 odd_share_from_db(&x, from, f0, 2),
@@ -1321,5 +1362,75 @@ fn diag_harmonics() {
         let fmt = |v: Vec<f64>| v.iter().map(|a| format!("{a:6.1}")).collect::<String>();
         println!("key {key} v{vel} out   :{}", fmt(h(&x)));
         println!("key {key} v{vel} bridge:{}", fmt(h(&f)));
+    }
+}
+
+/// When a bowed note has spoken: the first time from which its 10 ms RMS
+/// stays within 3 dB of (or above) its 0.6-1.0 s level for 100 ms, in s.
+pub fn speaking_time(x: &[f32]) -> f64 {
+    let frame = (0.01 * FS) as usize;
+    let env: Vec<f64> = x.chunks(frame).map(|c| db(rms(c))).collect();
+    let settled = db(rms(&x[(0.6 * FS) as usize..(1.0 * FS) as usize]));
+    (0..env.len().saturating_sub(10))
+        .find(|&i| env[i..i + 10].iter().all(|&e| e >= settled - 3.0))
+        .map_or(f64::NAN, |i| i as f64 * 0.01)
+}
+
+#[test]
+#[ignore]
+fn diag_attack() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Resonant Cello".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or(vec![36, 40, 43, 48, 52, 55, 60, 64, 67, 72, 76, 79, 84]);
+    let mut all = Vec::new();
+    for &key in &keys {
+        let mut line = format!("key {key}:");
+        for vel in [20u8, 64, 100, 127] {
+            let mut inst = preset_instrument(&name, &variant, 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+            let t = speaking_time(&mono(&l, &r));
+            all.push(t);
+            line += &format!(" v{vel} {:4.0} ms", t * 1e3);
+        }
+        println!("{line}");
+    }
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "median {:.0} ms, worst {:.0} ms",
+        all[all.len() / 2] * 1e3,
+        all[all.len() - 1] * 1e3
+    );
+}
+
+/// The 20 ms envelope (dB re the 0.6-1.0 s level) of a bowed note's
+/// output and of its bridge force (DC removed), first 600 ms.
+#[test]
+#[ignore]
+fn diag_attack_shape() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Three-String Violin".into());
+    let key: u8 = std::env::var("SLIMPHONIC_KEY")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(72);
+    let vel: u8 = std::env::var("SLIMPHONIC_VEL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    let mut inst = preset_instrument(&name, &variant, 512);
+    let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+    let x = mono(&l, &r);
+    let (f, _) = bridge_force(&inst, key, vel);
+    let hp: Vec<f32> = f.windows(2).map(|w| w[1] - w[0]).collect();
+    for (label, s) in [("out", &x[..]), ("bridge", &hp[..])] {
+        let settled = db(rms(&s[(0.6 * FS) as usize..(1.0 * FS) as usize]));
+        let line: String = s[..(0.6 * FS) as usize]
+            .chunks((0.02 * FS) as usize)
+            .map(|c| format!("{:5.1}", db(rms(c)) - settled))
+            .collect();
+        println!("{label:6}:{line}");
     }
 }

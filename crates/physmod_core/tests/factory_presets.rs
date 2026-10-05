@@ -195,13 +195,16 @@ const PRESETS: &[Preset] = &[
                   Reverb: Hall, decay 2.0 s, pre-delay 20 ms, mix 22 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -16.2),
+            ("Output", -11.6),
             ("Shape", 2.0),
             ("Size", 0.9),
             ("Thickness", 2.8),
             ("Exciter", 3.0),
             ("Bow force", 0.55),
             ("Bow speed", 0.2),
+            // Off the quarter point: bowed at 1 / 4 the strings could
+            // lock onto their 4th mode (Bram's play test #6/#7).
+            ("Bow position", 7.7),
             ("Stroke", 1.0),
             ("Termination", 1.0),
             ("Strings", 2.0),
