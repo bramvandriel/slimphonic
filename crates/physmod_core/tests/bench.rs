@@ -266,7 +266,7 @@ fn bench_cabinet() {
 fn bench_residual() {
     use physmod_core::body::Shape;
     use physmod_core::bridge::Template;
-    use physmod_core::residual::{design, ResidualFir, ResidualKey};
+    use physmod_core::residual::{self, design, ResidualFir, ResidualKey};
     for fs in [48_000.0, 96_000.0, 192_000.0] {
         let key = ResidualKey::new(Template::Upright, &Shape::default());
         let start = Instant::now();
@@ -286,5 +286,19 @@ fn bench_residual() {
              Upright design {design_ms:.1} ms ({acc:e})",
             ns / taps as f64
         );
+    }
+    // Shorter tables at 48 kHz (the cheaper variants' FIR part).
+    for taps in [512, 256] {
+        let key = ResidualKey::new(Template::Upright, &Shape::default());
+        let table = residual::design_with(key, 48_000.0, taps, 0.007, residual::TOP_HZ);
+        let mut fir = ResidualFir::new(48_000.0, table);
+        let samples = 1_000_000;
+        let start = Instant::now();
+        let mut acc = 0.0;
+        for n in 0..samples {
+            acc += fir.tick(((n * 7919) % 1000) as f64 * 1e-3 - 0.5);
+        }
+        let ns = start.elapsed().as_nanos() as f64 / samples as f64;
+        println!("residual at 48 kHz, {taps} taps: {ns:.1} ns/sample ({acc:e})");
     }
 }

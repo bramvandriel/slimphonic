@@ -308,3 +308,71 @@ fn the_residual_cut_is_inaudible() {
         }
     }
 }
+
+/// The residual's cheaper variants against the shipped one (physics
+/// review, item 7), per Shape, on a pick and a hammer at E2, A3 and A5
+/// (Eco, v100, 1 s): the worst A-weighted difference over the six
+/// notes, overall and in the worst 43 ms frame (`common::difference_
+/// dba`). 512 taps: half the table, its modes' T60 cap halved with it
+/// (7 ms, so the table still holds them). Half rate (24 kHz): stood in
+/// for by the same 21 ms table with no modes above 0.45 x 24 kHz (what
+/// running it at half the rate loses; the decimation and interpolation
+/// filters would add their own error and cost on top). None: no
+/// residual. `cargo test --release --test residual diag_residual_variants
+/// -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn diag_residual_variants() {
+    let half_taps: fn(ResidualKey) -> ResidualTable = |k| {
+        residual::design_with(
+            k,
+            FS,
+            residual::TAPS_AT_48K / 2,
+            residual::T60_MAX_S / 2.0,
+            residual::TOP_HZ,
+        )
+    };
+    let half_rate: fn(ResidualKey) -> ResidualTable = |k| {
+        residual::design_with(
+            k,
+            FS,
+            residual::TAPS_AT_48K,
+            residual::T60_MAX_S,
+            0.45 * 24_000.0,
+        )
+    };
+    let both: fn(ResidualKey) -> ResidualTable = |k| {
+        residual::design_with(
+            k,
+            FS,
+            residual::TAPS_AT_48K / 2,
+            residual::T60_MAX_S / 2.0,
+            0.45 * 24_000.0,
+        )
+    };
+    let none: fn(ResidualKey) -> ResidualTable = |k| ResidualTable::silent(k, FS);
+    let variants = [
+        ("512 taps", half_taps),
+        ("half rate", half_rate),
+        ("half rate + 256 taps", both),
+        ("none", none),
+    ];
+    for shape in 0..3 {
+        for (name, variant) in variants {
+            let (mut all, mut frame) = (f64::MIN, f64::MIN);
+            for exciter in [0, 2] {
+                for key in [40u8, 57, 81] {
+                    let full = render_with(shape as f64, exciter, key, 1.0, None);
+                    let other = render_with(shape as f64, exciter, key, 1.0, Some(variant));
+                    let (a, f) = common::difference_dba(&full, &other);
+                    all = all.max(a);
+                    frame = frame.max(f);
+                }
+            }
+            println!(
+                "{:<7} {name:<21}: worst {all:+6.1} dBA, worst frame {frame:+6.1}",
+                params::SHAPE_LABELS[shape]
+            );
+        }
+    }
+}
