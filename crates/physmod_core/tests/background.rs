@@ -204,3 +204,58 @@ fn switching_the_range_mid_tail_is_click_free() {
         "Off leaves {end:.1} dBFS"
     );
 }
+
+/// Physics review A3: with the background on, a released hammered chord
+/// lets the instance sleep within a few seconds of its output falling
+/// 90 dB under the chord's peak (a retired damper's static load, let go
+/// over seconds, used to hold the bank's drive tracker awake: Near, Eco,
+/// asleep 30.6 s after release with the output under -90 dB from 4.7 s;
+/// now 0.8-1.1 s).
+#[test]
+fn the_background_sleeps_soon_after_the_output_falls_silent() {
+    for (range, name) in [(1.0, "Near"), (2.0, "Wide")] {
+        for quality in [0.0, 1.0] {
+            let mut inst = Instrument::new();
+            inst.set_param_now(params::BG_RANGE, range);
+            inst.set_param_now(params::QUALITY, quality);
+            inst.set_param_now(params::EXCITER, 2.0);
+            inst.activate(FS, 256);
+            let chord = [45u8, 52, 57, 61, 64];
+            for k in chord {
+                inst.note_on(k, 1.0, 0);
+            }
+            let held = render(&mut inst, FS as usize);
+            let peak = held.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+            for k in chord {
+                inst.note_off(k, 0);
+            }
+            let (mut silent_at, mut asleep_at) = (None, None);
+            for b in 0..(40.0 * FS / 256.0) as usize {
+                let out = render(&mut inst, 256);
+                let t = (b + 1) as f64 * 256.0 / FS;
+                let block = out.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+                if block > 10f64.powf(-90.0 / 20.0) * peak {
+                    silent_at = None;
+                } else if silent_at.is_none() {
+                    silent_at = Some(t);
+                }
+                if inst.is_asleep() {
+                    asleep_at = Some(t);
+                    break;
+                }
+            }
+            println!(
+                "{name} tier {quality}: output under -90 dB re peak from {silent_at:?} s, \
+                 asleep at {asleep_at:?} s after release"
+            );
+            // Asleep (60 dB under the peak, plan 26) it is silent, so a
+            // -90 dB stretch may never be seen awake: then 5 s is the
+            // bound.
+            let (silent, asleep) = (silent_at.unwrap_or(2.0), asleep_at.unwrap_or(f64::MAX));
+            assert!(
+                asleep <= silent + 3.0,
+                "{name}: silent {silent} s, asleep {asleep} s"
+            );
+        }
+    }
+}

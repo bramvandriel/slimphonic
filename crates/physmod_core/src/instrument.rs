@@ -2264,7 +2264,7 @@ impl Instrument {
         // The sympathetic strings' nodes drive the soundboard where they
         // sit, beside the main node.
         let board_force = step.board_force();
-        let resonance = self.background.tick(board_force);
+        let resonance = self.background.tick(board_force - step.static_force);
         let thump = self.thump.tick();
         let bridge_force = board_force + step.sympathetic_force + resonance;
         // Strain: the joint is loaded by the strings' pull on the bridge,

@@ -446,6 +446,11 @@ pub struct StepOut {
     /// The same, horizontal (N). The soundboard feels the vertical plus
     /// [`HORIZONTAL_RADIATION`] of this ([`StepOut::board_force`]).
     pub horizontal_force: f64,
+    /// The part of [`StepOut::board_force`] that is the retired voices'
+    /// static load (`BIAS_RELEASE_S`), as the board feels it (N): it
+    /// bends the board but rings nothing, so the background strings are
+    /// driven without it.
+    pub static_force: f64,
     /// Force on the sympathetic strings' own nodes, summed (N): the other
     /// places they drive the soundboard.
     pub sympathetic_force: f64,
@@ -1550,6 +1555,7 @@ impl Engine {
         }
 
         ports.add_force(self.bias_q);
+        let static_force = self.bias_q[0] + HORIZONTAL_RADIATION * self.bias_q[1];
         for i in 0..2 {
             self.bias_p[i] *= self.bias_a;
             self.bias_q[i] = self.bias_a * self.bias_q[i] + (1.0 - self.bias_a) * self.bias_p[i];
@@ -1655,6 +1661,7 @@ impl Engine {
                 + sym_velocity,
             force: force[0],
             horizontal_force: force[1],
+            static_force,
             sympathetic_force: sym_force,
         }
     }
