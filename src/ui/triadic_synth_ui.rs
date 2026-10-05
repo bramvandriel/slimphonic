@@ -19,7 +19,7 @@ use crate::effects::find_control as find;
 
 use super::effects_ui::WAVEFORM_ICONS;
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
-use super::preset_ui::{preset_bar, PresetTarget};
+use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     adsr_indices, control_choice_pill, control_pill_row, indexed_pills, label_and_right_knobs,
     PillLook,
@@ -109,6 +109,7 @@ pub(crate) fn draw_triadic_synth_panel(
     handle: &Arc<ClapInstrumentHandle>,
     _track: &Arc<crate::audio::TrackHandle>,
     _test_note_held: &mut bool,
+    preset_host: Option<&dyn PresetHost>,
 ) -> egui::Vec2 {
     let c = &handle.controls;
     let salt = Arc::as_ptr(handle) as usize;
@@ -118,6 +119,7 @@ pub(crate) fn draw_triadic_synth_panel(
     let target = PresetTarget {
         plugin_id: &handle.plugin_id,
         controls: c,
+        host: preset_host,
     };
     let bar_rect = preset_bar(ui, &target, salt);
     ui.add_space(ROW_GAP);
@@ -225,7 +227,7 @@ pub(crate) fn measure_panel_size(
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     measure_once(&MEASURED, |ui| {
         let mut test_note_held = false;
-        draw_triadic_synth_panel(ui, handle, track, &mut test_note_held)
+        draw_triadic_synth_panel(ui, handle, track, &mut test_note_held, None)
             + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
@@ -1126,7 +1128,7 @@ mod measure_panel_size_regression {
         };
         let track = app.tracks[idx].track.clone();
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            super::draw_triadic_synth_panel(ui, handle, &track, &mut false);
+            super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
         });
         // Mod -> Osc 2, Mod -> Osc 3, Unison, Amp Envelope, Filter.
         assert_eq!(rules, 5);
@@ -1143,7 +1145,7 @@ mod measure_panel_size_regression {
         };
         let track = app.tracks[idx].track.clone();
         let texts = crate::ui::preset_ui::painted_texts(|ui| {
-            super::draw_triadic_synth_panel(ui, handle, &track, &mut false);
+            super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
         });
         assert!(crate::ui::preset_ui::shows_preset_bar(&texts), "{texts:?}");
     }
@@ -1201,6 +1203,7 @@ mod measure_panel_size_regression {
                         &crate::ui::preset_ui::PresetTarget {
                             plugin_id: &handle.plugin_id,
                             controls: &handle.controls,
+                            host: None,
                         },
                         open_id,
                         open_id.with("last"),
@@ -1275,6 +1278,7 @@ mod measure_panel_size_regression {
                         &crate::ui::preset_ui::PresetTarget {
                             plugin_id: &handle.plugin_id,
                             controls: &handle.controls,
+                            host: None,
                         },
                         open_id,
                         open_id.with("last"),

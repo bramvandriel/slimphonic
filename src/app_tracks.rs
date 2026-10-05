@@ -149,6 +149,11 @@ impl SlimphonicApp {
                         .downcast_mut::<clap_host::ClapInstrument>()?
                         .main_thread_mut()
                 }
+                if crate::presets::preset_carries_state(plugin_id) {
+                    if let Some(main) = main_thread(&mut instrument) {
+                        main.remember_init_state();
+                    }
+                }
                 let restored = saved_state.is_some_and(|bytes| {
                     main_thread(&mut instrument).is_some_and(|main| main.load_state(bytes))
                 });
@@ -2735,7 +2740,7 @@ mod undo_reuse_tests {
         }
         let start_b = ParamUndo::snapshot(&hb.controls);
 
-        assert!(app.tracks[a].param_undo.undo(&ha.controls));
+        assert!(app.tracks[a].param_undo.undo(&ha.controls, None));
         assert_ne!(ha.controls[0].value.get(), 0.3, "A's knob went back");
         assert_eq!(ParamUndo::snapshot(&hb.controls), start_b, "B untouched");
         assert_eq!(app.app_undo_stack.len(), app_undo_depth);
@@ -2777,12 +2782,12 @@ mod undo_reuse_tests {
         undo.observe(&before, &handle.controls, GestureInput::default());
         assert!((plugin_value(&app) - edited).abs() < 1e-4);
 
-        assert!(app.tracks[idx].param_undo.undo(&handle.controls));
+        assert!(app.tracks[idx].param_undo.undo(&handle.controls, None));
         assert!(
             (plugin_value(&app) - original).abs() < 1e-4,
             "undo reached it"
         );
-        assert!(app.tracks[idx].param_undo.redo(&handle.controls));
+        assert!(app.tracks[idx].param_undo.redo(&handle.controls, None));
         assert!(
             (plugin_value(&app) - edited).abs() < 1e-4,
             "redo reached it"

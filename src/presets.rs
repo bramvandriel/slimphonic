@@ -8,10 +8,11 @@
 //! different synths' presets sitting in the same folder are still told
 //! apart by extension alone, the same way a user's OS/file manager
 //! would. TriadicSynth itself implements no `clap.state`
-//! extension (verified, not assumed), so this is the only way to
-//! capture its state at all; a future bundled instrument that *does*
-//! implement `clap.state` may want a different strategy — not assumed
-//! to be a drop-in reuse of this one. See
+//! extension (verified, not assumed), so the named params are all a
+//! preset of it holds. A plugin whose `clap.state` carries more than its
+//! params (`preset_carries_state`) additionally stores that blob in the
+//! optional `state` field, base64; the params stay beside it, readable
+//! and applied after it, so they win. See
 //! `plans/20260922.PresetManagement.md` (gitignored local plan notes,
 //! not in this tree) for the full design and the adversarial-review pass
 //! this file's own filename/case-sensitivity handling comes from.
@@ -66,7 +67,7 @@ pub(crate) const PRESET_CATEGORIES: [&str; 11] = [
 /// preset's *name* is deliberately not a field here — it's the
 /// filename, exactly as specified, so renaming a preset is a plain
 /// filesystem rename.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub(crate) struct PresetFile {
     pub(crate) format_version: u32,
     pub(crate) plugin_id: String,
@@ -77,6 +78,11 @@ pub(crate) struct PresetFile {
     #[serde(default)]
     pub(crate) comment: String,
     pub(crate) params: HashMap<String, f32>,
+    /// The plugin's `clap.state` blob, base64 (`encode_state`), for a
+    /// plugin whose state carries more than its params
+    /// (`preset_carries_state`); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) state: Option<String>,
 }
 
 impl PresetFile {
@@ -94,8 +100,95 @@ impl PresetFile {
             category,
             comment,
             params,
+            state: None,
         }
     }
+
+    /// The `state` field decoded: `Ok(None)` without one, `Err` for one
+    /// that isn't valid base64 or is over `MAX_PRESET_STATE_BYTES`.
+    pub(crate) fn decoded_state(&self) -> Result<Option<Vec<u8>>, String> {
+        self.state.as_deref().map(decode_state).transpose()
+    }
+}
+
+/// Whether `plugin_id`'s presets store its `clap.state` blob too: only
+/// for a plugin whose state holds something its params don't. The Luthier
+/// keeps which Key/Vel sliders are detached from their macro there, which
+/// replaying the param values alone can't reproduce.
+pub(crate) fn preset_carries_state(plugin_id: &str) -> bool {
+    plugin_id == crate::BUNDLED_LUTHIER_ID
+}
+
+/// The largest state blob a preset may carry, decoded. Far above any
+/// bundled plugin's (the Luthier's is a few kB), far below what a
+/// corrupt or hostile file could make the app allocate.
+pub(crate) const MAX_PRESET_STATE_BYTES: usize = 4 << 20;
+
+/// The largest preset file `read_preset` opens: its state at base64's
+/// 4/3 plus room for the params.
+const MAX_PRESET_FILE_BYTES: u64 = (MAX_PRESET_STATE_BYTES as u64) * 2;
+
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard padded base64 (RFC 4648), for `PresetFile::state`. Hand-rolled
+/// rather than a crate for one small, fully tested function pair.
+pub(crate) fn encode_state(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(BASE64_ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Inverse of `encode_state`. Strict: whitespace, a wrong length, a
+/// stray character or misplaced padding is an error, never a guess.
+pub(crate) fn decode_state(text: &str) -> Result<Vec<u8>, String> {
+    let bad = || "its plugin state isn't valid base64".to_string();
+    let text = text.as_bytes();
+    if !text.len().is_multiple_of(4) {
+        return Err(bad());
+    }
+    if text.len() / 4 * 3 > MAX_PRESET_STATE_BYTES + 2 {
+        return Err("its plugin state is too large".to_string());
+    }
+    let value = |c: u8| {
+        BASE64_ALPHABET
+            .iter()
+            .position(|&a| a == c)
+            .map(|v| v as u32)
+    };
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let quads = text.len() / 4;
+    for (q, quad) in text.chunks(4).enumerate() {
+        let pad = quad.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && q + 1 != quads) {
+            return Err(bad());
+        }
+        let mut n = 0u32;
+        for &c in &quad[..4 - pad] {
+            n = n << 6 | value(c).ok_or_else(bad)?;
+        }
+        n <<= 6 * pad as u32;
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - pad]);
+    }
+    if out.len() > MAX_PRESET_STATE_BYTES {
+        return Err("its plugin state is too large".to_string());
+    }
+    Ok(out)
 }
 
 /// Whether `path`'s extension identifies it as `plugin_id`'s own preset
@@ -114,12 +207,23 @@ pub(crate) fn is_preset_file(plugin_id: &str, path: &Path) -> bool {
 /// is handed an already-filtered path by a caller that used `is_preset_
 /// file`) — the `plugin_id` check below is the real guard.
 pub(crate) fn load_preset(path: &Path, expected_plugin_id: &str) -> Option<PresetFile> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let preset: PresetFile = serde_json::from_str(&text).ok()?;
-    if preset.plugin_id != expected_plugin_id {
-        return None;
+    read_preset(path, expected_plugin_id).ok()
+}
+
+/// `load_preset` with the reason it failed, for the status bar. Doesn't
+/// decode `state` (`PresetFile::decoded_state` does, when applying).
+pub(crate) fn read_preset(path: &Path, expected_plugin_id: &str) -> Result<PresetFile, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_PRESET_FILE_BYTES {
+        return Err("the file is too large to be a preset".to_string());
     }
-    Some(preset)
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let preset: PresetFile =
+        serde_json::from_str(&text).map_err(|e| format!("it isn't a valid preset file ({e})"))?;
+    if preset.plugin_id != expected_plugin_id {
+        return Err(format!("it is a preset for {}", preset.plugin_id));
+    }
+    Ok(preset)
 }
 
 /// Writes `preset` to `path` as pretty JSON, creating any missing parent
@@ -385,6 +489,71 @@ mod tests {
         save_preset(&path, &preset).unwrap();
         assert!(load_preset(&path, "com.slimphonic.triwave_synth").is_none());
         assert!(load_preset(&path, "com.slimphonic.other_synth").is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn base64_round_trips_every_length_and_byte() {
+        for len in 0..70usize {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 250) as u8).collect();
+            let text = encode_state(&bytes);
+            assert_eq!(decode_state(&text).unwrap(), bytes, "length {len}");
+        }
+        // RFC 4648's own test vectors.
+        assert_eq!(encode_state(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_state(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_state(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn base64_rejects_malformed_text() {
+        for bad in [
+            "Zm9",
+            "Zm9v!mFy",
+            "Zm=vYmFy",
+            "Zg==Zm9v",
+            "Z===",
+            "Zm9v YmFy",
+        ] {
+            assert!(decode_state(bad).is_err(), "{bad:?} decoded");
+        }
+    }
+
+    #[test]
+    fn an_oversized_state_is_refused_before_it_is_decoded() {
+        let huge = "A".repeat((MAX_PRESET_STATE_BYTES / 3 + 8) * 4);
+        assert!(decode_state(&huge).unwrap_err().contains("too large"));
+    }
+
+    /// A preset without a `state` field (every Triadic preset) reads with
+    /// `state: None`, and saving one doesn't write the field.
+    #[test]
+    fn a_preset_without_state_reads_and_writes_without_one() {
+        let text = r#"{"format_version":1,"plugin_id":"x","params":{"A":0.5}}"#;
+        let preset: PresetFile = serde_json::from_str(text).unwrap();
+        assert!(preset.state.is_none());
+        assert_eq!(preset.decoded_state(), Ok(None));
+        assert!(!serde_json::to_string(&preset).unwrap().contains("state"));
+    }
+
+    #[test]
+    fn a_corrupt_state_field_is_an_error_not_a_panic() {
+        let text = r#"{"format_version":1,"plugin_id":"x","params":{},"state":"%%%"}"#;
+        let preset: PresetFile = serde_json::from_str(text).unwrap();
+        assert!(preset.decoded_state().is_err());
+    }
+
+    #[test]
+    fn read_preset_says_why_a_file_failed() {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_preset_read_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.triadic");
+        std::fs::write(&path, "not json").unwrap();
+        assert!(read_preset(&path, "x")
+            .unwrap_err()
+            .contains("valid preset"));
+        assert!(read_preset(&dir.join("missing.triadic"), "x").is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

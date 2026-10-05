@@ -57,6 +57,61 @@ fn observe_param_edits(
     }
 }
 
+/// The instrument editor window's `PresetHost`: the instrument's
+/// `clap.state` through its main-thread half (`TrackHandle::with_clap_
+/// main_thread`, never the audio lock), and what the preset bar did this
+/// frame, read back by the window afterwards.
+pub(super) struct InstrumentPresetHost<'a> {
+    track: &'a crate::audio::TrackHandle,
+    /// The callback's heartbeat, so a state save waits for pending param
+    /// changes to reach the plugin; `None` with no stream.
+    heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
+    pub(super) replaced: std::cell::RefCell<Option<Vec<u8>>>,
+    pub(super) status: std::cell::RefCell<Option<String>>,
+}
+
+impl<'a> InstrumentPresetHost<'a> {
+    pub(super) fn new(
+        track: &'a crate::audio::TrackHandle,
+        heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
+    ) -> Self {
+        Self {
+            track,
+            heartbeat,
+            replaced: Default::default(),
+            status: Default::default(),
+        }
+    }
+}
+
+impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
+    fn save_state(&self) -> Option<Vec<u8>> {
+        self.track.save_clap_instrument_state(self.heartbeat)
+    }
+
+    fn load_state(&self, bytes: &[u8]) -> bool {
+        self.track
+            .with_clap_main_thread(|main| main.load_state(bytes))
+            .unwrap_or(false)
+    }
+}
+
+impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
+    fn init_state(&self) -> Option<Vec<u8>> {
+        self.track
+            .with_clap_main_thread(|main| main.init_state().map(<[u8]>::to_vec))
+            .flatten()
+    }
+
+    fn state_replaced(&self, before: Vec<u8>) {
+        self.replaced.borrow_mut().get_or_insert(before);
+    }
+
+    fn report(&self, message: String) {
+        *self.status.borrow_mut() = Some(message);
+    }
+}
+
 /// Turns drained `clap.undo` host callbacks into `SlimphonicApp` undo
 /// actions; collected while `self.tracks`/`self.audio` are borrowed and
 /// applied here afterwards. `ChangeMade` without a `BeginChange` pushes
@@ -716,6 +771,7 @@ fn draw_instrument_panel(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
+    preset_host: &dyn super::preset_ui::PresetHost,
     test_note_held: &mut bool,
     sampler_waveform_cache: &mut super::sampler_ui::WaveformCache,
     tempo_bpm: f32,
@@ -729,7 +785,13 @@ fn draw_instrument_panel(
         .flatten();
     match kind {
         Some(BundledInstrumentKind::TriadicSynth) => {
-            super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, track, test_note_held);
+            super::triadic_synth_ui::draw_triadic_synth_panel(
+                ui,
+                handle,
+                track,
+                test_note_held,
+                Some(preset_host),
+            );
         }
         Some(BundledInstrumentKind::Sampler) => {
             super::sampler_ui::draw_sampler_panel(
@@ -1211,7 +1273,7 @@ fn draw_effect_editor_window(
                 });
             });
         if let Some(step) = undo_step {
-            param_undo.step(step, &slot.controls);
+            param_undo.step(step, &slot.controls, None);
         }
         let values_before = ParamUndo::snapshot(&slot.controls);
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -2424,6 +2486,7 @@ impl SlimphonicApp {
             dragging_wav_path,
             root_drag_released,
             root_global_cursor_pos,
+            heartbeat: self.audio.as_ref().map(|a| a.heartbeat_counter()),
         };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -2433,6 +2496,9 @@ impl SlimphonicApp {
             any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
             if let Some(path) = outcome.generic_drop {
                 generic_sample_drops.push((track_index, path));
+            }
+            if let Some(status) = outcome.status {
+                self.status_message = Some(status);
             }
         }
         if space_toggled {
@@ -2461,7 +2527,7 @@ impl SlimphonicApp {
 /// What every instrument editor window reads this frame, captured before
 /// the loop over `self.tracks` borrows it (see `draw_instrument_windows`
 /// for why each is read where it is).
-struct InstrumentWindowFrame {
+struct InstrumentWindowFrame<'a> {
     any_gui_destroyed_at: Option<f64>,
     tempo_bpm: f32,
     beats_per_bar: u32,
@@ -2475,6 +2541,8 @@ struct InstrumentWindowFrame {
     /// The ROOT window's view of that drag, in screen space.
     root_drag_released: bool,
     root_global_cursor_pos: Option<egui::Pos2>,
+    /// The audio callback's heartbeat (`InstrumentPresetHost`).
+    heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
 }
 
 /// What one instrument editor window decided this frame, applied after
@@ -2486,6 +2554,8 @@ struct WindowOutcome {
     drumkit_drag_resolved: bool,
     /// A sample dropped onto this (non-Drum Kit) editor.
     generic_drop: Option<PathBuf>,
+    /// A preset bar's message for the status bar.
+    status: Option<String>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -2494,7 +2564,7 @@ struct WindowOutcome {
 fn draw_instrument_window(
     ctx: &egui::Context,
     track: &mut crate::Track,
-    frame: &InstrumentWindowFrame,
+    frame: &InstrumentWindowFrame<'_>,
     window_placements: &mut WindowPlacements,
 ) -> WindowOutcome {
     let &InstrumentWindowFrame {
@@ -2509,6 +2579,7 @@ fn draw_instrument_window(
         ref dragging_wav_path,
         root_drag_released,
         root_global_cursor_pos,
+        heartbeat,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -2645,6 +2716,7 @@ fn draw_instrument_window(
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
+    let preset_host = InstrumentPresetHost::new(track_handle, heartbeat);
     let mut close_requested = false;
     // Only meaningful for the Drum Kit arm below; every other
     // plugin ignores both. `drumkit_drag_path` is `Some` only
@@ -2897,7 +2969,7 @@ fn draw_instrument_window(
                 });
             });
         if let Some(step) = undo_step {
-            param_undo.step(step, controls);
+            param_undo.step(step, controls, Some(&preset_host));
         }
         let values_before = ParamUndo::snapshot(controls);
         // Same nested theme scope as the effect editor, this
@@ -2923,6 +2995,7 @@ fn draw_instrument_window(
                                     ui,
                                     handle,
                                     track_handle,
+                                    &preset_host,
                                     test_note_held,
                                     sampler_waveform_cache,
                                     tempo_bpm,
@@ -2958,7 +3031,13 @@ fn draw_instrument_window(
                 }
             });
         });
+        if let Some(before) = preset_host.replaced.take() {
+            param_undo.record_state_before(before, ctx.input(|i| i.time));
+        }
         observe_param_edits(ctx, param_undo, &values_before, controls);
+        if let Some(status) = preset_host.status.take() {
+            outcome.status = Some(status);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }

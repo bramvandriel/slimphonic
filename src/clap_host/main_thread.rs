@@ -38,6 +38,9 @@ pub struct ClapMainThread {
     /// The automation indication last sent per param index; see
     /// `sync_automation_indications`.
     sent_indications: std::collections::HashMap<usize, AutomationIndication>,
+    /// The plugin's state as instantiated, kept for a preset bar's Init
+    /// (`remember_init_state`); `None` unless asked for.
+    init_state: Option<Vec<u8>>,
 }
 
 // `ClapGui` holds extension pointers, fixed at construction; see
@@ -82,6 +85,7 @@ impl ClapMainThread {
             last_latency_query: None,
             voice_info,
             sent_indications: std::collections::HashMap::new(),
+            init_state: None,
         }
     }
 
@@ -297,6 +301,19 @@ impl ClapMainThread {
     /// audio half with no stream).
     pub fn save_state(&mut self) -> Option<Vec<u8>> {
         self.core.save_state()
+    }
+
+    /// Keeps the plugin's current state as its Init state. Called right
+    /// after instantiation, before any saved state is loaded, so it is
+    /// the plugin's own start-up patch, whatever that holds beyond its
+    /// param defaults.
+    pub fn remember_init_state(&mut self) {
+        self.init_state = self.core.save_state();
+    }
+
+    /// What `remember_init_state` kept.
+    pub fn init_state(&self) -> Option<&[u8]> {
+        self.init_state.as_deref()
     }
 
     /// Restores a `save_state` blob, then re-reads every parameter into

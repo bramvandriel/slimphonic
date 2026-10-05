@@ -1,7 +1,18 @@
 //! The preset bar every bundled instrument panel with presets draws at
 //! its top (Init / Load / Save) and its two dialogs: one implementation,
 //! so a fix reaches every synth at once. Panels hand it a `PresetTarget`
-//! (plugin id and controls); the file format lives in `presets.rs`.
+//! (plugin id, controls and the editor window's `PresetHost`); the file
+//! format lives in `presets.rs`.
+//!
+//! A plugin whose presets carry its `clap.state` (`presets::preset_
+//! carries_state`) gets it saved beside the params, and on load the
+//! state goes in first and the params after, so the readable params win
+//! wherever a hand-edited file disagrees with its blob. A preset of such
+//! a plugin without a state starts from the Init state instead, so the
+//! result never depends on what was loaded before. Every state load runs
+//! through the plugin's main-thread half, never an audio lock, and the
+//! state it replaced goes to the window's undo (`PresetHost::state_
+//! replaced`), so one load stays one undo step.
 
 use std::path::{Path, PathBuf};
 
@@ -9,13 +20,43 @@ use eframe::egui;
 
 use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
 use super::widgets::dialog_popup_with;
+use crate::load_safety::LoadWarnings;
+use crate::param_undo::{load_state_as_user_edit, StateAccess};
 use crate::{effects, parameters, presets, settings};
 
 /// What the preset bar reads and writes: one plugin instance's id and
-/// controls.
+/// controls, and the editor window hosting it.
 pub(crate) struct PresetTarget<'a> {
     pub(crate) plugin_id: &'a str,
     pub(crate) controls: &'a [effects::EffectControl],
+    /// `None` outside an editor window (a layout probe): presets then
+    /// load and save their params only.
+    pub(crate) host: Option<&'a dyn PresetHost>,
+}
+
+/// The editor window's side of the preset bar: the plugin's `clap.state`
+/// through its main-thread half, and where the bar reports.
+pub(crate) trait PresetHost: StateAccess {
+    /// The plugin's state as instantiated (`ClapMainThread::remember_
+    /// init_state`), for Init.
+    fn init_state(&self) -> Option<Vec<u8>>;
+    /// A state load replaced `before`: the window's undo restores it.
+    fn state_replaced(&self, before: Vec<u8>);
+    /// A message for the status bar.
+    fn report(&self, message: String);
+}
+
+/// Loads `bytes` as the plugin's state, handing the state it replaces to
+/// the window's undo. `false` if the plugin rejected it.
+fn load_state(target: &PresetTarget<'_>, host: &dyn PresetHost, bytes: &[u8]) -> bool {
+    let before = host.save_state();
+    if !load_state_as_user_edit(host, bytes, target.controls) {
+        return false;
+    }
+    if let Some(before) = before {
+        host.state_replaced(before);
+    }
+    true
 }
 
 // Preset load/save: `plans/20260922.PresetManagement.md` (gitignored
@@ -72,9 +113,21 @@ struct SaveDraft {
 /// than applying the bundled `Init.<ext>` file, so it works identically
 /// even if that file were ever missing from a checkout; `Init.<ext>`'s
 /// own content is written to match these same defaults, but is no
-/// longer the mechanism this button uses.
-fn reset_to_init(controls: &[effects::EffectControl]) {
-    for control in controls {
+/// longer the mechanism this button uses. A plugin whose presets carry
+/// its state loads its Init state instead, which also resets what its
+/// params can't express.
+fn reset_to_init(target: &PresetTarget<'_>) {
+    if presets::preset_carries_state(target.plugin_id) {
+        if let Some(host) = target.host {
+            if let Some(init) = host.init_state() {
+                if load_state(target, host, &init) {
+                    return;
+                }
+                host.report("Init: the plugin rejected its own start-up state.".to_string());
+            }
+        }
+    }
+    for control in target.controls {
         parameters::apply_user_edit(control, control.default());
     }
 }
@@ -102,7 +155,7 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
             .on_hover_text("Reset every parameter to its default")
             .clicked()
         {
-            reset_to_init(target.controls);
+            reset_to_init(target);
         }
 
         let load_resp = ui.button("Load");
@@ -472,32 +525,76 @@ pub(crate) fn draw_load_popup(
     ui.memory_mut(|m| m.data.insert_temp(open_id, open));
 }
 
-/// Applies the preset at `path` to the synth's controls (plain atomic
-/// writes the audio thread picks up, nothing locked) and records it as
-/// `LastPreset`. `false` if the file couldn't be read as this plugin's
-/// preset.
+/// Applies the preset at `path` to the synth (its state through the
+/// plugin's main-thread half, then its params as plain atomic writes the
+/// audio thread picks up, nothing locked) and records it as `LastPreset`.
+/// `false` if the file couldn't be read as this plugin's preset; that,
+/// and a state the plugin can't take, is reported to the status bar.
 fn load_preset_file(
     ui: &egui::Ui,
     path: &Path,
     target: &PresetTarget<'_>,
     last_id: egui::Id,
 ) -> bool {
-    let Some(preset) = presets::load_preset(path, target.plugin_id) else {
-        return false;
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let preset = match presets::read_preset(path, target.plugin_id) {
+        Ok(preset) => preset,
+        Err(reason) => {
+            if let Some(host) = target.host {
+                host.report(format!("Couldn't load preset \"{name}\": {reason}."));
+            }
+            return false;
+        }
     };
+    let mut warnings = LoadWarnings::default();
+    apply_preset_state(target, &preset, &mut warnings);
     presets::apply_preset(&preset, target.controls);
+    if let (Some(host), Some(message)) = (
+        target.host,
+        warnings.into_status_message(&format!("Preset \"{name}\" loaded its parameters only")),
+    ) {
+        host.report(message);
+    }
     let last = LastPreset {
         source_dir: path.parent().map(|p| p.to_path_buf()),
-        name: path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default(),
+        name,
         author: preset.author,
         category: preset.category,
         comment: preset.comment,
     };
     ui.memory_mut(|m| m.data.insert_temp(last_id, last));
     true
+}
+
+/// The state half of a preset load, before its params: the preset's own
+/// state, or for a plugin whose presets carry one but this file has none
+/// (or an unusable one), the Init state. A problem goes to `warnings`.
+fn apply_preset_state(
+    target: &PresetTarget<'_>,
+    preset: &presets::PresetFile,
+    warnings: &mut LoadWarnings,
+) {
+    let Some(host) = target.host else {
+        return;
+    };
+    let state = preset.decoded_state().unwrap_or_else(|reason| {
+        warnings.push(reason);
+        None
+    });
+    if let Some(bytes) = state {
+        if load_state(target, host, &bytes) {
+            return;
+        }
+        warnings.push("the plugin rejected its state");
+    }
+    if presets::preset_carries_state(target.plugin_id) {
+        if let Some(init) = host.init_state() {
+            load_state(target, host, &init);
+        }
+    }
 }
 
 /// `Ok(None)`: the name is valid and nothing collides in `draft.target_
@@ -523,12 +620,11 @@ fn validate_and_check_save(draft: &SaveDraft, plugin_id: &str) -> Result<Option<
 /// path if a collision was already found and confirmed (so an
 /// overwrite lands on the real, possibly differently-cased, existing
 /// file rather than creating a second one beside it), else `draft.
-/// target_dir` joined with the typed name.
-fn perform_save(
-    draft: &SaveDraft,
-    plugin_id: &str,
-    controls: &[effects::EffectControl],
-) -> Result<(), String> {
+/// target_dir` joined with the typed name. A plugin whose presets carry
+/// its state has it read through its main-thread half; failing that, the
+/// save fails rather than writing an incomplete preset.
+fn perform_save(draft: &SaveDraft, target: &PresetTarget<'_>) -> Result<(), String> {
+    let plugin_id = target.plugin_id;
     let path = match &draft.confirm_overwrite {
         Some(existing) => existing.clone(),
         None => draft.target_dir.join(format!(
@@ -537,13 +633,25 @@ fn perform_save(
             presets::preset_extension(plugin_id)
         )),
     };
-    let preset = presets::PresetFile::new(
+    let state = if presets::preset_carries_state(plugin_id) {
+        let host = target
+            .host
+            .ok_or("This window can't read the plugin's state.")?;
+        let bytes = host
+            .save_state()
+            .ok_or("Couldn't read the plugin's state.")?;
+        Some(presets::encode_state(&bytes))
+    } else {
+        None
+    };
+    let mut preset = presets::PresetFile::new(
         plugin_id.to_string(),
         draft.author.trim().to_string(),
         draft.category.clone(),
         draft.comment.trim().to_string(),
-        presets::capture_params(controls),
+        presets::capture_params(target.controls),
     );
+    preset.state = state;
     presets::save_preset(&path, &preset)
 }
 
@@ -645,7 +753,7 @@ fn draw_save_popup(
     });
 
     if do_save {
-        match perform_save(&draft, plugin_id, target.controls) {
+        match perform_save(&draft, target) {
             Ok(()) => {
                 let _ = settings::save_default_preset_author(&draft.author);
                 let last = LastPreset {
@@ -698,4 +806,213 @@ pub(crate) fn shows_preset_bar(texts: &[String]) -> bool {
     ["Init", "Load", "Save"]
         .iter()
         .all(|label| texts.iter().any(|t| t == label))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effects::find_control;
+    use crate::param_undo::{GestureInput, ParamUndo};
+    use crate::ui::effects_ui::InstrumentPresetHost;
+    use crate::ui::panel_probe::probe_frame;
+    use std::sync::Arc;
+
+    type Loaded = (
+        crate::SlimphonicApp,
+        Arc<crate::ClapInstrumentHandle>,
+        Arc<crate::audio::TrackHandle>,
+    );
+
+    /// An app with one track playing `plugin_id`, its handle and engine
+    /// track.
+    fn track_with(plugin_path: &str, plugin_id: &str) -> Loaded {
+        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(Path::new(plugin_path), plugin_id, "Probe");
+        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let handle = handle.clone();
+        let track = app.tracks[idx].track.clone();
+        (app, handle, track)
+    }
+
+    fn luthier() -> Loaded {
+        track_with(crate::BUNDLED_LUTHIER_PATH, crate::BUNDLED_LUTHIER_ID)
+    }
+
+    /// How many Key/Vel sliders the Luthier's state has detached.
+    fn detached(state: &[u8]) -> usize {
+        let json: serde_json::Value = serde_json::from_slice(state).expect("Luthier state is JSON");
+        json["detached"].as_array().expect("a detached list").len()
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_preset_ui_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn load(path: &Path, target: &PresetTarget<'_>) -> bool {
+        probe_frame(|ui| load_preset_file(ui, path, target, egui::Id::new("last")))
+    }
+
+    /// A Luthier slider detached from its macro lives only in the plugin's
+    /// state, not in its param values: the preset carries that state,
+    /// Init clears it, a load brings it back as one undo step, and undo
+    /// and redo restore it either way.
+    #[test]
+    fn a_luthier_preset_round_trips_its_state_and_undo_restores_it() {
+        let (_app, handle, track) = luthier();
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: &handle.plugin_id,
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let controls = target.controls;
+        let slider = find_control(controls, "Protrusion key").expect("a Key/Vel slider");
+        assert_eq!(detached(&host.save_state().unwrap()), 0, "fresh instance");
+        parameters::apply_user_edit(slider, -0.77);
+        assert_eq!(
+            detached(&host.save_state().unwrap()),
+            1,
+            "dragging detaches"
+        );
+
+        let dir = temp_dir("luthier");
+        let draft = SaveDraft {
+            target_dir: dir.clone(),
+            name: "Detached".to_string(),
+            ..Default::default()
+        };
+        perform_save(&draft, &target).expect("saves");
+        let path = dir.join(format!(
+            "Detached.{}",
+            presets::preset_extension(&handle.plugin_id)
+        ));
+        let preset = presets::read_preset(&path, &handle.plugin_id).unwrap();
+        let state = preset
+            .decoded_state()
+            .unwrap()
+            .expect("the state rides along");
+        assert_eq!(detached(&state), 1);
+        assert_eq!(preset.params.get("Protrusion key"), Some(&-0.77));
+
+        reset_to_init(&target);
+        assert_eq!(slider.value.get(), slider.default(), "Init resets it");
+        assert_eq!(
+            detached(&host.save_state().unwrap()),
+            0,
+            "and reattaches it"
+        );
+        assert!(
+            host.replaced.take().is_some(),
+            "Init hands its undo state over"
+        );
+
+        let mut undo = ParamUndo::default();
+        undo.bind(controls);
+        let before = ParamUndo::snapshot(controls);
+        assert!(load(&path, &target));
+        undo.record_state_before(host.replaced.take().expect("undo state"), 0.0);
+        undo.observe(&before, controls, GestureInput::default());
+        assert_eq!(slider.value.get(), -0.77);
+        assert_eq!(detached(&host.save_state().unwrap()), 1, "loaded detached");
+        assert!(host.status.take().is_none(), "nothing to report");
+
+        assert!(undo.undo(controls, Some(&host)));
+        assert_eq!(slider.value.get(), slider.default());
+        assert_eq!(detached(&host.save_state().unwrap()), 0, "undo reattaches");
+        assert!(!undo.can_undo(), "the load was one step");
+        assert!(undo.redo(controls, Some(&host)));
+        assert_eq!(slider.value.get(), -0.77);
+        assert_eq!(detached(&host.save_state().unwrap()), 1, "redo detaches");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A preset file the user (or a bug) broke: its params still load,
+    /// the state starts from Init, and the status bar says why.
+    #[test]
+    fn a_corrupt_or_rejected_state_loads_the_params_and_is_reported() {
+        let (_app, handle, track) = luthier();
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: &handle.plugin_id,
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let slider = find_control(target.controls, "Protrusion key").unwrap();
+        let dir = temp_dir("corrupt");
+        let ext = presets::preset_extension(&handle.plugin_id);
+        let rejected = presets::encode_state(b"not a Luthier state");
+        for (state, expect) in [("%%%", "base64"), (rejected.as_str(), "rejected")] {
+            parameters::apply_user_edit(slider, 0.9);
+            let mut preset = presets::PresetFile::new(
+                handle.plugin_id.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                [("Protrusion key".to_string(), -0.5)].into_iter().collect(),
+            );
+            preset.state = Some(state.to_string());
+            let path = dir.join(format!("Broken.{ext}"));
+            presets::save_preset(&path, &preset).unwrap();
+            assert!(load(&path, &target), "the params still load");
+            assert_eq!(slider.value.get(), -0.5);
+            let status = host.status.take().expect("reported");
+            assert!(
+                status.contains("parameters only") && status.contains(expect),
+                "{status}"
+            );
+        }
+        std::fs::write(dir.join(format!("Garbage.{ext}")), "not json").unwrap();
+        assert!(!load(&dir.join(format!("Garbage.{ext}")), &target));
+        let status = host.status.take().expect("reported");
+        assert!(status.contains("Couldn't load preset"), "{status}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A Triadic preset has no state and needs none: its params load and
+    /// no state is touched.
+    #[test]
+    fn a_triadic_preset_without_state_loads_its_params_only() {
+        let (_app, handle, track) = track_with(
+            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+        );
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: &handle.plugin_id,
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let control = &handle.controls[0];
+        let value = control.min() + 0.3 * (control.max() - control.min());
+        let preset = presets::PresetFile::new(
+            handle.plugin_id.clone(),
+            String::new(),
+            String::new(),
+            String::new(),
+            [(control.name.clone(), value)].into_iter().collect(),
+        );
+        let dir = temp_dir("triadic");
+        let path = dir.join(format!(
+            "Plain.{}",
+            presets::preset_extension(&handle.plugin_id)
+        ));
+        presets::save_preset(&path, &preset).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("state"));
+        assert!(load(&path, &target));
+        assert_eq!(control.value.get(), value);
+        assert!(host.replaced.take().is_none(), "no state loaded");
+        assert!(host.status.take().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
