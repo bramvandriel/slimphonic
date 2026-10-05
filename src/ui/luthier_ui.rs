@@ -1,12 +1,17 @@
-//! Slim Luthier's dedicated panel (plan `20260925.Luthier.md` section 13;
-//! the canvas is phase 6, so positions and distances are Workshop knobs
-//! until then). TriadicSynth's vocabulary (`titled_pane`,
-//! label-over-knob columns, pills) in a warm variant — walnut pane fill,
-//! brass accent, cream text — applied as a `visuals_mut` override around
-//! just this panel.
+//! Slim Luthier's dedicated panel (plan `20260925.Luthier.md` sections
+//! 13 and 29). TriadicSynth's vocabulary (`titled_pane`, label-over-knob
+//! columns, pills) in a warm variant — walnut pane fill, brass accent,
+//! cream text — applied as a `visuals_mut` override around just this
+//! panel. Laid out wide (the 960 pt tall screens): the Top view on the
+//! left, String | Play over Inspector | Global on the right.
 //!
 //! - Top strip: the Eco / High tier pills, the **Workshop** toggle, and
 //!   the voices / CPU budget readout with its bar.
+//! - "Top view" (`canvas`, `top_view`, `ruler`): where things are. The
+//!   palette row (+ Rattle, + Mic 2, 1 mic / 2 mics), the canvas (the
+//!   cabinet, its strings, rattles and mics, every one draggable), the
+//!   info line under it and the string ruler (the exciter's position
+//!   along the selected string).
 //! - "String": the excited-string selector (1-3, with - / +), then the
 //!   selected string's Step and Fine (TriadicSynth's tuning pair, shared)
 //!   over its Damping, Brightness, Stiffness.
@@ -15,39 +20,38 @@
 //!   a pick's or finger's Stroke); then the exciter's own pair, Dynamics,
 //!   Release and Mechanics. A bow shows Vib rate / Vib depth
 //!   in place of Dynamics / Release (plan 13).
-//! - "Sympathetic strings (resonance)" (Bram #11): how many (0-4, each
-//!   adding the next interval over the Root: octave, fifth, fourth, major
-//!   third), what they tune to (Root / Played) and one Resonance knob
-//!   coupling them all.
-//! - "Global": Root, Age, Output.
-//! - "Cabinet" (plan 13): the Shape (Upright / Rounded / Violin) and hole
-//!   count pills, Size, Thickness, Hole size and Strain, and the Material
-//!   pad (Spruce / Cedar / Maple / Mahogany, bilinear: voicing).
-//! - "Rattles": the rattle selector (1-8, with - / +) and the strikes a
-//!   second, then the selected rattle's Weight, Gap, Stiffness and Tone.
+//! - "Inspector": whatever the canvas selected, its kind tabs (Cabinet /
+//!   Rattles / Mics / Sym) on its heading's line. The Cabinet: Shape and
+//!   hole count pills, Size, Thickness, Hole size, Strain and the Material
+//!   pad (Spruce / Cedar / Maple / Mahogany, bilinear: voicing). A rattle:
+//!   its selector and strikes a second, Weight, Gap, Stiffness, Tone. A
+//!   mic: which one, one or two, its pattern, Level and Distance. A
+//!   sympathetic string: what it is, in words.
+//! - "Global": how many sympathetic strings (0-4, each adding the next
+//!   interval over the Root: octave, fifth, fourth, major third) and what
+//!   they tune to (Root / Played), Root, Resonance, Age, Output.
 //! - A small counters row under the panes: the engine's guards.
 //!
 //! **Workshop** (off by default, UI state only — a preset never depends
-//! on it) opens the tier-3 rows in every pane at once: key follow; positions with their *Fix.
-//! Pos* pins, the hammer's felt and bounce, Bow grip, the termination's
-//! values and the buzz gap, the damper's own values, vibrato shaping; the
-//! sympathetic strings one by one (a selector, greyed past the count, a
-//! dot on a string whose ratio was overridden — double-click it to hand
-//! it back to the count — its ratio pills, octave, typed `p/q`, Damping,
-//! Brightness, Coupling and distance) and Pure-Tempered; Key spread,
-//! Voice mode and the bend range; the cabinet's Bridge mobility,
-//! Auto-stretch and the background strings (Off / Near / Wide, amount,
-//! their own values); a rattle's Edginess and place (x, y, knobs until
-//! the phase-6 canvas); and the Key/Vel
+//! on it) opens the tier-3 rows in every pane at once: key follow; the
+//! hammer's felt and bounce, Bow grip, the termination's values and the
+//! buzz gap, the damper's own values, vibrato shaping; on the ruler the
+//! damper, the *Fix. Pos* pins and the positions' Key/Vel pairs; Voice
+//! mode, the bend range and Pure-Tempered; the cabinet's Bridge mobility,
+//! Key spread, Auto-stretch and the background strings (Off / Near /
+//! Wide, amount, their own values); a rattle's Edginess; a mic's Angle
+//! and Aim; a sympathetic string's ratio pills, octave, typed `p/q`,
+//! Damping, Brightness and Coupling (its selector's dot marks a ratio
+//! set here, a double-click hands it back to the count); and the Key/Vel
 //! mini-slider pair under every knob that has one. A slider follows its
 //! macro (Dynamics / Key follow) until touched; a detached one shows a
 //! dot, and a double-click hands it back to the macro.
 //!
-//! With Workshop off no pane shows more than 9 knobs or 3 pill rows (the
-//! plan's intuitiveness rule, test 34). Every pane is described as data
-//! (`Pane`), which both the drawing and that test walk. Controls are found
-//! by name, the plugin's `clap.params` names; a knob of "the selected
-//! string" names its param through [`Name`].
+//! With Workshop off no pane (no inspector kind) shows more than 9 knobs
+//! or 3 pill rows (the plan's intuitiveness rule, test 34). Every pane is
+//! described as data (`Pane`), which both the drawing and that test walk.
+//! Controls are found by name, the plugin's `clap.params` names; a knob
+//! of "the selected string" names its param through [`Name`].
 
 use eframe::egui;
 
@@ -65,6 +69,7 @@ use super::widgets::{
     step_fine_width, titled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT, PILL_SPACING,
     STEP_FORMAT,
 };
+use super::widgets::{pane_heading, styled_pane};
 use crate::effects;
 use crate::plugin_readouts::LuthierReadout;
 use physmod_core::params::{self as lp, kv};
@@ -106,6 +111,7 @@ struct Selection {
     string: usize,
     sym: usize,
     rattle: usize,
+    mic: usize,
     /// The canvas's selection: what the inspector shows.
     inspected: canvas::Inspected,
 }
@@ -121,6 +127,8 @@ enum Name {
     Sym(&'static str),
     /// A param of the selected rattle, "Rattle {n} {suffix}".
     Rattle(&'static str),
+    /// A param of the selected mic, "Mic {n} {suffix}".
+    Mic(&'static str),
 }
 
 impl Name {
@@ -131,13 +139,14 @@ impl Name {
             Name::Excited(_, suffix) => format!("String {} {suffix}", sel.string + 1),
             Name::Sym(suffix) => format!("Sym {} {suffix}", sel.sym + 1),
             Name::Rattle(suffix) => format!("Rattle {} {suffix}", sel.rattle + 1),
+            Name::Mic(suffix) => format!("Mic {} {suffix}", sel.mic + 1),
         }
     }
 
     /// Whether the name follows a selector (it greys out with its pane
     /// when the selected string or rattle isn't placed).
     fn per_selection(self) -> bool {
-        matches!(self, Name::Sym(_) | Name::Rattle(_))
+        matches!(self, Name::Sym(_) | Name::Rattle(_) | Name::Mic(_))
     }
 }
 
@@ -416,7 +425,6 @@ const VIB_MOD: Knob = small("Vib mod wheel", "Mod wheel", percent_of_control, No
 const VIB_ERROR: Knob = small("Vib error", "Vib error", percent_of_control, None);
 const SYM_P: Knob = sym_knob("p", "p", |_| KnobFormat::Steps { suffix: "" });
 const SYM_Q: Knob = sym_knob("q", "q", |_| KnobFormat::Steps { suffix: "" });
-const SYM_PLACE: Knob = sym_knob("place", "Place", percent_of_control);
 const KEY_SPREAD: Knob = small("Key spread", "Key spread", |_| raw(1, " cm"), None);
 const BG_DAMPING: Knob = small(
     "Background damping",
@@ -472,14 +480,51 @@ const RATTLE_EDGINESS: Knob = Knob {
     size: KnobSize::M,
     ..rattle_knob("edginess", "Edginess", |_| raw(2, ""))
 };
-const RATTLE_X: Knob = Knob {
+
+// The mics (plan 9, 29): where they stand is the canvas's; Distance
+// doubles it for typed entry and automation.
+const fn mic_knob(
+    suffix: &'static str,
+    label: &'static str,
+    format: fn(&effects::EffectControl) -> KnobFormat,
+) -> Knob {
+    named(Name::Mic(suffix), label, format, None)
+}
+const MIC_LEVEL: Knob = mic_knob("level", "Level", |_| raw(1, " dB"));
+const MIC_DISTANCE: Knob = mic_knob("distance", "Distance", |_| KnobFormat::Mapped {
+    show: distance_show,
+    number: distance_number,
+    from_number: identity,
+});
+const MIC_ANGLE: Knob = Knob {
     size: KnobSize::M,
-    ..rattle_knob("x", "Across", percent_of_control)
+    centered: true,
+    ..mic_knob("angle", "Angle", |_| raw(0, "°"))
 };
-const RATTLE_Y: Knob = Knob {
+const MIC_AIM: Knob = Knob {
     size: KnobSize::M,
-    ..rattle_knob("y", "Along", percent_of_control)
+    centered: true,
+    ..mic_knob("aim", "Aim", |_| raw(0, "°"))
 };
+
+thread_local! {
+    /// The Size the Distance knob reads its metres with: set from the
+    /// panel's Size control each frame (a knob's text has no other way to
+    /// see a second param).
+    static SHOWN_SIZE_M: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The Distance knob's text: its zone and how far ("inside 40 %",
+/// "15 cm", "1.8 m"; `canvas::describe_distance`).
+fn distance_show(travel: f32) -> String {
+    let size = SHOWN_SIZE_M.with(|s| s.get());
+    physmod_core::canvas::describe_distance(travel as f64, Some(size))
+}
+
+/// Typed entry edits the travel itself (0..1).
+fn distance_number(travel: f32) -> String {
+    format!("{travel:.3}")
+}
 
 /// The exciters, in the plugin's *Exciter* order.
 const EXCITERS: usize = 4;
@@ -513,6 +558,8 @@ enum Selector {
     /// The rattles in play: a flag per slot ("Rattle n on"), so one in
     /// the middle comes off without renumbering the rest.
     Rattle,
+    /// The mics: the count is *Mics* (1 or 2).
+    Mic,
 }
 
 impl Selector {
@@ -521,6 +568,7 @@ impl Selector {
             Selector::Excited => MAX_EXCITED,
             Selector::Sympathetic => MAX_SYMPATHETIC,
             Selector::Rattle => MAX_RATTLES,
+            Selector::Mic => lp::MAX_MICS,
         }
     }
 
@@ -530,6 +578,7 @@ impl Selector {
             Selector::Excited => Some("Strings"),
             Selector::Sympathetic => Some("Sympathetic strings"),
             Selector::Rattle => None,
+            Selector::Mic => Some("Mics"),
         }
     }
 
@@ -546,6 +595,7 @@ impl Selector {
         let v = value.round().max(0.0) as usize;
         match self {
             Selector::Excited => (v + 1).min(MAX_EXCITED),
+            Selector::Mic => (v + 1).min(lp::MAX_MICS),
             Selector::Sympathetic => v.min(MAX_SYMPATHETIC),
             Selector::Rattle => v.min(MAX_RATTLES),
         }
@@ -553,14 +603,14 @@ impl Selector {
 
     fn value_for(self, count: usize) -> f32 {
         match self {
-            Selector::Excited => count.saturating_sub(1) as f32,
+            Selector::Excited | Selector::Mic => count.saturating_sub(1) as f32,
             Selector::Sympathetic | Selector::Rattle => count as f32,
         }
     }
 
     fn fewest(self) -> usize {
         match self {
-            Selector::Excited => 1,
+            Selector::Excited | Selector::Mic => 1,
             Selector::Sympathetic | Selector::Rattle => 0,
         }
     }
@@ -568,13 +618,14 @@ impl Selector {
     /// Whether the row ends in "-" / "+": the sympathetic count has its own
     /// pills in the pane (Bram #11), so its Workshop selector only picks.
     fn has_add_remove(self) -> bool {
-        self != Selector::Sympathetic
+        !matches!(self, Selector::Sympathetic | Selector::Mic)
     }
 
     /// What the "-" / "+" pills' hovers call one of them.
     fn noun(self) -> &'static str {
         match self {
             Selector::Rattle => "rattle",
+            Selector::Mic => "mic",
             _ => "string",
         }
     }
@@ -591,18 +642,26 @@ enum Pills {
     EcoHint(&'static str),
     /// The rattles' strikes a second (plan 7's readout).
     Impacts,
+    /// The selected sympathetic string, in words (`sym_readout`).
+    SymReadout,
+    /// A small hint line.
+    Hint(&'static str),
 }
 
 /// A pill row, per exciter (`None`: left empty for that exciter, its
 /// height still reserved); a `workshop` row shows only with Workshop on.
 struct PillRow {
     workshop: bool,
+    /// Shown with Workshop off only (a readout the Workshop's own rows
+    /// replace).
+    basic_only: bool,
     per_exciter: [Option<&'static [Pills]>; EXCITERS],
 }
 
 const fn pills(p: &'static [Pills]) -> PillRow {
     PillRow {
         workshop: false,
+        basic_only: false,
         per_exciter: [Some(p); EXCITERS],
     }
 }
@@ -670,6 +729,7 @@ const PLAY_PANE: Pane = Pane {
         pills(TERMINATION_PILLS),
         PillRow {
             workshop: false,
+            basic_only: false,
             per_exciter: [
                 Some(STROKE_ROW),
                 Some(STROKE_ROW),
@@ -765,60 +825,62 @@ const PLAY_PANE: Pane = Pane {
     greyed_unless: None,
 };
 
-const JUST_RATIO_LABELS: &[&str] = &[
-    "1/1", "16/15", "9/8", "6/5", "5/4", "4/3", "45/32", "3/2", "8/5", "5/3", "9/5", "15/8",
-];
 // The count fixes each string's ratio (the plugin's per-slot defaults:
 // octave, fifth, fourth, major third); the Workshop overrides one.
-const SYM_COUNT_TUNED: &[Pills] = &[
-    Pills::Choice(
-        Name::Fixed("Sympathetic strings"),
-        &["0", "1", "2", "3", "4"],
-    ),
-    Pills::Choice(Name::Fixed("Tuned to"), &["Root", "Played"]),
-];
+const SYM_COUNT: &[Pills] = &[Pills::Choice(
+    Name::Fixed("Sympathetic strings"),
+    lp::SYMPATHETIC_COUNT_LABELS,
+)];
+const TUNED_TO: &[Pills] = &[Pills::Choice(Name::Fixed("Tuned to"), lp::TUNED_TO_LABELS)];
+const SYM_SELECTOR: &[Pills] = &[Pills::Selector(Selector::Sympathetic)];
 const SYM_SELECTOR_OCTAVE: &[Pills] = &[
     Pills::Selector(Selector::Sympathetic),
-    Pills::Choice(Name::Sym("octave"), &["x1/2", "x1", "x2", "x4"]),
+    Pills::Choice(Name::Sym("octave"), lp::OCTAVE_LABELS),
 ];
-const SYM_RATIO: &[Pills] = &[Pills::Choice(Name::Sym("ratio"), JUST_RATIO_LABELS)];
+const SYM_RATIO: &[Pills] = &[Pills::Choice(Name::Sym("ratio"), lp::JUST_RATIO_LABELS)];
+const SYM_READOUT: &[Pills] = &[Pills::SymReadout];
+const SYM_HINT: &[Pills] = &[Pills::Hint(
+    "The Workshop retunes or damps it; nearer the bridge couples more",
+)];
 
 const fn workshop_pills(p: &'static [Pills]) -> PillRow {
     PillRow {
         workshop: true,
+        basic_only: false,
         per_exciter: [Some(p); EXCITERS],
     }
 }
 
-const SYMPATHETIC_PANE: Pane = Pane {
-    title: "Sympathetic strings (resonance)",
+const fn basic_pills(p: &'static [Pills]) -> PillRow {
+    PillRow {
+        basic_only: true,
+        ..pills(p)
+    }
+}
+
+/// The inspector's sympathetic string (plan 29): with Workshop off what
+/// it is, in words; the Workshop retunes and damps it. Where it sits is
+/// the canvas's.
+const SYM_PANE: Pane = Pane {
+    title: "Sym",
     pills: &[
-        pills(SYM_COUNT_TUNED),
+        basic_pills(SYM_SELECTOR),
+        basic_pills(SYM_READOUT),
+        basic_pills(SYM_HINT),
         workshop_pills(SYM_SELECTOR_OCTAVE),
         workshop_pills(SYM_RATIO),
     ],
-    rows: &[
-        KnobRow {
-            tuning: false,
-            workshop: false,
-            slots: &[every(&SYM_RESONANCE)],
-        },
-        KnobRow {
-            tuning: false,
-            workshop: true,
-            slots: &[
-                every(&SYM_DAMPING),
-                every(&SYM_BRIGHTNESS),
-                every(&SYM_COUPLING),
-                every(&SYM_PLACE),
-                every(&SYM_P),
-                every(&SYM_Q),
-                // Not the selected string's: it tunes every sympathetic
-                // and background string, so it stays live at count 0.
-                every(&PURE_TEMPERED),
-            ],
-        },
-    ],
+    rows: &[KnobRow {
+        tuning: false,
+        workshop: true,
+        slots: &[
+            every(&SYM_DAMPING),
+            every(&SYM_BRIGHTNESS),
+            every(&SYM_COUPLING),
+            every(&SYM_P),
+            every(&SYM_Q),
+        ],
+    }],
     greyed_unless: Some(Selector::Sympathetic),
 };
 
@@ -829,19 +891,33 @@ const GLOBAL_WORKSHOP_PILLS: &[Pills] = &[
     Pills::Choice(Name::Fixed("Bend range"), &["2", "7", "12"]),
 ];
 
+/// Global, with the sympathetic strings' count, tuning and resonance
+/// (plan 29: the Sympathetic pane merged in; each string's own values
+/// are the inspector's).
 const GLOBAL_PANE: Pane = Pane {
     title: "Global",
-    pills: &[workshop_pills(GLOBAL_WORKSHOP_PILLS)],
+    pills: &[
+        pills(SYM_COUNT),
+        pills(TUNED_TO),
+        workshop_pills(GLOBAL_WORKSHOP_PILLS),
+    ],
     rows: &[
         KnobRow {
             tuning: false,
             workshop: false,
-            slots: &[every(&ROOT), every(&AGE), every(&OUTPUT)],
+            slots: &[
+                every(&ROOT),
+                every(&SYM_RESONANCE),
+                every(&AGE),
+                every(&OUTPUT),
+            ],
         },
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[every(&KEY_SPREAD)],
+            // Not the selected string's: it tunes every sympathetic and
+            // background string.
+            slots: &[every(&PURE_TEMPERED)],
         },
     ],
     greyed_unless: None,
@@ -884,6 +960,8 @@ const CABINET_PANE: Pane = Pane {
             workshop: true,
             slots: &[
                 every(&BRIDGE_MOBILITY),
+                // A cabinet param drawn on the bridge (plan 29).
+                every(&KEY_SPREAD),
                 every(&BG_AMOUNT),
                 every(&BG_DAMPING),
                 every(&BG_BRIGHTNESS),
@@ -914,24 +992,51 @@ const RATTLE_PANE: Pane = Pane {
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[every(&RATTLE_EDGINESS), every(&RATTLE_X), every(&RATTLE_Y)],
+            slots: &[every(&RATTLE_EDGINESS)],
         },
     ],
     greyed_unless: Some(Selector::Rattle),
 };
 
-/// The panes, in three rows. Two rows of three would be 1203 px wide
-/// with Workshop on (the Sympathetic and Cabinet panes' Workshop rows are
-/// the widest); three keep it at ~760 px, at ~1030 px tall, which the
-/// phase-6 canvas layout must bring down (plan 25 item 10).
-const PANE_ROWS: [&[&Pane]; 3] = [
-    &[&STRING_PANE, &PLAY_PANE],
-    &[&SYMPATHETIC_PANE, &GLOBAL_PANE],
-    &[&CABINET_PANE, &RATTLE_PANE],
+const MIC_PILLS: &[Pills] = &[
+    Pills::Selector(Selector::Mic),
+    Pills::Choice(Name::Fixed("Mics"), lp::MICS_LABELS),
 ];
+const PATTERN_PILLS: &[Pills] = &[Pills::Choice(Name::Mic("pattern"), lp::PATTERN_LABELS)];
 
+/// The inspector's mic (plan 29): mono or a pair, its pattern, Level and
+/// Distance; the Workshop adds Angle and Aim (the canvas's handle and
+/// drag, as knobs).
+const MIC_PANE: Pane = Pane {
+    title: "Mics",
+    pills: &[pills(MIC_PILLS), pills(PATTERN_PILLS)],
+    rows: &[
+        KnobRow {
+            tuning: false,
+            workshop: false,
+            slots: &[every(&MIC_LEVEL), every(&MIC_DISTANCE)],
+        },
+        KnobRow {
+            tuning: false,
+            workshop: true,
+            slots: &[every(&MIC_ANGLE), every(&MIC_AIM)],
+        },
+    ],
+    greyed_unless: Some(Selector::Mic),
+};
+
+/// The right column's top row (String | Play); under it the inspector
+/// and Global.
+const TOP_ROW: [&Pane; 2] = [&STRING_PANE, &PLAY_PANE];
+/// The inspector's kinds, in its tabs' order.
+const INSPECTOR_KINDS: [&Pane; 4] = [&CABINET_PANE, &RATTLE_PANE, &MIC_PANE, &SYM_PANE];
+
+/// Every pane the panel can show (the inspector's kinds included).
 fn all_panes() -> impl Iterator<Item = &'static Pane> {
-    PANE_ROWS.iter().flat_map(|row| row.iter().copied())
+    TOP_ROW
+        .into_iter()
+        .chain([&GLOBAL_PANE])
+        .chain(INSPECTOR_KINDS)
 }
 
 /// The format a Luthier knob draws the param `name` with, from the pane
@@ -952,14 +1057,17 @@ pub(crate) fn knob_format_of(name: &str) -> Option<fn(&effects::EffectControl) -
                 for string in 0..MAX_EXCITED {
                     for sym in 0..MAX_SYMPATHETIC {
                         for rattle in 0..MAX_RATTLES {
-                            let sel = Selection {
-                                exciter: 0,
-                                string,
-                                sym,
-                                rattle,
-                                ..Selection::default()
-                            };
-                            formats.insert(knob.param.resolve(sel), knob.format);
+                            for mic in 0..lp::MAX_MICS {
+                                let sel = Selection {
+                                    exciter: 0,
+                                    string,
+                                    sym,
+                                    rattle,
+                                    mic,
+                                    ..Selection::default()
+                                };
+                                formats.insert(knob.param.resolve(sel), knob.format);
+                            }
                         }
                     }
                 }
@@ -1317,6 +1425,8 @@ fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
         Pills::Toggle(_, label) => pill_width(ui, &[label]),
         Pills::EcoHint(text) => text_width_in(ui, text, egui::TextStyle::Small),
         Pills::Impacts => text_width_in(ui, WIDEST_IMPACTS, egui::TextStyle::Small),
+        Pills::SymReadout => text_width_in(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small),
+        Pills::Hint(text) => text_width_in(ui, text, egui::TextStyle::Small),
         Pills::Selector(s) => {
             let n = s.most() as f32;
             let numbers = n * pill_width(ui, &SELECTOR_LABELS[..s.most()]);
@@ -1383,6 +1493,7 @@ fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selec
                             Selector::Excited => &mut selection.string,
                             Selector::Sympathetic => &mut selection.sym,
                             Selector::Rattle => &mut selection.rattle,
+                            Selector::Mic => &mut selection.mic,
                         };
                         selector_pills(ui, s, cx.controls, selected);
                     }
@@ -1390,6 +1501,17 @@ fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selec
                         let text = egui::RichText::new(impacts_line(cx.readout)).small();
                         let width = text_width_in(ui, WIDEST_IMPACTS, egui::TextStyle::Small);
                         fixed_label(ui, width, text).on_hover_text(IMPACTS_TIP);
+                    }
+                    Pills::SymReadout => {
+                        let line = sym_readout(cx.controls, cx.sel.sym);
+                        let text = egui::RichText::new(line).small();
+                        let width = text_width_in(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small);
+                        fixed_label(ui, width, text);
+                    }
+                    Pills::Hint(hint) => {
+                        let text = egui::RichText::new(hint).small().color(BRASS);
+                        let width = text_width_in(ui, hint, egui::TextStyle::Small);
+                        fixed_label(ui, width, text);
                     }
                 }
             }
@@ -1415,6 +1537,7 @@ fn selected_exists(
         Selector::Excited => sel.string,
         Selector::Sympathetic => sel.sym,
         Selector::Rattle => sel.rattle,
+        Selector::Mic => sel.mic,
     };
     selector.placed(controls, index)
 }
@@ -1434,7 +1557,11 @@ fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Se
             .greyed_unless
             .is_none_or(|s| selected_exists(s, cx.controls, cx.sel));
         let cx = Ctx { live, ..cx };
-        for row in pane.pills.iter().filter(|r| !r.workshop) {
+        let basic = pane
+            .pills
+            .iter()
+            .filter(|r| !r.workshop && !(r.basic_only && cx.workshop));
+        for row in basic {
             ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
                 pill_row(ui, row, cx, selection)
             });
@@ -1581,6 +1708,56 @@ fn key_vel_slider(
     if detached {
         painter.circle_filled(egui::pos2(rect.right() - KV_DOT_WIDTH * 0.5, y), 2.0, BRASS);
     }
+}
+
+/// The longest the sympathetic readout gets (its room is kept).
+const WIDEST_SYM_READOUT: &str = "Sym 4 · 45/32 x1/2 over the lowest note played: C#-1";
+
+/// The selected sympathetic string in words: its ratio (or typed p/q)
+/// and octave over what it tunes to, and the note that gives over the
+/// Root ("Sym 2 · 3/2 x1 over the Root: G3").
+fn sym_readout(controls: &[effects::EffectControl], slot: usize) -> String {
+    let get = |id: u32| canvas::value_of(controls, id);
+    let count = get(lp::SYMPATHETIC_COUNT).round().max(0.0) as usize;
+    if slot >= count {
+        return format!("No sympathetic string {}: Global sets how many", slot + 1);
+    }
+    let (p, q) = (
+        get(lp::sym_param(slot, lp::sym::P)).round(),
+        get(lp::sym_param(slot, lp::sym::Q)).round().max(1.0),
+    );
+    let index = get(lp::sym_param(slot, lp::sym::RATIO))
+        .round()
+        .clamp(0.0, 11.0) as usize;
+    let octave = get(lp::sym_param(slot, lp::sym::OCTAVE))
+        .round()
+        .clamp(0.0, 3.0) as usize;
+    let (ratio, label) = if p > 0.0 {
+        (p / q, format!("{p:.0}/{q:.0}"))
+    } else {
+        let (a, b) = lp::JUST_RATIOS[index];
+        (
+            a as f64 / b as f64,
+            lp::JUST_RATIO_LABELS[index].to_string(),
+        )
+    };
+    let factor = ratio * [0.5, 1.0, 2.0, 4.0][octave];
+    let played = get(lp::TUNED_TO) >= 0.5;
+    let over = if played {
+        "the lowest note played".to_string()
+    } else {
+        "the Root".to_string()
+    };
+    let head = format!(
+        "Sym {} · {label} {} over {over}",
+        slot + 1,
+        lp::OCTAVE_LABELS[octave]
+    );
+    if played {
+        return head;
+    }
+    let note = get(lp::ROOT) + 12.0 * factor.log2();
+    format!("{head}: {}", note_name(note.round() as f32))
 }
 
 /// The Rattles pane's readout: strikes a second, averaged over ~1 s.
@@ -1788,6 +1965,14 @@ fn draw_panel(
 ) -> egui::Vec2 {
     let shown = *workshop;
     selection.exciter = exciter_index(controls);
+    // The selectors follow the canvas's selection.
+    match selection.inspected {
+        canvas::Inspected::Rattle(s) => selection.rattle = s,
+        canvas::Inspected::Sym(s) => selection.sym = s,
+        canvas::Inspected::Mic(m) => selection.mic = m,
+        canvas::Inspected::Cabinet => {}
+    }
+    SHOWN_SIZE_M.with(|s| s.set(canvas::value_of(controls, lp::SIZE)));
     let sel = *selection;
     let cx = Ctx {
         controls,
@@ -1797,7 +1982,7 @@ fn draw_panel(
         salt,
         live: true,
     };
-    let heights = pane_heights(ui, cx);
+    let sizes = layout_sizes(ui, cx);
     ui.scope(|ui| {
         apply_warm_visuals(ui);
         ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
@@ -1811,35 +1996,26 @@ fn draw_panel(
             top_strip(ui, controls, readout, workshop);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    titled_pane(ui, CANVAS_TITLE, 0.0, None, |ui| {
-                        top_view::top_view(
-                            ui,
-                            controls,
-                            &mut selection.string,
-                            &mut selection.inspected,
-                            salt,
-                        );
-                        // The panes below follow a rattle or sympathetic
-                        // string picked on the canvas.
-                        match selection.inspected {
-                            canvas::Inspected::Rattle(s) => selection.rattle = s,
-                            canvas::Inspected::Sym(s) => selection.sym = s,
-                            _ => {}
-                        }
-                        ruler::ruler(ui, cx, canvas::CANVAS_SIZE.x);
+                    titled_pane(ui, CANVAS_TITLE, sizes.left, None, |ui| {
+                        top_view_contents(ui, cx, selection)
                     });
                 });
                 ui.vertical(|ui| {
-                    for (r, row) in PANE_ROWS.iter().enumerate() {
-                        let pane_height = heights[r];
-                        ui.horizontal(|ui| {
-                            for pane in row.iter() {
-                                titled_pane(ui, pane.title, pane_height, None, |ui| {
-                                    pane_contents(ui, pane, cx, selection)
-                                });
-                            }
+                    ui.horizontal(|ui| {
+                        for pane in TOP_ROW {
+                            titled_pane(ui, pane.title, sizes.top, None, |ui| {
+                                pane_contents(ui, pane, cx, selection)
+                            });
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let kind = inspector_kind(selection.inspected);
+                        let width = Some(sizes.inspector_width);
+                        inspector_pane(ui, kind, cx, selection, sizes.bottom, width);
+                        titled_pane(ui, GLOBAL_PANE.title, sizes.bottom, None, |ui| {
+                            pane_contents(ui, &GLOBAL_PANE, cx, selection)
                         });
-                    }
+                    });
                 });
             });
             let counters = egui::RichText::new(counters_line(readout)).small();
@@ -1853,74 +2029,244 @@ fn draw_panel(
     .inner
 }
 
+/// The Top view pane's content: the palette, the canvas, the info line
+/// and the string ruler.
+fn top_view_contents(ui: &mut egui::Ui, cx: Ctx<'_>, selection: &mut Selection) {
+    top_view::top_view(
+        ui,
+        cx.controls,
+        &mut selection.string,
+        &mut selection.inspected,
+        cx.salt,
+    );
+    ruler::ruler(ui, cx, canvas::CANVAS_SIZE.x);
+}
+
+/// The inspector's pane for what the canvas selected.
+fn inspector_kind(inspected: canvas::Inspected) -> &'static Pane {
+    match inspected {
+        canvas::Inspected::Cabinet => &CABINET_PANE,
+        canvas::Inspected::Rattle(_) => &RATTLE_PANE,
+        canvas::Inspected::Mic(_) => &MIC_PANE,
+        canvas::Inspected::Sym(_) => &SYM_PANE,
+    }
+}
+
+const INSPECTOR_TITLE: &str = "Inspector";
+
+/// The inspector (plan 29, Bitwig's): one pane showing whatever the
+/// canvas selected, its kind tabs on the heading's line (a click on one
+/// selects that kind's current object), `fixed_width` wide and at least
+/// `min_height` tall whatever the kind, so switching never resizes the
+/// panel.
+fn inspector_pane(
+    ui: &mut egui::Ui,
+    kind: &Pane,
+    cx: Ctx<'_>,
+    selection: &mut Selection,
+    min_height: f32,
+    fixed_width: Option<f32>,
+) -> egui::Rect {
+    let (rect, heading) = styled_pane(ui, min_height, fixed_width, |ui| {
+        ui.vertical(|ui| {
+            if fixed_width.is_some() {
+                ui.set_min_width(ui.available_width());
+            }
+            let heading = ui
+                .horizontal(|ui| {
+                    let heading = pane_heading(ui, INSPECTOR_TITLE);
+                    inspector_tabs(ui, cx.controls, selection);
+                    heading
+                })
+                .inner;
+            pane_contents(ui, kind, cx, selection);
+            // A selector moved the selection: the canvas follows.
+            selection.inspected = match selection.inspected {
+                canvas::Inspected::Rattle(_) => canvas::Inspected::Rattle(selection.rattle),
+                canvas::Inspected::Sym(_) => canvas::Inspected::Sym(selection.sym),
+                canvas::Inspected::Mic(_) => canvas::Inspected::Mic(selection.mic),
+                other => other,
+            };
+            heading
+        })
+        .inner
+    });
+    heading.finish_in_pane(ui, rect);
+    rect
+}
+
+/// The inspector's kind tabs, Cabinet / Rattles / Mics / Sym.
+fn inspector_tabs(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    selection: &mut Selection,
+) {
+    let labels: [&str; 4] = INSPECTOR_KINDS.map(|k| k.title);
+    let width = pill_width(ui, &labels);
+    ui.spacing_mut().item_spacing.x = PILL_SPACING;
+    for (i, label) in labels.iter().enumerate() {
+        let lit = std::ptr::eq(inspector_kind(selection.inspected), INSPECTOR_KINDS[i]);
+        if pill_button_sized(ui, label, lit, width).clicked() && !lit {
+            selection.inspected = match i {
+                0 => canvas::Inspected::Cabinet,
+                1 => {
+                    // The selected rattle if it plays, else the first that
+                    // does.
+                    let on = |s: usize| Selector::Rattle.placed(controls, s);
+                    let s = if on(selection.rattle) {
+                        selection.rattle
+                    } else {
+                        (0..MAX_RATTLES)
+                            .find(|&s| on(s))
+                            .unwrap_or(selection.rattle)
+                    };
+                    canvas::Inspected::Rattle(s)
+                }
+                2 => canvas::Inspected::Mic(selection.mic),
+                _ => canvas::Inspected::Sym(selection.sym),
+            };
+        }
+    }
+}
+
 /// The canvas pane's title (plan 29: the top view).
 const CANVAS_TITLE: &str = "Top view";
 
-/// What the pane heights depend on: Workshop, the selection, the
-/// counts (they grey panes and resize the selectors), the text size.
-type HeightsKey = (bool, usize, usize, usize, u32, u32, u32, u32);
+/// What the pane sizes depend on: Workshop, the selection, the counts
+/// (they grey panes and resize the selectors), the text size.
+type SizesKey = (bool, usize, usize, usize, usize, u32, u32, u32, u32, u32);
+
+/// The panel's pane sizes: the top row's height (String | Play), the
+/// bottom row's (inspector | Global), the inspector's width and the Top
+/// view's height.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sizes {
+    top: f32,
+    bottom: f32,
+    inspector_width: f32,
+    left: f32,
+}
 
 /// Every pane of a row gets the tallest one's height over every exciter
-/// (so it holds when the exciter changes; StyleGuide 5A). Measured in a
-/// throwaway `Context` with this `Ui`'s style, never in the live one: the
-/// old in-frame probe drew every pane once per exciter with the same ids,
-/// and egui flagged each reused knob and pill ("First/Second use of
-/// widget ID", Bram #12) at the probe's invisible spot below the panel.
-/// Cached in the live context's memory until its key changes.
-fn pane_heights(ui: &egui::Ui, cx: Ctx<'_>) -> [f32; PANE_ROWS.len()] {
+/// (so it holds when the exciter changes; StyleGuide 5A), the inspector
+/// the largest of its kinds' sizes (so it holds when the selection
+/// changes), and the two columns end level: the shorter one's last pane
+/// grows. Measured in a throwaway `Context` with this `Ui`'s style, never
+/// in the live one: an in-frame probe drew every pane once per exciter
+/// with the same ids, and egui flagged each reused knob and pill ("First/
+/// Second use of widget ID", Bram #12). The Top view is measured with
+/// default controls (its size never depends on their values). Cached in
+/// the live context's memory until its key changes.
+fn layout_sizes(ui: &egui::Ui, cx: Ctx<'_>) -> Sizes {
     let count = |name: &str| find(cx.controls, name).map_or(0, |c| c.value.get().to_bits());
-    let key: HeightsKey = (
+    let key: SizesKey = (
         cx.workshop,
         cx.sel.string,
         cx.sel.sym,
         cx.sel.rattle,
+        cx.sel.mic,
         count("Strings"),
         count("Sympathetic strings"),
+        count("Mics"),
         (0..MAX_RATTLES)
             .filter(|&i| Selector::Rattle.placed(cx.controls, i))
             .fold(0, |m, i| m | 1 << i),
         ui.text_style_height(&egui::TextStyle::Body).to_bits(),
     );
-    let id = egui::Id::new(("luthier_pane_heights", cx.salt));
-    if let Some((cached, heights)) = ui
+    let id = egui::Id::new(("luthier_pane_sizes", cx.salt));
+    if let Some((cached, sizes)) = ui
         .ctx()
-        .memory(|m| m.data.get_temp::<(HeightsKey, [f32; PANE_ROWS.len()])>(id))
+        .memory(|m| m.data.get_temp::<(SizesKey, Sizes)>(id))
     {
         if cached == key {
-            return heights;
+            return sizes;
         }
     }
-    let mut heights = [0.0f32; PANE_ROWS.len()];
+    let mut sizes = Sizes::default();
+    let fixture = probe_controls();
     probe_frame_styled(ui.style().clone(), |ui| {
         apply_warm_visuals(ui);
         ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
-        for (r, row) in PANE_ROWS.iter().enumerate() {
-            for pane in row.iter() {
-                for e in 0..EXCITERS {
-                    let probe = Ctx {
-                        readout: None,
-                        sel: Selection {
-                            exciter: e,
-                            ..cx.sel
-                        },
-                        ..cx
-                    };
-                    let mut scratch = cx.sel;
-                    // Each pass on its own spot, so it never overlaps
-                    // (or clashes with) the last one.
-                    ui.push_id((r, e), |ui| {
-                        let (rect, ()) = titled_pane(ui, pane.title, 0.0, None, |ui| {
-                            pane_contents(ui, pane, probe, &mut scratch)
-                        });
-                        heights[r] = heights[r].max(rect.height());
+        // Each pass on its own spot, so it never overlaps (or clashes
+        // with) the last one.
+        for (i, pane) in TOP_ROW.iter().enumerate() {
+            for e in 0..EXCITERS {
+                let probe = Ctx {
+                    readout: None,
+                    sel: Selection {
+                        exciter: e,
+                        ..cx.sel
+                    },
+                    ..cx
+                };
+                let mut scratch = cx.sel;
+                ui.push_id(("top", i, e), |ui| {
+                    let (rect, ()) = titled_pane(ui, pane.title, 0.0, None, |ui| {
+                        pane_contents(ui, pane, probe, &mut scratch)
                     });
-                }
+                    sizes.top = sizes.top.max(rect.height());
+                });
             }
         }
+        let probe = Ctx {
+            readout: None,
+            ..cx
+        };
+        for (i, kind) in INSPECTOR_KINDS.iter().enumerate() {
+            let mut scratch = cx.sel;
+            ui.push_id(("kind", i), |ui| {
+                let rect = inspector_pane(ui, kind, probe, &mut scratch, 0.0, None);
+                sizes.bottom = sizes.bottom.max(rect.height());
+                sizes.inspector_width = sizes.inspector_width.max(rect.width());
+            });
+        }
+        let mut scratch = cx.sel;
+        ui.push_id("global", |ui| {
+            let (rect, ()) = titled_pane(ui, GLOBAL_PANE.title, 0.0, None, |ui| {
+                pane_contents(ui, &GLOBAL_PANE, probe, &mut scratch)
+            });
+            sizes.bottom = sizes.bottom.max(rect.height());
+        });
+        let left = Ctx {
+            controls: &fixture,
+            readout: None,
+            ..cx
+        };
+        let mut scratch = Selection::default();
+        ui.push_id("left", |ui| {
+            let (rect, ()) = titled_pane(ui, CANVAS_TITLE, 0.0, None, |ui| {
+                top_view_contents(ui, left, &mut scratch)
+            });
+            sizes.left = rect.height();
+        });
     });
+    // The columns end level.
+    let right = sizes.top + ROW_GAP + sizes.bottom;
+    if sizes.left > right {
+        sizes.bottom += sizes.left - right;
+    } else {
+        sizes.left = right;
+    }
     ui.ctx()
-        .memory_mut(|m| m.data.insert_temp(id, (key, heights)));
-    heights
+        .memory_mut(|m| m.data.insert_temp(id, (key, sizes)));
+    sizes
+}
+
+/// A control for every Luthier param at its default: what the Top view is
+/// measured with (never the live controls: StyleGuide 14).
+fn probe_controls() -> Vec<effects::EffectControl> {
+    lp::PARAMS
+        .iter()
+        .map(|p| {
+            effects::EffectControl::new(
+                p.name.to_string(),
+                std::sync::Arc::new(crate::atomic_value::AtomicF32::new(p.default as f32)),
+                p.min as f32,
+                p.max as f32,
+                p.default as f32,
+            )
+        })
+        .collect()
 }
 
 fn workshop_id(salt: usize) -> egui::Id {
@@ -2000,12 +2346,15 @@ mod tests {
         (0..EXCITERS).flat_map(|exciter| {
             (0..MAX_EXCITED).flat_map(move |string| {
                 (0..MAX_SYMPATHETIC).flat_map(move |sym| {
-                    (0..MAX_RATTLES).map(move |rattle| Selection {
-                        exciter,
-                        string,
-                        sym,
-                        rattle,
-                        ..Selection::default()
+                    (0..MAX_RATTLES).flat_map(move |rattle| {
+                        (0..lp::MAX_MICS).map(move |mic| Selection {
+                            exciter,
+                            string,
+                            sym,
+                            rattle,
+                            mic,
+                            ..Selection::default()
+                        })
                     })
                 })
             })
@@ -2031,7 +2380,10 @@ mod tests {
                         match *pills {
                             Pills::Choice(n, _) | Pills::Toggle(n, _) => names.push(n.resolve(sel)),
                             Pills::Selector(s) => names.extend(s.count_param().map(String::from)),
-                            Pills::EcoHint(_) | Pills::Impacts => {}
+                            Pills::EcoHint(_)
+                            | Pills::Impacts
+                            | Pills::SymReadout
+                            | Pills::Hint(_) => {}
                         }
                     }
                 }
@@ -2058,6 +2410,8 @@ mod tests {
                 let (min, max, default) = match name.as_str() {
                     "Exciter" => (0.0, 3.0, 0.0),
                     "Strings" => (0.0, 2.0, 1.0),
+                    "Mics" => (0.0, 1.0, 1.0),
+                    "Root" => (24.0, 96.0, 48.0),
                     "Sympathetic strings" => (0.0, 4.0, 2.0),
                     "Rattle 1 on" | "Rattle 3 on" => (0.0, 1.0, 1.0),
                     n if n.starts_with("Rattle ") && n.ends_with(" on") => (0.0, 1.0, 0.0),
@@ -2167,6 +2521,74 @@ mod tests {
                 }
             }
         }
+        // The inspector's kinds over one and two mics, rattles in and out.
+        set("Exciter", 0.0);
+        set("Strings", 1.0);
+        set("Sympathetic strings", 2.0);
+        for workshop in [false, true] {
+            for inspected in [
+                canvas::Inspected::Cabinet,
+                canvas::Inspected::Rattle(2),
+                canvas::Inspected::Mic(1),
+                canvas::Inspected::Sym(1),
+            ] {
+                for mics in [0.0, 1.0] {
+                    for rattles in [0.0, 1.0] {
+                        set("Mics", mics);
+                        set("Rattle 2 on", rattles);
+                        set("Rattle 3 on", rattles);
+                        let ctx = egui::Context::default();
+                        ctx.options_mut(|o| o.warn_on_id_clash = true);
+                        ctx.memory_mut(|m| {
+                            m.data.insert_temp(workshop_id(3), workshop);
+                            m.data.insert_temp(
+                                selection_id(3),
+                                Selection {
+                                    inspected,
+                                    ..Selection::default()
+                                },
+                            );
+                        });
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(3_000.0, 3_000.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let mut panel = egui::Rect::NOTHING;
+                        let mut output = None;
+                        for _ in 0..2 {
+                            output = Some(ctx.run(input.clone(), |ctx| {
+                                egui::Area::new(egui::Id::new("luthier_test"))
+                                    .fixed_pos(egui::Pos2::ZERO)
+                                    .show(ctx, |ui| {
+                                        draw_luthier_panel(ui, &controls, None, 3, None);
+                                        panel = ui.min_rect();
+                                    });
+                            }));
+                        }
+                        let mut shapes = Vec::new();
+                        for clipped in output.unwrap().shapes {
+                            visit(&clipped.shape, &mut shapes);
+                        }
+                        let what = format!(
+                            "workshop {workshop}, {inspected:?}, mics {mics}, rattles {rattles}"
+                        );
+                        for (rect, text) in &shapes {
+                            if let Some(t) = text {
+                                assert!(!t.contains("use of"), "{what}: {t}");
+                            }
+                            assert!(
+                                panel.expand(1.0).contains_rect(*rect),
+                                "{what}: {rect:?} {text:?} outside the panel {panel:?}"
+                            );
+                        }
+                        states += 1;
+                    }
+                }
+            }
+        }
         println!("{states} states clean");
     }
 
@@ -2182,18 +2604,32 @@ mod tests {
             let wide = laid_out_size(&controls, 4000.0, None, workshop, sel);
             assert_eq!(narrow, wide, "the panel grew with its window");
             println!("panel, workshop {workshop}: {narrow:?}");
-            // Plan 29's budget: 1200 pt wide at most.
-            assert!(narrow.x > 300.0 && narrow.x <= 1200.0, "{narrow:?}");
-            assert!(narrow.y > 40.0 && narrow.y < 1100.0, "{narrow:?}");
+            assert_within_budget(narrow, workshop);
         }
         let off = laid_out_size(&controls, 900.0, None, false, sel);
         let on = laid_out_size(&controls, 900.0, None, true, sel);
         assert!(on.y > off.y + 40.0, "{off:?} -> {on:?}");
     }
 
-    /// Picking another exciter or another selected string swaps knobs and
-    /// pills but never the panel's size (the window is sized per Workshop
-    /// state only).
+    /// Plan 29's budgets: the panel at most 1000 x 560 pt with Workshop
+    /// off and 1200 x 800 with it on (the 960 pt tall screens, less the
+    /// desktop's bar, the title bar and the wrapper's bar).
+    fn assert_within_budget(size: egui::Vec2, workshop: bool) {
+        let budget = if workshop {
+            egui::vec2(1_200.0, 800.0)
+        } else {
+            egui::vec2(1_000.0, 560.0)
+        };
+        assert!(size.x > 300.0 && size.y > 40.0, "{size:?}");
+        assert!(
+            size.x <= budget.x && size.y <= budget.y,
+            "workshop {workshop}: {size:?} over {budget:?}"
+        );
+    }
+
+    /// Picking another exciter, another selected string, rattle or mic,
+    /// or another inspector kind swaps knobs and pills but never the
+    /// panel's size (the window is sized per Workshop state only).
     #[test]
     fn switching_the_exciter_or_string_does_not_resize_the_panel() {
         let controls = controls();
@@ -2204,19 +2640,27 @@ mod tests {
                     .unwrap()
                     .value
                     .set(exciter as f32);
-                for (string, sym, rattle) in [(0, 0, 0), (1, 2, 5), (2, 3, 7)] {
-                    let sel = Selection {
-                        exciter,
-                        string,
-                        sym,
-                        rattle,
-                        ..Selection::default()
-                    };
-                    assert_eq!(
-                        laid_out_size(&controls, 900.0, None, workshop, sel),
-                        first,
-                        "exciter {exciter}, string {string}, sym {sym}, workshop {workshop}"
-                    );
+                for (string, sym, rattle, mic) in [(0, 0, 0, 0), (1, 2, 5, 1), (2, 3, 7, 0)] {
+                    for inspected in [
+                        canvas::Inspected::Cabinet,
+                        canvas::Inspected::Rattle(rattle),
+                        canvas::Inspected::Mic(mic),
+                        canvas::Inspected::Sym(sym),
+                    ] {
+                        let sel = Selection {
+                            exciter,
+                            string,
+                            sym,
+                            rattle,
+                            mic,
+                            inspected,
+                        };
+                        assert_eq!(
+                            laid_out_size(&controls, 900.0, None, workshop, sel),
+                            first,
+                            "exciter {exciter}, string {string}, {inspected:?}, workshop {workshop}"
+                        );
+                    }
                 }
             }
             find(&controls, "Exciter").unwrap().value.set(0.0);
@@ -2499,7 +2943,8 @@ mod tests {
             panic!("expected a Clap slot");
         };
         // The panes and the canvas's.
-        let panes: usize = PANE_ROWS.iter().map(|row| row.len()).sum::<usize>() + 1;
+        // Top view, String, Play, the inspector and Global.
+        let panes = 5;
         for workshop in [false, true] {
             let rules = crate::ui::panel_probe::heading_rules_in(Some(BRASS), |ui| {
                 let mut shown = workshop;
@@ -2564,8 +3009,7 @@ mod tests {
             let size = measure_panel_size(&handle.controls, workshop);
             println!("measured panel, workshop {workshop}: {size:?}");
             assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
-            assert!(size.x > 300.0 && size.x <= 1200.0, "{size:?}");
-            assert!(size.y > 40.0 && size.y < 1100.0, "{size:?}");
+            assert_within_budget(size, workshop);
         }
     }
 
