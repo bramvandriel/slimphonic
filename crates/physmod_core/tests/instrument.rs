@@ -16,7 +16,7 @@ const V100: f64 = 100.0 / 127.0;
 fn the_eco_tier_plays_cheaper() {
     let run = |tier: f64, exciter: usize| {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, tier);
+        inst.set_param_now(params::QUALITY, tier);
         // Tight enough that the tiers' prices show in the cap.
         inst.set_budget_ns_at_48k(1_200.0);
         inst.set_param_now(params::EXCITER, exciter as f64);
@@ -62,7 +62,7 @@ fn init_patch_sits_at_the_init_level() {
     // Eco is the Init tier (Bram #2); High must sit at the same level.
     for tier in [0.0, 1.0] {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, tier);
+        inst.set_param_now(params::QUALITY, tier);
         inst.activate(FS, 512);
         inst.note_on(57, V100, 0);
         let out = render(&mut inst, 48_000);
@@ -101,7 +101,7 @@ fn test_03_voicing_across_the_compass() {
     // pinned there as regression guards.
     for (kind, limit) in [(0.0, 3.1), (1.0, 3.75), (2.0, 4.25), (3.0, 4.0)] {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::KEY_FOLLOW, 0.0);
         inst.set_param_now(params::EXCITER, kind);
         let name = format!("{:?}", inst.exciter_kind());
@@ -422,16 +422,16 @@ fn a_ten_note_chord_over_sounding_voices_never_hard_cuts() {
 }
 
 /// The budget is a share of a core: at 4x the rate a voice costs 4x the
-/// share, so fewer fit, and the readout's cap says so. The Budget
-/// parameter moves it. (Measured on High, whose plucks cost about twice
+/// share, so fewer fit, and the readout's cap says so. A larger budget
+/// (the test hook; the budget is fixed, not a control) moves it. (Measured on High, whose plucks cost about twice
 /// Eco's: Eco holds all 16 up to 96 kHz.)
 #[test]
 fn the_voice_cap_follows_the_budget_and_the_rate() {
     let cap = |rate: f64, budget: Option<f64>| {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::QUALITY, 1.0);
         if let Some(b) = budget {
-            inst.set_param_now(params::BUDGET, b);
+            inst.set_budget_ns_at_48k(b);
         }
         inst.activate(rate, 256);
         inst.readouts().voice_cap
@@ -443,8 +443,8 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
     );
     println!("voice cap at the default budget: 48k {c48}, 96k {c96}, 192k {c192}");
     assert!(c48 > c96 && c96 > c192 && c192 >= 1);
-    assert!(cap(192_000.0, Some(6_000.0)) > c192);
-    assert_eq!(cap(48_000.0, Some(6_000.0)), POLYPHONY);
+    assert!(cap(192_000.0, Some(4_000.0)) > c192);
+    assert_eq!(cap(48_000.0, Some(4_000.0)), POLYPHONY);
     // Eco (the default) bows with the table bow: cheap.
     let eco_bowed = |rate: f64| {
         let mut inst = Instrument::new();
@@ -461,7 +461,7 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
     // quotes these two.
     let bowed = |rate: f64| {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::EXCITER, 3.0);
         inst.activate(rate, 256);
         inst.readouts().voice_cap
@@ -527,7 +527,7 @@ fn note_offs_and_chokes_address_only_their_notes() {
     // Re-plucking a key stops its previous note (one string per key), and
     // the first note's own note-off then leaves the new one ringing.
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::QUALITY, 1.0);
     inst.activate(FS, 256);
     inst.note_on_with(60, 0, Some(1), V100, 0);
     inst.note_on_with(60, 0, Some(2), V100, 100);
@@ -787,7 +787,7 @@ fn test_24_vel_on_hardness_spans_one_and_a_half_decades() {
         other => panic!("{other:?}"),
     };
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::QUALITY, 1.0);
     inst.set_param_now(params::EXCITER, 2.0);
     let slider = params::KEY_VEL + 2 * params::kv::HARDNESS as u32 + 1;
     inst.set_key_vel_detached(slider, true);
@@ -813,7 +813,7 @@ fn polarisation_note(
     seconds: f64,
 ) -> (Vec<f32>, Engine) {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::QUALITY, 1.0);
     inst.set_param_now(params::DAMPING, 12.0);
     inst.set_param_now(params::KEY_FOLLOW, 0.0);
     for &(id, v) in set {
@@ -880,7 +880,7 @@ fn test_35_second_polarisation_in_the_instrument() {
     assert_eq!(secondary, 0.0);
 
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, 0.0);
+    inst.set_param_now(params::QUALITY, 0.0);
     assert!(!inst.note_spec(57, V100).0.secondary);
 }
 
@@ -970,7 +970,7 @@ fn the_node_modes_give_a_boom_and_a_wolf() {
     let early = |shape: f64, key: u8| {
         let mut inst = Instrument::new();
         inst.set_param_now(params::SHAPE, shape);
-        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::KEY_FOLLOW, 0.0);
         inst.set_param_now(params::DAMPING, 12.0);
         let (spec, _) = inst.note_spec(key, V100);
@@ -1015,7 +1015,7 @@ fn test_29_unison_double_decay() {
         inst.set_param_now(params::SHAPE, template as usize as f64);
         inst.set_param_now(params::EXCITER, 2.0);
         inst.set_param_now(params::STRINGS, strings);
-        inst.set_param_now(params::TIER, if high { 1.0 } else { 0.0 });
+        inst.set_param_now(params::QUALITY, if high { 1.0 } else { 0.0 });
         inst.set_param_now(params::KEY_FOLLOW, 0.0);
         for s in 0..3 {
             inst.set_param_now(params::slot_param(params::DAMPING, s), 12.0);
@@ -1162,7 +1162,7 @@ fn a_silent_instance_sleeps_and_wakes_like_new() {
 fn the_governor_steals_by_measured_time() {
     let setup = || {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::DAMPING, 30.0);
         inst.activate(FS, 256);
         inst.set_governor_manual();
@@ -1214,7 +1214,7 @@ fn the_governor_steals_by_measured_time() {
 fn the_governor_corrects_an_optimistic_table_on_its_real_clock() {
     let run = |scale: f64| {
         let mut inst = Instrument::new();
-        inst.set_param_now(params::TIER, 1.0);
+        inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::DAMPING, 30.0);
         inst.set_price_scale(scale);
         inst.activate(FS, 256);
@@ -1253,7 +1253,7 @@ fn the_governor_corrects_an_optimistic_table_on_its_real_clock() {
 #[test]
 fn the_governor_sheds_voices_under_a_sustained_overload() {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::QUALITY, 1.0);
     inst.set_param_now(params::DAMPING, 30.0);
     inst.activate(FS, 256);
     for key in 40u8..52 {
@@ -1359,7 +1359,7 @@ fn diag_render_fingerprint() {
         if block % 40 == 0 {
             let e = (block / 40) % 4;
             inst.set_param_at(params::EXCITER, e as f64, 3);
-            inst.set_param_at(params::TIER, ((block / 160) % 2) as f64, 3);
+            inst.set_param_at(params::QUALITY, ((block / 160) % 2) as f64, 3);
             inst.note_on(key(block), 0.5 + 0.02 * (block % 23) as f64, 17);
         }
         if block % 40 == 30 {

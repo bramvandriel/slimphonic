@@ -34,8 +34,8 @@
 //! sympathetic strings one by one (a selector, greyed past the count, a
 //! dot on a string whose ratio was overridden — double-click it to hand
 //! it back to the count — its ratio pills, octave, typed `p/q`, Damping,
-//! Brightness, Coupling and distance) and Pure-Tempered; the budget, Key
-//! spread, Voice mode and the bend range; the cabinet's Bridge mobility,
+//! Brightness, Coupling and distance) and Pure-Tempered; Key spread,
+//! Voice mode and the bend range; the cabinet's Bridge mobility,
 //! Auto-stretch and the background strings (Off / Near / Wide, amount,
 //! their own values); a rattle's Edginess and place (x, y, knobs until
 //! the phase-6 canvas); and the Key/Vel
@@ -479,7 +479,6 @@ const VIB_ERROR: Knob = small("Vib error", "Vib error", percent_of_control, None
 const SYM_P: Knob = sym_knob("p", "p", |_| KnobFormat::Steps { suffix: "" });
 const SYM_Q: Knob = sym_knob("q", "q", |_| KnobFormat::Steps { suffix: "" });
 const SYM_DISTANCE: Knob = sym_knob("distance", "Distance", |_| log_raw(2, " m"));
-const BUDGET: Knob = small("Budget", "Budget", |_| log_raw(0, " ns"), None);
 const KEY_SPREAD: Knob = small("Key spread", "Key spread", |_| raw(1, " cm"), None);
 const BG_DAMPING: Knob = small(
     "Background damping",
@@ -904,7 +903,7 @@ const GLOBAL_PANE: Pane = Pane {
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[every(&BUDGET), every(&KEY_SPREAD)],
+            slots: &[every(&KEY_SPREAD)],
         },
     ],
     greyed_unless: None,
@@ -1394,7 +1393,7 @@ fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selec
                         }
                     }
                     Pills::EcoHint(text) => {
-                        let eco = find(cx.controls, "Tier").is_some_and(|c| c.value.get() < 0.5);
+                        let eco = find(cx.controls, "Quality").is_some_and(|c| c.value.get() < 0.5);
                         if eco {
                             ui.label(egui::RichText::new(text).small().color(BRASS))
                                 .on_hover_text(
@@ -1756,12 +1755,12 @@ fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>)
 }
 
 /// What the voices readout's "of n" means, and where it gets tight.
-const VOICE_CAP_TIP: &str = "Voices sounding, of how many of this patch the CPU budget holds at \
-     the host's rate. A bowed voice on High costs several plucked ones: at the default budget \
-     on High it holds 6 at 48 kHz but only 2 at 96 kHz. Eco (the default) holds 16 plucked \
+const VOICE_CAP_TIP: &str = "Voices sounding, of how many of this patch the CPU budget (a fixed \
+     eighth of a core, less on a slow clock) holds at the host's rate. A bowed voice on High \
+     costs several plucked ones: on High it holds 6 at 48 kHz but only 2 at 96 kHz. Eco (the default) holds 16 plucked \
      voices at 48 and at 96 kHz, and 16 bowed at 48 kHz (14 at 96).";
 
-/// The top strip: tier pills, the Workshop toggle, the voices / budget
+/// The top strip: the Quality pills, the Workshop toggle, the voices / budget
 /// readout.
 fn top_strip(
     ui: &mut egui::Ui,
@@ -1770,7 +1769,7 @@ fn top_strip(
     workshop: &mut bool,
 ) {
     ui.horizontal(|ui| {
-        if let Some(c) = find(controls, "Tier") {
+        if let Some(c) = find(controls, "Quality") {
             choice_pills(ui, c, &["Eco", "High"]);
         }
         ui.add_space(COLUMN_PADDING);
@@ -2022,7 +2021,7 @@ mod tests {
     fn names() -> Vec<String> {
         let mut names: Vec<String> = vec![
             "Exciter".into(),
-            "Tier".into(),
+            "Quality".into(),
             "Strings".into(),
             "Sympathetic strings".into(),
             "Rattles".into(),

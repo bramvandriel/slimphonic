@@ -12,7 +12,7 @@ const V100: f64 = 100.0 / 127.0;
 
 fn render(tier: f64, exciter: usize, mechanics: f64) -> Vec<f32> {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, tier);
+    inst.set_param_now(params::QUALITY, tier);
     inst.set_param_now(params::EXCITER, exciter as f64);
     inst.set_param_now(params::MECHANICS, mechanics);
     inst.activate(FS, 256);

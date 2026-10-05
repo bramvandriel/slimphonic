@@ -50,7 +50,7 @@ fn bench_instrument_costs() {
     // What the measured-time governor makes of the table right now.
     let mut inst = Instrument::new();
     inst.set_param_now(params::DAMPING, 30.0);
-    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::QUALITY, 1.0);
     inst.activate(FS, 256);
     inst.set_governor(true);
     for &k in &chord {
@@ -68,10 +68,10 @@ fn bench_instrument_costs() {
     let high8 = ns_per_sample(&sustain, &[84, 85, 86, 87, 88, 89, 90, 91]);
     // Eco is the default tier (Bram #2); High adds the second
     // polarisation and the elasto-plastic bow.
-    let high16 = ns_per_sample(&[(params::DAMPING, 30.0), (params::TIER, 1.0)], &chord);
+    let high16 = ns_per_sample(&[(params::DAMPING, 30.0), (params::QUALITY, 1.0)], &chord);
     let bows = [48, 52, 55, 60];
     let bow4 = ns_per_sample(&[(params::EXCITER, 3.0)], &bows);
-    let bow4_high = ns_per_sample(&[(params::EXCITER, 3.0), (params::TIER, 1.0)], &bows);
+    let bow4_high = ns_per_sample(&[(params::EXCITER, 3.0), (params::QUALITY, 1.0)], &bows);
     let strings3 = ns_per_sample(
         &[(params::DAMPING, 30.0), (params::STRINGS, 2.0)],
         &chord[..8],

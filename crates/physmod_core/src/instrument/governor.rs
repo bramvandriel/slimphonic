@@ -17,15 +17,17 @@ pub(super) const GOVERN_MIN_SHARE: f64 = 0.25;
 pub(super) const OVERLOAD_MARGIN: f64 = 1.25;
 
 impl Instrument {
-    /// Sets the CPU budget (the *Budget* parameter, clamped to its range)
-    /// in ns per host sample at 48 kHz, scaled to the host rate. New notes
-    /// steal the oldest voices to stay inside it; one voice always plays.
+    /// Test and bench hook: the CPU budget in ns per host sample at 48
+    /// kHz, scaled to the host rate (`cost::BUDGET_NS_AT_48K` otherwise;
+    /// not a control). New notes steal the oldest voices to stay inside
+    /// it; one voice always plays.
+    #[doc(hidden)]
     pub fn set_budget_ns_at_48k(&mut self, ns: f64) {
-        self.params.set(params::BUDGET, ns);
+        self.budget_at_48k = ns.max(0.0);
     }
 
     pub(super) fn budget_ns(&self) -> f64 {
-        cost::budget_ns(self.params.get(params::BUDGET), self.sample_rate)
+        cost::budget_ns(self.budget_at_48k, self.sample_rate)
     }
 
     /// The budget in cost.rs prices: the real one over the measured load

@@ -249,7 +249,7 @@ fn test_13_instrument_path_does_not_allocate() {
             inst.note_on(66, 0.6, 21);
         }
         if block == 140 {
-            inst.set_param_at(params::TIER, 0.0, 0);
+            inst.set_param_at(params::QUALITY, 0.0, 0);
             for exciter in 0..4 {
                 inst.set_param_at(params::EXCITER, exciter as f64, 10 * exciter);
                 inst.note_on(70 + exciter as u8, 0.8, 10 * exciter + 1);

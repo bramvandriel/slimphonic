@@ -42,7 +42,7 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
     for tier in [0.0, 1.0] {
         for shape in 0..3 {
             let mut inst = shaped(shape as f64, 0.0);
-            inst.set_param_now(params::TIER, tier);
+            inst.set_param_now(params::QUALITY, tier);
             inst.note_on(57, V100, 0);
             let out = render(&mut inst, 48_000);
             let peak = peak_db(&out);
@@ -208,7 +208,7 @@ fn cabinet_moves_under_a_ringing_note_never_click() {
     for tier in [0.0, 1.0] {
         for &(name, id, values) in moves {
             let mut inst = shaped(1.0, 2.0);
-            inst.set_param_now(params::TIER, tier);
+            inst.set_param_now(params::QUALITY, tier);
             inst.set_param_now(params::DAMPING, 30.0);
             inst.set_param_now(params::MECHANICS, 0.0);
             inst.note_on(45, V100, 0);

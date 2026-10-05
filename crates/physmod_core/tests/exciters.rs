@@ -194,7 +194,7 @@ fn centroid(x: &[f32]) -> f64 {
 /// the Init patch's tier since Bram #2).
 fn high_tier() -> Instrument {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, 1.0);
+    inst.set_param_now(params::QUALITY, 1.0);
     inst
 }
 
@@ -527,7 +527,7 @@ struct Stroke {
 
 fn stroke(tier: f64, exciter: f64, key: u8, cm: f64, seconds: f64) -> Stroke {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, tier);
+    inst.set_param_now(params::QUALITY, tier);
     inst.set_param_now(params::EXCITER, exciter);
     for slot in 0..4 {
         inst.set_param_now(params::POSITION + 2 * slot, cm);

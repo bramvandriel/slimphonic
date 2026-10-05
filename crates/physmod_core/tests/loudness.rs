@@ -14,7 +14,7 @@ const V100: f64 = 100.0 / 127.0;
 /// (peak dBFS over 1 s, loudness of the first 400 ms) of A3 at `velocity`.
 fn level(tier: f64, exciter: usize, velocity: f64) -> (f64, f64) {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, tier);
+    inst.set_param_now(params::QUALITY, tier);
     inst.set_param_now(params::EXCITER, exciter as f64);
     inst.activate(FS, 256);
     inst.note_on(57, velocity, 0);
@@ -57,13 +57,13 @@ fn v127_peak(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> f64 {
 /// Init A3 at v100 sits at `INIT_PEAK_DBFS`.
 #[test]
 fn single_v127_notes_stay_under_the_knee() {
-    use params::{EXCITER, POSITION, SHAPE, TIER};
+    use params::{EXCITER, POSITION, QUALITY, SHAPE};
     type Case = (&'static str, [(u32, f64); 4], std::ops::RangeInclusive<u8>);
     let cases: [Case; 4] = [
         (
             "Eco Violin hammer",
             [
-                (TIER, 0.0),
+                (QUALITY, 0.0),
                 (SHAPE, 2.0),
                 (EXCITER, 2.0),
                 (POSITION + 4, 17.5),
@@ -72,13 +72,18 @@ fn single_v127_notes_stay_under_the_knee() {
         ),
         (
             "High Violin pick",
-            [(TIER, 1.0), (SHAPE, 2.0), (EXCITER, 0.0), (POSITION, 17.5)],
+            [
+                (QUALITY, 1.0),
+                (SHAPE, 2.0),
+                (EXCITER, 0.0),
+                (POSITION, 17.5),
+            ],
             65..=81,
         ),
         (
             "Eco Upright finger",
             [
-                (TIER, 0.0),
+                (QUALITY, 0.0),
                 (SHAPE, 0.0),
                 (EXCITER, 1.0),
                 (POSITION + 2, 1.0),
@@ -88,7 +93,7 @@ fn single_v127_notes_stay_under_the_knee() {
         (
             "Eco Rounded hammer",
             [
-                (TIER, 0.0),
+                (QUALITY, 0.0),
                 (SHAPE, 1.0),
                 (EXCITER, 2.0),
                 (POSITION + 4, 17.5),
@@ -104,7 +109,7 @@ fn single_v127_notes_stay_under_the_knee() {
         assert!(peak < instrument::OUTPUT_KNEE_DB, "{name} {key}: {peak}");
     }
     let chord = [
-        (TIER, 0.0),
+        (QUALITY, 0.0),
         (SHAPE, 0.0),
         (EXCITER, 1.0),
         (POSITION + 2, 6.0),
@@ -149,7 +154,7 @@ fn v127_render(set: &[(u32, f64)], keys: &[u8], seconds: f64) -> Vec<f32> {
 #[test]
 #[ignore]
 fn diag_headroom_survey() {
-    use params::{EXCITER, OUTPUT, POSITION, SHAPE, TIER};
+    use params::{EXCITER, OUTPUT, POSITION, QUALITY, SHAPE};
     let knee = 10f64.powf(instrument::OUTPUT_KNEE_DB / 20.0) as f32;
     let mut worst = f64::MIN;
     for tier in [0.0, 1.0] {
@@ -165,7 +170,7 @@ fn diag_headroom_survey() {
                 for p in [spec.min, spec.default, 10.0, 14.0, spec.max] {
                     let seconds = if exciter == 3 { 1.0 } else { 0.4 };
                     let set = [
-                        (TIER, tier),
+                        (QUALITY, tier),
                         (SHAPE, shape as f64),
                         (EXCITER, exciter as f64),
                         (pos, p),
@@ -183,7 +188,7 @@ fn diag_headroom_survey() {
                 }
                 let chord = v127_render(
                     &[
-                        (TIER, tier),
+                        (QUALITY, tier),
                         (SHAPE, shape as f64),
                         (EXCITER, exciter as f64),
                     ],
@@ -234,14 +239,14 @@ fn every_exciter_is_as_loud_as_the_pick() {
 #[test]
 #[ignore]
 fn diag_shape_levels() {
-    use params::{EXCITER, POSITION, SHAPE, TIER};
+    use params::{EXCITER, POSITION, QUALITY, SHAPE};
     let pk = |x: &[f32]| 20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10();
     for shape in 0..3 {
         for tier in [0.0, 1.0] {
             let render = |key: u8, vel: f64, set: &[(u32, f64)], secs: f64| {
                 let mut inst = Instrument::new();
                 inst.set_param_now(SHAPE, shape as f64);
-                inst.set_param_now(TIER, tier);
+                inst.set_param_now(QUALITY, tier);
                 for &(id, v) in set {
                     inst.set_param_now(id, v);
                 }

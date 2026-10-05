@@ -20,15 +20,19 @@
 //! on 8 voices (unpriced); a sympathetic string 58-61; a background
 //! resonator 1.33-1.39 (Wide, Eco); a fretted voice +25-26.
 //!
-//! The default budget stays 2600 ns, so at these prices it holds the 16
+//! The budget stays 2600 ns, so at these prices it holds the 16
 //! plucked voices of either tier (Eco ~970 ns, High ~1860) and 6 High
 //! bows (it held 3).
 //!
 //! The FDTD figures are the spike's (`examples/spike.rs cost`); FDTD is
 //! parked (plan 23) and only the spike uses them.
 
-/// Default budget at 48 kHz: ~12.5 % of one core at full load.
-pub const DEFAULT_BUDGET_NS_AT_48K: f64 = 2600.0;
+/// The budget at 48 kHz: ~12.5 % of one core (2.6 of the 20.8 us a
+/// sample lasts), the governor's headroom. Fixed, not a control (plan 27
+/// #8): the governor divides it by the measured load, so on a slow clock
+/// or a patch this table underprices fewer voices fit, whatever the
+/// table says.
+pub const BUDGET_NS_AT_48K: f64 = 2600.0;
 /// One FDTD grid point, per sample.
 pub const FDTD_POINT_NS: f64 = 1.3;
 /// One waveguide polarisation (lines, loss, dispersion and tuning filters,

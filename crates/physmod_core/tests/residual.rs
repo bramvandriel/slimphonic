@@ -26,7 +26,7 @@ fn render(
 ) -> Vec<f32> {
     let mut inst = Instrument::new();
     inst.set_param_now(params::SHAPE, shape);
-    inst.set_param_now(params::TIER, tier);
+    inst.set_param_now(params::QUALITY, tier);
     inst.set_param_now(params::EXCITER, exciter as f64);
     inst.set_param_now(params::MECHANICS, 0.0);
     inst.activate(FS, 256);

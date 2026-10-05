@@ -120,18 +120,17 @@ impl ParamSpec {
 }
 
 pub const OUTPUT: u32 = 0;
-/// The engine tier (plan 23): Eco plays the cheap exciters (raised-cosine
-/// pluck, commuted hammer, table bow) on strings without their second
-/// polarisation; High the physical exciters on both polarisations.
-pub const TIER: u32 = 1;
-pub const TIER_LABELS: &[&str] = &["Eco", "High"];
-/// First id of the global strip's Workshop tier.
+/// The *Quality* pill, the engine tier (plan 23): Eco plays the cheap
+/// exciters (raised-cosine pluck, commuted hammer, table bow) on strings
+/// without their second polarisation; High the physical exciters on both
+/// polarisations. The CPU budget is not a control (plan 27 #8): a static
+/// cost table can't follow the machine's clock, so the budget is a fixed
+/// share of a core (`cost::BUDGET_NS_AT_48K`) and the measured-time
+/// governor does the guarding; Quality is the user's cost choice.
+pub const QUALITY: u32 = 1;
+pub const QUALITY_LABELS: &[&str] = &["Eco", "High"];
+/// First id of the global strip's Workshop tier (20 itself unused).
 pub const GLOBAL_WORKSHOP: u32 = 20;
-/// The CPU budget: ns of audio-thread time per host sample at 48 kHz
-/// (plan 21.1), the same share of a core at any host rate. At most 4000
-/// (~19 % of a core; plan 26 item 8 lowered it from 6000, which never
-/// fired a steal under a real overload).
-pub const BUDGET: u32 = GLOBAL_WORKSHOP;
 
 /// How many excited strings a note plays (plan 19.11: a piano's unison,
 /// or courses at other tunings): slot 0 plus slots 1 and 2, each with its
@@ -1017,15 +1016,7 @@ const BASE_PARAMS: &[ParamSpec] = &[
         "",
         false,
     ),
-    ParamSpec::choice(TIER, "Tier", TIER_LABELS, 0.0),
-    ParamSpec::knob(
-        BUDGET,
-        "Budget",
-        (300.0, 4_000.0),
-        crate::cost::DEFAULT_BUDGET_NS_AT_48K,
-        "ns",
-        true,
-    ),
+    ParamSpec::choice(QUALITY, "Quality", QUALITY_LABELS, 0.0),
 ];
 
 /// Every exposed parameter: the base list, then the eight rattle slots.

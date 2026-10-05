@@ -21,7 +21,7 @@ const HAMMER: usize = 2;
 
 fn instrument(tier: f64, exciter: usize, mechanics: f64) -> Instrument {
     let mut inst = Instrument::new();
-    inst.set_param_now(params::TIER, tier);
+    inst.set_param_now(params::QUALITY, tier);
     inst.set_param_now(params::EXCITER, exciter as f64);
     inst.set_param_now(params::MECHANICS, mechanics);
     inst.activate(FS, 256);

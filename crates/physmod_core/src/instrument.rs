@@ -587,6 +587,9 @@ pub struct Instrument {
     manual_clock: bool,
     /// Every price times this (1; a test hook skews the table).
     price_scale: f64,
+    /// The CPU budget at 48 kHz (`cost::BUDGET_NS_AT_48K`; a test and
+    /// bench hook moves it).
+    budget_at_48k: f64,
     load: f64,
     govern_skip: bool,
     /// Some bowed voice may be sounding (skips the hair-noise loop).
@@ -704,6 +707,7 @@ impl Instrument {
             governor: false,
             manual_clock: false,
             price_scale: 1.0,
+            budget_at_48k: cost::BUDGET_NS_AT_48K,
             load: 1.0,
             govern_skip: true,
             bowing: false,
@@ -749,7 +753,7 @@ impl Instrument {
             mechanics_counter: 0,
             sub_phase: 0,
             readouts: Readouts {
-                budget_ns: cost::budget_ns(params.get(params::BUDGET), sample_rate),
+                budget_ns: cost::budget_ns(cost::BUDGET_NS_AT_48K, sample_rate),
                 ..Readouts::default()
             },
         }
@@ -778,12 +782,18 @@ impl Instrument {
     /// (so a render from here is reproducible, test 8). `_max_block` is
     /// accepted for the plugin API: nothing here is sized by it.
     pub fn activate(&mut self, sample_rate: f64, _max_block: usize) {
-        let (governor, manual_clock, price_scale) =
-            (self.governor, self.manual_clock, self.price_scale);
+        let (governor, manual_clock, price_scale, budget) = (
+            self.governor,
+            self.manual_clock,
+            self.price_scale,
+            self.budget_at_48k,
+        );
         *self = Self::build(sample_rate.max(8_000.0), self.params);
         self.governor = governor;
         self.manual_clock = manual_clock;
         self.price_scale = price_scale;
+        self.budget_at_48k = budget;
+        self.readouts.budget_ns = self.budget_ns();
         self.snap_smoothing();
         self.readouts.voice_cap = self.voice_cap();
     }
@@ -806,7 +816,7 @@ impl Instrument {
     /// The *Tier* pill: High (physical exciters, both polarisations) or
     /// Eco.
     pub fn high_tier(&self) -> bool {
-        self.params.get(params::TIER) >= 0.5
+        self.params.get(params::QUALITY) >= 0.5
     }
 
     /// Silences everything and restarts the note counter (a host's
