@@ -1,0 +1,212 @@
+# Tests Bram still needs to do
+
+Manual checks (by ear and by eye) for work that is built, tested
+automatically and merged, but not yet heard or seen by Bram. Claude adds
+an entry whenever a change needs a human judgement, and Bram ticks it off
+(or turns it into a fine-tuning request) when he has done it. Newest
+sections at the bottom of each group. Run everything with `cargo run`
+from the project root unless an entry says otherwise.
+
+Legend: `[ ]` to do, `[x]` done, `→` what to report back if it is off.
+
+---
+
+## Luthier (physical-modelling strings)
+
+### Headroom and level (master 0b3b4d4)
+- [ ] Everything is ~9 dB quieter than before; turn the track up. Hard
+  v127 hammers at the bridge end should sound uncompressed (nothing
+  squashed). → If any single note sounds squashed: go from -9 to -10 dB
+  (`OUTPUT_HEADROOM_DB`).
+- [ ] Violin body: pick and bow sit level with Upright/Rounded, but the
+  Init note, finger and hammer are clearly quieter (2.6-11.6 LU). → Is
+  that acceptable, or should we tame the A#4 wolf mode instead of
+  trimming the whole Violin by 6 dB (`VIOLIN_LEVEL_DB`)?
+- [ ] Loud 6-note v127 chords (Eco Upright finger) touch the soft
+  ceiling for < 1 % of samples: should be inaudible.
+
+### Cabinet, rattles, creak (phase 4, master f5d4c0a)
+- [ ] Cabinet pane: switch Shape (Upright/Rounded/Violin) while a hammered
+  A2/A3 sounds: 50 ms crossfade, no click. Boom on Rounded A2, wolf on
+  Violin A#4.
+- [ ] Size (bigger = lower, boomier), Thickness (thicker = higher,
+  quieter), Hole size + Holes pills (move the air boom; on Upright they
+  change the direct/mechanics leak).
+- [ ] Material pad: Cedar softer/darker, Maple shorter/lower, Mahogany
+  warm/dull; double-click returns to Spruce.
+- [ ] Bridge mobility: a 3-string hammered A3 on Rounded decays in two
+  stages; try 4x on single notes.
+- [ ] Strain: hammered low A2 at v127 creaks (~25 dB under the note), none
+  at v30; Age makes it creak sooner. (Note: a fix for a creak that kept
+  going after release is in the pipeline; recheck after it lands.)
+- [ ] Rattles pane: press +, close Gap toward 0: buzz on loud notes;
+  Weight/Stiffness/Tone change the clink; strikes/s readout moves; pane
+  greys out at 0 rattles.
+- [ ] Age now also deadens the body (Q x0.7) and lowers it slightly.
+- [ ] Fretted bass below E2 no longer buzzes or goes sharp at normal
+  velocity; v127 still buzzes.
+- [ ] Pedal: pp after ff with Background on: resonance comes back within
+  ~3 s.
+- [ ] Panel size with Workshop on is 760x1028 px. → Does it fit your
+  screen? (Planned fix: the phase-6 canvas.)
+
+### Upright top and Quality pill (master 131dac1)
+- [ ] Upright, Eco pick, A3-A5: airier, more "board" attack, less raw
+  string in front; Rounded sounds as before. → Upright direct sound at
+  -18 dB: more string (toward -14) or less (toward -22)?
+  (`UPRIGHT_DIRECT_DB`)
+- [ ] Size sweep on Upright: the top still moves clearly.
+- [ ] The Eco/High pill is now called "Quality"; Budget knob gone; Global
+  Workshop row shows only Key spread. → Name OK?
+
+### Review fixes and savings (in progress, not merged yet)
+- [ ] (Claude adds the ear tests here when the batch lands: creak that
+  stops after release, two-stage decay now audible on the output,
+  background sleeping sooner, fewer background resonances on High,
+  released notes stopping at -60 dB, residual FIR variant.)
+
+---
+
+## Recording (fallback path, no JACK)
+
+### Synced takes on one interface (master 82b686d)
+- [ ] MOTU M4 loopback: cable output 1 into inputs 1 and 2 (or a split),
+  two Recording tracks on M4 In 1 and In 2, M4 as default output, click
+  or drum loop, record ~20 s. Zoom into a click: transients on the same
+  sample. Tool:
+  `SLIMPHONIC_TAKE_A=<take1>.wav SLIMPHONIC_TAKE_B=<take2>.wav cargo test compare_two_takes -- --ignored --nocapture`
+  → lag must be 0. Audio popup shows "inputs: 1/1".
+
+### Two interfaces at once (masters 2dbc594, 10a0d84)
+- [ ] Audio popup "Input clocks" after ~30 s: M4 "in sync", onboard
+  ~"+58 ppm".
+- [ ] One click split into an M4 input and the onboard input, both
+  connected ≥ 2 minutes: `compare_two_takes` lag ≈ 0 ms (within ~0.3 ms),
+  the same on every repeat. → A constant offset goes into
+  `input_record_offsets_us` in `~/.config/slimphonic/settings.json`.
+- [ ] Record 10+ minutes on both: the onboard take's status says
+  "input clock +58 ppm, corrected"; both clips are exactly the same
+  length; lag the same at start and end (trim to the last minute and
+  rerun the tool).
+- [ ] Monitor the onboard input for several minutes: no clicks; CPU popup
+  `monitor_starved`/`monitor_overflows` stay 0.
+
+### Writer health, rate change, losses (master 428092d)
+- [ ] Record onto a nearly full USB stick: take stops by itself with the
+  error in the status bar, a clip appears for what was recorded, no
+  restart loop. Pulling the stick mid-take behaves the same.
+- [ ] Connect an input, monitor, switch the sample rate: monitoring
+  continues at normal pitch after a short reconnect; a new take plays at
+  the right pitch/length; switching mid-take places the take and resumes.
+- [ ] Mute a monitored Recording track for a minute, unmute: current
+  input at once, counters stay 0.
+- [ ] (Optional) record under disk stress (`stress-ng --hdd 4`): status
+  bar "ms lost" line, take stays on the grid, `take_audio_lost` in the
+  CPU popup.
+
+### Backend seam (master 90b6457)
+- [ ] Playback, Audio popup rate/buffer changes, play/stop and recording
+  behave exactly as before the `AudioBackend` refactor.
+
+---
+
+## Plugins and effects
+
+### Presets (master a6dedb3)
+- [ ] Triadic Synth: Init/Load/Save as before; save two presets, step with
+  ⏴ ⏵ (wrap, name shown in the bar); Ctrl+Z in the synth window undoes
+  one step at a time.
+- [ ] Luthier: detach a Key/Vel slider, Save; Init reattaches it; Load or
+  the arrows detach it again; Ctrl+Z works. Files in
+  `~/Documents/Slimphonic/Presets/luthier/User/`.
+- [ ] Drum Kit: load pads, Save, Init (empty kit), Load (kit back); rename
+  a sample on disk and Load: status bar names the pad and path.
+
+### Reverb ducking (master 329d346) — sounds good per Bram; fine-tune later
+- [ ] Vocal: Mix ~40 %, Decay ~3 s, Duck Amount 12-18 dB: words dry and
+  clear, reverb blooms ~0.3 s after phrases. Pumping → Release 400-600 ms;
+  click at phrase start → raise Attack.
+- [ ] 16th hi-hat loop: Amount ~12 dB stays crisp; Release 80-120 ms makes
+  it breathe between hits.
+
+### Drum Kit warmth (master 881cc42)
+- [ ] Sweep Warmth 0-100 on a loop: level stays put (was +9 dB), thicker
+  and rounder, slightly softer hats; no clicks when jumping the knob;
+  first hits after Stop/Play at the right level. → Not enough bite at
+  100? (`MAX_DRIVE`, `TILT_DEPTH` in `crates/warmth`)
+
+### Parametric EQ analyzer (master 7dc128e)
+- [ ] Curve/Histogram/Heatmap: no step at 250-260 Hz in height or flicker;
+  bass moves slower than mids, changing gradually over 300-800 Hz;
+  mids/treble a few dB higher than before. → Tilt 1.5 dB/oct right on
+  your mixes?
+
+### Sidechain dropdown (master 9398c48)
+- [ ] Kick → Bass: in the Mixer, Kick selected, right-click Bass's empty
+  connector, "Sidechain to this track" (dimmed cable); Wummsgeber on Bass:
+  dropdown lists only None and Kick; Audio trigger ducks the bass on each
+  kick; Kick not heard through Bass. Remove the cable: "Kick (not
+  routed)" in warning colour; Master compressor has no dropdown; delete
+  Kick: status bar message and ⚠ until the dropdown is clicked; long
+  names truncate in the narrow Limiter window.
+
+### Panel headings (masters 23e53c0, 9f4181d, f5b38e0)
+- [ ] Compressor, Gate, Limiter, Delay (Time/Feedback/Filter), Luthier:
+  heading underlines stop at each pane's right edge; other panels look
+  unchanged; window sizes unchanged, no new scrollbars.
+
+---
+
+## Tracks pane, editors, windows
+
+### Drop zones (masters e7589a6, 6761fa5, 74b9b2c, 66422c0)
+- [ ] Left of the separator below the tracks: whole area lights up for a
+  sample/instrument, hint "Drop instruments or samples here"; sample →
+  Sampler track, instrument → instrument track; effects/clips ignored;
+  "+ Add track" still opens its menu; hint hides when tracks fill the pane.
+- [ ] Right of the separator: hint text; sample → Samples track (snapped),
+  MIDI clip → instrument track "(empty)" with the clip, automation clip →
+  automation track with the clip; effects not accepted; one Ctrl+Z each.
+- [ ] Drag a placed clip into the empty right area: new track of the right
+  kind, snapped, same length; Ctrl = copy; one Ctrl+Z.
+- [ ] Double-click an empty Instrument/Automation lane and close the
+  editor untouched: clip gone, no leftover undo step.
+- [ ] Separator: 1 px, stops above the scrollbar, exactly at bar 1.
+
+### Editor window placement (master 574604c)
+- [ ] First open: centred halfway between your click and the lanes, fully
+  on screen; unmoved windows re-place at the new halfway point; a moved
+  window reopens where you left it (also after an instrument swap);
+  near the screen edge it is pushed fully on screen; positions forgotten
+  after restart.
+
+### Plugin GUIs (masters 6aeac74, 285cf88, 9aff6fa, 2b0106f)
+- [ ] Vital/Surge: draws at once, stays visible when another app or the
+  main window has focus, no flicker when dragging; Generic tab and back
+  works; check whether wrappers group under Slimphonic in the panel.
+- [ ] CPU: idle main thread a few percent (`top -H -p $(pgrep slimphonic)`);
+  Vital playing + knob drags smooth; typed notes into Vital's window and
+  Space still work.
+- [ ] Swap Triadic → Vital → Surge → Triadic on one track: each shows its
+  own view; undo a swap; Bus change closes the editor.
+- [ ] Close Vital's editor, wait 10+ minutes, reopen: instant and alive
+  (also Surge: not black).
+
+### Quick fixes from the song test (masters a8511aa, 164c835)
+- [ ] CPU button stays plain after a dropout; piano roll 8 px click
+  threshold and 1-beat loop; Space in the automation editor; 9 bars of
+  scroll room; effects only light up on tracks that accept them; Mixer
+  connector click selects; Delete on automation clips; white automation
+  curves in lanes.
+- [ ] Double-click only counts on the same item (Browser lists, preset
+  dialog, folder picker, track names, effect slots).
+- [ ] Surge XT VST3 with its window closed: knob turns and automation
+  stick and are audible.
+
+---
+
+## External sync
+
+- [ ] MIDI clock send/follow: see `MidiSyncTesting.md` (send via
+  `aseqdump`, follow via the test clock source, two Slimphonics, M4
+  hardware).
