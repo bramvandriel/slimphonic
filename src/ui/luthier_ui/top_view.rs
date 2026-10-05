@@ -814,7 +814,7 @@ fn context_menu(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use physmod_core::bridge::Template;
 

@@ -54,6 +54,7 @@ use eframe::egui;
 use crate::effects::find_control as find;
 
 mod canvas;
+mod ruler;
 mod top_view;
 
 use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
@@ -140,9 +141,8 @@ impl Name {
     }
 }
 
-/// One knob: its param, the label over it, how it reads, its Key/Vel
-/// pair (an index into `params::KEY_VEL_PAIRS`) and its *Fix. Pos* pin param, if it
-/// has them.
+/// One knob: its param, the label over it, how it reads and its Key/Vel
+/// pair (an index into `params::KEY_VEL_PAIRS`), if it has one.
 struct Knob {
     param: Name,
     label: &'static str,
@@ -150,7 +150,6 @@ struct Knob {
     format: fn(&effects::EffectControl) -> KnobFormat,
     centered: bool,
     kv: Option<usize>,
-    pin: Option<&'static str>,
     /// A 2D pad instead of a knob: `param` is its x, this its y.
     pad: Option<&'static str>,
 }
@@ -182,7 +181,6 @@ const fn named(
         format,
         centered: false,
         kv,
-        pin: None,
         pad: None,
     }
 }
@@ -206,14 +204,6 @@ const fn small(
     Knob {
         size: KnobSize::M,
         ..knob(param, label, format, kv)
-    }
-}
-
-/// A position knob (cm from the bridge on the A4 string) with its pin.
-const fn position(param: &'static str, label: &'static str, pin: &'static str, kv: usize) -> Knob {
-    Knob {
-        pin: Some(pin),
-        ..small(param, label, |_| raw(1, " cm"), Some(kv))
     }
 }
 
@@ -380,10 +370,6 @@ const SYM_BRIGHTNESS: Knob = sym_knob("brightness", "Brightness", percent_of_con
 const SYM_COUPLING: Knob = sym_knob("coupling", "Coupling", |_| log_raw(2, " x"));
 
 const KEY_FOLLOW: Knob = small("Key follow", "Key follow", percent_of_control, None);
-const PICK_POSITION: Knob = position("Pick position", "Position", "Pick pin", kv::POSITION);
-const FINGER_POSITION: Knob = position("Finger position", "Position", "Finger pin", kv::POSITION);
-const HAMMER_POSITION: Knob = position("Hammer position", "Position", "Hammer pin", kv::POSITION);
-const BOW_POSITION: Knob = position("Bow position", "Position", "Bow pin", kv::POSITION);
 const FELT: Knob = small("Felt", "Felt", percent_of_control, None);
 const BOUNCE: Knob = small("Bounce rate", "Bounce", |_| raw(0, " ms"), None);
 // A bow's Dynamics / Release move down here (plan 13).
@@ -410,12 +396,6 @@ const FRET_STIFFNESS: Knob = small(
 );
 const BUZZ_GAP: Knob = small("Buzz gap", "Buzz gap", |_| raw(2, " mm"), None);
 const SEEK: Knob = small("Seek", "Seek", |_| raw(0, " ct"), None);
-const DAMPER_POSITION: Knob = position(
-    "Damper position",
-    "Damper at",
-    "Damper pin",
-    kv::DAMPER_POSITION,
-);
 const DAMPER_STIFFNESS: Knob = small(
     "Damper stiffness",
     "Pad stiffness",
@@ -735,12 +715,6 @@ const PLAY_PANE: Pane = Pane {
             tuning: false,
             workshop: true,
             slots: &[
-                [
-                    Some(&PICK_POSITION),
-                    Some(&FINGER_POSITION),
-                    Some(&HAMMER_POSITION),
-                    Some(&BOW_POSITION),
-                ],
                 [None, None, Some(&FELT), Some(&BOW_DYNAMICS)],
                 [None, None, Some(&BOUNCE), Some(&BOW_RELEASE)],
                 [None, None, None, Some(&BOW_GRIP)],
@@ -762,11 +736,7 @@ const PLAY_PANE: Pane = Pane {
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[
-                every(&DAMPER_POSITION),
-                every(&DAMPER_STIFFNESS),
-                every(&DAMPER_DAMPING),
-            ],
+            slots: &[every(&DAMPER_STIFFNESS), every(&DAMPER_DAMPING)],
         },
         // Vibrato shaping; a bow has rate and depth on its main row.
         KnobRow {
@@ -1054,9 +1024,6 @@ fn pill_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
         + PILL_PADDING
 }
 
-/// The *Fix. Pos* pin pill's label.
-const PIN_LABEL: &str = "Fix. Pos";
-
 /// How wide a knob's column needs to be: its label, the knob, and with
 /// Workshop on its mini-sliders and pin.
 fn column_width(ui: &egui::Ui, knob: &Knob, workshop: bool) -> f32 {
@@ -1068,9 +1035,6 @@ fn column_width(ui: &egui::Ui, knob: &Knob, workshop: bool) -> f32 {
     let mut w = text_width(ui, knob.label).max(face);
     if workshop && knob.kv.is_some() {
         w = w.max(KV_LETTER_WIDTH + KV_MIN_BAR_WIDTH + KV_DOT_WIDTH);
-    }
-    if workshop && knob.pin.is_some() {
-        w = w.max(pill_width(ui, &[PIN_LABEL]));
     }
     w + COLUMN_PADDING
 }
@@ -1099,7 +1063,7 @@ struct Ctx<'a> {
 }
 
 /// A label-over-knob column `width` wide (self-bounded, StyleGuide 1),
-/// with its Key/Vel pair and pin under it when Workshop is on.
+/// with its Key/Vel pair under it when Workshop is on.
 fn knob_column(
     ui: &mut egui::Ui,
     knob: &Knob,
@@ -1126,9 +1090,6 @@ fn knob_column(
         }
         if let Some(pair) = knob.kv {
             key_vel_pair(ui, width - COLUMN_PADDING, pair, cx);
-        }
-        if let Some(pin) = knob.pin.and_then(|p| find(cx.controls, p)) {
-            toggle_pill(ui, pin, PIN_LABEL);
         }
     });
 }
@@ -1865,6 +1826,7 @@ fn draw_panel(
                             canvas::Inspected::Sym(s) => selection.sym = s,
                             _ => {}
                         }
+                        ruler::ruler(ui, cx, canvas::CANVAS_SIZE.x);
                     });
                 });
                 ui.vertical(|ui| {
@@ -2062,7 +2024,6 @@ mod tests {
             for pane in all_panes() {
                 for knob in knobs_shown(pane, sel.exciter, true) {
                     names.push(knob.param.resolve(sel));
-                    names.extend(knob.pin.map(String::from));
                     names.extend(knob.pad.map(String::from));
                 }
                 for row in pane.pills {
@@ -2375,12 +2336,7 @@ mod tests {
             ("Hardness", kv::HARDNESS),
             ("Bow force", kv::BOW_FORCE),
             ("Bow speed", kv::BOW_SPEED),
-            ("Pick position", kv::POSITION),
-            ("Finger position", kv::POSITION),
-            ("Hammer position", kv::POSITION),
-            ("Bow position", kv::POSITION),
             ("Release", kv::DAMPER_MASS),
-            ("Damper position", kv::DAMPER_POSITION),
             ("Damping", kv::DAMPING),
             ("Brightness", kv::BRIGHTNESS),
         ];
@@ -2392,14 +2348,25 @@ mod tests {
                     let name = knob.param.resolve(Selection { exciter, ..sel });
                     let expected = routed.iter().find(|r| r.0 == name).map(|r| r.1);
                     assert_eq!(knob.kv, expected, "{name}");
-                    assert_eq!(knob.pin.is_some(), name.ends_with("position"));
-                    if knob.kv.is_some() {
-                        seen.insert(name);
+                    if let Some(pair) = knob.kv {
+                        seen.insert(pair);
                     }
                 }
             }
         }
-        assert_eq!(seen.len(), routed.len(), "every routed knob is reachable");
+        // The positions' pairs sit on the string ruler (Workshop): every
+        // pair is reachable somewhere, and the ruler draws its two.
+        seen.extend(ruler::RULER_KV.map(|(_, pair)| pair));
+        assert_eq!(seen.len(), lp::KEY_VEL_PAIRS.len());
+        let controls = controls();
+        let texts = crate::ui::preset_ui::painted_texts(|ui| {
+            let mut shown = true;
+            let mut selection = Selection::default();
+            draw_panel(ui, &controls, None, 0, None, &mut shown, &mut selection);
+        });
+        for (label, _) in ruler::RULER_KV {
+            assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
+        }
     }
 
     /// A knob of "the selected string" names the selected string's param.
