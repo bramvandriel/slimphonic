@@ -18,15 +18,21 @@
 //! readouts only ever touch those. The instrument itself lives in the
 //! audio-thread state and is built (the only allocation) in `activate`.
 //! `process` sets FTZ/DAZ for its duration and restores the caller's
-//! mode (plan 3).
+//! mode (plan 3). The one thing it needs from the main thread is the
+//! residual body FIR's table (plan 19.17): when the cabinet knobs ask for
+//! a new one, `process` requests a callback, `on_main_thread` designs it
+//! from the parameter values and offers it through a `Mailbox`, and the
+//! next block installs it and hands the old one back to be freed there.
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, stream_write_all, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams,
+    does_nothing, returns_true, stream_write_all, write_c_string, Instance, MainThreadCell,
+    ParamSpec, PluginInfo, PluginParams,
 };
 use physmod_core::instrument::{self, Instrument, NoteMatch};
-use physmod_core::params::{self, PARAMS};
+use physmod_core::params::{self, ParamValues, PARAMS};
+use physmod_core::residual::{self, ResidualKey, ResidualTable};
+use rt_handoff::Mailbox;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -85,6 +91,14 @@ struct Shared {
     fdtd_fallbacks: AtomicU32,
     events_dropped: AtomicU32,
     hard_cuts: AtomicU32,
+    /// Residual body tables designed on the main thread, on their way to
+    /// `process` (and the replaced ones on their way back).
+    residual: Mailbox<ResidualTable>,
+    /// The rate `activate` was given (f64 bits; 0 before it).
+    sample_rate_bits: AtomicU64,
+    /// The (table, rate bits) last designed: `on_main_thread` designs only
+    /// on a change.
+    residual_designed: MainThreadCell<Option<(ResidualKey, u64)>>,
 }
 
 impl PluginParams for Shared {
@@ -167,6 +181,30 @@ impl Shared {
         instrument::macro_share(id, get(params::DYNAMICS), get(params::KEY_FOLLOW))
     }
 
+    /// The parameter values as the instrument reads them.
+    fn param_values(&self) -> ParamValues {
+        ParamValues(std::array::from_fn(|i| self.values[i].get()))
+    }
+
+    /// Main thread: the residual table the current values ask for at the
+    /// activated rate, if it is not the one last designed.
+    ///
+    /// # Safety
+    /// Only from a `[main-thread]` callback (`residual_designed`).
+    unsafe fn design_residual(&self) -> Option<Box<ResidualTable>> {
+        let bits = self.sample_rate_bits.load(Ordering::Relaxed);
+        if bits == 0 {
+            return None;
+        }
+        let key = instrument::residual_key_for(&self.param_values());
+        let last = self.residual_designed.get();
+        if *last == Some((key, bits)) {
+            return None;
+        }
+        *last = Some((key, bits));
+        Some(Box::new(residual::design(key, f64::from_bits(bits))))
+    }
+
     fn is_detached(&self, id: u32) -> bool {
         params::key_vel(id).is_some()
             && self.detached[(id - params::KEY_VEL) as usize].load(Ordering::Relaxed)
@@ -202,6 +240,8 @@ struct AudioState {
     /// The host transport was playing at the last block (a rising edge
     /// reseeds the notes, plan 3).
     was_playing: bool,
+    /// The residual table last asked of the main thread (asked once each).
+    residual_asked: Option<ResidualKey>,
 }
 
 impl AudioState {
@@ -221,6 +261,36 @@ impl AudioState {
             if detached != self.instrument.key_vel_detached(id) {
                 self.instrument.set_key_vel_detached(id, detached);
             }
+        }
+    }
+}
+
+impl AudioState {
+    /// Installs a residual table the main thread offered, when no swap is
+    /// crossfading, and hands the one it replaces back to be freed there.
+    fn take_residual(&mut self, shared: &Shared) {
+        if !self.instrument.can_install_residual() {
+            return;
+        }
+        if let Some(table) = shared.residual.take() {
+            if let Some(old) = self.instrument.install_residual(table) {
+                shared.residual.retire(old);
+            }
+        }
+    }
+
+    /// Asks the host for `on_main_thread` when the cabinet knobs want a
+    /// residual table not yet asked for (after the block, whose events may
+    /// have moved them).
+    fn ask_residual(&mut self, host: *const ClapHost) {
+        let Some(want) = self.instrument.residual_wanted() else {
+            return;
+        };
+        if self.residual_asked != Some(want) && !host.is_null() {
+            self.residual_asked = Some(want);
+            // SAFETY: the host outlives the plugin; `request_callback` is
+            // `[thread-safe]`.
+            unsafe { ((*host).request_callback)(host) };
         }
     }
 }
@@ -249,11 +319,15 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             fdtd_fallbacks: AtomicU32::new(0),
             events_dropped: AtomicU32::new(0),
             hard_cuts: AtomicU32::new(0),
+            residual: Mailbox::new(),
+            sample_rate_bits: AtomicU64::new(0),
+            residual_designed: MainThreadCell::new(None),
         },
         AudioState {
             applied: std::array::from_fn(|i| instrument.params().0[i]),
             instrument,
             was_playing: false,
+            residual_asked: None,
         },
     )
 }
@@ -302,10 +376,21 @@ unsafe extern "C" fn plugin_activate(
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
         let audio = Plugin::audio_of(plugin);
-        // Everything the audio thread will need is allocated here.
+        // Everything the audio thread will need is allocated here,
+        // including the residual table for the values it starts with.
         audio.instrument.activate(sample_rate, max_frames as usize);
         audio.applied.fill(f64::NAN);
         audio.sync_params(shared);
+        shared
+            .sample_rate_bits
+            .store(sample_rate.to_bits(), Ordering::Relaxed);
+        // The rebuilt instrument holds a table for its own values: design
+        // for the current ones whatever was designed before.
+        *shared.residual_designed.get() = None;
+        if let Some(table) = shared.design_residual() {
+            drop(audio.instrument.install_residual(table));
+        }
+        audio.residual_asked = None;
         true
     })
 }
@@ -326,6 +411,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let frame_count = proc.frames_count as usize;
 
         audio.sync_params(shared);
+        audio.take_residual(shared);
         if !proc.transport.is_null() {
             let transport = &*(proc.transport as *const ClapEventTransport);
             let playing = transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
@@ -427,6 +513,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             // zero-length process does), so they are not replayed at stale
             // offsets inside the next block.
             audio.instrument.process(&mut [], &mut []);
+            audio.ask_residual(Plugin::host_of(plugin));
             shared.publish(&audio.instrument);
             return CLAP_PROCESS_CONTINUE;
         }
@@ -434,6 +521,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
         audio.instrument.process(out_l, out_r);
+        audio.ask_residual(Plugin::host_of(plugin));
         shared.publish(&audio.instrument);
         CLAP_PROCESS_CONTINUE
     })
@@ -806,8 +894,20 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: does_nothing,
+        on_main_thread: plugin_on_main_thread,
     }
+}
+
+/// Frees the residual table `process` retired and designs the one the
+/// values now ask for (plan 19.17).
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {
+        let shared = Plugin::shared_of(plugin);
+        shared.residual.collect_retired();
+        if let Some(table) = shared.design_residual() {
+            shared.residual.offer(table);
+        }
+    })
 }
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
@@ -825,6 +925,52 @@ mod tests {
             true,
             std::time::Duration::from_secs(1),
         );
+    }
+
+    /// The residual's main-thread design and handoff under a concurrent
+    /// `process`: each round moves Size and runs `on_main_thread`.
+    #[test]
+    fn process_runs_safely_while_the_residual_is_redesigned() {
+        clap_test_host::process_while_main_thread_runs(
+            &clap_entry,
+            PLUGIN_ID,
+            true,
+            std::time::Duration::from_secs(1),
+            |plugin, round| {
+                plugin.flush_values(&[(params::SIZE, 0.5 + (round % 7) as f64 * 0.3)]);
+                plugin.on_main_thread();
+            },
+        );
+    }
+
+    /// Plan 19.17 through the C ABI: a cabinet move asks the host once for
+    /// a main-thread callback, which designs the residual table; the next
+    /// block installs it.
+    #[test]
+    fn a_cabinet_move_redesigns_the_residual_on_the_main_thread() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let wanted = || {
+            unsafe { Plugin::audio_of(plugin.ptr()) }
+                .instrument
+                .residual_wanted()
+        };
+        plugin.process(None, &mut l, &mut r, &[57]);
+        assert_eq!(wanted(), None, "activate installed the table");
+        let asked = plugin.callback_requests();
+        plugin.flush_values(&[(params::SIZE, 2.0)]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert!(wanted().is_some());
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert_eq!(plugin.callback_requests(), asked + 1, "asked once");
+        plugin.on_main_thread();
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert_eq!(wanted(), None, "installed");
+        assert!(l.iter().all(|v| v.is_finite()));
+        // Nothing new to design: the next callback only frees the old one.
+        plugin.on_main_thread();
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert_eq!(plugin.callback_requests(), asked + 1);
     }
 
     #[test]
@@ -1162,7 +1308,7 @@ mod tests {
             r.voice_cap, r.budget_used_ns, r.budget_ns
         );
         assert!(peak > 0.05, "plays at 192 kHz: {peak}");
-        // At cost.rs's prices the default budget holds 9 Eco plucks here
+        // At cost.rs's prices the default budget holds 5 Eco plucks here
         // (16 up to 96 kHz). The plugin's governor divides the budget by
         // the measured load, which only lowers that while the machine is
         // at least as fast as the table: a release build reads ~1.0 (cap

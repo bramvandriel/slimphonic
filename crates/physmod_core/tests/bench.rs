@@ -250,3 +250,34 @@ fn bench_cabinet() {
         c.slips()
     );
 }
+
+/// The residual body FIR (plan 19.17): ns per sample of the running
+/// convolution at 48/96/192 kHz on a busy input (`RESIDUAL_TAP_NS` is the
+/// 48 kHz figure per tap), and the main thread's design time per table.
+#[test]
+#[ignore]
+fn bench_residual() {
+    use physmod_core::body::Shape;
+    use physmod_core::bridge::Template;
+    use physmod_core::residual::{design, ResidualFir, ResidualKey};
+    for fs in [48_000.0, 96_000.0, 192_000.0] {
+        let key = ResidualKey::new(Template::Upright, &Shape::default());
+        let start = Instant::now();
+        let table = design(key, fs);
+        let design_ms = start.elapsed().as_secs_f64() * 1e3;
+        let taps = table.taps.len();
+        let mut fir = ResidualFir::new(fs, table);
+        let samples = 1_000_000;
+        let start = Instant::now();
+        let mut acc = 0.0;
+        for n in 0..samples {
+            acc += fir.tick(((n * 7919) % 1000) as f64 * 1e-3 - 0.5);
+        }
+        let ns = start.elapsed().as_nanos() as f64 / samples as f64;
+        println!(
+            "residual at {fs} Hz: {taps} taps, {ns:.1} ns/sample ({:.3} ns/tap), \
+             Upright design {design_ms:.1} ms ({acc:e})",
+            ns / taps as f64
+        );
+    }
+}

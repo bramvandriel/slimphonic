@@ -14,6 +14,9 @@ crate-type = ["cdylib"]
 physmod_core = { path = "../../crates/physmod_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
+# The residual body FIR's tables, designed on the main thread, reach
+# `process` through a Mailbox (plan 19.17).
+rt_handoff = { path = "../../crates/rt_handoff" }
 # clap.state's schema (the project's convention for a hand-written,
 # versioned schema; the app already depends on both).
 serde = { version = "1", features = ["derive"] }

@@ -43,6 +43,7 @@ use crate::mics::{self, CloseMic};
 use crate::params::{self, kv, sym, ParamValues};
 use crate::playability::{self, BowModel};
 use crate::rattle::{Rattle, CLINK_LISTEN};
+use crate::residual::{self, ResidualKey, ResidualTable};
 use crate::sympathetic::{self, Glide};
 use crate::units;
 use crate::waveguide_string::Termination;
@@ -576,6 +577,9 @@ pub struct Instrument {
     /// Rattle strikes counted into the impacts/s readout so far.
     impacts_seen: u32,
     mic: CloseMic,
+    /// The directs' gain at the mic (`mics::DIRECT_GAIN_DB`; a test hook
+    /// moves it for the direct-share measurements).
+    direct_gain: f64,
     scrapes: [Scrape; MAX_VOICES],
     knocks: [Knock; MAX_VOICES],
     /// Bit per voice: its scrape / knock is sounding.
@@ -701,6 +705,7 @@ impl Instrument {
             creak_key: None,
             impacts_seen: 0,
             mic: CloseMic::new(sample_rate),
+            direct_gain: db_to_gain(mics::DIRECT_GAIN_DB),
             scrapes: [Scrape::new(sample_rate); MAX_VOICES],
             knocks: [Knock::new(sample_rate); MAX_VOICES],
             scraping: 0,
@@ -1205,6 +1210,43 @@ impl Instrument {
     #[doc(hidden)]
     pub fn creak_slips(&self) -> u32 {
         self.creak.slips()
+    }
+
+    /// Test hook: the directs' gain at the mic in dB (the direct-share
+    /// measurements; `mics::DIRECT_GAIN_DB` otherwise).
+    #[doc(hidden)]
+    pub fn set_direct_gain_db(&mut self, db: f64) {
+        self.direct_gain = db_to_gain(db);
+    }
+
+    /// The residual body table (plan 19.17) the knobs ask for, when it is
+    /// not the one in use: the plugin's main thread designs it
+    /// (`residual::design`) and hands it over (`install_residual`).
+    pub fn residual_wanted(&self) -> Option<ResidualKey> {
+        let want = residual_key_for(&self.params);
+        (self.body.residual_key() != Some(want)).then_some(want)
+    }
+
+    /// Whether a residual table can go in now (not while the last swap
+    /// still crossfades).
+    pub fn can_install_residual(&self) -> bool {
+        self.body.can_install_residual()
+    }
+
+    /// Puts a residual table in use (it crossfades in over 20 ms); returns
+    /// the table it retires, which the caller frees off the audio thread.
+    /// Allocation-free.
+    pub fn install_residual(&mut self, table: Box<ResidualTable>) -> Option<Box<ResidualTable>> {
+        self.body.install_residual(table)
+    }
+
+    /// Designs and installs the table the knobs ask for, here and now
+    /// (allocates: for `activate`-time callers, tests and offline renders).
+    pub fn design_residual_now(&mut self) {
+        if let Some(key) = self.residual_wanted() {
+            let old = self.install_residual(Box::new(residual::design(key, self.sample_rate)));
+            drop(old);
+        }
     }
 
     fn push(&mut self, frame: u32, event: Event) {
@@ -1795,6 +1837,9 @@ impl Instrument {
             cost::BODY_BANK_NS
         } else {
             0.0
+        } + {
+            let (tables, taps) = self.body.residual_load();
+            tables as f64 * (cost::RESIDUAL_NS + taps as f64 * cost::RESIDUAL_TAP_NS)
         };
         // Rattles in play and the creak run every sample while awake.
         let cabinet = self.rattles_live as f64 * cost::RATTLE_NS
@@ -2602,7 +2647,7 @@ impl Instrument {
         let body = BODY_TO_OUTPUT * (radiated + CLINK_LISTEN * clink);
         // On Upright the holes decide how much of the direct and
         // mechanics sound leaks out of the case (plan 7).
-        let direct = db_to_gain(mics::DIRECT_GAIN_DB)
+        let direct = self.direct_gain
             * self.body.direct_leak()
             * FORCE_TO_OUTPUT
             * (bridge_force + MECHANICS_TO_MIC * (scrape + knock + hair));
@@ -2714,6 +2759,12 @@ impl Default for Instrument {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The residual body table the parameter values `p` ask for: what a
+/// plugin's main thread designs from its own copy of the values.
+pub fn residual_key_for(p: &ParamValues) -> ResidualKey {
+    ResidualKey::new(params::template(p), &params::body_shape(p))
 }
 
 pub fn db_to_gain(db: f64) -> f64 {

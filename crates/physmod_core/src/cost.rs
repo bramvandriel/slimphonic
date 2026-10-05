@@ -78,6 +78,14 @@ pub const BODY_BANK_NS: f64 = 42.0;
 /// slower clock, so they err expensive.
 pub const RATTLE_NS: f64 = 33.0;
 pub const CREAK_NS: f64 = 35.0;
+/// The residual body FIR (plan 19.17) per sample while awake: a fixed
+/// part (the per-sample head taps and bookkeeping) plus a part per tap of
+/// the once-per-block tail (1024 taps at 48 kHz; twice both while a new
+/// table crossfades in). Fitted to `tests/bench.rs` (`bench_residual`,
+/// 2026-10-05, balanced profile): 82.5 ns per sample at 48 kHz, 124.5 at
+/// 96 kHz, 212 at 192 kHz.
+pub const RESIDUAL_NS: f64 = 39.0;
+pub const RESIDUAL_TAP_NS: f64 = 0.042;
 
 /// A budget given at 48 kHz, per host sample at `sample_rate` (the same
 /// share of a core at any rate: fewer nanoseconds per sample as the rate

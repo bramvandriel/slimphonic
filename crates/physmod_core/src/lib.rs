@@ -29,6 +29,7 @@ pub mod modal_bank;
 pub mod params;
 pub mod playability;
 pub mod rattle;
+pub mod residual;
 pub mod spread;
 pub mod sympathetic;
 pub mod units;

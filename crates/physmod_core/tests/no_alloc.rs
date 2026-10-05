@@ -149,8 +149,27 @@ fn test_13_instrument_path_does_not_allocate() {
     // Warm up: the first process after activate touches nothing new, but
     // keep the measurement to steady-state calls.
     inst.process(&mut l, &mut r);
+    // Residual tables designed off the block path (the plugin's main
+    // thread), installed under sound; the retired ones kept, not freed.
+    let shape = physmod_core::body::Shape {
+        size_m: 2.0,
+        ..Default::default()
+    };
+    let mut tables: Vec<_> = [Template::Upright, Template::Violin]
+        .map(|t| {
+            let key = physmod_core::residual::ResidualKey::new(t, &shape);
+            Some(Box::new(physmod_core::residual::design(key, 48_000.0)))
+        })
+        .into_iter()
+        .collect();
+    let mut retired = Vec::with_capacity(4);
     let before = counts();
     for block in 0..200u32 {
+        if block == 25 || block == 150 {
+            assert!(inst.can_install_residual());
+            let table = tables[usize::from(block == 150)].take().unwrap();
+            retired.push(inst.install_residual(table));
+        }
         // Strings and sympathetic strings come and go; Played glides.
         if block == 1 {
             inst.set_param_at(params::STRINGS, 2.0, 0);
@@ -244,6 +263,7 @@ fn test_13_instrument_path_does_not_allocate() {
         before,
         "(allocations, frees) on the instrument's block path"
     );
+    assert_eq!(retired.len(), 2);
     assert_eq!(inst.readouts().engine.network_resets, 1);
     assert!(l.iter().all(|v| v.is_finite()));
 }

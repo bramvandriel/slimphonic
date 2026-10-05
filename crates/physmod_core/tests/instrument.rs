@@ -471,7 +471,20 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
         bowed(48_000.0),
         bowed(96_000.0)
     );
-    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (6, 3), "High");
+    // The residual body FIR (phase 4 unit 4, ~83 ns at 48 kHz, x4 per
+    // second at 96 kHz) took the 96 kHz bowed cap from 3 to 2.
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (6, 2), "High");
+    let eco = |rate: f64| {
+        let mut inst = Instrument::new();
+        inst.activate(rate, 256);
+        inst.readouts().voice_cap
+    };
+    println!(
+        "Eco plucked voice cap: 48k {}, 96k {}, 192k {}",
+        eco(48_000.0),
+        eco(96_000.0),
+        eco(192_000.0)
+    );
 }
 
 /// CLAP note addressing (plan 22 queue item 5): with note ids, a

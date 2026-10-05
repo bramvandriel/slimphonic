@@ -33,6 +33,7 @@ use crate::bridge::Template;
 use crate::mics::SPEED_OF_SOUND;
 use crate::modal_bank::{ModalBank, ModeSpec, MAX_MODES};
 use crate::rattle::{Rattle, RattleCoupling};
+use crate::residual::{self, ResidualFir, ResidualKey, ResidualTable};
 
 /// The Size (plate length, m) and Thickness (m) every template's modes
 /// are authored at: the knobs' defaults.
@@ -371,6 +372,115 @@ fn violin() -> TemplateSpec {
     )
 }
 
+/// A template's plate law as its constructor above authors it (the
+/// rectangle a x b, the Hz scale, which law modes its dense set keeps),
+/// how many of those dense modes are explicit, and the Q its explicit set
+/// ends on: what the residual body FIR (`residual.rs`, plan 19.17)
+/// continues from.
+struct DenseLaw {
+    a: f64,
+    b: f64,
+    scale: f64,
+    explicit: usize,
+    q_top: f64,
+    keep: fn(f64, u32, u32) -> bool,
+}
+
+fn dense_law_of(template: Template) -> DenseLaw {
+    match template {
+        Template::Upright => DenseLaw {
+            a: 1.0,
+            b: 0.25,
+            scale: 60.0 / (1.0 + 1.0 / (0.25 * 0.25)),
+            explicit: MAX_MODES,
+            q_top: 8.0,
+            keep: |_, _, _| true,
+        },
+        Template::Rounded => DenseLaw {
+            a: 0.5,
+            b: 0.38,
+            scale: 600.0 / (4.0 / 0.25 + 4.0 / (0.38 * 0.38)),
+            explicit: MAX_MODES - 4,
+            q_top: 15.0,
+            keep: |f, p, q| p + q > 3 && f > 450.0,
+        },
+        Template::Violin => DenseLaw {
+            a: 0.36,
+            b: 0.2,
+            scale: 1_100.0 / (4.0 / (0.36 * 0.36) + 4.0 / 0.04),
+            explicit: MAX_MODES - 8,
+            q_top: 15.0,
+            keep: |f, _, _| f > 800.0,
+        },
+    }
+}
+
+/// Every mode of `template`'s dense plate law up to `max_hz` (at the
+/// default Size and Thickness), sorted, as (Hz, p, q): the explicit dense
+/// modes first (the template's own list), then the residual's. Allocates.
+pub fn dense_law(template: Template, max_hz: f64) -> Vec<(f64, u32, u32)> {
+    let law = dense_law_of(template);
+    // p^2 / a^2 <= max / scale bounds p (and q likewise).
+    let reach = (max_hz / law.scale).max(0.0).sqrt();
+    let (max_p, max_q) = ((law.a * reach) as u32, (law.b * reach) as u32);
+    plate_law(law.a, law.b, max_p.max(1), max_q.max(1))
+        .into_iter()
+        .map(|(f, p, q)| (law.scale * f, p, q))
+        .filter(|&(f, p, q)| f <= max_hz && (law.keep)(f, p, q))
+        .collect()
+}
+
+/// The residual's modes (plan 19.17): `template`'s dense law past its
+/// explicit set, under `shape` exactly as `modes_for` runs the explicit
+/// plate modes (Size, Thickness and Material move them; phi at the bridge
+/// over the modal mass drives them; the same radiation weight), running
+/// up to `top_hz`, at most `max_modes` of them. Their Q continues the
+/// explicit set's top Q, capped so each decays 60 dB within `t60_max_s`
+/// (the FIR's length must hold it), then scaled by Material.
+pub fn residual_modes(
+    template: Template,
+    shape: &Shape,
+    top_hz: f64,
+    t60_max_s: f64,
+    max_modes: usize,
+) -> Vec<ModeSpec> {
+    let law = dense_law_of(template);
+    let spec = template_spec(template);
+    let mass = shape.modal_mass();
+    let mat = material(shape.material);
+    let plate = plate_factor(shape, &mat);
+    let (bx, by) = spec.bridge;
+    dense_law(template, top_hz / plate)
+        .into_iter()
+        .skip(law.explicit)
+        .take(max_modes)
+        .map(|(f, p, q)| {
+            let m = TemplateMode {
+                freq_hz: f,
+                q: law.q_top,
+                px: p,
+                py: q,
+                kind: ModeKind::Plate,
+            };
+            let running = f * plate;
+            // A mode decays 60 dB in 6.91 Q / (pi f) = 2.2 Q / f seconds.
+            let q_fit = running * t60_max_s / (6.907_755 / PI);
+            ModeSpec {
+                freq_hz: running,
+                q: law.q_top.min(q_fit) * mat.q,
+                drive: m.shape(bx, by) / mass,
+                listen: m.listen(),
+            }
+        })
+        .collect()
+}
+
+/// How far `shape` moves the plate modes from their authored frequencies:
+/// (L0 / L)^2 x t / t0 x the Material factor (plan 7).
+fn plate_factor(shape: &Shape, mat: &Material) -> f64 {
+    (DEFAULT_SIZE_M / shape.size_m).powi(2) * shape.thickness_m / DEFAULT_THICKNESS_M * mat.freq
+}
+
 /// A template's spec (allocates: build once, outside the audio path).
 pub fn template_spec(template: Template) -> TemplateSpec {
     match template {
@@ -527,8 +637,7 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
     // the Material factor. With the modal mass ~ L^2 t, a mode's velocity
     // mobility at resonance, 2 Q phi / (m omega), is then Size-invariant
     // and falls as (t0 / t)^2 — the plan's Thickness law, by construction.
-    let plate = (DEFAULT_SIZE_M / shape.size_m).powi(2) * shape.thickness_m / DEFAULT_THICKNESS_M
-        * mat.freq;
+    let plate = plate_factor(shape, &mat);
     let default_mass = Shape::default().modal_mass();
     let (bx, by) = spec.bridge;
     let mut out = [ModeSpec {
@@ -592,6 +701,9 @@ pub struct Body {
     leak_rate: f64,
     /// The running template's mode shapes at its bridge point.
     bridge_shape: [f32; MAX_MODES],
+    /// The dense residual above the explicit modes (plan 19.17); its
+    /// tables come from the main thread (`install_residual`).
+    residual: ResidualFir,
 }
 
 fn index(template: Template) -> usize {
@@ -626,6 +738,10 @@ impl Body {
             leak_target: 1.0,
             leak_rate: 1.0 / (LEAK_SMOOTHING_S * sample_rate),
             bridge_shape: [0.0; MAX_MODES],
+            residual: ResidualFir::new(
+                sample_rate,
+                residual::design(ResidualKey::new(template, &shape), sample_rate),
+            ),
             specs,
         };
         body.snap();
@@ -672,8 +788,37 @@ impl Body {
         self.bank.set_count(spec.count);
         self.retune();
         self.old.reset();
+        self.residual.reset();
         self.leak = self.leak_target;
         self.shelf_lp = 0.0;
+    }
+
+    /// The residual table the knobs ask for: the Shape asked for (a
+    /// pending switch's) at the target shape.
+    pub fn residual_wanted(&self) -> ResidualKey {
+        ResidualKey::new(self.pending.unwrap_or(self.template), &self.target)
+    }
+
+    /// The residual table in use.
+    pub fn residual_key(&self) -> Option<ResidualKey> {
+        self.residual.key()
+    }
+
+    /// The residual's (tables running, taps each): `cost.rs` prices them.
+    pub fn residual_load(&self) -> (usize, usize) {
+        self.residual.load()
+    }
+
+    /// Whether a new residual table can go in now (not mid-crossfade).
+    pub fn can_install_residual(&self) -> bool {
+        self.residual.can_install()
+    }
+
+    /// Puts a residual table designed off the audio thread in use (it
+    /// crossfades in); returns the one it retires, to be freed off the
+    /// audio thread too.
+    pub fn install_residual(&mut self, table: Box<ResidualTable>) -> Option<Box<ResidualTable>> {
+        self.residual.install(table)
     }
 
     /// One sub-block: starts a pending template switch, glides the shape
@@ -790,6 +935,9 @@ impl Body {
                 self.old.reset();
             }
         }
+        // The dense residual, already at its template's level: diffuse,
+        // so it crossfades on its own table swap, not the bank's.
+        y += self.residual.tick(force);
         self.leak += (self.leak_target - self.leak) * self.leak_rate;
         // First-order shelf: y = LP + g (y - LP), corner 5 kHz.
         self.shelf_lp = self.shelf_a * self.shelf_lp + (1.0 - self.shelf_a) * y;
@@ -992,6 +1140,39 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The dense law the residual continues from starts with each
+    /// template's own explicit dense modes, in order, and the residual
+    /// starts above them.
+    #[test]
+    fn the_dense_law_continues_the_explicit_set() {
+        for template in [Template::Upright, Template::Rounded, Template::Violin] {
+            let spec = template_spec(template);
+            let explicit: Vec<(f64, u32, u32)> = spec
+                .modes()
+                .iter()
+                .filter(|m| m.kind == ModeKind::Plate)
+                .map(|m| (m.freq_hz, m.px, m.py))
+                .filter(|&(f, p, q)| {
+                    !(template == Template::Rounded && f < 450.0 && p + q <= 3)
+                        && !(template == Template::Violin && f <= 800.0)
+                })
+                .collect();
+            let law = dense_law(template, 20_000.0);
+            for (a, b) in explicit.iter().zip(&law) {
+                assert_eq!((a.1, a.2), (b.1, b.2), "{template:?}");
+                assert!((a.0 / b.0 - 1.0).abs() < 1e-12, "{template:?}");
+            }
+            let top = explicit.iter().map(|m| m.0).fold(0.0, f64::max);
+            let first = residual_modes(template, &Shape::default(), 20_000.0, 0.014, 4_000);
+            let low = first.iter().map(|m| m.freq_hz).fold(f64::MAX, f64::min);
+            println!(
+                "{template:?}: explicit plate modes to {top:.0} Hz, residual {} modes from {low:.0} Hz",
+                first.len()
+            );
+            assert!(low >= top, "{template:?}: {low} under {top}");
         }
     }
 
