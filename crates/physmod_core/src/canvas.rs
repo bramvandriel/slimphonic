@@ -417,7 +417,7 @@ pub fn holes(template: Template, count: usize) -> ([(f64, f64); MAX_HOLES], usiz
             (0.64, 0.55),
             (0.5, 0.48),
         ],
-        (Template::Violin, 1) => &[(0.5, 0.56)],
+        (Template::Violin, 1) => &[(0.5, 0.68)],
         (Template::Violin, 2) => &[(0.3, 0.47), (0.7, 0.47)],
         (Template::Violin, 3) => &[(0.3, 0.47), (0.7, 0.47), (0.5, 0.76)],
         (Template::Violin, _) => &[

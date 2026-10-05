@@ -53,6 +53,8 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 
+mod canvas;
+
 use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{control_pill_row, control_toggle_pill, indexed_pills, PillLook};
@@ -1842,16 +1844,25 @@ fn draw_panel(
             };
             preset_bar(ui, &target, salt);
             top_strip(ui, controls, readout, workshop);
-            for (r, row) in PANE_ROWS.iter().enumerate() {
-                let pane_height = heights[r];
-                ui.horizontal(|ui| {
-                    for pane in row.iter() {
-                        titled_pane(ui, pane.title, pane_height, None, |ui| {
-                            pane_contents(ui, pane, cx, selection)
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    titled_pane(ui, CANVAS_TITLE, 0.0, None, |ui| {
+                        canvas::canvas_area(ui, controls, sel.string, canvas::Marks::default())
+                    });
+                });
+                ui.vertical(|ui| {
+                    for (r, row) in PANE_ROWS.iter().enumerate() {
+                        let pane_height = heights[r];
+                        ui.horizontal(|ui| {
+                            for pane in row.iter() {
+                                titled_pane(ui, pane.title, pane_height, None, |ui| {
+                                    pane_contents(ui, pane, cx, selection)
+                                });
+                            }
                         });
                     }
                 });
-            }
+            });
             let counters = egui::RichText::new(counters_line(readout)).small();
             let width = text_width_in(ui, WIDEST_COUNTERS, egui::TextStyle::Small);
             fixed_label(ui, width, counters);
@@ -1862,6 +1873,9 @@ fn draw_panel(
     })
     .inner
 }
+
+/// The canvas pane's title (plan 29: the top view).
+const CANVAS_TITLE: &str = "Top view";
 
 /// What the pane heights depend on: Workshop, the selection, the
 /// counts (they grey panes and resize the selectors), the text size.
@@ -2199,9 +2213,8 @@ mod tests {
             let wide = laid_out_size(&controls, 4000.0, None, workshop, sel);
             assert_eq!(narrow, wide, "the panel grew with its window");
             println!("panel, workshop {workshop}: {narrow:?}");
-            // Phase 4 brief: never wider than 1000 px, Workshop on or off;
-            // three pane rows hold that at ~1030 px tall with Workshop on.
-            assert!(narrow.x > 300.0 && narrow.x <= 1000.0, "{narrow:?}");
+            // Plan 29's budget: 1200 pt wide at most.
+            assert!(narrow.x > 300.0 && narrow.x <= 1200.0, "{narrow:?}");
             assert!(narrow.y > 40.0 && narrow.y < 1100.0, "{narrow:?}");
         }
         let off = laid_out_size(&controls, 900.0, None, false, sel);
@@ -2508,7 +2521,8 @@ mod tests {
         let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
-        let panes: usize = PANE_ROWS.iter().map(|row| row.len()).sum();
+        // The panes and the canvas's.
+        let panes: usize = PANE_ROWS.iter().map(|row| row.len()).sum::<usize>() + 1;
         for workshop in [false, true] {
             let rules = crate::ui::panel_probe::heading_rules_in(Some(BRASS), |ui| {
                 let mut shown = workshop;
@@ -2573,7 +2587,7 @@ mod tests {
             let size = measure_panel_size(&handle.controls, workshop);
             println!("measured panel, workshop {workshop}: {size:?}");
             assert!(size.x.is_finite() && size.y.is_finite(), "{size:?}");
-            assert!(size.x > 300.0 && size.x <= 1000.0, "{size:?}");
+            assert!(size.x > 300.0 && size.x <= 1200.0, "{size:?}");
             assert!(size.y > 40.0 && size.y < 1100.0, "{size:?}");
         }
     }
