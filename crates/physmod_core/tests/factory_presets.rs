@@ -51,7 +51,7 @@ const PRESETS: &[Preset] = &[
             ("String 3 fine", -0.6),
             ("Damping", 25.0),
             ("Brightness", 0.95),
-            ("Output", 12.0),
+            ("Output", 0.3),
             ("Key follow", 0.6),
             ("Dynamics", 0.7),
             ("Mics", 1.0),
@@ -90,7 +90,7 @@ const PRESETS: &[Preset] = &[
             ("String 3 fine", -2.0),
             ("Damping", 8.0),
             ("Brightness", 0.45),
-            ("Output", 6.0),
+            ("Output", 8.2),
             ("Mechanics", 0.45),
             ("Mics", 1.0),
             ("Mic 1 angle", -60.0),
@@ -434,7 +434,11 @@ fn write_factory_presets() {
             let (l, r) = render(p, keys);
             let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
             let peak = mono.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            let mut line = format!("{:<20} {label:<5} peak {:.2}", p.name, peak);
+            let rms_db = 20.0 * physmod_core::analysis::rms(&mono).log10();
+            let mut line = format!(
+                "{:<20} {label:<5} peak {:.2} rms {rms_db:5.1} dBFS",
+                p.name, peak
+            );
             if keys.len() == 1 {
                 let f0 = hz(keys[0]);
                 let env = band_envelope_db(&mono, FS, f0, 0.1, 0.05);

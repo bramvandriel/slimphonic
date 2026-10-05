@@ -131,12 +131,19 @@ const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
     [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4, -2.0 + 3.9],
     [-2.3, -3.3 - 2.4, -1.1 - 1.7, -1.2 - 0.4],
 ];
-/// High's further trim (dB) per Shape (Upright, Rounded, Violin), so the
-/// Init A3 at v100 is as loud on both tiers on every Shape, not only on
-/// Rounded where `OUTPUT_TRIM_DB` was set: the second polarisation and
-/// its node lift Upright's Init 1.9 LU and Violin's 1.1 LU more than
-/// Rounded's (`tests/loudness.rs`'s `diag_shape_levels`).
-const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-1.9, 0.0, -1.1, -1.9];
+/// High's further trim (dB) per Shape (Upright, Rounded, Violin, Grand),
+/// so the Init A3 at v100 is as loud on both tiers on every Shape, not
+/// only on Rounded where `OUTPUT_TRIM_DB` was set: the second
+/// polarisation and its node lift Violin's Init 1.1 LU more than
+/// Rounded's, the open boards' 1.4 LU less (`tests/loudness.rs`'s
+/// `diag_shape_levels`).
+const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
+/// Output trim (dB) per Shape on both tiers: the open boards (Upright,
+/// Grand) radiate their low modes through the acoustic short circuit
+/// (`body::open_board_radiation`), which took 11.9 and 15.8 LU of the
+/// Init A3 with the board's thump; this puts the note back at the Init
+/// level of the other Shapes.
+const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [11.9, 0.0, 0.0, 15.8];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -224,6 +231,16 @@ const BOW_HAIR_RATIO: f64 = 0.02;
 /// A hammer's strike speed across the velocity range, 0.2..6 m/s at full
 /// Dynamics (plan 4.3), log.
 const HAMMER_SPEED_SPAN: f64 = 30.0;
+/// A soft strike's felt contact at most this many times its key's v100
+/// contact (see `note_spec`): a real pp strike stays on the string about
+/// 1.5x as long as an mf one (Askenfelt & Jansson).
+const SOFT_CONTACT_SPAN: f64 = 1.3;
+/// ... and no longer than this many of its string's periods (unless its
+/// v100 strike already is): the string's reflected wave throws a real
+/// hammer off within about a period, and a half-sine pulse of 1.5
+/// periods nulls the note's fundamental (the Eco pulse has no string to
+/// throw it off, so it needs the bound).
+const SOFT_CONTACT_PERIODS: f64 = 1.0;
 /// The macros' fixed bundles (plan 13): each Key/Vel slider's value per
 /// unit of its macro while attached, by pair (`params::kv`). *Dynamics*
 /// drives the Vel sliders: a harder note digs deeper with a stiffer pick,
@@ -862,7 +879,10 @@ impl Instrument {
             } else {
                 0.0
             };
-        self.params.get(params::OUTPUT) + OUTPUT_HEADROOM_DB + trim
+        self.params.get(params::OUTPUT)
+            + OUTPUT_HEADROOM_DB
+            + trim
+            + SHAPE_OUTPUT_TRIM_DB[self.template() as usize]
     }
 
     /// How many excited strings a note plays (the *Strings* choice).
@@ -1340,7 +1360,7 @@ impl Instrument {
                 // The voicing law (plan 4.2) and the Key/Vel pairs on mass
                 // and hardness; Dynamics spreads the strike speed (0.2..6
                 // m/s at full) around v100's.
-                let hammer = HammerParams {
+                let mut hammer = HammerParams {
                     mass: p.get(params::HAMMER_MASS)
                         * 1e-3
                         * (440.0 / f0).powf(defaults::HAMMER_MASS_SLOPE)
@@ -1357,14 +1377,37 @@ impl Instrument {
                         _ => HammerRest::Piano,
                     },
                 };
+                // A soft strike stays in contact at most SOFT_CONTACT_SPAN
+                // times as long as this key's v100 strike, and no more
+                // than about a period: the slower and softer (Dynamics'
+                // Hardness lean) a strike, the longer the felt hugs the
+                // string, and the Old Upright's C4 from v80 down held it
+                // 1.3 periods, its fundamental 9 dB under v100's and the
+                // board's knock on top (Bram's play test #3: "the hammer
+                // always sounds very loud, soft or hard"). The felt is
+                // made just stiff enough to hold the bound; v100 and up
+                // are untouched.
+                let v100 = HammerParams {
+                    velocity: defaults::HAMMER_SPEED_V100,
+                    force_at_1mm: p.get(params::HARDNESS)
+                        * (f0 / 440.0).powf(defaults::HAMMER_HARDNESS_SLOPE)
+                        * self.key_vel_factor(kv::HARDNESS, key, REFERENCE_VELOCITY),
+                    ..hammer
+                };
+                // The knock (the key and shank) follows the strike as
+                // played, before the felt is stiffened below.
+                let knock = KNOCK_FORCE_RATIO * hammer.peak_force();
+                let v100_contact = v100.rigid_contact_time();
+                let limit = (SOFT_CONTACT_SPAN * v100_contact)
+                    .min(v100_contact.max(SOFT_CONTACT_PERIODS / f0));
+                let contact = hammer.rigid_contact_time();
+                if contact > limit {
+                    hammer.force_at_1mm *= (contact / limit).powf(hammer.alpha() + 1.0);
+                }
                 // Per-key jitter of the 90/10 split, fixed for a key.
                 let jitter = ((key as u32).wrapping_mul(2_654_435_761) >> 16) as f64 / 65_536.0;
                 let share = HAMMER_SHARE * (1.0 + HAMMER_SHARE_JITTER * (2.0 * jitter - 1.0));
-                (
-                    ExciterSpec::Hammer(hammer),
-                    share,
-                    KNOCK_FORCE_RATIO * hammer.peak_force(),
-                )
+                (ExciterSpec::Hammer(hammer), share, knock)
             }
             ExciterKind::Bow => {
                 // The Key/Vel pairs lean the bow speed and force; the

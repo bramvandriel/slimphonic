@@ -55,6 +55,9 @@ pub fn preset_instrument(preset: &str, changes: &[(&str, f64)], block: usize) ->
         inst.set_param_now(param_id(name), v);
     }
     inst.activate(FS, block);
+    if let Ok(db) = std::env::var("SLIMPHONIC_DIRECT_DB") {
+        inst.set_direct_gain_db(db.parse().unwrap());
+    }
     // A Key/Vel slider named here plays its own value (detached;
     // `activate` starts every slider attached).
     for &(name, _) in changes {

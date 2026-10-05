@@ -97,6 +97,50 @@ fn a_pianists_pedalled_chords_fit_the_budget() {
     }
 }
 
+/// Bram's item 3 ("the hammer is always loud, soft or hard, wherever the
+/// mic"): the board's knock, the open board's lowest modes rung by the
+/// strike (A-weighted power under 150 Hz, `knock_and_tone_db`), stays
+/// well under the note at every velocity, grows with the strike and
+/// follows the mics. Before: the Old Upright's C4 knock was +12 dB over
+/// the note at v20 (from v20 to v127 it grew 19 dB, the note 35); the
+/// open board now rolls off under its short circuit
+/// (`body::open_board_radiation`) and a soft strike holds the string at
+/// most a period (`instrument::SOFT_CONTACT_PERIODS`).
+#[test]
+fn the_hammer_knock_follows_the_strike_and_the_mics() {
+    for (preset, key) in [
+        ("Old Upright", 60u8),
+        ("Old Upright", 72),
+        ("Concert Grand", 60),
+        ("Concert Grand", 72),
+    ] {
+        let knock = |vel: u8, travel: Option<f64>| {
+            let set: Vec<(&str, f64)> = travel
+                .map(|t| vec![("Mic 1 distance", t), ("Mic 2 distance", t)])
+                .unwrap_or_default();
+            let mut inst = preset_instrument(preset, &set, 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 0.5, 512);
+            knock_and_tone_db(&mono(&l, &r), 150.0)
+        };
+        let mut lows = Vec::new();
+        for vel in [20u8, 64, 100, 127] {
+            let (lo, hi) = knock(vel, None);
+            println!(
+                "{preset} {key} v{vel}: knock {lo:.1} dB, {:+.1} re the note",
+                lo - hi
+            );
+            assert!(lo - hi < -9.0, "{preset} {key} v{vel}: {:.1}", lo - hi);
+            lows.push(lo);
+        }
+        assert!(lows[3] - lows[0] > 12.0, "{preset} {key}: {lows:?}");
+        let (close, far) = (knock(100, Some(0.4)).0, knock(100, Some(0.95)).0);
+        assert!(
+            close - far > 8.0,
+            "{preset} {key}: close {close:.1} far {far:.1}"
+        );
+    }
+}
+
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
     keys.iter()
         .map(|&k| (at, Ev::On(k, vel)))
@@ -606,6 +650,151 @@ fn diag_bow() {
                         write_wav(&format!("{slug}_{tag}_k{key}_v{vel}"), &l, &r);
                     }
                 }
+            }
+            println!("{line}");
+        }
+    }
+}
+
+/// The Init note (A3, v100) and a C2 per Shape across Size and Thickness:
+/// loudness (first 400 ms) and the share of power under 60 Hz.
+#[test]
+#[ignore]
+fn diag_body_level() {
+    use physmod_core::instrument::Instrument;
+    let variant = variant_env();
+    for shape in [0.0, 1.0, 2.0, 3.0] {
+        for (size, thick) in [
+            (0.5, 3.0),
+            (1.0, 3.0),
+            (2.0, 3.0),
+            (2.7, 3.0),
+            (1.0, 9.0),
+            (2.7, 9.0),
+            (2.2, 9.0),
+            (1.2, 6.0),
+        ] {
+            let mut line = format!("shape {shape} size {size} thick {thick}:");
+            for key in [57u8, 36] {
+                let mut inst = Instrument::new();
+                inst.set_param_now(param_id("Shape"), shape);
+                inst.set_param_now(param_id("Size"), size);
+                inst.set_param_now(param_id("Thickness"), thick);
+                for &(n, v) in &variant {
+                    inst.set_param_now(param_id(n), v);
+                }
+                inst.activate(FS, 512);
+                if let Ok(db) = std::env::var("SLIMPHONIC_DIRECT_DB") {
+                    inst.set_direct_gain_db(db.parse().unwrap());
+                }
+                let (l, r) = render_events(&mut inst, &strike(&[key], 100, 0.0, 1.0), 1.0, 512);
+                let x = mono(&l, &r);
+                line += &format!(
+                    "  k{key} {:6.1} LUFS <60Hz {:5.1} dB",
+                    common::loudness(&x[..(0.4 * FS) as usize]),
+                    lf_share_db(&x[..8192], 60.0)
+                );
+            }
+            println!("{line}");
+        }
+    }
+}
+
+/// The board's knock against the note, as heard: A-weighted power below
+/// `split` Hz against above it over the first 170 ms (one 8192-point
+/// frame), in dB. For a note above `split` the low part is the board's
+/// thump, its lowest modes rung by the onset's net impulse.
+pub fn knock_re_tone_db(x: &[f32], split: f64) -> f64 {
+    let (lo, hi) = knock_and_tone_db(x, split);
+    lo - hi
+}
+
+/// The two parts of `knock_re_tone_db`, each in dB (A-weighted power).
+pub fn knock_and_tone_db(x: &[f32], split: f64) -> (f64, f64) {
+    let n = 8192;
+    let mut re: Vec<f32> = (0..n).map(|i| x.get(i).copied().unwrap_or(0.0)).collect();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    let (mut lo, mut hi) = (1e-30, 1e-30);
+    for k in 1..n / 2 {
+        let f = k as f64 * FS / n as f64;
+        let p = f64::from(re[k] * re[k] + im[k] * im[k]) * common::a_weight_power(f);
+        if f < split {
+            lo += p;
+        } else {
+            hi += p;
+        }
+    }
+    (10.0 * lo.log10(), 10.0 * hi.log10())
+}
+
+#[test]
+#[ignore]
+fn diag_knock() {
+    let variant = variant_env();
+    let vels: Vec<u8> = std::env::var("SLIMPHONIC_VELS")
+        .ok()
+        .map(|s| s.split(',').map(|v| v.parse().unwrap()).collect())
+        .unwrap_or(vec![20, 64, 100, 127]);
+    for (preset, key) in [
+        ("Concert Grand", 60u8),
+        ("Concert Grand", 72),
+        ("Old Upright", 60),
+        ("Old Upright", 72),
+        ("Tango 12-string", 60),
+        ("Resonant Cello", 60),
+    ] {
+        for (mic, travel) in [("close", 0.4), ("preset", -1.0), ("far", 0.95)] {
+            let mut line = format!("{preset:16} {key} mic {mic:6}:");
+            for &vel in &vels {
+                let mut set = variant.clone();
+                if travel >= 0.0 {
+                    set.push(("Mic 1 distance", travel));
+                    set.push(("Mic 2 distance", travel));
+                }
+                let mut inst = preset_instrument(preset, &set, 512);
+                let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 0.5, 512);
+                let x = mono(&l, &r);
+                let (lo, hi) = knock_and_tone_db(&x, 150.0);
+                line += &format!(" v{vel} {:+6.1} ({lo:5.1}/{hi:5.1})", lo - hi);
+            }
+            println!("{line}");
+        }
+    }
+}
+
+/// The Init patch per exciter: the body's knock re the tone and the
+/// Mechanics layer re the string, at v20/v64/v127.
+#[test]
+#[ignore]
+fn diag_init_exciters() {
+    use physmod_core::instrument::Instrument;
+    let variant = variant_env();
+    for exciter in [0.0, 1.0, 2.0] {
+        for key in [57u8, 72] {
+            let mut line = format!("exciter {exciter} key {key}:");
+            for vel in [20u8, 64, 127] {
+                let run = |mech: Option<f64>| {
+                    let mut inst = Instrument::new();
+                    inst.set_param_now(param_id("Exciter"), exciter);
+                    for &(n, v) in &variant {
+                        inst.set_param_now(param_id(n), v);
+                    }
+                    if let Some(m) = mech {
+                        inst.set_param_now(param_id("Mechanics"), m);
+                    }
+                    inst.activate(FS, 512);
+                    let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 0.5, 512);
+                    mono(&l, &r)
+                };
+                let with = run(None);
+                let without = run(Some(0.0));
+                let layer: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+                line += &format!(
+                    " v{vel}: knock {:+5.1} layer {:+5.1} LU",
+                    knock_re_tone_db(&with, 150.0),
+                    early_lufs(&layer, 100.0) - early_lufs(&without, 400.0)
+                );
             }
             println!("{line}");
         }

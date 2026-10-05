@@ -855,6 +855,25 @@ pub const LID_SHADOW_DB: f64 = 10.0;
 pub const LID_CLOSED_TOP_DB: f64 = -6.0;
 pub const LID_CLOSED_LEVEL_DB: f64 = -1.5;
 
+/// An open board (no cavity behind it: Upright, Grand) radiates poorly
+/// below its acoustic short circuit, where the air pushed from one face
+/// flows round the edge into the other's suction: a dipole, whose
+/// pressure goes as the board's velocity times omega^2, so a mode's
+/// radiation weight (a velocity weight) falls 12 dB per octave under
+/// c / (2 L), L the side of a square of the board's area. Without it the lowest plate
+/// modes (Grand 49-89 Hz, Upright 60 Hz at Size 1) took most of the
+/// output: every onset's net impulse rang them, and a soft note sat up to
+/// 15 dB under the board's thump (Bram's play test: "the hammer always
+/// sounds very loud").
+pub fn open_board_radiation(spec: &TemplateSpec, freq_hz: f64, size_m: f64) -> f64 {
+    if spec.air.is_some() {
+        return 1.0;
+    }
+    let r = freq_hz * 2.0 * (AREA_PER_SIZE2.sqrt() * size_m).max(0.05) / SPEED_OF_SOUND;
+    let r2 = r * r;
+    r2 / (1.0 + r2 * r2).sqrt()
+}
+
 /// Every mode of `spec` under `shape`, as the bank runs them.
 pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
     let mass = shape.modal_mass();
@@ -879,7 +898,7 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
                 freq_hz: m.freq_hz * plate,
                 q: m.q * mat.q * aged,
                 drive: m.shape(bx, by) / mass,
-                listen: m.listen(),
+                listen: m.listen() * open_board_radiation(spec, m.freq_hz * plate, shape.size_m),
             },
             ModeKind::Air => ModeSpec {
                 freq_hz: air_frequency(spec, shape).unwrap_or(m.freq_hz),
