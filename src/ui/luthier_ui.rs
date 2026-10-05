@@ -2013,9 +2013,9 @@ fn fixed_label(ui: &mut egui::Ui, width: f32, text: impl Into<egui::WidgetText>)
 
 /// What the voices readout's "of n" means, and where it gets tight.
 const VOICE_CAP_TIP: &str = "Voices sounding, of how many of this patch the CPU budget (a fixed \
-     eighth of a core, less on a slow clock) holds at the host's rate. A bowed voice on High \
-     costs several plucked ones: on High it holds 6 at 48 kHz but only 2 at 96 kHz. Eco (the default) holds 16 plucked \
-     voices at 48 and at 96 kHz, and 16 bowed at 48 kHz (14 at 96).";
+     quarter of a core, less on a slow clock) holds at the host's rate. A bowed voice on High \
+     costs several plucked ones: on High it holds 13 at 48 kHz but only 5 at 96 kHz. Eco (the \
+     default) holds 16 plucked or bowed voices at 48 and at 96 kHz.";
 
 /// The top strip: the Quality pills, the Workshop toggle, the voices / budget
 /// readout.

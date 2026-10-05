@@ -40,6 +40,63 @@ fn the_tango_never_rests_on_its_fret() {
     }
 }
 
+/// Bram's item 2 ("piano: way too few voices; everything chokes"): at
+/// the table's prices (the governor's load 1) the piano presets hold a
+/// pianist's pedalled phrase of 10-, 8- and 10-note chords without
+/// cutting a note of the chord being played, and keep at least 12 voices
+/// sounding through it. Before: the Concert Grand held 5-7 (budget 2600
+/// ns, six waveguides a note), each chord's eighth note stealing its own
+/// bass note.
+#[test]
+fn a_pianists_pedalled_chords_fit_the_budget() {
+    for name in ["Concert Grand", "Old Upright"] {
+        let mut inst = preset_instrument(name, &[], 512);
+        let ev = pedal_phrase(90);
+        let mut least = usize::MAX;
+        let n = (3.9 * FS) as usize;
+        let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        let mut start = 0;
+        while start < n {
+            for &(t, e) in &ev {
+                let f = (t * FS).round() as usize;
+                if f >= start && f < start + 512 {
+                    let off = (f - start) as u32;
+                    match e {
+                        Ev::On(k, v) => inst.note_on(k, f64::from(v) / 127.0, off),
+                        Ev::Off(k) => inst.note_off(k, off),
+                        Ev::Pedal(d) => inst.sustain_pedal(d, off),
+                    }
+                }
+            }
+            inst.process(&mut l, &mut r);
+            start += 512;
+            if start as f64 / FS > 0.2 {
+                least = least.min(inst.readouts().voices);
+            }
+            // Every note of the chord being played sounds.
+            for (i, chord) in [&[36u8, 76][..], &[41, 72], &[43, 83]].iter().enumerate() {
+                let t = start as f64 / FS - (0.05 + 1.3 * i as f64);
+                if (0.05..1.2).contains(&t) {
+                    for &k in chord.iter() {
+                        assert!(
+                            inst.held_pitch_ratio(k).is_some(),
+                            "{name}: key {k} cut at {t:.2} s"
+                        );
+                    }
+                }
+            }
+        }
+        let r = inst.readouts();
+        println!(
+            "{name}: at least {least} voices, cap {}, hard cuts {}",
+            r.voice_cap, r.hard_cuts
+        );
+        assert!(least >= 10, "{name}: {least}");
+        assert!(r.voice_cap >= 12, "{name}: cap {}", r.voice_cap);
+        assert_eq!(r.hard_cuts, 0);
+    }
+}
+
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
     keys.iter()
         .map(|&k| (at, Ev::On(k, vel)))

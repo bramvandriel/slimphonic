@@ -166,6 +166,10 @@ const PEDAL_THUMP_N: f64 = 0.067;
 /// Most notes sounding at once (plan 4.1); the engine's other slots hold
 /// stolen voices while they fade.
 pub const POLYPHONY: usize = 16;
+/// A voice this young (s) is a note being played now, not a tail: it is
+/// stolen only when every other voice is as young (a chord's notes land
+/// within a few ms of each other).
+const STEAL_SPARE_S: f64 = 0.15;
 /// Parameter smoothing grain (plan 3).
 pub const SUB_BLOCK: usize = 32;
 /// Timed events one `process` call can hold; more are dropped (counted).
@@ -1631,10 +1635,29 @@ impl Instrument {
         (0..MAX_VOICES).filter(|&v| self.engine.voice_active(v) && !self.engine.voice_fading(v))
     }
 
-    /// The oldest sounding voice, released ones first (plan 4.1).
+    /// The voice to give up for a new note: a note still starting
+    /// (`STEAL_SPARE_S`) only if nothing else sounds, then released ones
+    /// before held ones; among those the quietest now, the oldest on a tie
+    /// (Bram's play test: the oldest went first, so a held chord's notes
+    /// went before a pedalled tail struck later, and a pedalled bass note
+    /// before a fainter treble one).
     fn steal_candidate(&self) -> Option<usize> {
-        self.live_voices()
-            .min_by_key(|&v| (!self.engine.voice_released(v), self.engine.voice_age(v)))
+        self.live_voices().min_by(|&a, &b| {
+            let key = |v: usize| {
+                (
+                    self.voices[v].age < STEAL_SPARE_S,
+                    !self.engine.voice_released(v),
+                )
+            };
+            key(a)
+                .cmp(&key(b))
+                .then(
+                    self.engine
+                        .voice_ring_power(a)
+                        .total_cmp(&self.engine.voice_ring_power(b)),
+                )
+                .then(self.engine.voice_age(a).cmp(&self.engine.voice_age(b)))
+        })
     }
 
     /// Background strings and resonators per string for the current

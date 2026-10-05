@@ -457,12 +457,15 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
         inst.activate(rate, 256);
         inst.readouts().voice_cap
     };
+    // At the default budget High's plucks fill POLYPHONY up to 96 kHz;
+    // half of it shows the rate's share.
     let (c48, c96, c192) = (
-        cap(48_000.0, None),
-        cap(96_000.0, None),
-        cap(192_000.0, None),
+        cap(48_000.0, Some(2_600.0)),
+        cap(96_000.0, Some(2_600.0)),
+        cap(192_000.0, Some(2_600.0)),
     );
-    println!("voice cap at the default budget: 48k {c48}, 96k {c96}, 192k {c192}");
+    println!("voice cap at 2600 ns: 48k {c48}, 96k {c96}, 192k {c192}");
+    assert_eq!(cap(96_000.0, None), POLYPHONY);
     assert!(c48 > c96 && c96 > c192 && c192 >= 1);
     assert!(cap(192_000.0, Some(4_000.0)) > c192);
     assert_eq!(cap(48_000.0, Some(4_000.0)), POLYPHONY);
@@ -493,8 +496,9 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
         bowed(96_000.0)
     );
     // The residual body FIR (phase 4 unit 4, ~83 ns at 48 kHz, x4 per
-    // second at 96 kHz) took the 96 kHz bowed cap from 3 to 2.
-    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (6, 2), "High");
+    // second at 96 kHz) took the 96 kHz bowed cap from 3 to 2 at the old
+    // 2600 ns budget; the 5200 ns one holds 13 and 5.
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (13, 5), "High");
     let eco = |rate: f64| {
         let mut inst = Instrument::new();
         inst.activate(rate, 256);
@@ -1108,11 +1112,13 @@ fn extra_strings_cost_and_play_their_own_tuning() {
     let cap = |strings: f64| {
         let mut inst = Instrument::new();
         inst.set_param_now(params::STRINGS, strings);
+        // Under the default budget both fill POLYPHONY.
+        inst.set_budget_ns_at_48k(2_600.0);
         inst.activate(FS, 256);
         inst.readouts().voice_cap
     };
     let (one, three) = (cap(0.0), cap(2.0));
-    println!("voice cap at the default budget: 1 string {one}, 3 strings {three}");
+    println!("voice cap at 2600 ns: 1 string {one}, 3 strings {three}");
     assert!(three < one);
     let mut inst = Instrument::new();
     inst.set_param_now(params::STRINGS, 1.0);
@@ -1191,6 +1197,8 @@ fn the_governor_steals_by_measured_time() {
         let mut inst = Instrument::new();
         inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::DAMPING, 30.0);
+        // A budget the 12 notes fill, so a 3x load has voices to shed.
+        inst.set_budget_ns_at_48k(2_600.0);
         inst.activate(FS, 256);
         inst.set_governor_manual();
         for key in 40u8..52 {
@@ -1286,6 +1294,7 @@ fn the_governor_sheds_voices_under_a_sustained_overload() {
     let mut inst = Instrument::new();
     inst.set_param_now(params::QUALITY, 1.0);
     inst.set_param_now(params::DAMPING, 30.0);
+    inst.set_budget_ns_at_48k(2_600.0);
     inst.activate(FS, 256);
     for key in 40u8..52 {
         inst.note_on(key, V100, 0);

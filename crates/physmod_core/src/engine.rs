@@ -521,6 +521,9 @@ pub struct Engine {
     /// sent into the bridge in the current block, and in its loudest one.
     ring_power: [f64; MAX_VOICES],
     ring_peak: [f64; MAX_VOICES],
+    /// The last guard block's ringing power per voice (W): how loud each
+    /// voice is now, for stealing the quietest.
+    ring_level: [f64; MAX_VOICES],
     /// Retired voices' static bridge load, per node direction: `bias_p`
     /// decays exponentially, `bias_q` follows it (the force applied), so
     /// the release starts with zero slope.
@@ -598,6 +601,7 @@ impl Engine {
             quiet_blocks: [0; MAX_VOICES],
             ring_power: [0.0; MAX_VOICES],
             ring_peak: [0.0; MAX_VOICES],
+            ring_level: [0.0; MAX_VOICES],
             bias_p: [0.0; 2],
             bias_q: [0.0; 2],
             bias_a: (-1.0 / (BIAS_RELEASE_S * config.sample_rate)).exp(),
@@ -853,6 +857,7 @@ impl Engine {
         self.quiet_blocks[voice] = 0;
         self.ring_power[voice] = 0.0;
         self.ring_peak[voice] = 0.0;
+        self.ring_level[voice] = 0.0;
         self.note_counter += 1;
         self.seed_counter += 1;
         self.voice_age[voice] = self.note_counter;
@@ -862,12 +867,19 @@ impl Engine {
         let d = self.d_primary;
         let damper = note.damper;
         let second = damper.map(|d| d.position);
-        let share = if note.secondary {
-            note.secondary_share.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
         for s in 0..note.strings.clamp(1, MAX_STRINGS) {
+            // A unison's first string carries the second polarisation
+            // (plan 19.16), the others don't: their coupled strings already
+            // give the note its two-stage decay and beating (Weinreich), and
+            // a polarisation on each made a three-string High note cost six
+            // waveguides (Bram's play test: the Concert Grand's chords
+            // choked on the budget).
+            let has_secondary = note.secondary && s == 0;
+            let share = if has_secondary {
+                note.secondary_share.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let slot = &mut self.strings[voice * MAX_STRINGS + s];
             let mut p = note.overrides[s].unwrap_or(note.string);
             slot.detune = 2f64.powf(note.detune_cents[s] / 1200.0);
@@ -898,8 +910,8 @@ impl Engine {
             slot.barrier = buzz
                 .filter(|_| slot.wave.port(Contact::Third).is_some())
                 .map(|b| Barrier::new(b.1));
-            slot.has_secondary = note.secondary;
-            if note.secondary {
+            slot.has_secondary = has_secondary;
+            if has_secondary {
                 let q = StringParams {
                     stiffness: p.stiffness * note.secondary_stiffness.max(0.0),
                     ..p
@@ -971,7 +983,7 @@ impl Engine {
             let pad = damper
                 .filter(|_| slot.model == StringModel::Waveguide)
                 .map(|d| Damper::new(&d.params));
-            slot.damper = [pad, pad.filter(|_| note.secondary)];
+            slot.damper = [pad, pad.filter(|_| has_secondary)];
             slot.exciter_work = [0.0; 2];
             slot.was_pushing = false;
             slot.exciter_force = 0.0;
@@ -1204,6 +1216,12 @@ impl Engine {
         self.voice_released[voice]
     }
 
+    /// How loud a voice rings now: the power its strings sent into the
+    /// bridge over the last guard block (W, summed over the block).
+    pub fn voice_ring_power(&self, voice: usize) -> f64 {
+        self.ring_level[voice]
+    }
+
     /// Note-on order of a voice (higher = newer).
     pub fn voice_age(&self, voice: usize) -> u64 {
         self.voice_age[voice]
@@ -1375,6 +1393,7 @@ impl Engine {
         self.quiet_blocks = [0; MAX_VOICES];
         self.ring_power = [0.0; MAX_VOICES];
         self.ring_peak = [0.0; MAX_VOICES];
+        self.ring_level = [0.0; MAX_VOICES];
         self.note_counter = 0;
         self.seed_counter = 0;
         self.guard_phase = 0;
@@ -1686,6 +1705,7 @@ impl Engine {
             };
             let ring = std::mem::take(&mut self.ring_power[voice]);
             self.ring_peak[voice] = self.ring_peak[voice].max(ring);
+            self.ring_level[voice] = ring;
             let quiet = ring <= RUNG_OUT_POWER * self.ring_peak[voice];
             self.quiet_blocks[voice] = if quiet {
                 self.quiet_blocks[voice].saturating_add(1)
