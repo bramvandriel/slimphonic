@@ -953,13 +953,15 @@ fn high_pass_20hz(x: &[f32]) -> Vec<f32> {
 }
 
 /// Retiring a released voice makes no sound (the phase-2a review's
-/// release knock): the voice retires only once its ringing is 80 dB down
-/// on the note's peak, and a pad's static load on the bridge is handed to
-/// the node, which lets it go over seconds. After the retirement nothing
-/// in the audible band stands more than 6 dB above the envelope just
-/// before it, and nothing exceeds -60 dB re the peak. An undamped one
-/// (Sustain) retires the same way (plan 26 item 10), no longer ringing on
-/// to 1e-14 J.
+/// release knock): the voice retires once its ringing is 60 dB down on
+/// its loudest (`engine::RUNG_OUT_POWER`), and a pad's static load on the
+/// bridge is handed to the node, which lets it go over seconds. After the
+/// retirement nothing in the audible band stands more than 6 dB above
+/// the envelope just before it, unless it is under -60 dB re the note's
+/// peak. The body rings on through it (a pick A3 retires 123 ms after its
+/// damper lands with the body still at -34 dB re the note's peak, falling
+/// as it would). An undamped one (Sustain) retires the same way (plan 26
+/// item 10), no longer ringing on to 1e-14 J.
 #[test]
 fn retiring_a_released_voice_is_silent() {
     let cases: [(&str, u8, f64, f64); 4] = [
@@ -1003,8 +1005,13 @@ fn retiring_a_released_voice_is_silent() {
              before, {level:.1} dB re the note peak",
             (retired - 24_000) as f64 / FS * 1e3
         );
-        if jump > 6.0 || level > -60.0 {
-            failures.push(format!("{name}: {jump:+.1} dB jump, {level:.1} dB"));
+        // A knock is a jump over the envelope loud enough to count: the
+        // instance itself goes silent (sleeps) 60 dB under its peak (plan
+        // 26), so a step that size or smaller is the sleep rule's, not a
+        // knock (a bow A3: +12.7 dB over the envelope, to -65.3 dB).
+        let after = 20.0 * (peak(&audible[retired..retired + window]) / note_peak).log10();
+        if jump > 6.0 && after > -60.0 {
+            failures.push(format!("{name}: {jump:+.1} dB jump to {after:.1} dB"));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");

@@ -1,7 +1,7 @@
 //! The background strings (plan 6.2): a one-way modal bank standing for
 //! the rest of a piano's strings. *Resonance* Off / Near / Wide places
 //! 2r + 1 strings (r = 0 / 12 / 48 semitones) around the Root, each M
-//! coupled-form resonators (M = 6 High, 3 Eco) at the string's stiff
+//! coupled-form resonators (M = 3, both tiers) at the string's stiff
 //! partials, culled to [20 Hz, 0.45 fs]. The main node's force drives them;
 //! they cannot drive it back (a tail, not sustain: the placed strings are
 //! the two-way ones). The pedal (plan 19.12): down, every string rings its
@@ -29,8 +29,11 @@ const DROP_FADE_S: f64 = 0.02;
 /// The output gain follows the amount (and the range's 1/sqrt(strings))
 /// over about this long.
 const GAIN_SMOOTHING_S: f64 = 0.02;
-/// Most resonators per string (the High tier's).
-pub const MAX_MODES: usize = 6;
+/// Resonators per string, on both tiers. The High tier ran 6: on Wide
+/// that cost ~0.27 us a sample more for a difference measured at -41 to
+/// -43 dBA on a pedalled phrase (`tests/phrase.rs`; worst 43 ms frame
+/// -23 to -32), the review's trade-off Bram took (2026-10-05).
+pub const MAX_MODES: usize = 3;
 /// A damped background string (pedal up) rings this long.
 pub const DAMPED_T60_S: f64 = 0.1;
 /// Strings above this key have no damper (F6, plan 19.12).
@@ -646,18 +649,18 @@ mod tests {
             t60: 0.5,
             brightness: 0.5,
             stiffness: 0.0,
-            modes: 6,
+            modes: 3,
         };
         let mut bank = BackgroundBank::new(fs);
-        bank.configure(&[5_000.0], &p, 1.0);
+        bank.configure(&[8_000.0], &p, 1.0);
         let mut peak = 0.0f64;
         for i in 0..(2.0 * fs) as usize {
-            let f = (2.0 * PI * 5_000.0 * i as f64 / fs).sin();
+            let f = (2.0 * PI * 8_000.0 * i as f64 / fs).sin();
             peak = peak.max(bank.tick(f).abs());
         }
         assert!((0.8..1.2).contains(&peak), "{peak}");
-        // Partials 5 and 6 of 5 kHz sit above 0.45 fs: culled.
-        assert_eq!(bank.input[CENTRE * MAX_MODES + 4], 0.0);
+        // Partial 3 of 8 kHz sits above 0.45 fs: culled.
+        assert_eq!(bank.input[CENTRE * MAX_MODES + 2], 0.0);
     }
 
     /// Plan 26 item 1: the bank runs only its unculled resonators, falls
@@ -670,12 +673,12 @@ mod tests {
             t60: 0.5,
             brightness: 0.5,
             stiffness: 0.0,
-            modes: 6,
+            modes: 3,
         };
         let mut bank = BackgroundBank::new(fs);
-        bank.configure(&[5_000.0, 220.0], &p, 1.0);
-        // 5 kHz's partials 5 and 6 are culled.
-        assert_eq!(bank.active_resonators(), 10);
+        bank.configure(&[8_000.0, 220.0], &p, 1.0);
+        // 8 kHz's partial 3 is culled.
+        assert_eq!(bank.active_resonators(), 5);
         let block = |bank: &mut BackgroundBank, drive: f64| {
             let peak = (0..256).fold(0.0f64, |m, i| {
                 let f = drive * (2.0 * PI * 220.0 * i as f64 / fs).sin();
@@ -719,7 +722,7 @@ mod tests {
             t60: 4.0,
             brightness: 0.5,
             stiffness: 0.0,
-            modes: 6,
+            modes: 3,
         };
         let mut bank = BackgroundBank::new(fs);
         bank.configure(&[220.0], &p, 1.0);

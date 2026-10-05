@@ -1543,12 +1543,11 @@ impl Instrument {
     }
 
     /// Background strings and resonators per string for the current
-    /// *Resonance* and tier (plan 6.2: M = 6 High, 3 Eco).
+    /// *Resonance* (`background::MAX_MODES` on either tier).
     fn background_layout(&self) -> (usize, usize) {
         let r = [0, 12, 48][(self.params.get(params::BG_RANGE).round() as usize).min(2)];
         let strings = if r == 0 { 0 } else { 2 * r + 1 };
-        let modes = if self.high_tier() { 6 } else { 3 };
-        (strings, modes)
+        (strings, background::MAX_MODES)
     }
 
     /// B at A4 (the Stiffness knob) and the slope across the compass.
@@ -2290,7 +2289,7 @@ impl Instrument {
         // The strings never hear the one-way body, so nothing loops.
         let creak = if self.creak.is_on() {
             self.creak
-                .tick(self.body.bridge_compliance() * bridge_force)
+                .tick(self.body.bridge_compliance() * (bridge_force - step.static_force))
         } else {
             0.0
         };

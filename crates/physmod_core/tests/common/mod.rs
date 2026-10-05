@@ -181,3 +181,13 @@ pub fn difference_dba(reference: &[f32], variant: &[f32]) -> (f64, f64) {
     let worst = d.iter().fold(0.0f64, |m, v| m.max(*v));
     (10.0 * (sd / sr).log10(), 10.0 * (worst / mean).log10())
 }
+
+/// When (s, the frame's start) `variant - reference` is loudest,
+/// A-weighted (see [`difference_dba`]).
+#[allow(dead_code)]
+pub fn worst_difference_s(reference: &[f32], variant: &[f32]) -> f64 {
+    let diff: Vec<f32> = reference.iter().zip(variant).map(|(a, b)| b - a).collect();
+    let d = a_weighted_frames(&diff);
+    let i = (0..d.len()).fold(0, |m, i| if d[i] > d[m] { i } else { m });
+    (i * 1024) as f64 / FS
+}

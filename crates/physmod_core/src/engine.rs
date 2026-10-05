@@ -39,11 +39,14 @@ const SILENCE_J: f64 = 1e-14;
 /// wave there) has stayed below this fraction of the note's loudest guard
 /// block for `SETTLED_BLOCKS` blocks in a row (~20 ms, a period of the
 /// lowest string): Bram's "-60 dB re the voice's own peak" (plan 26
-/// item 10), as heard. -80 dB of bridge power, because a pluck's loudest
-/// block is its attack, far above its ring: at -60 dB a pick A3 still
-/// sounded at -48 dB re its peak when freed. Undamped released voices
+/// item 10). It was -80 dB of bridge power (a pluck's loudest block is
+/// its attack, far above its ring: at -60 dB a pick A3 still sounds at
+/// -48 dB re its peak when freed); -60 is the review's trade-off Bram took
+/// (2026-10-05): on a pedalled phrase (`tests/phrase.rs`) 35-52 % less
+/// time for tails cut 80-90 dB under the phrase and a pedal-up knock 1 dB
+/// softer (fewer pads land on sounding strings). Undamped released voices
 /// used to ring on, fully priced, down to `SILENCE_J` (~7 s).
-const RUNG_OUT_POWER: f64 = 1e-8;
+const RUNG_OUT_POWER: f64 = 1e-6;
 const SETTLED_BLOCKS: u16 = 30;
 /// A retired damped voice's static load on the bridge (its pad holds the
 /// string deflected) is handed to the node as a bias force that lets go
