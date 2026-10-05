@@ -194,6 +194,47 @@ fn pick_and_finger_noise_follows_the_velocity_and_the_mics() {
     }
 }
 
+/// Bram's item 5 ("Cello: when pressed hard, sometimes white noise is the
+/// only thing I hear"): a held note of the bowed presets at v100 and v127
+/// keeps sounding as a tone. Before: from C2 to G#3 the Resonant Cello's
+/// stroke rose over the table bow's window top, which falls in the bass,
+/// and the bow captured the string: 170 ms of raucous noise (harmonic
+/// share -7 to -10 dB), then 25-30 dB down (C2 v127: -35 dBFS in the
+/// first 170 ms, -62 at 0.3 s). The table bow's window now follows the
+/// key down (`playability`'s TABLE_LOW_SLOPE / TABLE_TOP_F0). (A v127
+/// stroke's first 170 ms may sit up to 13 dB over its sustain: the
+/// onset's accent, item 7's.)
+#[test]
+fn a_hard_bow_keeps_its_tone() {
+    for (name, keys) in [
+        (
+            "Resonant Cello",
+            &[36u8, 38, 40, 43, 46, 48, 52, 55, 60, 64, 67, 72][..],
+        ),
+        (
+            "Three-String Violin",
+            &[55, 57, 60, 64, 67, 72, 76, 79, 84, 88],
+        ),
+    ] {
+        for &key in keys {
+            let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+            for vel in [100u8, 127] {
+                let mut inst = preset_instrument(name, &[], 512);
+                let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.6), 1.4, 512);
+                let x = mono(&l, &r);
+                let early = db(rms(&x[..8192]));
+                let from = FS as usize;
+                let late = db(rms(&x[from..from + 8192]));
+                let harm = harmonic_share_db(&x, from, f0);
+                assert!(
+                    late > early - 18.0 && harm > -3.0,
+                    "{name} {key} v{vel}: {early:.1} -> {late:.1} dBFS, harmonic {harm:.1} dB"
+                );
+            }
+        }
+    }
+}
+
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
     keys.iter()
         .map(|&k| (at, Ev::On(k, vel)))
@@ -905,5 +946,117 @@ fn diag_headroom() {
             }
             println!("{line}");
         }
+    }
+}
+
+/// Bowed presets over time: the harmonic share (dB) in four windows of a
+/// held note (or a chord: `SLIMPHONIC_CHORD=1`), v127 by default.
+#[test]
+#[ignore]
+fn diag_bow_time() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Resonant Cello".into());
+    let vel: u8 = std::env::var("SLIMPHONIC_VEL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(127);
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or((36..=76).step_by(2).collect());
+    let chord = std::env::var("SLIMPHONIC_CHORD").is_ok();
+    for &key in &keys {
+        let notes: Vec<u8> = if chord { vec![key, key + 7] } else { vec![key] };
+        let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+        let mut inst = if name == "Init" {
+            let mut inst = physmod_core::instrument::Instrument::new();
+            for &(n, v) in &variant {
+                inst.set_param_now(param_id(n), v);
+            }
+            inst.activate(FS, 512);
+            inst
+        } else {
+            preset_instrument(&name, &variant, 512)
+        };
+        let (l, r) = render_events(&mut inst, &strike(&notes, vel, 0.0, 3.0), 3.2, 512);
+        let x = mono(&l, &r);
+        let mut line = format!("key {key} v{vel}:");
+        for t in [0.0, 0.3, 1.0, 2.5] {
+            let from = (t * FS) as usize;
+            let seg = &x[from..from + 8192];
+            line += &format!(
+                " [{t:.1}s harm {:5.1} odd {:5.1} rms {:5.1}]",
+                harmonic_share_db(&x, from, f0),
+                odd_share_db(&x, from, f0),
+                db(rms(seg))
+            );
+        }
+        println!("{line}");
+        if let Ok(tag) = std::env::var("SLIMPHONIC_WAV_TAG") {
+            let slug = name.to_lowercase().replace([' ', '-'], "_");
+            write_wav(&format!("{slug}_{tag}_k{key}_v{vel}_held"), &l, &r);
+        }
+    }
+}
+
+/// The table bow's playable window per key: the preset with Dynamics 0,
+/// v100, Bow force swept; the sustained level (1.0 s) and odd share.
+#[test]
+#[ignore]
+fn diag_bow_window() {
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Resonant Cello".into());
+    let keys: Vec<u8> = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .map(|s| s.split(',').map(|k| k.parse().unwrap()).collect())
+        .unwrap_or(vec![36, 40, 44, 48, 52, 56, 60, 64, 72]);
+    for &key in &keys {
+        let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+        let mut line = format!("key {key}:");
+        for knob in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
+            let mut set = variant.clone();
+            set.push(("Dynamics", 0.0));
+            set.push(("Bow force", knob));
+            let mut inst = preset_instrument(&name, &set, 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], 100, 0.0, 1.5), 1.3, 512);
+            let x = mono(&l, &r);
+            let from = FS as usize;
+            line += &format!(
+                " [{knob:.1}: {:5.1} odd {:5.1}]",
+                db(rms(&x[from..from + 8192])),
+                odd_share_db(&x, from, f0)
+            );
+        }
+        println!("{line}");
+    }
+}
+
+/// The bow's force and speed per key and velocity (the preset's).
+#[test]
+#[ignore]
+fn diag_bow_spec() {
+    use physmod_core::engine::ExciterSpec;
+    let variant = variant_env();
+    let name = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Resonant Cello".into());
+    let inst = preset_instrument(&name, &variant, 512);
+    for key in [36u8, 40, 44, 48, 56, 64, 72] {
+        let mut line = format!("key {key}:");
+        for vel in [20u8, 64, 100, 127] {
+            let (spec, _) = inst.note_spec(key, f64::from(vel) / 127.0);
+            if let ExciterSpec::TableBow { force, speed, .. }
+            | ExciterSpec::Bow { force, speed, .. } = spec.exciter
+            {
+                let (lo, hi) = physmod_core::playability::force_window_at(
+                    physmod_core::playability::BowModel::Table,
+                    inst.template(),
+                    spec.position,
+                    spec.string.wave_impedance(),
+                    speed,
+                    spec.string.f0,
+                );
+                line += &format!(" v{vel} {force:6.3} N ({lo:5.2}..{hi:5.2}) {speed:5.3} m/s;");
+            }
+        }
+        println!("{line} beta {:.3}", inst.note_spec(key, 0.8).0.position);
     }
 }

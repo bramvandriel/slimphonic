@@ -111,6 +111,18 @@ const MIN_WINDOW_RATIO: f64 = 1.2;
 /// A3's (not measured there).
 const PITCH_CAP_SLOPE: f64 = 0.6;
 const PITCH_CAP_F0: f64 = 220.0;
+/// The table bow's window moves down in the bass: below A3 its bottom as
+/// (f0 / 220)^0.6, and below 314 Hz its top as f0 / 314 (30 % inside the
+/// measured top at C2 and A3; a v127 stroke, faster, captured A3-C4 after
+/// a second or two under the old top). Over the top the
+/// bow captures the string, which then follows the bow and stops sounding
+/// after a noisy onset (Bram's play test #5: a v127 cello C2 gave 170 ms
+/// of raucous noise, then fell 27 dB); the constant window (measured at
+/// A3) put a C2's whole Bow force travel above 0.3 over that top
+/// (`tests/bughunt.rs` `diag_bow_window`). Lowered, the bottom plays a
+/// louder, steadier Helmholtz stroke there than the old one did.
+const TABLE_LOW_SLOPE: f64 = 0.6;
+const TABLE_TOP_F0: f64 = 314.0;
 
 /// (F_min, F_max) in newtons at bowing position `beta` (fraction of the
 /// string from the bridge) on `template`, string wave impedance `r_s`
@@ -137,12 +149,16 @@ pub fn force_window_at(
 ) -> (f64, f64) {
     let beta = beta.clamp(0.01, 0.5);
     let w = model.window(template, beta);
-    let tracking = if model == BowModel::ElastoPlastic {
-        (PITCH_CAP_F0 / f0.max(PITCH_CAP_F0)).powf(PITCH_CAP_SLOPE)
+    let below_a3 = f0.min(PITCH_CAP_F0) / PITCH_CAP_F0;
+    let (low, tracking) = if model == BowModel::ElastoPlastic {
+        (
+            1.0,
+            (PITCH_CAP_F0 / f0.max(PITCH_CAP_F0)).powf(PITCH_CAP_SLOPE),
+        )
     } else {
-        1.0
+        (below_a3.powf(TABLE_LOW_SLOPE), (f0 / TABLE_TOP_F0).min(1.0))
     };
-    let f_min = w.c_min * r_s * v_b / (beta * beta);
+    let f_min = w.c_min * low * r_s * v_b / (beta * beta);
     let f_max = w.c_max * tracking * r_s * v_b / beta;
     (f_min, f_max.max(f_min * MIN_WINDOW_RATIO))
 }

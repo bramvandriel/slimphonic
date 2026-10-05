@@ -223,8 +223,10 @@ const KNOCK_FORCE_RATIO: f64 = 1.0;
 /// Pick -21.2, Finger -27.2, Hammer -35.8, Bow -14.8 LU (the hair noise
 /// runs all stroke); High Pick -19.4, Finger -33.8, Hammer -36.6, Bow
 /// -29.8 LU. High's bow 1 dB less since the mic stopped delaying both
-/// paths (it read 2.0 LU over the pick at 0.5, the test's limit).
-const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -6.4], [0.0, 14.4, 17.2, 9.4]];
+/// paths (it read 2.0 LU over the pick at 0.5, the test's limit). Eco's
+/// bow 2.1 dB more since its window's top came down under 314 Hz
+/// (`playability`, Bram's play test #5): the Init A3 bows 30 % lighter.
+const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -4.3], [0.0, 14.4, 17.2, 9.4]];
 /// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
 /// its bow speed of slip.
 const BOW_HAIR_RATIO: f64 = 0.02;
