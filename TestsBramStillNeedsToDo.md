@@ -89,6 +89,39 @@ Legend: `[ ]` to do, `[x]` done, `→` what to report back if it is off.
 
 ---
 
+### Canvas and microphones (master 6deaf8a)
+- [ ] Init (A3, then chords): same loudness and pick/hammer character as
+  before the mics, no extra boom.
+- [ ] Canvas: drag mic L/R around and through the cabinet: no clicks or
+  zipper; the info line shows zone, cm, angle and aim.
+- [ ] Aim handle: turn a cardioid away from the box (quieter, duller);
+  double-click the dot faces the box again; scroll over a mic turns it.
+- [ ] Proximity: a cardioid over the board centre gives low notes a bass
+  lift; at the board's edge only a little.
+- [ ] Far mic: pull a mic into the far zone: quieter, darker (Slim Reverb
+  after it for a room).
+- [ ] 1 mic / 2 mics while playing: instant A/B; one mic places the
+  strings slightly toward where they sit.
+- [ ] Setups (Close pair, Spaced, Inside, Far) on Rounded, Upright,
+  Violin: similar loudness, Inside brighter/nearer, Far softer/darker.
+  Judge whether Spaced is wide enough (measured nearly mono: a known
+  limit, a fix is proposed).
+- [ ] One mic inside, one far: the late, comb-y sum is audible; no
+  latency on the near one.
+- [ ] Rattles on the canvas: + Rattle (click, and drag onto the board),
+  drag one around, right-click/Delete removes it, rattles 1 and 3 on with
+  2 off.
+- [ ] Sym strings: 2-4 in Global, drag one sideways (nearer the bridge
+  couples sooner and stronger), the inspector readout reads right.
+- [ ] String ruler: drag pick/hammer/bow position, click to place;
+  Workshop: damper glyph, pins, Key/Vel pairs.
+- [ ] Inspector: tabs and canvas clicks switch kinds without the window
+  jumping; mic Distance shows cm / m.
+- [ ] Workshop layout fits the laptop (1.5x) and the external screen;
+  the Workshop toggle widens the window, nothing cut off.
+- [ ] Undo in the editor window: one Ctrl+Z per drag, add, remove or
+  setup click.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
