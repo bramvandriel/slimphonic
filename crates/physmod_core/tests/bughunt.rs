@@ -141,6 +141,59 @@ fn the_hammer_knock_follows_the_strike_and_the_mics() {
     }
 }
 
+/// The Init patch's string and Mechanics layer (the render less one with
+/// Mechanics 0) for `exciter` at `key`, `vel`, the mics at `travel`.
+fn init_layer(exciter: f64, key: u8, vel: u8, travel: Option<f64>) -> (f64, f64) {
+    use physmod_core::instrument::Instrument;
+    let run = |mechanics: Option<f64>| {
+        let mut inst = Instrument::new();
+        inst.set_param_now(param_id("Exciter"), exciter);
+        if let Some(t) = travel {
+            inst.set_param_now(param_id("Mic 1 distance"), t);
+            inst.set_param_now(param_id("Mic 2 distance"), t);
+        }
+        if let Some(m) = mechanics {
+            inst.set_param_now(param_id("Mechanics"), m);
+        }
+        inst.activate(FS, 512);
+        let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 0.5, 512);
+        mono(&l, &r)
+    };
+    let (with, without) = (run(None), run(Some(0.0)));
+    let layer: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+    (early_lufs(&without, 400.0), early_lufs(&layer, 100.0))
+}
+
+/// Bram's item 4 ("pick and finger sounds are very loud, always"): the
+/// pick's and the finger's contact sound (the Mechanics layer) grows with
+/// the velocity at least as much as the string does, so a soft note is
+/// no noisier than a hard one, and it follows the mics. Before: from v20
+/// to v127 the layer grew 12 dB, the string 15-19 (Init A3 and C5), the
+/// layer 26 LU under the string at v20 against 28-30 at v127; now the
+/// nail's or the fingertip's rub goes with the hand's speed up to v100.
+#[test]
+fn pick_and_finger_noise_follows_the_velocity_and_the_mics() {
+    for exciter in [0.0, 1.0] {
+        for key in [57u8, 72] {
+            let (s20, l20) = init_layer(exciter, key, 20, None);
+            let (s127, l127) = init_layer(exciter, key, 127, None);
+            println!(
+                "exciter {exciter} key {key}: string {:.1} dB, layer {:.1} dB from v20 to v127; \
+                 layer re string {:+.1} / {:+.1} LU",
+                s127 - s20,
+                l127 - l20,
+                l20 - s20,
+                l127 - s127
+            );
+            assert!(l127 - l20 >= s127 - s20, "{exciter} {key}");
+            assert!(l20 - s20 < -28.0, "{exciter} {key}: {}", l20 - s20);
+            let (_, close) = init_layer(exciter, key, 100, Some(0.4));
+            let (_, far) = init_layer(exciter, key, 100, Some(0.95));
+            assert!(close - far > 6.0, "{exciter} {key}: {close:.1} vs {far:.1}");
+        }
+    }
+}
+
 fn strike(keys: &[u8], vel: u8, at: f64, off: f64) -> Vec<(f64, Ev)> {
     keys.iter()
         .map(|&k| (at, Ev::On(k, vel)))
@@ -791,8 +844,10 @@ fn diag_init_exciters() {
                 let without = run(Some(0.0));
                 let layer: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
                 line += &format!(
-                    " v{vel}: knock {:+5.1} layer {:+5.1} LU",
+                    " v{vel}: knock {:+5.1} string {:5.1} layer {:5.1} ({:+5.1} LU)",
                     knock_re_tone_db(&with, 150.0),
+                    early_lufs(&without, 400.0),
+                    early_lufs(&layer, 100.0),
                     early_lufs(&layer, 100.0) - early_lufs(&without, 400.0)
                 );
             }

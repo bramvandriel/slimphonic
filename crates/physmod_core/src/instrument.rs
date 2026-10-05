@@ -1350,10 +1350,18 @@ impl Instrument {
                 } else {
                     SCRAPE_FORCE_RATIO
                 };
+                // The nail's or the fingertip's rub is a sliding noise: it
+                // goes with how fast the hand slides off the string, not
+                // only with the force it slips at, which barely follows
+                // the velocity (Bram's play test #4: "pick and finger
+                // sounds are always loud": the layer grew 12 dB from v20
+                // to v127, the string 15-19). Above v100 it stays as it
+                // was, never louder.
+                let slide = (pick.hand_velocity / (0.1 * 10f64.powf(REFERENCE_VELOCITY))).min(1.0);
                 (
                     ExciterSpec::Plectrum(pick),
                     share,
-                    ratio * pick.release_force(),
+                    ratio * pick.release_force() * slide,
                 )
             }
             ExciterKind::Hammer => {
