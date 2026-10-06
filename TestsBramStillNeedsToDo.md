@@ -200,6 +200,15 @@ WAVs `target/live/build/2-sustain/`.
   dry/pure to chorused. Is 1.5 right for the Grand, 1.2 for the Init?
   (Old Upright uses 5.5.) Should the knob be visible without Workshop?
 
+### Open items: bright harp (master, 2026-10-06)
+WAVs `target/live/build/3-harp/`.
+- [ ] Concert Harp: a run C4 -> C7 and a few chords: brighter, plucked gut
+  rather than muffled, the top as present as the middle; v127 in the top
+  octave rings, does not click.
+- [ ] Init, Exciter Finger, Brightness 0.5 -> 1.0: the top opens up above
+  the knob's middle.
+- [ ] Known: the Harp on Quality High plays 7-8 LU quieter than on Eco.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
