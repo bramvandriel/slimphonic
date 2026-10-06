@@ -14,6 +14,7 @@
     "Background stiffness": 0.4,
     "Bend range": 0,
     "Bounce rate": 90,
+    "Bow attack": 10,
     "Bow force": 0.8,
     "Bow force key": 0,
     "Bow force vel": 0,

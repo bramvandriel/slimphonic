@@ -393,6 +393,7 @@ const BOW_RELEASE: Knob = small(
     Some(kv::DAMPER_MASS),
 );
 const BOW_GRIP: Knob = small("Bow grip", "Grip", percent_of_control, None);
+const BOW_ATTACK: Knob = small("Bow attack", "Attack", |_| log_raw(0, " ms"), None);
 const STOP_MASS: Knob = small("Stop mass", "Stop mass", |_| log_raw(2, " x"), None);
 const STOP_STIFFNESS: Knob = small(
     "Stop stiffness",
@@ -803,6 +804,7 @@ const PLAY_PANE: Pane = Pane {
                 [None, None, Some(&FELT), Some(&BOW_DYNAMICS)],
                 [None, None, Some(&BOUNCE), Some(&BOW_RELEASE)],
                 [None, None, None, Some(&BOW_GRIP)],
+                [None, None, None, Some(&BOW_ATTACK)],
             ],
         },
         // The termination's own values (plan 17C), the fret's gap and a

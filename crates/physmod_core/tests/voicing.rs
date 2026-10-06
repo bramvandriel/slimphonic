@@ -96,7 +96,12 @@ fn speaking_time(x: &[f32]) -> f64 {
 /// The normalized autocorrelation of `x` over 0.6-1.0 s at a lag of one
 /// period of `f0`: near 1 for a periodic (Helmholtz) note.
 fn periodicity(x: &[f32], f0: f64) -> f64 {
-    let (from, n) = ((0.6 * FS) as usize, (0.4 * FS) as usize);
+    periodicity_over(x, f0, 0.6, 0.4)
+}
+
+/// [`periodicity`] over `len` s from `from` s.
+fn periodicity_over(x: &[f32], f0: f64, from: f64, len: f64) -> f64 {
+    let (from, n) = ((from * FS) as usize, (len * FS) as usize);
     let lag = FS / f0;
     let (i0, frac) = (lag.floor() as usize, lag - lag.floor());
     let seg = &x[from..from + n + i0 + 1];
@@ -459,6 +464,42 @@ fn the_split_bow_matches_across_its_split() {
     }
 }
 
+/// Step 5, *Bow attack*: at 600 ms a stroke swells (its 50 ms level never
+/// falls more than 1.5 dB while the bow comes in, 0.05-0.55 s, and starts
+/// at least 8 dB under where it settles) and stays a tone while it does
+/// (periodicity >= 0.9 over 0.3-0.55 s), on both bows of both tiers (the
+/// Resonant Cello, no vibrato). The default 10 ms speaks as step 4's
+/// tests hold.
+#[test]
+fn a_slow_bow_attack_swells_cleanly() {
+    for (q, key) in [(0.0, 48u8), (0.0, 67), (1.0, 55), (1.0, 72)] {
+        let set = [
+            ("Quality", q),
+            ("Bow attack", 600.0),
+            ("Vib depth", 0.0),
+            ("Mechanics", 0.0),
+            ("Sympathetic strings", 0.0),
+        ];
+        let x = note("Resonant Cello", &set, key, 100, 1.4, 1.2);
+        let frame = |t: f64| db(rms(&x[(t * FS) as usize..((t + 0.05) * FS) as usize]));
+        let settled = db(rms(&x[(0.8 * FS) as usize..(1.1 * FS) as usize]));
+        let levels: Vec<f64> = (1..=11).map(|i| frame(0.05 * i as f64)).collect();
+        let dip = levels
+            .windows(2)
+            .map(|w| w[0] - w[1])
+            .fold(f64::MIN, f64::max);
+        let ac = periodicity_over(&x, hz(key), 0.3, 0.25);
+        println!(
+            "tier {q} key {key}: 0.05 s {:.1} dB, 0.55 s {:.1}, settled {settled:.1}; worst dip \
+             {dip:.1} dB; periodicity {ac:.2}",
+            levels[0], levels[10]
+        );
+        assert!(dip <= 1.5, "tier {q} key {key}: dips {dip:.1} dB");
+        assert!(settled - levels[0] >= 8.0, "tier {q} key {key}: no swell");
+        assert!(ac >= 0.9, "tier {q} key {key}: {ac:.2}");
+    }
+}
+
 /// *Unison detune* spreads a note's strings around its pitch, strings 2
 /// and 3 either side of string 1, on top of their own Fine; the Init
 /// spread is 1.2 cents.
@@ -690,6 +731,25 @@ fn diag_voicing() {
                     let (l, r) = render_events(&mut inst, &ev, keys.len() as f64 + 1.0, 512);
                     std::env::set_var("SLIMPHONIC_BUGHUNT_WAV", format!("{WAV_ROOT}/4-split-bow"));
                     write_wav(&name, &l, &r);
+                }
+            }
+        }
+        "5" => {
+            // Long notes on the Cello at three Bow attacks, both tiers.
+            for q in [0.0, 1.0] {
+                for attack in [10.0, 150.0, 600.0] {
+                    let keys = [36u8, 43, 48, 55, 60, 67, 72];
+                    let mut ev = Vec::new();
+                    for (i, &k) in keys.iter().enumerate() {
+                        let t = i as f64 * 2.0;
+                        ev.push((t, Ev::On(k, 100)));
+                        ev.push((t + 1.8, Ev::Off(k)));
+                    }
+                    let set = [("Quality", q), ("Bow attack", attack)];
+                    let mut inst = preset_instrument("Resonant Cello", &set, 512);
+                    let (l, r) = render_events(&mut inst, &ev, keys.len() as f64 * 2.0 + 1.0, 512);
+                    std::env::set_var("SLIMPHONIC_BUGHUNT_WAV", format!("{WAV_ROOT}/5-bow-attack"));
+                    write_wav(&format!("Resonant_Cello_Q{q}_attack_{attack}ms"), &l, &r);
                 }
             }
         }

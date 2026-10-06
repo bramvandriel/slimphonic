@@ -96,11 +96,13 @@ fn exciter_for(kind: EngineKind, e: Excite, f0: f64) -> ExciterSpec {
             force,
             speed,
             friction,
+            attack: physmod_core::exciters::bow::BOW_ATTACK_S,
         },
         (_, Excite::Bow { force, speed }) => ExciterSpec::Bow {
             force,
             speed,
             friction,
+            attack: physmod_core::exciters::bow::BOW_ATTACK_S,
         },
         (EngineKind::B, Excite::Hammer { velocity }) => {
             ExciterSpec::CommutedHammer(defaults::hammer(f0, velocity))

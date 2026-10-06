@@ -64,6 +64,7 @@ fn test_13_process_path_does_not_allocate() {
                 force: 8.0,
                 speed: 0.12,
                 friction,
+                attack: physmod_core::exciters::bow::BOW_ATTACK_S,
             },
         ),
         note(
@@ -83,6 +84,7 @@ fn test_13_process_path_does_not_allocate() {
                 force: 20.0,
                 speed: 0.12,
                 friction,
+                attack: physmod_core::exciters::bow::BOW_ATTACK_S,
             },
         ),
         note(

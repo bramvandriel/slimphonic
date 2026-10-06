@@ -1534,17 +1534,20 @@ impl Instrument {
                     bow_force_factor,
                 );
                 let friction = self.bow_friction(model, &string, position, speed, force);
+                let attack = p.get(params::BOW_ATTACK) * 1e-3;
                 (
                     match model {
                         BowModel::ElastoPlastic => ExciterSpec::Bow {
                             force,
                             speed,
                             friction,
+                            attack,
                         },
                         BowModel::Table => ExciterSpec::TableBow {
                             force,
                             speed,
                             friction,
+                            attack,
                         },
                     },
                     0.0,

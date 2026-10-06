@@ -52,7 +52,8 @@ impl Default for FrictionParams {
     }
 }
 
-/// Bow force ramps up over this on note-on (plan 4.3)...
+/// Bow force ramps up over this on note-on (plan 4.3; the *Bow attack*
+/// knob's shortest and default, `with_attack`)...
 pub const BOW_ATTACK_S: f64 = 0.010;
 /// ...and lifts over this on note-off.
 pub const BOW_LIFT_S: f64 = 0.020;
@@ -72,7 +73,9 @@ pub const BOW_CHANGE_S: f64 = 0.010;
 /// table bow's soft friction curve built Helmholtz motion over 100-600 ms
 /// (the elasto-plastic bow speaks in 10-40 ms); a light start lets it
 /// form in a few periods: from C3 up 20-150 ms (Bram's play test #7,
-/// `tests/bughunt.rs` `diag_attack`).
+/// `tests/bughunt.rs` `diag_attack`). A longer *Bow attack* presses in
+/// over the attack instead: pressed in full under a still slow bow, a
+/// 600 ms stroke bumped up 5 dB in its first 0.1 s and stalled 0.3 s.
 pub const TABLE_BOW_PRESS_S: f64 = 0.15;
 
 /// Linear ramp of the bow's force and speed toward a new target.
@@ -106,11 +109,27 @@ impl Ramp {
     }
 }
 
-/// Linear bow-force envelope: 10 ms in, 20 ms out.
-#[derive(Clone, Copy, Debug, Default)]
+/// Linear envelope on the bow's force (and the table bow's speed): in
+/// over its attack (10 ms unless set), 20 ms out. Helmholtz motion's
+/// amplitude follows the bow's speed, so a slow attack swells the note.
+#[derive(Clone, Copy, Debug)]
 struct Envelope {
     level: f64,
     lifting: bool,
+    attack: f64,
+    /// Seconds since the stroke began.
+    elapsed: f64,
+}
+
+impl Default for Envelope {
+    fn default() -> Self {
+        Self {
+            level: 0.0,
+            lifting: false,
+            attack: BOW_ATTACK_S,
+            elapsed: 0.0,
+        }
+    }
 }
 
 impl Envelope {
@@ -118,9 +137,24 @@ impl Envelope {
         if self.lifting {
             self.level = (self.level - k / BOW_LIFT_S).max(0.0);
         } else {
-            self.level = (self.level + k / BOW_ATTACK_S).min(1.0);
+            self.level = (self.level + k / self.attack).min(1.0);
+            self.elapsed += k;
         }
         self.level
+    }
+
+    /// The elasto-plastic bow's speed share: at the default attack it
+    /// sets off at full speed (the onset its speaking times and test 7
+    /// were measured with; ramping it over those 10 ms put the Cello's
+    /// bass median from 40 to 90 ms), and a longer attack brings it up
+    /// over the attack less those 10 ms, so the knob is continuous.
+    fn speed_level(&self) -> f64 {
+        let ramp = self.attack - BOW_ATTACK_S;
+        if ramp <= 0.0 {
+            1.0
+        } else {
+            (self.elapsed / ramp).min(1.0)
+        }
     }
 }
 
@@ -174,6 +208,13 @@ pub struct ElastoPlasticBow {
 }
 
 impl ElastoPlasticBow {
+    /// The stroke reaches its speed and force over `attack` s (at least
+    /// [`BOW_ATTACK_S`]).
+    pub fn with_attack(mut self, attack: f64) -> Self {
+        self.envelope.attack = attack.max(BOW_ATTACK_S);
+        self
+    }
+
     /// `wave_impedance` and `f0` are the bowed string's, for s0.
     pub fn new(
         force: f64,
@@ -370,7 +411,7 @@ impl ElastoPlasticBow {
         let s1 = self.s1 * level;
         let s2 = p.s2 * level;
         let noise = p.noise * f_n * self.rng.next_bipolar();
-        let w = port.v_free - self.speed;
+        let w = port.v_free - self.speed * self.envelope.speed_level();
         let zeta = port.zeta_v;
         // Residual of the bow-point velocity equation v = w - zeta f(v).
         let mut bristle_misses = 0u64;
@@ -466,6 +507,13 @@ pub struct TableBow {
 }
 
 impl TableBow {
+    /// The stroke reaches its speed and force over `attack` s (at least
+    /// [`BOW_ATTACK_S`]).
+    pub fn with_attack(mut self, attack: f64) -> Self {
+        self.envelope.attack = attack.max(BOW_ATTACK_S);
+        self
+    }
+
     pub fn new(force: f64, speed: f64, friction: FrictionParams) -> Self {
         Self {
             friction,
@@ -500,7 +548,7 @@ impl TableBow {
     pub fn step(&mut self, port: &ContactPort, k: f64) -> f64 {
         self.ramp.tick(&mut self.force, &mut self.speed, k);
         let level = self.envelope.tick(k);
-        self.pressed = (self.pressed + k / TABLE_BOW_PRESS_S).min(1.0);
+        self.pressed = (self.pressed + k / TABLE_BOW_PRESS_S.max(self.envelope.attack)).min(1.0);
         let f_n = self.force * level * self.pressed;
         if !(port.v_free.is_finite() && f_n.is_finite()) {
             return 0.0;

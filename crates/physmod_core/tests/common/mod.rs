@@ -57,6 +57,7 @@ pub fn bow_note(
             force,
             speed,
             friction: FrictionParams::default(),
+            attack: physmod_core::exciters::bow::BOW_ATTACK_S,
         },
         beta,
     )

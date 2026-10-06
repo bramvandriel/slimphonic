@@ -566,6 +566,7 @@ fn test_08_renders_are_deterministic() {
                     noise: 0.02,
                     ..FrictionParams::default()
                 },
+                attack: physmod_core::exciters::bow::BOW_ATTACK_S,
             },
             ..bow_note(StringModel::Fdtd, string, 0.0, 0.0, 0.12)
         };

@@ -665,6 +665,10 @@ pub const BOUNCE: u32 = STRING_0 + 28;
 /// at v100.
 pub const BOW_FORCE: u32 = STRING_0 + 30;
 pub const BOW_SPEED: u32 = STRING_0 + 31;
+/// *Bow attack* (ms): how long a stroke takes to reach its speed and
+/// force, a bite (10 ms) to a slow swell (600 ms). An id never used
+/// before.
+pub const BOW_ATTACK: u32 = STRING_0 + 13;
 /// *Bow grip* (Workshop, phase-3 queue item 6): how much a harder stroke
 /// stiffens the bow's bristles (0 = the plan's fixed 3 f0 corner).
 pub const BOW_GRIP: u32 = STRING_0 + 29;
@@ -766,6 +770,7 @@ const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(BOW_FORCE, "Bow force", (0.0, 1.0), 0.5, "", false),
     ParamSpec::knob(BOW_SPEED, "Bow speed", (0.02, 0.6), 0.08, "m/s", true),
     ParamSpec::knob(BOW_GRIP, "Bow grip", (0.0, 1.0), 0.0, "", false),
+    ParamSpec::knob(BOW_ATTACK, "Bow attack", (10.0, 600.0), 10.0, "ms", true),
     ParamSpec::choice(STROKE, "Stroke", STROKE_LABELS, 0.0),
     ParamSpec::knob(KEY_FOLLOW, "Key follow", (0.0, 1.0), 0.4, "", false),
     ParamSpec::knob(

@@ -109,12 +109,15 @@ pub enum ExciterSpec {
         force: f64,
         speed: f64,
         friction: FrictionParams,
+        /// How long the stroke takes to reach its speed and force (s).
+        attack: f64,
     },
     /// Eco PASP table bow (waveguide only).
     TableBow {
         force: f64,
         speed: f64,
         friction: FrictionParams,
+        attack: f64,
     },
     None,
 }
@@ -962,19 +965,17 @@ impl Engine {
                     force,
                     speed,
                     friction,
-                } => Exciter::Bow(ElastoPlasticBow::new(
-                    force,
-                    speed,
-                    friction,
-                    p.wave_impedance(),
-                    p.f0,
-                    seed,
-                )),
+                    attack,
+                } => Exciter::Bow(
+                    ElastoPlasticBow::new(force, speed, friction, p.wave_impedance(), p.f0, seed)
+                        .with_attack(attack),
+                ),
                 ExciterSpec::TableBow {
                     force,
                     speed,
                     friction,
-                } => Exciter::TableBow(TableBow::new(force, speed, friction)),
+                    attack,
+                } => Exciter::TableBow(TableBow::new(force, speed, friction).with_attack(attack)),
                 ExciterSpec::None => Exciter::None,
             };
             slot.stroke = [(1.0 - share).sqrt(), share.sqrt()];
