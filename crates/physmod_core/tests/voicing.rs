@@ -82,6 +82,116 @@ fn f0_drop_db(x: &[f32], f0: f64, t: f64) -> f64 {
     tr[(t / 0.1) as usize] - tr[2]
 }
 
+/// When a held note speaks: the first 10 ms frame from which the level
+/// stays within 3 dB of its 0.6-1.0 s level for 100 ms (s).
+fn speaking_time(x: &[f32]) -> f64 {
+    let frame = (0.01 * FS) as usize;
+    let env: Vec<f64> = x.chunks(frame).map(|c| db(rms(c))).collect();
+    let settled = db(rms(&x[(0.6 * FS) as usize..FS as usize]));
+    (0..env.len().saturating_sub(10))
+        .find(|&i| env[i..i + 10].iter().all(|&e| e >= settled - 3.0))
+        .map_or(f64::NAN, |i| i as f64 * 0.01)
+}
+
+/// The normalized autocorrelation of `x` over 0.6-1.0 s at a lag of one
+/// period of `f0`: near 1 for a periodic (Helmholtz) note.
+fn periodicity(x: &[f32], f0: f64) -> f64 {
+    let (from, n) = ((0.6 * FS) as usize, (0.4 * FS) as usize);
+    let lag = FS / f0;
+    let (i0, frac) = (lag.floor() as usize, lag - lag.floor());
+    let seg = &x[from..from + n + i0 + 1];
+    let mean = seg.iter().map(|&v| f64::from(v)).sum::<f64>() / seg.len() as f64;
+    let (mut num, mut a, mut b) = (0.0, 1e-30, 1e-30);
+    for i in from..from + n {
+        let p = f64::from(x[i]) - mean;
+        let q = f64::from(x[i + i0]) * (1.0 - frac) + f64::from(x[i + i0 + 1]) * frac - mean;
+        num += p * q;
+        a += p * p;
+        b += q * q;
+    }
+    num / (a * b).sqrt()
+}
+
+/// The pitch (cents re `f0`) `x` repeats at over 0.6-1.0 s: the lag
+/// within +-6 % of the period whose normalized autocorrelation peaks,
+/// refined to a tenth of a sample.
+fn pitch_cents(x: &[f32], f0: f64) -> f64 {
+    let (from, n) = ((0.6 * FS) as usize, (0.4 * FS) as usize);
+    let at = |lag: f64| {
+        let (i0, frac) = (lag.floor() as usize, lag - lag.floor());
+        let (mut num, mut a, mut b) = (0.0, 1e-30, 1e-30);
+        for i in from..from + n {
+            let p = f64::from(x[i]);
+            let q = f64::from(x[i + i0]) * (1.0 - frac) + f64::from(x[i + i0 + 1]) * frac;
+            num += p * q;
+            a += p * p;
+            b += q * q;
+        }
+        num / (a * b).sqrt()
+    };
+    let period = FS / f0;
+    let best = (0..=1200)
+        .map(|i| period * (0.94 + 0.12 * i as f64 / 1200.0))
+        .max_by(|a, b| at(*a).total_cmp(&at(*b)))
+        .unwrap();
+    1200.0 * (period / best).log2()
+}
+
+/// A held bowed note's numbers on tier `quality`: level over 0.6-1.0 s
+/// (dB), centroid there (Hz), speaking time (s), periodicity. `split`
+/// moves the split bow's points (Eco, High; Hz).
+fn bowed(
+    preset: &str,
+    quality: f64,
+    split: Option<(f64, f64)>,
+    key: u8,
+    vel: u8,
+) -> (f64, f64, f64, f64) {
+    let mut set = env_set();
+    set.push(("Quality", quality));
+    let mut inst = preset_instrument(preset, &set, 512);
+    if let Some((eco, high)) = split {
+        inst.set_bow_split_hz(eco, high);
+    }
+    let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+    let x = mono(&l, &r);
+    let level = db(rms(&x[(0.6 * FS) as usize..FS as usize]));
+    let centroid = (6..=9)
+        .map(|i| centroid_at(&x, 0.1 * i as f64))
+        .sum::<f64>()
+        / 4.0;
+    (level, centroid, speaking_time(&x), periodicity(&x, hz(key)))
+}
+
+/// Share of `x`'s power within +-3 % of the harmonics of `f0` (Hann,
+/// 8192 points from `from`), in dB, as tests/bughunt.rs measures it.
+fn harmonic_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
+    let n = 8192;
+    let w = fft::hann_window(n);
+    let mut re: Vec<f32> = (0..n)
+        .map(|i| x.get(from + i).copied().unwrap_or(0.0) * w[i])
+        .collect();
+    let mut im = vec![0.0f32; n];
+    fft::fft_in_place(&mut re, &mut im);
+    let (mut h, mut all) = (0.0f64, 1e-30f64);
+    for k in 1..n / 2 {
+        let f = k as f64 * FS / n as f64;
+        if f < 0.7 * f0 {
+            continue;
+        }
+        let p = f64::from(re[k] * re[k] + im[k] * im[k]);
+        all += p;
+        let r = f / f0;
+        let bin = FS / n as f64;
+        if (r - r.round()).abs() * f0 < (0.03 * r.round().max(1.0) * f0).max(bin)
+            && r.round() >= 1.0
+        {
+            h += p;
+        }
+    }
+    10.0 * (h.max(1e-30) / all).log10()
+}
+
 fn hz(key: u8) -> f64 {
     440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0)
 }
@@ -240,6 +350,113 @@ fn the_harp_is_bright() {
     assert_eq!(pluck(&inst), f64::INFINITY);
     inst.set_param_now(param_id("Brightness"), 0.9);
     assert!(pluck(&inst) < 1.0 / hz(96));
+}
+
+/// Step 4, the split bow on Eco: the Resonant Cello's C2-B3, now on the
+/// elasto-plastic bow, speak (`speaking_time`) in a median 60 ms or less
+/// and every one within 500 ms at v45-v127 (the table bow: a median
+/// ~350 ms, up to 770, starting in octave / multiple-slip motion). The
+/// slowest are the body's resonant notes (C#2, E2, G#2), with or without
+/// vibrato and sympathetic strings.
+#[test]
+fn the_eco_cello_bass_speaks_quickly() {
+    let mut times = Vec::new();
+    for key in 36u8..=59 {
+        for vel in [45u8, 100, 127] {
+            let (_, _, t, _) = bowed("Resonant Cello", 0.0, None, key, vel);
+            assert!(t <= 0.5, "C{key} v{vel}: {:.0} ms", t * 1e3);
+            times.push(t);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!(
+        "Eco cello bass: median {:.0} ms, worst {:.0} ms",
+        median * 1e3,
+        times[times.len() - 1] * 1e3
+    );
+    assert!(median <= 0.06, "median {:.0} ms", median * 1e3);
+}
+
+/// Step 4, in tune: the elasto-plastic bow's Resonant Cello bass on Eco
+/// (C2-B3, v45-v127, no vibrato) within a mean 15 cents of its keys and
+/// none past 25. With the paper's viscous friction at every bow speed it
+/// played a mean 39 cents flat (worst -56; `instrument::EP_S2_SLOPE`).
+#[test]
+fn the_elasto_plastic_cello_bass_plays_in_tune() {
+    let mut cents = Vec::new();
+    for key in (36u8..=59).step_by(2) {
+        for vel in [45u8, 100, 127] {
+            let mut inst = preset_instrument("Resonant Cello", &[("Vib depth", 0.0)], 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+            let c = pitch_cents(&mono(&l, &r), hz(key));
+            assert!(c.abs() <= 25.0, "C{key} v{vel}: {c:+.0} cents");
+            cents.push(c.abs());
+        }
+    }
+    let mean = cents.iter().sum::<f64>() / cents.len() as f64;
+    println!("Eco cello bass: mean |{mean:.1}| cents");
+    assert!(mean <= 15.0, "mean {mean:.1} cents");
+}
+
+/// Step 4 on High: the bowed treble stays periodic (autocorrelation at a
+/// period >= 0.9 over 0.6-1.0 s) on the table bow from E4 up: the
+/// Resonant Cello E4-C6 and the Three-String Violin C5-C7, v45-v127. The
+/// elasto-plastic bow fell to 0.38 on the Cello's E4 at v100, and from
+/// G4 at v127 / A#4 at v100 to -63 dB of noise.
+#[test]
+fn the_high_bowed_treble_stays_periodic() {
+    for (preset, keys) in [
+        ("Resonant Cello", (64u8..=84).step_by(2)),
+        ("Three-String Violin", (72u8..=96).step_by(2)),
+    ] {
+        for key in keys {
+            for vel in [45u8, 100, 127] {
+                let (level, _, _, ac) = bowed(preset, 1.0, None, key, vel);
+                assert!(ac >= 0.9, "{preset} {key} v{vel}: {ac:.2}");
+                assert!(level > -55.0, "{preset} {key} v{vel}: {level:.1} dB");
+            }
+        }
+    }
+}
+
+/// Step 4, the split's seam: around each tier's split (Eco F#3-F4, High
+/// A#3-A4) the two bows played over the same keys are within 2 dB in
+/// level (power mean over v45/v100/v127) on both bowed presets, and the
+/// Resonant Cello's centroids within a factor 1.43 (measured: levels
+/// 0.2-0.8 dB apart; the Cello 1154 vs 1436 Hz on Eco, 1428 vs 1965 on
+/// High; the Violin's elasto-plastic bow is darker, 972 vs 1626 Hz).
+#[test]
+fn the_split_bow_matches_across_its_split() {
+    for (q, keys) in [(0.0, 54u8..=65), (1.0, 58u8..=69)] {
+        for preset in ["Resonant Cello", "Three-String Violin"] {
+            let mean = |split: (f64, f64)| {
+                let (mut p, mut c, mut n) = (0.0, 0.0, 0.0);
+                for key in keys.clone() {
+                    for vel in [45u8, 100, 127] {
+                        let (l, cen, _, _) = bowed(preset, q, Some(split), key, vel);
+                        p += 10f64.powf(l / 10.0);
+                        c += cen.ln();
+                        n += 1.0;
+                    }
+                }
+                (10.0 * (p / n).log10(), (c / n).exp())
+            };
+            let (ep, table) = (mean((1e9, 1e9)), mean((0.0, 0.0)));
+            println!(
+                "{preset} tier {q}: elasto-plastic {:.1} dB {:.0} Hz, table {:.1} dB {:.0} Hz",
+                ep.0, ep.1, table.0, table.1
+            );
+            assert!((ep.0 - table.0).abs() <= 2.0, "{preset} tier {q}");
+            if preset == "Resonant Cello" {
+                let ratio = ep.1 / table.1;
+                assert!(
+                    (0.7..=1.43).contains(&ratio),
+                    "{preset} tier {q}: {ratio:.2}"
+                );
+            }
+        }
+    }
 }
 
 /// *Unison detune* spreads a note's strings around its pitch, strings 2
@@ -427,6 +644,278 @@ fn diag_voicing() {
             for vel in [60u8, 100, 127] {
                 let name = format!("Concert_Harp_{tag}_v{vel}");
                 scale_wav("3-harp", &name, preset, &keys, vel);
+            }
+        }
+        "4" => {
+            for (preset, q, keys) in [
+                ("Resonant Cello", 0.0, (36u8..=67).collect::<Vec<_>>()),
+                ("Resonant Cello", 1.0, (55u8..=84).collect()),
+                ("Three-String Violin", 1.0, (60u8..=96).step_by(2).collect()),
+            ] {
+                // `SLIMPHONIC_KEYS=a-b` narrows every list to that range.
+                let keys: Vec<u8> = match std::env::var("SLIMPHONIC_KEYS") {
+                    Ok(r) => {
+                        let (a, b) = r.split_once('-').unwrap();
+                        let (a, b): (u8, u8) = (a.parse().unwrap(), b.parse().unwrap());
+                        keys.into_iter().filter(|k| (a..=b).contains(k)).collect()
+                    }
+                    Err(_) => keys,
+                };
+                println!("{preset} Q{q} [{tag}]");
+                for key in keys {
+                    let mut line = format!("  k{key}:");
+                    for vel in [45u8, 100, 127] {
+                        let (l, c, t, a) = bowed(preset, q, None, key, vel);
+                        line += &format!(
+                            " v{vel} {l:6.1} dB {c:5.0} Hz {:4.0} ms ac {a:.2} |",
+                            t * 1e3
+                        );
+                    }
+                    println!("{line}");
+                }
+            }
+            for q in [0.0, 1.0] {
+                let keys = [
+                    36u8, 43, 48, 55, 57, 59, 60, 62, 64, 67, 69, 71, 72, 74, 76, 79,
+                ];
+                for vel in [64u8, 100, 127] {
+                    let name = format!("Resonant_Cello_Q{q}_{tag}_v{vel}");
+                    let mut ev = Vec::new();
+                    for (i, &k) in keys.iter().enumerate() {
+                        let t = i as f64 * 1.0;
+                        ev.push((t, Ev::On(k, vel)));
+                        ev.push((t + 0.9, Ev::Off(k)));
+                    }
+                    let mut inst = preset_instrument("Resonant Cello", &[("Quality", q)], 512);
+                    let (l, r) = render_events(&mut inst, &ev, keys.len() as f64 + 1.0, 512);
+                    std::env::set_var("SLIMPHONIC_BUGHUNT_WAV", format!("{WAV_ROOT}/4-split-bow"));
+                    write_wav(&name, &l, &r);
+                }
+            }
+        }
+        "4b" => {
+            // Means over `SLIMPHONIC_KEYS` at v45/v100/v127 on Eco and
+            // High, each bow everywhere: level (power mean), centroid (log
+            // mean), periodicity.
+            let range = std::env::var("SLIMPHONIC_KEYS").unwrap_or("55-64".into());
+            let (a, b) = range.split_once('-').unwrap();
+            let (a, b): (u8, u8) = (a.parse().unwrap(), b.parse().unwrap());
+            for preset in ["Resonant Cello", "Three-String Violin"] {
+                for (q, bow, split) in [
+                    (0.0, "EP", (1e9, 1e9)),
+                    (0.0, "table", (0.0, 0.0)),
+                    (1.0, "EP", (1e9, 1e9)),
+                    (1.0, "table", (0.0, 0.0)),
+                ] {
+                    let (mut p, mut c, mut ac, mut n) = (0.0, 0.0, 0.0f64, 0.0);
+                    for key in a..=b {
+                        for vel in [45u8, 100, 127] {
+                            let (l, cen, _, a) = bowed(preset, q, Some(split), key, vel);
+                            p += 10f64.powf(l / 10.0);
+                            c += cen.ln();
+                            ac = if n == 0.0 { a } else { ac.min(a) };
+                            n += 1.0;
+                        }
+                    }
+                    println!(
+                        "{preset} Q{q} {bow} k{a}-{b} [{tag}]: level {:.1} dB, centroid {:.0} Hz, worst ac {ac:.2}",
+                        10.0 * (p / n).log10(),
+                        (c / n).exp()
+                    );
+                }
+            }
+        }
+        "4d" => {
+            // The Init bow's A3 / C4 / E4 loudness (first 400 ms, as
+            // tests/loudness.rs) on each bow, with and without Mechanics.
+            use physmod_core::instrument::Instrument;
+            for q in [0.0, 1.0] {
+                for mech in [None, Some(0.0)] {
+                    let mut line = format!("Q{q} mechanics {mech:?}:");
+                    for key in [57u8, 60, 64] {
+                        for (bow, split) in [("EP", 1e9), ("T", 0.0)] {
+                            let mut inst = Instrument::new();
+                            inst.set_param_now(param_id("Quality"), q);
+                            inst.set_param_now(param_id("Exciter"), 3.0);
+                            if let Some(m) = mech {
+                                inst.set_param_now(param_id("Mechanics"), m);
+                            }
+                            inst.activate(FS, 256);
+                            inst.set_bow_split_hz(split, split);
+                            let (l, _) =
+                                render_events(&mut inst, &[(0.0, Ev::On(key, 100))], 0.4, 256);
+                            line += &format!(" k{key} {bow} {:5.1}", common::loudness(&l));
+                        }
+                    }
+                    println!("{line}");
+                }
+            }
+        }
+        "4e" => {
+            // Harmonic share at 1 s (as bughunt's a_hard_bow_keeps_its_tone)
+            // of the Cello's bass, each tier, Mechanics as set and 0.
+            for q in [0.0, 1.0] {
+                for mech in [None, Some(0.0)] {
+                    let mut line = format!("Q{q} mechanics {mech:?}:");
+                    for key in [36u8, 38, 40, 43, 46, 48, 52, 55] {
+                        for vel in [100u8, 127] {
+                            let mut set = vec![("Quality", q)];
+                            if let Some(m) = mech {
+                                set.push(("Mechanics", m));
+                            }
+                            let x = note("Resonant Cello", &set, key, vel, 1.6, 1.4);
+                            let h = harmonic_share_db(&x, FS as usize, hz(key));
+                            line += &format!(" k{key}v{vel} {h:+.1}");
+                        }
+                    }
+                    println!("{line}");
+                }
+            }
+        }
+        "4f" => {
+            // The strongest spectral peaks of a held Cello note at 1 s.
+            let key: u8 = std::env::var("SLIMPHONIC_KEY").map_or(38, |k| k.parse().unwrap());
+            let split: f64 =
+                std::env::var("SLIMPHONIC_SPLIT").map_or(254.2, |k| k.parse().unwrap());
+            let mut inst = preset_instrument("Resonant Cello", &env_set(), 512);
+            inst.set_bow_split_hz(split, split);
+            let (l, r) = render_events(&mut inst, &strike(&[key], 100, 0.0, 1.6), 1.4, 512);
+            let x = mono(&l, &r);
+            let n = 8192;
+            let w = fft::hann_window(n);
+            let mut re: Vec<f32> = (0..n).map(|i| x[FS as usize + i] * w[i]).collect();
+            let mut im = vec![0.0f32; n];
+            fft::fft_in_place(&mut re, &mut im);
+            let p: Vec<f64> = (0..n / 2)
+                .map(|k| f64::from(re[k] * re[k] + im[k] * im[k]))
+                .collect();
+            let mut peaks: Vec<(usize, f64)> = (1..n / 2 - 1)
+                .filter(|&k| p[k] > p[k - 1] && p[k] >= p[k + 1])
+                .map(|k| (k, p[k]))
+                .collect();
+            peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let top = peaks[0].1;
+            for (k, v) in peaks.iter().take(16) {
+                let f = *k as f64 * FS / n as f64;
+                println!(
+                    "  {f:7.1} Hz = {:5.2} f0, {:+.1} dB",
+                    f / hz(key),
+                    10.0 * (v / top).log10()
+                );
+            }
+        }
+        "4g" => {
+            // Pitch (cents off the key) of held Cello notes over 0.6-1.0 s
+            // on each bow, Eco, no vibrato.
+            for (bow, split) in [("EP", 1e9), ("table", 0.0)] {
+                let mut line = format!("{bow}:");
+                for key in [36u8, 40, 43, 48, 52, 55, 59, 60, 64] {
+                    for vel in [45u8, 100, 127] {
+                        let mut set = env_set();
+                        set.push(("Vib depth", 0.0));
+                        let mut inst = preset_instrument("Resonant Cello", &set, 512);
+                        inst.set_bow_split_hz(split, split);
+                        let (l, r) =
+                            render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+                        let x = mono(&l, &r);
+                        line += &format!(" k{key}v{vel} {:+.0}", pitch_cents(&x, hz(key)));
+                    }
+                }
+                println!("{line}");
+            }
+        }
+        "4h" => {
+            // The Eco Cello's elasto-plastic bass (C2-B3) and the High
+            // Cello's below E4, summed up: speaking time (median, worst),
+            // periodicity (worst), pitch without vibrato (mean |cents|,
+            // worst), level (power mean).
+            for (q, keys) in [(0.0, 36u8..=59), (1.0, 48u8..=63)] {
+                let (mut times, mut worst_ac, mut cents, mut p) =
+                    (Vec::new(), 1.0f64, Vec::new(), 0.0);
+                for key in keys {
+                    for vel in [45u8, 100, 127] {
+                        let (l, _, t, a) = bowed("Resonant Cello", q, None, key, vel);
+                        times.push(t);
+                        worst_ac = worst_ac.min(a);
+                        p += 10f64.powf(l / 10.0);
+                        let mut set = env_set();
+                        set.push(("Vib depth", 0.0));
+                        set.push(("Quality", q));
+                        let mut inst = preset_instrument("Resonant Cello", &set, 512);
+                        let (l, r) =
+                            render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+                        cents.push(pitch_cents(&mono(&l, &r), hz(key)));
+                    }
+                }
+                times.sort_by(f64::total_cmp);
+                let n = times.len();
+                let mean_abs = cents.iter().map(|c| c.abs()).sum::<f64>() / n as f64;
+                let worst = cents
+                    .iter()
+                    .fold(0.0f64, |m, c| if c.abs() > m.abs() { *c } else { m });
+                println!(
+                    "Q{q} [{tag}]: speaks median {:.0} ms worst {:.0} ms; worst ac {worst_ac:.2}; pitch mean |{mean_abs:.0}| worst {worst:+.0} ct; level {:.1} dB",
+                    times[n / 2] * 1e3,
+                    times[n - 1] * 1e3,
+                    10.0 * (p / n as f64).log10()
+                );
+            }
+        }
+        "4i" => {
+            // The Init bow's pitch (High, no vibrato) at A3 and a few keys,
+            // speeds, with and without a +2 st bend.
+            use physmod_core::instrument::Instrument;
+            for speed in [0.08, 0.165, 0.25] {
+                let mut line = format!("speed {speed}:");
+                for key in [45u8, 57, 62] {
+                    for bend in [0.0, 1.0] {
+                        let mut inst = Instrument::new();
+                        inst.set_param_now(param_id("Quality"), 1.0);
+                        inst.set_param_now(param_id("Exciter"), 3.0);
+                        inst.set_param_now(param_id("Mechanics"), 0.0);
+                        inst.set_param_now(param_id("Bow speed"), speed);
+                        inst.activate(FS, 256);
+                        inst.pitch_bend(bend, 0);
+                        let (l, _) =
+                            render_events(&mut inst, &[(0.0, Ev::On(key, 100))], 1.05, 256);
+                        let f = hz(key) * 2f64.powf(2.0 * bend / 12.0);
+                        line += &format!(" k{key} bend {bend} {:+.0}", pitch_cents(&l, f));
+                    }
+                }
+                println!("{line}");
+            }
+        }
+        "4c" => {
+            // Bridge-force RMS (first 100 ms, as test 3) of each bow on
+            // the Init at a few speeds and forces, keys around the splits.
+            use physmod_core::engine::Engine;
+            use physmod_core::instrument::Instrument;
+            for q in [0.0, 1.0] {
+                for (speed, force) in [(0.08, 0.5), (0.15, 0.5), (0.25, 0.8), (0.08, 0.8)] {
+                    let mut line = format!("Q{q} speed {speed} force {force}:");
+                    for key in [52u8, 57, 60, 64, 69] {
+                        for (bow, split) in [("EP", 1e9), ("T", 0.0)] {
+                            let mut inst = Instrument::new();
+                            inst.set_param_now(param_id("Quality"), q);
+                            inst.set_param_now(param_id("Key follow"), 0.0);
+                            inst.set_param_now(param_id("Exciter"), 3.0);
+                            inst.set_param_now(param_id("Bow speed"), speed);
+                            inst.set_param_now(param_id("Bow force"), force);
+                            inst.activate(FS, 256);
+                            inst.set_bow_split_hz(split, split);
+                            let (spec, _) = inst.note_spec(key, 100.0 / 127.0);
+                            let mut e = Engine::new(Instrument::engine_config(FS));
+                            e.note_on(&spec).unwrap();
+                            let n = (0.3 * FS) as usize;
+                            let x: Vec<f64> = (0..n).map(|_| e.step().force).skip(n / 3).collect();
+                            let mean = x.iter().sum::<f64>() / x.len() as f64;
+                            let ac =
+                                x.iter().map(|f| (f - mean).powi(2)).sum::<f64>() / x.len() as f64;
+                            line += &format!(" k{key} {bow} {:5.1}", 10.0 * ac.log10());
+                        }
+                    }
+                    println!("{line}");
+                }
             }
         }
         _ => println!("no step {step}"),

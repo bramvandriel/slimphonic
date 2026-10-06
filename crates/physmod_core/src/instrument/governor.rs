@@ -111,9 +111,13 @@ impl Instrument {
 
     pub(super) fn price_at(&self, key: u8) -> f64 {
         let high = self.high_tier();
-        let bowing = match (self.exciter_kind(), high) {
-            (ExciterKind::Bow, true) => cost::Bowing::ElastoPlastic,
-            (ExciterKind::Bow, false) => cost::Bowing::Table,
+        let f0 = units::midi_to_hz(key as f64);
+        // The key's own bow (the split bow, `bow_model`).
+        let bowing = match self.exciter_kind() {
+            ExciterKind::Bow => match self.bow_model(f0) {
+                BowModel::ElastoPlastic => cost::Bowing::ElastoPlastic,
+                BowModel::Table => cost::Bowing::Table,
+            },
             _ => cost::Bowing::None,
         };
         let strings = if self.strings_mode() {
@@ -124,9 +128,9 @@ impl Instrument {
         cost::voice_ns(&cost::VoiceShape {
             strings,
             fdtd_points: 0,
-            loop_samples: self.sample_rate / units::midi_to_hz(key as f64),
+            loop_samples: self.sample_rate / f0,
             bowing,
-            secondary: high,
+            secondary: high && bowing != cost::Bowing::Table,
             terminated: self.params.get(params::TERMINATION).round() as i64 != 0,
         }) * self.price_scale
     }

@@ -794,6 +794,10 @@ fn diag_bridge_force() {
 
 /// Share of `x`'s power within +-3 % of the harmonics of `f0` (Hann,
 /// 8192 points from `from`), in dB: near 0 for a clean tone, low for noise.
+/// The window is never narrower than the Hann's main lobe (+-2 bins,
+/// 11.7 Hz): +-3 % of a bass fundamental is +-2 Hz, so a note between two
+/// bins whose power sits in its first harmonics (the elasto-plastic bow's
+/// D2: h1 and h3 within 1.3 dB) read -4.9 dB, in tune and periodic.
 pub fn harmonic_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
     let n = 8192;
     let w = fft::hann_window(n);
@@ -811,7 +815,10 @@ pub fn harmonic_share_db(x: &[f32], from: usize, f0: f64) -> f64 {
         let p = f64::from(re[k] * re[k] + im[k] * im[k]);
         all += p;
         let r = f / f0;
-        if (r - r.round()).abs() < 0.03 * r.round().max(1.0) && r.round() >= 1.0 {
+        let bin = FS / n as f64;
+        if (r - r.round()).abs() * f0 < (0.03 * r.round().max(1.0) * f0).max(bin)
+            && r.round() >= 1.0
+        {
             h += p;
         }
     }

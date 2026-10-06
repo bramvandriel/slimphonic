@@ -152,6 +152,18 @@ fn test_03_voicing_across_the_compass() {
         if std::env::var_os("VOICING_DUMP").is_some() {
             println!("{name}: {levels:.1?}");
         }
+        if kind == 3.0 {
+            // The split bow: each bow keeps its own law (the table bow's
+            // bridge force carries several times the elasto-plastic one's
+            // static pull, 9 dB over it at E4; heard, the two are within 2
+            // dB, tests/voicing.rs).
+            // The table bow's treble slows as 1 / sqrt(f0) above C5
+            // (`TABLE_BOW_TREBLE_HZ`): 4.2 dB from E4 to C7.
+            let split = levels.partition_point(|&(k, _)| k < 64);
+            assert_spread("Bow (elasto-plastic)", &levels[..split], limit);
+            assert_spread("Bow (table)", &levels[split..], 4.25);
+            continue;
+        }
         assert_spread(&name, &levels, limit);
     }
 }

@@ -388,7 +388,7 @@ fn test_26_vibrato_during_a_full_bend() {
 }
 
 /// Test 10 through the instrument: a 10-note bowed phrase across the
-/// keys and velocities with the Bow force and speed knobs swept over
+/// elasto-plastic bow's keys (C2-D#4) and velocities with the Bow force and speed knobs swept over
 /// their whole travel (held notes following), and the bow's solver
 /// converges on > 99.9 % of its samples.
 #[test]
@@ -399,7 +399,8 @@ fn test_10_bow_converges_in_the_instrument() {
     inst.activate(FS, 256);
     let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
     for i in 0..10u32 {
-        let key = 36 + 6 * i as u8;
+        // Under E4, where High bows elasto-plastic (the split bow).
+        let key = 36 + 3 * i as u8;
         inst.note_on(key, 0.2 + 0.08 * i as f64, 0);
         for block in 0..60u32 {
             let t = (i * 60 + block) as f64 / 600.0;
@@ -482,8 +483,11 @@ fn velocity_brightens_the_note() {
 
 /// *Bow grip* (phase-3 queue item 6): at 1 the bristles stiffen with the
 /// force's place in its window, so the whole force knob plays closer in
-/// tune at the Init speed and at twice it, and velocity brightens the bow
-/// more than at grip 0 (the plan's fixed corner, the default).
+/// tune at the Init speed, and velocity brightens the bow more than at
+/// grip 0 (the plan's fixed corner, the default). At twice the speed the
+/// bow is in tune without it (8.3 -> 2.9 cents at 0.08 m/s; 4.1 at
+/// 0.165 either way, where it read 45 before the faster bow's lighter
+/// viscous friction, `instrument::EP_S2_SLOPE`).
 #[test]
 fn bow_grip_keeps_the_bow_in_tune_and_brighter() {
     use physmod_core::analysis::peak_frequency;
@@ -511,7 +515,8 @@ fn bow_grip_keeps_the_bow_in_tune_and_brighter() {
         println!(
             "bow A3 at {speed} m/s: worst over the knob {plain:.1} cents, with grip {gripped:.1}"
         );
-        assert!(gripped < plain);
+        assert!(gripped < plain || plain < 5.0, "{plain} vs {gripped}");
+        assert!(gripped < 5.0, "{gripped}");
     }
 }
 
@@ -663,7 +668,10 @@ fn the_bristle_corner_stays_under_the_rate() {
     let mut clamped = 0;
     for key in 21u8..=127 {
         let (spec, _) = inst.note_spec(key, 1.0);
-        let ExciterSpec::Bow { friction, .. } = spec.exciter else {
+        // High bows with the table from E4 up (the split bow).
+        let (ExciterSpec::Bow { friction, .. } | ExciterSpec::TableBow { friction, .. }) =
+            spec.exciter
+        else {
             panic!("{key}: not a bow");
         };
         let corner = friction.bristle_corner * spec.string.f0;

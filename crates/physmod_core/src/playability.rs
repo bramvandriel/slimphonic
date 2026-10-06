@@ -26,8 +26,9 @@ use crate::bridge::Template;
 
 /// Which bow the window is for: the two models' playable regions differ
 /// (the table bow needs several times the force).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BowModel {
+    #[default]
     ElastoPlastic,
     Table,
 }

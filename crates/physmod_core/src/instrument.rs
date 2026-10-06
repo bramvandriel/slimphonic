@@ -129,8 +129,10 @@ const BRISTLE_CORNER_MAX_FRACTION: f64 = 0.4;
 /// Rounded at 17.5 cm) from -6.3 to -5.9 dBFS (`diag_headroom_survey`).
 /// The hammers' last terms take back what Brightness's hardness
 /// (`brightness_hardness`, x1.3 at the Init 0.6) added: 0.8 and 0.3 LU.
+/// Eco's bow gives up 3.6 dB since its Init A3 bows elasto-plastic (the
+/// split bow, `bow_model`), 3.6 LU over the table bow there.
 const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
-    [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4 - 0.8, -2.0 + 3.9],
+    [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4 - 0.8, -2.0 + 3.9 - 3.6],
     [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3, -1.2 - 0.4],
 ];
 /// High's further trim (dB) per Shape (Upright, Rounded, Violin, Grand),
@@ -158,6 +160,27 @@ const BOW_FORCE_CEILING: f64 = 3.0;
 /// Below this bowing point the bow slows in proportion, on High by the
 /// square root of it (see `bow_force_speed`).
 const BOW_QUIET_BELOW: f64 = 0.2;
+/// The elasto-plastic bow's viscous friction s2 falls from the paper's
+/// 0.4 kg/s (`FrictionParams`) as `(EP_S2_SPEED / speed)^EP_S2_SLOPE`
+/// above the Init's bow speed, down to `EP_S2_MIN`, and its bristles'
+/// corner rises by up to `EP_CORNER_LIFT` f0 as it falls. With the
+/// paper's values a faster bow dragged the slip and played flat: the
+/// Resonant Cello (0.25 m/s, now on this bow from C2 on Eco) a mean 39
+/// cents over C2-B3 at
+/// v45-v127 (worst -56), the Init A3 at 0.25 m/s -34. Now a mean 11
+/// (worst -20) at periodicity >= 0.95, the Init within +-9 cents at
+/// 0.08-0.25 m/s, bend or not. A fixed s2 of 0.05 tuned the Cello as
+/// well but put the Init 11-33 cents sharp; a lift of 1.5-3 f0 let v127
+/// strokes go aperiodic (0.68). The table bow is untouched.
+const EP_S2_SPEED: f64 = 0.08;
+const EP_S2_SLOPE: f64 = 3.5;
+const EP_S2_MIN: f64 = 0.02;
+const EP_CORNER_LIFT: f64 = 1.0;
+/// The split bow (`Instrument::bow_model`): Eco bows elasto-plastic below
+/// this (between B3 and C4), High bows with the table from this up
+/// (between D#4 and E4).
+const ECO_EP_BOW_BELOW_HZ: f64 = 254.2;
+const HIGH_TABLE_BOW_FROM_HZ: f64 = 320.2;
 /// Above this the Eco table bow slows as 1/sqrt(f0) (C5; see
 /// `bow_force_speed`).
 const TABLE_BOW_TREBLE_HZ: f64 = 523.25;
@@ -272,6 +295,15 @@ const KNOCK_FORCE_RATIO: f64 = 1.0;
 /// bow 2.1 dB more since its window's top came down under 314 Hz
 /// (`playability`, Bram's play test #5): the Init A3 bows 30 % lighter.
 const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -4.3], [0.0, 14.4, 17.2, 9.4]];
+/// The bow hair's Mechanics trim follows the bow, not the tier (the split
+/// bow): the table bow presses several times harder, so its row is Eco's
+/// and the elasto-plastic bow's High's. With the tier's, a table-bowed
+/// High note's hair sat 13.7 dB hotter than on Eco and took its
+/// periodicity from 0.99 to 0.67-0.89.
+fn bow_hair_gain(model: BowModel) -> f64 {
+    let tier = usize::from(model == BowModel::ElastoPlastic);
+    db_to_gain(MECHANICS_TRIM_DB[tier][ExciterKind::Bow as usize])
+}
 /// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
 /// its bow speed of slip.
 const BOW_HAIR_RATIO: f64 = 0.02;
@@ -408,6 +440,9 @@ pub struct NoteExtras {
     /// knobs, so a held bow follows the knobs.
     pub bow_speed_factor: f64,
     pub bow_force_factor: f64,
+    /// Which bow a bowed note plays (`Instrument::bow_model`), kept so a
+    /// held bow follows the knobs in its own force window.
+    pub bow_model: BowModel,
     /// The excited-string object the note plays on (Strings voice mode;
     /// 0 in Poly, where it plays them all).
     pub slot: usize,
@@ -695,6 +730,9 @@ pub struct Instrument {
     manual_clock: bool,
     /// Every price times this (1; a test hook skews the table).
     price_scale: f64,
+    /// Where the split bow splits, Eco and High (Hz; a test hook moves
+    /// them).
+    bow_split_hz: (f64, f64),
     /// The CPU budget at 48 kHz (`cost::BUDGET_NS_AT_48K`; a test and
     /// bench hook moves it).
     budget_at_48k: f64,
@@ -820,6 +858,7 @@ impl Instrument {
             governor: false,
             manual_clock: false,
             price_scale: 1.0,
+            bow_split_hz: (ECO_EP_BOW_BELOW_HZ, HIGH_TABLE_BOW_FROM_HZ),
             budget_at_48k: cost::BUDGET_NS_AT_48K,
             load: 1.0,
             govern_skip: true,
@@ -1486,13 +1525,27 @@ impl Instrument {
                 // velocity plays inside the window.
                 bow_speed_factor = factor(kv::BOW_SPEED);
                 bow_force_factor = factor(kv::BOW_FORCE);
-                let (force, speed) =
-                    self.bow_force_speed(&string, position, bow_speed_factor, bow_force_factor);
+                let model = self.bow_model(string.f0);
+                let (force, speed) = self.bow_force_speed(
+                    model,
+                    &string,
+                    position,
+                    bow_speed_factor,
+                    bow_force_factor,
+                );
+                let friction = self.bow_friction(model, &string, position, speed, force);
                 (
-                    ExciterSpec::Bow {
-                        force,
-                        speed,
-                        friction: self.bow_friction(&string, position, speed, force),
+                    match model {
+                        BowModel::ElastoPlastic => ExciterSpec::Bow {
+                            force,
+                            speed,
+                            friction,
+                        },
+                        BowModel::Table => ExciterSpec::TableBow {
+                            force,
+                            speed,
+                            friction,
+                        },
                     },
                     0.0,
                     force,
@@ -1500,21 +1553,12 @@ impl Instrument {
             }
         };
         // Eco (plan 23): the same knobs drive the cheap exciters, on
-        // strings without their second polarisation.
+        // strings without their second polarisation. The bow is already
+        // the key's (`bow_model`).
         let high = self.high_tier();
         let exciter = match exciter {
             ExciterSpec::Plectrum(pick) if !high => ExciterSpec::RaisedCosinePluck(pick),
             ExciterSpec::Hammer(hammer) if !high => ExciterSpec::CommutedHammer(hammer),
-            // `bow_force_speed` already used the table bow's window.
-            ExciterSpec::Bow {
-                force,
-                speed,
-                friction,
-            } if !high => ExciterSpec::TableBow {
-                force,
-                speed,
-                friction,
-            },
             other => other,
         };
         let damper = self.damper_spec(
@@ -1567,7 +1611,9 @@ impl Instrument {
             exciter,
             position,
             secondary_share: share,
-            secondary: high,
+            // A table-bowed High note (the split bow) as Eco's: its second
+            // polarisation changed nothing measured (its share is 0).
+            secondary: high && !matches!(exciter, ExciterSpec::TableBow { .. }),
             damper: Some(damper),
             termination: self.termination(&string),
             buzz: self.buzz(&string),
@@ -1575,6 +1621,7 @@ impl Instrument {
         };
         let extras = NoteExtras {
             kind,
+            bow_model: self.bow_model(string.f0),
             brightness_factor,
             damping_factor,
             mechanics_force,
@@ -1622,21 +1669,18 @@ impl Instrument {
     /// Eco) times its own Key/Vel factor.
     fn bow_force_speed(
         &self,
+        model: BowModel,
         string: &StringParams,
         beta: f64,
         speed_factor: f64,
         force_factor: f64,
     ) -> (f64, f64) {
-        let model = if self.high_tier() {
-            BowModel::ElastoPlastic
-        } else {
-            BowModel::Table
-        };
+        let ep = model == BowModel::ElastoPlastic;
         // Voicing law (plan 4.2): the bridge force of Helmholtz motion goes
         // as R_s v_b / beta, and R_s = T / (2 L f0) falls as f0^-0.3 on
         // this scale, so the bow speeds up by the same law across the keys.
         let mut voicing = (string.f0 / 440.0).powf(defaults::BOW_SPEED_SLOPE);
-        if !self.high_tier() && string.f0 > TABLE_BOW_TREBLE_HZ {
+        if !ep && string.f0 > TABLE_BOW_TREBLE_HZ {
             // The table bow's treble is mostly direct sound, which #3 raised
             // 8 dB: above C5 it slows as 1/sqrt(f0), so one v127 voice
             // stays under -3 dBFS anywhere on the string (checkpoint
@@ -1650,11 +1694,7 @@ impl Instrument {
         // cm its bass leaves Helmholtz motion anyway (Schelleng's window
         // closes), slowing it fully moved that edge further out on C3/A3,
         // and not slowing it let C6 strokes rise +10 dB (+8 this way).
-        let quieting = if self.high_tier() {
-            BOW_QUIET_HIGH
-        } else {
-            BOW_QUIET_ECO
-        };
+        let quieting = if ep { BOW_QUIET_HIGH } else { BOW_QUIET_ECO };
         let ponticello = (beta / BOW_QUIET_BELOW).min(1.0).powf(quieting);
         let speed = (self.params.get(params::BOW_SPEED) * speed_factor * voicing * ponticello)
             .clamp(0.02, 1.0);
@@ -1678,10 +1718,38 @@ impl Instrument {
         )
     }
 
+    /// Test hook (after `activate`): the split bow's Eco and High split
+    /// points (Hz; 0 or infinity plays one bow everywhere).
+    #[doc(hidden)]
+    pub fn set_bow_split_hz(&mut self, eco: f64, high: f64) {
+        self.bow_split_hz = (eco, high);
+    }
+
+    /// Which bow plays a note at `f0`: on Eco the table bow, except below
+    /// C4, where it starts in octave / multiple-slip motion for 200-300 ms
+    /// (C3 v127's 2nd partial 18 dB over f0) and the elasto-plastic bow
+    /// speaks in 10-40 ms; on High the elasto-plastic bow, except from E4
+    /// up, where on the Resonant Cello it turned aperiodic or fell silent
+    /// (E4 v100's autocorrelation 0.38, G4 v127 and from A#4 v100 -63 dB
+    /// of noise) and the table bow stays periodic (>= 0.96 to C7).
+    pub fn bow_model(&self, f0: f64) -> BowModel {
+        let ep = if self.high_tier() {
+            f0 < self.bow_split_hz.1
+        } else {
+            f0 < self.bow_split_hz.0
+        };
+        if ep {
+            BowModel::ElastoPlastic
+        } else {
+            BowModel::Table
+        }
+    }
+
     /// The bow's friction for a stroke at `force` and `speed` (phase-3
     /// queue item 6): with *Bow grip* up the bristles' corner rises with
-    /// the force's place in its window, from 3 f0 at the bottom to up to
-    /// 5 f0 at the top, so a harder bow is less compliant — brighter and
+    /// the force's place in its window, from 3 f0 (4 on the
+    /// elasto-plastic bow, `EP_CORNER_LIFT`) at the bottom to 2 f0 more
+    /// at the top, so a harder bow is less compliant — brighter and
     /// less flat — while a soft one keeps the corner that plays in tune.
     /// Measured at grip 1 (A3, phase 4 unit 2's node): the knob's whole
     /// travel within +2.9 / -0.8 cents at 0.08 m/s (-8.3 at grip 0), at
@@ -1691,16 +1759,12 @@ impl Instrument {
     /// 78) though the octave's mean improves 1.5 dB.
     fn bow_friction(
         &self,
+        model: BowModel,
         string: &StringParams,
         beta: f64,
         speed: f64,
         force: f64,
     ) -> FrictionParams {
-        let model = if self.high_tier() {
-            BowModel::ElastoPlastic
-        } else {
-            BowModel::Table
-        };
         let (lo, hi) = playability::force_window_at(
             model,
             self.template(),
@@ -1711,10 +1775,22 @@ impl Instrument {
         );
         let place = ((force / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
         let base = FrictionParams::default();
+        let (lift, s2) = match model {
+            BowModel::ElastoPlastic => {
+                let s2 = (base.s2 * (EP_S2_SPEED / speed.max(1e-3)).powf(EP_S2_SLOPE))
+                    .clamp(EP_S2_MIN, base.s2);
+                // The lift comes in as s2 goes, so a bow at or under the
+                // Init speed keeps its calibrated friction exactly.
+                let eased = (base.s2 - s2) / (base.s2 - EP_S2_MIN);
+                (EP_CORNER_LIFT * eased, s2)
+            }
+            BowModel::Table => (0.0, base.s2),
+        };
         let corner =
-            base.bristle_corner + BOW_GRIP_SPAN * self.params.get(params::BOW_GRIP) * place;
+            base.bristle_corner + lift + BOW_GRIP_SPAN * self.params.get(params::BOW_GRIP) * place;
         FrictionParams {
             bristle_corner: corner.min(BRISTLE_CORNER_MAX_FRACTION * self.sample_rate / string.f0),
+            s2,
             ..base
         }
     }
@@ -2315,6 +2391,7 @@ impl Instrument {
                 if bow_moved {
                     let voice = self.voices[v];
                     let (force, speed) = self.bow_force_speed(
+                        voice.extras.bow_model,
                         &voice.string[0],
                         voice.position,
                         voice.extras.bow_speed_factor,
@@ -2569,7 +2646,6 @@ impl Instrument {
             return 0.0;
         }
         let speed = self.params.get(params::BOW_SPEED);
-        let gain = self.mechanics_gain(ExciterKind::Bow);
         let mut hair = 0.0;
         for v in 0..MAX_VOICES {
             let extras = self.voices[v].extras;
@@ -2581,6 +2657,7 @@ impl Instrument {
             }
             let slide = self.engine.bow_relative_velocity(v).unwrap_or(0.0).abs()
                 / (speed * extras.bow_speed_factor).max(1e-3);
+            let gain = bow_hair_gain(extras.bow_model);
             let level = amount * gain * BOW_HAIR_RATIO * extras.mechanics_force * slide.min(2.0);
             hair += self.bow_noise[v].tick(level);
         }
@@ -2596,7 +2673,8 @@ impl Instrument {
     }
 
     /// The Mechanics layer's gain for `kind` on this tier
-    /// (`MECHANICS_TRIM_DB`).
+    /// (`MECHANICS_TRIM_DB`; a bow's hair follows its model instead,
+    /// `bow_hair_gain`).
     fn mechanics_gain(&self, kind: ExciterKind) -> f64 {
         db_to_gain(MECHANICS_TRIM_DB[usize::from(self.high_tier())][kind as usize])
     }
@@ -2733,5 +2811,28 @@ mod tests {
         }
         assert_eq!(soft_ceiling(-4.0), -soft_ceiling(4.0));
         assert!(soft_ceiling(1e6) <= ceiling);
+    }
+
+    /// The split bow is priced per key: C3 bows elasto-plastic on both
+    /// tiers, C5 with the table (and on High without its second
+    /// polarisation), so C3 costs at least the two bows' difference more.
+    #[test]
+    fn the_split_bow_is_priced_per_key() {
+        let mut inst = Instrument::new();
+        inst.set_param_now(params::EXCITER, 3.0);
+        inst.activate(48_000.0, 256);
+        for q in [0.0, 1.0] {
+            inst.set_param_now(params::QUALITY, q);
+            assert_eq!(
+                inst.bow_model(units::midi_to_hz(48.0)),
+                BowModel::ElastoPlastic
+            );
+            assert_eq!(inst.bow_model(units::midi_to_hz(72.0)), BowModel::Table);
+            let (c3, c5) = (inst.price_at(48), inst.price_at(72));
+            assert!(
+                c3 - c5 >= cost::BOW_NS - cost::TABLE_BOW_NS,
+                "tier {q}: {c3} vs {c5}"
+            );
+        }
     }
 }
