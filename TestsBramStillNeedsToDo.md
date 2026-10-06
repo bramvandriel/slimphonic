@@ -256,6 +256,17 @@ WAVs `target/live/round3/1-piano-knee/{before,after}/`.
 - [ ] Old Upright: D#3-E4 no longer jump out; hard bass notes still buzz
   the rattle, a little less often.
 
+### Round 3: presets store everything, bowed dynamics (master, 2026-10-06)
+WAVs `target/live/round3/2-preset-state/` (crescendos v30..v127).
+- [ ] Resonant Cello and Three-String Violin from the preset menu: one note
+  soft to hard: a clear crescendo (~10-18 dB), soft airy over the
+  fingerboard, loud fuller and brighter, never squeaking.
+- [ ] Their slow and fast phrases at medium velocity: as before.
+- [ ] Lowest cello notes played very softly speak late (up to ~0.75 s): ok?
+- [ ] Old Upright: the top two octaves a little more present.
+- [ ] Move a Key/Vel slider, then load any factory preset: the slider comes
+  back to the preset's value.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
