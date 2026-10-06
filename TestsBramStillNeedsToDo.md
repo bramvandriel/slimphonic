@@ -209,6 +209,14 @@ WAVs `target/live/build/3-harp/`.
   the knob's middle.
 - [ ] Known: the Harp on Quality High plays 7-8 LU quieter than on Eco.
 
+### Open items: split bow (master, 2026-10-06)
+WAVs `target/live/build/4-split-bow/` (Q0 = Eco, Q1 = High).
+- [ ] Resonant Cello on Eco, slow bass notes C2-B3: speak at once, no
+  octave squeak, in tune against a piano (C#2/D2/E2 may be slowest).
+- [ ] A scale across C4: no change of colour or level at the step.
+- [ ] Quality High, E4-C6 at v100 and v127: every note sounds, no noise.
+- [ ] Three-String Violin C5-C7 on High: a steady tone.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
