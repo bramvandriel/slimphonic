@@ -379,6 +379,9 @@ const SYM_BRIGHTNESS: Knob = sym_knob("brightness", "Brightness", percent_of_con
 const SYM_COUPLING: Knob = sym_knob("coupling", "Coupling", |_| log_raw(2, " x"));
 
 const KEY_FOLLOW: Knob = small("Key follow", "Key follow", percent_of_control, None);
+// The note's unison strings' spread: every excited string's, so it sits
+// beside Key follow rather than on the selected string's row.
+const UNISON_DETUNE: Knob = small("Unison detune", "Unison", |_| raw(1, " ct"), None);
 const FELT: Knob = small("Felt", "Felt", percent_of_control, None);
 const BOUNCE: Knob = small("Bounce rate", "Bounce", |_| raw(0, " ms"), None);
 // A bow's Dynamics / Release move down here (plan 13).
@@ -716,7 +719,7 @@ const STRING_PANE: Pane = Pane {
         KnobRow {
             tuning: false,
             workshop: true,
-            slots: &[every(&KEY_FOLLOW)],
+            slots: &[every(&KEY_FOLLOW), every(&UNISON_DETUNE)],
         },
     ],
     greyed_unless: None,

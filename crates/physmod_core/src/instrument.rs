@@ -1493,8 +1493,8 @@ impl Instrument {
             factor(kv::DAMPER_MASS),
             factor(kv::DAMPER_POSITION),
         );
-        // Strings 2 and 3 (plan 19.11): their own String row, the default
-        // unison micro-spread (0.7 cents, +-3 % strength) on top, and the
+        // Strings 2 and 3 (plan 19.11): their own String row, the Unison
+        // detune spread (and +-3 % strength) on top, and the
         // una corda pedal leaves a hammer's third string unstruck.
         let strings_mode = self.strings_mode();
         let slot = if strings_mode {
@@ -1503,7 +1503,8 @@ impl Instrument {
             0
         };
         let n = if strings_mode { 1 } else { self.string_count() };
-        let (mut detune_cents, mut strength) = defaults::unison(n);
+        let (mut detune_cents, mut strength) =
+            defaults::unison_spread(n, p.get(params::UNISON_DETUNE));
         // Age's unison drift (plan 4.6), fixed per key and string.
         let age = p.get(params::AGE);
         if age > 0.0 {

@@ -843,6 +843,7 @@ fn format_value(id: u32, value: f64) -> Option<String> {
             format!("{:.3} x1e-3", params::stiffness_from_knob(value) * 1e3)
         }
         (params::OUTPUT, _) => format!("{value:+.1} dB"),
+        (params::UNISON_DETUNE, _) => format!("{value:.1} ct"),
         (_, "") if spec.max == 1.0 && spec.min == 0.0 => format!("{:.0} %", value * 100.0),
         (_, "") => format!("{value:.3}"),
         // The Key/Vel sliders, -1..1 shown as -100..+100 %.

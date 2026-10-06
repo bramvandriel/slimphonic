@@ -181,6 +181,7 @@
     "Termination": 2,
     "Thickness": 2.6,
     "Tuned to": 0,
+    "Unison detune": 1.2,
     "Vib attack": 0.4,
     "Vib delay": 0.3,
     "Vib depth": 0,

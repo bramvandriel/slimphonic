@@ -67,9 +67,10 @@ pub const PICK_STIFFNESS_N_PER_M: f64 = 1000.0;
 pub const PICK_POSITION: f64 = 0.18;
 /// Piano strike point ~1/8.
 pub const HAMMER_POSITION: f64 = 0.125;
-/// Unison micro-spread (total, cents) and strength unevenness (plan
-/// 19.11), fixed so a unison at Age 0 still double-decays.
-pub const UNISON_SPREAD_CENTS: f64 = 0.7;
+/// The Init *Unison detune* (total spread, cents; `params::UNISON_DETUNE`)
+/// and the strings' strength unevenness (plan 19.11), so a unison at Age
+/// 0 still double-decays.
+pub const UNISON_SPREAD_CENTS: f64 = 1.2;
 pub const UNISON_STRENGTH_SPREAD: f64 = 0.03;
 
 /// The Init string at `f0`.
@@ -124,9 +125,16 @@ pub fn plectrum(f0: f64, velocity: u8) -> PlectrumParams {
     }
 }
 
-/// Detunes (cents) and strength factors for `n` unison strings.
+/// Detunes (cents) and strength factors for `n` unison strings at the
+/// Init spread.
 pub fn unison(n: usize) -> ([f64; MAX_STRINGS], [f64; MAX_STRINGS]) {
-    let half = UNISON_SPREAD_CENTS / 2.0;
+    unison_spread(n, UNISON_SPREAD_CENTS)
+}
+
+/// Detunes (cents) and strength factors for `n` unison strings
+/// `spread_cents` apart in all.
+pub fn unison_spread(n: usize, spread_cents: f64) -> ([f64; MAX_STRINGS], [f64; MAX_STRINGS]) {
+    let half = spread_cents / 2.0;
     let s = UNISON_STRENGTH_SPREAD;
     match n {
         0 | 1 => ([0.0; 3], [1.0; 3]),

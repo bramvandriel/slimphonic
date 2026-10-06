@@ -618,6 +618,11 @@ pub const STIFFNESS: u32 = STRING_0 + 3;
 pub const DYNAMICS: u32 = STRING_0 + 6;
 /// *Key follow* (plan 13): the macro driving the Key sliders' bundle.
 pub const KEY_FOLLOW: u32 = STRING_0 + 7;
+/// *Unison detune* (cents): how far apart a note's unison strings sit in
+/// all, strings 2 and 3 either side of string 1 (two strings either side
+/// of the pitch), on top of each String row's own Fine. An id never used
+/// before.
+pub const UNISON_DETUNE: u32 = STRING_0 + 11;
 pub const RELEASE: u32 = STRING_0 + 8;
 pub const MECHANICS: u32 = STRING_0 + 9;
 /// The channel pitch bend's range (global Workshop pills, Bram #9): the
@@ -763,6 +768,14 @@ const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(BOW_GRIP, "Bow grip", (0.0, 1.0), 0.0, "", false),
     ParamSpec::choice(STROKE, "Stroke", STROKE_LABELS, 0.0),
     ParamSpec::knob(KEY_FOLLOW, "Key follow", (0.0, 1.0), 0.4, "", false),
+    ParamSpec::knob(
+        UNISON_DETUNE,
+        "Unison detune",
+        (0.0, 6.0),
+        crate::defaults::UNISON_SPREAD_CENTS,
+        "ct",
+        false,
+    ),
     ParamSpec::knob(POSITION, "Pick position", (1.0, 17.5), 6.0, "cm", false),
     ParamSpec::choice(POSITION + 1, "Pick pin", PIN_LABELS, 1.0),
     ParamSpec::knob(
