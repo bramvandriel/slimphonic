@@ -482,7 +482,7 @@ mod tests {
         let id = "com.slimphonic.luthier";
         let dir = factory_preset_dir(id).expect("assets/presets/luthier");
         let files = listed_presets(id, &dir);
-        assert!(files.len() >= 5, "{files:?}");
+        assert!(files.len() >= 6, "{files:?}");
         for path in files {
             let preset = read_preset(&path, id).unwrap_or_else(|e| panic!("{path:?}: {e}"));
             for (name, value) in &preset.params {

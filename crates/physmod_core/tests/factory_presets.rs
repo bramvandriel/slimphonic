@@ -222,6 +222,50 @@ const PRESETS: &[Preset] = &[
         length: 3.0,
         wheel: 0.0,
     },
+    Preset {
+        name: "Concert Harp",
+        category: "Pluck",
+        comment: "Gut strings plucked by the fingertip near their middle, open and undamped: \
+                  every note rings out, the bass longest, and the strings around it answer. A \
+                  light box with holes at the back; two omnis a metre out. Slim Reverb: Hall, \
+                  decay 2.5 s, pre-delay 25 ms, mix 25 %.",
+        set: &[
+            // Level-matched to the Old Upright (chord RMS about -27 dBFS).
+            ("Output", -13.0),
+            ("Shape", 1.0),
+            ("Size", 0.8),
+            ("Thickness", 2.2),
+            ("Holes", 2.0),
+            ("Hole size", 60.0),
+            ("Exciter", 1.0),
+            ("Finger position", 14.0),
+            ("Finger pin", 0.0),
+            ("Finger depth", 6.0),
+            ("Finger stiffness", 1000.0),
+            ("Stroke", 1.0),
+            ("Termination", 0.0),
+            ("Sustain", 1.0),
+            ("Release", 1.0),
+            ("Damping", 14.0),
+            ("Brightness", 0.9),
+            ("Key follow", 0.6),
+            ("Dynamics", 0.6),
+            ("Mechanics", 0.3),
+            ("Sympathetic strings", 2.0),
+            ("Background amount", 0.7),
+            ("Background range", 2.0),
+            ("Mics", 1.0),
+            ("Mic 1 angle", -30.0),
+            ("Mic 2 angle", 30.0),
+            ("Mic 1 distance", 0.74),
+            ("Mic 2 distance", 0.74),
+            ("Mic 1 pattern", 0.0),
+            ("Mic 2 pattern", 0.0),
+        ],
+        hold: 3.0,
+        length: 4.0,
+        wheel: 0.0,
+    },
 ];
 
 fn values(p: &Preset) -> Vec<(&'static str, u32, f64)> {
@@ -303,6 +347,34 @@ fn render(p: &Preset, keys: &[u8]) -> (Vec<f32>, Vec<f32>) {
         if (b * BLOCK..(b + 1) * BLOCK).contains(&off) {
             for &k in keys {
                 inst.note_off(k, (off - b * BLOCK) as u32);
+            }
+        }
+        inst.process(bl, br);
+    }
+    (l, r)
+}
+
+/// `keys` played one after another `step` s apart at v100, each held
+/// until `p.hold` after the first (a glissando-like run).
+fn render_run(p: &Preset, keys: &[u8], step: f64) -> (Vec<f32>, Vec<f32>) {
+    let mut inst = Instrument::new();
+    inst.set_budget_ns_at_48k(1e9);
+    for (_, id, v) in values(p) {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, BLOCK);
+    let n = (p.length * FS) as usize;
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for (b, (bl, br)) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)).enumerate() {
+        let span = b * BLOCK..(b + 1) * BLOCK;
+        for (i, &k) in keys.iter().enumerate() {
+            let on = (i as f64 * step * FS) as usize;
+            if span.contains(&on) {
+                inst.note_on(k, 100.0 / 127.0, (on - span.start) as u32);
+            }
+            let off = (p.hold * FS) as usize;
+            if span.contains(&off) {
+                inst.note_off(k, (off - span.start) as u32);
             }
         }
         inst.process(bl, br);
@@ -464,6 +536,16 @@ fn write_factory_presets() {
             if let Some(dir) = &wav_dir {
                 std::fs::create_dir_all(dir).unwrap();
                 write_wav(&format!("{dir}/{slug}_{label}.wav"), &l, &r);
+            }
+        }
+        if p.category == "Pluck" && p.name.contains("Harp") {
+            // Up two octaves of C major, a glissando's pace.
+            let run = [48u8, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72];
+            let (l, r) = render_run(p, &run, 0.06);
+            let peak = l.iter().chain(&r).fold(0.0f32, |m, v| m.max(v.abs()));
+            println!("{:<20} run   peak {peak:.2}", p.name);
+            if let Some(dir) = &wav_dir {
+                write_wav(&format!("{dir}/{slug}_run.wav"), &l, &r);
             }
         }
     }
