@@ -232,20 +232,21 @@ const PRESETS: &[Preset] = &[
     Preset {
         name: "Concert Harp",
         category: "Pluck",
-        comment: "Gut strings plucked by the fingertip near their middle, open and undamped: \
-                  every note rings out, the bass longest, and the strings around it answer. A \
+        comment: "Gut strings plucked firmly by the fingertip low on the string for a bright, \
+                  ringing tone, open and undamped: every note rings out, the bass longest, \
+                  and the strings around it answer. A \
                   light box with holes at the back; two omnis a metre out. Slim Reverb: Hall, \
                   decay 2.5 s, pre-delay 25 ms, mix 25 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -14.2),
+            ("Output", -10.5),
             ("Shape", 1.0),
             ("Size", 0.8),
             ("Thickness", 2.2),
             ("Holes", 2.0),
             ("Hole size", 60.0),
             ("Exciter", 1.0),
-            ("Finger position", 10.0),
+            ("Finger position", 6.0),
             ("Bridge mobility", 0.4),
             ("Finger pin", 0.0),
             ("Finger depth", 6.0),
@@ -255,7 +256,7 @@ const PRESETS: &[Preset] = &[
             ("Sustain", 1.0),
             ("Release", 1.0),
             ("Damping", 14.0),
-            ("Brightness", 0.9),
+            ("Brightness", 1.0),
             ("Key follow", 0.6),
             ("Dynamics", 0.6),
             ("Mechanics", 0.3),
