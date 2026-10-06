@@ -217,6 +217,12 @@ WAVs `target/live/build/4-split-bow/` (Q0 = Eco, Q1 = High).
 - [ ] Quality High, E4-C6 at v100 and v127: every note sounds, no noise.
 - [ ] Three-String Violin C5-C7 on High: a steady tone.
 
+### Open items: Bow attack knob (master, 2026-10-06)
+WAVs `target/live/build/5-bow-attack/` (10 / 150 / 600 ms, Eco and High).
+- [ ] Resonant Cello, Workshop on, Play pane, Attack 150 and 600 ms on held
+  notes: a smooth swell into the tone, no scratch or wobble, Eco and High;
+  10 ms bites as before.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
