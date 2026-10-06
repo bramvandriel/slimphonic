@@ -87,6 +87,9 @@ const DC_BLOCK_HZ: f64 = 15.0;
 pub const HORIZONTAL_RADIATION: f64 = 0.5;
 /// A stolen voice's fade reaches -60 dB in this long (plan 4.1).
 pub const STEAL_FADE_S: f64 = 0.005;
+/// The power saver fades a polarisation or a unison string out over this
+/// (-60 dB): ten times a steal's, since the rest of the note sounds on.
+pub const DEGRADE_FADE_S: f64 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StringModel {
@@ -344,6 +347,11 @@ struct StringSlot {
     was_pushing: bool,
     /// Whether the second polarisation runs for this note.
     has_secondary: bool,
+    /// Samples left of a power-saver fade (`Engine::fade_secondary`,
+    /// `Engine::fade_extra_strings`) of the second polarisation and of
+    /// the whole string (0: none).
+    secondary_fade: u32,
+    slot_fade: u32,
     /// The exciter's force at the last step (N).
     exciter_force: f64,
     /// DC blockers on the (primary, secondary) waves reaching the bridge:
@@ -391,6 +399,8 @@ impl StringSlot {
             exciter_work: [0.0; 2],
             was_pushing: false,
             has_secondary: true,
+            secondary_fade: 0,
+            slot_fade: 0,
             exciter_force: 0.0,
             ring_dc: [DcBlock::default(); 2],
             active: false,
@@ -411,6 +421,20 @@ impl StringSlot {
             into.add(&b.stats());
         }
         self.exciter = Exciter::None;
+    }
+
+    /// The power saver may fade this slot's second polarisation: it runs
+    /// and isn't fading already. Even under a striking hammer or a pick
+    /// (their contact ends within ms, the fade takes 50); a bow's stroke
+    /// has no share in it.
+    fn secondary_fadable(&self) -> bool {
+        self.active && self.has_secondary && self.secondary_fade == 0 && self.slot_fade == 0
+    }
+
+    /// ... or the whole slot (a unison's second or third string), even
+    /// under its exciter: it fades with the string and retires with it.
+    fn extra_fadable(&self) -> bool {
+        self.active && self.slot_fade == 0
     }
 
     fn secondary_energy(&self) -> f64 {
@@ -989,6 +1013,8 @@ impl Engine {
             slot.was_pushing = false;
             slot.exciter_force = 0.0;
             slot.ring_dc = [DcBlock::default(); 2];
+            slot.secondary_fade = 0;
+            slot.slot_fade = 0;
             slot.active = true;
         }
         self.refresh_active_slots();
@@ -1105,6 +1131,140 @@ impl Engine {
             slot.fdtd.set_fade(rho);
             slot.wave.set_fade(rho);
             slot.secondary.set_fade(rho);
+        }
+    }
+
+    /// The power saver's first rung: fades the voice's second
+    /// polarisation out over [`DEGRADE_FADE_S`] (-60 dB, no click), after
+    /// which it stops running. Whether it started.
+    pub fn fade_secondary(&mut self, voice: usize) -> bool {
+        if !self.can_fade_secondary(voice) {
+            return false;
+        }
+        let (samples, rho) = self.degrade_fade();
+        let mut started = false;
+        for slot in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            if slot.secondary_fadable() {
+                slot.secondary.set_fade(rho);
+                slot.secondary_fade = samples;
+                started = true;
+            }
+        }
+        started
+    }
+
+    /// The power saver's second rung: fades every string of the voice but
+    /// its first out over [`DEGRADE_FADE_S`], after which they leave the
+    /// network (a unison collapsed to one string). Whether it started.
+    pub fn fade_extra_strings(&mut self, voice: usize) -> bool {
+        if !self.can_fade_extra_strings(voice) {
+            return false;
+        }
+        let (samples, rho) = self.degrade_fade();
+        let mut started = false;
+        for slot in &mut self.strings[voice * MAX_STRINGS + 1..(voice + 1) * MAX_STRINGS] {
+            if slot.extra_fadable() {
+                slot.wave.set_fade(rho);
+                slot.fdtd.set_fade(rho);
+                if slot.has_secondary {
+                    slot.secondary.set_fade(rho);
+                }
+                slot.slot_fade = samples;
+                started = true;
+            }
+        }
+        started
+    }
+
+    /// Whether `fade_secondary` would start on the voice.
+    pub fn can_fade_secondary(&self, voice: usize) -> bool {
+        self.voice_active[voice]
+            && self.voice_fade[voice] == 0
+            && self
+                .voice_slots(voice)
+                .iter()
+                .any(StringSlot::secondary_fadable)
+    }
+
+    /// Whether `fade_extra_strings` would start on the voice.
+    pub fn can_fade_extra_strings(&self, voice: usize) -> bool {
+        self.voice_active[voice]
+            && self.voice_fade[voice] == 0
+            && self.voice_slots(voice)[1..]
+                .iter()
+                .any(StringSlot::extra_fadable)
+    }
+
+    fn voice_slots(&self, voice: usize) -> &[StringSlot] {
+        &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS]
+    }
+
+    /// The voice's sounding strings, not counting ones fading out
+    /// (`fade_extra_strings`), and whether its second polarisation runs
+    /// on (`fade_secondary`).
+    pub fn voice_shape(&self, voice: usize) -> (usize, bool) {
+        let slots = &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS];
+        let live = slots.iter().filter(|s| s.active && s.slot_fade == 0);
+        let strings = live.clone().count();
+        let secondary = slots
+            .iter()
+            .any(|s| s.active && s.has_secondary && s.secondary_fade == 0 && s.slot_fade == 0);
+        (strings, secondary)
+    }
+
+    fn degrade_fade(&self) -> (u32, f64) {
+        let samples = (DEGRADE_FADE_S * self.config.sample_rate).ceil().max(1.0);
+        (samples as u32, 1e-3f64.powf(1.0 / samples))
+    }
+
+    /// Ends the power saver's fades due by this guard block: a faded
+    /// polarisation or string leaves, its static load (a pad's
+    /// deflection; the ringing is 60 dB down) moving to the node's bias as
+    /// a rung-out voice's does (`retire_rung_out`).
+    fn finish_degrades(&mut self, voice: usize) {
+        let (dp, dq) = (self.d_primary, self.d_secondary);
+        let mut changed = false;
+        for slot in &mut self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS] {
+            if !slot.active {
+                continue;
+            }
+            let mut bias = [0.0; 2];
+            let mut add = |d: [f64; 2], f: f64| {
+                for (b, di) in bias.iter_mut().zip(d) {
+                    *b += di * f;
+                }
+            };
+            if slot.secondary_fade > 0 {
+                slot.secondary_fade = slot.secondary_fade.saturating_sub(GUARD_BLOCK as u32);
+                if slot.secondary_fade == 0 && slot.slot_fade == 0 {
+                    add(dq, 2.0 * slot.secondary.impedance() * slot.ring_dc[1].x1);
+                    slot.has_secondary = false;
+                    slot.damper[1] = None;
+                    slot.stroke = [1.0, 0.0];
+                }
+            }
+            if slot.slot_fade > 0 {
+                slot.slot_fade = slot.slot_fade.saturating_sub(GUARD_BLOCK as u32);
+                if slot.slot_fade == 0 {
+                    if slot.model == StringModel::Waveguide {
+                        add(dp, 2.0 * slot.wave.impedance() * slot.ring_dc[0].x1);
+                        if slot.has_secondary {
+                            add(dq, 2.0 * slot.secondary.impedance() * slot.ring_dc[1].x1);
+                        }
+                    }
+                    slot.secondary_fade = 0;
+                    slot.retire_exciter(&mut self.stats.bow);
+                    slot.active = false;
+                    changed = true;
+                }
+            }
+            for (i, b) in bias.into_iter().enumerate() {
+                self.bias_p[i] += b;
+                self.bias_q[i] += b;
+            }
+        }
+        if changed {
+            self.refresh_active_slots();
         }
     }
 
@@ -1694,6 +1854,7 @@ impl Engine {
             if !self.voice_active[voice] {
                 continue;
             }
+            self.finish_degrades(voice);
             let slots = &self.strings[voice * MAX_STRINGS..(voice + 1) * MAX_STRINGS];
             let stored: f64 = slots.iter().filter(|s| s.active).map(|s| s.energy()).sum();
             let exciting = slots.iter().any(|s| s.active && s.exciter.is_active());

@@ -65,6 +65,12 @@ impl Instrument {
         self.price_scale = scale;
     }
 
+    /// Test hook: the governor's load factor as if measured (a slow clock).
+    #[doc(hidden)]
+    pub fn set_load_factor(&mut self, load: f64) {
+        self.load = load.clamp(LOAD_RANGE.0, LOAD_RANGE.1);
+    }
+
     /// The governor's measured / priced load (1 when off).
     pub fn load_factor(&self) -> f64 {
         self.load
@@ -95,12 +101,46 @@ impl Instrument {
         // already steal to stay inside, so this only fires past a margin.
         if self.budget_used() > OVERLOAD_MARGIN * self.effective_budget()
             && self.live_voices().count() > 1
+            && !self.degrade_once()
         {
             if let Some(v) = self.steal_candidate() {
                 self.engine.fade_voice(v);
                 self.readouts.overload_steals += 1;
             }
         }
+    }
+
+    /// One rung of the power saver's ladder (plan item 7c), taken before
+    /// any voice is stolen: the first voice in steal order (a note still
+    /// starting last, then released before held, the quietest first)
+    /// still running its second polarisation drops it; else the first
+    /// with a unison collapses it to one string. Both fade over
+    /// `engine::DEGRADE_FADE_S`, so nothing clicks, and the voice is
+    /// priced as it will be. A chord's own notes may collapse too: one
+    /// string of a new note beats stealing it (a 10-note Grand chord at
+    /// load 5 lost four notes when only older voices could). Whether a
+    /// rung was taken.
+    pub(super) fn degrade_once(&mut self) -> bool {
+        let v = match self.first_to_give(|v| self.engine.can_fade_secondary(v)) {
+            Some(v) => {
+                self.engine.fade_secondary(v);
+                Some(v)
+            }
+            None => self
+                .first_to_give(|v| self.engine.can_fade_extra_strings(v))
+                .inspect(|&v| {
+                    self.engine.fade_extra_strings(v);
+                }),
+        };
+        if let Some(v) = v {
+            let (strings, secondary) = self.engine.voice_shape(v);
+            if let Some(key) = self.voices[v].key {
+                self.voices[v].cost_ns = self.price_shaped(key, strings, Some(secondary));
+            }
+            self.readouts.degrades += 1;
+            return true;
+        }
+        false
     }
 
     /// What one note of the current patch costs (ns per host sample): at
@@ -110,6 +150,17 @@ impl Instrument {
     }
 
     pub(super) fn price_at(&self, key: u8) -> f64 {
+        let strings = if self.strings_mode() {
+            1
+        } else {
+            self.strings_at(key)
+        };
+        self.price_shaped(key, strings, None)
+    }
+
+    /// `key`'s price with `strings` strings and, if given, its second
+    /// polarisation on or off (the power saver's rungs, `degrade`).
+    pub(super) fn price_shaped(&self, key: u8, strings: usize, secondary: Option<bool>) -> f64 {
         let high = self.high_tier();
         let f0 = units::midi_to_hz(key as f64);
         // The key's own bow (the split bow, `bow_model`).
@@ -120,17 +171,12 @@ impl Instrument {
             },
             _ => cost::Bowing::None,
         };
-        let strings = if self.strings_mode() {
-            1
-        } else {
-            self.string_count()
-        };
         cost::voice_ns(&cost::VoiceShape {
             strings,
             fdtd_points: 0,
             loop_samples: self.sample_rate / f0,
             bowing,
-            secondary: high && bowing != cost::Bowing::Table,
+            secondary: secondary.unwrap_or(high && bowing != cost::Bowing::Table),
             terminated: self.params.get(params::TERMINATION).round() as i64 != 0,
         }) * self.price_scale
     }

@@ -260,6 +260,11 @@ fn finger_release_cap(brightness: f64, f0: f64) -> f64 {
     }
 }
 
+/// A hammered note's unison by key (`Instrument::strings_at`): one string
+/// under E1, two under G#2.
+const MONOCHORD_BELOW_KEY: u8 = 28;
+const BICHORD_BELOW_KEY: u8 = 44;
+
 /// "Unit excitation": MIDI velocity 100 (plan 4.2).
 const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
 /// What the mics' scene is keyed on: Mics, Shape, Size, Holes, the latest
@@ -628,6 +633,9 @@ pub struct Readouts {
     pub hard_cuts: u32,
     /// Held voices the governor faded out under a sustained overload.
     pub overload_steals: u32,
+    /// The power saver's rungs taken (`Instrument::degrade_once`): a
+    /// second polarisation dropped or a unison collapsed, before stealing.
+    pub degrades: u32,
     /// Rattle strikes per second (plan 7's readout): a 1 s moving average.
     pub rattle_impacts_per_s: f64,
 }
@@ -974,6 +982,29 @@ impl Instrument {
     /// How many excited strings a note plays (the *Strings* choice).
     pub fn string_count(&self) -> usize {
         (self.params.get(params::STRINGS).round() as usize + 1).clamp(1, MAX_STRINGS)
+    }
+
+    /// How many excited strings `key` plays in Poly: a hammered note as a
+    /// piano strings it, one string (monochords) under E1, two
+    /// (bichords) under G#2 and the *Strings* choice from there up, never
+    /// more than it; every other exciter the choice on every key (a
+    /// 12-string's courses and a bowed section are doubled in the bass
+    /// too). Real grands vary by a few keys (a Steinway D's bichords run
+    /// to about F2); these take a three-string chord's bass 1-2 strings
+    /// lighter, a pedalled C2-E5 chord 2 of its 30 strings.
+    pub fn strings_at(&self, key: u8) -> usize {
+        let n = self.string_count();
+        if self.exciter_kind() != ExciterKind::Hammer {
+            return n;
+        }
+        let piano = if key < MONOCHORD_BELOW_KEY {
+            1
+        } else if key < BICHORD_BELOW_KEY {
+            2
+        } else {
+            MAX_STRINGS
+        };
+        n.min(piano)
     }
 
     /// The *Tier* pill: High (physical exciters, both polarisations) or
@@ -1578,7 +1609,11 @@ impl Instrument {
         } else {
             0
         };
-        let n = if strings_mode { 1 } else { self.string_count() };
+        let n = if strings_mode {
+            1
+        } else {
+            self.strings_at(key)
+        };
         let (mut detune_cents, mut strength) =
             defaults::unison_spread(n, p.get(params::UNISON_DETUNE));
         // Age's unison drift (plan 4.6), fixed per key and string.
@@ -1836,7 +1871,13 @@ impl Instrument {
     /// went before a pedalled tail struck later, and a pedalled bass note
     /// before a fainter treble one).
     fn steal_candidate(&self) -> Option<usize> {
-        self.live_voices().min_by(|&a, &b| {
+        self.first_to_give(|_| true)
+    }
+
+    /// The first live voice `pick` accepts in the order voices give way
+    /// (`steal_candidate`'s).
+    fn first_to_give(&self, pick: impl Fn(usize) -> bool) -> Option<usize> {
+        self.live_voices().filter(|&v| pick(v)).min_by(|&a, &b| {
             let key = |v: usize| {
                 (
                     self.voices[v].age < STEAL_SPARE_S,
@@ -2115,7 +2156,7 @@ impl Instrument {
                 self.engine.fade_voice(v);
             }
         }
-        let (spec, extras) = self.note_spec(key, velocity);
+        let (mut spec, extras) = self.note_spec(key, velocity);
         if self.strings_mode() {
             // A new note on a busy string: the old one is damped, as a
             // re-fretted string is.
@@ -2131,8 +2172,20 @@ impl Instrument {
             }
         }
         self.last_x = extras.bridge_x;
-        let price = self.price_at(key);
+        let mut price = self.price_at(key);
         let budget = self.effective_budget();
+        // The power saver's ladder before any note is stolen: the others'
+        // second polarisations, their unisons collapsed to one string,
+        // then this note's own second polarisation.
+        while self.live_voices().count() > 0 && self.budget_used() + price > budget {
+            if !self.degrade_once() {
+                break;
+            }
+        }
+        if spec.secondary && self.live_voices().count() > 0 && self.budget_used() + price > budget {
+            spec.secondary = false;
+            price = self.price_shaped(key, spec.strings, Some(false));
+        }
         while self.live_voices().count() >= POLYPHONY
             || (self.live_voices().count() > 0 && self.budget_used() + price > budget)
         {

@@ -1358,13 +1358,13 @@ mod tests {
             r.voice_cap, r.budget_used_ns, r.budget_ns
         );
         assert!(peak > 0.05, "plays at 192 kHz: {peak}");
-        // At cost.rs's prices the default budget (a quarter of a core
-        // since the piano chords' fix) holds about 11 Eco plucks here (16
-        // up to 96 kHz). The plugin's governor divides the budget by the
-        // measured load, which only lowers that while the machine is at
-        // least as fast as the table: a release build reads ~1.0, this
-        // unoptimised-by-LTO test build up to ~4 (cap 2-3).
-        assert!((1..=12).contains(&r.voice_cap), "cap {}", r.voice_cap);
+        // At cost.rs's prices the default budget (35 % of the period,
+        // `cost::BUDGET_SHARE`) holds about 16 Eco plucks here. The
+        // plugin's governor divides the budget by the measured load, which
+        // only lowers that while the machine is at least as fast as the
+        // table: a release build reads ~1.0, this unoptimised-by-LTO test
+        // build up to ~4 (cap 1-7).
+        assert!((1..=16).contains(&r.voice_cap), "cap {}", r.voice_cap);
         assert_eq!(r.hard_cuts, 0);
     }
 

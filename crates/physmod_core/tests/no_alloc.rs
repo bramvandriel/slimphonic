@@ -295,3 +295,37 @@ fn test_13_instrument_path_does_not_allocate() {
     assert_eq!(inst.readouts().engine.network_resets, 1);
     assert!(l.iter().all(|v| v.is_finite()));
 }
+
+/// The power saver's ladder (a polarisation dropped, a unison collapsed,
+/// then a steal) and the governor's shedding on the block path: a slow
+/// clock (load 3) under a pedalled three-string hammered chord on High.
+#[test]
+fn the_power_saver_ladder_does_not_allocate() {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::QUALITY, 1.0);
+    inst.set_param_now(params::EXCITER, 2.0);
+    inst.set_param_now(params::STRINGS, 2.0);
+    inst.set_param_now(params::DAMPING, 30.0);
+    inst.activate(48_000.0, 256);
+    inst.set_governor_manual();
+    inst.set_load_factor(3.0);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    inst.process(&mut l, &mut r);
+    let before = counts();
+    inst.sustain_pedal(true, 0);
+    for block in 0..120u32 {
+        if block < 14 {
+            inst.note_on(36 + 3 * block as u8, 0.7, 7 * block);
+        }
+        inst.process(&mut l, &mut r);
+        let priced = inst.readouts().budget_used_ns / inst.load_factor();
+        inst.govern(3.0 * priced.max(1.0), 256);
+    }
+    let degrades = inst.readouts().degrades;
+    assert_eq!(
+        counts(),
+        before,
+        "(allocations, frees) on the ladder's path"
+    );
+    assert!(degrades > 0);
+}

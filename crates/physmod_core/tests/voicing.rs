@@ -500,6 +500,56 @@ fn a_slow_bow_attack_swells_cleanly() {
     }
 }
 
+/// Step 6, the power saver: a pedalled 10-note Concert Grand chord
+/// (C2-E5, v89) holds every note for 2 s with the governor's load factor
+/// at 3 (a power-saver clock: the measured time 3x the table's), on both
+/// tiers, nothing stolen or cut, and the ladder's fades never click
+/// (`common::worst_step_db`). At 5 too, on the ladder's rungs (measured:
+/// Eco 6, High 15; before it, and at the 25 % budget, High lost a note at
+/// load 3 and Eco four at 5).
+#[test]
+fn a_pedalled_grand_chord_holds_on_power_saver() {
+    let chord: [u8; 10] = [36, 43, 48, 52, 55, 60, 64, 67, 72, 76];
+    for (q, load) in [(0.0, 3.0), (1.0, 3.0), (0.0, 5.0), (1.0, 5.0)] {
+        let mut inst = preset_instrument("Concert Grand", &[("Quality", q)], 256);
+        inst.set_governor_manual();
+        inst.set_load_factor(load);
+        inst.sustain_pedal(true, 0);
+        for &k in &chord {
+            inst.note_on(k, 0.7, 0);
+        }
+        let mut out = Vec::new();
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        for _ in 0..(2.0 * FS / 256.0) as usize {
+            inst.process(&mut l, &mut r);
+            out.extend_from_slice(&l);
+            let priced = inst.readouts().budget_used_ns / inst.load_factor();
+            inst.govern(load * priced.max(1.0), 256);
+        }
+        let r = inst.readouts();
+        let click = common::worst_step_db(&out, (0.1 * FS) as usize..out.len() - 1);
+        println!(
+            "tier {q}: load {:.2}, {} voices, {} rungs, {} stolen, {} cut; used {:.0} of {:.0} ns; worst step {click:.1} dB",
+            inst.load_factor(),
+            r.voices,
+            r.degrades,
+            r.overload_steals,
+            r.hard_cuts,
+            r.budget_used_ns,
+            r.budget_ns
+        );
+        for &k in &chord {
+            assert!(inst.held_pitch_ratio(k).is_some(), "tier {q}: key {k} cut");
+        }
+        assert_eq!(r.overload_steals, 0, "tier {q}");
+        assert_eq!(r.hard_cuts, 0, "tier {q}");
+        assert!(click < 12.0, "tier {q}: a {click:.1} dB step");
+        if load > 4.0 {
+            assert!(r.degrades > 0, "tier {q}: no rung at load {load}");
+        }
+    }
+}
+
 /// *Unison detune* spreads a note's strings around its pitch, strings 2
 /// and 3 either side of string 1, on top of their own Fine; the Init
 /// spread is 1.2 cents.
@@ -731,6 +781,47 @@ fn diag_voicing() {
                     let (l, r) = render_events(&mut inst, &ev, keys.len() as f64 + 1.0, 512);
                     std::env::set_var("SLIMPHONIC_BUGHUNT_WAV", format!("{WAV_ROOT}/4-split-bow"));
                     write_wav(&name, &l, &r);
+                }
+            }
+        }
+        "6" => {
+            // The pedalled Grand chord on a clock 3x (and 5x) the table's,
+            // the load learnt while it sounds; then a second chord.
+            for q in [0.0, 1.0] {
+                for load in [3.0, 5.0] {
+                    let mut inst = preset_instrument("Concert Grand", &[("Quality", q)], 256);
+                    inst.set_governor_manual();
+                    inst.sustain_pedal(true, 0);
+                    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+                    let (mut ol, mut or) = (Vec::new(), Vec::new());
+                    let mut line = format!("Q{q} load {load} [{tag}]: voices");
+                    for b in 0..(5.0 * FS / 256.0) as usize {
+                        let t = b as f64 * 256.0 / FS;
+                        if b == 0 {
+                            for k in [36u8, 43, 48, 52, 55, 60, 64, 67, 72, 76] {
+                                inst.note_on(k, 0.7, 0);
+                            }
+                        }
+                        if b == (2.5 * FS / 256.0) as usize {
+                            for k in [41u8, 48, 53, 57, 60, 65, 69, 72, 77, 81] {
+                                inst.note_on(k, 0.7, 0);
+                            }
+                        }
+                        inst.process(&mut l, &mut r);
+                        ol.extend_from_slice(&l);
+                        or.extend_from_slice(&r);
+                        let priced = inst.readouts().budget_used_ns / inst.load_factor();
+                        inst.govern(load * priced.max(1.0), 256);
+                        if b % (0.5 * FS / 256.0) as usize == 0 {
+                            line += &format!(" {t:.1}s:{}", inst.readouts().voices);
+                        }
+                    }
+                    println!("{line}");
+                    std::env::set_var(
+                        "SLIMPHONIC_BUGHUNT_WAV",
+                        format!("{WAV_ROOT}/6-power-saver"),
+                    );
+                    write_wav(&format!("Concert_Grand_Q{q}_load{load}_{tag}"), &ol, &or);
                 }
             }
         }

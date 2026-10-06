@@ -20,22 +20,26 @@
 //! on 8 voices (unpriced); a sympathetic string 58-61; a background
 //! resonator 1.33-1.39 (Wide, Eco); a fretted voice +25-26.
 //!
-//! The budget is 5200 ns (it was 2600, which held the 16 plucked voices
-//! of either tier but 5-7 notes of the Concert Grand's three-string High
-//! hammers, ~330 ns a note: Bram's play test, chords choked). At these
-//! prices it holds 14 of those and every other factory preset's 16.
+//! The budget is 35 % of the period, 7292 ns at 48 kHz (it was 2600 ns,
+//! which held the 16 plucked voices of either tier but 5-7 notes of the
+//! Concert Grand's three-string High hammers, ~330 ns a note: Bram's
+//! play test, chords choked; then 5200, 25 %: `BUDGET_SHARE`).
 //!
 //! The FDTD figures are the spike's (`examples/spike.rs cost`); FDTD is
 //! parked (plan 23) and only the spike uses them.
 
-/// The budget at 48 kHz: ~25 % of one core (5.2 of the 20.8 us a
-/// sample lasts), the governor's headroom: enough for a pianist's
-/// pedalled 10-note chords on the three-string presets, while the rest
-/// of the audio thread keeps three quarters of it. Fixed, not a control
-/// (plan 27 #8): the governor divides it by the measured load, so on a
-/// slow clock or a patch this table underprices fewer voices fit,
-/// whatever the table says.
-pub const BUDGET_NS_AT_48K: f64 = 5200.0;
+/// The budget: this share of the host's sample period (at 48 kHz 7.3 of
+/// the 20.8 us a sample lasts), the same share at every rate. Fixed, not
+/// a control (plan 27 #8): the governor divides it by the measured load,
+/// so on a slow clock or a patch this table underprices fewer voices
+/// fit, whatever the table says. It was 25 %: on power-saver the load
+/// reads up to 3x and a pedalled 10-note Concert Grand chord (13-15 % of
+/// the period, measured) shed its notes. 35 %, not more: one instance
+/// then leaves two thirds of the period to the host, the other tracks
+/// and the OS's jitter even at the governor's full budget, and the
+/// measured-time governor still guards the real clock.
+pub const BUDGET_SHARE: f64 = 0.35;
+pub const BUDGET_NS_AT_48K: f64 = BUDGET_SHARE * 1e9 / 48_000.0;
 /// One FDTD grid point, per sample.
 pub const FDTD_POINT_NS: f64 = 1.3;
 /// One waveguide polarisation (lines, loss, dispersion and tuning filters,

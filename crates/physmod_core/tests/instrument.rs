@@ -509,8 +509,9 @@ fn the_voice_cap_follows_the_budget_and_the_rate() {
     );
     // The residual body FIR (phase 4 unit 4, ~83 ns at 48 kHz, x4 per
     // second at 96 kHz) took the 96 kHz bowed cap from 3 to 2 at the old
-    // 2600 ns budget; the 5200 ns one holds 13 and 5.
-    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (13, 5), "High");
+    // 2600 ns budget; the 5200 ns one held 13 and 5, the 35 % one
+    // (`cost::BUDGET_SHARE`) holds 16 and 8.
+    assert_eq!((bowed(48_000.0), bowed(96_000.0)), (16, 8), "High");
     let eco = |rate: f64| {
         let mut inst = Instrument::new();
         inst.activate(rate, 256);
@@ -1202,7 +1203,8 @@ fn a_silent_instance_sleeps_and_wakes_like_new() {
 
 /// Plan 26 item 8: the measured-time governor. Fed blocks measured at 3x
 /// what cost.rs prices, the load settles near 3, the voice cap shrinks
-/// about 3x and a note-on steals to stay inside the budget in real time;
+/// about 3x and a note-on degrades (the power saver's ladder) or steals
+/// to stay inside the budget in real time;
 /// fed 1x, nothing changes. Off (the default), the cap is the prices'.
 /// The governor runs on its manual clock: `render` feeds it no measured
 /// time, so the settled load is exactly what the test feeds.
@@ -1226,7 +1228,11 @@ fn the_governor_steals_by_measured_time() {
     let cap_before = slow.readouts().voice_cap;
     let priced = slow.readouts().budget_used_ns / slow.load_factor();
     for _ in 0..200 {
-        slow.govern(3.0 * priced, 256);
+        // 3x whatever is priced now (the power saver's ladder lightens
+        // the voices it keeps, `Instrument::degrade_once`).
+        let now = slow.readouts().budget_used_ns / slow.load_factor();
+        slow.govern(3.0 * now, 256);
+        render(&mut slow, 256);
     }
     render(&mut slow, 256);
     let r = slow.readouts();
@@ -1244,7 +1250,16 @@ fn the_governor_steals_by_measured_time() {
     );
     slow.note_on(80, V100, 0);
     render(&mut slow, 256);
-    assert!(slow.readouts().voices <= slow.readouts().voice_cap.max(1));
+    // The power saver's ladder kept the voices lighter rather than
+    // stealing them (the cap prices a whole voice): the budget holds.
+    let r = slow.readouts();
+    assert!(r.degrades > 0);
+    assert!(
+        r.budget_used_ns <= 1.25 * r.budget_ns,
+        "{} of {}",
+        r.budget_used_ns,
+        r.budget_ns
+    );
 
     let mut fine = setup();
     for _ in 0..200 {
@@ -1305,7 +1320,17 @@ fn the_governor_corrects_an_optimistic_table_on_its_real_clock() {
         return;
     }
     assert!(skewed / right >= 2.0, "{right} vs {skewed}");
-    assert!(skewed_cap <= right_cap + 1, "{skewed_cap} vs {right_cap}");
+    // The cap follows the load it learnt: no higher than the right one's
+    // scaled by how far the learnt ratio falls short of the table's 3x
+    // (a voice of rounding apart). The suite in parallel reads 2.5x at
+    // times, where "+1" alone failed (16 vs 14) since before the split
+    // bow or the power saver.
+    let allowed = (right_cap as f64 * 3.0 * right / skewed).ceil() as usize + 1;
+    assert!(
+        skewed_cap <= allowed,
+        "{skewed_cap} vs {right_cap} (x{:.2})",
+        skewed / right
+    );
 }
 
 /// Plan 26 item 8: under a sustained measured overload the governor
