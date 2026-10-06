@@ -875,13 +875,36 @@ pub fn open_board_radiation(spec: &TemplateSpec, freq_hz: f64, size_m: f64) -> f
     r2 / (1.0 + r2 * r2).sqrt()
 }
 
+/// Under [`ACCELERATION_CORNER_HZ`] an open board's pressure follows its
+/// acceleration rather than its velocity (a small radiator's), 6 dB per
+/// octave more: without it the Grand's 49-125 Hz modes sat ~60 dB over its
+/// 1 kHz ones and every strike rang them (C6's centroid 266 Hz). A
+/// voicing on top of `level_norm` (applied after it, so Size still moves
+/// the modes rather than the level, and the residual above 1 kHz keeps its
+/// level). Only on the open boards: on the closed bodies, whose air mode
+/// carries the bass, it cost 1-2.5 dB and moved no centroid more than 3 %
+/// (Cello C3, Harp, Tango; the Violin's modes sit above the corner).
+pub fn acceleration_tilt(spec: &TemplateSpec, freq_hz: f64) -> f64 {
+    if spec.air.is_some() {
+        return 1.0;
+    }
+    (freq_hz / ACCELERATION_CORNER_HZ).min(1.0)
+}
+
+/// Where an open board's radiation turns from acceleration to velocity
+/// (Hz; `acceleration_tilt`).
+pub const ACCELERATION_CORNER_HZ: f64 = 500.0;
+
 /// Every mode of `spec` under `shape`, as the bank runs them: Size and
 /// Thickness move the modes, not the level (`level_norm`).
 pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
     let mut modes = raw_modes(spec, shape);
     let norm = level_norm(spec, shape);
-    for m in modes.iter_mut().take(spec.count) {
+    for (m, t) in modes.iter_mut().zip(spec.modes()) {
         m.listen *= norm;
+        if t.kind == ModeKind::Plate {
+            m.listen *= acceleration_tilt(spec, m.freq_hz);
+        }
     }
     modes
 }

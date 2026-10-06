@@ -140,7 +140,7 @@ fn peak_db(x: &[f32]) -> f64 {
 /// (Eco) of every Shape gains energy above 4 kHz (by more than 1 dB where
 /// the explicit set ends below it: Upright at 734 Hz, Rounded at 3.5 kHz;
 /// the Violin's reaches 5 kHz), while 125-500 Hz stays within 0.1 dB and
-/// the peak level within 1.5 dB. Measured: +25.5 (the Upright's dense set
+/// the peak level within 1.5 dB (3.5 on the soundboards). Measured: +32.3 (the Upright's dense set
 /// radiates at a constant weight, `body::UPRIGHT_DENSE_LISTEN`; more than
 /// 20 dB required), +3.5, +0.2 dB.
 #[test]
@@ -161,9 +161,15 @@ fn the_residual_fills_the_top_and_leaves_the_note() {
         assert!(top > least, "{shape}: {top}");
         assert!(low.abs() < 0.1, "{shape}: {low}");
         // An open board's peak used to be its lowest modes' thump; since
-        // the short circuit took that (Bram's play test #3) the Upright's
-        // residual lifts its attack's peak by about 1 dB.
-        assert!(peak.abs() < 1.5, "{shape}: {peak}");
+        // the short circuit took that (Bram's play test #3) and the
+        // acceleration tilt more of its lows (`body::acceleration_tilt`)
+        // the soundboards' residual lifts their attack's peak by 2-3 dB.
+        let most = if SOUNDBOARDS.contains(&shape) {
+            3.5
+        } else {
+            1.5
+        };
+        assert!(peak.abs() < most, "{shape}: {peak}");
     }
 }
 
@@ -275,9 +281,11 @@ fn diag_direct_share() {
 /// output (pick -10.4 dBA, worst frame -2.0; hammer -27.6), the
 /// Rounded's and Violin's are inaudible (-70.9 to -83.6 dBA, worst frame
 /// -60.2 or less). So the cap and cut are inaudible on Rounded and Violin
-/// (-134 dBA or less) and the hammered Upright (-64.1, worst frame
-/// -56.5), but not quite on the Upright pick: -48.8 dBA, worst frame
-/// -41.1 (its dense modes would ring longer than 14 ms).
+/// (-134 dBA or less) and the hammered Upright (-56.6, worst frame
+/// -49.0), but not quite on the Upright pick: -44.8 dBA, worst frame
+/// -37.0 (its dense modes would ring longer than 14 ms; -48.8 and -41.1
+/// before the acceleration tilt took 3.6 dB of its explicit lows, the
+/// residual itself unchanged).
 #[test]
 fn the_residual_cut_is_inaudible() {
     let relaxed: fn(ResidualKey) -> ResidualTable = |k| {
@@ -311,10 +319,10 @@ fn the_residual_cut_is_inaudible() {
             } else {
                 assert!(share.0 < -60.0, "{shape} {name}: share {:.1}", share.0);
             }
-            let (overall, frame) = if SOUNDBOARDS.contains(&shape) && exciter == 0 {
-                (-45.0, -38.0)
-            } else {
-                (-60.0, -50.0)
+            let (overall, frame) = match (SOUNDBOARDS.contains(&shape), exciter) {
+                (true, 0) => (-43.0, -35.0),
+                (true, _) => (-54.0, -46.0),
+                _ => (-60.0, -50.0),
             };
             assert!(cut.0 < overall && cut.1 < frame, "{shape} {name}: {cut:?}");
         }

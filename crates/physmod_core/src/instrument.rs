@@ -127,9 +127,11 @@ const BRISTLE_CORNER_MAX_FRACTION: f64 = 0.4;
 /// (-0.4 LU re its pick) for the knee: the horizontal node, rung through
 /// the node's rotation even on Eco, lifted its loudest v127 note (G3 on
 /// Rounded at 17.5 cm) from -6.3 to -5.9 dBFS (`diag_headroom_survey`).
+/// The hammers' last terms take back what Brightness's hardness
+/// (`brightness_hardness`, x1.3 at the Init 0.6) added: 0.8 and 0.3 LU.
 const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
-    [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4, -2.0 + 3.9],
-    [-2.3, -3.3 - 2.4, -1.1 - 1.7, -1.2 - 0.4],
+    [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4 - 0.8, -2.0 + 3.9],
+    [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3, -1.2 - 0.4],
 ];
 /// High's further trim (dB) per Shape (Upright, Rounded, Violin, Grand),
 /// so the Init A3 at v100 is as loud on both tiers on every Shape, not
@@ -141,9 +143,11 @@ const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
 /// Output trim (dB) per Shape on both tiers: the open boards (Upright,
 /// Grand) radiate their low modes through the acoustic short circuit
 /// (`body::open_board_radiation`), which took 11.9 and 15.8 LU of the
-/// Init A3 with the board's thump; this puts the note back at the Init
-/// level of the other Shapes.
-const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [11.9, 0.0, 0.0, 15.8];
+/// Init A3 with the board's thump, and under 500 Hz follow its
+/// acceleration (`body::acceleration_tilt`), 3.6 and 2.2 LU more; this
+/// puts the note back at the Init level of the other Shapes (the Upright
+/// within 0.1 LU of Rounded's, where it had sat 2 LU under).
+const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [17.5, 0.0, 0.0, 18.0];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -192,6 +196,26 @@ const FREE_STROKE_SHARE: f64 = 0.55;
 /// A hammer's share (plan 19.16: 90/10), jittered +-5 % per key.
 const HAMMER_SHARE: f64 = 0.1;
 const HAMMER_SHARE_JITTER: f64 = 0.05;
+/// *Brightness* voices the hammer's felt as well as the string's loss: the
+/// hardness times `BRIGHT_HARDNESS_SPAN^(2 b - 1)` above the knob's middle
+/// and `DULL_HARDNESS_SPAN^(2 b - 1)` below it. On the string's loss alone
+/// the knob never reached the attack (the Grand's C4 at Brightness 0.3 and
+/// 1.0: a 502 vs 507 Hz centroid), the felt leaving the bare string 28 dB
+/// down at 2 kHz. The top span is the smaller one: x8 put the Grand's C6
+/// at v127 on a 7 kHz centroid half a second in, metallic; x4 leaves it
+/// bright (C4 v100 at 0.1 s: 326 -> 700 Hz).
+const BRIGHT_HARDNESS_SPAN: f64 = 4.0;
+const DULL_HARDNESS_SPAN: f64 = 8.0;
+
+fn brightness_hardness(brightness: f64) -> f64 {
+    let span = if brightness >= 0.5 {
+        BRIGHT_HARDNESS_SPAN
+    } else {
+        DULL_HARDNESS_SPAN
+    };
+    span.powf(2.0 * brightness.clamp(0.0, 1.0) - 1.0)
+}
+
 /// "Unit excitation": MIDI velocity 100 (plan 4.2).
 const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
 /// What the mics' scene is keyed on: Mics, Shape, Size, Holes, the latest
@@ -1414,6 +1438,14 @@ impl Instrument {
                 if contact > limit {
                     hammer.force_at_1mm *= (contact / limit).powf(hammer.alpha() + 1.0);
                 }
+                // The note's Brightness as at v100: velocity already
+                // hardens the strike (the felt's law, the Hardness and
+                // Brightness Vel sliders); leaning this too doubled the
+                // top's brightening into a metallic v127.
+                let voiced = p.get(params::BRIGHTNESS)
+                    * self.key_vel_factor(kv::BRIGHTNESS, key, REFERENCE_VELOCITY)
+                    * self.age_brightness();
+                hammer.force_at_1mm *= brightness_hardness(voiced);
                 // Per-key jitter of the 90/10 split, fixed for a key.
                 let jitter = ((key as u32).wrapping_mul(2_654_435_761) >> 16) as f64 / 65_536.0;
                 let share = HAMMER_SHARE * (1.0 + HAMMER_SHARE_JITTER * (2.0 * jitter - 1.0));
