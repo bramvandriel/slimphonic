@@ -247,6 +247,15 @@ A/B WAVs: `target/live/presets-v1/` (old) vs `target/live/presets-v2/` (new).
   cm darker.)
 - [ ] Three-String Violin unchanged (a hot band C5-E5, top ~5 dB low).
 
+### Round 3: pianos under the knee (master, 2026-10-06)
+WAVs `target/live/round3/1-piano-knee/{before,after}/`.
+- [ ] Concert Grand and Old Upright, single notes from C4 up played hard:
+  the attack is the string, no low thump in front of it.
+- [ ] The top two octaves are quieter than before (the thump propped them
+  up): does the treble feel too weak? (step 2 can lift it)
+- [ ] Old Upright: D#3-E4 no longer jump out; hard bass notes still buzz
+  the rattle, a little less often.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
