@@ -208,6 +208,40 @@ fn the_grand_sustains() {
     assert!(t60 >= 8.0, "E1: {t60:.1} s");
 }
 
+/// Step 3, a bright harp: the Concert Harp's C5 has a centroid of at
+/// least 1 kHz 0.1 s in (573 Hz before: the fingertip's 1.2 ms release
+/// outlasted the treble's periods) and G6's first 50 ms are within 10 dB
+/// of C4's (16 dB under before), on both tiers; Brightness under the
+/// knob's middle leaves the release alone.
+#[test]
+fn the_harp_is_bright() {
+    for q in [0.0, 1.0] {
+        let harp = |key: u8, set: &[(&str, f64)]| {
+            let mut all = vec![("Quality", q)];
+            all.extend_from_slice(set);
+            note("Concert Harp", &all, key, 100, 1.0, 0.6)
+        };
+        let onset = |x: &[f32]| db(rms(&x[..(0.05 * FS) as usize]));
+        let c5 = centroid_at(&harp(72, &[]), 0.1);
+        let (c4, g6) = (harp(60, &[]), harp(91, &[]));
+        let gap = onset(&c4) - onset(&g6);
+        println!("Harp tier {q}: C5 centroid {c5:.0} Hz, G6 onset {gap:.1} dB under C4's");
+        assert!(c5 >= 1000.0, "tier {q}: C5 {c5:.0} Hz");
+        assert!(gap <= 10.0, "tier {q}: G6 {gap:.1} dB under C4");
+    }
+    use physmod_core::instrument::Instrument;
+    let mut inst = Instrument::new();
+    inst.set_param_now(param_id("Exciter"), 1.0);
+    inst.set_param_now(param_id("Brightness"), 0.5);
+    let pluck = |inst: &Instrument| match inst.note_spec(96, 0.8).0.exciter {
+        physmod_core::engine::ExciterSpec::RaisedCosinePluck(p) => p.release_cap,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(pluck(&inst), f64::INFINITY);
+    inst.set_param_now(param_id("Brightness"), 0.9);
+    assert!(pluck(&inst) < 1.0 / hz(96));
+}
+
 /// *Unison detune* spreads a note's strings around its pitch, strings 2
 /// and 3 either side of string 1, on top of their own Fine; the Init
 /// spread is 1.2 cents.
@@ -367,6 +401,32 @@ fn diag_voicing() {
                 let keys = [28u8, 36, 48, 60, 72, 84];
                 let name = format!("{}_{tag}_v100", preset.replace(' ', "_"));
                 sustain_wav("2-sustain", &name, preset, &keys, 100);
+            }
+        }
+        "3" => {
+            let preset = "Concert Harp";
+            println!(
+                "{preset} [{tag}]: chord {:.1} dBFS",
+                chord_rms_db(preset, 3.0, 4.0)
+            );
+            for q in [0.0, 1.0] {
+                for key in [36u8, 48, 60, 72, 84, 91, 96] {
+                    let x = note(preset, &[("Quality", q)], key, 100, 1.0, 0.8);
+                    let frame = |t: f64| db(rms(&x[(t * FS) as usize..((t + 0.05) * FS) as usize]));
+                    println!(
+                        "  Q{q} k{key}: centroid {:5.0}/{:5.0} Hz, {:5.1} LU, 0.6 s {:+.0} dB re 0.05 s, pk {:.2}",
+                        centroid_at(&x, 0.1),
+                        centroid_at(&x, 0.5),
+                        common::loudness(&x[..(0.4 * FS) as usize]),
+                        frame(0.6) - frame(0.05),
+                        peak(&x)
+                    );
+                }
+            }
+            let keys = [36u8, 43, 48, 55, 60, 67, 72, 79, 84, 91, 96];
+            for vel in [60u8, 100, 127] {
+                let name = format!("Concert_Harp_{tag}_v{vel}");
+                scale_wav("3-harp", &name, preset, &keys, vel);
             }
         }
         _ => println!("no step {step}"),

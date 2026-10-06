@@ -371,7 +371,8 @@ fn the_grand_keeps_its_level_over_size_and_thickness() {
 /// Bram's item 11, the Concert Harp: no single v127 note over the output
 /// stage's knee (C2-C7), and the soft ceiling changes a v127 chord (C3 E3
 /// G3 C4) by less than -30 dB of its energy (rendered at the preset's
-/// Output and 11 dB lower, scaled back).
+/// Output and 9 dB lower, scaled back: 11 would take the Output under
+/// its -24 dB floor).
 #[test]
 fn the_concert_harp_stays_clean_at_v127() {
     for key in (36u8..=96).step_by(6) {
@@ -384,9 +385,9 @@ fn the_concert_harp_stays_clean_at_v127() {
     let mut hot = preset_instrument("Concert Harp", &[], 512);
     let (hl, hr) = render_events(&mut hot, &chord, 2.0, 512);
     let output = hot.param(param_id("Output"));
-    let mut cold = preset_instrument("Concert Harp", &[("Output", output - 11.0)], 512);
+    let mut cold = preset_instrument("Concert Harp", &[("Output", output - 9.0)], 512);
     let (cl, cr) = render_events(&mut cold, &chord, 2.0, 512);
-    let g = 10f32.powf(11.0 / 20.0);
+    let g = 10f32.powf(9.0 / 20.0);
     let (h, c) = (mono(&hl, &hr), mono(&cl, &cr));
     let diff: Vec<f32> = h.iter().zip(&c).map(|(a, b)| a - g * b).collect();
     let share = db(rms(&diff)) - db(rms(&h));

@@ -231,14 +231,15 @@ const PRESETS: &[Preset] = &[
                   decay 2.5 s, pre-delay 25 ms, mix 25 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -13.0),
+            ("Output", -14.2),
             ("Shape", 1.0),
             ("Size", 0.8),
             ("Thickness", 2.2),
             ("Holes", 2.0),
             ("Hole size", 60.0),
             ("Exciter", 1.0),
-            ("Finger position", 14.0),
+            ("Finger position", 10.0),
+            ("Bridge mobility", 0.4),
             ("Finger pin", 0.0),
             ("Finger depth", 6.0),
             ("Finger stiffness", 1000.0),

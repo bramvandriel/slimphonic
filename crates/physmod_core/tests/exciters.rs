@@ -17,6 +17,7 @@ fn pick(protrusion_mm: f64, stiffness: f64, finger: bool) -> PlectrumParams {
         stiffness,
         hand_velocity: 0.3,
         finger,
+        release_cap: f64::INFINITY,
     }
 }
 

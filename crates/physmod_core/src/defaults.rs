@@ -122,6 +122,7 @@ pub fn plectrum(f0: f64, velocity: u8) -> PlectrumParams {
         stiffness: PICK_STIFFNESS_N_PER_M,
         hand_velocity: pick_velocity(velocity),
         finger: false,
+        release_cap: f64::INFINITY,
     }
 }
 

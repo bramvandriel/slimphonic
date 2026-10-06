@@ -216,6 +216,27 @@ fn brightness_hardness(brightness: f64) -> f64 {
     span.powf(2.0 * brightness.clamp(0.0, 1.0) - 1.0)
 }
 
+/// Above the Brightness knob's middle the fingertip's release
+/// (`PlectrumParams::release_cap`) lasts at most `FINGER_RELEASE_PERIODS
+/// / (2 b - 1)^2` of the string's period, b the voiced Brightness: the
+/// pad's 1.2 ms roll-off outlasted a treble period and left the Concert
+/// Harp's centroid near f0 from C4 up (G6 -40 dB in its first 0.2 s)
+/// whatever Brightness said. At the Harp's 0.9 0.09 of a period (C5
+/// 573 -> 1 kHz); at the Init's 0.6 1.4 periods, only past ~A6, so the
+/// finger's voicing law (`defaults::FINGER_DEPTH_SLOPE`, which digs
+/// deeper up the neck against the roll-off) still holds there; a cap
+/// for every Brightness put the Init's compass 8.7 dB apart.
+const FINGER_RELEASE_PERIODS: f64 = 0.055;
+
+fn finger_release_cap(brightness: f64, f0: f64) -> f64 {
+    let lean = (2.0 * brightness - 1.0).clamp(0.0, 1.0);
+    if lean > 0.0 {
+        FINGER_RELEASE_PERIODS / (lean * lean * f0)
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// "Unit excitation": MIDI velocity 100 (plan 4.2).
 const REFERENCE_VELOCITY: f64 = 100.0 / 127.0;
 /// What the mics' scene is keyed on: Mics, Shape, Size, Holes, the latest
@@ -1280,6 +1301,17 @@ impl Instrument {
         10f64.powf(decades * (slider(false) * x_key + slider(true) * x_vel))
     }
 
+    /// `key`'s Brightness as at v100 (its Key lean and Age), which voices
+    /// the hammer's felt and the fingertip's release: velocity already
+    /// hardens a strike (the felt's law, the Hardness and Brightness Vel
+    /// sliders), and leaning these on it too doubled the top's
+    /// brightening into a metallic v127.
+    fn voiced_brightness(&self, key: u8) -> f64 {
+        self.params.get(params::BRIGHTNESS)
+            * self.key_vel_factor(kv::BRIGHTNESS, key, REFERENCE_VELOCITY)
+            * self.age_brightness()
+    }
+
     /// A position knob (cm on the A4 string) as a fraction of `string`,
     /// by its *Fix. Pos* pin (plan 17D): Absolute keeps the distance and
     /// clamps it to 0.05..0.45 of the string (a pinned 6 cm would be half
@@ -1362,7 +1394,11 @@ impl Instrument {
                     stiffness: p.get(stiffness_id) * factor(kv::PICK_STIFFNESS),
                     hand_velocity: 0.1 * 10f64.powf(strength),
                     finger,
+                    release_cap: f64::INFINITY,
                 };
+                if finger {
+                    pick.release_cap = finger_release_cap(self.voiced_brightness(key), f0);
+                }
                 if !finger {
                     pick.protrusion *= defaults::release_compensation(f0, pick.release_time());
                 }
@@ -1438,14 +1474,7 @@ impl Instrument {
                 if contact > limit {
                     hammer.force_at_1mm *= (contact / limit).powf(hammer.alpha() + 1.0);
                 }
-                // The note's Brightness as at v100: velocity already
-                // hardens the strike (the felt's law, the Hardness and
-                // Brightness Vel sliders); leaning this too doubled the
-                // top's brightening into a metallic v127.
-                let voiced = p.get(params::BRIGHTNESS)
-                    * self.key_vel_factor(kv::BRIGHTNESS, key, REFERENCE_VELOCITY)
-                    * self.age_brightness();
-                hammer.force_at_1mm *= brightness_hardness(voiced);
+                hammer.force_at_1mm *= brightness_hardness(self.voiced_brightness(key));
                 // Per-key jitter of the 90/10 split, fixed for a key.
                 let jitter = ((key as u32).wrapping_mul(2_654_435_761) >> 16) as f64 / 65_536.0;
                 let share = HAMMER_SHARE * (1.0 + HAMMER_SHARE_JITTER * (2.0 * jitter - 1.0));

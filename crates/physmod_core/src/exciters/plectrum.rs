@@ -16,6 +16,11 @@ pub struct PlectrumParams {
     /// A fingertip instead of a pick (plan 17A's *Finger*): a heavier,
     /// soft flesh pad about 4 mm wide.
     pub finger: bool,
+    /// The longest the release may take (s): a harpist's fingertip leaves
+    /// a short treble string within a fraction of its period, where the
+    /// pad's own roll-off (`release_time`'s law) would outlast it and take
+    /// every partial over ~1 kHz. Infinite: the law alone.
+    pub release_cap: f64,
 }
 
 /// What touches the string: the flexing part's mass (kg), the rounded
@@ -72,8 +77,24 @@ impl PlectrumParams {
     /// flex force launches it sideways: s = a t^2 / 2 over the edge's
     /// radius with a = release force / tip mass. Stiffer pick -> shorter.
     pub fn release_time(&self) -> f64 {
+        self.free_release_time().min(self.release_cap)
+    }
+
+    fn free_release_time(&self) -> f64 {
         let tip = self.tip();
         (2.0 * tip.radius * tip.mass / self.release_force().max(1e-9)).sqrt()
+    }
+
+    /// The edge the tip slides off over (m): the tip's radius, shrunk so
+    /// the slide lasts `release_time` when the cap holds it short.
+    fn edge_radius(&self) -> f64 {
+        let free = self.free_release_time();
+        let r = self.tip().radius;
+        if free > 0.0 && self.release_cap < free {
+            r * (self.release_cap / free).powi(2)
+        } else {
+            r
+        }
     }
 }
 
@@ -99,7 +120,10 @@ impl Plectrum {
     pub fn new(p: &PlectrumParams, k: f64) -> Self {
         let y = -START_GAP;
         let y_prev = y - p.hand_velocity * k;
-        let tip = p.tip();
+        let tip = Tip {
+            radius: p.edge_radius(),
+            ..p.tip()
+        };
         let mut contact = Collision::new(tip.contact_stiffness, tip.contact_alpha, 0.0);
         contact.start(y, y_prev);
         Self {
