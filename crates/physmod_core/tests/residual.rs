@@ -163,9 +163,11 @@ fn the_residual_fills_the_top_and_leaves_the_note() {
         // An open board's peak used to be its lowest modes' thump; since
         // the short circuit took that (Bram's play test #3) and the
         // acceleration tilt more of its lows (`body::acceleration_tilt`)
-        // the soundboards' residual lifts their attack's peak by 2-3 dB.
+        // the soundboards' residual lifts their attack's peak by 2-3 dB;
+        // the Upright's 4.6 since the wolf under its A3 is held
+        // (`body::hold_wolves`).
         let most = if SOUNDBOARDS.contains(&shape) {
-            3.5
+            5.5
         } else {
             1.5
         };
@@ -285,7 +287,10 @@ fn diag_direct_share() {
 /// -49.0), but not quite on the Upright pick: -44.8 dBA, worst frame
 /// -37.0 (its dense modes would ring longer than 14 ms; -48.8 and -41.1
 /// before the acceleration tilt took 3.6 dB of its explicit lows, the
-/// residual itself unchanged).
+/// residual itself unchanged; -42.4 and -34.7 since the wolf under the
+/// A3 is held, `body::hold_wolves`, and the hammer -52.9, worst frame
+/// -45.2, since the board no longer hears its push,
+/// `engine::strike_relief`).
 #[test]
 fn the_residual_cut_is_inaudible() {
     let relaxed: fn(ResidualKey) -> ResidualTable = |k| {
@@ -320,8 +325,8 @@ fn the_residual_cut_is_inaudible() {
                 assert!(share.0 < -60.0, "{shape} {name}: share {:.1}", share.0);
             }
             let (overall, frame) = match (SOUNDBOARDS.contains(&shape), exciter) {
-                (true, 0) => (-43.0, -35.0),
-                (true, _) => (-54.0, -46.0),
+                (true, 0) => (-41.0, -33.0),
+                (true, _) => (-51.0, -43.0),
                 _ => (-60.0, -50.0),
             };
             assert!(cut.0 < overall && cut.1 < frame, "{shape} {name}: {cut:?}");

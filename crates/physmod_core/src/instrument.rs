@@ -132,7 +132,12 @@ const BRISTLE_CORNER_MAX_FRACTION: f64 = 0.4;
 /// Eco's bow gives up 3.6 dB since its Init A3 bows elasto-plastic (the
 /// split bow, `bow_model`), 3.6 LU over the table bow there.
 const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
-    [-2.0, -2.0 + 5.0, -2.0 + 1.4 - 0.4 - 0.8, -2.0 + 3.9 - 3.6],
+    [
+        -2.0,
+        -2.0 + 5.0,
+        -2.0 + 1.4 - 0.4 - 0.8 + 0.4,
+        -2.0 + 3.9 - 3.6,
+    ],
     [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3, -1.2 - 0.4],
 ];
 /// High's further trim (dB) per Shape (Upright, Rounded, Violin, Grand),
@@ -148,8 +153,11 @@ const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
 /// Init A3 with the board's thump, and under 500 Hz follow its
 /// acceleration (`body::acceleration_tilt`), 3.6 and 2.2 LU more; this
 /// puts the note back at the Init level of the other Shapes (the Upright
-/// within 0.1 LU of Rounded's, where it had sat 2 LU under).
-const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [17.5, 0.0, 0.0, 18.0];
+/// within 0.1 LU of Rounded's, where it had sat 2 LU under). The
+/// Upright's +1 dB since its wolves are held (`body::hold_wolves`): the
+/// pair at 229 Hz under the Init A3 was one, and the note now sits 2 LU
+/// under Rounded's rather than on that peak.
+const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [17.5 + 1.0, 0.0, 0.0, 18.0];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -288,6 +296,19 @@ const FINGER_SCRAPE_S: f64 = 0.008;
 /// pick's scrape at full Mechanics and the hammer had no Mechanics layer
 /// to hear (Bram #3); at 1 it sits ~12 dB under the scrape.
 const KNOCK_FORCE_RATIO: f64 = 1.0;
+/// The knock is the key and shank stopping: its size follows the strike's
+/// momentum over at least this long (s), whatever the felt, or the
+/// treble's hard felt, contacting for 0.5-1 ms, knocked twice as loud as
+/// the middle over a tone 15 dB weaker (the Old Upright's top octave at
+/// v127 peaked over the -6 dBFS knee on its knock). The Init's A3 at
+/// v100, where the Mechanics trims are matched (`tests/mechanics_level.
+/// rs`), contacts 3.1 ms: its knock is as it was.
+const KNOCK_CONTACT_S: f64 = 0.003;
+/// ... and the head that knocks is a real one, lighter up the treble:
+/// above A4 its mass falls as plan 4.2's (440 / f0)^0.3, not the strings'
+/// voicing law's (440 / f0)^-0.1 (`defaults::HAMMER_MASS_SLOPE`): this
+/// is the difference.
+const KNOCK_TREBLE_SLOPE: f64 = 0.4;
 /// The Mechanics layers' trim (dB) per tier (Eco, High) and exciter
 /// (Pick, Finger, Hammer, Bow), so the knob sets the same ratio of layer
 /// to string on each: the layer alone at its loudest 100 ms against the
@@ -1536,7 +1557,10 @@ impl Instrument {
                 };
                 // The knock (the key and shank) follows the strike as
                 // played, before the felt is stiffened below.
-                let knock = KNOCK_FORCE_RATIO * hammer.peak_force();
+                let knock = KNOCK_FORCE_RATIO
+                    * hammer.peak_force()
+                    * (hammer.rigid_contact_time() / KNOCK_CONTACT_S).min(1.0)
+                    * (440.0 / f0).min(1.0).powf(KNOCK_TREBLE_SLOPE);
                 let v100_contact = v100.rigid_contact_time();
                 let limit = (SOFT_CONTACT_SPAN * v100_contact)
                     .min(v100_contact.max(SOFT_CONTACT_PERIODS / f0));
@@ -2646,7 +2670,8 @@ impl Instrument {
         let into_body = SCRAPE_TO_BODY * (scrape + hair) + KNOCK_TO_BODY * knock;
         // The sympathetic strings' nodes drive the soundboard where they
         // sit, beside the main node.
-        let board_force = step.board_force();
+        // Without the hammers' push on the bridge (`engine::strike_relief`).
+        let board_force = step.board_force() - step.strike_relief;
         let resonance = self.background.tick(board_force - step.static_force);
         let thump = self.thump.tick();
         let bridge_force = board_force + step.sympathetic_force + resonance;

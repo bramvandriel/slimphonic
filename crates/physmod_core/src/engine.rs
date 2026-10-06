@@ -85,6 +85,24 @@ const DC_BLOCK_HZ: f64 = 15.0;
 /// and 1.96x without: the secondary's slow decay never reached the body
 /// or the directs).
 pub const HORIZONTAL_RADIATION: f64 = 0.5;
+
+/// The share of a hammer's force at `x` (its place from the bridge) that
+/// the board must not hear. While the felt holds the string, the short
+/// stretch between the hammer and the near end is a stiff spring that
+/// hands that end the push, (1 - x) of it at the bridge when the hammer
+/// sits by the bridge as here. A piano's hammer strikes by the agraffe,
+/// so that push lands on the iron frame and the bridge hears only the
+/// waves: left in, it was a low board knock 12 dB over the tone in a
+/// hard treble note's first 3 ms (the Concert Grand's C7 at v127 peaked
+/// 0.85, over the -6 dBFS knee). The strings still feel it (the bridge
+/// solve is untouched), so tone and decay don't move; only what the
+/// board, the background strings and the directs are driven with loses
+/// it. Striking from the far end instead (the physical fix) changed
+/// every hammered note's tone, 6-14 dB on the High tier's middle, so it
+/// is approximated here, at no cost.
+fn strike_relief(x: f64) -> f64 {
+    (1.0 - x).clamp(0.0, 1.0)
+}
 /// A stolen voice's fade reaches -60 dB in this long (plan 4.1).
 pub const STEAL_FADE_S: f64 = 0.005;
 /// The power saver fades a polarisation or a unison string out over this
@@ -354,6 +372,10 @@ struct StringSlot {
     slot_fade: u32,
     /// The exciter's force at the last step (N).
     exciter_force: f64,
+    /// The share of this string's exciter force the bridge took as a
+    /// static push and the board must not hear (`strike_relief`): a
+    /// hammer's, 0 for every other exciter.
+    relief: f64,
     /// DC blockers on the (primary, secondary) waves reaching the bridge:
     /// a pad's static deflection holds a constant wave there, which is
     /// not ringing.
@@ -402,6 +424,7 @@ impl StringSlot {
             secondary_fade: 0,
             slot_fade: 0,
             exciter_force: 0.0,
+            relief: 0.0,
             ring_dc: [DcBlock::default(); 2],
             active: false,
         }
@@ -484,6 +507,10 @@ pub struct StepOut {
     /// Force on the sympathetic strings' own nodes, summed (N): the other
     /// places they drive the soundboard.
     pub sympathetic_force: f64,
+    /// The part of [`StepOut::force`] that is the hammers' static push
+    /// through the short end of their strings (N, `strike_relief`): the
+    /// board feels the strings without it.
+    pub strike_relief: f64,
 }
 
 impl StepOut {
@@ -1003,6 +1030,23 @@ impl Engine {
                 ExciterSpec::None => Exciter::None,
             };
             slot.stroke = [(1.0 - share).sqrt(), share.sqrt()];
+            slot.relief = match exciter {
+                ExciterSpec::Hammer(_) | ExciterSpec::CommutedHammer(_) => {
+                    let x = if slot.model == StringModel::Waveguide {
+                        slot.wave.junction_position()
+                    } else {
+                        note.position
+                    };
+                    let along = slot.stroke[0]
+                        + if has_secondary {
+                            HORIZONTAL_RADIATION * slot.stroke[1]
+                        } else {
+                            0.0
+                        };
+                    strike_relief(x) * along
+                }
+                _ => 0.0,
+            };
             // The damper (waveguide strings: FDTD is spike-only) grips both
             // polarisations: a pad per plane, the same felt.
             let pad = damper
@@ -1621,6 +1665,7 @@ impl Engine {
         ];
         let mut ports = PortSums::default();
         let (dp, dq) = (self.d_primary, self.d_secondary);
+        let mut relief = 0.0;
 
         let (active, count) = (self.active_slots, self.active_slot_count);
         for &i in &active[..count] {
@@ -1662,6 +1707,7 @@ impl Engine {
             }
             slot.was_pushing = pushing;
             slot.exciter_force = f;
+            relief += slot.relief * f;
             if pushing {
                 let w = [k * c * f * v1, k * s * f * v2];
                 slot.exciter_work[0] += w[0];
@@ -1846,6 +1892,7 @@ impl Engine {
             horizontal_force: force[1],
             static_force,
             sympathetic_force: sym_force,
+            strike_relief: relief,
         }
     }
 

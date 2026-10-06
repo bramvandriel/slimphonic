@@ -110,7 +110,7 @@ fn test_11_rattle() {
 fn age_closes_the_gap() {
     let loud = rattle_note(1.0, &[]);
     let reach = loud.rattle(0).board_peak();
-    let gap_mm = 1.5 * reach * 1e3;
+    let gap_mm = 1.2 * reach * 1e3;
     let young = rattle_note(1.0, &[(rattle_param(0, rattle::GAP), gap_mm)]);
     let old = rattle_note(
         1.0,

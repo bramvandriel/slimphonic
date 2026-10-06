@@ -3,6 +3,8 @@
 //! 400 ms, within 1 LU.
 
 mod common;
+#[path = "common/preset.rs"]
+mod preset;
 
 use common::loudness;
 use physmod_core::instrument::{self, Instrument};
@@ -303,5 +305,45 @@ fn diag_shape_levels() {
                 typical[3],
             );
         }
+    }
+}
+
+/// The piano presets as shipped (round 3): every single v127 note over
+/// the 88 keys stays under the -6 dBFS knee. Before, the treble's first
+/// 3 ms were the board knocked by the hammer's push through the short end
+/// of the string (`engine::strike_relief`) and the key's knock
+/// (`instrument::KNOCK_CONTACT_S`): from C4 up they went over it, C7 at
+/// 0.85; and the Old Upright's D#3-E4 sat on a wolf (`body::hold_wolves`).
+/// A v127 chord may touch the soft ceiling, lightly: its share over the
+/// knee is printed.
+#[test]
+fn the_piano_presets_play_every_v127_note_under_the_knee() {
+    use preset::{peak, preset_instrument, render_events, Ev};
+    let knee = 10f64.powf(instrument::OUTPUT_KNEE_DB / 20.0) as f32;
+    for name in ["Concert Grand", "Old Upright"] {
+        let (mut worst, mut at) = (0.0f32, 0u8);
+        for key in 21..=108u8 {
+            let mut inst = preset_instrument(name, &[], 256);
+            let (l, r) = render_events(&mut inst, &[(0.0, Ev::On(key, 127))], 0.6, 256);
+            let p = peak(&l).max(peak(&r));
+            if p > worst {
+                (worst, at) = (p, key);
+            }
+        }
+        let mut inst = preset_instrument(name, &[], 256);
+        let chord: Vec<(f64, Ev)> = [48u8, 55, 60, 64, 67, 72]
+            .iter()
+            .map(|&k| (0.0, Ev::On(k, 127)))
+            .collect();
+        let (l, r) = render_events(&mut inst, &chord, 1.0, 256);
+        let over = l.iter().chain(&r).filter(|v| v.abs() > knee).count();
+        println!(
+            "{name}: loudest v127 note {:+.2} dBFS (key {at}); v127 chord {:+.2} dBFS, \
+             {:.2} % of its samples over the knee",
+            20.0 * (worst as f64).log10(),
+            20.0 * (peak(&l).max(peak(&r)) as f64).log10(),
+            100.0 * over as f64 / (l.len() + r.len()) as f64
+        );
+        assert!(worst < knee, "{name} {at}: {worst}");
     }
 }

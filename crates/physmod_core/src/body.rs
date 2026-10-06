@@ -906,7 +906,64 @@ pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
             m.listen *= acceleration_tilt(spec, m.freq_hz);
         }
     }
+    if spec.air.is_none() {
+        hold_wolves(&mut modes[..spec.count], spec.modes());
+    }
     modes
+}
+
+/// How far (dB) an open board's plate mode may ring over its neighbours
+/// (`hold_wolves`).
+pub const WOLF_LIMIT_DB: f64 = 15.0;
+
+/// Holds each plate mode's radiated peak, |drive x listen| Q / omega (its
+/// degenerate twins within 1 % summed: they ring as one), to at most
+/// `WOLF_LIMIT_DB` over the mean (dB) of the other plate modes within an
+/// octave either side, by its radiation weight. The ideal rectangle's law
+/// can put a strongly driven, strongly radiating pair right under a note:
+/// the Old Upright's 312 Hz pair at Size 1.2 sat 15-20 dB over its
+/// neighbours, and its D#4 and E4 played 4-5 dB over the notes around
+/// them, a single v127 note 5 dB over the -6 dBFS knee. A real board's
+/// ribs and crown split and spread such a pair. Only on the open boards
+/// (as `acceleration_tilt`); configure time, no allocation (the body
+/// retunes on the audio thread).
+fn hold_wolves(modes: &mut [ModeSpec], kinds: &[TemplateMode]) {
+    let n = modes.len().min(MAX_MODES);
+    let plate = |i: usize| kinds[i].kind == ModeKind::Plate;
+    let twin = |a: f64, b: f64| (a / b - 1.0).abs() < 0.01;
+    let mut peak_db = [0.0f64; MAX_MODES];
+    for i in (0..n).filter(|&i| plate(i)) {
+        let f = modes[i].freq_hz;
+        let (mut sum, mut q, mut count) = (0.0, 0.0, 0.0);
+        for j in (0..n).filter(|&j| plate(j) && twin(modes[j].freq_hz, f)) {
+            sum += modes[j].drive * modes[j].listen;
+            q += modes[j].q;
+            count += 1.0;
+        }
+        let peak = sum.abs() * q / count / (2.0 * PI * f);
+        peak_db[i] = 20.0 * peak.max(1e-30).log10();
+    }
+    let mut gain = [1.0f64; MAX_MODES];
+    for i in (0..n).filter(|&i| plate(i)) {
+        let f = modes[i].freq_hz;
+        let (mut sum, mut count) = (0.0, 0.0);
+        for j in (0..n).filter(|&j| plate(j)) {
+            let r = modes[j].freq_hz / f;
+            if !twin(modes[j].freq_hz, f) && (0.5..=2.0).contains(&r) {
+                sum += peak_db[j];
+                count += 1.0;
+            }
+        }
+        if count > 0.0 {
+            let over = peak_db[i] - sum / count - WOLF_LIMIT_DB;
+            if over > 0.0 {
+                gain[i] = 10f64.powf(-over / 20.0);
+            }
+        }
+    }
+    for (m, g) in modes.iter_mut().zip(gain) {
+        m.listen *= g;
+    }
 }
 
 /// The band `level_norm` weighs the body's response over (Hz): where the

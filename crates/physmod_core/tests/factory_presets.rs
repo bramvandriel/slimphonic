@@ -56,9 +56,11 @@ const PRESETS: &[Preset] = &[
             ("Bridge mobility", 0.35),
             ("Damping", 25.0),
             ("Brightness", 0.95),
-            ("Output", 4.4),
+            ("Output", 4.0),
             ("Key follow", 0.6),
-            ("Dynamics", 0.7),
+            // Every v127 note under the -6 dBFS knee (the bass's G#2-B2
+            // peaked -5.0 dBFS at 0.7).
+            ("Dynamics", 0.6),
             ("Mics", 1.0),
             ("Mic 1 angle", -50.0),
             ("Mic 2 angle", 50.0),
@@ -95,7 +97,10 @@ const PRESETS: &[Preset] = &[
             ("Bridge mobility", 0.35),
             ("Damping", 11.0),
             ("Brightness", 0.45),
-            ("Output", 8.3),
+            ("Output", 9.5),
+            // Every v127 note under the -6 dBFS knee: at 0.6 the tenor's
+            // D#3 peaked -4.9 dBFS.
+            ("Dynamics", 0.5),
             ("Mechanics", 0.45),
             ("Mics", 1.0),
             ("Mic 1 angle", -60.0),
@@ -108,7 +113,8 @@ const PRESETS: &[Preset] = &[
             ("Mic 2 level", 0.0),
             ("Rattle 1 on", 1.0),
             ("Rattle 1 weight", 6.0),
-            ("Rattle 1 gap", 0.02),
+            // At 0.02 mm a hard bass note slapped it to -4.2 dBFS.
+            ("Rattle 1 gap", 0.035),
             ("Rattle 1 tone", 1800.0),
             ("Background range", 1.0),
         ],
