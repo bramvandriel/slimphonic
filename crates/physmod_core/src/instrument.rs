@@ -156,8 +156,12 @@ const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
 /// within 0.1 LU of Rounded's, where it had sat 2 LU under). The
 /// Upright's +1 dB since its wolves are held (`body::hold_wolves`): the
 /// pair at 229 Hz under the Init A3 was one, and the note now sits 2 LU
-/// under Rounded's rather than on that peak.
-const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [17.5 + 1.0, 0.0, 0.0, 18.0];
+/// under Rounded's rather than on that peak. The Violin's +4.4 dB since
+/// its A0 and B1 pair were voiced down (`body::VIOLIN_B1_RADIATION`):
+/// they carried the Init A3. A gain on the whole output, not the body's
+/// trim: lifting the body alone over the strings' directs took back half
+/// the evenness (the Three-String Violin's register sd 3.3 -> 4.4 LU).
+const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [17.5 + 1.0, 0.0, 4.4, 18.0];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force

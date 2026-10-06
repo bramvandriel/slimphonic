@@ -79,8 +79,10 @@ const DISTANCE_EXP: f64 = 0.25;
 /// (`instrument::SHAPE_OUTPUT_TRIM_DB`): inside they played 5 and 10 LU
 /// over the pair; Rounded and Violin 3 and 2 under (`tests/mics.rs`
 /// `diag_mic_setups`). The open boards' values come down with the trim's
-/// rise that their acceleration tilt took (`body::acceleration_tilt`).
-const INSIDE_LEVEL_DB: [f64; crate::bridge::Template::COUNT] = [-9.0, 3.3, 2.3, -12.6];
+/// rise that their acceleration tilt took (`body::acceleration_tilt`);
+/// the Violin's 2 dB since its A0 and B1 pair radiate less
+/// (`body::VIOLIN_B1_RADIATION`), so inside the strings stand out more.
+const INSIDE_LEVEL_DB: [f64; crate::bridge::Template::COUNT] = [-9.0, 3.3, 2.3 - 2.0, -12.6];
 /// The string directs outside the cabinet, re the body's level. Plan 9
 /// says -18 dB, but the directs also stand in for the dense radiating
 /// modes the 32-mode body lacks above ~1 kHz: at -18 dB the body's two

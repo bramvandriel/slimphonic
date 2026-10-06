@@ -438,6 +438,31 @@ fn the_bowed_presets_play_soft_and_loud() {
     }
 }
 
+/// Round 3: the bowed presets play evenly over their range, as a real
+/// instrument does (its A0 and B1 notes the strong ones, a few dB): every
+/// key at v100, the first second's loudness, within an sd of 4 LU and no
+/// key more than 10 dB over the mean (measured: Violin sd 3.3, C5 +9;
+/// Cello 3.1, G#3 and B3 +8; before `body::VIOLIN_B1_RADIATION` 5.4 / 5.0
+/// LU, C5 +15, D#5 +14, G#3 and B3 +14).
+#[test]
+fn the_bowed_presets_play_evenly() {
+    for (preset, keys) in [
+        ("Resonant Cello", 36u8..=76),
+        ("Three-String Violin", 55u8..=96),
+    ] {
+        let levels: Vec<f64> = keys
+            .map(|k| common::loudness(&note(preset, &[], k, 100, 1.0, 1.0)))
+            .collect();
+        let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+        let sd =
+            (levels.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / levels.len() as f64).sqrt();
+        let hottest = levels.iter().fold(f64::MIN, |m, &l| m.max(l - mean));
+        println!("{preset}: sd {sd:.1} LU, hottest {hottest:+.1} dB");
+        assert!(sd <= 4.0, "{preset}: sd {sd:.1}");
+        assert!(hottest <= 10.0, "{preset}: hottest {hottest:+.1}");
+    }
+}
+
 /// Step 4, in tune: the elasto-plastic bow's Resonant Cello bass on Eco
 /// (C2-B3, v45-v127, no vibrato) within a mean 15 cents of its keys and
 /// none past 25. With the paper's viscous friction at every bow speed it

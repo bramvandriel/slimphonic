@@ -138,6 +138,8 @@ pub struct TemplateMode {
     pub px: u32,
     pub py: u32,
     pub kind: ModeKind,
+    /// A plate mode's radiation weight, if authored (`listen`).
+    pub radiation: Option<f64>,
 }
 
 impl TemplateMode {
@@ -147,6 +149,7 @@ impl TemplateMode {
         px: 1,
         py: 1,
         kind: ModeKind::Plate,
+        radiation: None,
     };
 
     /// A plate mode's shape at (x, y) on the unit plate (see
@@ -158,6 +161,9 @@ impl TemplateMode {
     /// Radiation weight: odd-odd modes breathe, 1 / (p q); the rest 0.3
     /// of that.
     fn listen(&self) -> f64 {
+        if let Some(w) = self.radiation {
+            return w;
+        }
         let (p, q) = (self.px, self.py);
         let breathes = p % 2 == 1 && q % 2 == 1;
         let weight = if breathes { 1.0 } else { 0.3 };
@@ -173,6 +179,8 @@ pub struct AirCalibration {
     pub a0_hz: f64,
     pub holes: usize,
     pub diameter_m: f64,
+    /// The air mode's radiation weight at the nominal holes.
+    pub radiation: f64,
 }
 
 /// A shape template: its modes, where the bridge drives the plate, its
@@ -257,6 +265,7 @@ fn plate(freq_hz: f64, q: f64, px: u32, py: u32) -> TemplateMode {
         px,
         py,
         kind: ModeKind::Plate,
+        radiation: None,
     }
 }
 
@@ -292,6 +301,7 @@ fn rounded() -> TemplateSpec {
         px: 1,
         py: 1,
         kind: ModeKind::Air,
+        radiation: None,
     }];
     for (i, (f, p, q)) in SIGNATURE
         .into_iter()
@@ -314,6 +324,7 @@ fn rounded() -> TemplateSpec {
             a0_hz: 110.0,
             holes: 1,
             diameter_m: 0.1,
+            radiation: 1.0,
         }),
         0.0,
     )
@@ -410,6 +421,8 @@ const GRAND_RESIDUAL_Q: f64 = 6.0;
 /// (the bridge's own rocking, overlapping at Q 15 into one broad lift).
 /// Q 15-30 (plan 7). Bridge at the body's middle, on the bass-bar side
 /// (x 0.45, y 0.4). Default holes: two f-holes, 55 mm equivalent each.
+/// The B1 pair and A0 are voiced down (`VIOLIN_B1_Q`,
+/// `VIOLIN_B1_RADIATION`, `VIOLIN_A0_RADIATION`).
 fn violin() -> TemplateSpec {
     let air = TemplateMode {
         freq_hz: 275.0,
@@ -417,19 +430,23 @@ fn violin() -> TemplateSpec {
         px: 1,
         py: 1,
         kind: ModeKind::Air,
+        radiation: None,
     };
-    let signature = [
+    let mut signature = [
         plate(407.0, 25.0, 2, 1),
-        plate(462.0, 30.0, 1, 1),
-        plate(551.0, 30.0, 1, 1),
+        plate(462.0, VIOLIN_B1_Q, 1, 1),
+        plate(551.0, VIOLIN_B1_Q, 1, 1),
         plate(700.0, 25.0, 1, 3),
     ];
+    signature[1].radiation = Some(VIOLIN_B1_RADIATION);
+    signature[2].radiation = Some(VIOLIN_B1_RADIATION);
     let hill = [2_100.0, 2_350.0, 2_600.0].map(|f| TemplateMode {
         freq_hz: f,
         q: 15.0,
         px: 1,
         py: 1,
         kind: ModeKind::Bridge,
+        radiation: None,
     });
     let dense_count = MAX_MODES - 1 - signature.len() - hill.len();
     let law = plate_law(0.36, 0.2, 10, 10);
@@ -458,10 +475,30 @@ fn violin() -> TemplateSpec {
             a0_hz: 275.0,
             holes: 2,
             diameter_m: 0.055,
+            radiation: VIOLIN_A0_RADIATION,
         }),
         VIOLIN_TRIM_DB + VIOLIN_LEVEL_DB,
     )
 }
+
+/// The Violin's corpus bending pair B1-/B1+: Q 18 (plan 7 authored 30)
+/// and a radiation weight of 0.4 against the (1,1) rule's 1; and its A0,
+/// 0.5 of the holes' weight. As authored the pair rang 25-40 dB over every
+/// mode above 800 Hz and A0 6 dB over the pair's neighbours, and a bowed
+/// note whose fundamental or octave met one of them stood out: the
+/// Three-String Violin's (Size 0.9) C5 and D#5 +14-15 LU over the mean,
+/// D#4 +11, the top two octaves 5 under; the Resonant Cello's (Size 1.8)
+/// G#3 and B3 +14 (register sd 5.4 / 5.0 LU, range 22 / 20 dB). A real
+/// violin's radiativity (Bissinger, JASA 2008: the B1 peaks, A0 and the
+/// 2-3 kHz bridge hill within ~10 dB of each other over 0.2-4 kHz) and its
+/// note-to-note spread (a few dB, the A0 and B1 notes the strong ones)
+/// ask for less; installed, coupled to its strings and loaded by
+/// radiation, a body's modes ring at lower Q than the free plates' 30-50.
+/// Size, Thickness, Material, Holes and the bow didn't move these: they
+/// moved which notes met the modes, not how far the modes stood out.
+const VIOLIN_B1_Q: f64 = 18.0;
+const VIOLIN_B1_RADIATION: f64 = 0.4;
+const VIOLIN_A0_RADIATION: f64 = 0.5;
 
 /// A template's plate law as its constructor above authors it (the
 /// rectangle a x b, the Hz scale, which law modes its dense set keeps),
@@ -598,6 +635,7 @@ pub fn residual_modes(
                 px: p,
                 py: q,
                 kind: ModeKind::Plate,
+                radiation: None,
             };
             let running = f * plate;
             // A mode decays 60 dB in 6.91 Q / (pi f) = 2.2 Q / f seconds.
@@ -770,7 +808,7 @@ pub fn air_frequency(spec: &TemplateSpec, shape: &Shape) -> Option<f64> {
 /// template's nominal holes (plan 7, after MIT's hole-radiation note).
 fn air_listen(spec: &TemplateSpec, shape: &Shape) -> f64 {
     spec.air.map_or(0.0, |cal| {
-        shape.hole_perimeter_m / (cal.holes as f64 * PI * cal.diameter_m)
+        cal.radiation * shape.hole_perimeter_m / (cal.holes as f64 * PI * cal.diameter_m)
     })
 }
 
