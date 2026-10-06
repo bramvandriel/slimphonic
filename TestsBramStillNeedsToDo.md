@@ -184,6 +184,14 @@ Before/after WAVs in `target/live/bughunt/`, presets in
 - [ ] Rattles: at most 4 ("+ Rattle 4/4"), all four on every Shape.
 - [ ] Concert Harp: notes, chord, a glissando. Known: mellow pluck.
 
+### Open items: piano brightness (master eae6629)
+WAVs `target/live/build/1-brightness/` (before/after, v40/v100/v127).
+- [ ] Concert Grand C4 and C6 soft / medium / hard: brighter attack, the
+  hard top bright but not metallic (say if it should go up or down).
+- [ ] Sweep Brightness 0.3 -> 1.0 on a repeated note: the attack follows.
+- [ ] Old Upright: less boom, more speech in the middle; as loud as the
+  Grand.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
