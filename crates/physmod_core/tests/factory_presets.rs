@@ -132,6 +132,7 @@ const PRESETS: &[Preset] = &[
             ("Exciter", 3.0),
             ("Bow force", 0.8),
             ("Bow speed", 0.25),
+            ("Bow attack", 40.0),
             ("Stroke", 1.0),
             ("Termination", 1.0),
             ("Damping", 6.0),
