@@ -39,7 +39,7 @@ fn shaped(shape: f64, exciter: f64) -> Instrument {
 /// Each Shape's per-template trim puts the Init A3 (pick, v100) at the
 /// Init level (`INIT_PEAK_DBFS`) within 1.5 dB (plan 18), on both tiers;
 /// the Violin's sits `VIOLIN_LEVEL_DB` under it. The open boards (Upright,
-/// Grand) are matched on loudness instead, within 2.5 LU of Rounded's, and
+/// Grand) are matched on loudness instead, within 3 LU of Rounded's, and
 /// may peak lower: their peak was the board's thump, gone under the short
 /// circuit (`body::open_board_radiation`), and the Upright's attack now
 /// peaks 4 dB under the others at the same loudness.
@@ -71,7 +71,7 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
             };
             let open = matches!(Template::ALL[shape], Template::Upright | Template::Grand);
             if open {
-                if (lufs - rounded).abs() > 2.5 || peak > INIT_PEAK_DBFS + 1.5 {
+                if (lufs - rounded).abs() > 3.0 || peak > INIT_PEAK_DBFS + 1.5 {
                     failures.push(format!("shape {shape} tier {tier}: {lufs:.1} LUFS"));
                 }
             } else if (peak - INIT_PEAK_DBFS - level).abs() > 1.5 {

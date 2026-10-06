@@ -372,10 +372,9 @@ pub struct MicSetup {
 /// wider and half a Size out (an AB pair); *Inside*, two omnis over the
 /// board, the strings loud and near, the board's top bright; *Far*, two
 /// cardioids ~1.8 Size away, low-passed by the zone law (add Slim Reverb
-/// for the room). Each Level brings its Init A3 within ~2 LU of the
-/// Close pair's, so switching compares sound, not loudness: without it
-/// (`tests/mics.rs`, `diag_mic_setups`, Rounded, Eco) Spaced played -2.3
-/// LU, Inside -2.4, Far -7.6 (-7.6 to -7.7 on every Shape).
+/// for the room). Every Level is 0: the distance law's make-up and each
+/// Shape's inside level (`mics`) keep their Init A3 within ~2.5 LU of the
+/// Close pair's, so switching compares sound, not loudness.
 pub const MIC_SETUPS: [MicSetup; 4] = [
     MicSetup {
         name: "Close pair",
@@ -389,22 +388,21 @@ pub const MIC_SETUPS: [MicSetup; 4] = [
         angle_deg: 40.0,
         travel: crate::canvas::CLOSE_END,
         cardioid: false,
-        level_db: 2.0,
+        level_db: 0.0,
     },
     MicSetup {
         name: "Inside",
         angle_deg: 60.0,
         travel: 0.2,
         cardioid: false,
-        level_db: 2.0,
+        level_db: 0.0,
     },
     MicSetup {
         name: "Far",
         angle_deg: 15.0,
         travel: 0.85,
         cardioid: true,
-        // The Level knob's top: the zone law's -7.6 LU, less what fits.
-        level_db: 6.0,
+        level_db: 0.0,
     },
 ];
 

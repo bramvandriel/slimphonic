@@ -137,14 +137,21 @@ fn the_hammer_knock_follows_the_strike_and_the_mics() {
             lows.push(lo);
         }
         assert!(lows[3] - lows[0] > 12.0, "{preset} {key}: {lows:?}");
-        // It follows the mics as the note does (from close to far it
-        // falls 8-14 dB, the note 13-14), and stays under it at both.
+        // It goes through the mics as the note does (from close to far
+        // the note falls 2-5 dB with the distance law's make-up, the knock
+        // -2 to +2: a far mic hears more of the board) and stays under
+        // the note at both.
         let (close, far) = (knock(100, Some(0.4)), knock(100, Some(0.95)));
         let (knock_drop, note_drop) = (close.0 - far.0, close.1 - far.1);
-        println!("{preset} {key}: close to far, knock -{knock_drop:.1} dB, note -{note_drop:.1}");
+        println!(
+            "{preset} {key}: close to far, knock {:+.1} dB, note {:+.1}",
+            -knock_drop, -note_drop
+        );
         assert!(
-            knock_drop > 6.0 && close.0 - close.1 < -8.0 && far.0 - far.1 < -6.0,
-            "{preset} {key}: knock -{knock_drop:.1} dB, note -{note_drop:.1}"
+            close.0 - close.1 < -8.0 && far.0 - far.1 < -6.0,
+            "{preset} {key}: knock {:+.1} dB, note {:+.1}",
+            -knock_drop,
+            -note_drop
         );
     }
 }
@@ -175,7 +182,7 @@ fn init_layer(exciter: f64, key: u8, vel: u8, travel: Option<f64>) -> (f64, f64)
 /// Bram's item 4 ("pick and finger sounds are very loud, always"): the
 /// pick's and the finger's contact sound (the Mechanics layer) grows with
 /// the velocity at least as much as the string does, so a soft note is
-/// no noisier than a hard one, and it follows the mics. Before: from v20
+/// no noisier than a hard one, and it follows the mics (quieter far). Before: from v20
 /// to v127 the layer grew 12 dB, the string 15-19 (Init A3 and C5), the
 /// layer 26 LU under the string at v20 against 28-30 at v127; now the
 /// nail's or the fingertip's rub goes with the hand's speed up to v100.
@@ -197,7 +204,7 @@ fn pick_and_finger_noise_follows_the_velocity_and_the_mics() {
             assert!(l20 - s20 < -28.0, "{exciter} {key}: {}", l20 - s20);
             let (_, close) = init_layer(exciter, key, 100, Some(0.4));
             let (_, far) = init_layer(exciter, key, 100, Some(0.95));
-            assert!(close - far > 6.0, "{exciter} {key}: {close:.1} vs {far:.1}");
+            assert!(close - far > 1.5, "{exciter} {key}: {close:.1} vs {far:.1}");
         }
     }
 }
@@ -321,7 +328,7 @@ fn bowed_notes_speak_quickly() {
 /// mm. Before: a 15 dB spread, the 2.7 m / 9 mm board 3 dB down and the
 /// 0.5 m one 11 dB up (the other templates 10-21 dB). Size and Thickness
 /// now move the modes, not the level (`body::level_norm`); the preset's
-/// Output is +3.
+/// Output is +5.9 (its mic Levels 0 since the distance law's make-up).
 #[test]
 fn the_grand_keeps_its_level_over_size_and_thickness() {
     use physmod_core::instrument::Instrument;

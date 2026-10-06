@@ -264,8 +264,8 @@ fn one_mic_pans_the_strings_across_from_it() {
 }
 
 /// Plan 9's zones through the instrument: the same mic moved from close
-/// to far plays quieter and darker (the distance law and the far
-/// low-pass), and from close to deep inside hears the directs louder re
+/// to far plays a little quieter (the distance law, with its make-up:
+/// -3.1 dB, was -6 and more) and darker (the far low-pass), and from close to deep inside hears the directs louder re
 /// the body; a cardioid turned away hears less than one aimed at the box.
 #[test]
 fn the_zones_and_the_pattern_sound_as_planned() {
@@ -294,7 +294,8 @@ fn the_zones_and_the_pattern_sound_as_planned() {
         rms_db(&inside),
         rms_db(&away)
     );
-    assert!(rms_db(&far) < rms_db(&close) - 6.0);
+    assert!(rms_db(&far) < rms_db(&close) - 1.5);
+    assert!(rms_db(&far) > rms_db(&close) - 6.0);
     assert!(top(&far) < top(&close) - 3.0);
     assert!(rms_db(&away) < rms_db(&close) - 2.0);
     assert!(inside.iter().all(|v| v.is_finite()));
@@ -686,5 +687,65 @@ fn the_lid_is_inert_on_the_other_shapes() {
             render(&mut inst, 9_600)
         };
         assert_eq!(play(0.0), play(1.0), "{}", params::SHAPE_LABELS[shape]);
+    }
+}
+
+/// The Init A3's loudness (first 400 ms, mic 1's channel) with both mics
+/// of the Init pair moved along their travel, per Shape, re travel 0.4.
+fn travel_loudness(shape: usize, travel: f64) -> f64 {
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::SHAPE, shape as f64);
+
+    for m in 0..params::MAX_MICS {
+        inst.set_param_now(params::mic_param(m, params::mic::DISTANCE), travel);
+    }
+    inst.activate(FS, 256);
+    inst.note_on(57, V100, 0);
+    let (l, _) = render(&mut inst, 19_200);
+    common::loudness(&l)
+}
+
+/// Bram's play test #9 ("mic distance has much less effect on volume, as
+/// if automatically gain compensated"): the Init pair moved along its
+/// whole travel, from deep inside to the far end, keeps the Init A3
+/// within 6 LU on every Shape (8 on the Upright, whose modes' phases at
+/// the pair's angle cancel 7.5 LU at travel 0.7, the close zone's end).
+/// Before: 15-16 LU from close to the far end alone, the Grand 11 LU
+/// louder inside (`mics::DISTANCE_EXP`, `INSIDE_LEVEL_DB`).
+#[test]
+fn mic_travel_changes_the_sound_more_than_the_level() {
+    for shape in 0..params::SHAPE_LABELS.len() {
+        let levels: Vec<f64> = [0.05, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+            .iter()
+            .map(|&t| travel_loudness(shape, t))
+            .collect();
+        let (lo, hi) = levels
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &l| (a.min(l), b.max(l)));
+        let limit = if shape == 0 { 8.0 } else { 6.0 };
+        println!(
+            "{}: {:.1} LU over the travel",
+            params::SHAPE_LABELS[shape],
+            hi - lo
+        );
+        assert!(
+            hi - lo <= limit,
+            "{}: {:.1} LU",
+            params::SHAPE_LABELS[shape],
+            hi - lo
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn diag_mic_travel() {
+    for shape in 0..params::SHAPE_LABELS.len() {
+        let base = travel_loudness(shape, 0.4);
+        let line: String = [0.05, 0.2, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+            .iter()
+            .map(|&t| format!(" {t:.2}:{:+5.1}", travel_loudness(shape, t) - base))
+            .collect();
+        println!("{:<8}{line}", params::SHAPE_LABELS[shape]);
     }
 }

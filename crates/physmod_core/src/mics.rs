@@ -15,7 +15,8 @@
 //!   -18: the directs stand in for the dense radiating modes the 32-mode
 //!   body lacks), `DIRECT_INSIDE_DB` deep inside, through the Upright's
 //!   case leak outside only (inside the case nothing leaks).
-//! - *Distance*: 1 / (1 + s) for s > 0 on everything, and a first-order
+//! - *Distance*: 1 / (1 + s)^0.25 for s > 0 on everything (a make-up
+//!   gain on the 1 / (1 + s) spreading, `DISTANCE_EXP`), and a first-order
 //!   low-pass falling from 20 kHz at s = 0.5 to 6 kHz at s = 5 (voicing,
 //!   far beyond air absorption, so "far" is audible; continued above
 //!   20 kHz closer in, so it never switches on in a step).
@@ -62,6 +63,23 @@ use crate::params::{self, mic, ParamValues, MAX_MICS, MAX_RATTLES};
 
 /// Speed of sound (m/s).
 pub const SPEED_OF_SOUND: f64 = 343.0;
+/// The distance law's exponent: a mic s Size out hears 1 / (1 + s)^this.
+/// Spreading alone is 1, but then a mic dragged out mostly turned the
+/// instrument down, the far end 15 dB under the close pair, as if each
+/// mic had no make-up gain (Bram's play test #9). At 0.25 the far end
+/// sits 4 dB down, and moving a mic changes the sound (the balance of
+/// body, strings and mechanics, the proximity bass, the far low-pass, the
+/// comb, the lid) more than the level.
+const DISTANCE_EXP: f64 = 0.25;
+/// Each Shape's level deep inside its case re outside (dB, fading in with
+/// w_in), so a mic taken inside changes the sound, not mainly the level:
+/// the Inside setup at Level 0 within ~2 LU of the Close pair's Init A3.
+/// The open boards (Upright, Grand) put the strings' directs at -6 dB
+/// inside against -10 to -18 out, over a body their Shape trim lifts
+/// (`instrument::SHAPE_OUTPUT_TRIM_DB`): inside they played 5 and 10 LU
+/// over the pair; Rounded and Violin 3 and 2 under (`tests/mics.rs`
+/// `diag_mic_setups`).
+const INSIDE_LEVEL_DB: [f64; crate::bridge::Template::COUNT] = [-5.4, 3.3, 2.3, -10.4];
 /// The string directs outside the cabinet, re the body's level. Plan 9
 /// says -18 dB, but the directs also stand in for the dense radiating
 /// modes the 32-mode body lacks above ~1 kHz: at -18 dB the body's two
@@ -113,7 +131,9 @@ const MAX_DELAY_S: f64 = 0.11;
 /// knee; +1.2 keeps it at -6.3, phase 1's margin. Measured with it
 /// (`tests/mics.rs`, `tests/cabinet.rs`): Rounded Init -20.9 / -21.7 dBFS
 /// peak (phase 1 -20.8 / -21.0), -35.8 / -35.9 LUFS (-35.6 / -35.6).
-pub const MIC_TRIM_DB: f64 = 1.2;
+/// 0.3 since the distance law's make-up (`DISTANCE_EXP`): the Init pair's
+/// 0.15 Size now costs 0.3 dB, not 1.2.
+pub const MIC_TRIM_DB: f64 = 0.3;
 
 /// One mic's knobs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -345,7 +365,9 @@ pub fn setup_placed(scene: &Scene, placement: &Placement) -> Setup {
         let m = &placed[source(c)];
         let w_in = smoothstep(ZONE_BLEND, -ZONE_BLEND, m.s);
         let radiation = crate::body::radiation_toward(t, scene.lid, m.pos, w_in);
-        let level = radiation.level * db(m.spec.level_db + MIC_TRIM_DB) / (1.0 + m.s.max(0.0));
+        let level = radiation.level
+            * db(m.spec.level_db + MIC_TRIM_DB + INSIDE_LEVEL_DB[t as usize] * w_in)
+            / (1.0 + m.s.max(0.0)).powf(DISTANCE_EXP);
         let pan = |x: f64| {
             if scene.two {
                 1.0
