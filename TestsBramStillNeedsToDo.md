@@ -160,6 +160,30 @@ as each preset's comment says.
   chorus beat), not just out of tune? Known: darker than a real violin.
 - [ ] Loudness: step through all five with the arrows: none far louder.
 
+### Play-test fixes (master, 2026-10-06)
+Before/after WAVs in `target/live/bughunt/`, presets in
+`target/live/bughunt/presets_after_item9/`, the harp in
+`target/live/presets/concert_harp_*`.
+- [ ] Tango 12-string at v127, single notes and chords: no buzz/breakup.
+- [ ] Concert Grand / Old Upright: pedalled 6-10 note chords keep every
+  note (on power-saver the laptop is ~3x slower and the CPU guard may
+  still shed; try Balanced too).
+- [ ] Pianos: soft vs hard keys: the knock now soft on soft keys, under
+  the note, and following the mics. Open boards are brighter now.
+- [ ] Pick / finger presets at soft velocities: contact noise quiet.
+- [ ] Cello / Violin: hard strokes across the range (no white noise
+  takeover), any squeak left (Cello E2 v80 leans on its 3rd harmonic),
+  attack speed (Cello below G3 still slow), and whether the bowed sound
+  changed character. Preset Sizes changed (Violin 0.9, Cello 1.8).
+- [ ] Optional: Quality High on the bowed presets: noisy from ~C5 up at
+  their bow speeds (known, not fixed).
+- [ ] Mics: the four setups at Level 0 sound different but about equally
+  loud; dragging a mic in/out changes the sound more than the level.
+- [ ] Concert Grand (Output +5.9) next to the other presets: same
+  loudness.
+- [ ] Rattles: at most 4 ("+ Rattle 4/4"), all four on every Shape.
+- [ ] Concert Harp: notes, chord, a glissando. Known: mellow pluck.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
