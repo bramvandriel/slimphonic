@@ -267,6 +267,14 @@ WAVs `target/live/round3/2-preset-state/` (crescendos v30..v127).
 - [ ] Move a Key/Vel slider, then load any factory preset: the slider comes
   back to the preset's value.
 
+### Round 3: violin and cello evenness (master, 2026-10-06)
+WAVs `target/live/round3/3-bowed-evenness/` (chromatic runs at v100).
+- [ ] Three-String Violin, chromatic G3-C7 and slow melodies around C5-E5:
+  no notes jumping out, the top as present as the middle.
+- [ ] Resonant Cello G3-C4: the same.
+- [ ] Did some "woodiness" go with the peaks? (knob: VIOLIN_B1_RADIATION
+  0.4-0.6)
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
