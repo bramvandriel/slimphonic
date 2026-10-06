@@ -42,7 +42,7 @@
     "Damping vel": 0,
     "Dynamics": 0.7,
     "Exciter": 2,
-    "Felt": 0.2,
+    "Felt": 0.15,
     "Fine": 0,
     "Finger depth": 3,
     "Finger pin": 1,

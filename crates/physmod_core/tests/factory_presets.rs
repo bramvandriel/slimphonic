@@ -50,7 +50,7 @@ const PRESETS: &[Preset] = &[
             ("Rest", 0.0),
             ("Hardness", 250.0),
             ("Hammer mass", 8.0),
-            ("Felt", 0.2),
+            ("Felt", 0.15),
             ("Strings", 2.0),
             ("Unison detune", 1.5),
             ("Bridge mobility", 0.35),
