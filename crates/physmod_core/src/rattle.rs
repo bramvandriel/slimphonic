@@ -41,8 +41,8 @@ use crate::modal_bank::MAX_MODES;
 
 /// Standard gravity (m/s^2).
 pub const GRAVITY: f64 = 9.81;
-/// Most rattles (plan 7).
-pub const MAX_RATTLES: usize = 8;
+/// Most rattles (plan 7's 8, down to 4 since Bram's play test #10).
+pub const MAX_RATTLES: usize = 4;
 /// *Stiffness* is the contact force at this compression (m).
 const STIFFNESS_REFERENCE_M: f64 = 1e-4;
 /// Hunt-Crossley damping (s/m) of the board contact — wood on wood, a

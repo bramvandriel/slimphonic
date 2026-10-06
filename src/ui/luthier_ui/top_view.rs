@@ -420,7 +420,7 @@ pub(super) fn info_line(
 
 /// What a click on the 1 mic / 2 mics pills shows.
 const MICS_LABELS: [&str; 2] = ["1 mic", "2 mics"];
-pub(super) const RATTLE_CHIP: &str = "+ Rattle 8/8";
+pub(super) const RATTLE_CHIP: &str = "+ Rattle 4/4";
 pub(super) const MIC_CHIP: &str = "+ Mic 2";
 
 fn text_width(ui: &egui::Ui, text: &str) -> f32 {
@@ -434,7 +434,7 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
         .x
 }
 
-/// The palette row: + Rattle (n/8), + Mic 2, and the 1 mic / 2 mics
+/// The palette row: + Rattle (n/4), + Mic 2, and the 1 mic / 2 mics
 /// pills. A chip clicked adds at its default spot; dragged onto the
 /// canvas, at the drop point (resolved by the canvas: `State::chip`).
 fn palette_row(
@@ -458,7 +458,7 @@ fn palette_row(
             .on_hover_text(if room {
                 "Add a rattle (click), or drag it onto the board"
             } else {
-                "All eight rattles are in: remove one first"
+                "All four rattles are in: remove one first"
             });
         chip_gesture(
             ui,
@@ -854,9 +854,9 @@ pub(super) mod tests {
         assert!(writes.contains(&(lp::rattle_param(0, lp::rattle::X), 0.3)));
         assert!(writes.contains(&(lp::rattle_param(0, lp::rattle::GAP), 0.03)));
         model.rattle_on = [true; lp::MAX_RATTLES];
-        model.rattle_on[5] = false;
-        assert_eq!(add_rattle(&model, None).unwrap().0, 5);
-        model.rattle_on[5] = true;
+        model.rattle_on[2] = false;
+        assert_eq!(add_rattle(&model, None).unwrap().0, 2);
+        model.rattle_on[2] = true;
         assert!(add_rattle(&model, None).is_none());
         assert_eq!(remove(Target::Mic(1)), Some(vec![(lp::MICS, 0.0)]));
         assert_eq!(remove(Target::Mic(0)), None);

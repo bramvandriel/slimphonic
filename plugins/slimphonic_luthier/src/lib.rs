@@ -116,10 +116,8 @@ impl PluginParams for Shared {
 
     fn spec(id: u32) -> Option<ParamSpec> {
         let spec = params::spec(id)?;
-        const RATTLE_MODULES: [&str; params::MAX_RATTLES] = [
-            "Rattle 1", "Rattle 2", "Rattle 3", "Rattle 4", "Rattle 5", "Rattle 6", "Rattle 7",
-            "Rattle 8",
-        ];
+        const RATTLE_MODULES: [&str; params::MAX_RATTLES] =
+            ["Rattle 1", "Rattle 2", "Rattle 3", "Rattle 4"];
         const MIC_MODULES: [&str; params::MAX_MICS] = ["Mic 1", "Mic 2"];
         let rattles = params::RATTLE_0..params::RATTLE_0 + 100 * params::MAX_RATTLES as u32;
         let mics = params::MIC_0..params::MIC_0 + 100 * params::MAX_MICS as u32;

@@ -312,7 +312,7 @@ pub mod rattle {
 pub const fn rattle_param(slot: usize, offset: u32) -> u32 {
     RATTLE_0 + 100 * slot as u32 + offset
 }
-pub const MAX_RATTLES: usize = 8;
+pub const MAX_RATTLES: usize = 4;
 
 /// Whether rattle slot `slot` is in play.
 pub fn rattle_on(values: &ParamValues, slot: usize) -> bool {
@@ -493,16 +493,8 @@ pub fn rattle_params(values: &ParamValues, slot: usize) -> crate::rattle::Rattle
 
 /// Where each rattle slot sits by default: spread over the plate (a
 /// golden-ratio walk, so no two share a node line).
-const RATTLE_HOME: [(f64, f64); MAX_RATTLES] = [
-    (0.5, 0.5),
-    (0.31, 0.62),
-    (0.69, 0.35),
-    (0.42, 0.24),
-    (0.84, 0.2),
-    (0.23, 0.4),
-    (0.27, 0.9),
-    (0.36, 0.78),
-];
+const RATTLE_HOME: [(f64, f64); MAX_RATTLES] =
+    [(0.5, 0.5), (0.31, 0.62), (0.69, 0.35), (0.42, 0.24)];
 
 macro_rules! rattle_names {
     ($n:literal) => {
@@ -523,10 +515,6 @@ const RATTLE_NAMES: [[&str; rattle::COUNT]; MAX_RATTLES] = [
     rattle_names!("2"),
     rattle_names!("3"),
     rattle_names!("4"),
-    rattle_names!("5"),
-    rattle_names!("6"),
-    rattle_names!("7"),
-    rattle_names!("8"),
 ];
 
 /// Every rattle slot's knobs (plan 7's ranges; defaults: a 10 g part

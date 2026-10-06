@@ -846,7 +846,7 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
 
 /// The zone labels' line (plan 29: small text, one corner).
 pub(super) const ZONE_LABEL: &str = "inside · close · far";
-const RATTLE_DIGITS: [&str; lp::MAX_RATTLES] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const RATTLE_DIGITS: [&str; lp::MAX_RATTLES] = ["1", "2", "3", "4"];
 
 /// The exciter's glyph: a pick's triangle, a finger's disc, a hammer's
 /// square, a bow's bar across the string.

@@ -99,7 +99,7 @@ const KV_MIN_BAR_WIDTH: f32 = 24.0;
 /// Most excited strings a note plays, and most placed sympathetic ones.
 const MAX_EXCITED: usize = 3;
 const MAX_SYMPATHETIC: usize = 4;
-const MAX_RATTLES: usize = 8;
+const MAX_RATTLES: usize = lp::MAX_RATTLES;
 /// The Material pad's side (px).
 const PAD_SIZE: f32 = 64.0;
 
@@ -1325,7 +1325,7 @@ fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str)
     control_toggle_pill(ui, control, label, width);
 }
 
-const SELECTOR_LABELS: [&str; MAX_RATTLES] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const SELECTOR_LABELS: [&str; MAX_RATTLES] = ["1", "2", "3", "4"];
 const REMOVE_LABEL: &str = "-";
 const ADD_LABEL: &str = "+";
 
@@ -2963,13 +2963,13 @@ mod tests {
             exciter: 0,
             string,
             sym,
-            rattle: 6,
+            rattle: 2,
             ..Selection::default()
         };
         assert_eq!(DAMPING.param.resolve(sel(0, 0)), "Damping");
         assert_eq!(DAMPING.param.resolve(sel(2, 0)), "String 3 damping");
         assert_eq!(SYM_COUPLING.param.resolve(sel(0, 3)), "Sym 4 coupling");
-        assert_eq!(RATTLE_GAP.param.resolve(sel(0, 0)), "Rattle 7 gap");
+        assert_eq!(RATTLE_GAP.param.resolve(sel(0, 0)), "Rattle 3 gap");
         assert_eq!(note_name(48.0), "C3");
     }
 
@@ -2983,7 +2983,7 @@ mod tests {
         assert_eq!(Selector::Sympathetic.count(0.0), 0);
         assert_eq!(Selector::Sympathetic.value_for(4), 4.0);
         assert_eq!(Selector::Rattle.count(0.0), 0);
-        assert_eq!(Selector::Rattle.count(9.0), 8);
+        assert_eq!(Selector::Rattle.count(9.0), 4);
         assert_eq!(Selector::Rattle.value_for(3), 3.0);
         assert!(Selector::Rattle.has_add_remove());
     }

@@ -202,7 +202,7 @@ fn bench_body() {
 }
 
 /// Rattles and the creak (plan 7): the body driven hard enough that its
-/// eight rattles strike, timed with and without them (the difference per
+/// rattles (all `MAX_RATTLES`) strike, timed with and without them (the difference per
 /// rattle is `RATTLE_NS`), and the creak's tick on a strained board
 /// (`CREAK_NS`), interleaved in one process.
 #[test]
@@ -237,8 +237,9 @@ fn bench_cabinet() {
         (ns, strikes, acc)
     };
     let (bare, _, _) = time(0, 0.0);
-    let (eight, strikes, _) = time(8, 5e-6);
-    let (resting, untouched, _) = time(8, 1e-3);
+    let n = params::MAX_RATTLES;
+    let (all, strikes, _) = time(n, 5e-6);
+    let (resting, untouched, _) = time(n, 1e-3);
     let (bare2, _, _) = time(0, 0.0);
     let mut c = Creak::new(FS);
     c.set(creak::threshold(1.0, 0.0), 275.0);
@@ -249,11 +250,11 @@ fn bench_cabinet() {
     }
     let creak_ns = start.elapsed().as_nanos() as f64 / samples as f64;
     println!(
-        "body {bare:.1}/{bare2:.1} ns, with 8 rattles {eight:.1} ns ({strikes} strikes): \
-         {:.1} ns per rattle; 8 out of reach {resting:.1} ns ({untouched} strikes): {:.1} ns \
+        "body {bare:.1}/{bare2:.1} ns, with {n} rattles {all:.1} ns ({strikes} strikes): \
+         {:.1} ns per rattle; {n} out of reach {resting:.1} ns ({untouched} strikes): {:.1} ns \
          per rattle; creak {creak_ns:.1} ns ({} slips, {acc:e})",
-        (eight - 0.5 * (bare + bare2)) / 8.0,
-        (resting - 0.5 * (bare + bare2)) / 8.0,
+        (all - 0.5 * (bare + bare2)) / n as f64,
+        (resting - 0.5 * (bare + bare2)) / n as f64,
         c.slips()
     );
 }

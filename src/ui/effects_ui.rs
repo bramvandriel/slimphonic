@@ -3520,7 +3520,7 @@ mod knob_taper_tests {
                 &[
                     "Size",
                     "Hole size",
-                    "Rattle 8 weight",
+                    "Rattle 4 weight",
                     "Rattle 1 tone",
                     "Strain"
                 ]
