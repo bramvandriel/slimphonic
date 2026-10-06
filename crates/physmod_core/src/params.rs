@@ -685,14 +685,18 @@ pub const KEY_VEL: u32 = STRING_0 + 40;
 /// distance from C4 / v100). Pick stiffness, Hardness and Brightness are
 /// wider than the plan's 0.5 / 1.5 / 0.3 so the Dynamics bundle reaches
 /// its velocity-to-brightness push with shares <= 1 (the phase-2a review:
-/// shares above 1 clipped the slider at Dynamics 0.63-0.83).
+/// shares above 1 clipped the slider at Dynamics 0.63-0.83). Bow speed's
+/// is 1.5 (was 0.6), so a preset can bow a soft note at a third of v100's
+/// speed and a hard one at nearly twice it, which is where a bowed note's
+/// level comes from; its Dynamics share came down to match
+/// (`instrument::DYNAMICS_BUNDLE`), so the macro is unchanged.
 pub const KEY_VEL_PAIRS: &[(&str, f64)] = &[
     ("Protrusion", 0.5),
     ("Pick stiffness", 0.7),
     ("Hammer mass", 0.5),
     ("Hardness", 1.8),
     ("Bow force", 0.6),
-    ("Bow speed", 0.6),
+    ("Bow speed", 1.5),
     ("Position", 0.3),
     ("Damper mass", 0.5),
     ("Damper position", 0.3),

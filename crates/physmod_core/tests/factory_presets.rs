@@ -1,8 +1,9 @@
 //! The Luthier's factory presets: each one's parameter set, written as a
-//! `.luthier` preset file (the app's `presets::PresetFile` JSON, params
-//! only: a preset without `state` loads the Init state, every Key/Vel
-//! slider on its macro, then these params), plus renders and a few
-//! numbers to compare with the real instrument. With a WAV dir it also
+//! `.luthier` preset file (the app's `presets::PresetFile` JSON: the
+//! plugin's whole state, written by its own writer `physmod_core::state`,
+//! with the params beside it), plus renders and a few numbers to compare
+//! with the real instrument. A Key/Vel slider a preset names is detached
+//! from its macro (its own value plays, 0 included). With a WAV dir it also
 //! renders each preset's listening set (`listening_set`).
 //!
 //! `SLIMPHONIC_PRESETS_OUT=<dir> SLIMPHONIC_PRESETS_WAV=<dir> cargo test
@@ -92,6 +93,10 @@ const PRESETS: &[Preset] = &[
             ("Hardness", 100.0),
             ("Hammer mass", 7.0),
             ("Felt", 0.55),
+            // Harder up the keys: the treble's loudness was its board
+            // knock (gone since round 3), its tone sat 4-11 LU under; 0.35
+            // took C8 at v127 over the -6 dBFS knee.
+            ("Hardness key", 0.25),
             ("Strings", 2.0),
             ("Unison detune", 5.5),
             ("Bridge mobility", 0.35),
@@ -130,7 +135,7 @@ const PRESETS: &[Preset] = &[
                   vibrato. Slim Reverb: Hall, decay 1.8 s, pre-delay 20 ms, mix 20 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -4.0),
+            ("Output", -4.8),
             ("Shape", 2.0),
             ("Size", 1.8),
             ("Thickness", 4.5),
@@ -139,6 +144,14 @@ const PRESETS: &[Preset] = &[
             ("Bow force", 0.8),
             ("Bow speed", 0.25),
             ("Bow attack", 40.0),
+            // Velocity bows: a harder note faster (Bow speed's decades),
+            // nearer the bridge and a little lighter for its speed (the
+            // table bow's window top), a soft one slow and over the
+            // fingerboard. v40 to v127 ~10-19 dB apart. (Position vel
+            // -1 sent B2 at v64 up an octave.)
+            ("Bow speed vel", 0.75),
+            ("Position vel", -0.8),
+            ("Bow force vel", -0.2),
             ("Stroke", 1.0),
             ("Termination", 1.0),
             ("Damping", 6.0),
@@ -218,6 +231,11 @@ const PRESETS: &[Preset] = &[
             // Off the quarter point: bowed at 1 / 4 the strings could
             // lock onto their 4th mode (Bram's play test #6/#7).
             ("Bow position", 7.7),
+            // Velocity bows as the Cello's; its D4 stopped sounding at
+            // v127 with Bow speed vel 0.75.
+            ("Bow speed vel", 0.6),
+            ("Position vel", -1.0),
+            ("Bow force vel", -0.2),
             ("Stroke", 1.0),
             ("Termination", 1.0),
             ("Strings", 2.0),
@@ -316,9 +334,64 @@ fn values(p: &Preset) -> Vec<(&'static str, u32, f64)> {
                 p.name,
                 s.name
             );
-            (s.name, s.id, v)
+            // f32-exact: the app holds a param as f32 and applies the
+            // file's params after its state, so the state it saves after a
+            // load is this one, bit for bit.
+            (s.name, s.id, v as f32 as f64)
         })
         .collect()
+}
+
+/// The Key/Vel sliders `p` names: detached, they play their own value.
+fn detached(p: &Preset) -> Vec<u32> {
+    p.set
+        .iter()
+        .map(|(name, _)| preset::param_id(name))
+        .filter(|&id| params::key_vel(id).is_some())
+        .collect()
+}
+
+/// `p`'s whole state, as the plugin saves it.
+fn state(p: &Preset) -> String {
+    let vals = values(p);
+    physmod_core::state::encode(|i| vals[i].2, detached(p))
+}
+
+/// Standard padded base64 (RFC 4648), as the app's preset `state` field.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.len();
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let w = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+        for k in 0..4 {
+            out.push(if k <= n {
+                ABC[(w >> (18 - 6 * k) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// An instrument playing `p` as the app loads it: its params, then its
+/// detached sliders (`activate` attaches every slider).
+fn instrument(p: &Preset) -> Instrument {
+    let mut inst = Instrument::new();
+    for (_, id, v) in values(p) {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, BLOCK);
+    for id in detached(p) {
+        inst.set_key_vel_detached(id, true);
+    }
+    inst
 }
 
 fn preset_json(p: &Preset) -> String {
@@ -337,18 +410,16 @@ fn preset_json(p: &Preset) -> String {
         .map(|(n, _, v)| format!("    \"{}\": {}", esc(n), *v as f32))
         .collect();
     out += &lines.join(",\n");
-    out += "\n  }\n}\n";
+    out += "\n  },\n";
+    let _ = writeln!(out, "  \"state\": \"{}\"", base64(state(p).as_bytes()));
+    out += "}\n";
     out
 }
 
 /// Renders `keys` struck together at v100, held `hold` s, `length` s in all.
 fn render(p: &Preset, keys: &[u8]) -> (Vec<f32>, Vec<f32>) {
-    let mut inst = Instrument::new();
+    let mut inst = instrument(p);
     inst.set_budget_ns_at_48k(1e9);
-    for (_, id, v) in values(p) {
-        inst.set_param_now(id, v);
-    }
-    inst.activate(FS, BLOCK);
     let n = (p.length * FS) as usize;
     let off = (p.hold * FS) as usize;
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
@@ -372,12 +443,8 @@ fn render(p: &Preset, keys: &[u8]) -> (Vec<f32>, Vec<f32>) {
 /// `keys` played one after another `step` s apart at v100, each held
 /// until `p.hold` after the first (a glissando-like run).
 fn render_run(p: &Preset, keys: &[u8], step: f64) -> (Vec<f32>, Vec<f32>) {
-    let mut inst = Instrument::new();
+    let mut inst = instrument(p);
     inst.set_budget_ns_at_48k(1e9);
-    for (_, id, v) in values(p) {
-        inst.set_param_now(id, v);
-    }
-    inst.activate(FS, BLOCK);
     let n = (p.length * FS) as usize;
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
     for (b, (bl, br)) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)).enumerate() {
@@ -725,10 +792,6 @@ fn listening_set(p: &Preset) -> Vec<Take> {
 
 /// Renders `events` (seconds, event) on `p` at the default voice budget.
 fn render_events(p: &Preset, events: &[(f64, Ev)], length: f64) -> (Vec<f32>, Vec<f32>) {
-    let mut inst = Instrument::new();
-    for (_, id, v) in values(p) {
-        inst.set_param_now(id, v);
-    }
-    inst.activate(FS, BLOCK);
+    let mut inst = instrument(p);
     preset::render_events(&mut inst, events, length, BLOCK)
 }

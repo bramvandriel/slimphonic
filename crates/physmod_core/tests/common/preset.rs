@@ -1,6 +1,7 @@
 //! Loads a factory preset (`assets/presets/luthier/*.luthier`) the way
-//! the app does: Init, then every param the file names; and renders
-//! timed MIDI-like events through `Instrument` at a host block size.
+//! the app does: its state (the Key/Vel sliders it detaches), then every
+//! param the file names; and renders timed MIDI-like events through
+//! `Instrument` at a host block size.
 
 #![allow(dead_code)]
 
@@ -9,13 +10,58 @@ use physmod_core::params;
 
 pub const FS: f64 = 48_000.0;
 
-/// The preset's `(id, value)` pairs, read from its file.
-pub fn preset_values(name: &str) -> Vec<(u32, f64)> {
+fn preset_text(name: &str) -> String {
     let path = format!(
         "{}/../../assets/presets/luthier/{name}.luthier",
         env!("CARGO_MANIFEST_DIR")
     );
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// Standard padded base64 (the preset's `state` field).
+pub fn base64_decode(text: &str) -> Vec<u8> {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|&c| c != b'=') {
+        let v = ABC.iter().position(|&a| a == c).expect("base64") as u32;
+        acc = acc << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
+/// The preset's state (decoded JSON text), if it carries one.
+pub fn preset_state(name: &str) -> Option<String> {
+    let text = preset_text(name);
+    let at = text.find("\"state\"")?;
+    let rest = &text[at + 7..];
+    let start = rest.find('"')? + 1;
+    let end = start + rest[start..].find('"')?;
+    Some(String::from_utf8(base64_decode(&rest[start..end])).expect("utf-8 state"))
+}
+
+/// The Key/Vel sliders the preset's state detaches from their macro.
+pub fn preset_detached(name: &str) -> Vec<u32> {
+    let Some(state) = preset_state(name) else {
+        return Vec::new();
+    };
+    let at = state.find("\"detached\":[").expect("detached") + 12;
+    let end = at + state[at..].find(']').unwrap();
+    state[at..end]
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+        .collect()
+}
+
+/// The preset's `(id, value)` pairs, read from its file.
+pub fn preset_values(name: &str) -> Vec<(u32, f64)> {
+    let text = preset_text(name);
     let body = &text[text.find("\"params\"").expect("params")..];
     let mut out = Vec::new();
     for line in body.lines().skip(1) {
@@ -51,6 +97,7 @@ pub fn preset_instrument(preset: &str, changes: &[(&str, f64)], block: usize) ->
     for (id, v) in preset_values(preset) {
         inst.set_param_now(id, v);
     }
+    let detached = preset_detached(preset);
     for &(name, v) in changes {
         inst.set_param_now(param_id(name), v);
     }
@@ -58,8 +105,11 @@ pub fn preset_instrument(preset: &str, changes: &[(&str, f64)], block: usize) ->
     if let Ok(db) = std::env::var("SLIMPHONIC_DIRECT_DB") {
         inst.set_direct_gain_db(db.parse().unwrap());
     }
-    // A Key/Vel slider named here plays its own value (detached;
-    // `activate` starts every slider attached).
+    // The state's detached sliders, and a Key/Vel slider named here, play
+    // their own value (`activate` starts every slider attached).
+    for id in detached {
+        inst.set_key_vel_detached(id, true);
+    }
     for &(name, _) in changes {
         inst.set_key_vel_detached(param_id(name), true);
     }

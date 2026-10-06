@@ -136,7 +136,10 @@ fn the_hammer_knock_follows_the_strike_and_the_mics() {
             assert!(lo - hi < -8.0, "{preset} {key} v{vel}: {:.1}", lo - hi);
             lows.push(lo);
         }
-        assert!(lows[3] - lows[0] > 12.0, "{preset} {key}: {lows:?}");
+        // The knock is the strike's momentum (`instrument::KNOCK_CONTACT_
+        // S`): at the Old Upright's Dynamics 0.5 the strike speeds from
+        // v20 to v127 span 12.3 dB, so it can't grow much more.
+        assert!(lows[3] - lows[0] > 10.0, "{preset} {key}: {lows:?}");
         // It goes through the mics as the note does (from close to far
         // the note falls 2-5 dB with the distance law's make-up, the knock
         // -2 to +2: a far mic hears more of the board) and stays under

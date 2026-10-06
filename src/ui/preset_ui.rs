@@ -1068,6 +1068,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A factory preset is exactly what was designed: loaded over a
+    /// detached slider (which Init alone would have reset), every one of
+    /// them leaves the plugin saving the state the file carries, byte for
+    /// byte, its detached Key/Vel sliders included.
+    #[test]
+    fn a_factory_preset_loads_its_designed_state() {
+        let (_app, handle, track) = luthier();
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: &handle.plugin_id,
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let dir = presets::factory_preset_dir(&handle.plugin_id).expect("factory presets");
+        let files = presets::listed_presets(&handle.plugin_id, &dir);
+        assert!(files.len() >= 6, "{files:?}");
+        let slider = find_control(target.controls, "Protrusion key").unwrap();
+        let mut detaching = 0;
+        for path in files {
+            parameters::apply_user_edit(slider, -0.77);
+            let designed = presets::read_preset(&path, &handle.plugin_id)
+                .unwrap()
+                .decoded_state()
+                .unwrap()
+                .unwrap_or_else(|| panic!("{path:?} carries no state"));
+            assert!(load(&path, &target), "{path:?}");
+            assert!(host.status.take().is_none(), "{path:?}: nothing to report");
+            assert_eq!(
+                host.save_state().unwrap(),
+                designed,
+                "{path:?}: the loaded state is the designed one"
+            );
+            detaching += usize::from(detached(&designed) > 0);
+        }
+        assert!(detaching >= 2, "the bowed presets shape their velocity");
+    }
+
     /// A preset file the user (or a bug) broke: its params still load,
     /// the state starts from Init, and the status bar says why.
     #[test]

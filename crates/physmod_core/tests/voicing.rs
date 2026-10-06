@@ -357,30 +357,85 @@ fn the_harp_is_bright() {
     assert!(pluck(&inst) < 1.0 / hz(96));
 }
 
-/// Step 4, the split bow on Eco: the Resonant Cello's C2-B3, now on the
-/// elasto-plastic bow, speak (`speaking_time`) in a median 60 ms or less
-/// and every one within 500 ms at v45-v127 (the table bow: a median
-/// ~350 ms, up to 770, starting in octave / multiple-slip motion). The
-/// slowest are the body's resonant notes (C#2, E2, G#2), with or without
-/// vibrato and sympathetic strings.
+/// Step 4, the split bow on Eco: the Resonant Cello's C2-B3, on the
+/// elasto-plastic bow, speak (`speaking_time`) at v100 in a median 60 ms
+/// or less and every one within 500 ms (the table bow: a median ~350 ms,
+/// up to 770, starting in octave / multiple-slip motion). The slowest are
+/// the body's resonant notes (C#2, E2, G#2), with or without vibrato and
+/// sympathetic strings. Since round 3 the preset bows a soft note slower
+/// and over the fingerboard and a hard one faster: at v45 and v127 every
+/// note speaks within a second, the median within 300 ms (D2 at v127
+/// never holds within 3 dB of its later level: its vibrato over the body;
+/// periodic, 0.99).
 #[test]
 fn the_eco_cello_bass_speaks_quickly() {
     let mut times = Vec::new();
+    let mut others = Vec::new();
     for key in 36u8..=59 {
         for vel in [45u8, 100, 127] {
             let (_, _, t, _) = bowed("Resonant Cello", 0.0, None, key, vel);
-            assert!(t <= 0.5, "C{key} v{vel}: {:.0} ms", t * 1e3);
-            times.push(t);
+            println!("C{key} v{vel}: {:.0} ms", t * 1e3);
+            if vel == 100 {
+                assert!(t <= 0.5, "C{key} v{vel}: {:.0} ms", t * 1e3);
+                times.push(t);
+            } else {
+                assert!(t.is_nan() || t <= 1.0, "C{key} v{vel}: {:.0} ms", t * 1e3);
+                others.push(t);
+            }
         }
     }
-    times.sort_by(f64::total_cmp);
-    let median = times[times.len() / 2];
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let (median, soft_hard) = (median(&mut times), median(&mut others));
     println!(
-        "Eco cello bass: median {:.0} ms, worst {:.0} ms",
+        "Eco cello bass at v100: median {:.0} ms, worst {:.0} ms; v45 and v127 median {:.0} ms",
         median * 1e3,
-        times[times.len() - 1] * 1e3
+        times[times.len() - 1] * 1e3,
+        soft_hard * 1e3
     );
     assert!(median <= 0.06, "median {:.0} ms", median * 1e3);
+    assert!(
+        soft_hard <= 0.3,
+        "v45/v127 median {:.0} ms",
+        soft_hard * 1e3
+    );
+}
+
+/// Round 3: the bowed presets play soft and loud. Their state bows a
+/// harder note faster and nearer the bridge (the Key/Vel sliders,
+/// `Bow speed`'s 1.5 decades), so from v45 to v127 a held note's loudness
+/// (0.3-1.0 s) rises at least 8 dB on every key measured, by a median of
+/// at least 12 (a real cello's pp to ff spans ~25 dB; before, 0-5), and
+/// stays a tone at both ends (periodicity >= 0.9). Not the lowest fourth
+/// of either (the Cello's C2-F#2, 8-11 dB; the Violin's G3-A#3, 6-7): the
+/// stroke there can't slow further without leaving the elasto-plastic
+/// bow's Helmholtz motion (slow, aperiodic speech).
+#[test]
+fn the_bowed_presets_play_soft_and_loud() {
+    for (preset, keys) in [
+        ("Resonant Cello", (43u8..=83).step_by(4)),
+        ("Three-String Violin", (59u8..=95).step_by(4)),
+    ] {
+        let mut spans = Vec::new();
+        for key in keys {
+            let mut loud = [0.0; 2];
+            for (i, vel) in [45u8, 127].into_iter().enumerate() {
+                let (_, _, _, ac) = bowed(preset, 0.0, None, key, vel);
+                assert!(ac >= 0.9, "{preset} {key} v{vel}: periodicity {ac:.2}");
+                let x = note(preset, &[], key, vel, 1.2, 1.05);
+                loud[i] = common::loudness(&x[(0.3 * FS) as usize..FS as usize]);
+            }
+            let span = loud[1] - loud[0];
+            assert!(span >= 8.0, "{preset} {key}: {span:.1} dB");
+            spans.push(span);
+        }
+        spans.sort_by(f64::total_cmp);
+        let median = spans[spans.len() / 2];
+        println!("{preset}: v45 to v127 {spans:.1?} dB, median {median:.1}");
+        assert!(median >= 12.0, "{preset}: median {median:.1} dB");
+    }
 }
 
 /// Step 4, in tune: the elasto-plastic bow's Resonant Cello bass on Eco
@@ -408,7 +463,8 @@ fn the_elasto_plastic_cello_bass_plays_in_tune() {
 /// period >= 0.9 over 0.6-1.0 s) on the table bow from E4 up: the
 /// Resonant Cello E4-C6 and the Three-String Violin C5-C7, v45-v127. The
 /// elasto-plastic bow fell to 0.38 on the Cello's E4 at v100, and from
-/// G4 at v127 / A#4 at v100 to -63 dB of noise.
+/// G4 at v127 / A#4 at v100 to -63 dB of noise (the level floor is under
+/// the soft notes' -55 dB since the presets bow them softer, round 3).
 #[test]
 fn the_high_bowed_treble_stays_periodic() {
     for (preset, keys) in [
@@ -419,26 +475,29 @@ fn the_high_bowed_treble_stays_periodic() {
             for vel in [45u8, 100, 127] {
                 let (level, _, _, ac) = bowed(preset, 1.0, None, key, vel);
                 assert!(ac >= 0.9, "{preset} {key} v{vel}: {ac:.2}");
-                assert!(level > -55.0, "{preset} {key} v{vel}: {level:.1} dB");
+                assert!(level > -65.0, "{preset} {key} v{vel}: {level:.1} dB");
             }
         }
     }
 }
 
-/// Step 4, the split's seam: around each tier's split (Eco F#3-F4, High
-/// A#3-A4) the two bows played over the same keys are within 2 dB in
-/// level (power mean over v45/v100/v127) on both bowed presets, and the
+/// Step 4, the split's seam: around the split (A#3-A4, both tiers since
+/// round 3) the two bows played over the same keys are within 2 dB in
+/// level (power mean over v45/v100) on both bowed presets, and the
 /// Resonant Cello's centroids within a factor 1.43 (measured: levels
 /// 0.2-0.8 dB apart; the Cello 1154 vs 1436 Hz on Eco, 1428 vs 1965 on
 /// High; the Violin's elasto-plastic bow is darker, 972 vs 1626 Hz).
 #[test]
 fn the_split_bow_matches_across_its_split() {
-    for (q, keys) in [(0.0, 54u8..=65), (1.0, 58u8..=69)] {
+    for (q, keys) in [(0.0, 58u8..=69), (1.0, 58u8..=69)] {
         for preset in ["Resonant Cello", "Three-String Violin"] {
             let mean = |split: (f64, f64)| {
                 let (mut p, mut c, mut n) = (0.0, 0.0, 0.0);
                 for key in keys.clone() {
-                    for vel in [45u8, 100, 127] {
+                    // Not v127: its stroke, as the presets shape it, is one
+                    // the table bow under E4 can't play (why the split sits
+                    // at E4).
+                    for vel in [45u8, 100] {
                         let (l, cen, _, _) = bowed(preset, q, Some(split), key, vel);
                         p += 10f64.powf(l / 10.0);
                         c += cen.ln();

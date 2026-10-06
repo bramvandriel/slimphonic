@@ -565,12 +565,11 @@ fn note_match(ev: &ClapEventNote) -> Option<NoteMatch> {
 // existed still loads (missing ones take their defaults); unknown ids
 // are ignored.
 
-const STATE_FORMAT: &str = "slim-luthier";
-const STATE_VERSION: u32 = 3;
 /// Longest state blob `state_load` reads.
 const MAX_STATE_BYTES: usize = 1 << 16;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+/// What `physmod_core::state::encode` writes, as `state_load` reads it.
+#[derive(serde::Deserialize)]
 struct StateData {
     format: String,
     version: u32,
@@ -581,21 +580,13 @@ struct StateData {
     detached: Vec<u32>,
 }
 
+/// The state, through the one writer the factory presets use too.
 fn state_json(shared: &Shared) -> String {
-    let state = StateData {
-        format: STATE_FORMAT.to_string(),
-        version: STATE_VERSION,
-        params: PARAMS
-            .iter()
-            .enumerate()
-            .map(|(i, spec)| (spec.id, shared.values[i].get()))
-            .collect(),
-        detached: (params::KEY_VEL..params::KEY_VEL + KEY_VEL_COUNT as u32)
-            .filter(|&id| shared.is_detached(id))
-            .collect(),
-    };
-    // A map of numbers cannot fail to serialise.
-    serde_json::to_string(&state).unwrap_or_default()
+    physmod_core::state::encode(
+        |i| shared.values[i].get(),
+        (params::KEY_VEL..params::KEY_VEL + KEY_VEL_COUNT as u32)
+            .filter(|&id| shared.is_detached(id)),
+    )
 }
 
 /// Parses `state_json`'s format: `None` for anything else (another
@@ -603,7 +594,8 @@ fn state_json(shared: &Shared) -> String {
 /// clamped by the caller.
 fn parse_state(bytes: &[u8]) -> Option<StateData> {
     let state: StateData = serde_json::from_slice(bytes).ok()?;
-    (state.format == STATE_FORMAT && state.version == STATE_VERSION).then_some(state)
+    (state.format == physmod_core::state::FORMAT && state.version == physmod_core::state::VERSION)
+        .then_some(state)
 }
 
 unsafe fn stream_read_to_end(stream: *const ClapIStream) -> Option<Vec<u8>> {
@@ -1103,6 +1095,52 @@ mod tests {
             (false, share(0.2)),
             "reattached"
         );
+    }
+
+    /// Every factory preset (`assets/presets/luthier`) carries the state
+    /// this plugin saves: it loads, saves back byte for byte (the
+    /// generator writes it with the plugin's own writer,
+    /// `physmod_core::state`), and its params beside it are those values.
+    #[test]
+    fn factory_presets_carry_the_state_the_plugin_saves() {
+        fn base64(text: &str) -> Vec<u8> {
+            const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+            for c in text.bytes().filter(|&c| c != b'=') {
+                acc = acc << 6 | ABC.iter().position(|&a| a == c).expect("base64") as u32;
+                bits += 6;
+                if bits >= 8 {
+                    bits -= 8;
+                    out.push((acc >> bits) as u8);
+                }
+            }
+            out
+        }
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/presets/luthier");
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir).expect("factory presets") {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "luthier") {
+                continue;
+            }
+            let file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let state = base64(file["state"].as_str().expect("a state"));
+            let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+            assert!(plugin.load(&state), "{path:?}");
+            assert_eq!(plugin.save().unwrap(), state, "{path:?}");
+            for (name, value) in file["params"].as_object().unwrap() {
+                let spec = PARAMS.iter().find(|s| s.name == name).unwrap();
+                let got = plugin.get_value(spec.id).unwrap();
+                assert_eq!(
+                    got as f32,
+                    value.as_f64().unwrap() as f32,
+                    "{path:?} {name}"
+                );
+            }
+            count += 1;
+        }
+        assert!(count >= 6);
     }
 
     #[test]
