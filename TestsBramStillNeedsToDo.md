@@ -223,6 +223,15 @@ WAVs `target/live/build/5-bow-attack/` (10 / 150 / 600 ms, Eco and High).
   notes: a smooth swell into the tone, no scratch or wobble, Eco and High;
   10 ms bites as before.
 
+### Open items: power saver (master, 2026-10-06)
+WAVs `target/live/build/6-power-saver/`.
+- [ ] On power-saver, Concert Grand (Eco and High): big pedalled chords,
+  then another over them: every note keeps sounding, nothing cut, no
+  click; any colour change as notes drop their extra strings is hard to
+  hear.
+- [ ] The Grand's lowest octave and a half now plays 1-2 strings a note
+  (like a real grand): does the bass sound thinner?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
