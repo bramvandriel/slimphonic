@@ -232,6 +232,21 @@ WAVs `target/live/build/6-power-saver/`.
 - [ ] The Grand's lowest octave and a half now plays 1-2 strings a note
   (like a real grand): does the bass sound thinner?
 
+### Presets re-voiced (master, 2026-10-06)
+A/B WAVs: `target/live/presets-v1/` (old) vs `target/live/presets-v2/` (new).
+- [ ] Concert Grand: C3-C5 soft/medium/hard, a touch more attack, nothing
+  glassy at the top.
+- [ ] Old Upright: more bite in the middle and top, still a soft old piano,
+  rings a bit longer, no single note in C3-C6 jumping out.
+- [ ] Resonant Cello: slow legato and a fast scale: notes swell in briefly
+  rather than scrape, the fast scale still articulate (Attack 20-40 ms).
+- [ ] Tango 12-string: strummed Am and E7, a longer warmer tail, not muddy;
+  hard single notes around E4 clean.
+- [ ] Concert Harp: glissandi and rolled chords clearly brighter, the top
+  octave hard rings (not clicky/wiry). Is 6 cm a step toward guitar? (7-8
+  cm darker.)
+- [ ] Three-String Violin unchanged (a hot band C5-E5, top ~5 dB low).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
