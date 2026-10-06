@@ -1072,3 +1072,136 @@ fn diag_voicing() {
         _ => println!("no step {step}"),
     }
 }
+
+/// One factory preset across its range, for re-voicing it:
+/// `SLIMPHONIC_PRESET=<name>` (`SLIMPHONIC_SET` on top). Per key and
+/// velocity the centroid at 0.1 s and over the sustain (0.6-1.0 s), the
+/// first 0.4 s's loudness and the peak; at v100 the fundamental's level at
+/// 1 s re 0.2 s and its T60 (struck and plucked) or the speaking time,
+/// periodicity and harmonic share (bowed); then the chord's RMS as the
+/// generator measures it, a v127 chord's peak and how much the soft
+/// ceiling changed it, and a pedalled 10-note chord at the default budget
+/// (notes held, stolen, cut).
+#[test]
+#[ignore]
+fn diag_survey() {
+    let Ok(preset) = std::env::var("SLIMPHONIC_PRESET") else {
+        return;
+    };
+    let preset = preset.as_str();
+    let (keys, hold, len): (&[u8], f64, f64) = match preset {
+        "Concert Grand" => (&[28, 36, 48, 60, 72, 84, 96], 3.0, 5.0),
+        "Old Upright" => (&[28, 36, 48, 60, 72, 84, 96], 2.5, 4.0),
+        "Resonant Cello" => (&[36, 43, 50, 57, 64, 69, 76], 2.0, 3.0),
+        "Three-String Violin" => (&[55, 62, 69, 76, 81, 88, 96], 2.0, 3.0),
+        "Tango 12-string" => (&[40, 45, 52, 59, 64, 71, 76, 84], 2.0, 3.0),
+        _ => (&[36, 48, 60, 72, 84, 91, 96], 3.0, 4.0),
+    };
+    let bowed_preset = preset.contains("Cello") || preset.contains("Violin");
+    let set = env_set();
+    println!("{preset} {set:?}");
+    // How even the register is: every key over the range at v100, the
+    // first second's loudness (body modes favour some keys).
+    let (lo, hi) = (keys[0], keys[keys.len() - 1]);
+    let (levels, centroids): (Vec<f64>, Vec<f64>) = (lo..=hi)
+        .map(|k| {
+            let x = note(preset, &[], k, 100, 1.0, 1.0);
+            (common::loudness(&x), centroid_at(&x, 0.1) / hz(k))
+        })
+        .unzip();
+    // The attack's brightness over the range: the centroid at 0.1 s in
+    // partials (a geometric mean over the keys).
+    let partials = (centroids.iter().map(|c| c.ln()).sum::<f64>() / centroids.len() as f64).exp();
+    println!("keys {lo}-{hi} at v100: centroid at 0.1 s {partials:.2} x f0 (geometric mean)");
+    let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+    let sd = (levels.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / levels.len() as f64).sqrt();
+    let (min, max) = levels
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &l| (a.min(l), b.max(l)));
+    println!(
+        "keys {lo}-{hi} at v100: mean {mean:.1} LU, sd {sd:.1}, range {:.1} dB: {}",
+        max - min,
+        levels
+            .iter()
+            .map(|l| format!("{:.0}", l - mean))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    for &key in keys {
+        let f0 = hz(key);
+        let mut line = format!("k{key:2}:");
+        for vel in [40u8, 100, 127] {
+            let x = note(preset, &[], key, vel, 3.0, 3.0);
+            let sus = (6..=9)
+                .map(|i| centroid_at(&x, 0.1 * i as f64))
+                .sum::<f64>()
+                / 4.0;
+            line += &format!(
+                " v{vel} {:4.0}/{:4.0} Hz {:5.1} LU pk {:.2} |",
+                centroid_at(&x, 0.1),
+                sus,
+                common::loudness(&x[..(0.4 * FS) as usize]),
+                peak(&x)
+            );
+            if vel == 100 {
+                if bowed_preset {
+                    line += &format!(
+                        " speak {:3.0} ms ac {:.2} harm {:5.1} dB |",
+                        speaking_time(&x) * 1e3,
+                        periodicity(&x, f0),
+                        harmonic_share_db(&x, (0.6 * FS) as usize, f0)
+                    );
+                } else {
+                    // The whole note's level at 1 and 2.5 s re 0.2 s (no
+                    // unison beat nulls it as it can one partial), and the
+                    // first 5 ms (the strike's knock) re the next 15.
+                    let at = |t: f64| db(rms(&x[(t * FS) as usize..((t + 0.1) * FS) as usize]));
+                    let ms = |a: f64, b: f64| db(rms(&x[(a * FS) as usize..(b * FS) as usize]));
+                    line += &format!(
+                        " f0 1 s {:+4.0} dB T60 {:4.1} s, all 1 s {:+4.0} 2.5 s {:+4.0} dB, \
+                         knock {:+3.0} dB |",
+                        f0_drop_db(&x, f0, 1.0),
+                        t60_of(&x, f0, 0.3),
+                        at(1.0) - at(0.2),
+                        at(2.5) - at(0.2),
+                        ms(0.0, 0.005) - ms(0.005, 0.02)
+                    );
+                }
+            }
+        }
+        println!("{line}");
+    }
+    println!("chord {:.1} dBFS", chord_rms_db(preset, hold, len));
+    let chord = strike(&[48, 52, 55, 60], 127, 0.0, 2.0);
+    let mut hot = preset_instrument(preset, &set, 512);
+    let (hl, hr) = render_events(&mut hot, &chord, 2.0, 512);
+    let output = hot.param(param_id("Output"));
+    let cold_output = (output - 9.0).max(-24.0);
+    let mut cold_set = set.clone();
+    cold_set.push(("Output", cold_output));
+    let mut cold = preset_instrument(preset, &cold_set, 512);
+    let (cl, cr) = render_events(&mut cold, &chord, 2.0, 512);
+    let g = 10f32.powf((output - cold_output) as f32 / 20.0);
+    let (h, c) = (mono(&hl, &hr), mono(&cl, &cr));
+    let diff: Vec<f32> = h.iter().zip(&c).map(|(a, b)| a - g * b).collect();
+    println!(
+        "v127 chord: peak {:.2}, ceiling share {:.1} dB",
+        peak(&h),
+        db(rms(&diff)) - db(rms(&h))
+    );
+    let ten: [u8; 10] = [36, 43, 48, 52, 55, 60, 64, 67, 72, 76];
+    let mut inst = preset_instrument(preset, &set, 256);
+    let mut ev = vec![(0.0, Ev::Pedal(true))];
+    ev.extend(strike(&ten, 89, 0.01, 0.5));
+    render_events(&mut inst, &ev, 2.0, 256);
+    let held = ten
+        .iter()
+        .filter(|&&k| inst.held_pitch_ratio(k).is_some())
+        .count();
+    let r = inst.readouts();
+    println!(
+        "pedalled 10-note chord at 2 s: {held} held, {} voices, {} stolen, {} cut, {} rungs; \
+         used {:.0} of {:.0} ns",
+        r.voices, r.overload_steals, r.hard_cuts, r.degrades, r.budget_used_ns, r.budget_ns
+    );
+}

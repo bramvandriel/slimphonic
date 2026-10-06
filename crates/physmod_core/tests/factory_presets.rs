@@ -2,10 +2,14 @@
 //! `.luthier` preset file (the app's `presets::PresetFile` JSON, params
 //! only: a preset without `state` loads the Init state, every Key/Vel
 //! slider on its macro, then these params), plus renders and a few
-//! numbers to compare with the real instrument.
+//! numbers to compare with the real instrument. With a WAV dir it also
+//! renders each preset's listening set (`listening_set`).
 //!
 //! `SLIMPHONIC_PRESETS_OUT=<dir> SLIMPHONIC_PRESETS_WAV=<dir> cargo test
 //! --release --test factory_presets -- --ignored --nocapture`
+
+#[path = "common/preset.rs"]
+mod preset;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -13,6 +17,7 @@ use std::fmt::Write as _;
 use physmod_core::analysis::{band_envelope_db, fit_t60};
 use physmod_core::instrument::Instrument;
 use physmod_core::params;
+use preset::Ev;
 
 const FS: f64 = 48_000.0;
 const BLOCK: usize = 256;
@@ -549,5 +554,172 @@ fn write_factory_presets() {
                 write_wav(&format!("{dir}/{slug}_run.wav"), &l, &r);
             }
         }
+        if let Some(dir) = &wav_dir {
+            for (label, events, length) in listening_set(p) {
+                let (l, r) = render_events(p, &events, length);
+                let peak = l.iter().chain(&r).fold(0.0f32, |m, v| m.max(v.abs()));
+                let rms_db = 20.0 * physmod_core::analysis::rms(&l).log10();
+                println!(
+                    "{:<20} {label:<14} peak {peak:.2} rms {rms_db:5.1} dBFS",
+                    p.name
+                );
+                write_wav(&format!("{dir}/{slug}_{label}.wav"), &l, &r);
+            }
+        }
     }
+}
+
+/// One render of a listening set: label, events (s, event), length (s).
+type Take = (String, Vec<(f64, Ev)>, f64);
+
+/// Events for one preset's listening set: a low, a middle and a high note
+/// and a chord at v100, and a phrase as the instrument is played (the
+/// pianos a pedalled passage, the bowed ones a slow and a fast phrase, the
+/// harp a glissando and a rolled chord, the 12-string a tango strum and
+/// tune).
+fn listening_set(p: &Preset) -> Vec<Take> {
+    let single = |key: u8| vec![(0.0, Ev::On(key, 100)), (p.hold, Ev::Off(key))];
+    let (low, mid, high): (u8, u8, u8) = match p.name {
+        "Resonant Cello" => (36, 55, 69),
+        "Three-String Violin" => (55, 69, 88),
+        "Tango 12-string" => (40, 52, 76),
+        _ => (36, 60, 84),
+    };
+    let name = |k: u8| {
+        const N: [&str; 12] = [
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+        ];
+        format!("{}{}", N[k as usize % 12], k / 12 - 1)
+    };
+    let mut set = vec![
+        (format!("low_{}", name(low)), single(low), p.length),
+        (format!("mid_{}", name(mid)), single(mid), p.length),
+        (format!("high_{}", name(high)), single(high), p.length),
+    ];
+    let chord: &[u8] = match p.name {
+        "Resonant Cello" => &[36, 43, 52, 60],
+        "Three-String Violin" => &[55, 62, 71, 79],
+        "Tango 12-string" => &[45, 52, 57, 60, 64],
+        _ => &[48, 55, 60, 64],
+    };
+    let mut ev: Vec<(f64, Ev)> = chord.iter().map(|&k| (0.0, Ev::On(k, 100))).collect();
+    ev.extend(chord.iter().map(|&k| (p.hold, Ev::Off(k))));
+    set.push(("chord".into(), ev, p.length));
+    // (start s, key, velocity, length s)
+    let notes = |list: &[(f64, u8, u8, f64)]| -> Vec<(f64, Ev)> {
+        let mut ev = Vec::new();
+        for &(t, k, v, d) in list {
+            ev.push((t, Ev::On(k, v)));
+            ev.push((t + d, Ev::Off(k)));
+        }
+        ev
+    };
+    match p.name {
+        "Concert Grand" | "Old Upright" => {
+            // Three bars at 90 bpm, the pedal changed on each new harmony,
+            // and a held final chord.
+            let b = 60.0 / 90.0;
+            let mut list = Vec::new();
+            for (bar, (lh, rh, tune)) in [
+                (36u8, [64u8, 67, 72], [76u8, 74, 72, 67]),
+                (41, [69, 72, 77], [81, 79, 77, 76]),
+                (43, [71, 74, 79], [74, 71, 74, 79]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let t0 = bar as f64 * 4.0 * b;
+                list.push((t0, lh, 85, b));
+                list.push((t0, lh + 12, 80, b));
+                for k in rh {
+                    list.push((t0, k, 70, 2.0 * b));
+                }
+                for (i, k) in tune.into_iter().enumerate() {
+                    list.push((t0 + i as f64 * b, k + 12, 88 - 6 * i as u8, 0.9 * b));
+                }
+            }
+            let end = 12.0 * b;
+            for k in [36u8, 48, 55, 60, 64, 72] {
+                list.push((end, k, 95, 3.5));
+            }
+            let mut ev = notes(&list);
+            ev.push((0.0, Ev::Pedal(true)));
+            for bar in 1..=3 {
+                let t = bar as f64 * 4.0 * b;
+                ev.push((t - 0.06, Ev::Pedal(false)));
+                ev.push((t + 0.05, Ev::Pedal(true)));
+            }
+            ev.push((end + 4.0, Ev::Pedal(false)));
+            set.push(("pedalled".into(), ev, end + 6.0));
+        }
+        "Resonant Cello" | "Three-String Violin" => {
+            let up = if p.name == "Resonant Cello" { 0 } else { 19 };
+            let slow: Vec<_> = [48u8, 52, 55, 60, 59, 55, 57, 48]
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| (i as f64 * 1.2, k + up, 90, 1.15))
+                .collect();
+            set.push(("slow".into(), notes(&slow), slow.len() as f64 * 1.2 + 1.5));
+            let scale = [
+                48u8, 50, 52, 53, 55, 57, 59, 60, 62, 60, 59, 57, 55, 53, 52, 50, 48,
+            ];
+            let fast: Vec<_> = scale
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| (i as f64 * 0.18, k + up, 100, 0.17))
+                .collect();
+            set.push(("fast".into(), notes(&fast), fast.len() as f64 * 0.18 + 1.5));
+        }
+        "Concert Harp" => {
+            // C major, C3 to C6 in 40 ms steps, then a rolled chord.
+            let diatonic = [0u8, 2, 4, 5, 7, 9, 11];
+            let mut list = Vec::new();
+            for i in 0..22 {
+                let k = 48 + 12 * (i / 7) as u8 + diatonic[i % 7];
+                list.push((i as f64 * 0.04, k, 90, 2.5));
+            }
+            for (i, k) in [36u8, 43, 48, 55, 60, 64, 67, 72].into_iter().enumerate() {
+                list.push((3.0 + i as f64 * 0.035, k, 95, 3.0));
+            }
+            set.push(("glissando".into(), notes(&list), 7.5));
+        }
+        "Tango 12-string" => {
+            // A minor and E7 strummed in a tango rhythm, a tune, a last chord.
+            let strum = |t: f64, keys: &[u8], v: u8, d: f64, list: &mut Vec<_>| {
+                for (i, &k) in keys.iter().enumerate() {
+                    list.push((t + i as f64 * 0.012, k, v, d));
+                }
+            };
+            let (am, e7): (&[u8], &[u8]) = (&[45, 52, 57, 60, 64], &[40, 47, 50, 56, 59, 64]);
+            let mut list = Vec::new();
+            for (bar, chord) in [am, e7].into_iter().enumerate() {
+                let t0 = bar as f64 * 2.0;
+                for (dt, v, d) in [
+                    (0.0, 100, 0.7),
+                    (0.75, 80, 0.2),
+                    (1.0, 90, 0.45),
+                    (1.5, 90, 0.45),
+                ] {
+                    strum(t0 + dt, chord, v, d, &mut list);
+                }
+            }
+            for (i, k) in [69u8, 72, 76, 74, 72, 71, 69].into_iter().enumerate() {
+                list.push((4.0 + i as f64 * 0.25, k, 95, 0.24));
+            }
+            strum(6.0, am, 105, 2.0, &mut list);
+            set.push(("phrase".into(), notes(&list), 9.0));
+        }
+        _ => {}
+    }
+    set
+}
+
+/// Renders `events` (seconds, event) on `p` at the default voice budget.
+fn render_events(p: &Preset, events: &[(f64, Ev)], length: f64) -> (Vec<f32>, Vec<f32>) {
+    let mut inst = Instrument::new();
+    for (_, id, v) in values(p) {
+        inst.set_param_now(id, v);
+    }
+    inst.activate(FS, BLOCK);
+    preset::render_events(&mut inst, events, length, BLOCK)
 }
