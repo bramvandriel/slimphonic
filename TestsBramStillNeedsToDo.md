@@ -192,6 +192,14 @@ WAVs `target/live/build/1-brightness/` (before/after, v40/v100/v127).
 - [ ] Old Upright: less boom, more speech in the middle; as loud as the
   Grand.
 
+### Open items: piano sustain and Unison detune (master, 2026-10-06)
+WAVs `target/live/build/2-sustain/`.
+- [ ] Concert Grand, hold C4 and E1 with the pedal: a quick first drop,
+  then a long singing tail; the bass rings much longer.
+- [ ] Unison detune (String pane, Workshop on) 0 -> 3 ct on a held chord:
+  dry/pure to chorused. Is 1.5 right for the Grand, 1.2 for the Init?
+  (Old Upright uses 5.5.) Should the knob be visible without Workshop?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
