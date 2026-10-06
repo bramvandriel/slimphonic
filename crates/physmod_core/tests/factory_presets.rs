@@ -164,8 +164,9 @@ const PRESETS: &[Preset] = &[
                   bright, velocity and key follow up. Slim Reverb: Room, decay 1.2 s, \
                   pre-delay 12 ms, mix 15 %.",
         set: &[
-            // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -5.0),
+            // Chord RMS -25.7 dBFS, a little over the others' -27 (a bright
+            // pick may sit forward); its v127 notes stay under the knee.
+            ("Output", -9.0),
             ("Shape", 1.0),
             ("Size", 0.5),
             ("Thickness", 2.6),
@@ -182,7 +183,7 @@ const PRESETS: &[Preset] = &[
             // hot pick slapped it on every note from v90 up, which Bram
             // heard as "broken" at full velocity (tests/bughunt.rs).
             ("Buzz gap", 2.0),
-            ("Damping", 3.0),
+            ("Damping", 6.0),
             ("Brightness", 0.95),
             ("Dynamics", 0.8),
             ("Key follow", 0.6),
