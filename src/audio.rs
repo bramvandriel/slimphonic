@@ -472,12 +472,7 @@ impl AudioEngine {
     }
 
     pub fn add_track(&self, id: u64) -> Arc<TrackHandle> {
-        let handle = TrackHandle::new(id);
-        // A new track has nothing to reset from an earlier Stop.
-        handle.reset_applied.store(
-            self.shared.reset_generation.load(Ordering::Acquire),
-            Ordering::Relaxed,
-        );
+        let handle = self.new_track_handle(id);
         let mut tracks = self.shared.published_tracks();
         tracks.push(handle.clone());
         self.shared.publish_tracks(tracks);

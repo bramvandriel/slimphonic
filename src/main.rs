@@ -9,6 +9,7 @@ mod automation_override;
 mod app_automation;
 mod app_clip_preview;
 mod app_clips;
+mod app_grouping;
 mod app_inputs;
 mod app_midi;
 mod app_midi_sync;
@@ -605,6 +606,11 @@ enum TrackKind {
     /// in intent.
     Recording,
     Automation,
+    /// A Bus with membership (plan `20261007-GroupingUngrouping` 1.6): it
+    /// sums what is routed into it like a Bus and also holds its grouped
+    /// tracks as children, directly below it. Every Bus behaviour reaches
+    /// it through `is_bus_like`, never a second copy.
+    Group,
 }
 
 impl TrackKind {
@@ -616,6 +622,7 @@ impl TrackKind {
             TrackKind::Sample => "sample",
             TrackKind::Recording => "recording",
             TrackKind::Automation => "automation",
+            TrackKind::Group => "group",
         }
     }
     /// Inverse of `as_project_str`; unknown tags fall back to `Instrument`.
@@ -625,6 +632,7 @@ impl TrackKind {
             "sample" => TrackKind::Sample,
             "recording" => TrackKind::Recording,
             "automation" => TrackKind::Automation,
+            "group" => TrackKind::Group,
             _ => TrackKind::Instrument,
         }
     }
@@ -641,14 +649,23 @@ impl TrackKind {
         matches!(self, TrackKind::Sample | TrackKind::Recording)
     }
 
+    /// Whether this kind only sums what is routed into it: no instrument,
+    /// no lane or clips, its own effect chain, output and routing
+    /// endpoint, and the reroute/break question when deleted while fed.
+    /// True for a Bus and a Group: every Bus behaviour is written against
+    /// this, so a Group gets it too.
+    pub(crate) fn is_bus_like(self) -> bool {
+        matches!(self, TrackKind::Bus | TrackKind::Group)
+    }
+
     /// Whether a track of this kind can hold a `child` track (plan
-    /// `20261007-GroupingUngrouping`, 1.2): Instrument, Samples and Bus
-    /// tracks hold Automation tracks only; Recording and Automation tracks
-    /// hold nothing. (A Group will hold every kind but Group: one arm.)
-    /// Nothing accepts a kind that must stay at the top level, which is
-    /// how such a kind stays at depth 0.
+    /// `20261007-GroupingUngrouping`, 1.2): a Group holds every kind but
+    /// Group; Instrument, Samples and Bus tracks hold Automation tracks
+    /// only; Recording and Automation tracks hold nothing. Nothing accepts
+    /// a Group, which is how a Group stays at depth 0.
     pub(crate) fn accepts_child(self, child: TrackKind) -> bool {
         match self {
+            TrackKind::Group => child != TrackKind::Group,
             TrackKind::Instrument | TrackKind::Sample | TrackKind::Bus => {
                 child == TrackKind::Automation
             }
@@ -1087,9 +1104,9 @@ struct SlimphonicApp {
     /// output, waiting on the feedback warning's Connect/Cancel
     /// (`app_inputs::draw_feedback_confirm`).
     pending_feedback_confirm: Option<app_inputs::PendingFeedbackConfirm>,
-    /// A Delete waiting on the Bus dialog's Reroute/Break/Cancel
-    /// (`app_routing::draw_bus_delete_confirm`).
-    pending_bus_delete: Option<app_routing::PendingBusDelete>,
+    /// A Delete waiting on the Bus or Group dialog
+    /// (`app_routing::draw_delete_confirm`).
+    pending_delete: Option<app_routing::PendingDelete>,
     /// One entry per track currently recording a take -- see
     /// `app_inputs::update_recording`/`take_writer.rs`.
     active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
@@ -1337,7 +1354,7 @@ impl SlimphonicApp {
             input_sources: Vec::new(),
             input_sources_rx: None,
             pending_feedback_confirm: None,
-            pending_bus_delete: None,
+            pending_delete: None,
             active_takes: std::collections::HashMap::new(),
             recording_saw_playing: false,
             record_offsets_us: settings::load_input_record_offsets(),
@@ -1704,6 +1721,7 @@ impl eframe::App for SlimphonicApp {
             }
         }
         self.handle_rename_shortcut(ctx);
+        self.handle_group_shortcuts(ctx);
 
         // Computer keyboard as a scale-locked MIDI keyboard
         // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets
@@ -1870,6 +1888,8 @@ impl eframe::App for SlimphonicApp {
         // Push per-track state into the audio-shared handles once per frame.
         let beats_per_bar = self.time_sig_num.max(1) as f32;
         self.sync_routes_to_engine();
+        // A Group's Mute or Solo reaches its members the same frame.
+        self.recompute_daw_mutes();
         // Read ahead of the `iter_mut` loop.
         let sample_library = &self.sample_library;
         let playhead_beats = self.playhead_beats;

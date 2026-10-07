@@ -6,6 +6,7 @@
 use eframe::egui;
 
 mod actions;
+mod reorder;
 mod row;
 
 use super::audio_input_ui::{self, InputDialogAction};
@@ -133,7 +134,7 @@ pub(crate) fn row_drop_target(
     on_lane: bool,
 ) -> Option<RowDropTarget> {
     let automation = track_kind == crate::TrackKind::Automation;
-    let bus = track_kind == crate::TrackKind::Bus;
+    let bus = track_kind.is_bus_like();
     if let Some(accepted) = track_accepts_clip(track_kind, payload) {
         return (on_lane && !bus && accepted).then_some(RowDropTarget::Lane);
     }
@@ -650,6 +651,8 @@ fn classify_press<T: PlacedClip>(
 /// What `instrument_picker_ui` handed back.
 enum PickedInstrument {
     Bus,
+    /// An empty Group track (the usual way is grouping a selection).
+    Group,
     Sample,
     Recording,
     Automation,
@@ -983,7 +986,8 @@ fn selection_line(target_count: usize) -> Option<(String, String)> {
     (target_count > 1).then(|| {
         (
             format!("{target_count} tracks selected"),
-            "Change color, Rename and Delete act on every selected track.".to_string(),
+            "Change color, Rename, Delete, Group and Ungroup act on every selected track."
+                .to_string(),
         )
     })
 }
@@ -992,6 +996,7 @@ fn selection_line(target_count: usize) -> Option<(String, String)> {
 /// (`info_lines`, asked only while the menu is open: `selection_line`, a
 /// voices line) and a separator, then "Change color", Rename and Delete,
 /// plus whatever `extra` adds (drawing its own leading separator).
+#[allow(clippy::too_many_arguments)]
 fn draw_track_context_menu(
     response: &egui::Response,
     info_lines: impl FnOnce() -> Vec<(String, String)>,
@@ -999,6 +1004,8 @@ fn draw_track_context_menu(
     on_color: impl FnOnce(ColorPick),
     on_rename: impl FnOnce(),
     on_remove: impl FnOnce(),
+    grouping: crate::app_grouping::GroupMenu,
+    on_group: impl FnOnce(crate::app_grouping::GroupAction),
     extra: impl FnOnce(&mut egui::Ui),
 ) {
     response.context_menu(|ui| {
@@ -1022,8 +1029,67 @@ fn draw_track_context_menu(
             on_remove();
             ui.close_menu();
         }
+        if let Some(action) = group_menu_entries(ui, grouping) {
+            on_group(action);
+            ui.close_menu();
+        }
         extra(ui);
     });
+}
+
+/// A track menu's Group / Ungroup entries (plan 1.6, 1.7): Group when
+/// every target can be grouped; the two Ungroup choices on a grouped
+/// track; Ungroup on a Group dissolves it. Returns the one clicked.
+fn group_menu_entries(
+    ui: &mut egui::Ui,
+    menu: crate::app_grouping::GroupMenu,
+) -> Option<crate::app_grouping::GroupAction> {
+    use crate::app_grouping::GroupAction;
+    if !(menu.can_group || menu.has_members || menu.has_groups) {
+        return None;
+    }
+    let shortcut = |keys: &str| {
+        if cfg!(target_os = "macos") {
+            keys.replace("Ctrl", "Cmd")
+        } else {
+            keys.to_string()
+        }
+    };
+    ui.separator();
+    let mut picked = None;
+    if menu.can_group
+        && ui
+            .add(egui::Button::new("Group").shortcut_text(shortcut("Ctrl+G")))
+            .on_hover_text("Put the selected tracks in a new Group")
+            .clicked()
+    {
+        picked = Some(GroupAction::Group);
+    }
+    if menu.has_members || menu.has_groups {
+        let label = if menu.has_members {
+            "Ungroup and reroute"
+        } else {
+            "Ungroup (dissolve group)"
+        };
+        if ui
+            .add(egui::Button::new(label).shortcut_text(shortcut("Ctrl+Shift+G")))
+            .on_hover_text(
+                "Out of the group; what went to the group goes to the group's own output",
+            )
+            .clicked()
+        {
+            picked = Some(GroupAction::UngroupReroute);
+        }
+    }
+    if menu.has_members
+        && ui
+            .button("Ungroup and break connections")
+            .on_hover_text("Out of the group; its connection to the group is removed")
+            .clicked()
+    {
+        picked = Some(GroupAction::UngroupBreak);
+    }
+    picked
 }
 
 /// A placed automation instance's clip-local coordinate mapping: clip-
@@ -2203,6 +2269,7 @@ impl SlimphonicApp {
             );
 
             let mut actions = TracksPaneActions::default();
+            let group_menus = self.group_menus();
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
@@ -2414,8 +2481,11 @@ impl SlimphonicApp {
                             selected_instance: &mut self.selected_clip_instance,
                             track_rename: &mut self.track_rename,
                             track_rename_group: &mut self.track_rename_group,
+                            group_menus: &group_menus,
                             actions: &mut actions,
                         };
+                        let mut row_rects: Vec<(u64, egui::Rect)> =
+                            Vec::with_capacity(self.tracks.len());
                         for (i, track) in self.tracks.iter_mut().enumerate() {
                             row::draw_row_background(ui, i, track, &mut row);
                             let mut lane_rect_for_row = None;
@@ -2428,9 +2498,19 @@ impl SlimphonicApp {
                             #[cfg(test)]
                             layout_probe.rows.push((row_rect, lane_rect));
                             row::draw_row_drop_targets(
-                                ui, i, track.kind, track.id, row_rect, lane_rect, &mut row,
+                                ui, i, track.kind, row_rect, lane_rect, &mut row,
                             );
+                            row_rects.push((track.id, row_rect));
                         }
+                        reorder::draw_track_drop_indicator(
+                            ui,
+                            &self.tracks,
+                            &self.selection,
+                            self.dragging.as_ref(),
+                            &row_rects,
+                            (pointer_pos, pointer_released),
+                            &mut actions,
+                        );
 
                         // The "add track" slot sits right after the last track: no
                         // border, no lane, just the button aligned with a real row's
@@ -2471,6 +2551,15 @@ impl SlimphonicApp {
                                 }
                                 if ui.button("+ Bus").clicked() {
                                     actions.new_track_slot = Some(PickedInstrument::Bus);
+                                }
+                                if ui
+                                    .button("+ Group track")
+                                    .on_hover_text(
+                                        "An empty group; or select tracks and press Ctrl+G",
+                                    )
+                                    .clicked()
+                                {
+                                    actions.new_track_slot = Some(PickedInstrument::Group);
                                 }
                             });
                         });
@@ -2545,7 +2634,7 @@ impl SlimphonicApp {
 
         self.draw_clip_rename_popup(ctx);
         self.draw_feedback_confirm(ctx);
-        self.draw_bus_delete_confirm(ctx);
+        self.draw_delete_confirm(ctx);
 
         focus_viewport
     }
@@ -4646,6 +4735,13 @@ mod central_panel_smoke_tests {
         }
     }
 
+    /// `grip`'s x on row `i`, in the row's upper fifth: a drop there lands
+    /// above the row.
+    fn upper_part(probe: &TracksLayoutProbe, i: usize, grip: Grip) -> egui::Pos2 {
+        let row = probe.rows[i].0;
+        egui::pos2(grip_pos(probe, i, grip).x, row.top() + row.height() * 0.2)
+    }
+
     #[test]
     fn dragging_a_selected_track_by_any_grip_moves_the_whole_selection() {
         for grip in GRIPS {
@@ -4654,8 +4750,8 @@ mod central_panel_smoke_tests {
                 app.click_track(1, crate::track_selection::ClickMods::Plain);
                 app.click_track(3, crate::track_selection::ClickMods::Toggle);
                 app.app_undo_stack.clear();
-                // Grab track 3 and pull it up over row 0.
-                let (start, end) = (grip_pos(&probe, 3, grip), grip_pos(&probe, 0, grip));
+                // Grab track 3 and drop it on the upper part of row 0.
+                let (start, end) = (grip_pos(&probe, 3, grip), upper_part(&probe, 0, grip));
                 drag(&mut app, &ctx, start, end, 0.2);
                 assert_eq!(
                     app.track_order(),
@@ -4678,7 +4774,7 @@ mod central_panel_smoke_tests {
                 let ids = app.track_order();
                 app.click_track(1, crate::track_selection::ClickMods::Plain);
                 app.app_undo_stack.clear();
-                let (start, end) = (grip_pos(&probe, 3, grip), grip_pos(&probe, 0, grip));
+                let (start, end) = (grip_pos(&probe, 3, grip), upper_part(&probe, 0, grip));
                 drag(&mut app, &ctx, start, end, 0.2);
                 assert_eq!(
                     app.track_order(),
@@ -4693,6 +4789,56 @@ mod central_panel_smoke_tests {
                 assert_eq!(app.app_undo_stack.len(), 1, "{grip:?}: one undo step");
             }
         }
+    }
+
+    /// A real drag onto a Group's header puts the track in the group (its
+    /// Master route to the Group); dragged below the group's last child it
+    /// leaves again, rerouted to the Group's output. Nothing moves until
+    /// release.
+    #[test]
+    fn a_track_dragged_into_and_out_of_a_group() {
+        let (mut app, ctx, _) = buses(4);
+        let ids = app.track_order();
+        let g = app.group_tracks(&[ids[0], ids[1]]).unwrap();
+        app.selection = crate::Selection::None;
+        app.app_undo_stack.clear();
+        // Rows: g, 0, 1, 2, 3.
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let at = |i: usize, f: f32| {
+            let row = probe.rows[i].0;
+            egui::pos2(probe.rows[i].1.center().x, row.top() + row.height() * f)
+        };
+        drag(&mut app, &ctx, at(4, 0.5), at(0, 0.5), 0.2);
+        assert_eq!(app.track_order(), vec![g, ids[0], ids[1], ids[3], ids[2]]);
+        let track = |id: u64| app.tracks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(track(ids[3]).parent_id, Some(g));
+        assert_eq!(
+            track(ids[3]).route_targets,
+            vec![crate::RouteEdge {
+                target: crate::RouteTarget::Track(g),
+                gain: 100.0
+            }]
+        );
+        assert_eq!(app.app_undo_stack.len(), 1);
+
+        // Out: below the group's last child (row 3, now ids[3]).
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let at = |i: usize, f: f32| {
+            let row = probe.rows[i].0;
+            egui::pos2(probe.rows[i].1.center().x, row.top() + row.height() * f)
+        };
+        drag(&mut app, &ctx, at(1, 0.5), at(3, 0.9), 0.2);
+        let track = |id: u64| app.tracks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(track(ids[0]).parent_id, None);
+        assert_eq!(app.track_order(), vec![g, ids[1], ids[3], ids[0], ids[2]]);
+        assert_eq!(
+            track(ids[0]).route_targets,
+            vec![crate::RouteEdge {
+                target: crate::RouteTarget::Master,
+                gain: 100.0
+            }],
+            "to the Group's own output"
+        );
     }
 
     /// A drag that starts on a clip still moves the clip, never the track.

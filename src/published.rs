@@ -24,6 +24,10 @@ pub struct Published<T> {
     current: Mutex<Box<T>>,
     /// GUI only: the value last published.
     shadow: Mutex<T>,
+    /// How many values were published, for tests that an edit reaches the
+    /// audio thread in one piece.
+    #[cfg(test)]
+    offers: std::sync::atomic::AtomicUsize,
 }
 
 impl<T: Clone + Send> Published<T> {
@@ -32,7 +36,15 @@ impl<T: Clone + Send> Published<T> {
             mailbox: Mailbox::new(),
             current: Mutex::new(Box::new(initial.clone())),
             shadow: Mutex::new(initial),
+            #[cfg(test)]
+            offers: Default::default(),
         }
+    }
+
+    /// How many values were published so far.
+    #[cfg(test)]
+    pub fn offer_count(&self) -> usize {
+        self.offers.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// GUI: publishes `fresh` unless `same(last published, fresh)`. The
@@ -73,6 +85,9 @@ impl<T: Clone + Send> Published<T> {
     /// Whatever this replaces (an older, never-taken offer, the old shadow)
     /// is dropped here, on the GUI thread.
     fn offer(&self, shadow: &mut T, fresh: T) {
+        #[cfg(test)]
+        self.offers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.mailbox.collect_retired();
         *shadow = fresh.clone();
         self.mailbox.offer(Box::new(fresh));

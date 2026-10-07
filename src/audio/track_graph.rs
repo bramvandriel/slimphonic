@@ -106,3 +106,45 @@ impl EngineShared {
         self.publish_tracks(self.published_tracks());
     }
 }
+
+impl AudioEngine {
+    /// A new track's handle, not published yet: for an edit that adds a
+    /// track and changes routes together (creating a Group), published in
+    /// one piece by `set_track_order`.
+    pub fn new_track_handle(&self, id: u64) -> Arc<TrackHandle> {
+        let handle = TrackHandle::new(id);
+        // A new track has nothing to reset from an earlier Stop.
+        handle.reset_applied.store(
+            self.shared.reset_generation.load(Ordering::Acquire),
+            Ordering::Relaxed,
+        );
+        handle
+    }
+
+    /// How many track graphs were published so far.
+    #[cfg(test)]
+    pub fn track_graph_publishes(&self) -> usize {
+        self.shared.tracks.offer_count()
+    }
+
+    /// The track graph last published, as each track's id, the ids it is
+    /// routed to and whether it goes to master.
+    #[cfg(test)]
+    pub fn published_routes(&self) -> Vec<(u64, Vec<u64>, bool)> {
+        self.shared.tracks.with_published(|graph| {
+            graph
+                .tracks
+                .iter()
+                .zip(&graph.routes)
+                .map(|(track, routes)| {
+                    let to = routes
+                        .to_tracks
+                        .iter()
+                        .map(|(j, _)| graph.tracks[*j].id())
+                        .collect();
+                    (track.id(), to, routes.to_master.is_some())
+                })
+                .collect()
+        })
+    }
+}

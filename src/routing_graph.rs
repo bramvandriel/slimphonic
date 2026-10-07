@@ -164,6 +164,124 @@ pub(crate) fn reroute_around(
     (result, report)
 }
 
+/// One track changing Group membership: `from`/`to` are the Groups it
+/// leaves and joins (`None`: the top level, or a parent that isn't a
+/// Group).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct MembershipChange {
+    pub(crate) track: u64,
+    pub(crate) from: Option<u64>,
+    pub(crate) to: Option<u64>,
+}
+
+/// What leaving a Group for the top level does to the connection into it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LeaveMode {
+    /// It goes to the Group's own output targets instead (at the product
+    /// of the gains, so a gain-0 sidechain route stays one).
+    Reroute,
+    /// It is removed.
+    Break,
+}
+
+/// A connection a membership change would add that closes a loop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RoutingLoop {
+    pub(crate) from: u64,
+    pub(crate) to: u64,
+}
+
+/// Every track's routes after `changes` (plan 1.4 / 1.6): joining a Group
+/// from the top level sends the track's route to Master to the Group;
+/// moving to another Group sends its routes into the old Group to the new
+/// one; leaving for the top level reroutes or breaks its routes into the
+/// Group (`leave`). Every other connection stays. A new connection the
+/// track already has is merged into it (the existing gain kept). `Err`
+/// when any new connection would close a loop (routes plus the effect
+/// sidechain `taps`): the whole change is refused.
+pub(crate) fn membership_routes(
+    routes: &[(u64, Vec<RouteEdge>)],
+    changes: &[MembershipChange],
+    leave: LeaveMode,
+    taps: &[(u64, u64)],
+) -> Result<Vec<(u64, Vec<RouteEdge>)>, RoutingLoop> {
+    let routes_of = |id: u64| {
+        routes
+            .iter()
+            .find(|(t, _)| *t == id)
+            .map(|(_, r)| r.as_slice())
+            .unwrap_or(&[])
+    };
+    let mut result: Vec<(u64, Vec<RouteEdge>)> = routes.to_vec();
+    let mut added: Vec<(u64, u64)> = Vec::new();
+    for change in changes {
+        if change.from == change.to {
+            continue;
+        }
+        let Some((_, track_routes)) = result.iter_mut().find(|(t, _)| *t == change.track) else {
+            continue;
+        };
+        let from = match change.from {
+            Some(group) => RouteTarget::Track(group),
+            None => RouteTarget::Master,
+        };
+        let kept: Vec<RouteTarget> = track_routes
+            .iter()
+            .map(|e| e.target)
+            .filter(|t| *t != from)
+            .collect();
+        let mut rebuilt: Vec<RouteEdge> = Vec::with_capacity(track_routes.len());
+        for edge in track_routes.iter() {
+            if edge.target != from {
+                rebuilt.push(*edge);
+                continue;
+            }
+            let replacements: Vec<RouteEdge> = match (change.from, change.to) {
+                (_, Some(group)) => vec![RouteEdge {
+                    target: RouteTarget::Track(group),
+                    gain: edge.gain,
+                }],
+                (Some(group), None) => match leave {
+                    LeaveMode::Reroute => routes_of(group)
+                        .iter()
+                        .map(|e| RouteEdge {
+                            target: e.target,
+                            gain: edge.gain * e.gain / 100.0,
+                        })
+                        .collect(),
+                    LeaveMode::Break => Vec::new(),
+                },
+                (None, None) => vec![*edge],
+            };
+            for new in replacements {
+                // Merged into a connection the track already has.
+                if kept.contains(&new.target) || rebuilt.iter().any(|e| e.target == new.target) {
+                    continue;
+                }
+                if let RouteTarget::Track(to) = new.target {
+                    added.push((change.track, to));
+                }
+                rebuilt.push(new);
+            }
+        }
+        *track_routes = rebuilt;
+    }
+    let mut edges: Vec<(u64, u64)> = taps.to_vec();
+    for (id, track_routes) in &result {
+        for edge in track_routes {
+            if let RouteTarget::Track(to) = edge.target {
+                edges.push((*id, to));
+            }
+        }
+    }
+    for &(from, to) in &added {
+        if would_create_cycle(&edges, from, to) {
+            return Err(RoutingLoop { from, to });
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +408,87 @@ mod tests {
         let edges = [(1, 2), (2, 3), (3, 1)];
         assert!(would_create_cycle(&edges, 3, 2));
         assert!(!would_create_cycle(&edges, 1, 4));
+    }
+
+    fn change(track: u64, from: Option<u64>, to: Option<u64>) -> MembershipChange {
+        MembershipChange { track, from, to }
+    }
+
+    #[test]
+    fn joining_a_group_reroutes_only_the_route_to_master() {
+        // 1 goes to Master at 80 and sidechains into 5; 2 only to bus 6.
+        let routes = vec![
+            (1, vec![master(80.0), to(5, 0.0)]),
+            (2, vec![to(6, 100.0)]),
+            (9, vec![master(100.0)]),
+        ];
+        let changes = [change(1, None, Some(9)), change(2, None, Some(9))];
+        let new = membership_routes(&routes, &changes, LeaveMode::Reroute, &[]).unwrap();
+        assert_eq!(new[0], (1, vec![to(9, 80.0), to(5, 0.0)]));
+        assert_eq!(new[1], (2, vec![to(6, 100.0)]), "not to Master: unchanged");
+        assert_eq!(new[2], routes[2]);
+    }
+
+    #[test]
+    fn leaving_a_group_reroutes_or_breaks_only_the_route_to_it() {
+        // 1 goes to Group 9 at 50 and to Master; 9 goes to bus 6 at 80.
+        let routes = vec![
+            (1, vec![to(9, 50.0), to(5, 0.0)]),
+            (9, vec![to(6, 80.0)]),
+            (6, vec![master(100.0)]),
+        ];
+        let leave = [change(1, Some(9), None)];
+        let new = membership_routes(&routes, &leave, LeaveMode::Reroute, &[]).unwrap();
+        assert_eq!(new[0], (1, vec![to(6, 40.0), to(5, 0.0)]));
+        let new = membership_routes(&routes, &leave, LeaveMode::Break, &[]).unwrap();
+        assert_eq!(new[0], (1, vec![to(5, 0.0)]));
+        // Already going to the Group's target: merged, the existing gain
+        // kept.
+        let routes2 = vec![(1, vec![to(9, 50.0), to(6, 30.0)]), (9, vec![to(6, 80.0)])];
+        let new = membership_routes(&routes2, &leave, LeaveMode::Reroute, &[]).unwrap();
+        assert_eq!(new[0], (1, vec![to(6, 30.0)]));
+    }
+
+    #[test]
+    fn moving_between_groups_retargets_the_old_groups_routes() {
+        let routes = vec![
+            (1, vec![to(9, 70.0), master(100.0)]),
+            (9, vec![master(100.0)]),
+            (8, vec![master(100.0)]),
+        ];
+        let new = membership_routes(
+            &routes,
+            &[change(1, Some(9), Some(8))],
+            LeaveMode::Reroute,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(new[0], (1, vec![to(8, 70.0), master(100.0)]));
+    }
+
+    #[test]
+    fn a_membership_change_that_would_loop_is_refused_whole() {
+        // Group 9 routes into track 2: grouping 2 into 9 would loop.
+        let routes = vec![
+            (1, vec![master(100.0)]),
+            (2, vec![master(100.0)]),
+            (9, vec![to(2, 100.0)]),
+        ];
+        let changes = [change(1, None, Some(9)), change(2, None, Some(9))];
+        assert_eq!(
+            membership_routes(&routes, &changes, LeaveMode::Reroute, &[]),
+            Err(RoutingLoop { from: 2, to: 9 })
+        );
+        // A sidechain tap closing the loop counts too.
+        let routes = vec![(1, vec![master(100.0)]), (9, vec![master(100.0)])];
+        assert_eq!(
+            membership_routes(
+                &routes,
+                &[change(1, None, Some(9))],
+                LeaveMode::Reroute,
+                &[(9, 1)]
+            ),
+            Err(RoutingLoop { from: 1, to: 9 })
+        );
     }
 }

@@ -219,49 +219,6 @@ pub(crate) fn insert_block(order: &[u64], block: &[u64], before: Option<u64>) ->
     rest
 }
 
-/// The live step of a reorder drag: `dragged` (one of `block`) is held
-/// over `target`'s row, so the block moves next to `target`, before it
-/// when `target` is above `dragged`, after it when below; the same as
-/// moving a single track onto that row. `None` when nothing moves. The
-/// flat rule; the app drags through `track_hierarchy::drag_block_over`,
-/// which adds the hierarchy's.
-#[cfg(test)]
-pub(crate) fn drag_block_over(
-    order: &[u64],
-    block: &[u64],
-    dragged: u64,
-    target: u64,
-) -> Option<Vec<u64>> {
-    let before = drag_insertion_point(order, block, dragged, target)?;
-    let new_order = insert_block(order, block, before);
-    (new_order != order).then_some(new_order)
-}
-
-/// Where `drag_block_over` puts the block: before the returned track
-/// (`Some(None)` = at the end). `None` when `target` is part of the block
-/// or either track is missing.
-pub(crate) fn drag_insertion_point(
-    order: &[u64],
-    block: &[u64],
-    dragged: u64,
-    target: u64,
-) -> Option<Option<u64>> {
-    if block.contains(&target) {
-        return None;
-    }
-    let dragged_at = order.iter().position(|x| *x == dragged)?;
-    let target_at = order.iter().position(|x| *x == target)?;
-    Some(if target_at < dragged_at {
-        Some(target)
-    } else {
-        // The first non-block track below `target`.
-        order[target_at + 1..]
-            .iter()
-            .copied()
-            .find(|id| !block.contains(id))
-    })
-}
-
 /// Names for `count` tracks renamed together to `base`, top to bottom:
 /// `base` itself if free, then the usual unique suffixes. `taken` says
 /// whether a name belongs to a track outside the renamed set.
@@ -390,33 +347,6 @@ mod tests {
             .click(7, ClickMods::Toggle, &ORDER);
         let moved = insert_block(&ORDER, sel.track_ids(), Some(4));
         assert_eq!(moved, vec![1, 3, 2, 6, 7, 4, 5, 8, 9, 10]);
-        // The same result as a live drag of 6 held over track 4's row.
-        let dragged = drag_block_over(&ORDER, sel.track_ids(), 6, 4);
-        assert_eq!(dragged, Some(moved));
-    }
-
-    #[test]
-    fn a_block_dragged_down_lands_after_the_target() {
-        let block = [2, 3];
-        assert_eq!(
-            drag_block_over(&ORDER, &block, 3, 5),
-            Some(vec![1, 4, 5, 2, 3, 6, 7, 8, 9, 10])
-        );
-        // Onto the last row.
-        assert_eq!(
-            drag_block_over(&ORDER, &block, 2, 10),
-            Some(vec![1, 4, 5, 6, 7, 8, 9, 10, 2, 3])
-        );
-        // Over one of its own rows: nothing moves.
-        assert_eq!(drag_block_over(&ORDER, &block, 2, 3), None);
-    }
-
-    #[test]
-    fn a_single_track_drag_matches_the_old_one_row_move() {
-        let order = [1, 2, 3, 4];
-        assert_eq!(drag_block_over(&order, &[1], 1, 3), Some(vec![2, 3, 1, 4]));
-        assert_eq!(drag_block_over(&order, &[4], 4, 2), Some(vec![1, 4, 2, 3]));
-        assert_eq!(drag_block_over(&order, &[2], 2, 1), Some(vec![2, 1, 3, 4]));
     }
 
     #[test]

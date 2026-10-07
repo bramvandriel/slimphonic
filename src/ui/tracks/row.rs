@@ -21,10 +21,10 @@ fn selection_click(ui: &egui::Ui, i: usize, row: &mut RowCtx<'_>) {
 /// Starts the track reorder drag from row `i`, pressed on its background,
 /// its name or an empty spot of its lane: a selected track carries the
 /// whole selection, an unselected one becomes the selection and moves
-/// alone. The drag moves tracks live (`draw_row_drop_targets`) and undoes
-/// as one step, snapshotted here before anything moves.
+/// alone. While dragging, an insertion line (or a Group header's
+/// highlight) shows where the tracks would land; they move on release
+/// (`SlimphonicApp::drop_tracks`), one undo step.
 fn start_track_drag(i: usize, track_id: u64, row: &mut RowCtx<'_>) {
-    row.actions.push_undo_for_reorder = true;
     *row.dragging = Some(DragPayload::TrackReorder { track_id });
     if !row.selection.contains(track_id) {
         row.actions.click_track_idx = Some((i, ClickMods::Plain));
@@ -85,6 +85,13 @@ fn menu_targets(
     }
 }
 
+/// The Group / Ungroup entries of `track`'s menu: the selection's when
+/// it belongs to it, else its own.
+fn group_menu_for(track: &Track, row: &RowCtx<'_>) -> crate::app_grouping::GroupMenu {
+    row.group_menus
+        .for_track(track.id, row.selection.contains(track.id))
+}
+
 /// Everything one row reads or writes outside its own `Track`.
 pub(super) struct RowCtx<'a> {
     pub view: TimelineView,
@@ -125,6 +132,7 @@ pub(super) struct RowCtx<'a> {
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
     pub track_rename: &'a mut InlineRename<u64>,
     pub track_rename_group: &'a mut Vec<u64>,
+    pub group_menus: &'a crate::app_grouping::GroupMenus,
     pub actions: &'a mut TracksPaneActions,
 }
 
@@ -414,6 +422,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();
+        let grouping = group_menu_for(track, row);
+        let group_targets = targets.clone();
         draw_track_context_menu(
             &name_response,
             || selection_line(target_count).into_iter().collect(),
@@ -424,6 +434,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 *row.track_rename_group = targets;
             },
             || row.actions.remove_track_idx = Some(i),
+            grouping,
+            |action| row.actions.group_action = Some((action, group_targets)),
             // No extra options for Automation yet.
             |_ui| {},
         );
@@ -504,6 +516,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();
+        let grouping = group_menu_for(track, row);
+        let group_targets = targets.clone();
         draw_track_context_menu(
             &name_response,
             || selection_line(target_count).into_iter().collect(),
@@ -514,6 +528,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 *row.track_rename_group = targets;
             },
             || row.actions.remove_track_idx = Some(i),
+            grouping,
+            |action| row.actions.group_action = Some((action, group_targets)),
             // Arm-mode/Record now moved to the left-click
             // input dialog's own "Arm for recording"
             // column -- no extra options here anymore.
@@ -594,6 +610,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();
+        let grouping = group_menu_for(track, row);
+        let group_targets = targets.clone();
         draw_track_context_menu(
             &name_response,
             || {
@@ -609,6 +627,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 *row.track_rename_group = targets;
             },
             || row.actions.remove_track_idx = Some(i),
+            grouping,
+            |action| row.actions.group_action = Some((action, group_targets)),
             |ui| match track.kind {
                 crate::TrackKind::Instrument => {
                     ui.separator();
@@ -618,7 +638,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                         });
                     });
                 }
-                crate::TrackKind::Bus => {
+                kind if kind.is_bus_like() => {
                     ui.separator();
                     if ui
                         .button("Clear incoming connections")
@@ -723,8 +743,8 @@ pub(super) fn draw_track_lane(
     track: &mut Track,
     row: &mut RowCtx<'_>,
 ) -> egui::Rect {
-    if track.kind == crate::TrackKind::Bus {
-        // A Bus has no lane: a plain clickable placeholder.
+    if track.kind.is_bus_like() {
+        // A Bus or Group has no lane: a plain clickable placeholder.
         let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
         let (lane_rect, lane_response) =
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
@@ -1600,13 +1620,12 @@ fn draw_lane_contents(
 }
 
 /// Every drop onto one track row, resolved through [`tracks_drop_zone`]
-/// and [`row_drop_target`], plus a track reorder, which applies live as
-/// the drag crosses rows.
+/// and [`row_drop_target`]. A track reorder is resolved over all rows
+/// at once (`draw_track_drop_indicator`).
 pub(super) fn draw_row_drop_targets(
     ui: &mut egui::Ui,
     i: usize,
     track_kind: crate::TrackKind,
-    track_id_of_row: u64,
     row_rect: egui::Rect,
     lane_rect: egui::Rect,
     row: &mut RowCtx<'_>,
@@ -1684,17 +1703,5 @@ pub(super) fn draw_row_drop_targets(
     }
     if target.is_some() && row.pointer_released {
         row.actions.drop_target = Some((i, lane_rect));
-    }
-
-    // Either side: track reordering applies live as the drag crosses rows.
-    if let Some(DragPayload::TrackReorder { track_id }) = row.dragging.as_ref() {
-        ui.painter().rect_stroke(
-            row_rect,
-            2.0,
-            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-        );
-        if *track_id != track_id_of_row {
-            row.actions.reorder_target = Some((*track_id, i));
-        }
     }
 }

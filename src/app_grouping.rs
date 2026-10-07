@@ -1,0 +1,402 @@
+//! Group Tracks on the session model (plan `20261007-GroupingUngrouping`
+//! 1.4, 1.6, 1.7): grouping the selection (Ctrl/Cmd+G), ungrouping and
+//! dissolving (Ctrl/Cmd+Shift+G and the track menu), and the
+//! hierarchy-aware track drop. The rules are `track_hierarchy`'s and
+//! `routing_graph`'s pure functions; this applies what they work out, all
+//! of it or none of it, as one undo step whose routes reach the audio
+//! thread in one publish.
+
+use eframe::egui;
+
+use crate::routing_graph::{membership_routes, LeaveMode, MembershipChange};
+use crate::track_hierarchy::{self, DropSlot, HierarchyEdit, Refusal};
+use crate::{RouteEdge, Selection, SlimphonicApp, Track, TrackKind};
+
+/// A grouping key pressed in the main window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GroupKey {
+    Group,
+    Ungroup,
+}
+
+/// Ctrl/Cmd+G groups, Ctrl/Cmd+Shift+G ungroups (plan 1.7).
+pub(crate) fn group_key(input: &egui::InputState) -> Option<GroupKey> {
+    let m = input.modifiers;
+    if !m.command || m.alt || !input.key_pressed(egui::Key::G) {
+        return None;
+    }
+    Some(if m.shift {
+        GroupKey::Ungroup
+    } else {
+        GroupKey::Group
+    })
+}
+
+/// A grouping action from a track's menu, on the menu's targets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GroupAction {
+    Group,
+    /// Grouped tracks leave their Group, their connection to it going to
+    /// the Group's own output; a Group among them is dissolved.
+    UngroupReroute,
+    /// Grouped tracks leave their Group; only their connections to it go.
+    UngroupBreak,
+}
+
+/// Which grouping entries a track menu offers for its targets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct GroupMenu {
+    pub(crate) can_group: bool,
+    /// Some target is a Group's grouped track.
+    pub(crate) has_members: bool,
+    /// Some target is a Group.
+    pub(crate) has_groups: bool,
+}
+
+/// Every track menu's grouping entries for one frame, worked out once
+/// before the rows are drawn (a row can't see the other tracks).
+pub(crate) struct GroupMenus {
+    /// For a menu on the selection.
+    selection: GroupMenu,
+    /// Each track's kind and parent's kind, for a menu on one unselected
+    /// track.
+    tracks: std::collections::HashMap<u64, (TrackKind, Option<TrackKind>)>,
+}
+
+impl GroupMenus {
+    /// The entries of a menu opened on track `id`: the selection's when it
+    /// belongs to it (`selected`), else its own.
+    pub(crate) fn for_track(&self, id: u64, selected: bool) -> GroupMenu {
+        if selected {
+            return self.selection;
+        }
+        let Some(&(kind, parent)) = self.tracks.get(&id) else {
+            return GroupMenu::default();
+        };
+        GroupMenu {
+            can_group: parent.is_none() && kind != TrackKind::Group,
+            has_members: parent == Some(TrackKind::Group),
+            has_groups: kind == TrackKind::Group,
+        }
+    }
+}
+
+impl SlimphonicApp {
+    /// This frame's `GroupMenus`.
+    pub(crate) fn group_menus(&self) -> GroupMenus {
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|t| {
+                let parent = t.parent_id.and_then(|p| self.kind_of(p));
+                (t.id, (t.kind, parent))
+            })
+            .collect();
+        GroupMenus {
+            selection: self.group_menu(self.selection.track_ids()),
+            tracks,
+        }
+    }
+
+    fn name_of(&self, id: u64) -> String {
+        self.tracks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// The status-bar line for a refused grouping edit or drop.
+    pub(crate) fn refusal_message(&self, refusal: Refusal) -> String {
+        match refusal {
+            Refusal::ParentRefuses { child, parent } => {
+                let reason = if self.kind_of(child) == Some(TrackKind::Group) {
+                    "a Group can't go into another track"
+                } else {
+                    "only a Group takes dropped tracks"
+                };
+                format!(
+                    "Can't drop '{}' into '{}': {reason}.",
+                    self.name_of(child),
+                    self.name_of(parent)
+                )
+            }
+            Refusal::HasParent { track } => format!(
+                "Can't group '{}': only top-level tracks can be grouped.",
+                self.name_of(track)
+            ),
+            Refusal::IsAGroup { track } => format!(
+                "Can't group '{}': a Group can't go into another Group.",
+                self.name_of(track)
+            ),
+        }
+    }
+
+    /// What a track menu on `ids` offers.
+    pub(crate) fn group_menu(&self, ids: &[u64]) -> GroupMenu {
+        GroupMenu {
+            can_group: !ids.is_empty()
+                && track_hierarchy::group_refusal(&self.tracks, ids).is_none(),
+            has_members: !track_hierarchy::grouped(&self.tracks, ids).is_empty(),
+            has_groups: ids
+                .iter()
+                .any(|&id| self.kind_of(id) == Some(TrackKind::Group)),
+        }
+    }
+
+    /// `edit`'s moves as Group membership changes: a parent that isn't a
+    /// Group (or the Group `new_group` about to exist) counts as none.
+    fn membership_changes(
+        &self,
+        edit: &HierarchyEdit,
+        new_group: Option<u64>,
+    ) -> Vec<MembershipChange> {
+        let group = |p: Option<u64>| {
+            p.filter(|&id| Some(id) == new_group || self.kind_of(id) == Some(TrackKind::Group))
+        };
+        edit.moves
+            .iter()
+            .map(|&(track, from, to)| MembershipChange {
+                track,
+                from: group(from),
+                to: group(to),
+            })
+            .collect()
+    }
+
+    /// Every track's routes after `changes`, or why not (a loop) as a
+    /// status-bar line.
+    fn routes_after(
+        &self,
+        changes: &[MembershipChange],
+        leave: LeaveMode,
+    ) -> Result<Vec<(u64, Vec<RouteEdge>)>, String> {
+        let routes: Vec<(u64, Vec<RouteEdge>)> = self
+            .tracks
+            .iter()
+            .map(|t| (t.id, t.route_targets.clone()))
+            .collect();
+        membership_routes(&routes, changes, leave, &self.sidechain_taps()).map_err(|l| {
+            let (from, to) = (self.name_of(l.from), self.name_of(l.to));
+            if from.is_empty() || to.is_empty() {
+                "Not done: it would make a routing loop.".to_string()
+            } else {
+                format!("Not done: routing '{from}' to '{to}' would make a loop.")
+            }
+        })
+    }
+
+    fn set_routes(&mut self, routes: Vec<(u64, Vec<RouteEdge>)>) {
+        for (id, track_routes) in routes {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                track.route_targets = track_routes;
+            }
+        }
+        self.stage_routes();
+    }
+
+    /// Sets the parents and the order `edit` gives (routes are the
+    /// caller's). No undo step of its own.
+    pub(crate) fn apply_hierarchy_edit(&mut self, edit: &HierarchyEdit) {
+        for &(id, _, parent) in &edit.moves {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                track.parent_id = parent;
+            }
+        }
+        self.reorder_tracks(&edit.order);
+        self.debug_check_hierarchy();
+    }
+
+    /// A new, empty Group at the end of the list ("+ Group track").
+    pub(crate) fn add_group_track(&mut self) -> usize {
+        self.push_app_undo();
+        let name = self.unique_instrument_name("Group");
+        let idx = self.add_track_with_name(name);
+        self.tracks[idx].kind = TrackKind::Group;
+        self.select_track(idx);
+        idx
+    }
+
+    /// Groups `ids` (their subtrees with them) under a new Group named
+    /// "Group" (made unique), placed at the topmost one's row, as one undo
+    /// step; each one's route to Master goes to the Group, which goes to
+    /// Master. The new Group becomes the selection. Refused with the
+    /// reason in the status bar unless every one is top level and not a
+    /// Group. Returns the Group's id.
+    pub(crate) fn group_tracks(&mut self, ids: &[u64]) -> Option<u64> {
+        if ids.is_empty() {
+            return None;
+        }
+        let group_id = self.next_track_id;
+        let edit = match track_hierarchy::plan_group(&self.tracks, ids, group_id) {
+            Ok(edit) => edit,
+            Err(refusal) => {
+                self.status_message = Some(self.refusal_message(refusal));
+                return None;
+            }
+        };
+        let changes = self.membership_changes(&edit, Some(group_id));
+        let routes = match self.routes_after(&changes, LeaveMode::Reroute) {
+            Ok(routes) => routes,
+            Err(message) => {
+                self.status_message = Some(message);
+                return None;
+            }
+        };
+        self.as_one_undo_step(|app| {
+            let name = app.unique_instrument_name("Group");
+            // Published with the reroute below, in one graph.
+            let idx = app.add_track_unpublished(name, group_id);
+            app.tracks[idx].kind = TrackKind::Group;
+            app.set_routes(routes);
+            app.apply_hierarchy_edit(&edit);
+            app.publish_track_list();
+            app.selection = Selection::single(group_id);
+        });
+        Some(group_id)
+    }
+
+    /// Takes the grouped tracks among `ids` out of their Groups (plan
+    /// 1.6), each landing at the top level right below its Group, as one
+    /// undo step: their connection to the Group goes to the Group's own
+    /// output targets (`Reroute`) or is removed (`Break`); every other
+    /// connection stays. A Group among `ids` is dissolved (with
+    /// `Reroute`): its members leave it and it is deleted. An emptied Group
+    /// stays. Refused whole, with the reason, if a reroute would make a
+    /// loop. Returns whether anything changed.
+    pub(crate) fn ungroup_tracks(&mut self, ids: &[u64], leave: LeaveMode) -> bool {
+        let groups: Vec<u64> = match leave {
+            LeaveMode::Reroute => ids
+                .iter()
+                .copied()
+                .filter(|&id| self.kind_of(id) == Some(TrackKind::Group))
+                .collect(),
+            LeaveMode::Break => Vec::new(),
+        };
+        // A dissolved Group's members leave it; a member picked with its
+        // Group is handled once.
+        let mut leaving: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| !groups.contains(id))
+            .collect();
+        for &group in &groups {
+            leaving.extend(track_hierarchy::children_of(&self.tracks, group));
+        }
+        let edit = track_hierarchy::plan_ungroup(&self.tracks, &leaving);
+        if edit.moves.is_empty() && groups.is_empty() {
+            self.status_message = Some("Nothing to ungroup: no grouped track selected.".into());
+            return false;
+        }
+        let changes = self.membership_changes(&edit, None);
+        let routes = match self.routes_after(&changes, leave) {
+            Ok(routes) => routes,
+            Err(message) => {
+                self.status_message = Some(message);
+                return false;
+            }
+        };
+        self.as_one_undo_step(|app| {
+            app.set_routes(routes);
+            app.apply_hierarchy_edit(&edit);
+            if !groups.is_empty() {
+                // What else fed a dissolved Group goes to its output too.
+                app.delete_tracks(&groups, true);
+            }
+        });
+        true
+    }
+
+    /// A track menu's grouping entry on its targets `ids`.
+    pub(crate) fn apply_group_action(&mut self, action: GroupAction, ids: &[u64]) {
+        match action {
+            GroupAction::Group => {
+                self.group_tracks(ids);
+            }
+            GroupAction::UngroupReroute => {
+                self.ungroup_tracks(ids, LeaveMode::Reroute);
+            }
+            GroupAction::UngroupBreak => {
+                self.ungroup_tracks(ids, LeaveMode::Break);
+            }
+        }
+    }
+
+    /// Ctrl/Cmd+G and Ctrl/Cmd+Shift+G on the selected tracks, main window
+    /// only, never while a text field has keyboard focus.
+    pub(crate) fn handle_group_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let Some(key) = ctx.input(group_key) else {
+            return;
+        };
+        let ids = self.selection.track_ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        match key {
+            GroupKey::Group => self.apply_group_action(GroupAction::Group, &ids),
+            GroupKey::Ungroup => self.apply_group_action(GroupAction::UngroupReroute, &ids),
+        }
+    }
+
+    /// A track drag released at `slot` (plan 1.4), as one undo step: the
+    /// dragged block lands there; a track that changes Group has its
+    /// connection rerouted (into a Group from the top level: its route to
+    /// Master; between Groups: its routes to the old one; out to the top
+    /// level: to the old Group's own output). A drop that is illegal for
+    /// any dragged track, or would make a routing loop, changes nothing
+    /// and says why. Returns whether anything moved.
+    pub(crate) fn drop_tracks(&mut self, dragged: u64, slot: DropSlot) -> bool {
+        let block = dragged_block(&self.tracks, &self.selection, dragged);
+        let edit = match track_hierarchy::plan_drop(&self.tracks, &block, slot) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return false,
+            Err(refusal) => {
+                self.status_message = Some(self.refusal_message(refusal));
+                return false;
+            }
+        };
+        let changes = self.membership_changes(&edit, None);
+        let routes = match self.routes_after(&changes, LeaveMode::Reroute) {
+            Ok(routes) => routes,
+            Err(message) => {
+                self.status_message = Some(message);
+                return false;
+            }
+        };
+        self.as_one_undo_step(|app| {
+            app.set_routes(routes);
+            app.apply_hierarchy_edit(&edit);
+        });
+        true
+    }
+}
+
+/// The tracks a drag of `dragged` carries: the selection when it is part
+/// of it, else just it, each with its subtree (a Linked Automation Track
+/// never on its own).
+pub(crate) fn dragged_block(tracks: &[Track], selection: &Selection, dragged: u64) -> Vec<u64> {
+    let picked: Vec<u64> = if selection.contains(dragged) {
+        selection.track_ids().to_vec()
+    } else {
+        vec![dragged]
+    };
+    track_hierarchy::movable_block(tracks, &picked)
+}
+
+/// Whether a drop of `dragged` at `slot` would be refused (the drop
+/// indicator then turns into a warning).
+pub(crate) fn drop_refused(
+    tracks: &[Track],
+    selection: &Selection,
+    dragged: u64,
+    slot: DropSlot,
+) -> bool {
+    let block = dragged_block(tracks, selection, dragged);
+    track_hierarchy::plan_drop(tracks, &block, slot).is_err()
+}
+
+#[cfg(test)]
+mod tests;

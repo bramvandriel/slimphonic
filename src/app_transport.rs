@@ -2,7 +2,7 @@
 //! song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
-use crate::{audio, timestamp_str, SlimphonicApp};
+use crate::{audio, timestamp_str, SlimphonicApp, TrackKind};
 
 impl SlimphonicApp {
     /// Rounds `beat` down to the start of its bar, regardless of the snap
@@ -55,11 +55,39 @@ impl SlimphonicApp {
     }
 
     /// Recomputes every track's `daw_muted` from the current solo set
-    /// (solo is additive).
+    /// (solo is additive) and Group membership; once per frame, so a
+    /// Group's Mute reaches its members at once. Membership-based (plan
+    /// 1.6, default 4), wherever a member's audio is routed: a muted
+    /// Group silences its members; a soloed Group keeps its members
+    /// audible, and a soloed member keeps its Group audible.
     pub(crate) fn recompute_daw_mutes(&mut self) {
-        let any_solo = self.tracks.iter().any(|t| t.solo);
-        for t in self.tracks.iter_mut() {
-            t.daw_muted = any_solo && !t.solo;
+        let silenced: Vec<bool> = {
+            let tracks = &self.tracks;
+            let find = |id: u64| tracks.iter().find(|t| t.id == id);
+            let groups_of = |id: u64| {
+                crate::track_hierarchy::ancestors(tracks, id)
+                    .into_iter()
+                    .filter_map(find)
+                    .filter(|g| g.kind == TrackKind::Group)
+            };
+            let any_solo = tracks.iter().any(|t| t.solo);
+            tracks
+                .iter()
+                .map(|t| {
+                    let group_muted = groups_of(t.id).any(|g| g.muted);
+                    let soloed = t.solo
+                        || groups_of(t.id).any(|g| g.solo)
+                        || (t.kind == TrackKind::Group
+                            && crate::track_hierarchy::subtree(tracks, t.id)
+                                .into_iter()
+                                .filter_map(find)
+                                .any(|m| m.solo));
+                    group_muted || (any_solo && !soloed)
+                })
+                .collect()
+        };
+        for (t, silenced) in self.tracks.iter_mut().zip(silenced) {
+            t.daw_muted = silenced;
         }
     }
 

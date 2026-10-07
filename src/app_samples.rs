@@ -526,6 +526,7 @@ impl SlimphonicApp {
         if track.kind != TrackKind::Instrument {
             self.status_message = Some(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
+                TrackKind::Group => format!("{} is a group — it has no instrument to load a sample into.", track.name),
                 TrackKind::Sample | TrackKind::Recording => format!("Sample clips on {} aren't supported yet — drop on that track's own lane, or an instrument track's Sampler, or the + slot, for now.", track.name),
                 TrackKind::Automation => format!("{} is an automation track — it has no instrument to load a sample into.", track.name),
                 TrackKind::Instrument => unreachable!("excluded by the `!= TrackKind::Instrument` check above"),

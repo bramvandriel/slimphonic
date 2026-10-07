@@ -64,7 +64,7 @@ impl SlimphonicApp {
             let info = PluginTrackInfo {
                 name: &track.name,
                 color: track.color(),
-                role: if track.kind == TrackKind::Bus {
+                role: if track.kind.is_bus_like() {
                     TrackRole::Bus
                 } else {
                     TrackRole::Track

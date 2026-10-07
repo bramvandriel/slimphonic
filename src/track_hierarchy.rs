@@ -8,6 +8,9 @@
 
 use crate::TrackKind;
 
+mod edits;
+pub(crate) use edits::*;
+
 /// What the hierarchy rules need to know about one track.
 pub(crate) trait HierarchyNode {
     fn node_id(&self) -> u64;
@@ -103,9 +106,9 @@ pub(crate) fn close_over_subtrees<T: HierarchyNode>(nodes: &[T], ids: &[u64]) ->
 }
 
 /// What a drag of `ids` actually moves, top to bottom: their subtrees,
-/// minus any child whose parent stays put (a Linked Automation Track
-/// never moves on its own; until Group drops exist, no child leaves its
-/// parent by a drag).
+/// minus a Linked Automation Track whose parent stays put (it never moves
+/// on its own). A grouped track moves alone; where it lands decides its
+/// membership (`plan_drop`).
 pub(crate) fn movable_block<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Vec<u64> {
     let closed = close_over_subtrees(nodes, ids);
     let mut block: Vec<u64> = Vec::with_capacity(closed.len());
@@ -115,8 +118,10 @@ pub(crate) fn movable_block<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Vec<u
     loop {
         block.clear();
         for &id in &candidates {
-            let parent = find(nodes, id).and_then(|n| n.parent_id());
-            if parent.is_none_or(|p| block.contains(&p) || find(nodes, p).is_none()) {
+            let node = find(nodes, id);
+            let parent = node.and_then(|n| n.parent_id());
+            let linked = node.is_some_and(|n| n.linked_to().is_some());
+            if !linked || parent.is_none_or(|p| block.contains(&p) || find(nodes, p).is_none()) {
                 block.push(id);
             }
         }
@@ -125,38 +130,6 @@ pub(crate) fn movable_block<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Vec<u
         }
         candidates = block.clone();
     }
-}
-
-/// The live step of a reorder drag over the hierarchy: `block` (a
-/// `movable_block`) moves next to `target`'s row as
-/// `track_selection::drag_block_over` would move it, except that it never
-/// lands inside another track's subtree: a drop there goes after that
-/// subtree. `None` when nothing moves.
-pub(crate) fn drag_block_over<T: HierarchyNode>(
-    nodes: &[T],
-    block: &[u64],
-    dragged: u64,
-    target: u64,
-) -> Option<Vec<u64>> {
-    if !block.contains(&dragged) {
-        return None;
-    }
-    let order: Vec<u64> = nodes.iter().map(|n| n.node_id()).collect();
-    let before = crate::track_selection::drag_insertion_point(&order, block, dragged, target)?;
-    let before = before.and_then(|b| {
-        // Inside the subtree of `b`'s topmost ancestor: after it instead.
-        let Some(&root) = ancestors(nodes, b).last() else {
-            return Some(b);
-        };
-        let inside = subtree(nodes, root);
-        let last = order.iter().rposition(|id| inside.contains(id))?;
-        order[last + 1..]
-            .iter()
-            .copied()
-            .find(|id| !block.contains(id))
-    });
-    let new_order = crate::track_selection::insert_block(&order, block, before);
-    (new_order != order).then_some(new_order)
 }
 
 /// Checks invariants 1-3 of the plan's section 1.2 (routing cycles,
@@ -622,62 +595,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_block_drag_carries_subtrees_and_never_splits_one() {
+    fn a_block_drop_carries_subtrees_and_never_splits_one() {
         let nodes = sample_tree();
-        // Dragging the Bus carries its linked child.
-        let block = movable_block(&nodes, &[4]);
-        assert_eq!(block, vec![4, 5]);
-        // Down over the Sample: lands after it.
-        assert_eq!(
-            drag_block_over(&nodes, &block, 4, 6),
-            Some(vec![1, 2, 3, 6, 4, 5, 7, 8])
-        );
-        // Up over a child of the Instrument: it would land between 1 and
-        // its children, so it goes after the Instrument's subtree (where
-        // it already is: nothing moves).
-        assert_eq!(drag_block_over(&nodes, &block, 4, 3), None);
-        // Up over the Instrument itself: above it.
-        assert_eq!(
-            drag_block_over(&nodes, &block, 4, 1),
-            Some(vec![4, 5, 1, 2, 3, 6, 7, 8])
-        );
-        // The Sample dragged up over the Bus's child lands below the Bus
-        // subtree, never inside it.
-        let block = movable_block(&nodes, &[6]);
-        assert_eq!(drag_block_over(&nodes, &block, 6, 5), None);
-        // Down over the Instrument from the top: below its subtree.
-        let nodes2 = {
-            let mut n = sample_tree();
-            n.insert(0, top(9, TrackKind::Bus));
-            n
+        let drop = |sel: &[u64], row: u64, f: f32| {
+            let block = movable_block(&nodes, sel);
+            plan_drop(&nodes, &block, drop_slot_at(&nodes, row, f))
+                .unwrap()
+                .map(|edit| edit.order)
         };
-        let block = movable_block(&nodes2, &[9]);
-        assert_eq!(
-            drag_block_over(&nodes2, &block, 9, 1),
-            Some(vec![1, 2, 3, 9, 4, 5, 6, 7, 8])
-        );
+        // Dragging the Bus carries its linked child.
+        assert_eq!(movable_block(&nodes, &[4]), vec![4, 5]);
+        // Onto the Sample's lower half: after it.
+        assert_eq!(drop(&[4], 6, 0.8), Some(vec![1, 2, 3, 6, 4, 5, 7, 8]));
+        // Between the Instrument and its children: after its subtree,
+        // where the Bus already is.
+        assert_eq!(drop(&[4], 3, 0.2), None);
+        // Above the Instrument.
+        assert_eq!(drop(&[4], 1, 0.2), Some(vec![4, 5, 1, 2, 3, 6, 7, 8]));
+        // The Sample between the Bus and its child: below the Bus subtree.
+        assert_eq!(drop(&[6], 5, 0.3), None);
     }
 
     #[test]
     fn a_linked_track_never_moves_on_its_own() {
         let nodes = sample_tree();
         assert_eq!(movable_block(&nodes, &[2]), Vec::<u64>::new());
-        assert_eq!(drag_block_over(&nodes, &[], 2, 8), None);
         // Selected with an unrelated track: only that one moves.
         assert_eq!(movable_block(&nodes, &[2, 6]), vec![6]);
         // Selected with its parent: moves with it, once.
         assert_eq!(movable_block(&nodes, &[2, 1]), vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn the_plans_gather_example_still_holds_at_the_top_level() {
-        // Ten top-level tracks; select 6, 2, 7; drop between 3 and 4.
-        let nodes: Vec<Node> = (1..=10).map(|id| top(id, TrackKind::Bus)).collect();
-        let block = movable_block(&nodes, &[6, 2, 7]);
-        assert_eq!(
-            drag_block_over(&nodes, &block, 6, 4),
-            Some(vec![1, 3, 2, 6, 7, 4, 5, 8, 9, 10])
-        );
     }
 
     /// A seeded xorshift, so a failure replays.
@@ -694,8 +640,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// `nodes` after `edit`, applied the way the app applies it, with a
+    /// new Group `group` added when given.
+    fn apply_edit(nodes: &[Node], edit: &HierarchyEdit, group: Option<u64>) -> Vec<Node> {
+        let mut out = nodes.to_vec();
+        out.extend(group.map(|g| top(g, TrackKind::Group)));
+        for &(id, _, parent) in &edit.moves {
+            out.iter_mut().find(|n| n.id == id).unwrap().parent = parent;
+        }
+        out.sort_by_key(|n| edit.order.iter().position(|id| *id == n.id));
+        out
+    }
+
     #[test]
-    fn random_moves_deletes_and_undos_never_break_the_invariants() {
+    fn random_edits_and_undos_never_break_the_invariants() {
         let mut rng = Rng(0x5eed_1234_abcd_0001);
         let mut next_id = 100;
         for _round in 0..200 {
@@ -706,28 +664,28 @@ pub(crate) mod tests {
                     break;
                 }
                 let pick = |rng: &mut Rng, nodes: &[Node]| nodes[rng.below(nodes.len())].id;
-                match rng.below(5) {
+                let before = nodes.clone();
+                match rng.below(8) {
                     0 | 1 => {
+                        // A drop of a random selection under the pointer.
                         let sel: Vec<u64> = (0..1 + rng.below(3))
                             .map(|_| pick(&mut rng, &nodes))
                             .collect();
                         let block = movable_block(&nodes, &sel);
-                        let dragged = sel[0];
-                        let target = pick(&mut rng, &nodes);
-                        if let Some(order) = drag_block_over(&nodes, &block, dragged, target) {
-                            history.push(nodes.clone());
-                            nodes.sort_by_key(|n| order.iter().position(|id| *id == n.id));
+                        let row = pick(&mut rng, &nodes);
+                        let f = rng.below(100) as f32 / 100.0;
+                        let slot = drop_slot_at(&nodes, row, f);
+                        if let Ok(Some(edit)) = plan_drop(&nodes, &block, slot) {
+                            nodes = apply_edit(&nodes, &edit, None);
                         }
                     }
                     2 => {
                         let sel = vec![pick(&mut rng, &nodes)];
                         let gone = close_over_subtrees(&nodes, &sel);
-                        history.push(nodes.clone());
                         nodes.retain(|n| !gone.contains(&n.id));
                     }
                     3 => {
                         // Add a parent with a linked child, or a plain track.
-                        history.push(nodes.clone());
                         let id = next_id;
                         next_id += 2;
                         nodes.push(top(id, TrackKind::Bus));
@@ -735,11 +693,44 @@ pub(crate) mod tests {
                             nodes.push(linked(id + 1, id));
                         }
                     }
+                    4 => {
+                        let sel: Vec<u64> = (0..1 + rng.below(3))
+                            .map(|_| pick(&mut rng, &nodes))
+                            .collect();
+                        let group = next_id;
+                        next_id += 1;
+                        if let Ok(edit) = plan_group(&nodes, &sel, group) {
+                            nodes = apply_edit(&nodes, &edit, Some(group));
+                        }
+                    }
+                    5 => {
+                        let sel = vec![pick(&mut rng, &nodes)];
+                        let edit = plan_ungroup(&nodes, &sel);
+                        nodes = apply_edit(&nodes, &edit, None);
+                    }
+                    6 => {
+                        // A Group deleted, its tracks kept.
+                        let id = pick(&mut rng, &nodes);
+                        if nodes
+                            .iter()
+                            .any(|n| n.id == id && n.kind == TrackKind::Group)
+                        {
+                            let members = children_of(&nodes, id);
+                            let edit = plan_ungroup(&nodes, &members);
+                            nodes = apply_edit(&nodes, &edit, None);
+                            nodes.retain(|n| n.id != id);
+                        }
+                    }
                     _ => {
                         if let Some(previous) = history.pop() {
                             nodes = previous;
                         }
+                        assert_eq!(check_invariants(&nodes), Ok(()), "{:?}", ids(&nodes));
+                        continue;
                     }
+                }
+                if nodes != before {
+                    history.push(before);
                 }
                 assert_eq!(check_invariants(&nodes), Ok(()), "{:?}", ids(&nodes));
             }

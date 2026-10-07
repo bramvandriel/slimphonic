@@ -66,10 +66,10 @@ pub(super) struct TracksPaneActions {
     pub set_arm_action: Option<(usize, ArmState)>,
     pub record_now_for: Option<usize>,
     pub refresh_sources_requested: bool,
-    /// A reorder drag over another row: `(dragged track id, row index)`.
-    pub reorder_target: Option<(u64, usize)>,
-    /// A reorder drag moves tracks live but undoes as one step.
-    pub push_undo_for_reorder: bool,
+    /// A track drag released: `(dragged track id, where it lands)`.
+    pub track_drop: Option<(u64, crate::track_hierarchy::DropSlot)>,
+    /// A track menu's Group / Ungroup entry, on the menu's targets.
+    pub group_action: Option<(crate::app_grouping::GroupAction, Vec<u64>)>,
     /// Exclusive solo needs every other track's state.
     pub solo_clicked_idx: Option<usize>,
 }
@@ -115,8 +115,8 @@ impl SlimphonicApp {
             set_arm_action,
             record_now_for,
             refresh_sources_requested,
-            reorder_target,
-            push_undo_for_reorder,
+            track_drop,
+            group_action,
             solo_clicked_idx,
         } = actions;
         let mut focus_viewport = None;
@@ -138,6 +138,9 @@ impl SlimphonicApp {
             match slot {
                 PickedInstrument::Bus => {
                     self.add_track(InstrumentKind::Bus);
+                }
+                PickedInstrument::Group => {
+                    self.add_group_track();
                 }
                 PickedInstrument::Sample => {
                     self.add_track(InstrumentKind::Sample);
@@ -185,7 +188,9 @@ impl SlimphonicApp {
                 }
                 // Never produced by `instrument_picker_ui`; a no-op rather than
                 // `unreachable!()` so a future mis-wiring can't crash the app.
-                PickedInstrument::EmptyInstrument | PickedInstrument::Automation => {}
+                PickedInstrument::EmptyInstrument
+                | PickedInstrument::Automation
+                | PickedInstrument::Group => {}
                 PickedInstrument::Clap {
                     path,
                     plugin_id,
@@ -239,7 +244,7 @@ impl SlimphonicApp {
                 .map(|idx| self.menu_targets(idx))
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|&i| self.tracks[i].kind == crate::TrackKind::Bus)
+                .filter(|&i| self.tracks[i].kind.is_bus_like())
                 .map(|i| self.tracks[i].id)
                 .collect();
             self.as_one_undo_step(|app| {
@@ -263,16 +268,16 @@ impl SlimphonicApp {
         if refresh_sources_requested {
             self.refresh_input_sources();
         }
-        if push_undo_for_reorder {
-            self.push_app_undo();
-        }
         if let Some(idx) = solo_clicked_idx {
             self.toggle_solo_exclusive(idx);
         }
-        if let Some((dragged_id, target_idx)) = reorder_target {
-            if self.drag_tracks_over(dragged_id, target_idx) {
+        if let Some((dragged_id, slot)) = track_drop {
+            if self.drop_tracks(dragged_id, slot) {
                 ctx.request_repaint();
             }
+        }
+        if let Some((action, ids)) = group_action {
+            self.apply_group_action(action, &ids);
         }
         if let Some((idx, sample_id)) = open_sampler_for {
             self.set_sample_editor_target(idx, sample_id);
@@ -541,8 +546,7 @@ impl SlimphonicApp {
             },
             // A routing connection only means anything on a mixer dot.
             DragPayload::RouteConnection { .. } => {}
-            // Applied separately, right after each row is drawn
-            // (see `reorder_target`) — nothing left to do here.
+            // Resolved over all rows at once (`track_drop`).
             DragPayload::TrackReorder { .. } => {}
         }
     }

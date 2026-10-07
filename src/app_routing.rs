@@ -1,43 +1,115 @@
 //! Routing edits on the session model: adding a connection (through the
 //! one cycle check, `routing_graph::would_create_cycle`) and deleting
-//! tracks a Bus's sources still feed (the Reroute / Break / Cancel dialog,
-//! plan `20261007-GroupingUngrouping` 1.5).
+//! tracks a Bus's sources still feed or a Group still holds (the Reroute /
+//! Break / Cancel and Ungroup / Delete / Cancel dialogs, plan
+//! `20261007-GroupingUngrouping` 1.5, 1.6).
 
 use crate::routing_graph::{reroute_around, would_create_cycle, RerouteReport};
 use crate::{RouteEdge, RouteTarget, SlimphonicApp, TrackKind};
 
-/// A delete waiting on the Bus dialog's answer.
-pub(crate) struct PendingBusDelete {
-    /// Every track to delete (the picked ones and their children).
+/// Which question a delete waits on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DeleteDialog {
+    /// A Bus (or an empty Group) other tracks still feed: Reroute
+    /// connections / Break connections / Cancel.
+    Bus,
+    /// A Group with grouped tracks: Ungroup and reroute tracks / Delete
+    /// group and tracks / Cancel.
+    Group,
+}
+
+/// A delete waiting on a dialog's answer.
+pub(crate) struct PendingDelete {
+    pub(crate) dialog: DeleteDialog,
+    /// Every track deleting all of it removes (the picked ones and their
+    /// children).
     pub(crate) ids: Vec<u64>,
-    /// The tracks outside `ids` routed into a Bus in it.
+    /// Group dialog: the picked Groups' grouped tracks not picked
+    /// themselves; "Ungroup and reroute tracks" keeps them, with their
+    /// subtrees.
+    pub(crate) kept_members: Vec<u64>,
+    /// The tracks outside `ids` routed into a Bus or Group in it.
     pub(crate) sources: usize,
     /// How many of `ids` are Linked Automation Tracks going with their
     /// parent.
     pub(crate) linked_children: usize,
-    /// The names of the Buses still receiving audio, top to bottom.
-    pub(crate) bus_names: Vec<String>,
+    /// The Buses (or Groups) still receiving audio, or the Groups holding
+    /// tracks, top to bottom, as (kind word, name).
+    pub(crate) names: Vec<(&'static str, String)>,
+    /// Group dialog: how many grouped tracks the picked Groups hold, their
+    /// subtrees included.
+    pub(crate) members: usize,
 }
 
-impl PendingBusDelete {
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+impl PendingDelete {
+    /// The dialog's title.
+    pub(crate) fn title(&self) -> String {
+        match (self.ids.len(), self.names.as_slice()) {
+            (_, [(word, _)]) if self.dialog == DeleteDialog::Group => format!("Delete {word}"),
+            (1, [(word, _)]) => format!("Delete {word}"),
+            (n, _) => format!("Delete {n} tracks"),
+        }
+    }
+
     /// The dialog's text: what is deleted, how many tracks it affects.
     pub(crate) fn message(&self) -> String {
-        let plural = |n: usize, one: &str, many: &str| {
-            if n == 1 {
-                format!("1 {one}")
-            } else {
-                format!("{n} {many}")
+        let mut text = match self.dialog {
+            DeleteDialog::Bus => {
+                let fed = match self.names.as_slice() {
+                    [(word, one)] => format!("{word} '{one}' still receives"),
+                    many if many.iter().all(|(w, _)| *w == "Bus") => {
+                        format!("{} still receive", plural(many.len(), "Bus", "Buses"))
+                    }
+                    many => format!("{} still receive", plural(many.len(), "track", "tracks")),
+                };
+                format!(
+                    "{fed} audio from {}.\n\nReroute connections: those tracks go to the \
+                     deleted track's own output instead.\nBreak connections: those \
+                     connections are removed.",
+                    plural(self.sources, "track", "tracks")
+                )
+            }
+            DeleteDialog::Group => {
+                let holds = match self.names.as_slice() {
+                    [(_, one)] => format!("Group '{one}' holds"),
+                    many => format!("{} hold", plural(many.len(), "Group", "Groups")),
+                };
+                let linked = if self.linked_children > 0 {
+                    format!(
+                        ", with {}",
+                        plural(
+                            self.linked_children,
+                            "linked automation track",
+                            "linked automation tracks"
+                        )
+                    )
+                } else {
+                    String::new()
+                };
+                let mut text = format!(
+                    "{holds} {}.\n\nUngroup and reroute tracks: the group goes, its tracks \
+                     stay, and what was routed into the group goes to the group's own output \
+                     instead.\nDelete group and tracks: the group and its {} are deleted{linked}.",
+                    plural(self.members, "track", "tracks"),
+                    plural(self.members, "track", "tracks")
+                );
+                if self.sources > 0 {
+                    text.push_str(&format!(
+                        "\n\n{} outside the group routed into it go to its output either way.",
+                        plural(self.sources, "track", "tracks")
+                    ));
+                }
+                return text;
             }
         };
-        let buses = match self.bus_names.as_slice() {
-            [one] => format!("Bus '{one}' still receives"),
-            many => format!("{} still receive", plural(many.len(), "Bus", "Buses")),
-        };
-        let mut text = format!(
-            "{buses} audio from {}.\n\nReroute connections: those tracks go to the deleted \
-             Bus's own output instead.\nBreak connections: those connections are removed.",
-            plural(self.sources, "track", "tracks")
-        );
         if self.linked_children > 0 {
             text.push_str(&format!(
                 "\n\n{} deleted too.",
@@ -50,12 +122,35 @@ impl PendingBusDelete {
         }
         text
     }
+
+    /// The dialog's buttons, left to right; the last one cancels.
+    pub(crate) fn buttons(&self) -> [&'static str; 3] {
+        match self.dialog {
+            DeleteDialog::Bus => BUS_DELETE_BUTTONS,
+            DeleteDialog::Group => GROUP_DELETE_BUTTONS,
+        }
+    }
 }
 
-/// The dialog's buttons, left to right.
+/// The Bus dialog's buttons, left to right.
 pub(crate) const BUS_DELETE_BUTTONS: [&str; 3] =
     ["Reroute connections", "Break connections", "Cancel"];
-const BUS_DELETE_CANCEL: usize = 2;
+/// The Group dialog's buttons, left to right.
+pub(crate) const GROUP_DELETE_BUTTONS: [&str; 3] = [
+    "Ungroup and reroute tracks",
+    "Delete group and tracks",
+    "Cancel",
+];
+const DELETE_CANCEL: usize = 2;
+
+/// The word a dialog names a track kind with.
+fn kind_word(kind: TrackKind) -> &'static str {
+    if kind == TrackKind::Group {
+        "Group"
+    } else {
+        "Bus"
+    }
+}
 
 impl SlimphonicApp {
     /// Every connection between tracks as `(source, destination)`: routes
@@ -76,7 +171,7 @@ impl SlimphonicApp {
     }
 
     /// Every effect sidechain tap as `(source, consumer track)`.
-    fn sidechain_taps(&self) -> Vec<(u64, u64)> {
+    pub(crate) fn sidechain_taps(&self) -> Vec<(u64, u64)> {
         self.tracks
             .iter()
             .flat_map(|t| {
@@ -133,21 +228,29 @@ impl SlimphonicApp {
     }
 
     /// The menu's Delete on the tracks at `indices` (their children go
-    /// too): asks first when a Bus among them still receives audio from a
-    /// track that stays (`draw_bus_delete_confirm`), otherwise deletes
-    /// right away.
+    /// too): asks first when a Group among them holds tracks, or a Bus (or
+    /// Group) among them still receives audio from a track that stays
+    /// (`draw_delete_confirm`), otherwise deletes right away.
     pub(crate) fn request_delete_tracks(&mut self, indices: &[usize]) {
         let picked: Vec<u64> = indices
             .iter()
             .filter_map(|&i| self.tracks.get(i).map(|t| t.id))
             .collect();
         let ids = crate::track_hierarchy::close_over_subtrees(&self.tracks, &picked);
-        let fed_buses: Vec<u64> = ids
+        let groups: Vec<u64> = picked
             .iter()
             .copied()
-            .filter(|&bus| self.is_bus(bus) && self.sources_into(bus, &ids) > 0)
+            .filter(|&id| {
+                self.kind_of(id) == Some(TrackKind::Group)
+                    && !crate::track_hierarchy::children_of(&self.tracks, id).is_empty()
+            })
             .collect();
-        if fed_buses.is_empty() {
+        let fed: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|&bus| self.is_bus_like(bus) && self.sources_into(bus, &ids) > 0)
+            .collect();
+        if groups.is_empty() && fed.is_empty() {
             self.delete_tracks(&ids, false);
             return;
         }
@@ -158,7 +261,7 @@ impl SlimphonicApp {
             .filter(|t| {
                 t.route_targets
                     .iter()
-                    .any(|e| matches!(e.target, RouteTarget::Track(b) if fed_buses.contains(&b)))
+                    .any(|e| matches!(e.target, RouteTarget::Track(b) if fed.contains(&b)))
             })
             .count();
         let linked_children = self
@@ -166,24 +269,57 @@ impl SlimphonicApp {
             .iter()
             .filter(|t| ids.contains(&t.id) && t.linked_to.is_some())
             .count();
-        let bus_names = self
-            .tracks
-            .iter()
-            .filter(|t| fed_buses.contains(&t.id))
-            .map(|t| t.name.clone())
-            .collect();
-        self.pending_bus_delete = Some(PendingBusDelete {
-            ids,
-            sources,
-            linked_children,
-            bus_names,
+        let named = |ids: &[u64]| {
+            self.tracks
+                .iter()
+                .filter(|t| ids.contains(&t.id))
+                .map(|t| (kind_word(t.kind), t.name.clone()))
+                .collect()
+        };
+        self.pending_delete = Some(if groups.is_empty() {
+            PendingDelete {
+                dialog: DeleteDialog::Bus,
+                ids,
+                kept_members: Vec::new(),
+                sources,
+                linked_children,
+                names: named(&fed),
+                members: 0,
+            }
+        } else {
+            let kept_members: Vec<u64> = groups
+                .iter()
+                .flat_map(|&g| crate::track_hierarchy::children_of(&self.tracks, g))
+                .filter(|m| !picked.contains(m))
+                .collect();
+            let in_groups = crate::track_hierarchy::close_over_subtrees(&self.tracks, &groups);
+            let (linked, members): (Vec<u64>, Vec<u64>) = in_groups
+                .iter()
+                .copied()
+                .filter(|id| !groups.contains(id))
+                .partition(|&id| {
+                    self.tracks
+                        .iter()
+                        .any(|t| t.id == id && t.linked_to.is_some())
+                });
+            PendingDelete {
+                dialog: DeleteDialog::Group,
+                ids,
+                kept_members,
+                sources,
+                linked_children: linked.len(),
+                names: named(&groups),
+                members: members.len(),
+            }
         });
     }
 
-    fn is_bus(&self, id: u64) -> bool {
-        self.tracks
-            .iter()
-            .any(|t| t.id == id && t.kind == TrackKind::Bus)
+    pub(crate) fn kind_of(&self, id: u64) -> Option<TrackKind> {
+        self.tracks.iter().find(|t| t.id == id).map(|t| t.kind)
+    }
+
+    fn is_bus_like(&self, id: u64) -> bool {
+        self.kind_of(id).is_some_and(TrackKind::is_bus_like)
     }
 
     /// How many tracks outside `deleted` route into `bus`, at any gain.
@@ -199,37 +335,51 @@ impl SlimphonicApp {
             .count()
     }
 
-    /// The Bus delete dialog for `pending_bus_delete`, a modal; called
-    /// once per frame.
-    pub(crate) fn draw_bus_delete_confirm(&mut self, ctx: &eframe::egui::Context) {
-        let Some(pending) = &self.pending_bus_delete else {
+    /// The delete dialog for `pending_delete`, a modal; called once per
+    /// frame.
+    pub(crate) fn draw_delete_confirm(&mut self, ctx: &eframe::egui::Context) {
+        let Some(pending) = &self.pending_delete else {
             return;
-        };
-        let title = if pending.ids.len() == 1 {
-            "Delete Bus".to_string()
-        } else {
-            format!("Delete {} tracks", pending.ids.len())
         };
         let Some(button) = crate::ui::confirm_modal(
             ctx,
-            &title,
+            &pending.title(),
             &pending.message(),
-            &BUS_DELETE_BUTTONS,
-            BUS_DELETE_CANCEL,
+            &pending.buttons(),
+            DELETE_CANCEL,
         ) else {
             return;
         };
-        self.answer_bus_delete(button);
+        self.answer_delete(button);
     }
 
-    /// Acts on the Bus dialog's answer (a `BUS_DELETE_BUTTONS` index).
-    pub(crate) fn answer_bus_delete(&mut self, button: usize) {
-        let Some(pending) = self.pending_bus_delete.take() else {
+    /// Acts on the dialog's answer (an index into its `buttons`).
+    pub(crate) fn answer_delete(&mut self, button: usize) {
+        let Some(pending) = self.pending_delete.take() else {
             return;
         };
-        match button {
-            0 => self.delete_tracks(&pending.ids, true),
-            1 => self.delete_tracks(&pending.ids, false),
+        match (pending.dialog, button) {
+            (DeleteDialog::Bus, 0) => self.delete_tracks(&pending.ids, true),
+            (DeleteDialog::Bus, 1) => self.delete_tracks(&pending.ids, false),
+            // Ungroup and reroute tracks: the members go to the top level
+            // where they are; the rest goes, every connection into a
+            // deleted Group or Bus rerouted.
+            (DeleteDialog::Group, 0) => self.as_one_undo_step(|app| {
+                let kept =
+                    crate::track_hierarchy::close_over_subtrees(&app.tracks, &pending.kept_members);
+                let edit = crate::track_hierarchy::plan_ungroup(&app.tracks, &pending.kept_members);
+                app.apply_hierarchy_edit(&edit);
+                let ids: Vec<u64> = pending
+                    .ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !kept.contains(id))
+                    .collect();
+                app.delete_tracks(&ids, true);
+            }),
+            // Delete group and tracks: what stays and fed a deleted Group
+            // or Bus is rerouted, so nothing outside goes silent.
+            (DeleteDialog::Group, 1) => self.delete_tracks(&pending.ids, true),
             _ => {}
         }
     }
@@ -267,7 +417,11 @@ impl SlimphonicApp {
             .iter()
             .map(|t| (t.id, t.route_targets.clone()))
             .collect();
-        let buses: Vec<u64> = ids.iter().copied().filter(|&id| self.is_bus(id)).collect();
+        let buses: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.is_bus_like(id))
+            .collect();
         let (new_routes, report) = reroute_around(&routes, ids, &buses, &self.sidechain_taps());
         for (id, track_routes) in new_routes {
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
@@ -282,7 +436,7 @@ impl SlimphonicApp {
 /// The status-bar line after a reroute.
 fn reroute_message(report: RerouteReport) -> String {
     let mut text = format!(
-        "Rerouted {} connection{} to the deleted Bus's output.",
+        "Rerouted {} connection{} to the deleted track's own output.",
         report.rerouted,
         if report.rerouted == 1 { "" } else { "s" }
     );
@@ -397,7 +551,7 @@ mod tests {
     fn deleting_a_fed_bus_asks_and_says_how_many_tracks_it_affects() {
         let mut rig = rig();
         delete_x(&mut rig);
-        let pending = rig.app.pending_bus_delete.as_ref().expect("the dialog");
+        let pending = rig.app.pending_delete.as_ref().expect("the dialog");
         assert_eq!(pending.sources, 2, "A, and B by its sidechain route");
         assert_eq!(pending.linked_children, 1);
         let message = pending.message();
@@ -419,7 +573,7 @@ mod tests {
         let order_before = rig.app.track_order();
         delete_x(&mut rig);
         let selection_before = rig.app.selection.clone();
-        rig.app.answer_bus_delete(0);
+        rig.app.answer_delete(0);
         assert_eq!(rig.app.track_order(), vec![rig.a, rig.b, rig.y]);
         assert_eq!(
             routes(&rig.app, rig.a),
@@ -450,7 +604,7 @@ mod tests {
         let mut rig = rig();
         let before = all_routes(&rig.app);
         delete_x(&mut rig);
-        rig.app.answer_bus_delete(1);
+        rig.app.answer_delete(1);
         assert_eq!(rig.app.track_order(), vec![rig.a, rig.b, rig.y]);
         assert_eq!(routes(&rig.app, rig.a), Vec::new());
         assert_eq!(
@@ -467,8 +621,8 @@ mod tests {
         let before = all_routes(&rig.app);
         let order = rig.app.track_order();
         delete_x(&mut rig);
-        rig.app.answer_bus_delete(2);
-        assert!(rig.app.pending_bus_delete.is_none());
+        rig.app.answer_delete(2);
+        assert!(rig.app.pending_delete.is_none());
         assert_eq!(rig.app.track_order(), order);
         assert_eq!(all_routes(&rig.app), before);
         assert!(rig.app.app_undo_stack.is_empty(), "no undo step");
@@ -485,10 +639,10 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| app.draw_bus_delete_confirm(ctx));
+            let _ = ctx.run(input, |ctx| app.draw_delete_confirm(ctx));
         };
         run(&mut rig.app, Vec::new());
-        assert!(rig.app.pending_bus_delete.is_some(), "still asking");
+        assert!(rig.app.pending_delete.is_some(), "still asking");
         run(
             &mut rig.app,
             vec![egui::Event::Key {
@@ -499,7 +653,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert!(rig.app.pending_bus_delete.is_none());
+        assert!(rig.app.pending_delete.is_none());
         assert_eq!(rig.app.track_order(), order);
     }
 
@@ -514,10 +668,10 @@ mod tests {
             .click_track(y, crate::track_selection::ClickMods::Toggle);
         let targets = rig.app.menu_targets(y);
         rig.app.request_delete_tracks(&targets);
-        let pending = rig.app.pending_bus_delete.as_ref().expect("one dialog");
+        let pending = rig.app.pending_delete.as_ref().expect("one dialog");
         assert_eq!(pending.sources, 2, "A and B; X feeding Y doesn't count");
-        assert_eq!(pending.bus_names, vec!["X".to_string()]);
-        rig.app.answer_bus_delete(0);
+        assert_eq!(pending.names, vec![("Bus", "X".to_string())]);
+        rig.app.answer_delete(0);
         assert_eq!(rig.app.track_order(), vec![rig.a, rig.b]);
         // Through X and Y both, to Master at X's 50.
         assert_eq!(
@@ -544,7 +698,7 @@ mod tests {
         rig.app.select_track(y);
         let targets = rig.app.menu_targets(y);
         rig.app.request_delete_tracks(&targets);
-        assert!(rig.app.pending_bus_delete.is_none());
+        assert!(rig.app.pending_delete.is_none());
         assert!(!rig.app.track_order().contains(&rig.y));
     }
 

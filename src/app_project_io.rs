@@ -1952,6 +1952,40 @@ mod track_id_tests {
         });
     }
 
+    /// A Group is saved by its kind name and opens again holding the same
+    /// tracks, with their routes into it.
+    #[test]
+    fn a_group_and_its_members_round_trip() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let verb = by_name(&app, "Verb").id;
+            let drums = by_name(&app, "Drums").id;
+            let group = app.group_tracks(&[verb, drums]).expect("grouped");
+            let dir = temp_project_dir("group");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            let file = project::read(&dir).expect("read back");
+            assert_eq!(file.tracks[0].kind, "group");
+
+            let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+            fresh.open_project(dir.clone()).expect("open");
+            let names: Vec<&str> = fresh.tracks.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, vec!["Group", "Verb", "Drums", "Drums volume"]);
+            assert_eq!(fresh.tracks[0].kind, crate::TrackKind::Group);
+            assert_eq!(by_name(&fresh, "Verb").parent_id, Some(group));
+            assert_eq!(by_name(&fresh, "Drums").parent_id, Some(group));
+            assert_eq!(
+                by_name(&fresh, "Drums").route_targets,
+                vec![RouteEdge {
+                    target: RouteTarget::Track(group),
+                    gain: 100.0
+                }]
+            );
+            assert_eq!(check_invariants(&fresh.tracks), Ok(()));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
     #[test]
     fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         crate::settings::with_temp_config_home(|| {

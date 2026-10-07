@@ -654,6 +654,31 @@ impl SlimphonicApp {
         idx
     }
 
+    /// `add_track_with_id` without publishing the track list, for an edit
+    /// that adds a track and changes routes together and then publishes
+    /// both at once (`publish_track_list`).
+    pub(crate) fn add_track_unpublished(&mut self, name: String, id: u64) -> usize {
+        let idx = self.tracks.len();
+        self.next_track_id = self.next_track_id.max(id + 1);
+        let track = match &self.audio {
+            Some(engine) => engine.new_track_handle(id),
+            None => audio::TrackHandle::new(id),
+        };
+        self.tracks.push(Track::new(&name, track, id));
+        idx
+    }
+
+    /// Stages every track's routes and publishes them with the whole track
+    /// list, in this order, as one graph.
+    pub(crate) fn publish_track_list(&self) {
+        self.stage_routes();
+        if let Some(engine) = &self.audio {
+            let handles: Vec<Arc<audio::TrackHandle>> =
+                self.tracks.iter().map(|t| t.track.clone()).collect();
+            engine.set_track_order(&handles);
+        }
+    }
+
     /// Swaps a track's instrument and renames it to match ("Change
     /// Instrument").
     pub(crate) fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
@@ -1360,35 +1385,10 @@ impl SlimphonicApp {
     /// Puts the tracks in `order` (every track's id, top to bottom); ids
     /// it misses keep their relative order at the end. Selection, rename
     /// and every other per-track reference are by id, so nothing needs
-    /// remapping. No undo snapshot here: the drag takes one up front.
+    /// remapping. No undo snapshot here: the caller takes one.
     pub(crate) fn reorder_tracks(&mut self, order: &[u64]) {
         let rank = |id: u64| order.iter().position(|x| *x == id).unwrap_or(usize::MAX);
         self.tracks.sort_by_key(|t| rank(t.id));
-    }
-
-    /// The live step of a reorder drag: the dragged track (and every other
-    /// selected track with it, when it is selected), each with its
-    /// children, moves next to `target_idx`'s row; a Linked Automation
-    /// Track never moves on its own (`track_hierarchy::movable_block`).
-    /// Returns whether anything moved.
-    pub(crate) fn drag_tracks_over(&mut self, dragged_id: u64, target_idx: usize) -> bool {
-        let Some(target_id) = self.tracks.get(target_idx).map(|t| t.id) else {
-            return false;
-        };
-        let picked: Vec<u64> = if self.selection.contains(dragged_id) {
-            self.selection.track_ids().to_vec()
-        } else {
-            vec![dragged_id]
-        };
-        let block = crate::track_hierarchy::movable_block(&self.tracks, &picked);
-        match crate::track_hierarchy::drag_block_over(&self.tracks, &block, dragged_id, target_id) {
-            Some(new_order) => {
-                self.reorder_tracks(&new_order);
-                self.debug_check_hierarchy();
-                true
-            }
-            None => false,
-        }
     }
 }
 
@@ -3313,6 +3313,14 @@ pub(crate) mod multi_track_tests {
         assert_eq!(app.selection, selection_before);
     }
 
+    /// The top-level slot right above track `before` (`None`: the end).
+    fn above(before: Option<u64>) -> crate::track_hierarchy::DropSlot {
+        crate::track_hierarchy::DropSlot::At {
+            parent: None,
+            before,
+        }
+    }
+
     #[test]
     fn a_block_drag_gathers_the_selection_and_undoes_in_one_step() {
         let mut app = app_with_buses(10);
@@ -3321,22 +3329,22 @@ pub(crate) mod multi_track_tests {
         // between 3 and 4.
         ctrl_select(&mut app, &[5, 1, 6]);
         let selection_before = app.selection.clone();
-        app.push_app_undo();
-        assert!(app.drag_tracks_over(ids[5], 3));
+        assert!(app.drop_tracks(ids[5], above(Some(ids[3]))));
         let pos = |id: u64| ids.iter().position(|x| *x == id).unwrap() + 1;
         let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
         assert_eq!(order, vec![1, 3, 2, 6, 7, 4, 5, 8, 9, 10]);
-        // Held over its own block, nothing moves.
-        let block_row = app.tracks.iter().position(|t| t.id == ids[6]).unwrap();
-        assert!(!app.drag_tracks_over(ids[5], block_row));
-        // Further down: the block keeps together.
-        assert!(app.drag_tracks_over(ids[5], 9));
-        let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
-        assert_eq!(order, vec![1, 3, 4, 5, 8, 9, 10, 2, 6, 7]);
         assert_eq!(app.selection, selection_before, "the selection moves along");
         assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+        // Dropped where it already is: nothing moves, no undo step.
+        assert!(!app.drop_tracks(ids[5], above(Some(ids[3]))));
+        assert_eq!(app.app_undo_stack.len(), 1);
+        // To the end: the block keeps together.
+        assert!(app.drop_tracks(ids[5], above(None)));
+        let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
+        assert_eq!(order, vec![1, 3, 4, 5, 8, 9, 10, 2, 6, 7]);
 
         app.select_track(0);
+        app.undo();
         app.undo();
         assert_eq!(app.track_order(), ids);
         assert_eq!(app.selection, selection_before);
@@ -3347,7 +3355,7 @@ pub(crate) mod multi_track_tests {
         let mut app = app_with_buses(4);
         let ids = app.track_order();
         ctrl_select(&mut app, &[0, 1]);
-        assert!(app.drag_tracks_over(ids[3], 0));
+        assert!(app.drop_tracks(ids[3], above(Some(ids[0]))));
         assert_eq!(app.track_order(), vec![ids[3], ids[0], ids[1], ids[2]]);
     }
 
@@ -3413,30 +3421,25 @@ pub(crate) mod multi_track_tests {
         let mut app = app_with_buses(4);
         let ids = app.track_order();
         let child = add_linked_automation(&mut app, 1);
-        // The parent over the last track: its child comes along.
-        assert!(app.drag_tracks_over(ids[1], 4));
+        // The parent to the end: its child comes along.
+        assert!(app.drop_tracks(ids[1], above(None)));
         assert_eq!(
             app.track_order(),
             vec![ids[0], ids[2], ids[3], ids[1], child]
         );
         // The linked track alone doesn't move.
-        assert!(!app.drag_tracks_over(child, 0));
-        // Dragged down onto the child's row: below the whole subtree.
-        assert!(app.drag_tracks_over(ids[2], 4));
+        assert!(!app.drop_tracks(child, above(Some(ids[0]))));
+        // The pointer between the parent and its child means below the
+        // whole subtree, never between them.
+        let between = crate::track_hierarchy::drop_slot_at(&app.tracks, child, 0.1);
+        assert_eq!(between, above(None));
+        let lower_half = crate::track_hierarchy::drop_slot_at(&app.tracks, ids[1], 0.7);
+        assert_eq!(lower_half, above(None));
+        assert!(app.drop_tracks(ids[2], between));
         assert_eq!(
             app.track_order(),
             vec![ids[0], ids[3], ids[1], child, ids[2]]
         );
-        // Dragged down onto the parent's row: below its subtree too, never
-        // between the parent and its child.
-        assert!(app.drag_tracks_over(ids[3], 2));
-        assert_eq!(
-            app.track_order(),
-            vec![ids[0], ids[1], child, ids[3], ids[2]]
-        );
-        // Dragged up onto the child's row: that would split the subtree,
-        // so it stays below it (where it is).
-        assert!(!app.drag_tracks_over(ids[3], 2));
         assert_eq!(
             crate::track_hierarchy::check_invariants(&app.tracks),
             Ok(())
