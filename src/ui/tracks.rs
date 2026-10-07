@@ -27,8 +27,8 @@ use crate::{
     piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
     AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
     InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
-    SlimphonicApp, Track, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS,
-    REORDER_HANDLE_WIDTH, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    SlimphonicApp, Track, HEADER_GUTTER_WIDTH, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH,
+    NAME_MAX_CHARS, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
 use row::RowCtx;
@@ -2448,7 +2448,7 @@ impl SlimphonicApp {
                         // name column.
                         let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
                             ui.allocate_exact_size(
-                                egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE),
+                                egui::vec2(HEADER_GUTTER_WIDTH, KNOB_SIZE),
                                 egui::Sense::hover(),
                             );
                             ui.allocate_exact_size(
@@ -2494,6 +2494,10 @@ impl SlimphonicApp {
                         ruler_rect = ruler;
                     });
             self.tracks_scroll_y = scroll_output.state.offset.y;
+            // After the rows, so no lane's own hover cursor overrides it.
+            if matches!(self.dragging, Some(DragPayload::TrackReorder { .. })) {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
             if let (Some(split_x), Some(add_rect)) = (header_split_x, add_row_rect) {
                 draw_below_tracks_drop_zones(
                     ui,
@@ -4384,7 +4388,7 @@ mod central_panel_smoke_tests {
     fn name_pos(probe: &TracksLayoutProbe, i: usize) -> egui::Pos2 {
         let row = probe.rows[i].0;
         egui::pos2(
-            row.left() + REORDER_HANDLE_WIDTH + KNOB_SIZE + 8.0 + NAME_COL_WIDTH / 2.0,
+            row.left() + HEADER_GUTTER_WIDTH + KNOB_SIZE + 8.0 + NAME_COL_WIDTH / 2.0,
             row.center().y,
         )
     }
@@ -4462,48 +4466,259 @@ mod central_panel_smoke_tests {
         assert_eq!(selected_rows(&app), vec![0, 2]);
     }
 
-    #[test]
-    fn dragging_a_selected_handle_moves_the_whole_selection() {
-        let (mut app, ctx, probe) = buses(5);
-        let ids = app.track_order();
-        app.click_track(1, crate::track_selection::ClickMods::Plain);
-        app.click_track(3, crate::track_selection::ClickMods::Toggle);
-        app.app_undo_stack.clear();
-        let handle = |i: usize| {
-            let row = probe.rows[i].0;
-            egui::pos2(row.left() + REORDER_HANDLE_WIDTH / 2.0, row.center().y)
+    /// One frame at `time` seconds, so a held press can outlast the
+    /// long-press-to-rename delay.
+    fn frame_at(app: &mut SlimphonicApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
         };
+        let _ = ctx.run(input, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+    }
+
+    /// A primary-button drag from `start` to `end`, a few pixels a frame so
+    /// egui registers it, over `seconds` of input time.
+    fn drag(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        start: egui::Pos2,
+        end: egui::Pos2,
+        seconds: f64,
+    ) {
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        // Grab track 3's handle and pull it up over row 0, a few pixels a
-        // frame so the drag registers.
-        let start = handle(3);
-        let end = handle(0);
-        frame(
-            &mut app,
-            &ctx,
+        let t0 = 100.0;
+        frame_at(
+            app,
+            ctx,
+            t0,
             vec![egui::Event::PointerMoved(start), button(start, true)],
         );
-        for step in 1..=20 {
-            let pos = start + (end - start) * (step as f32 / 20.0);
-            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        const STEPS: usize = 20;
+        for step in 1..=STEPS {
+            let f = step as f32 / STEPS as f32;
+            let time = t0 + seconds * f as f64;
+            let pos = start + (end - start) * f;
+            frame_at(app, ctx, time, vec![egui::Event::PointerMoved(pos)]);
         }
-        frame(&mut app, &ctx, vec![button(end, false)]);
-        frame(&mut app, &ctx, Vec::new());
+        frame_at(app, ctx, t0 + seconds + 0.01, vec![button(end, false)]);
+        frame_at(app, ctx, t0 + seconds + 0.02, Vec::new());
+    }
+
+    /// `n` empty Instrument tracks (an empty lane each), laid out, nothing
+    /// selected.
+    fn empty_instruments(n: usize) -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        for _ in 0..n {
+            app.add_empty_instrument_track();
+        }
+        app.selection = crate::Selection::None;
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        (app, ctx, probe)
+    }
+
+    /// Where a track drag can start: the name, the header background (the
+    /// indentation gutter at the row's left edge) and an empty lane spot.
+    #[derive(Clone, Copy, Debug)]
+    enum Grip {
+        Name,
+        Background,
+        EmptyLane,
+    }
+
+    const GRIPS: [Grip; 3] = [Grip::Name, Grip::Background, Grip::EmptyLane];
+
+    fn grip_pos(probe: &TracksLayoutProbe, i: usize, grip: Grip) -> egui::Pos2 {
+        let (row, lane) = probe.rows[i];
+        match grip {
+            Grip::Name => name_pos(probe, i),
+            Grip::Background => egui::pos2(row.left() + HEADER_GUTTER_WIDTH / 2.0, row.center().y),
+            Grip::EmptyLane => lane.center(),
+        }
+    }
+
+    #[test]
+    fn dragging_a_selected_track_by_any_grip_moves_the_whole_selection() {
+        for grip in GRIPS {
+            for (mut app, ctx, probe) in [buses(5), empty_instruments(5)] {
+                let ids = app.track_order();
+                app.click_track(1, crate::track_selection::ClickMods::Plain);
+                app.click_track(3, crate::track_selection::ClickMods::Toggle);
+                app.app_undo_stack.clear();
+                // Grab track 3 and pull it up over row 0.
+                let (start, end) = (grip_pos(&probe, 3, grip), grip_pos(&probe, 0, grip));
+                drag(&mut app, &ctx, start, end, 0.2);
+                assert_eq!(
+                    app.track_order(),
+                    vec![ids[1], ids[3], ids[0], ids[2], ids[4]],
+                    "{grip:?}: the two selected tracks gather above row 0"
+                );
+                assert_eq!(selected_rows(&app), vec![0, 1], "{grip:?}");
+                assert_eq!(app.app_undo_stack.len(), 1, "{grip:?}: one undo step");
+                app.undo();
+                assert_eq!(app.track_order(), ids, "{grip:?}");
+                assert_eq!(selected_rows(&app), vec![1, 3], "{grip:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_an_unselected_track_moves_it_alone_and_selects_it() {
+        for grip in GRIPS {
+            for (mut app, ctx, probe) in [buses(5), empty_instruments(5)] {
+                let ids = app.track_order();
+                app.click_track(1, crate::track_selection::ClickMods::Plain);
+                app.app_undo_stack.clear();
+                let (start, end) = (grip_pos(&probe, 3, grip), grip_pos(&probe, 0, grip));
+                drag(&mut app, &ctx, start, end, 0.2);
+                assert_eq!(
+                    app.track_order(),
+                    vec![ids[3], ids[0], ids[1], ids[2], ids[4]],
+                    "{grip:?}: only the grabbed track moves"
+                );
+                assert_eq!(
+                    selected_rows(&app),
+                    vec![0],
+                    "{grip:?}: it is the selection"
+                );
+                assert_eq!(app.app_undo_stack.len(), 1, "{grip:?}: one undo step");
+            }
+        }
+    }
+
+    /// A drag that starts on a clip still moves the clip, never the track.
+    #[test]
+    fn a_drag_starting_on_a_clip_moves_the_clip_not_the_track() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let ids = app.track_order();
+        let lane = probe.rows[0].1;
+        let y = lane.center().y;
+        let start = egui::pos2(view.beat_to_x(lane, 0.5), y);
+        let end = egui::pos2(view.beat_to_x(lane, 8.5), y);
+        assert_eq!(app.tracks[0].midi_instances[0].start_beat, 0.0);
+        drag(&mut app, &ctx, start, end, 0.2);
+        assert_eq!(app.track_order(), ids, "no track moved");
+        assert_eq!(app.tracks[0].midi_instances.len(), 1);
         assert_eq!(
-            app.track_order(),
-            vec![ids[1], ids[3], ids[0], ids[2], ids[4]],
-            "the two selected tracks gather above row 0"
+            app.tracks[0].midi_instances[0].start_beat, 8.0,
+            "the clip moved"
         );
-        assert_eq!(selected_rows(&app), vec![0, 1]);
-        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
-        app.undo();
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A drag on Mute neither moves the track nor toggles it.
+    #[test]
+    fn a_drag_starting_on_mute_does_not_move_the_track() {
+        let (mut app, ctx, probe) = buses(3);
+        let ids = app.track_order();
+        let mute = |i: usize| {
+            let row = probe.rows[i].0;
+            let x = probe.split_x - MUTE_COL_WIDTH / 2.0 - 4.0;
+            egui::pos2(x, row.center().y - 5.0)
+        };
+        drag(&mut app, &ctx, mute(2), mute(0), 0.2);
         assert_eq!(app.track_order(), ids);
-        assert_eq!(selected_rows(&app), vec![1, 3]);
+        assert!(app.tracks.iter().all(|t| !t.muted));
+        assert!(app.dragging.is_none());
+    }
+
+    /// A plain click on the name still selects, and on a selected
+    /// instrument track opens its editor; neither starts a drag.
+    #[test]
+    fn a_click_on_the_name_still_selects_then_opens() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        app.selection = crate::Selection::None;
+        let ids = app.track_order();
+        let undo_depth = app.app_undo_stack.len();
+        click(&mut app, &ctx, name_pos(&probe, 0));
+        assert_eq!(selected_rows(&app), vec![0]);
+        assert!(!app.tracks[0].show_editor, "the first click only selects");
+        frame(&mut app, &ctx, Vec::new());
+        click(&mut app, &ctx, name_pos(&probe, 0));
+        assert!(
+            app.tracks[0].show_editor,
+            "a click on the selected name opens it"
+        );
+        assert!(app.dragging.is_none());
+        assert_eq!(app.track_order(), ids);
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A slow drag by the name (held well past the long-press delay) moves
+    /// the track without opening the editor or starting a rename.
+    #[test]
+    fn a_slow_name_drag_never_opens_or_renames() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        // Selected, so a click would open the editor.
+        app.click_track(0, crate::track_selection::ClickMods::Plain);
+        let synth = app.tracks[0].id;
+        drag(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 0),
+            name_pos(&probe, 2),
+            2.0,
+        );
+        assert_eq!(app.tracks[2].id, synth, "the track moved");
+        assert!(!app.tracks[2].show_editor, "no editor");
+        assert!(!app.track_rename.is(&synth), "no rename");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The reorder handle is gone: no row paints its glyph.
+    #[test]
+    fn no_row_draws_a_reorder_handle() {
+        fn has_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains(needle),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_text(s, needle)),
+                _ => false,
+            }
+        }
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let _ = layout_at(&mut app, &ctx, 1200.0);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_central_panel(ctx);
+            },
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| has_text(&s.shape, "+ Add track")),
+            "the probe sees the rows' text"
+        );
+        assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "\u{2630}")));
+        let _ = std::fs::remove_file(path);
     }
 }
 

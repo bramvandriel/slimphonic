@@ -1,4 +1,4 @@
-//! One Tracks-pane row: its background, its header (reorder handle,
+//! One Tracks-pane row: its background, its header (indentation gutter,
 //! input knob, name button, mute/solo) and its lane, plus the whole-row
 //! drop and reorder checks. Plain functions over a `RowCtx`, not
 //! `SlimphonicApp` methods: the row loop holds `self.tracks.iter_mut()`,
@@ -16,6 +16,35 @@ use std::collections::HashMap;
 fn selection_click(ui: &egui::Ui, i: usize, row: &mut RowCtx<'_>) {
     let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
     row.actions.click_track_idx = Some((i, mods));
+}
+
+/// Starts the track reorder drag from row `i`, pressed on its background,
+/// its name or an empty spot of its lane: a selected track carries the
+/// whole selection, an unselected one becomes the selection and moves
+/// alone. The drag moves tracks live (`draw_row_drop_targets`) and undoes
+/// as one step, snapshotted here before anything moves.
+fn start_track_drag(i: usize, track_id: u64, row: &mut RowCtx<'_>) {
+    row.actions.push_undo_for_reorder = true;
+    *row.dragging = Some(DragPayload::TrackReorder { track_id });
+    if !row.selection.contains(track_id) {
+        row.actions.click_track_idx = Some((i, ClickMods::Plain));
+    }
+}
+
+/// The name button also drags its track. Its own drag sense (rather than
+/// leaving the drag to the row background below) makes the name the
+/// dragged widget, so `long_pressed` sees the drag and never renames.
+fn name_drag(
+    i: usize,
+    track_id: u64,
+    response: egui::Response,
+    row: &mut RowCtx<'_>,
+) -> egui::Response {
+    let response = response.interact(egui::Sense::drag());
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        start_track_drag(i, track_id, row);
+    }
+    response
 }
 
 /// A Shift/Ctrl/Cmd click on a name button only changes the selection and
@@ -116,10 +145,19 @@ pub(super) fn draw_row_background(
     let bg_response = ui.interact(
         bg_rect,
         ui.id().with(("track_row_bg", i)),
-        egui::Sense::click(),
+        egui::Sense::click_and_drag(),
     );
     if bg_response.clicked() {
         selection_click(ui, i, row);
+    }
+    // Dragging the background moves the track (there is no handle). It
+    // also catches a drag that starts on a click-only widget above it,
+    // which egui hands to the drag-sensing widget below.
+    if bg_response.drag_started_by(egui::PointerButton::Primary) {
+        start_track_drag(i, track.id, row);
+    }
+    if bg_response.hovered() && row.dragging.is_none() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
     let armed_not_recording = track
         .audio_input
@@ -169,48 +207,20 @@ pub(super) fn draw_row_background(
     }
 }
 
-/// Reorder handle, input knob (or its reserved space), the kind-specific
-/// name button, and mute/solo.
+/// The indentation gutter, input knob (or its reserved space), the
+/// kind-specific name button, and mute/solo.
 pub(super) fn draw_row_header(
     ui: &mut egui::Ui,
     i: usize,
     track: &mut Track,
     row: &mut RowCtx<'_>,
 ) {
-    let (handle_rect, handle_response) = ui.allocate_exact_size(
-        egui::vec2(REORDER_HANDLE_WIDTH, KNOB_SIZE),
-        egui::Sense::click_and_drag(),
+    // The strip left free for the hierarchy's indentation; a press here
+    // is the row background's (select, or drag the track).
+    ui.allocate_exact_size(
+        egui::vec2(HEADER_GUTTER_WIDTH, KNOB_SIZE),
+        egui::Sense::hover(),
     );
-    // Primary-scoped: `Response::dragged`/`drag_
-    // started` are button-agnostic by default, so a
-    // middle-mouse pan gesture starting on this
-    // handle would otherwise also kick off a track
-    // reorder (the same bug class already fixed for
-    // the clip lane and the Effects chain elsewhere
-    // this session).
-    if handle_response.hovered() || handle_response.dragged_by(egui::PointerButton::Primary) {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-    }
-    ui.painter().text(
-        handle_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "☰",
-        egui::FontId::proportional(12.0),
-        ui.visuals().weak_text_color(),
-    );
-    if handle_response.drag_started_by(egui::PointerButton::Primary) {
-        // Applied after the row loop: the drag
-        // moves tracks live but undoes as one step.
-        // Grabbing an unselected track drags just that track.
-        row.actions.push_undo_for_reorder = true;
-        *row.dragging = Some(DragPayload::TrackReorder { track_id: track.id });
-        if !row.selection.contains(track.id) {
-            row.actions.click_track_idx = Some((i, ClickMods::Plain));
-        }
-    }
-    if handle_response.clicked() {
-        selection_click(ui, i, row);
-    }
 
     if track_shows_input_knob(track) {
         // A bound Recording track shows a VU disc
@@ -257,13 +267,10 @@ pub(super) fn draw_row_header(
             selection_click(ui, i, row);
         }
     } else {
-        // No input to trim on a Bus/Sample/Automation
-        // track: reserve the width so columns line up.
-        let (_, resp) =
-            ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
-        if resp.clicked() {
-            selection_click(ui, i, row);
-        }
+        // No input to trim on a Bus/Sample/Automation track: reserve the
+        // width so columns line up. Hover only, so a click or drag here
+        // is the row background's.
+        ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
     }
 
     draw_name_button(ui, i, track, row);
@@ -318,6 +325,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
+        let name_response = name_drag(i, track.id, name_response, row);
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
         // `select_or_open` helper -- a double-click
@@ -395,6 +403,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
+        let name_response = name_drag(i, track.id, name_response, row);
         let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
@@ -493,6 +502,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
+        let name_response = name_drag(i, track.id, name_response, row);
         // An empty Instrument track's name button picks a
         // plugin through a combo-box-style popup.
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument
@@ -604,6 +614,14 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
             egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                // Swallows a drag that starts on Mute/Solo (click-only
+                // buttons), which would otherwise fall through to the row
+                // background and move the track.
+                ui.interact(
+                    ui.max_rect(),
+                    egui::Id::new(("mute_solo_drag_guard", track.id)),
+                    egui::Sense::drag(),
+                );
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // A plain `Button` floors its size at `interact_size`
                 // and pads by `button_padding`, so the stacked pair
@@ -658,11 +676,16 @@ pub(super) fn draw_track_lane(
     if track.kind == crate::TrackKind::Bus {
         // A Bus has no lane: a plain clickable placeholder.
         let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
-        let (lane_rect, lane_response) = ui.allocate_exact_size(lane_size, egui::Sense::click());
+        let (lane_rect, lane_response) =
+            ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
         ui.painter()
             .rect_filled(lane_rect, 2.0, row.visuals.extreme_bg_color);
         if lane_response.clicked() {
             selection_click(ui, i, row);
+        }
+        // All of it is empty lane: a drag moves the track.
+        if lane_response.drag_started_by(egui::PointerButton::Primary) {
+            start_track_drag(i, track.id, row);
         }
         return lane_rect;
     }
@@ -987,7 +1010,8 @@ fn lane_clicks(
 
 /// A primary-button drag starting on the lane: classify the press once
 /// (automation point, then edge resize, then curve bend, then body drag
-/// or Ctrl+drag duplicate) and remember it for `lane_drag_continue`.
+/// or Ctrl+drag duplicate, then on empty lane a track drag) and remember
+/// it for `lane_drag_continue`.
 fn lane_drag_start(
     ui: &mut egui::Ui,
     i: usize,
@@ -1174,7 +1198,12 @@ fn lane_drag_start(
                         None
                     }
                     Some(PressAction::Resize(state)) => Some(state),
-                    None => None,
+                    // Empty lane (no clip, edge, point or curve under the
+                    // press): the lowest priority, a track drag.
+                    None => {
+                        start_track_drag(i, track.id, row);
+                        None
+                    }
                 };
                 // Always written, `None` included, so a body drag
                 // can't inherit stale resize state.

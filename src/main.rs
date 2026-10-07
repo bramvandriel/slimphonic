@@ -96,8 +96,9 @@ pub(crate) const KNOB_SIZE: f32 = 28.0;
 const NAME_COL_WIDTH: f32 = 92.0;
 const NAME_MAX_CHARS: usize = 11;
 const MUTE_COL_WIDTH: f32 = 24.0;
-/// Width of the reorder-handle column, leftmost in every row.
-const REORDER_HANDLE_WIDTH: f32 = 16.0;
+/// The empty strip at every row's left edge, where the track hierarchy's
+/// indentation is drawn. A press there is the row background's.
+const HEADER_GUTTER_WIDTH: f32 = 16.0;
 /// Ruler height; the mixer reserves the same space above its rows.
 const RULER_HEIGHT: f32 = 20.0;
 /// One text size everywhere; headings differ by weight only. `pub(crate)`
@@ -404,8 +405,9 @@ enum DragPayload {
     /// A fresh automation clip from the Clips browser.
     AutomationFromLibrary(u64),
     Plugin(AnyPluginInfo),
-    /// Dragged from a row's reorder handle: the grabbed track, which
-    /// moves with the rest of the selection as one block.
+    /// A track dragged by its row background, name or an empty lane spot:
+    /// the grabbed track, which moves with the rest of the selection as
+    /// one block.
     TrackReorder {
         track_id: u64,
     },
@@ -1477,7 +1479,7 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 /// starts at the same x. `height` must match the row's actual height.
 fn row_prefix_spacer(ui: &mut egui::Ui, height: f32) {
     ui.allocate_exact_size(
-        egui::vec2(REORDER_HANDLE_WIDTH, height),
+        egui::vec2(HEADER_GUTTER_WIDTH, height),
         egui::Sense::hover(),
     );
     ui.allocate_exact_size(egui::vec2(KNOB_SIZE, height), egui::Sense::hover());
