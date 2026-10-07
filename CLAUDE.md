@@ -286,6 +286,10 @@ Three layers, cleanly separated:
    - `app_project_io.rs` — project file I/O (new/open/save) plus the
      sample-folder housekeeping (`cleanup_unused_samples`/`rename_
      sample_file`) that only ever runs as part of saving.
+   - `app_routing.rs` — routing edits: `connect_route` (every new
+     connection, through `routing_graph::would_create_cycle`, the one
+     loop check) and deleting a Bus that still receives audio (the
+     Reroute / Break / Cancel dialog, `routing_graph::reroute_around`).
    - `app_transport.rs` — the main song transport: play/stop, the
      audio-callback watchdog, song/loop-length helpers.
    - `app_midi_sync.rs` — external MIDI clock sync (the BPM field's
@@ -500,10 +504,13 @@ structs in `save_project`/`open_project` — not a `#[derive]` straight on
 the on-disk one. No backward-compatibility obligation applies to this
 schema pre-1.0 (see "Established conventions" below) — a field is
 required, not `#[serde(default)]`-guarded, unless there's a real reason
-for it to be optional. `tracks` has no persisted per-track id yet —
-cross-references (e.g. an automation track's target) are saved by
-*position* in that array, resolved back to the reloaded track's own
-freshly-assigned runtime id in one pass once every track has loaded.
+for it to be optional. Each track saves its `id`, `parent_id` and
+`linked_to`, and every cross-reference (routes, automation targets,
+sidechain sources) names a track by id; an effect slot is still saved
+by its position in the chain. On load a track keeps its saved id unless
+this session already used it or another track in the file took it
+first (then it gets a fresh one and references follow through a map);
+a broken hierarchy or a routing loop is reported and repaired.
 
 ## UI layout
 
@@ -773,7 +780,16 @@ automation editor and plugin editor windows share; `param_undo.rs` is
 the plugin windows' parameter layer on it), `lock.rs` (`LockIgnorePoison`, and
 `AudioMutex`, the audio half's lock; see "Audio engine" above),
 `published.rs` (`Published<T>`, the GUI-to-audio handoff described
-under "Audio engine" above),
+under "Audio engine" above; the track list and every route between
+tracks go out as one `audio::TrackGraph`, so a routing edit reaches the
+audio thread whole: routes are staged on each `TrackHandle` and
+published by `AudioEngine::commit_routes` or a track-list edit),
+`track_hierarchy.rs` (the track hierarchy from `Track::parent_id`
+alone: depth/children/subtree, `check_invariants`, `repair`, and the
+subtree-aware block drag; `TrackKind::accepts_child` is the kind
+rule), `track_selection.rs` (the multi-selection by id),
+`routing_graph.rs` (the routing loop check and the reroute a deleted
+Bus leaves behind),
 `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives
 every foreign-content load path now uses — see "Established
 conventions" below), `live_events.rs` (the MIDI/GUI-to-audio event
