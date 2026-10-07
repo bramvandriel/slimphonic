@@ -1258,10 +1258,25 @@ Letters are chronological. **Done** (`plans/done/`):
   as a body property: `body::radiation_toward` gives the mic stage a
   level and a high shelf toward each point (open side brighter, the
   spine side shaded, closed darker all round), so a pair either side
-  of an open Grand differs ~11 dB at 1-4 kHz. Open: factory presets
-  (Bram's phase), MPE (phase 7), a symmetric pair's width on the other
-  Shapes (near mono today: each mode is heard at one antinode; a
-  multipole radiation model is the proposed next step).
+  of an open Grand differs ~11 dB at 1-4 kHz. Since Bram's play tests
+  (2026-10-05..07): a voice budget of 35 % of the period with a
+  degradation ladder before stealing (2nd polarisation, then unison) and
+  hammered notes strung 1/2/n by key; the hammer's push kept off the board
+  (`engine::strike_relief`) and treble heads held light
+  (`instrument::hammer_mass_cap`); Brightness voices the hammer felt; open
+  boards radiate as acceleration under 500 Hz; `body::level_norm` keeps
+  level steady over Size/Thickness; the mic distance law is weak
+  (`mics::DISTANCE_EXP`); a split bow (elasto-plastic in the bass,
+  table bow in the treble on High) with a Bow attack param; bowed notes
+  heard with their velocity (`NoteSpec::heard`); Unison detune; at most 4
+  rattles. Six factory presets in `assets/presets/luthier/` (tracked; all
+  of `assets/presets/` is), each carrying the plugin's whole state, built
+  by `crates/physmod_core/tests/factory_presets.rs` (re-run it, never
+  hand-edit the files; `tests/voicing.rs` `diag_survey` measures a preset
+  key by key). Open: the violin's low strings a little dark (the
+  elasto-plastic bow's bristle corner), MPE (phase 7), a symmetric pair's
+  width on the other Shapes (near mono today: each mode is heard at one
+  antinode; a multipole radiation model is the proposed next step).
 
 - **20260927. JACK and recording robustness** — steps 1, 2 and the
   fallback's S1+S2 built. An audit
@@ -1315,10 +1330,13 @@ Letters are chronological. **Done** (`plans/done/`):
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
   Ableton's C++ Link library, so decide on that dependency first.
-- **20260922. Preset management** — phases 0-3 built for the Triadic
-  Synth (`presets.rs`, one JSON file per preset, the Load dialog that
-  loads on selection). Open: phase 4, presets for the other bundled
-  instruments (Luthier first).
+- **20260922. Preset management** — built for the Triadic Synth, Luthier
+  and Drum Kit (`presets.rs`, one JSON file per preset, the Load dialog
+  that loads on selection, the Init / Load / arrows / Save bar in
+  `ui/preset_ui.rs`; `PresetFile.state` carries a plugin's whole
+  `clap.state` where `preset_carries_state`). Factory presets live in
+  `assets/presets/<plugin>/`, tracked in git. The Sampler has no presets
+  (Bram's decision). Open: factory Drum Kit presets, a Presets tab.
 - **20260926. Structure refactor** — Part A and B1-B4, B9 merged; B5
   (the `clap_host` split, branch `refactor`) and the rest of Part B open,
   plus section C: a Clip/Note shared-base proposal (analysis first).
