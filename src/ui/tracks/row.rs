@@ -9,14 +9,59 @@
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
+use crate::track_selection::ClickMods;
 use std::collections::HashMap;
+
+/// A selecting click on row `i`: Shift adds the range, Ctrl/Cmd toggles.
+fn selection_click(ui: &egui::Ui, i: usize, row: &mut RowCtx<'_>) {
+    let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
+    row.actions.click_track_idx = Some((i, mods));
+}
+
+/// A Shift/Ctrl/Cmd click on a name button only changes the selection and
+/// never opens anything; returns whether `response` was one.
+fn modified_click(
+    ui: &egui::Ui,
+    i: usize,
+    response: &egui::Response,
+    row: &mut RowCtx<'_>,
+) -> bool {
+    if !response.clicked() {
+        return false;
+    }
+    let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
+    if mods == ClickMods::Plain {
+        return false;
+    }
+    row.actions.click_track_idx = Some((i, mods));
+    true
+}
+
+/// What a track's name-button menu acts on: the selection when this track
+/// is part of it, otherwise this track alone, which a right-click makes
+/// the selection. Ids, for a group rename.
+fn menu_targets(
+    response: &egui::Response,
+    i: usize,
+    track: &Track,
+    row: &mut RowCtx<'_>,
+) -> Vec<u64> {
+    if response.secondary_clicked() {
+        row.actions.right_click_idx = Some(i);
+    }
+    if row.selection.contains(track.id) {
+        row.selection.track_ids().to_vec()
+    } else {
+        vec![track.id]
+    }
+}
 
 /// Everything one row reads or writes outside its own `Track`.
 pub(super) struct RowCtx<'a> {
     pub view: TimelineView,
     pub visuals: &'a egui::Visuals,
     pub libs: &'a ClipLibraries<'a>,
-    pub selected: Option<usize>,
+    pub selection: &'a crate::Selection,
     pub effective_snap: bool,
     pub grid_division: u32,
     pub time_sig_num: u32,
@@ -48,6 +93,7 @@ pub(super) struct RowCtx<'a> {
     pub loaded_clip: &'a mut Option<ClipRef>,
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
     pub track_rename: &'a mut InlineRename<u64>,
+    pub track_rename_group: &'a mut Vec<u64>,
     pub actions: &'a mut TracksPaneActions,
 }
 
@@ -73,7 +119,7 @@ pub(super) fn draw_row_background(
         egui::Sense::click(),
     );
     if bg_response.clicked() {
-        row.actions.select_track_idx = Some(i);
+        selection_click(ui, i, row);
     }
     let armed_not_recording = track
         .audio_input
@@ -87,7 +133,7 @@ pub(super) fn draw_row_background(
     // exact color and varies its own *transparency*
     // instead, fading into the panel background rather
     // than to black.
-    let regular_tint = blend_color(ui.visuals().panel_fill, track_color(track), 0.15);
+    let regular_tint = selected_row_tint(ui, track);
     if armed_not_recording {
         // An armed-but-not-yet-recording track's row
         // pulses with the tempo -- the rate itself
@@ -118,7 +164,7 @@ pub(super) fn draw_row_background(
         );
         ui.painter().rect_filled(bg_rect, 0.0, tint);
         ui.ctx().request_repaint();
-    } else if row.selected == Some(i) {
+    } else if row.selection.contains(track.id) {
         ui.painter().rect_filled(bg_rect, 0.0, regular_tint);
     }
 }
@@ -155,11 +201,15 @@ pub(super) fn draw_row_header(
     if handle_response.drag_started_by(egui::PointerButton::Primary) {
         // Applied after the row loop: the drag
         // moves tracks live but undoes as one step.
+        // Grabbing an unselected track drags just that track.
         row.actions.push_undo_for_reorder = true;
-        *row.dragging = Some(DragPayload::TrackReorder { from_idx: i });
+        *row.dragging = Some(DragPayload::TrackReorder { track_id: track.id });
+        if !row.selection.contains(track.id) {
+            row.actions.click_track_idx = Some((i, ClickMods::Plain));
+        }
     }
     if handle_response.clicked() {
-        row.actions.select_track_idx = Some(i);
+        selection_click(ui, i, row);
     }
 
     if track_shows_input_knob(track) {
@@ -204,7 +254,7 @@ pub(super) fn draw_row_header(
             ),
         };
         if knob_response.clicked() {
-            row.actions.select_track_idx = Some(i);
+            selection_click(ui, i, row);
         }
     } else {
         // No input to trim on a Bus/Sample/Automation
@@ -212,7 +262,7 @@ pub(super) fn draw_row_header(
         let (_, resp) =
             ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::click());
         if resp.clicked() {
-            row.actions.select_track_idx = Some(i);
+            selection_click(ui, i, row);
         }
     }
 
@@ -264,7 +314,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
             ui,
-            row.selected == Some(i),
+            row.selection.contains(track.id),
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
@@ -274,18 +324,20 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // always lands the popup open (never toggles
         // it closed), a click-again-once-selected
         // toggles it, same as before.
-        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
-        match select_or_open(click, row.selected == Some(i)) {
-            SelectOpen::Open => {
-                row.actions.select_track_idx = Some(i);
-                if click.is_double() {
-                    ui.memory_mut(|m| m.open_popup(popup_id));
-                } else {
-                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+        if !modified_click(ui, i, &name_response, row) {
+            let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+            match select_or_open(click, row.selection.is_sole(track.id)) {
+                SelectOpen::Open => {
+                    row.actions.focus_track_idx = Some(i);
+                    if click.is_double() {
+                        ui.memory_mut(|m| m.open_popup(popup_id));
+                    } else {
+                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                    }
                 }
+                SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
+                SelectOpen::None => {}
             }
-            SelectOpen::Select => row.actions.select_track_idx = Some(i),
-            SelectOpen::None => {}
         }
         let action = crate::ui::automation_targets_ui::draw_automation_targets_popup(
             ui,
@@ -307,13 +359,16 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
             None => {}
         }
+        let targets = menu_targets(&name_response, i, track, row);
+        let target_count = targets.len();
         draw_track_context_menu(
             &name_response,
-            || None,
+            || selection_line(target_count).into_iter().collect(),
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
                 row.track_rename.start(track.id, track.name.clone());
+                *row.track_rename_group = targets;
             },
             || row.actions.remove_track_idx = Some(i),
             // No extra options for Automation yet.
@@ -336,7 +391,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
             ui,
-            row.selected == Some(i),
+            row.selection.contains(track.id),
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
@@ -344,19 +399,21 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
         // `select_or_open` helper.
-        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
-        match select_or_open(click, row.selected == Some(i)) {
-            SelectOpen::Open => {
-                row.actions.select_track_idx = Some(i);
-                row.actions.refresh_sources_requested = true;
-                if click.is_double() {
-                    ui.memory_mut(|m| m.open_popup(input_popup_id));
-                } else {
-                    ui.memory_mut(|m| m.toggle_popup(input_popup_id));
+        if !modified_click(ui, i, &name_response, row) {
+            let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+            match select_or_open(click, row.selection.is_sole(track.id)) {
+                SelectOpen::Open => {
+                    row.actions.focus_track_idx = Some(i);
+                    row.actions.refresh_sources_requested = true;
+                    if click.is_double() {
+                        ui.memory_mut(|m| m.open_popup(input_popup_id));
+                    } else {
+                        ui.memory_mut(|m| m.toggle_popup(input_popup_id));
+                    }
                 }
+                SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
+                SelectOpen::None => {}
             }
-            SelectOpen::Select => row.actions.select_track_idx = Some(i),
-            SelectOpen::None => {}
         }
         let action = audio_input_ui::draw_input_dialog_popup(
             ui,
@@ -386,13 +443,16 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
             None => {}
         }
+        let targets = menu_targets(&name_response, i, track, row);
+        let target_count = targets.len();
         draw_track_context_menu(
             &name_response,
-            || None,
+            || selection_line(target_count).into_iter().collect(),
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
                 row.track_rename.start(track.id, track.name.clone());
+                *row.track_rename_group = targets;
             },
             || row.actions.remove_track_idx = Some(i),
             // Arm-mode/Record now moved to the left-click
@@ -420,6 +480,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // as every other track kind.
         if long_pressed(ui, &name_response) {
             row.track_rename.start(track.id, track.name.clone());
+            row.track_rename_group.clear();
         }
     } else {
         // Instrument and Bus share the name button;
@@ -428,7 +489,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
             ui,
-            row.selected == Some(i),
+            row.selection.contains(track.id),
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
@@ -437,32 +498,30 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument
             && matches!(track.slot, InstrumentSlot::Empty);
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
-        let shift_clicked = name_response.clicked() && ui.input(|inp| inp.modifiers.shift);
-        if shift_clicked {
-            row.track_rename.start(track.id, track.name.clone());
-            row.actions.select_track_idx = Some(i);
+        if modified_click(ui, i, &name_response, row) {
+            // Shift/Ctrl/Cmd only change the selection.
         } else if is_empty_instrument {
             if name_response.clicked() {
-                row.actions.select_track_idx = Some(i);
+                row.actions.click_track_idx = Some((i, ClickMods::Plain));
                 ui.memory_mut(|m| m.open_popup(instrument_popup_id));
             }
         } else if track.kind != crate::TrackKind::Instrument {
             // Bus has no user-facing editor: a
             // click just selects.
             if name_response.clicked() {
-                row.actions.select_track_idx = Some(i);
+                row.actions.click_track_idx = Some((i, ClickMods::Plain));
             }
         } else {
             // The reference select-then-open shape
             // every other track kind's name button
             // now also goes through.
             let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
-            match select_or_open(click, row.selected == Some(i)) {
+            match select_or_open(click, row.selection.is_sole(track.id)) {
                 SelectOpen::Open => {
-                    row.actions.select_track_idx = Some(i);
+                    row.actions.focus_track_idx = Some(i);
                     row.actions.open_and_focus = Some(i);
                 }
-                SelectOpen::Select => row.actions.select_track_idx = Some(i),
+                SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
                 SelectOpen::None => {}
             }
         }
@@ -473,13 +532,21 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 });
             });
         }
+        let targets = menu_targets(&name_response, i, track, row);
+        let target_count = targets.len();
         draw_track_context_menu(
             &name_response,
-            || track_voices_line(track),
+            || {
+                selection_line(target_count)
+                    .into_iter()
+                    .chain(track_voices_line(track))
+                    .collect()
+            },
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
             || {
                 row.track_rename.start(track.id, track.name.clone());
+                *row.track_rename_group = targets;
             },
             || row.actions.remove_track_idx = Some(i),
             |ui| match track.kind {
@@ -508,6 +575,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // Long-press (without dragging) to rename.
         if long_pressed(ui, &name_response) {
             row.track_rename.start(track.id, track.name.clone());
+            row.track_rename_group.clear();
         }
     }
 }
@@ -556,7 +624,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                     .clicked()
                     {
                         track.muted = !track.muted;
-                        row.actions.select_track_idx = Some(i);
+                        row.actions.focus_track_idx = Some(i);
                     }
                     if daw_toggle_button(
                         ui,
@@ -570,7 +638,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                     .clicked()
                     {
                         row.actions.solo_clicked_idx = Some(i);
-                        row.actions.select_track_idx = Some(i);
+                        row.actions.focus_track_idx = Some(i);
                     }
                 });
             },
@@ -594,7 +662,7 @@ pub(super) fn draw_track_lane(
         ui.painter()
             .rect_filled(lane_rect, 2.0, row.visuals.extreme_bg_color);
         if lane_response.clicked() {
-            row.actions.select_track_idx = Some(i);
+            selection_click(ui, i, row);
         }
         return lane_rect;
     }
@@ -787,7 +855,7 @@ fn lane_clicks(
                         row.libs.hit(track, lane_kind, beat)
                     {
                         row.actions.open_sampler_for = Some((i, sample_id));
-                        row.actions.select_track_idx = Some(i);
+                        row.actions.focus_track_idx = Some(i);
                         row.actions.open_and_focus = Some(i);
                     }
                 }
@@ -819,18 +887,18 @@ fn lane_clicks(
                     } else {
                         row.actions.place_new_automation_at = Some((i, beat.max(0.0)));
                     }
-                    row.actions.select_track_idx = Some(i);
+                    row.actions.focus_track_idx = Some(i);
                 }
                 ClipKind::Midi => match row.libs.hit(track, lane_kind, beat) {
                     Some((_, clip)) => {
                         if let ClipRef::Midi(midi_id) = clip {
                             row.actions.open_piano_roll_for = Some(midi_id);
                         }
-                        row.actions.select_track_idx = Some(i);
+                        row.actions.focus_track_idx = Some(i);
                     }
                     None if can_place_here => {
                         row.actions.place_new_midi_at = Some((i, beat));
-                        row.actions.select_track_idx = Some(i);
+                        row.actions.focus_track_idx = Some(i);
                     }
                     None => {}
                 },
@@ -861,7 +929,7 @@ fn lane_clicks(
                     kind: lane_kind,
                     instance_id,
                 });
-                row.actions.select_track_idx = Some(i);
+                row.actions.focus_track_idx = Some(i);
             }
             (false, None) => {
                 *row.selected_instance = None;
@@ -870,9 +938,9 @@ fn lane_clicks(
                         row.actions.place_loaded_at = Some((i, beat, loaded));
                     }
                 }
-                row.actions.select_track_idx = Some(i);
+                selection_click(ui, i, row);
             }
-            (true, None) => row.actions.select_track_idx = Some(i),
+            (true, None) => selection_click(ui, i, row),
         }
     }
     // Right-click a placement: remove just it; the library clip and
@@ -1356,7 +1424,7 @@ fn draw_lane_contents(
         &lane_automation_instances,
         row.libs.automation,
         track_color(track),
-        row.selected == Some(i),
+        row.selection.contains(track.id),
         row.visuals,
         row.pointer_pos,
         row.selected_instance
@@ -1425,6 +1493,7 @@ pub(super) fn draw_row_drop_targets(
     ui: &mut egui::Ui,
     i: usize,
     track_kind: crate::TrackKind,
+    track_id_of_row: u64,
     row_rect: egui::Rect,
     lane_rect: egui::Rect,
     row: &mut RowCtx<'_>,
@@ -1505,14 +1574,14 @@ pub(super) fn draw_row_drop_targets(
     }
 
     // Either side: track reordering applies live as the drag crosses rows.
-    if let Some(DragPayload::TrackReorder { from_idx }) = row.dragging.as_ref() {
+    if let Some(DragPayload::TrackReorder { track_id }) = row.dragging.as_ref() {
         ui.painter().rect_stroke(
             row_rect,
             2.0,
             egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
         );
-        if *from_idx != i {
-            row.actions.reorder_target = Some((*from_idx, i));
+        if *track_id != track_id_of_row {
+            row.actions.reorder_target = Some((*track_id, i));
         }
     }
 }

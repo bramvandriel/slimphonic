@@ -25,7 +25,13 @@ pub(super) struct TracksPaneActions {
     /// the (unsnapped) beat under the pointer.
     pub drop_below_tracks: Option<(NewTrackDrop, f32)>,
     pub open_and_focus: Option<usize>,
-    pub select_track_idx: Option<usize>,
+    /// A side effect of working on a track (a clip click, mute, an
+    /// editor): it becomes the focus, keeping a selection it belongs to.
+    pub focus_track_idx: Option<usize>,
+    /// A selecting click on a track, with its Shift/Ctrl/Cmd.
+    pub click_track_idx: Option<(usize, crate::track_selection::ClickMods)>,
+    /// A right-click on a track's name button (`Selection::right_click`).
+    pub right_click_idx: Option<usize>,
     pub open_piano_roll_for: Option<u64>,
     pub place_new_midi_at: Option<(usize, f32)>,
     /// A click on empty lane space with a clip loaded into the cursor
@@ -33,7 +39,7 @@ pub(super) struct TracksPaneActions {
     pub place_loaded_at: Option<(usize, f32, ClipRef)>,
     pub place_new_automation_at: Option<(usize, f32)>,
     pub remove_instance: Option<(usize, ClipKind, u64)>,
-    /// "Change color" on a track's name button.
+    /// "Change color" on a track's name button (the menu's targets).
     pub set_track_color: Option<(usize, ColorPick)>,
     pub open_automation_editor_for: Option<u64>,
     /// A lane edit to a library automation clip's points; applying it
@@ -57,7 +63,8 @@ pub(super) struct TracksPaneActions {
     pub set_arm_action: Option<(usize, ArmState)>,
     pub record_now_for: Option<usize>,
     pub refresh_sources_requested: bool,
-    pub reorder_target: Option<(usize, usize)>,
+    /// A reorder drag over another row: `(dragged track id, row index)`.
+    pub reorder_target: Option<(u64, usize)>,
     /// A reorder drag moves tracks live but undoes as one step.
     pub push_undo_for_reorder: bool,
     /// Exclusive solo needs every other track's state.
@@ -81,7 +88,9 @@ impl SlimphonicApp {
             new_track_slot,
             drop_below_tracks,
             open_and_focus,
-            select_track_idx,
+            focus_track_idx,
+            click_track_idx,
+            right_click_idx,
             mut open_piano_roll_for,
             place_new_midi_at,
             place_loaded_at,
@@ -189,19 +198,51 @@ impl SlimphonicApp {
                 }
             }
         }
+        // A right-click selects before its menu acts, the same frame or
+        // later.
+        if let Some(idx) = right_click_idx {
+            self.right_click_track(idx);
+        }
         if let Some(idx) = remove_track_idx {
-            self.remove_track(idx);
+            let targets = self.menu_targets(idx);
+            self.remove_tracks(&targets);
         }
         if let Some((idx, candidate)) = rename_commit {
-            // Never assigned directly: two rows reading the same name after
-            // a rename looked exactly like "an extra track got created".
-            let unique = self.unique_name_excluding(&candidate, Some(idx));
-            if let Some(track) = self.tracks.get_mut(idx) {
-                track.name = unique;
-            }
+            // A menu Rename renames the selection it was opened on; a
+            // long-press or inline rename just this track. Never assigned
+            // directly: two rows reading the same name after a rename
+            // looked exactly like "an extra track got created".
+            let group = std::mem::take(&mut self.track_rename_group);
+            let renamed_id = self.tracks.get(idx).map(|t| t.id);
+            let targets: Vec<usize> = if renamed_id.is_some_and(|id| group.contains(&id)) {
+                self.tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| group.contains(&t.id))
+                    .map(|(i, _)| i)
+                    .collect()
+            } else {
+                vec![idx]
+            };
+            self.rename_tracks(&targets, &candidate);
         }
         if let Some(track_id) = clear_incoming_connections_for {
-            self.clear_incoming_connections(track_id);
+            // Every selected Bus the menu acts on.
+            let bus_ids: Vec<u64> = self
+                .tracks
+                .iter()
+                .position(|t| t.id == track_id)
+                .map(|idx| self.menu_targets(idx))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&i| self.tracks[i].kind == crate::TrackKind::Bus)
+                .map(|i| self.tracks[i].id)
+                .collect();
+            self.as_one_undo_step(|app| {
+                for id in bus_ids {
+                    app.clear_incoming_connections(id);
+                }
+            });
         }
         if let Some((idx, source, channel_label, channels)) = connect_input_action {
             self.connect_track_input(idx, &source, &channel_label, channels);
@@ -224,11 +265,10 @@ impl SlimphonicApp {
         if let Some(idx) = solo_clicked_idx {
             self.toggle_solo_exclusive(idx);
         }
-        if let Some((from, to)) = reorder_target {
-            self.move_track(from, to);
-            // Track the dragged row from its new spot.
-            self.dragging = Some(DragPayload::TrackReorder { from_idx: to });
-            ctx.request_repaint();
+        if let Some((dragged_id, target_idx)) = reorder_target {
+            if self.drag_tracks_over(dragged_id, target_idx) {
+                ctx.request_repaint();
+            }
         }
         if let Some((idx, sample_id)) = open_sampler_for {
             self.set_sample_editor_target(idx, sample_id);
@@ -236,7 +276,7 @@ impl SlimphonicApp {
         if let Some(idx) = open_and_focus {
             // Opening a synth leaves the Tracks pane: drop the clip cursor.
             self.loaded_clip = None;
-            self.select_track(idx);
+            self.focus_track(idx);
             for (j, c) in self.tracks.iter_mut().enumerate() {
                 let want_open = j == idx && !matches!(c.slot, InstrumentSlot::Empty);
                 if want_open {
@@ -253,8 +293,10 @@ impl SlimphonicApp {
                 }
             }
         }
-        if let Some(idx) = select_track_idx {
-            self.select_track(idx);
+        if let Some((idx, mods)) = click_track_idx {
+            self.click_track(idx, mods);
+        } else if let Some(idx) = focus_track_idx {
+            self.focus_track(idx);
         }
         if let Some((idx, beat)) = place_new_midi_at {
             open_piano_roll_for = Some(self.add_midi_clip_at(idx, beat));
@@ -296,7 +338,19 @@ impl SlimphonicApp {
             self.remove_clip_instance(track_idx, kind, instance_id);
         }
         if let Some((track_idx, pick)) = set_track_color {
-            self.set_track_color(track_idx, pick.as_override());
+            let color = pick.as_override();
+            let targets: Vec<usize> = self
+                .menu_targets(track_idx)
+                .into_iter()
+                .filter(|&i| self.tracks[i].color_override != color)
+                .collect();
+            if !targets.is_empty() {
+                self.as_one_undo_step(|app| {
+                    for idx in targets {
+                        app.set_track_color(idx, color);
+                    }
+                });
+            }
         }
         if let Some(edit) = automation_point_edit {
             match edit {

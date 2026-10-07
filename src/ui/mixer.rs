@@ -1,6 +1,6 @@
 //! The mixer panel: one strip per track plus Master, each with pan/volume
 //! knobs and a routing endpoint, and the "rope" cables between them — 1-to-N
-//! routing, drawn only for whichever track is currently selected.
+//! routing, drawn only for the focus track (the last-clicked selected one).
 
 use eframe::egui;
 
@@ -9,7 +9,8 @@ use crate::{
     RouteTarget, SlimphonicApp, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
 };
 
-use super::tracks::track_color;
+use super::tracks::{selected_row_tint, track_color};
+use crate::track_selection::ClickMods;
 
 /// Where the last frame drew each track's routing endpoint, for tests.
 #[cfg(test)]
@@ -342,14 +343,18 @@ struct MixerFrame {
     master_endpoint_pos: Option<egui::Pos2>,
     /// The track a cable is being pulled from, if any.
     dragging_source_id: Option<u64>,
-    /// The selected track (never Master) and its outgoing edges.
+    /// The focus track (never Master) and its outgoing edges: only its
+    /// ropes are drawn.
     selected_source_id: Option<u64>,
     selected_edges: Vec<RouteEdge>,
     /// A connection to add; the `f32` is its gain (`0.0` for a sidechain).
     new_connection: Option<(u64, RouteTarget, f32)>,
     removed_connection: Option<(u64, RouteTarget)>,
     new_edge_gains: Vec<(u64, RouteTarget, f32)>,
-    select_track_idx: Option<usize>,
+    /// A selecting click on a strip (Shift/Ctrl/Cmd applied afterwards).
+    click_track_idx: Option<usize>,
+    /// A cable pulled from a strip: that track becomes the focus.
+    focus_track_idx: Option<usize>,
     select_master: bool,
     /// A right-click this frame, checked against the drawn ropes.
     secondary_click_pos: Option<egui::Pos2>,
@@ -409,16 +414,14 @@ impl SlimphonicApp {
             Some(DragPayload::RouteConnection { source_track_id }) => Some(*source_track_id),
             _ => None,
         };
-        // The selected track's outgoing edges, snapshotted before the row
+        // The focus track's outgoing edges, snapshotted before the row
         // loop.
         let selected_source_id = self
-            .selection
-            .track()
+            .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
             .map(|c| c.id);
         let selected_edges: Vec<RouteEdge> = self
-            .selection
-            .track()
+            .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
             .map(|c| c.route_targets.clone())
             .unwrap_or_default();
@@ -431,7 +434,8 @@ impl SlimphonicApp {
         // A `Vec`: a track row and Master can both write in one frame, and
         // one slot let Master clobber the row's write.
         let new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
-        let select_track_idx: Option<usize> = None;
+        let click_track_idx: Option<usize> = None;
+        let focus_track_idx: Option<usize> = None;
         let select_master = false;
         // A right-click this frame, checked against the drawn ropes after.
         let secondary_click_pos = ctx.input(|i| {
@@ -456,7 +460,8 @@ impl SlimphonicApp {
             new_connection,
             removed_connection,
             new_edge_gains,
-            select_track_idx,
+            click_track_idx,
+            focus_track_idx,
             select_master,
             secondary_click_pos,
         };
@@ -512,12 +517,13 @@ impl SlimphonicApp {
 
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
                                     let already_selected =
-                                        self.selection == crate::Selection::Track(i);
+                                        frame.selected_source_id == Some(track.id);
+                                    let in_selection = self.selection.contains(track.id);
                                     draw_mixer_row(
                                         ui,
                                         i,
                                         track,
-                                        already_selected,
+                                        (already_selected, in_selection),
                                         &mut self.dragging,
                                         &mut frame,
                                     );
@@ -534,8 +540,11 @@ impl SlimphonicApp {
 
         if frame.select_master {
             self.selection = crate::Selection::Master;
-        } else if let Some(idx) = frame.select_track_idx {
-            self.select_track(idx);
+        } else if let Some(idx) = frame.click_track_idx {
+            let mods = ctx.input(|i| ClickMods::from_modifiers(i.modifiers));
+            self.click_track(idx, mods);
+        } else if let Some(idx) = frame.focus_track_idx {
+            self.focus_track(idx);
         }
 
         if let Some((source_id, target, gain)) = frame.new_connection {
@@ -766,7 +775,7 @@ impl SlimphonicApp {
             egui::Order::Foreground,
             egui::Id::new("mixer_ropes"),
         ));
-        let selected = self.selection.track().and_then(|idx| self.tracks.get(idx));
+        let selected = self.focus_track_idx().and_then(|idx| self.tracks.get(idx));
         let mut any_rope_drawn = false;
         if let Some(track) = selected {
             let source_id = track.id;
@@ -889,10 +898,20 @@ fn draw_mixer_row(
     ui: &mut egui::Ui,
     i: usize,
     track: &mut crate::Track,
-    already_selected: bool,
+    (already_selected, in_selection): (bool, bool),
     dragging: &mut Option<DragPayload>,
     frame: &mut MixerFrame,
 ) {
+    // Every selected track's strip carries the Tracks pane's selection
+    // tint, so the two panes read as one row.
+    if in_selection {
+        let bg_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), ROW_HEIGHT),
+        );
+        ui.painter()
+            .rect_filled(bg_rect, 0.0, selected_row_tint(ui, track));
+    }
     // An Automation track has no strip, but still an
     // empty row so later rows stay aligned.
     if track.kind == crate::TrackKind::Automation {
@@ -978,7 +997,7 @@ fn draw_mixer_row(
                 source_track_id: track.id,
             });
             if !already_selected {
-                frame.select_track_idx = Some(i);
+                frame.focus_track_idx = Some(i);
             }
         }
         frame
@@ -1018,7 +1037,7 @@ fn draw_mixer_row(
         .clicked()
         || endpoint_clicked
     {
-        frame.select_track_idx = Some(i);
+        frame.click_track_idx = Some(i);
     }
 
     // Right-click an empty connector on another
@@ -1035,7 +1054,7 @@ fn draw_mixer_row(
             // connector's left click too: it
             // selects the track, as the row does.
             if ctx_response.clicked() {
-                frame.select_track_idx = Some(i);
+                frame.click_track_idx = Some(i);
             }
             ctx_response.context_menu(|ui| {
                 if ui.button("Route to this track").clicked() {
@@ -1326,17 +1345,76 @@ mod endpoint_click_tests {
         frame(&mut app, &ctx, Vec::new());
 
         click(&mut app, &ctx, c);
-        assert_eq!(app.selection.track(), Some(c), "an empty connector");
+        assert_eq!(app.focus_track_idx(), Some(c), "an empty connector");
 
         app.select_track(a);
         frame(&mut app, &ctx, Vec::new());
         click(&mut app, &ctx, b);
-        assert_eq!(app.selection.track(), Some(b), "a receiving gain knob");
+        assert_eq!(app.focus_track_idx(), Some(b), "a receiving gain knob");
         let edge = app.tracks[a]
             .route_targets
             .iter()
             .find(|e| e.target == RouteTarget::Track(b_id))
             .expect("the edge survives");
         assert_eq!(edge.gain, 50.0, "a click edits nothing");
+    }
+
+    /// A strip click honours Ctrl/Cmd and Shift like a Tracks-pane row,
+    /// and the ropes follow the last-clicked track.
+    #[test]
+    fn ctrl_and_shift_clicks_on_strips_extend_the_selection() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        app.add_track(InstrumentKind::Bus);
+        let c = app.add_track(InstrumentKind::Bus);
+        let d = app.add_track(InstrumentKind::Bus);
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        let modified_click = |app: &mut SlimphonicApp, idx: usize, modifiers| {
+            let id = app.tracks[idx].id;
+            let pos = ctx
+                .data(|data| {
+                    data.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                        ENDPOINT_PROBE_ID,
+                    ))
+                })
+                .and_then(|m| m.get(&id).copied())
+                .expect("the endpoint was drawn");
+            let run = |app: &mut SlimphonicApp, events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 800.0),
+                    )),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| app.draw_mixer(ctx));
+            };
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            run(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+            run(app, vec![button(false)]);
+            run(app, Vec::new());
+        };
+        modified_click(&mut app, c, egui::Modifiers::COMMAND);
+        let selected = |app: &SlimphonicApp| -> Vec<usize> {
+            (0..app.tracks.len())
+                .filter(|&i| app.selection.contains(app.tracks[i].id))
+                .collect()
+        };
+        assert_eq!(selected(&app), vec![a, c]);
+        assert_eq!(app.focus_track_idx(), Some(c));
+        modified_click(&mut app, d, egui::Modifiers::SHIFT);
+        assert_eq!(selected(&app), vec![c, d], "a range from the anchor");
+        modified_click(&mut app, a, egui::Modifiers::NONE);
+        assert_eq!(selected(&app), vec![a]);
     }
 }

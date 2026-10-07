@@ -70,9 +70,66 @@ fn hidden_sampler_params() -> [(String, f32); 1] {
 }
 
 impl SlimphonicApp {
-    /// Selects a real track, deselecting Master if it was selected.
+    /// Selects just this track, deselecting Master and every other track.
     pub(crate) fn select_track(&mut self, idx: usize) {
-        self.selection = crate::Selection::Track(idx);
+        if let Some(track) = self.tracks.get(idx) {
+            self.selection = crate::Selection::single(track.id);
+        }
+    }
+
+    /// Makes `idx` the focus track, keeping the rest of the selection when
+    /// it already belongs to it (a click on a clip, a mute button or an
+    /// editor of one of several selected tracks).
+    pub(crate) fn focus_track(&mut self, idx: usize) {
+        if let Some(track) = self.tracks.get(idx) {
+            self.selection = self.selection.focus_on(track.id);
+        }
+    }
+
+    /// A selecting click on track `idx` (its row, name, handle or empty
+    /// lane), with Shift/Ctrl/Cmd applied.
+    pub(crate) fn click_track(&mut self, idx: usize, mods: crate::track_selection::ClickMods) {
+        if let Some(track) = self.tracks.get(idx) {
+            let order = self.track_order();
+            self.selection = self.selection.click(track.id, mods, &order);
+        }
+    }
+
+    /// A right-click on track `idx`: see `Selection::right_click`.
+    pub(crate) fn right_click_track(&mut self, idx: usize) {
+        if let Some(track) = self.tracks.get(idx) {
+            self.selection = self.selection.right_click(track.id);
+        }
+    }
+
+    /// Every track's id, top to bottom.
+    pub(crate) fn track_order(&self) -> Vec<u64> {
+        self.tracks.iter().map(|t| t.id).collect()
+    }
+
+    /// The focus track's index: the last-clicked selected track, the one
+    /// the Filters & Effects pane and live MIDI input follow.
+    pub(crate) fn focus_track_idx(&self) -> Option<usize> {
+        let id = self.selection.focus()?;
+        self.tracks.iter().position(|t| t.id == id)
+    }
+
+    /// What a track-menu action on track `idx` applies to: the whole
+    /// selection when `idx` is part of it, otherwise just `idx`. Indices,
+    /// top to bottom.
+    pub(crate) fn menu_targets(&self, idx: usize) -> Vec<usize> {
+        let Some(track) = self.tracks.get(idx) else {
+            return Vec::new();
+        };
+        if !self.selection.contains(track.id) {
+            return vec![idx];
+        }
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| self.selection.contains(t.id))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// A track name unique among current tracks ("N", "N 1", "N 2", ...
@@ -393,8 +450,7 @@ impl SlimphonicApp {
                 }
             }
         } else if let Some(track) = self
-            .selection
-            .track()
+            .focus_track_idx()
             .and_then(|i| self.tracks.get(i))
             .map(|c| c.track.clone())
         {
@@ -785,7 +841,7 @@ impl SlimphonicApp {
         if self.tracks[idx].show_editor {
             self.tracks[idx].close_editor();
             self.any_gui_destroyed_at = Some(self.ui_time);
-            self.pending_track_removal = Some(self.tracks[idx].id);
+            self.pending_track_removal.push(self.tracks[idx].id);
             self.status_message = Some("Removing instrument…".to_string());
             return;
         }
@@ -850,12 +906,54 @@ impl SlimphonicApp {
                 owner.track_id() != Some(track.id)
             });
         }
-        match self.selection {
-            crate::Selection::Track(sel) if sel == idx => self.selection = crate::Selection::None,
-            crate::Selection::Track(sel) if sel > idx => {
-                self.selection = crate::Selection::Track(sel - 1)
+        self.selection.retain(|id| id != removed_id);
+    }
+
+    /// Deletes every track in `indices` as one undo step.
+    pub(crate) fn remove_tracks(&mut self, indices: &[usize]) {
+        let ids: Vec<u64> = indices
+            .iter()
+            .filter_map(|&i| self.tracks.get(i).map(|t| t.id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.as_one_undo_step(|app| {
+            for id in ids {
+                if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
+                    app.remove_track(idx);
+                }
             }
-            _ => {}
+        });
+    }
+
+    /// Renames every track in `indices` to `base`, top to bottom, each
+    /// made unique the usual way; one undo step. Nothing happens (and no
+    /// undo step is taken) when no name would change.
+    pub(crate) fn rename_tracks(&mut self, indices: &[usize], base: &str) {
+        let mut targets: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i < self.tracks.len())
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        let names = crate::track_selection::multi_rename_names(base, targets.len(), |candidate| {
+            self.tracks
+                .iter()
+                .enumerate()
+                .any(|(j, t)| !targets.contains(&j) && t.name == candidate)
+        });
+        if targets
+            .iter()
+            .zip(&names)
+            .all(|(&i, name)| self.tracks[i].name == *name)
+        {
+            return;
+        }
+        self.push_app_undo();
+        for (i, name) in targets.into_iter().zip(names) {
+            self.tracks[i].name = name;
         }
     }
 
@@ -1214,28 +1312,34 @@ impl SlimphonicApp {
         parameters::record_resolved_touch(id, name);
     }
 
-    /// Moves the track at `from` to `to`, remapping the selection/rename
-    /// indices. No undo snapshot here: the drag takes one up front.
-    pub(crate) fn move_track(&mut self, from: usize, to: usize) {
-        if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
-            return;
-        }
-        let track = self.tracks.remove(from);
-        self.tracks.insert(to, track);
+    /// Puts the tracks in `order` (every track's id, top to bottom); ids
+    /// it misses keep their relative order at the end. Selection, rename
+    /// and every other per-track reference are by id, so nothing needs
+    /// remapping. No undo snapshot here: the drag takes one up front.
+    pub(crate) fn reorder_tracks(&mut self, order: &[u64]) {
+        let rank = |id: u64| order.iter().position(|x| *x == id).unwrap_or(usize::MAX);
+        self.tracks.sort_by_key(|t| rank(t.id));
+    }
 
-        let remap = |idx: usize| -> usize {
-            if idx == from {
-                to
-            } else if from < to && idx > from && idx <= to {
-                idx - 1
-            } else if to < from && idx >= to && idx < from {
-                idx + 1
-            } else {
-                idx
-            }
+    /// The live step of a reorder drag: the dragged track (and every other
+    /// selected track with it, when it is selected) moves next to
+    /// `target_idx`'s row. Returns whether anything moved.
+    pub(crate) fn drag_tracks_over(&mut self, dragged_id: u64, target_idx: usize) -> bool {
+        let Some(target_id) = self.tracks.get(target_idx).map(|t| t.id) else {
+            return false;
         };
-        if let crate::Selection::Track(sel) = self.selection {
-            self.selection = crate::Selection::Track(remap(sel));
+        let block: Vec<u64> = if self.selection.contains(dragged_id) {
+            self.selection.track_ids().to_vec()
+        } else {
+            vec![dragged_id]
+        };
+        let order = self.track_order();
+        match crate::track_selection::drag_block_over(&order, &block, dragged_id, target_id) {
+            Some(new_order) => {
+                self.reorder_tracks(&new_order);
+                true
+            }
+            None => false,
         }
     }
 }
@@ -3068,5 +3172,146 @@ mod instrument_swap_editor_tests {
         assert!(view.gui_supported, "Surge XT has a native GUI");
         assert_eq!(view.effective_tab, WrapperTab::Native);
         app.graceful_shutdown_plugins();
+    }
+}
+
+#[cfg(test)]
+mod multi_track_tests {
+    use super::*;
+    use crate::track_selection::ClickMods;
+
+    /// `n` Bus tracks (no plugins to load), nothing selected, no undo.
+    fn app_with_buses(n: usize) -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        for _ in 0..n {
+            app.add_track(InstrumentKind::Bus);
+        }
+        app.selection = crate::Selection::None;
+        app.app_undo_stack.clear();
+        app
+    }
+
+    fn names(app: &SlimphonicApp) -> Vec<String> {
+        app.tracks.iter().map(|t| t.name.clone()).collect()
+    }
+
+    /// Selects the tracks at `indices` with Ctrl/Cmd-clicks, in that order.
+    fn ctrl_select(app: &mut SlimphonicApp, indices: &[usize]) {
+        app.click_track(indices[0], ClickMods::Plain);
+        for &i in &indices[1..] {
+            app.click_track(i, ClickMods::Toggle);
+        }
+    }
+
+    #[test]
+    fn a_menu_acts_on_the_selection_only_from_a_selected_track() {
+        let mut app = app_with_buses(5);
+        ctrl_select(&mut app, &[3, 1]);
+        assert_eq!(app.menu_targets(3), vec![1, 3], "top to bottom");
+        assert_eq!(app.menu_targets(2), vec![2]);
+        // A right-click on an unselected track makes it the selection.
+        app.right_click_track(2);
+        assert_eq!(app.selection, crate::Selection::single(app.tracks[2].id));
+        // On a selected one it keeps the selection.
+        ctrl_select(&mut app, &[3, 1]);
+        let before = app.selection.clone();
+        app.right_click_track(1);
+        assert_eq!(app.selection, before);
+    }
+
+    #[test]
+    fn deleting_several_tracks_is_one_undo_step_restoring_order_and_selection() {
+        let mut app = app_with_buses(5);
+        let order_before = app.track_order();
+        let names_before = names(&app);
+        ctrl_select(&mut app, &[1, 3, 4]);
+        let selection_before = app.selection.clone();
+        let targets = app.menu_targets(3);
+        app.remove_tracks(&targets);
+        assert_eq!(app.tracks.len(), 2);
+        assert_eq!(app.selection, crate::Selection::None);
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+
+        app.undo();
+        assert_eq!(app.track_order(), order_before);
+        assert_eq!(names(&app), names_before);
+        assert_eq!(app.selection, selection_before);
+        assert_eq!(app.focus_track_idx(), Some(4), "the last-clicked track");
+
+        app.redo();
+        assert_eq!(app.tracks.len(), 2);
+    }
+
+    #[test]
+    fn renaming_several_tracks_is_one_undo_step_with_unique_names() {
+        let mut app = app_with_buses(4);
+        let names_before = names(&app);
+        ctrl_select(&mut app, &[2, 0]);
+        let selection_before = app.selection.clone();
+        let targets = app.menu_targets(0);
+        app.rename_tracks(&targets, "Drums");
+        assert_eq!(app.tracks[0].name, "Drums");
+        assert_eq!(app.tracks[2].name, "Drums 1");
+        assert_eq!(app.tracks[1].name, names_before[1], "unselected kept");
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+
+        // Renaming again to the same names changes nothing.
+        app.rename_tracks(&targets, "Drums");
+        assert_eq!(app.app_undo_stack.len(), 1);
+
+        app.select_track(3);
+        app.undo();
+        assert_eq!(names(&app), names_before);
+        assert_eq!(app.selection, selection_before);
+    }
+
+    #[test]
+    fn a_block_drag_gathers_the_selection_and_undoes_in_one_step() {
+        let mut app = app_with_buses(10);
+        let ids = app.track_order();
+        // The plan's example: tracks 6, 2 and 7 (1-based), dropped
+        // between 3 and 4.
+        ctrl_select(&mut app, &[5, 1, 6]);
+        let selection_before = app.selection.clone();
+        app.push_app_undo();
+        assert!(app.drag_tracks_over(ids[5], 3));
+        let pos = |id: u64| ids.iter().position(|x| *x == id).unwrap() + 1;
+        let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
+        assert_eq!(order, vec![1, 3, 2, 6, 7, 4, 5, 8, 9, 10]);
+        // Held over its own block, nothing moves.
+        let block_row = app.tracks.iter().position(|t| t.id == ids[6]).unwrap();
+        assert!(!app.drag_tracks_over(ids[5], block_row));
+        // Further down: the block keeps together.
+        assert!(app.drag_tracks_over(ids[5], 9));
+        let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
+        assert_eq!(order, vec![1, 3, 4, 5, 8, 9, 10, 2, 6, 7]);
+        assert_eq!(app.selection, selection_before, "the selection moves along");
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+
+        app.select_track(0);
+        app.undo();
+        assert_eq!(app.track_order(), ids);
+        assert_eq!(app.selection, selection_before);
+    }
+
+    #[test]
+    fn dragging_an_unselected_track_moves_only_it() {
+        let mut app = app_with_buses(4);
+        let ids = app.track_order();
+        ctrl_select(&mut app, &[0, 1]);
+        assert!(app.drag_tracks_over(ids[3], 0));
+        assert_eq!(app.track_order(), vec![ids[3], ids[0], ids[1], ids[2]]);
+    }
+
+    #[test]
+    fn the_focus_track_follows_its_id_through_reorders_and_deletes() {
+        let mut app = app_with_buses(4);
+        let ids = app.track_order();
+        ctrl_select(&mut app, &[0, 2]);
+        app.reorder_tracks(&[ids[2], ids[3], ids[0], ids[1]]);
+        assert_eq!(app.focus_track_idx(), Some(0));
+        app.finish_remove_track(0);
+        assert_eq!(app.selection, crate::Selection::single(ids[0]));
+        assert_eq!(app.focus_track_idx(), Some(1));
     }
 }

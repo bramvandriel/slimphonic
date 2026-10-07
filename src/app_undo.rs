@@ -74,6 +74,9 @@ pub(crate) struct AppSnapshot {
     midi_library: Vec<midi_clip::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
     automation_library: Vec<automation::AutomationLibraryClip>,
+    /// Restored with the tracks, so undoing a multi-track edit brings
+    /// back what was selected too.
+    selection: crate::Selection,
 }
 
 struct TrackSnap {
@@ -218,6 +221,7 @@ impl SlimphonicApp {
             midi_library: self.midi_library.clone(),
             sample_library: self.sample_library.clone(),
             automation_library: self.automation_library.clone(),
+            selection: self.selection.clone(),
         }
     }
 
@@ -339,11 +343,6 @@ impl SlimphonicApp {
     /// their whole state on `outgoing` (the entry for the other stack), so
     /// the reverse step restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
-        let selected_id = self
-            .selection
-            .track()
-            .and_then(|i| self.tracks.get(i))
-            .map(|t| t.id);
         let mut old_tracks: HashMap<u64, Track> =
             self.tracks.drain(..).map(|t| (t.id, t)).collect();
         let mut stash_outgoing = |id: u64, state: Option<SavedInstrumentState>| {
@@ -512,11 +511,9 @@ impl SlimphonicApp {
             let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
             engine.set_track_order(&handles);
         }
-        if let crate::Selection::Track(_) = self.selection {
-            self.selection = selected_id
-                .and_then(|id| self.tracks.iter().position(|t| t.id == id))
-                .map_or(crate::Selection::None, crate::Selection::Track);
-        }
+        self.selection = snapshot.selection;
+        let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+        self.selection.retain(|id| ids.contains(&id));
         self.track_rename.finish();
 
         let mut max_instance_id = self.next_midi_instance_id;
@@ -578,7 +575,7 @@ impl SlimphonicApp {
             let mut current = self.snapshot_tracks();
             self.restore_snapshot(snapshot, &mut current);
             self.app_redo_stack.push(current);
-            self.pending_track_removal = None;
+            self.pending_track_removal.clear();
             self.status_message = Some("Undo".to_string());
         }
     }
@@ -588,7 +585,7 @@ impl SlimphonicApp {
             let mut current = self.snapshot_tracks();
             self.restore_snapshot(snapshot, &mut current);
             self.app_undo_stack.push(current);
-            self.pending_track_removal = None;
+            self.pending_track_removal.clear();
             self.status_message = Some("Redo".to_string());
         }
     }

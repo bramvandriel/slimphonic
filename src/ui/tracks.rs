@@ -731,6 +731,12 @@ const NEUTRAL_TRACK_COLOR: egui::Color32 = egui::Color32::from_gray(60);
 
 /// The track's color as drawn: `Track::color`, else
 /// `NEUTRAL_TRACK_COLOR`. Independent of which clips are placed on it.
+/// A selected track's row tint, in the Tracks pane and the Mixer alike: a
+/// muted, panel-mixed version of the track's own colour.
+pub(crate) fn selected_row_tint(ui: &egui::Ui, track: &Track) -> egui::Color32 {
+    blend_color(ui.visuals().panel_fill, track_color(track), 0.15)
+}
+
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
     track.color().unwrap_or(NEUTRAL_TRACK_COLOR)
 }
@@ -984,13 +990,24 @@ fn track_voices_line(track: &Track) -> Option<(String, String)> {
         .and_then(|info| voice_info_readout(&info))
 }
 
-/// The shared right-click menu on a track's name button: an optional
-/// dimmed info line (`info_line`, asked only while the menu is open) and a
-/// separator, then "Change color", Rename and Remove Track, plus whatever
-/// `extra` adds (drawing its own leading separator).
+/// The dimmed line a track menu opens with when it acts on several
+/// tracks, `(label, tooltip)`.
+fn selection_line(target_count: usize) -> Option<(String, String)> {
+    (target_count > 1).then(|| {
+        (
+            format!("{target_count} tracks selected"),
+            "Change color, Rename and Delete act on every selected track.".to_string(),
+        )
+    })
+}
+
+/// The shared right-click menu on a track's name button: dimmed info lines
+/// (`info_lines`, asked only while the menu is open: `selection_line`, a
+/// voices line) and a separator, then "Change color", Rename and Delete,
+/// plus whatever `extra` adds (drawing its own leading separator).
 fn draw_track_context_menu(
     response: &egui::Response,
-    info_line: impl FnOnce() -> Option<(String, String)>,
+    info_lines: impl FnOnce() -> Vec<(String, String)>,
     color: ColorMenu,
     on_color: impl FnOnce(ColorPick),
     on_rename: impl FnOnce(),
@@ -998,9 +1015,12 @@ fn draw_track_context_menu(
     extra: impl FnOnce(&mut egui::Ui),
 ) {
     response.context_menu(|ui| {
-        if let Some((label, tooltip)) = info_line() {
+        let lines = info_lines();
+        for (label, tooltip) in &lines {
             ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
                 .on_hover_text(tooltip);
+        }
+        if !lines.is_empty() {
             ui.separator();
         }
         if let Some(pick) = change_color_menu(ui, color) {
@@ -1011,7 +1031,7 @@ fn draw_track_context_menu(
             on_rename();
             ui.close_menu();
         }
-        if ui.button("Remove Track").clicked() {
+        if ui.button("Delete").clicked() {
             on_remove();
             ui.close_menu();
         }
@@ -2370,13 +2390,12 @@ impl SlimphonicApp {
                             layout_probe.ruler = ruler;
                         }
 
-                        let selected = self.selection.track();
                         let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
                         let mut row = RowCtx {
                             view,
                             visuals: &visuals,
                             libs: &libs,
-                            selected,
+                            selection: &self.selection,
                             effective_snap,
                             grid_division: self.grid_division,
                             time_sig_num: self.time_sig_num,
@@ -2405,6 +2424,7 @@ impl SlimphonicApp {
                             loaded_clip: &mut self.loaded_clip,
                             selected_instance: &mut self.selected_clip_instance,
                             track_rename: &mut self.track_rename,
+                            track_rename_group: &mut self.track_rename_group,
                             actions: &mut actions,
                         };
                         for (i, track) in self.tracks.iter_mut().enumerate() {
@@ -2419,7 +2439,7 @@ impl SlimphonicApp {
                             #[cfg(test)]
                             layout_probe.rows.push((row_rect, lane_rect));
                             row::draw_row_drop_targets(
-                                ui, i, track.kind, row_rect, lane_rect, &mut row,
+                                ui, i, track.kind, track.id, row_rect, lane_rect, &mut row,
                             );
                         }
 
@@ -3157,7 +3177,7 @@ mod row_background_tests {
             .as_ref()
             .is_some_and(|b| b.arm != ArmState::Off)
             && !app.active_takes.contains_key(&track.id);
-        assert!(app.selection.track() == Some(idx));
+        assert!(app.focus_track_idx() == Some(idx));
         assert!(
             armed_not_recording,
             "an armed, non-recording track must still pulse even while selected"
@@ -3996,7 +4016,7 @@ mod central_panel_smoke_tests {
         }
         assert_eq!(app.tracks.len(), track_count);
         // Proves the sweep reached real rows and a placed clip's body.
-        assert!(app.selection.track().is_some(), "no click selected a track");
+        assert!(app.focus_track_idx().is_some(), "no click selected a track");
         assert!(app.loaded_clip.is_some(), "no click landed on a clip");
         let _ = std::fs::remove_file(path);
     }
@@ -4312,6 +4332,178 @@ mod central_panel_smoke_tests {
         assert_eq!(track.midi_instances[0].start_beat, 4.0);
         assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
     }
+
+    /// `n` Bus tracks, laid out, nothing selected.
+    fn buses(n: usize) -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        for _ in 0..n {
+            app.add_track(InstrumentKind::Bus);
+        }
+        app.selection = crate::Selection::None;
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        (app, ctx, probe)
+    }
+
+    /// A press and release of `button` at `pos` with `modifiers` held, set
+    /// on the frame's own input as `ui.input` reads them.
+    fn click_with(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+    ) {
+        let run = |app: &mut SlimphonicApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.draw_central_panel(ctx);
+            });
+        };
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        };
+        run(app, vec![egui::Event::PointerMoved(pos), event(true)]);
+        run(app, vec![event(false)]);
+        run(app, Vec::new());
+    }
+
+    /// The middle of row `i`'s name button.
+    fn name_pos(probe: &TracksLayoutProbe, i: usize) -> egui::Pos2 {
+        let row = probe.rows[i].0;
+        egui::pos2(
+            row.left() + REORDER_HANDLE_WIDTH + KNOB_SIZE + 8.0 + NAME_COL_WIDTH / 2.0,
+            row.center().y,
+        )
+    }
+
+    fn selected_rows(app: &SlimphonicApp) -> Vec<usize> {
+        (0..app.tracks.len())
+            .filter(|&i| app.selection.contains(app.tracks[i].id))
+            .collect()
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_on_rows_build_a_multi_selection() {
+        let (mut app, ctx, probe) = buses(5);
+        let lane = |i: usize| probe.rows[i].1.center();
+        let primary = egui::PointerButton::Primary;
+        click_with(&mut app, &ctx, lane(0), primary, egui::Modifiers::NONE);
+        assert_eq!(selected_rows(&app), vec![0]);
+        click_with(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 2),
+            primary,
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(selected_rows(&app), vec![0, 2], "Ctrl/Cmd adds");
+        click_with(&mut app, &ctx, lane(4), primary, egui::Modifiers::SHIFT);
+        assert_eq!(
+            selected_rows(&app),
+            vec![2, 3, 4],
+            "Shift ranges from the anchor"
+        );
+        assert_eq!(app.focus_track_idx(), Some(4));
+        click_with(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 3),
+            primary,
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(selected_rows(&app), vec![2, 4], "Ctrl/Cmd removes");
+        // A plain click on a selected track selects just it.
+        click_with(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 4),
+            primary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(selected_rows(&app), vec![4]);
+    }
+
+    #[test]
+    fn a_right_click_keeps_a_selection_it_lands_in_and_replaces_one_it_misses() {
+        let (mut app, ctx, probe) = buses(4);
+        app.click_track(0, crate::track_selection::ClickMods::Plain);
+        app.click_track(2, crate::track_selection::ClickMods::Toggle);
+        let secondary = egui::PointerButton::Secondary;
+        click_with(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 1),
+            secondary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(selected_rows(&app), vec![1]);
+        app.click_track(0, crate::track_selection::ClickMods::Plain);
+        app.click_track(2, crate::track_selection::ClickMods::Toggle);
+        click_with(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 0),
+            secondary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(selected_rows(&app), vec![0, 2]);
+    }
+
+    #[test]
+    fn dragging_a_selected_handle_moves_the_whole_selection() {
+        let (mut app, ctx, probe) = buses(5);
+        let ids = app.track_order();
+        app.click_track(1, crate::track_selection::ClickMods::Plain);
+        app.click_track(3, crate::track_selection::ClickMods::Toggle);
+        app.app_undo_stack.clear();
+        let handle = |i: usize| {
+            let row = probe.rows[i].0;
+            egui::pos2(row.left() + REORDER_HANDLE_WIDTH / 2.0, row.center().y)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Grab track 3's handle and pull it up over row 0, a few pixels a
+        // frame so the drag registers.
+        let start = handle(3);
+        let end = handle(0);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for step in 1..=20 {
+            let pos = start + (end - start) * (step as f32 / 20.0);
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        frame(&mut app, &ctx, vec![button(end, false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(
+            app.track_order(),
+            vec![ids[1], ids[3], ids[0], ids[2], ids[4]],
+            "the two selected tracks gather above row 0"
+        );
+        assert_eq!(selected_rows(&app), vec![0, 1]);
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+        app.undo();
+        assert_eq!(app.track_order(), ids);
+        assert_eq!(selected_rows(&app), vec![1, 3]);
+    }
 }
 
 #[cfg(test)]
@@ -4614,7 +4806,7 @@ mod tracks_drop_zone_tests {
             assert_eq!(below_tracks_drop(lanes, payload), on_lanes, "case {i}");
         }
         // A reorder never creates a track.
-        let reorder = DragPayload::TrackReorder { from_idx: 0 };
+        let reorder = DragPayload::TrackReorder { track_id: 0 };
         assert_eq!(below_tracks_drop(header, &reorder), None);
         assert_eq!(below_tracks_drop(lanes, &reorder), None);
         // A track row's own zones are never "below the tracks".

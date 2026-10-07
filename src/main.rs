@@ -62,6 +62,7 @@ mod take_writer;
 mod taper;
 mod theme;
 mod thread_pool;
+mod track_selection;
 mod ui;
 mod vst3_host;
 mod waveform_overview;
@@ -278,29 +279,7 @@ impl AutomationClipInstance {
     }
 }
 
-/// What the Tracks pane and the Mixer have selected: at most one track, or
-/// Master, never both. The Filters & Effects pane and live MIDI input
-/// follow it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Selection {
-    None,
-    Track(usize),
-    Master,
-}
-
-impl Selection {
-    /// The selected track's index, `None` for Master or nothing.
-    pub(crate) fn track(self) -> Option<usize> {
-        match self {
-            Selection::Track(idx) => Some(idx),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn is_master(self) -> bool {
-        self == Selection::Master
-    }
-}
+pub(crate) use track_selection::Selection;
 
 /// Which library entry a shift-click rename on a placed instance targets
 /// (renaming is library-level).
@@ -422,10 +401,10 @@ enum DragPayload {
     /// A fresh automation clip from the Clips browser.
     AutomationFromLibrary(u64),
     Plugin(AnyPluginInfo),
-    /// Dragged from a row's reorder handle; index-keyed since the move
-    /// applies on drop.
+    /// Dragged from a row's reorder handle: the grabbed track, which
+    /// moves with the rest of the selection as one block.
     TrackReorder {
-        from_idx: usize,
+        track_id: u64,
     },
 }
 
@@ -983,9 +962,9 @@ struct SlimphonicApp {
     /// The shared automation-clip library.
     automation_library: Vec<automation::AutomationLibraryClip>,
     next_automation_clip_id: u64,
-    /// A track removal deferred one frame because its editor was open
+    /// Track removals deferred one frame because their editor was open
     /// (see `remove_track`).
-    pending_track_removal: Option<u64>,
+    pending_track_removal: Vec<u64>,
     /// Tracks an undo/redo removed, with their editor already closed; kept
     /// one frame for the same reason as `pending_track_removal`.
     retired_tracks: Vec<Track>,
@@ -1142,6 +1121,9 @@ struct SlimphonicApp {
     /// In-place rename of a track's name, by track id (an index would
     /// need remapping on every reorder and removal).
     track_rename: ui::InlineRename<u64>,
+    /// The tracks a menu Rename renames together (the selection it was
+    /// opened on); empty for a single-track rename.
+    track_rename_group: Vec<u64>,
 
     /// Inline rename of a library MIDI clip's Browser row, by id.
     midi_rename: ui::InlineRename<u64>,
@@ -1258,7 +1240,7 @@ impl SlimphonicApp {
             next_automation_instance_id: 0,
             automation_library: Vec::new(),
             next_automation_clip_id: 0,
-            pending_track_removal: None,
+            pending_track_removal: Vec::new(),
             retired_tracks: Vec::new(),
             ui_time: 0.0,
             main_window_focused: true,
@@ -1327,6 +1309,7 @@ impl SlimphonicApp {
             sent_window_title: String::new(),
             dirty: false,
             track_rename: Default::default(),
+            track_rename_group: Vec::new(),
             midi_rename: Default::default(),
             automation_rename: Default::default(),
             clip_rename: Default::default(),
@@ -1495,7 +1478,7 @@ impl eframe::App for SlimphonicApp {
         self.drive_smoke_run(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
-        if let Some(id) = self.pending_track_removal.take() {
+        for id in std::mem::take(&mut self.pending_track_removal) {
             if let Some(idx) = self.tracks.iter().position(|c| c.id == id) {
                 self.finish_remove_track(idx);
             }
@@ -1588,10 +1571,9 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
 
-        // Whichever track is selected receives live MIDI input.
+        // The focus track receives live MIDI input.
         self.midi.set_active_track(
-            self.selection
-                .track()
+            self.focus_track_idx()
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| c.track.clone()),
         );
@@ -1655,14 +1637,13 @@ impl eframe::App for SlimphonicApp {
 
         // Computer keyboard as a scale-locked MIDI keyboard
         // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets
-        // whichever track is selected, the same way `self.midi` above
+        // the focus track, the same way `self.midi` above
         // targets it for real hardware -- both are just producers into
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
         let keyboard_target = self
-            .selection
-            .track()
+            .focus_track_idx()
             .and_then(|i| self.tracks.get(i))
             .map(|c| c.track.clone());
         let keyboard_target_changed = match (&self.keyboard_target_track, &keyboard_target) {
@@ -1896,7 +1877,7 @@ impl eframe::App for SlimphonicApp {
         }
 
         // A deferred removal needs the next frame promptly.
-        if self.pending_track_removal.is_some() || !self.retired_tracks.is_empty() {
+        if !self.pending_track_removal.is_empty() || !self.retired_tracks.is_empty() {
             ctx.request_repaint();
         }
     }

@@ -250,7 +250,7 @@ fn draw_source_rows(
 /// button, reachable directly from the same dialog the source itself is
 /// picked in -- the track's own right-click menu no longer carries any
 /// of this (`ui/tracks.rs`'s `draw_track_context_menu` call for a
-/// Recording track is back to the shared Rename/Remove Track default).
+/// Recording track is back to the shared Rename/Delete default).
 /// Disabled as a whole while no source is connected, since
 /// `AudioInputBinding::arm` doesn't exist until then.
 fn draw_arm_column(
