@@ -1626,7 +1626,9 @@ fn a_busy_instrument_counts_one_lost_instrument_block() {
     track.set_routes_to_master(true);
     let harness = MixHarness::new(vec![track.clone()]);
     harness.render_block();
-    assert_eq!(dropout_total(&harness.dropouts.snapshot()), 0);
+    // Not `dropout_total`: `overrun_blocks` times the block against the
+    // wall clock, which a loaded full test run can exceed.
+    assert_eq!(counter(&harness, "lost_instrument_lock"), 0);
 
     let _busy = track.instrument.lock_for_test();
     harness.render_block();
