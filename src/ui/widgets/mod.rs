@@ -16,7 +16,9 @@ use crate::ClapInstrumentHandle;
 use dynamics_core::{GainComputer, GainMode};
 
 mod inline_rename;
-pub(crate) use inline_rename::{select_all_text, InlineRename, RenameEvent};
+pub(crate) use inline_rename::{
+    rename_popup_rect, rename_shortcut_pressed, select_all_text, InlineRename, RenameEvent,
+};
 
 mod buttons;
 mod control_widgets;

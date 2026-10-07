@@ -2550,33 +2550,100 @@ impl SlimphonicApp {
         focus_viewport
     }
 
-    /// The floating rename dialog for `clip_rename` (shift-click on a
-    /// placed instance, or a Browser sample clip's Rename). A floating
-    /// window because neither has a fixed on-screen slot to edit in and
-    /// the rename is a library-level operation.
+    /// The main window's F2 / Ctrl+R: [`Self::rename_selection`]. Main
+    /// window only (a Drum Kit window renames its own pad; other windows
+    /// have nothing to), never while a text field has focus.
+    pub(crate) fn handle_rename_shortcut(&mut self, ctx: &egui::Context) {
+        if super::widgets::rename_shortcut_pressed(ctx) {
+            self.rename_selection();
+        }
+    }
+
+    /// F2 / Ctrl+R in the main window renames what is selected there: the
+    /// Browser's selected row while the Browser is active, otherwise the
+    /// selected placement (its library clip), otherwise every selected
+    /// track. Returns whether a rename opened.
+    pub(crate) fn rename_selection(&mut self) -> bool {
+        if self.browser_active {
+            return self.rename_browser_selection();
+        }
+        if let Some((idx, sel)) = self.selected_clip_instance() {
+            let Some(clip) = self.tracks[idx].placed_clip(sel.kind, sel.instance_id) else {
+                return false;
+            };
+            let name = self.clip_libraries().name(clip).unwrap_or_default();
+            self.start_clip_rename(clip, name, self.selected_clip_rect);
+            return true;
+        }
+        let ids = self.selection.track_ids().to_vec();
+        // The field opens on the focus track, the one last clicked.
+        let Some(field_on) = self
+            .selection
+            .focus()
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.first().copied())
+        else {
+            return false;
+        };
+        let Some(track) = self.tracks.iter().find(|t| t.id == field_on) else {
+            return false;
+        };
+        self.track_rename.start(track.id, track.name.clone());
+        self.track_rename_group = ids;
+        true
+    }
+
+    /// Opens the clip rename popup for `clip`, just above `anchor` (the
+    /// placement it was opened on) when given.
+    pub(crate) fn start_clip_rename(
+        &mut self,
+        clip: ClipRef,
+        name: String,
+        anchor: Option<egui::Rect>,
+    ) {
+        self.clip_rename.start_selecting_all(clip, name);
+        self.clip_rename_anchor = anchor;
+    }
+
+    /// The floating rename dialog for `clip_rename` (a placed instance's
+    /// long-press or F2 / Ctrl+R, or a Browser sample clip's Rename). A
+    /// floating window because neither has a fixed on-screen slot to edit
+    /// in and the rename is a library-level operation; for a placement it
+    /// sits just above it.
     fn draw_clip_rename_popup(&mut self, ctx: &egui::Context) {
         let Some(&clip_ref) = self.clip_rename.target() else {
             return;
         };
+        let popup_id = egui::Id::new("clip_rename_popup");
+        // Last frame's measured size; a close estimate on the first.
+        let size = egui::AreaState::load(ctx, popup_id)
+            .and_then(|state| state.size)
+            .unwrap_or(egui::vec2(224.0, 64.0));
+        let popup_pos = self
+            .clip_rename_anchor
+            .map(|anchor| super::widgets::rename_popup_rect(anchor, size, ctx.screen_rect()).min);
         let mut still_open = true;
-        egui::Window::new("Rename Clip")
-            .id(egui::Id::new("clip_rename_popup"))
+        let mut window = egui::Window::new("Rename Clip")
+            .id(popup_id)
             .collapsible(false)
             .resizable(false)
-            .open(&mut still_open)
-            .show(ctx, |ui| {
-                let event = self
-                    .clip_rename
-                    .show(ui, |ui, edit| ui.add_sized([200.0, 20.0], edit));
-                if let RenameEvent::Confirmed(desired) = event {
-                    let _ = match clip_ref {
-                        ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
-                        ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
-                        ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
-                    };
-                    self.clip_rename.finish();
-                }
-            });
+            .open(&mut still_open);
+        if let Some(pos) = popup_pos {
+            window = window.fixed_pos(pos);
+        }
+        window.show(ctx, |ui| {
+            let event = self
+                .clip_rename
+                .show(ui, |ui, edit| ui.add_sized([200.0, 20.0], edit));
+            if let RenameEvent::Confirmed(desired) = event {
+                let _ = match clip_ref {
+                    ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
+                    ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
+                    ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
+                };
+                self.clip_rename.finish();
+            }
+        });
         if !still_open {
             self.clip_rename.finish();
         }
@@ -4748,6 +4815,253 @@ mod central_panel_smoke_tests {
             "the probe sees the rows' text"
         );
         assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "\u{2630}")));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// One frame with `key` pressed under `modifiers`, through the main
+    /// window's rename shortcut as `update` runs it, the Browser inactive
+    /// (as after a click outside it).
+    fn key_frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        app.browser_active = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.handle_rename_shortcut(ctx);
+            app.draw_central_panel(ctx);
+        });
+    }
+
+    /// F2 and Ctrl/Cmd+R, the two rename shortcuts.
+    const RENAME_KEYS: [(egui::Key, egui::Modifiers); 2] = [
+        (egui::Key::F2, egui::Modifiers::NONE),
+        (egui::Key::R, egui::Modifiers::COMMAND),
+    ];
+
+    /// A position on some placed clip's body, found by clicking across
+    /// the lanes; that placement is left selected. The click is forgotten,
+    /// so the next one there is a single click, not a double.
+    fn a_placement_pos(app: &mut SlimphonicApp, ctx: &egui::Context) -> egui::Pos2 {
+        frame(app, ctx, Vec::new());
+        for y in (40..400).step_by(15) {
+            for x in (150..1190).step_by(20) {
+                let pos = egui::pos2(x as f32, y as f32);
+                click(app, ctx, pos);
+                if app.selected_clip_instance().is_some() {
+                    ctx.data_mut(|d| {
+                        d.remove::<crate::ui::list_click::ClickTracker>(egui::Id::new(
+                            "slimphonic_list_click",
+                        ))
+                    });
+                    frame(app, ctx, Vec::new());
+                    return pos;
+                }
+            }
+        }
+        panic!("no click selected a placement");
+    }
+
+    /// The library clip the selected placement places.
+    fn selected_clip(app: &SlimphonicApp) -> ClipRef {
+        let (idx, sel) = app
+            .selected_clip_instance()
+            .expect("a placement is selected");
+        app.tracks[idx]
+            .placed_clip(sel.kind, sel.instance_id)
+            .unwrap()
+    }
+
+    /// Holds the primary button at `pos` past the long-press delay.
+    fn long_press(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let t0 = ctx.input(|i| i.time) + 1.0;
+        frame_at(app, ctx, t0, vec![egui::Event::PointerMoved(pos)]);
+        frame_at(app, ctx, t0 + 0.05, vec![button(true)]);
+        for step in 1..=7 {
+            frame_at(app, ctx, t0 + 0.05 + 0.1 * step as f64, Vec::new());
+        }
+        frame_at(app, ctx, t0 + 0.9, vec![button(false)]);
+        frame_at(app, ctx, t0 + 0.95, Vec::new());
+    }
+
+    /// Shift is range selection; on a placement (no multi-selection) it is
+    /// a plain click: it selects, and never renames.
+    #[test]
+    fn a_shift_click_on_a_placement_selects_it_without_renaming() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let pos = a_placement_pos(&mut app, &ctx);
+        app.selected_clip_instance = None;
+        click_with(
+            &mut app,
+            &ctx,
+            pos,
+            egui::PointerButton::Primary,
+            egui::Modifiers::SHIFT,
+        );
+        assert!(app.selected_clip_instance().is_some(), "selected");
+        assert!(app.clip_rename.target().is_none(), "no rename");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A long-press on a placement renames its library clip, the popup
+    /// just above the placement.
+    #[test]
+    fn a_long_press_on_a_placement_opens_the_clip_rename_just_above_it() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let pos = a_placement_pos(&mut app, &ctx);
+        let clip = selected_clip(&app);
+        app.selected_clip_instance = None;
+        long_press(&mut app, &ctx, pos);
+        assert_eq!(app.clip_rename.target(), Some(&clip));
+        let anchor = app.clip_rename_anchor.expect("anchored to the placement");
+        assert!(anchor.contains(pos), "{anchor:?} holds {pos:?}");
+        let popup = ctx
+            .memory(|m| m.area_rect(egui::Id::new("clip_rename_popup")))
+            .expect("the popup drew");
+        assert!(
+            popup.bottom() <= anchor.top() || popup.top() >= anchor.bottom(),
+            "{popup:?} beside {anchor:?}, not over it"
+        );
+        assert!(
+            (popup.center().x - anchor.center().x).abs() < 1.0
+                || popup.left() <= 0.5
+                || popup.right() >= 1199.5,
+            "centered on the clip unless at a screen edge: {popup:?} {anchor:?}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// F2 and Ctrl+R rename the selected placement's library clip (the
+    /// same popup, above the placement); Enter commits it.
+    #[test]
+    fn the_rename_shortcut_renames_the_selected_placements_clip() {
+        for (k, modifiers) in RENAME_KEYS {
+            let (mut app, path) = populated_app();
+            let ctx = egui::Context::default();
+            let pos = a_placement_pos(&mut app, &ctx);
+            let clip = selected_clip(&app);
+            key_frame(&mut app, &ctx, k, modifiers);
+            assert_eq!(app.clip_rename.target(), Some(&clip), "{k:?}");
+            let anchor = app.clip_rename_anchor.expect("anchored");
+            assert!(anchor.contains(pos), "{k:?}: {anchor:?} holds {pos:?}");
+            *app.clip_rename.buffer_mut() = "Renamed".to_string();
+            frame(&mut app, &ctx, key(egui::Key::Enter));
+            assert!(app.clip_rename.target().is_none(), "{k:?}: committed");
+            let name = app.clip_libraries().name(clip).unwrap();
+            assert!(name.starts_with("Renamed"), "{k:?}: {name}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// F2 and Ctrl+R rename every selected track, the field on the focus
+    /// track, unique names, one undo step.
+    #[test]
+    fn the_rename_shortcut_renames_every_selected_track_as_one_undo_step() {
+        for (k, modifiers) in RENAME_KEYS {
+            let (mut app, ctx, _) = buses(4);
+            app.click_track(0, crate::track_selection::ClickMods::Plain);
+            app.click_track(2, crate::track_selection::ClickMods::Toggle);
+            let (first, focus) = (app.tracks[0].id, app.tracks[2].id);
+            let untouched = (app.tracks[1].name.clone(), app.tracks[3].name.clone());
+            key_frame(&mut app, &ctx, k, modifiers);
+            assert!(
+                app.track_rename.is(&focus),
+                "{k:?}: the field is on the focus track"
+            );
+            assert_eq!(app.track_rename_group, vec![first, focus]);
+            let undo_depth = app.app_undo_stack.len();
+            *app.track_rename.buffer_mut() = "Drums".to_string();
+            frame(&mut app, &ctx, key(egui::Key::Enter));
+            let (a, b) = (app.tracks[0].name.clone(), app.tracks[2].name.clone());
+            assert!(a.starts_with("Drums") && b.starts_with("Drums"), "{a}, {b}");
+            assert_ne!(a, b, "unique");
+            assert_eq!(
+                (app.tracks[1].name.clone(), app.tracks[3].name.clone()),
+                untouched
+            );
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        }
+    }
+
+    /// A track click after a placement click makes the tracks what the
+    /// shortcut renames.
+    #[test]
+    fn after_a_track_click_the_shortcut_renames_the_track_not_the_placement() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        a_placement_pos(&mut app, &ctx);
+        assert!(app.selected_clip_instance().is_some());
+        app.click_track(1, crate::track_selection::ClickMods::Plain);
+        key_frame(&mut app, &ctx, egui::Key::F2, egui::Modifiers::NONE);
+        assert!(app.clip_rename.target().is_none());
+        assert!(app.track_rename.is(&app.tracks[1].id));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Not while a text field has focus: there F2 and Ctrl+R are the
+    /// field's.
+    #[test]
+    fn the_rename_shortcut_waits_while_a_text_field_has_focus() {
+        let (mut app, ctx, _) = buses(2);
+        app.click_track(0, crate::track_selection::ClickMods::Plain);
+        let mut text = String::new();
+        for events in [Vec::new(), key(egui::Key::F2)] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::Window::new("field").show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+                app.handle_rename_shortcut(ctx);
+                app.draw_central_panel(ctx);
+            });
+        }
+        assert!(app.track_rename.target().is_none());
+    }
+
+    /// A long-press on any track kind's name renames that track.
+    #[test]
+    fn a_long_press_on_every_track_kinds_name_renames_it() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        for i in 0..app.tracks.len() {
+            let id = app.tracks[i].id;
+            long_press(&mut app, &ctx, name_pos(&probe, i));
+            assert!(
+                app.track_rename.is(&id),
+                "{:?} track {i}",
+                app.tracks[i].kind
+            );
+            app.track_rename.finish();
+            frame(&mut app, &ctx, Vec::new());
+        }
         let _ = std::fs::remove_file(path);
     }
 }

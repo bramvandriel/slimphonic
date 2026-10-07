@@ -427,10 +427,15 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             // No extra options for Automation yet.
             |_ui| {},
         );
-        name_response.on_hover_text(match target_names.as_slice() {
+        let name_response = name_response.on_hover_text(match target_names.as_slice() {
             [] => "Not connected — click to add automation targets".to_string(),
             names => format!("Automating:\n{}", names.join("\n")),
         });
+        // Long-press (without dragging) to rename, as every track kind.
+        if long_pressed(ui, &name_response) {
+            row.track_rename.start(track.id, track.name.clone());
+            row.track_rename_group.clear();
+        }
     } else if track.kind == crate::TrackKind::Recording {
         // A Recording track's name button opens the
         // input dialog once selected -- the same
@@ -886,7 +891,25 @@ fn lane_hover_cursor(
     }
 }
 
-/// Double-click, click and right-click on the lane.
+/// Where placement `instance_id` is drawn on screen: its span on the
+/// lane, cut to the lane's visible part.
+fn placement_screen_rect(
+    row: &RowCtx<'_>,
+    track: &Track,
+    kind: ClipKind,
+    instance_id: u64,
+    lane_rect: egui::Rect,
+) -> Option<egui::Rect> {
+    let (start, len) = row.libs.span(track, kind, instance_id)?;
+    let x0 = row.view.beat_to_x(lane_rect, start).max(lane_rect.left());
+    let x1 = row
+        .view
+        .beat_to_x(lane_rect, start + len)
+        .min(lane_rect.right());
+    (x1 > x0).then(|| egui::Rect::from_x_y_ranges(x0..=x1, lane_rect.top()..=lane_rect.bottom()))
+}
+
+/// Double-click, click, long-press and right-click on the lane.
 fn lane_clicks(
     ui: &mut egui::Ui,
     i: usize,
@@ -973,24 +996,17 @@ fn lane_clicks(
             }
         }
     } else if click.is_single() {
-        // Shift-click a placement: rename its library clip.
-        // Click one: select and load it onto the cursor.
-        // Click empty space: select, and stamp the loaded
-        // clip there if it's this lane's kind -- the one
-        // deliberate exception to "a single click never
-        // creates content" (a new clip is double-click's
-        // job).
-        let shift_clicked = ui.input(|inp| inp.modifiers.shift);
+        // Click one: select and load it onto the cursor (Shift/Ctrl/Cmd
+        // too: a placement has no multi-selection, and Shift never
+        // renames). Click empty space: select, and stamp the loaded
+        // clip there if it's this lane's kind -- the one deliberate
+        // exception to "a single click never creates content" (a new
+        // clip is double-click's job).
         let beat = lane_response
             .interact_pointer_pos()
             .map(|pos| row.view.x_to_beat(lane_rect, pos.x));
-        let hit = beat.and_then(|beat| row.libs.hit(track, lane_kind, beat));
-        match (shift_clicked, hit) {
-            (true, Some((_, clip))) => {
-                row.actions.start_rename_clip =
-                    Some((clip, row.libs.name(clip).unwrap_or_default()));
-            }
-            (false, Some((instance_id, clip))) => {
+        match beat.and_then(|beat| row.libs.hit(track, lane_kind, beat)) {
+            Some((instance_id, clip)) => {
                 *row.loaded_clip = Some(clip);
                 *row.selected_instance = Some(crate::app_clips::SelectedClipInstance {
                     track_id: track.id,
@@ -999,7 +1015,7 @@ fn lane_clicks(
                 });
                 row.actions.focus_track_idx = Some(i);
             }
-            (false, None) => {
+            None => {
                 *row.selected_instance = None;
                 if let (Some(loaded), Some(beat)) = (*row.loaded_clip, beat) {
                     if loaded.kind() == lane_kind && can_place_here {
@@ -1008,7 +1024,21 @@ fn lane_clicks(
                 }
                 selection_click(ui, i, row);
             }
-            (true, None) => selection_click(ui, i, row),
+        }
+    }
+    // Long-press a placement: rename its library clip, the popup just
+    // above this placement.
+    if long_pressed(ui, lane_response) {
+        let hit = lane_response.interact_pointer_pos().and_then(|pos| {
+            row.libs
+                .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
+        });
+        if let Some((instance_id, clip)) = hit {
+            if let Some(rect) = placement_screen_rect(row, track, lane_kind, instance_id, lane_rect)
+            {
+                row.actions.start_rename_clip =
+                    Some((clip, row.libs.name(clip).unwrap_or_default(), rect));
+            }
         }
     }
     // Right-click a placement: remove just it; the library clip and
@@ -1505,6 +1535,15 @@ fn draw_lane_contents(
             .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
             .map(|sel| (sel.kind, sel.instance_id)),
     );
+    // Where F2 / Ctrl+R's clip rename popup goes for the selected
+    // placement.
+    if let Some(sel) = row
+        .selected_instance
+        .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
+    {
+        row.actions.selected_clip_rect =
+            placement_screen_rect(row, track, sel.kind, sel.instance_id, lane_rect);
+    }
 
     // A live take in progress: a growing placeholder
     // (no real library sample exists until it's

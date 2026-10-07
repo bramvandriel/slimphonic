@@ -499,6 +499,30 @@ impl SampleLibrary {
             expanded: std::collections::HashSet::new(),
         }
     }
+
+    /// A folder `old` was renamed to `new`: open folders under it stay open.
+    pub(crate) fn remap_expanded(&mut self, old: &Path, new: &Path) {
+        remap_paths_under(&mut self.expanded, old, new);
+    }
+}
+
+/// `path` once the folder `old` it lies in (or is) became `new`; `None`
+/// when it isn't under `old`.
+pub(crate) fn remap_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(old).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        new.to_path_buf()
+    } else {
+        new.join(rest)
+    })
+}
+
+/// [`remap_path`] over every path in `set`.
+fn remap_paths_under(set: &mut std::collections::HashSet<PathBuf>, old: &Path, new: &Path) {
+    *set = set
+        .drain()
+        .map(|p| remap_path(&p, old, new).unwrap_or(p))
+        .collect();
 }
 
 /// (subdirectories, sample files) directly inside `dir`, sorted. One
@@ -1383,12 +1407,46 @@ impl SlimphonicApp {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
+            if self.sample_rename.is(child) {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    let event = self.sample_rename.show(ui, |ui, edit| {
+                        ui.add_sized([ui.available_width(), 20.0], edit)
+                    });
+                    if let RenameEvent::Confirmed(desired) = event {
+                        match self.rename_sample_folder(child, &desired) {
+                            Ok(new_dir) => {
+                                self.sample_rename.finish();
+                                // This library's open folders are out of
+                                // `self` during the walk.
+                                remap_paths_under(expanded, child, &new_dir);
+                            }
+                            Err(e) => self.status_message = Some(e),
+                        }
+                    }
+                });
+                // Renamed, its children are drawn under the new name next
+                // frame.
+                if is_expanded && self.sample_rename.is(child) {
+                    self.draw_sample_tree_node(
+                        ui,
+                        child,
+                        depth + 1,
+                        expanded,
+                        order,
+                        scroll_to_selection,
+                    );
+                }
+                continue;
+            }
             let row = ui.horizontal(|ui| {
                 ui.add_space(indent);
                 let arrow = if is_expanded { "▼" } else { "▶" };
                 let label = format!("{arrow} 📁 {name}");
                 let response = selectable_row(ui, is_selected, active, |ui| {
-                    truncating_label(ui, label, egui::Sense::click()).on_hover_text(&name)
+                    truncating_label(ui, label, egui::Sense::click()).on_hover_text(format!(
+                        "{name}\n\nClick: open or close. Long-press, F2, Ctrl+R or right-click: rename."
+                    ))
                 });
                 if response.clicked() {
                     self.browser_selection.sample = Some(child.clone());
@@ -1397,6 +1455,15 @@ impl SlimphonicApp {
                     } else {
                         expanded.insert(child.clone());
                     }
+                }
+                response.context_menu(|ui| {
+                    if ui.button("Rename").clicked() {
+                        self.sample_rename.start(child.clone(), name.clone());
+                        ui.close_menu();
+                    }
+                });
+                if long_pressed(ui, &response) {
+                    self.sample_rename.start(child.clone(), name.clone());
                 }
                 response
             });
@@ -1424,7 +1491,7 @@ impl SlimphonicApp {
                 .to_string_lossy()
                 .to_string();
             let hover = format!(
-                "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, shift-click, or right-click: rename."
+                "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. Long-press, F2, Ctrl+R or right-click: rename."
             );
             self.draw_sample_file_row(ui, wav, order, indent, &name, &hover, scroll_to_selection);
         }
@@ -1484,17 +1551,13 @@ impl SlimphonicApp {
             if response.drag_started() {
                 self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
             }
-            let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
             if click.is_double() {
                 self.browser_selection.sample = Some(wav.to_path_buf());
                 self.add_instrument_track_with_sample(wav);
-            } else if click.is_single() && !shift_clicked {
+            } else if click.is_single() {
                 self.browser_selection.sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
-            }
-            if shift_clicked {
-                self.sample_rename.start(wav.to_path_buf(), name.clone());
             }
             response.context_menu(|ui| {
                 if ui.button("Rename").clicked() {
@@ -1509,9 +1572,69 @@ impl SlimphonicApp {
         });
     }
 
+    /// F2 / Ctrl+R in the active Browser: renames the current tab's
+    /// selected row (the highlighted one a click or Up/Down moved to) in
+    /// place. Samples: the file or folder on disk. Clips: the MIDI or
+    /// automation clip. The plugin tabs have nothing to rename. Returns
+    /// whether a rename opened.
+    pub(crate) fn rename_browser_selection(&mut self) -> bool {
+        match self.left_tab {
+            LeftTab::Samples => {
+                let Some(path) = self.browser_selection.sample.clone() else {
+                    return false;
+                };
+                // A search lists files only; a folder's field wouldn't show.
+                if path.is_dir() && search_active(self.browser_filters.get(self.left_tab)) {
+                    return false;
+                }
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                self.sample_rename.start(path, name);
+                true
+            }
+            LeftTab::Clips => {
+                if let Some(id) = self.browser_selection.midi_clip {
+                    let Some(clip) = self.midi_library.iter().find(|c| c.id == id) else {
+                        return false;
+                    };
+                    self.midi_rename.start(id, clip.name.clone());
+                    true
+                } else if let Some(id) = self.browser_selection.automation_clip {
+                    let Some(clip) = self.automation_library.iter().find(|c| c.id == id) else {
+                        return false;
+                    };
+                    self.automation_rename.start(id, clip.name.clone());
+                    true
+                } else {
+                    false
+                }
+            }
+            LeftTab::Instruments | LeftTab::Effects => false,
+        }
+    }
+
+    /// The inline field renaming library `i`'s display name, in place of
+    /// its heading.
+    fn draw_sample_library_rename(&mut self, ui: &mut egui::Ui, i: usize) {
+        let event = self.sample_library_rename.show(ui, |ui, edit| {
+            ui.add_sized([ui.available_width(), 20.0], edit)
+        });
+        if let RenameEvent::Confirmed(desired) = event {
+            let desired = desired.trim();
+            if crate::is_reasonable_name(desired) {
+                self.sample_libraries[i].name = desired.to_string();
+                self.persist_sample_libraries();
+            }
+            self.sample_library_rename.finish();
+        }
+    }
+
     /// Persists `sample_libraries` after every add/rename/remove.
     /// Best-effort: a failure is a status message.
-    fn persist_sample_libraries(&mut self) {
+    pub(crate) fn persist_sample_libraries(&mut self) {
         let entries: Vec<settings::SampleLibraryEntry> = self
             .sample_libraries
             .iter()
@@ -1995,16 +2118,42 @@ impl SlimphonicApp {
                     .show(ui, |ui| {
                         for i in 0..self.sample_libraries.len() {
                             let name = self.sample_libraries[i].name.clone();
-                            if searching {
-                                ui.strong(&name);
+                            let root = self.sample_libraries[i].root.clone();
+                            let header_id = ui.make_persistent_id(("sample_library", i));
+                            let header = if self.sample_library_rename.is(&root) {
+                                self.draw_sample_library_rename(ui, i);
+                                // The body stays as it was, open or not.
+                                let open = searching
+                                    || egui::collapsing_header::CollapsingState::load(
+                                        ui.ctx(),
+                                        header_id,
+                                    )
+                                    .is_none_or(|s| s.is_open());
+                                if open {
+                                    ui.indent(header_id, |ui| {
+                                        self.draw_sample_library_body(
+                                            ui,
+                                            i,
+                                            &mut order,
+                                            scroll_to_selection,
+                                        );
+                                    });
+                                }
+                                None
+                            } else if searching {
+                                let header = ui.add(
+                                    egui::Label::new(egui::RichText::new(&name).strong())
+                                        .sense(egui::Sense::click()),
+                                );
                                 self.draw_sample_library_body(
                                     ui,
                                     i,
                                     &mut order,
                                     scroll_to_selection,
                                 );
+                                Some(header)
                             } else {
-                                egui::CollapsingHeader::new(&name)
+                                let shown = egui::CollapsingHeader::new(&name)
                                     .id_salt(("sample_library", i))
                                     .default_open(true)
                                     .show(ui, |ui| {
@@ -2015,6 +2164,25 @@ impl SlimphonicApp {
                                             scroll_to_selection,
                                         );
                                     });
+                                Some(shown.header_response)
+                            };
+                            // A library's name is its display name, as in
+                            // the Manage dialog; the folder keeps its own.
+                            if let Some(header) = header {
+                                let header = header.on_hover_text(format!(
+                                    "{}\n\nLong-press or right-click: rename this library.",
+                                    root.display()
+                                ));
+                                header.context_menu(|ui| {
+                                    if ui.button("Rename").clicked() {
+                                        self.sample_library_rename
+                                            .start(root.clone(), name.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                                if long_pressed(ui, &header) {
+                                    self.sample_library_rename.start(root.clone(), name.clone());
+                                }
                             }
                         }
                     });
@@ -2166,23 +2334,19 @@ impl SlimphonicApp {
                     let is_selected = self.browser_selection.midi_clip == Some(midi_id);
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                         truncating_label(ui, &name, egui::Sense::click_and_drag())
-                            .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, shift-click, or right-click: rename/clone/delete.")
+                            .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, F2 or Ctrl+R: rename. Right-click: rename/clone/delete.")
                     });
 
                     if response.drag_started() {
                         self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
                     }
-                    let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
                     let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
                     if click.is_double() {
                         open_id = Some(midi_id);
-                    } else if click.is_single() && !shift_clicked {
+                    } else if click.is_single() {
                         self.browser_selection.midi_clip = Some(midi_id);
                         self.browser_selection.midi_browse = None;
                         self.browser_selection.automation_clip = None;
-                    }
-                    if shift_clicked {
-                        self.midi_rename.start(midi_id, name.clone());
                     }
                     response.context_menu(|ui| {
                         if ui.button("Clone").clicked() {
@@ -2291,23 +2455,19 @@ impl SlimphonicApp {
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
                 let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                     truncating_label(ui, &name, egui::Sense::click_and_drag())
-                        .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press or shift-click: rename.")
+                        .on_hover_text("Click: select. Double-click or Enter: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. Long-press, F2 or Ctrl+R: rename.")
                 });
 
                 if response.drag_started() {
                     self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
                 }
-                let shift_clicked = response.clicked() && ui.input(|i| i.modifiers.shift);
                 let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
                 if click.is_double() {
                     open_automation_id = Some(clip_id);
-                } else if click.is_single() && !shift_clicked {
+                } else if click.is_single() {
                     self.browser_selection.automation_clip = Some(clip_id);
                     self.browser_selection.midi_clip = None;
                     self.browser_selection.midi_browse = None;
-                }
-                if shift_clicked {
-                    self.automation_rename.start(clip_id, name.clone());
                 }
                 let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
                 response.context_menu(|ui| {
@@ -2501,7 +2661,7 @@ impl SlimphonicApp {
                 ui.painter().rect_filled(dot_rect, 2.0, dot_color);
                 let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
                     .on_hover_text(
-                        "Drag onto a track: place it. Right-click: change color, rename.",
+                        "Drag onto a track: place it. Right-click: change color, rename. Long-press: rename.",
                     );
                 if response.drag_started() {
                     self.dragging = Some(DragPayload::Wav(path));
@@ -2514,12 +2674,15 @@ impl SlimphonicApp {
                         ui.separator();
                     }
                     if ui.button("Rename").clicked() {
-                        // The same floating dialog as a shift-click on a
-                        // placement.
-                        self.clip_rename.start_selecting_all(clip_ref, name.clone());
+                        // The same floating dialog as a placement's rename,
+                        // above this row.
+                        self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
                         ui.close_menu();
                     }
                 });
+                if long_pressed(ui, &response) {
+                    self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+                }
             });
         }
     }
@@ -3060,5 +3223,371 @@ mod plugin_tab_tests {
             app.browser_selection.instrument.is_none(),
             "the Insts tab is untouched"
         );
+    }
+}
+
+/// One rename rule in the Browser: Shift-click only selects; F2, Ctrl/Cmd+R
+/// and long-press rename; folders rename on disk with every reference.
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::InstrumentKind;
+
+    /// A library `Lib` at a fresh temp dir holding `Drums/Sub/kick.wav`
+    /// (a real WAV) and `Drums/snare.wav`, placed on a Samples track.
+    struct Fixture {
+        root: PathBuf,
+        drums: PathBuf,
+        kick: PathBuf,
+    }
+
+    fn fixture(app: &mut SlimphonicApp, name: &str) -> Fixture {
+        let root =
+            std::env::temp_dir().join(format!("slimphonic_rename_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let drums = root.join("Drums");
+        std::fs::create_dir_all(drums.join("Sub")).unwrap();
+        let kick = drums.join("Sub").join("kick.wav");
+        let wav = temp_wav(&format!("rename_{name}"), 44100, 441);
+        std::fs::copy(&wav, &kick).unwrap();
+        std::fs::copy(&wav, drums.join("snare.wav")).unwrap();
+        let _ = std::fs::remove_file(wav);
+        app.sample_libraries = vec![SampleLibrary::new("Lib".into(), root.clone())];
+        let idx = app.add_track(InstrumentKind::Sample);
+        app.create_sample_instance(idx, &kick, 0.0).unwrap();
+        assert_eq!(app.sample_library[0].path, kick);
+        Fixture { root, drums, kick }
+    }
+
+    /// Every piece of text drawn this frame, with where it was drawn.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// One Browser frame `dt` seconds after the last, through the main
+    /// window's rename shortcut as `update` runs it.
+    fn frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        dt: f64,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            time: Some(ctx.input(|i| i.time) + dt),
+            modifiers,
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            app.handle_rename_shortcut(ctx);
+            app.draw_file_browser(ctx);
+        });
+        texts(&output.shapes)
+    }
+
+    /// Where the row whose text ends with `label` was drawn last frame.
+    fn row_center(drawn: &[(String, egui::Rect)], label: &str) -> egui::Pos2 {
+        drawn
+            .iter()
+            .find(|(text, _)| text.ends_with(label))
+            .unwrap_or_else(|| panic!("{label} is listed: {drawn:?}"))
+            .1
+            .center()
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        }
+    }
+
+    /// Presses the row labelled `label`, holds it `hold` seconds and
+    /// releases it, with `modifiers` held.
+    fn press_row(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        label: &str,
+        hold: f64,
+        modifiers: egui::Modifiers,
+    ) {
+        let drawn = frame(app, ctx, 0.0, modifiers, Vec::new());
+        let pos = row_center(&drawn, label);
+        frame(
+            app,
+            ctx,
+            1.0,
+            modifiers,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        frame(
+            app,
+            ctx,
+            0.05,
+            modifiers,
+            vec![button(pos, true, modifiers)],
+        );
+        let steps = (hold / 0.1).ceil() as usize;
+        for _ in 0..steps {
+            frame(app, ctx, 0.1, modifiers, Vec::new());
+        }
+        frame(
+            app,
+            ctx,
+            0.05,
+            modifiers,
+            vec![button(pos, false, modifiers)],
+        );
+        frame(app, ctx, 0.05, modifiers, Vec::new());
+    }
+
+    fn key_events(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    }
+
+    const RENAME_KEYS: [(egui::Key, egui::Modifiers); 2] = [
+        (egui::Key::F2, egui::Modifiers::NONE),
+        (egui::Key::R, egui::Modifiers::COMMAND),
+    ];
+
+    fn none() -> egui::Modifiers {
+        egui::Modifiers::NONE
+    }
+
+    #[test]
+    fn renaming_a_sample_folder_moves_every_reference_under_it() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let f = fixture(&mut app, "folder_refs");
+            let sub = f.drums.join("Sub");
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+            app.sample_libraries[0].expanded.insert(sub.clone());
+            app.browser_selection.sample = Some(f.kick.clone());
+
+            let perc = app.rename_sample_folder(&f.drums, " Perc ").unwrap();
+            assert_eq!(perc, f.root.join("Perc"));
+            assert!(perc.is_dir() && !f.drums.exists());
+            let moved_kick = perc.join("Sub").join("kick.wav");
+            assert!(moved_kick.is_file());
+            assert_eq!(app.sample_library[0].path, moved_kick, "the clip follows");
+            assert_eq!(app.browser_selection.sample, Some(moved_kick));
+            let expanded = &app.sample_libraries[0].expanded;
+            assert!(expanded.contains(&perc) && expanded.contains(&perc.join("Sub")));
+
+            // Refused, nothing touched: a taken name, an unusable one, a
+            // library root.
+            std::fs::create_dir(f.root.join("Taken")).unwrap();
+            let err = app.rename_sample_folder(&perc, "Taken").unwrap_err();
+            assert!(err.contains("already exists"), "{err}");
+            for bad in ["", "a/b", ".."] {
+                assert!(app.rename_sample_folder(&perc, bad).is_err(), "{bad:?}");
+            }
+            assert!(app.rename_sample_folder(&f.root, "Other").is_err());
+            assert!(perc.is_dir() && f.root.is_dir());
+            let _ = std::fs::remove_dir_all(&f.root);
+        });
+    }
+
+    /// F2 and Ctrl+R rename the active Browser's selected row: a sample
+    /// file and a folder (on disk, references updated), a MIDI clip and
+    /// an automation clip. A plugin tab has nothing to rename.
+    #[test]
+    fn the_rename_shortcut_renames_the_browsers_selected_row() {
+        crate::settings::with_temp_config_home(|| {
+            for (n, (key, mods)) in RENAME_KEYS.into_iter().enumerate() {
+                let ctx = egui::Context::default();
+                let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+                let f = fixture(&mut app, &format!("shortcut_{n}"));
+                app.left_tab = LeftTab::Samples;
+                app.browser_active = true;
+                frame(&mut app, &ctx, 0.1, none(), Vec::new());
+
+                // A sample file, on disk.
+                let snare = f.drums.join("snare.wav");
+                app.browser_selection.sample = Some(snare.clone());
+                frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
+                assert!(app.sample_rename.is(&snare), "{key:?}: the file");
+                app.sample_rename.finish();
+                frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+
+                // A folder, on disk, with what's under it.
+                app.browser_selection.sample = Some(f.drums.clone());
+                frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
+                assert!(app.sample_rename.is(&f.drums), "{key:?}: the folder");
+                *app.sample_rename.buffer_mut() = "Perc".into();
+                frame(
+                    &mut app,
+                    &ctx,
+                    0.1,
+                    none(),
+                    key_events(egui::Key::Enter, none()),
+                );
+                assert!(app.sample_rename.target().is_none(), "{key:?}: committed");
+                let moved_kick = f.root.join("Perc").join("Sub").join("kick.wav");
+                assert!(moved_kick.is_file(), "{key:?}: renamed on disk");
+                assert_eq!(app.sample_library[0].path, moved_kick);
+
+                // A MIDI clip, then an automation clip.
+                app.left_tab = LeftTab::Clips;
+                let midi = app.create_midi_clip(None);
+                app.browser_selection.midi_clip = Some(midi);
+                frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
+                assert!(app.midi_rename.is(&midi), "{key:?}: the MIDI clip");
+                app.midi_rename.finish();
+                frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+                let automation = app.create_automation_clip(4.0);
+                app.browser_selection.midi_clip = None;
+                app.browser_selection.automation_clip = Some(automation);
+                frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
+                assert!(app.automation_rename.is(&automation), "{key:?}");
+                app.automation_rename.finish();
+                frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+
+                app.left_tab = LeftTab::Instruments;
+                assert!(!app.rename_browser_selection());
+                let _ = std::fs::remove_dir_all(&f.root);
+            }
+        });
+    }
+
+    /// Shift is range selection; on a Browser row it's a plain click: it
+    /// selects and never renames.
+    #[test]
+    fn a_shift_click_on_a_browser_row_selects_without_renaming() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let f = fixture(&mut app, "shift");
+            app.left_tab = LeftTab::Samples;
+            let shift = egui::Modifiers::SHIFT;
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+            press_row(&mut app, &ctx, "snare.wav", 0.0, shift);
+            let snare = f.drums.join("snare.wav");
+            assert_eq!(app.browser_selection.sample, Some(snare));
+            assert!(app.sample_rename.target().is_none());
+
+            app.left_tab = LeftTab::Clips;
+            let midi = app.create_midi_clip(None);
+            // Not the default "MIDI", which the group heading also reads.
+            let name = "Keys".to_string();
+            app.midi_library
+                .iter_mut()
+                .find(|c| c.id == midi)
+                .unwrap()
+                .name = name.clone();
+            press_row(&mut app, &ctx, &name, 0.0, shift);
+            assert_eq!(app.browser_selection.midi_clip, Some(midi));
+            assert!(app.midi_rename.target().is_none());
+
+            let automation = app.create_automation_clip(4.0);
+            app.automation_library
+                .iter_mut()
+                .find(|c| c.id == automation)
+                .unwrap()
+                .name = "Sweep".into();
+            press_row(&mut app, &ctx, "Sweep", 0.0, shift);
+            assert_eq!(app.browser_selection.automation_clip, Some(automation));
+            assert!(app.automation_rename.target().is_none());
+            let _ = std::fs::remove_dir_all(&f.root);
+        });
+    }
+
+    /// A long-press renames every kind of Browser row: a sample file, a
+    /// folder, a library's heading (its display name), a MIDI and an
+    /// automation clip, and a project sample clip (the clip popup, above
+    /// its row).
+    #[test]
+    fn a_long_press_renames_every_kind_of_browser_row() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = egui::Context::default();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let f = fixture(&mut app, "long_press");
+            app.left_tab = LeftTab::Samples;
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+
+            press_row(&mut app, &ctx, "snare.wav", 0.7, none());
+            assert!(app.sample_rename.is(&f.drums.join("snare.wav")), "file");
+            app.sample_rename.finish();
+            frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+            press_row(&mut app, &ctx, "📁 Drums", 0.7, none());
+            assert!(app.sample_rename.is(&f.drums), "folder");
+            app.sample_rename.finish();
+            frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+            press_row(&mut app, &ctx, "Lib", 0.7, none());
+            assert!(app.sample_library_rename.is(&f.root), "library heading");
+            *app.sample_library_rename.buffer_mut() = "Kits".into();
+            frame(&mut app, &ctx, 0.1, none(), Vec::new());
+            frame(
+                &mut app,
+                &ctx,
+                0.1,
+                none(),
+                key_events(egui::Key::Enter, none()),
+            );
+            assert_eq!(app.sample_libraries[0].name, "Kits", "display name only");
+            assert_eq!(
+                app.sample_libraries[0].root, f.root,
+                "the folder keeps its name"
+            );
+
+            app.left_tab = LeftTab::Clips;
+            let midi = app.create_midi_clip(None);
+            // Not the default "MIDI", which the group heading also reads.
+            let name = "Keys".to_string();
+            app.midi_library
+                .iter_mut()
+                .find(|c| c.id == midi)
+                .unwrap()
+                .name = name.clone();
+            press_row(&mut app, &ctx, &name, 0.7, none());
+            assert!(app.midi_rename.is(&midi), "MIDI clip");
+            app.midi_rename.finish();
+            frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+            let automation = app.create_automation_clip(4.0);
+            app.automation_library
+                .iter_mut()
+                .find(|c| c.id == automation)
+                .unwrap()
+                .name = "Sweep".into();
+            press_row(&mut app, &ctx, "Sweep", 0.7, none());
+            assert!(app.automation_rename.is(&automation), "automation clip");
+            app.automation_rename.finish();
+            frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+            let sample_clip = app.sample_library[0].name.clone();
+            press_row(&mut app, &ctx, &sample_clip, 0.7, none());
+            assert_eq!(
+                app.clip_rename.target(),
+                Some(&ClipRef::Sample(app.sample_library[0].id)),
+                "sample clip"
+            );
+            assert!(app.clip_rename_anchor.is_some(), "above its row");
+            let _ = std::fs::remove_dir_all(&f.root);
+        });
     }
 }

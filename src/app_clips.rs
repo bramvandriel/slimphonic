@@ -136,6 +136,27 @@ impl Track {
         }
     }
 
+    /// The library clip placement `id` of `kind` places.
+    pub(crate) fn placed_clip(&self, kind: ClipKind, id: u64) -> Option<ClipRef> {
+        match kind {
+            ClipKind::Midi => self
+                .midi_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| ClipRef::Midi(c.midi_id)),
+            ClipKind::Sample => self
+                .sample_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| ClipRef::Sample(c.sample_id)),
+            ClipKind::Automation => self
+                .automation_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| ClipRef::Automation(c.clip_id)),
+        }
+    }
+
     /// A clone of one placement, for a Ctrl+drag duplicate.
     pub(crate) fn clip_instance_copy(&self, kind: ClipKind, id: u64) -> Option<ClipInstanceCopy> {
         match kind {
@@ -210,6 +231,37 @@ impl ClipLibraries<'_> {
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| c.name.clone()),
+        }
+    }
+
+    /// Placement `instance_id` of `kind` on `track`, as `(start beat,
+    /// length in beats)`.
+    pub(crate) fn span(
+        &self,
+        track: &Track,
+        kind: ClipKind,
+        instance_id: u64,
+    ) -> Option<(f32, f32)> {
+        match kind {
+            ClipKind::Midi => {
+                let inst = track.midi_instances.iter().find(|c| c.id == instance_id)?;
+                let len = inst.effective_length(self.midi, self.beats_per_bar);
+                Some((inst.start_beat, len))
+            }
+            ClipKind::Sample => {
+                let inst = track
+                    .sample_instances
+                    .iter()
+                    .find(|c| c.id == instance_id)?;
+                Some((inst.start_beat, inst.length_beats(self.sample)))
+            }
+            ClipKind::Automation => {
+                let inst = track
+                    .automation_instances
+                    .iter()
+                    .find(|c| c.id == instance_id)?;
+                Some((inst.start_beat, inst.effective_length(self.automation)))
+            }
         }
     }
 

@@ -1209,6 +1209,84 @@ impl SlimphonicApp {
         }
         Ok(())
     }
+
+    /// Renames the sample folder `old_dir` in place to `desired`, updating
+    /// every reference to a file under it, as `rename_sample_file` does for
+    /// one file: tracks' `sample_path`, library clips' `path`, plus the
+    /// Browser's selection, open folders and any library rooted inside
+    /// it. Returns the new path. `Err` (nothing touched) for an empty or
+    /// unusable name, a name that exists, a library root (whose display
+    /// name is renamed instead), a folder holding the open project, or a
+    /// failed rename.
+    pub(crate) fn rename_sample_folder(
+        &mut self,
+        old_dir: &Path,
+        desired: &str,
+    ) -> Result<PathBuf, String> {
+        let desired = desired.trim();
+        if desired.is_empty() {
+            return Err("Name can't be empty.".to_string());
+        }
+        if !crate::is_reasonable_name(desired)
+            || desired.contains(['/', '\\'])
+            || desired == "."
+            || desired == ".."
+        {
+            return Err("That isn't a usable folder name.".to_string());
+        }
+        if self.sample_libraries.iter().any(|l| l.root == old_dir) {
+            return Err("Rename a library from its heading instead.".to_string());
+        }
+        if self
+            .project_dir
+            .as_deref()
+            .is_some_and(|p| p.starts_with(old_dir))
+        {
+            return Err("That folder holds the open project.".to_string());
+        }
+        let Some(parent) = old_dir.parent() else {
+            return Err("Can't rename this folder.".to_string());
+        };
+        let new_dir = parent.join(desired);
+        if new_dir == old_dir {
+            return Ok(new_dir);
+        }
+        if new_dir.exists() {
+            return Err(format!("{desired} already exists."));
+        }
+        std::fs::rename(old_dir, &new_dir).map_err(|e| e.to_string())?;
+        let remap = |p: &Path| crate::ui::remap_path(p, old_dir, &new_dir);
+        for track in &mut self.tracks {
+            if let InstrumentSlot::Clap(handle) = &track.slot {
+                let mut sample_path = handle.sample_path.lock_ignore_poison();
+                if let Some(moved) = sample_path.as_deref().and_then(remap) {
+                    *sample_path = Some(moved);
+                }
+            }
+        }
+        for clip in &mut self.sample_library {
+            if let Some(moved) = remap(&clip.path) {
+                clip.path = moved;
+            }
+        }
+        let mut roots_moved = false;
+        for library in &mut self.sample_libraries {
+            if let Some(moved) = remap(&library.root) {
+                library.root = moved;
+                roots_moved = true;
+            }
+            library.remap_expanded(old_dir, &new_dir);
+        }
+        if roots_moved {
+            self.persist_sample_libraries();
+        }
+        if let Some(moved) = self.browser_selection.sample.as_deref().and_then(remap) {
+            self.browser_selection.sample = Some(moved);
+        }
+        self.sample_dir_cache.clear();
+        self.preview_decoder.clear();
+        Ok(new_dir)
+    }
 }
 
 impl SlimphonicApp {

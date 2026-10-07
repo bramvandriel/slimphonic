@@ -388,7 +388,7 @@ impl SlimphonicApp {
 
     /// Live-commits a sample clip's name on every edit, without an
     /// app-undo entry — see `live_rename_midi_clip`'s own doc comment.
-    #[allow(dead_code)] // `live_rename_midi_clip`'s own call site is the piano roll toolbar's name field — samples have no equivalent per-keystroke-editable field anywhere (yet); the shift-click-on-lane popup commits once via `rename_sample_clip` instead, same as every other in-place rename here. Kept for whenever a sample editor/toolbar UI needs the same per-keystroke behavior MIDI's already has.
+    #[allow(dead_code)] // `live_rename_midi_clip`'s own call site is the piano roll toolbar's name field — samples have no equivalent per-keystroke-editable field anywhere (yet); the clip rename popup (a placement's long-press or F2 / Ctrl+R) commits once via `rename_sample_clip` instead, same as every other in-place rename here. Kept for whenever a sample editor/toolbar UI needs the same per-keystroke behavior MIDI's already has.
     pub(crate) fn live_rename_sample_clip(&mut self, sample_id: u64, desired: &str) {
         let _ = self.set_sample_clip_name(sample_id, desired);
     }

@@ -42,6 +42,43 @@ pub(crate) fn select_all_text(ctx: &egui::Context, id: egui::Id, char_count: usi
     }
 }
 
+/// Whether this frame's input holds the rename key: F2 (REAPER) or
+/// Ctrl/Cmd+R (Ableton, Bitwig). The one definition every window checks.
+/// Shift-click never renames: Shift is range selection.
+pub(crate) fn is_rename_shortcut(input: &egui::InputState) -> bool {
+    let m = input.modifiers;
+    let f2 = !m.command && !m.alt && input.key_pressed(egui::Key::F2);
+    let cmd_r = m.command && !m.shift && !m.alt && input.key_pressed(egui::Key::R);
+    f2 || cmd_r
+}
+
+/// The rename key in `ctx`'s window, never while a widget (a text field)
+/// has keyboard focus: there F2 and Ctrl+R belong to the field.
+pub(crate) fn rename_shortcut_pressed(ctx: &egui::Context) -> bool {
+    !ctx.wants_keyboard_input() && ctx.input(is_rename_shortcut)
+}
+
+/// Where a floating rename popup of `size` goes for the item at `anchor`:
+/// centered just above it, or just below when there is no room above,
+/// shifted to stay inside `screen`. Returns the popup's rect.
+pub(crate) fn rename_popup_rect(
+    anchor: egui::Rect,
+    size: egui::Vec2,
+    screen: egui::Rect,
+) -> egui::Rect {
+    const GAP: f32 = 4.0;
+    let top = if anchor.top() - GAP - size.y >= screen.top() {
+        anchor.top() - GAP - size.y
+    } else {
+        anchor.bottom() + GAP
+    };
+    let top = top.min(screen.bottom() - size.y).max(screen.top());
+    let left = (anchor.center().x - size.x / 2.0)
+        .min(screen.right() - size.x)
+        .max(screen.left());
+    egui::Rect::from_min_size(egui::pos2(left, top), size)
+}
+
 /// What one frame of `InlineRename::show` came to.
 #[derive(Debug, PartialEq)]
 pub(crate) enum RenameEvent {
@@ -189,6 +226,75 @@ mod tests {
             RenameEvent::Cancelled
         );
         assert!(rename.target().is_none());
+    }
+
+    fn shortcut(k: egui::Key, modifiers: egui::Modifiers) -> bool {
+        let ctx = egui::Context::default();
+        let mut raw = key(k);
+        raw.modifiers = modifiers;
+        if let egui::Event::Key { modifiers: m, .. } = &mut raw.events[0] {
+            *m = modifiers;
+        }
+        let mut pressed = false;
+        let _ = ctx.run(raw, |ctx| pressed = rename_shortcut_pressed(ctx));
+        pressed
+    }
+
+    #[test]
+    fn f2_and_ctrl_r_are_the_rename_shortcut() {
+        assert!(shortcut(egui::Key::F2, egui::Modifiers::NONE));
+        assert!(shortcut(egui::Key::R, egui::Modifiers::COMMAND));
+        assert!(
+            !shortcut(egui::Key::R, egui::Modifiers::NONE),
+            "a bare R is a note"
+        );
+        assert!(!shortcut(
+            egui::Key::R,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+        ));
+        assert!(!shortcut(egui::Key::F3, egui::Modifiers::NONE));
+    }
+
+    /// While a text field has focus, F2 and Ctrl+R are the field's.
+    #[test]
+    fn no_rename_shortcut_while_a_text_field_has_focus() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut pressed = None;
+        for raw in [Default::default(), key(egui::Key::F2)] {
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+                pressed = Some(rename_shortcut_pressed(ctx));
+            });
+        }
+        assert_eq!(pressed, Some(false));
+    }
+
+    #[test]
+    fn the_rename_popup_sits_just_above_its_clip() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let size = egui::vec2(200.0, 60.0);
+        let clip = egui::Rect::from_min_max(egui::pos2(300.0, 300.0), egui::pos2(400.0, 340.0));
+        let popup = rename_popup_rect(clip, size, screen);
+        assert_eq!(popup.size(), size);
+        assert!(popup.bottom() <= clip.top() && popup.bottom() > clip.top() - 10.0);
+        assert_eq!(popup.center().x, clip.center().x);
+    }
+
+    #[test]
+    fn the_rename_popup_goes_below_a_clip_with_no_room_above_and_stays_on_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let size = egui::vec2(200.0, 60.0);
+        // Near the top-left corner: below it, pushed right onto the screen.
+        let clip = egui::Rect::from_min_max(egui::pos2(-50.0, 20.0), egui::pos2(40.0, 60.0));
+        let popup = rename_popup_rect(clip, size, screen);
+        assert!(popup.top() >= clip.bottom());
+        assert!(screen.contains_rect(popup), "{popup:?}");
+        // Near the right edge: pulled left onto the screen.
+        let clip = egui::Rect::from_min_max(egui::pos2(760.0, 300.0), egui::pos2(900.0, 340.0));
+        assert!(screen.contains_rect(rename_popup_rect(clip, size, screen)));
     }
 
     #[test]

@@ -47,8 +47,11 @@ pub(super) struct TracksPaneActions {
     pub automation_point_edit: Option<AutomationPointEdit>,
     /// A placed sample clip was double-clicked: `(track_idx, sample_id)`.
     pub open_sampler_for: Option<(usize, u64)>,
-    /// Shift-click a placed instance: rename its library entry.
-    pub start_rename_clip: Option<(ClipRef, String)>,
+    /// Long-press a placed instance: rename its library entry, the popup
+    /// placed by the instance's screen rect.
+    pub start_rename_clip: Option<(ClipRef, String, egui::Rect)>,
+    /// The selected placement's screen rect this frame, for F2 / Ctrl+R.
+    pub selected_clip_rect: Option<egui::Rect>,
     /// Ctrl+drag off an instance: the copy's id is predicted during the
     /// loop so `self.dragging` can reference it the same frame.
     pub duplicate_to_create: Option<(usize, u64, ClipInstanceCopy)>,
@@ -101,6 +104,7 @@ impl SlimphonicApp {
             automation_point_edit,
             open_sampler_for,
             start_rename_clip,
+            selected_clip_rect,
             duplicate_to_create,
             change_instrument_action,
             remove_track_idx,
@@ -410,8 +414,9 @@ impl SlimphonicApp {
                 c.open_editor(self.ui_time);
             }
         }
-        if let Some((clip_ref, name)) = start_rename_clip {
-            self.clip_rename.start_selecting_all(clip_ref, name);
+        self.selected_clip_rect = selected_clip_rect;
+        if let Some((clip_ref, name, anchor)) = start_rename_clip {
+            self.start_clip_rename(clip_ref, name, Some(anchor));
         }
         focus_viewport
     }

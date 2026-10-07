@@ -293,8 +293,8 @@ impl AutomationClipInstance {
 
 pub(crate) use track_selection::Selection;
 
-/// Which library entry a shift-click rename on a placed instance targets
-/// (renaming is library-level).
+/// A library clip: what a placed instance's rename targets (renaming is
+/// library-level).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ClipRef {
     Midi(u64),
@@ -1185,13 +1185,21 @@ struct SlimphonicApp {
     /// Inline rename of an Automation browser row.
     automation_rename: ui::InlineRename<u64>,
 
-    /// Rename via shift-click on a placed instance (renames the library
-    /// entry).
+    /// The clip rename popup (a placed instance's long-press or F2 /
+    /// Ctrl+R, a Browser sample clip's Rename); renames the library entry.
     clip_rename: ui::InlineRename<ClipRef>,
+    /// The screen rect of the placement `clip_rename` was opened on: the
+    /// popup sits just above it. `None` opens it at its default spot.
+    clip_rename_anchor: Option<egui::Rect>,
+    /// The selected placement's screen rect, last frame (`ui/tracks/
+    /// row.rs`), for F2 / Ctrl+R's popup.
+    selected_clip_rect: Option<egui::Rect>,
 
-    /// The sample being renamed inline (confirming renames the file on
-    /// disk).
+    /// The sample file or folder being renamed inline (confirming renames
+    /// it on disk).
     sample_rename: ui::InlineRename<PathBuf>,
+    /// A sample library's display name being renamed inline, by root.
+    sample_library_rename: ui::InlineRename<PathBuf>,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -1368,7 +1376,10 @@ impl SlimphonicApp {
             midi_rename: Default::default(),
             automation_rename: Default::default(),
             clip_rename: Default::default(),
+            clip_rename_anchor: None,
+            selected_clip_rect: None,
             sample_rename: Default::default(),
+            sample_library_rename: Default::default(),
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             window_placements: Default::default(),
@@ -1692,6 +1703,7 @@ impl eframe::App for SlimphonicApp {
                 self.redo();
             }
         }
+        self.handle_rename_shortcut(ctx);
 
         // Computer keyboard as a scale-locked MIDI keyboard
         // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets
