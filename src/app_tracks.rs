@@ -876,15 +876,18 @@ impl SlimphonicApp {
             }
             slot.close_editor();
         }
-        if let Some(audio) = &self.audio {
-            audio.remove_track(&track.track);
-        }
         // Routes into the deleted track are dropped, never rerouted to
-        // Master (same rule as `clear_incoming_connections`).
+        // Master (same rule as `clear_incoming_connections`); staged
+        // before the engine removal so both reach the audio thread in one
+        // publish.
         for other in &mut self.tracks {
             other
                 .route_targets
                 .retain(|e| e.target != RouteTarget::Track(track.id));
+        }
+        self.stage_routes();
+        if let Some(audio) = &self.audio {
+            audio.remove_track(&track.track);
         }
         // Sidechain taps on the deleted track are cleared the same way, but
         // flagged: there's no cable to notice this by.
@@ -1310,6 +1313,45 @@ impl SlimphonicApp {
             ),
         };
         parameters::record_resolved_touch(id, name);
+    }
+
+    /// Stages every track's connections on its audio handle and publishes
+    /// them, with the track list, as one graph: the audio thread sees a
+    /// routing edit whole or not at all. Once per frame, and right inside
+    /// any edit that changes routes and the track list together.
+    pub(crate) fn sync_routes_to_engine(&self) {
+        self.stage_routes();
+        if let Some(audio) = &self.audio {
+            audio.commit_routes();
+        }
+    }
+
+    /// Copies every track's `route_targets` onto its handle's staged
+    /// routes, without publishing them.
+    pub(crate) fn stage_routes(&self) {
+        for track in &self.tracks {
+            let master_edge = track
+                .route_targets
+                .iter()
+                .find(|e| e.target == RouteTarget::Master);
+            let to_tracks: Vec<(Arc<audio::TrackHandle>, f32)> = track
+                .route_targets
+                .iter()
+                .filter_map(|e| match e.target {
+                    RouteTarget::Master => None,
+                    RouteTarget::Track(id) => self
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| (t.track.clone(), e.gain)),
+                })
+                .collect();
+            track.track.set_routes_to_master(master_edge.is_some());
+            track
+                .track
+                .set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
+            track.track.set_route_targets(to_tracks);
+        }
     }
 
     /// Puts the tracks in `order` (every track's id, top to bottom); ids

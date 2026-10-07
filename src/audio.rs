@@ -17,12 +17,15 @@ mod dropouts;
 mod metronome;
 mod preview;
 mod schedule;
+mod track_graph;
 mod track_handle;
 
 pub use dropouts::*;
 use metronome::*;
 pub use preview::*;
 pub use schedule::*;
+use track_graph::StagedRoutes;
+pub use track_graph::{GraphRoutes, TrackGraph};
 pub use track_handle::*;
 
 /// Default/minimum loop length in bars; a song with nothing placed past
@@ -128,7 +131,9 @@ pub(crate) struct EngineShared {
     /// Master momentary LUFS and dB(A), from the same block.
     master_level_lufs: AtomicF32,
     master_level_dba: AtomicF32,
-    tracks: Published<Vec<Arc<TrackHandle>>>,
+    /// Every track and the connections between them, as one value (see
+    /// `track_graph`).
+    tracks: Published<TrackGraph>,
     /// Master insert chain, run once on the summed mix.
     master_effects: Arc<EffectChain>,
     /// Track-bound automation, evaluated once per block against the
@@ -208,7 +213,7 @@ impl EngineShared {
             master_level_r_dbfs: AtomicF32::new(f32::NEG_INFINITY),
             master_level_lufs: AtomicF32::new(f32::NEG_INFINITY),
             master_level_dba: AtomicF32::new(f32::NEG_INFINITY),
-            tracks: Published::new(Vec::new()),
+            tracks: Published::new(TrackGraph::default()),
             master_effects: Arc::new(EffectChain::new()),
             automation_tracks: Published::new(Vec::new()),
             midi_automation: Published::new(Vec::new()),
@@ -370,7 +375,7 @@ impl AudioEngine {
         self.shared.tracks.collect_retired();
         self.shared
             .tracks
-            .with_published(|tracks| tracks.iter().for_each(|t| t.collect_retired()));
+            .with_published(|graph| graph.tracks.iter().for_each(|t| t.collect_retired()));
         self.shared.automation_tracks.collect_retired();
         self.shared.midi_automation.collect_retired();
         self.shared.preview.collect_retired();
@@ -422,7 +427,7 @@ impl AudioEngine {
     /// Master's) at `rate`, and re-queries their latency. Main thread, with
     /// no stream running. Returns how many plugins refused.
     fn reactivate_plugins(&self, rate: u32) -> usize {
-        let tracks = self.shared.tracks.with_published(|tracks| tracks.clone());
+        let tracks = self.shared.published_tracks();
         let mut refused = 0;
         for track in &tracks {
             refused += usize::from(!track.reactivate_instrument(rate));
@@ -473,33 +478,33 @@ impl AudioEngine {
             self.shared.reset_generation.load(Ordering::Acquire),
             Ordering::Relaxed,
         );
-        self.shared
-            .tracks
-            .edit(|tracks| tracks.push(handle.clone()));
+        let mut tracks = self.shared.published_tracks();
+        tracks.push(handle.clone());
+        self.shared.publish_tracks(tracks);
         handle
     }
 
     /// The track's last `Arc` held by the audio thread comes back through
     /// `collect_retired`, so the handle (and its plugins) is never dropped
-    /// on the audio thread.
+    /// on the audio thread. Every track's staged routes go out in the same
+    /// publish, so routes changed together with the removal land with it.
     pub fn remove_track(&self, track: &Arc<TrackHandle>) {
-        self.shared
-            .tracks
-            .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, track)));
+        let mut tracks = self.shared.published_tracks();
+        tracks.retain(|t| !Arc::ptr_eq(t, track));
+        self.shared.publish_tracks(tracks);
     }
 
     /// Replaces the whole track list with `tracks`, in that order, in one
-    /// publish (undo/redo); handles left out retire like `remove_track`'s.
+    /// publish with every track's staged routes (undo/redo); handles left
+    /// out retire like `remove_track`'s.
     pub fn set_track_order(&self, tracks: &[Arc<TrackHandle>]) {
-        let unchanged = self.shared.tracks.with_published(|current| {
-            current.len() == tracks.len()
-                && current.iter().zip(tracks).all(|(a, b)| Arc::ptr_eq(a, b))
-        });
-        if !unchanged {
-            self.shared
-                .tracks
-                .edit(|current| *current = tracks.to_vec());
-        }
+        self.shared.publish_tracks(tracks.to_vec());
+    }
+
+    /// Publishes every track's staged routes (`TrackHandle::
+    /// set_route_targets` and friends) as one graph, if any changed.
+    pub fn commit_routes(&self) {
+        self.shared.commit_routes();
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -546,7 +551,7 @@ impl AudioEngine {
     /// didn't acknowledge get `TrackHandle::reset_offline`.
     pub fn reset_all_and_wait(&self, timeout: std::time::Duration) {
         let target = self.shared.reset_generation.fetch_add(1, Ordering::Release) + 1;
-        let tracks = self.shared.tracks.with_published(|tracks| tracks.clone());
+        let tracks = self.shared.published_tracks();
         let unacknowledged =
             wait_for_reset_acks(&tracks, target, self.heartbeat_counter(), timeout);
         for track in unacknowledged {
@@ -1269,19 +1274,20 @@ fn mix_callback(
     shared.automation_tracks.refresh();
     shared.midi_automation.refresh();
     // `current` can't miss: only this thread locks it.
-    if let Some(tracks) = shared.tracks.current() {
+    if let Some(graph) = shared.tracks.current() {
+        let tracks: &[Arc<TrackHandle>] = &graph.tracks;
         for track in tracks.iter() {
             track.refresh_published();
             if let Some(ratio) = clock.tempo_rescale {
                 track.rescale_note_off_deadlines(ratio);
             }
         }
-        apply_track_automation(shared, &tracks, &mut scratch.routing, &clock);
-        send_clip_automation(shared, &tracks, &mut scratch.routing, &clock);
-        plan_routing(&tracks, &mut scratch.routing, output, &clock);
+        apply_track_automation(shared, tracks, &mut scratch.routing, &clock);
+        send_clip_automation(shared, tracks, &mut scratch.routing, &clock);
+        plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
         render_tracks(
             shared,
-            &tracks,
+            tracks,
             scratch,
             output,
             out_channels,
@@ -1721,6 +1727,7 @@ fn send_clip_automation(
 /// incoming-routing accumulators.
 fn plan_routing(
     tracks: &[Arc<TrackHandle>],
+    routes: &[GraphRoutes],
     routing_scratch: &mut RoutingScratch,
     output: &[f32],
     clock: &BlockClock,
@@ -1757,17 +1764,13 @@ fn plan_routing(
 
     // Snapshot the routing graph as indices into `tracks`: any track can
     // feed any other, so rendering order is a topological sort.
-    for (i, track) in tracks.iter().enumerate() {
-        if let Some(targets) = track.route_targets.current() {
-            for (target, gain) in targets.iter() {
-                if let Some(j) = tracks.iter().position(|c| Arc::ptr_eq(c, target)) {
-                    out_edges[i].push(j);
-                    out_gains[i].push(*gain / 100.0);
-                }
-            }
+    for (i, track_routes) in routes.iter().enumerate().take(n) {
+        for &(j, gain) in &track_routes.to_tracks {
+            out_edges[i].push(j);
+            out_gains[i].push(gain / 100.0);
         }
-        direct_to_master[i] = track.routes_to_master.load(Ordering::Relaxed);
-        direct_to_master_gain[i] = load_f32(&track.master_gain_bits) / 100.0;
+        direct_to_master[i] = track_routes.to_master.is_some();
+        direct_to_master_gain[i] = track_routes.to_master.unwrap_or(0.0) / 100.0;
     }
 
     // A sidechain tap needs the same "source before consumer" ordering

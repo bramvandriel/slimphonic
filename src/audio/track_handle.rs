@@ -41,14 +41,10 @@ pub struct TrackHandle {
     /// Insert-effect chain, run on this track's signal plus anything
     /// routed in.
     pub effects: EffectChain,
-    /// Other tracks this one feeds, each with a 0..100 gain — the routing
-    /// graph `mix_callback` topologically sorts every block.
-    pub(super) route_targets: Published<Vec<(Arc<TrackHandle>, f32)>>,
-    /// Whether the signal also goes straight to master (a track can do
-    /// both).
-    pub(super) routes_to_master: AtomicBool,
-    /// Gain (0..100) on the direct-to-master connection.
-    pub(super) master_gain_bits: AtomicU32,
+    /// This track's outgoing connections as the GUI last set them; the
+    /// audio thread never reads this, it reads the published
+    /// `TrackGraph` built from it (`AudioEngine::commit_routes`).
+    pub(super) staged_routes: Mutex<StagedRoutes>,
     /// Sum of everything routed into this track this block, cleared at
     /// the start of each callback. Audio thread only; a `Mutex` just to
     /// keep `TrackHandle: Send + Sync`.
@@ -190,9 +186,7 @@ impl TrackHandle {
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
             reset_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
-            route_targets: Published::new(Vec::new()),
-            routes_to_master: AtomicBool::new(true),
-            master_gain_bits: AtomicU32::new(100f32.to_bits()),
+            staged_routes: Mutex::new(StagedRoutes::default()),
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
             // thread; a device with more than two output channels grows
             // them once.
@@ -248,11 +242,10 @@ impl TrackHandle {
     }
 
     /// Audio thread, at block start: installs whatever the GUI published
-    /// since the last block (notes, routes, input).
+    /// since the last block (notes, input).
     pub(super) fn refresh_published(&self) {
         self.midi_notes.refresh();
         self.sample_notes.refresh();
-        self.route_targets.refresh();
         self.input.refresh();
     }
 
@@ -260,7 +253,6 @@ impl TrackHandle {
     pub fn collect_retired(&self) {
         self.midi_notes.collect_retired();
         self.sample_notes.collect_retired();
-        self.route_targets.collect_retired();
         self.input.collect_retired();
     }
 
@@ -350,24 +342,24 @@ impl TrackHandle {
         self.muted.store(m, Ordering::Relaxed);
     }
 
-    /// Replaces the set of tracks this one feeds (each with a 0..100 gain).
+    /// Stages the tracks this one feeds (each with a 0..100 gain); they
+    /// reach the audio thread with the next `AudioEngine::commit_routes`
+    /// or track-list edit.
     pub fn set_route_targets(&self, targets: Vec<(Arc<TrackHandle>, f32)>) {
-        let same = |a: &Vec<(Arc<TrackHandle>, f32)>, b: &Vec<(Arc<TrackHandle>, f32)>| {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| Arc::ptr_eq(&x.0, &y.0) && x.1 == y.1)
-        };
-        self.route_targets.publish_if_changed(targets, same);
+        self.staged_routes.lock_ignore_poison().to_tracks = targets
+            .iter()
+            .map(|(t, gain)| (Arc::downgrade(t), *gain))
+            .collect();
     }
 
+    /// Stages whether this track also goes straight to Master.
     pub fn set_routes_to_master(&self, v: bool) {
-        self.routes_to_master.store(v, Ordering::Relaxed);
+        self.staged_routes.lock_ignore_poison().to_master = v;
     }
 
-    /// Gain (0..100) on the direct-to-master connection.
+    /// Stages the direct-to-master connection's 0..100 gain.
     pub fn set_master_gain(&self, v: f32) {
-        store_f32(&self.master_gain_bits, v);
+        self.staged_routes.lock_ignore_poison().master_gain = v;
     }
 
     /// Called every GUI frame; publishes only when the list changed.

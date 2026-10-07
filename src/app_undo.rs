@@ -506,7 +506,9 @@ impl SlimphonicApp {
             }
         }
 
-        // Same list, same order as building every track afresh would give.
+        // Same list, same order as building every track afresh would give,
+        // published together with the restored routes.
+        self.stage_routes();
         if let Some(engine) = &self.audio {
             let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
             engine.set_track_order(&handles);

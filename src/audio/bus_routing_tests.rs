@@ -83,7 +83,7 @@ impl MixHarness {
     fn new(tracks: Vec<Arc<TrackHandle>>) -> Self {
         // 1x: a plain clip, so tests can assert exact sample values.
         let shared = EngineShared::new(1);
-        shared.tracks.publish(tracks);
+        shared.publish_tracks(tracks);
         Self {
             shared,
             routing_scratch: Mutex::new(RoutingScratch::new()),
@@ -135,7 +135,7 @@ impl MixHarness {
     fn collect_retired(&self) {
         self.tracks.collect_retired();
         self.tracks
-            .with_published(|tracks| tracks.iter().for_each(|t| t.collect_retired()));
+            .with_published(|graph| graph.tracks.iter().for_each(|t| t.collect_retired()));
         self.automation_tracks.collect_retired();
         self.midi_automation.collect_retired();
         self.preview.collect_retired();
@@ -766,10 +766,7 @@ fn a_loop_shortened_behind_the_playhead_cuts_at_offset_0_and_plays_from_0() {
 #[test]
 fn a_held_live_key_keeps_sounding_across_the_wrap() {
     let (harness, events) = loop_wrap_setup(48_000 - 200 - 512);
-    harness
-        .tracks
-        .with_published(|t| t[0].clone())
-        .note_on(70, 100);
+    harness.published_tracks()[0].note_on(70, 100);
     harness.render_frames(512);
     let events = events.lock_ignore_poison();
     // At whatever offset its arrival gives (step 5.3's one-block delay).
@@ -781,10 +778,7 @@ fn a_held_live_key_keeps_sounding_across_the_wrap() {
         !events.iter().any(|e| e.0 == 70 && !e.1),
         "the wrap must not cut a held live key: {events:?}"
     );
-    assert!(harness
-        .tracks
-        .with_published(|t| t[0].clone())
-        .is_note_active(70));
+    assert!(harness.published_tracks()[0].is_note_active(70));
 }
 
 #[test]
@@ -1797,7 +1791,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
     let mut run_one_block = || harness.render_into(&mut scratch);
 
     run_one_block(); // warm-up: lets every scratch buffer grow once
-    let source = harness.tracks.with_published(|t| t[0].clone());
+    let source = harness.published_tracks()[0].clone();
     harness
         .playhead_samples
         .store(before_loop_end, Ordering::Relaxed);
@@ -2482,9 +2476,9 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
         "the block had audio"
     );
 
-    harness
-        .tracks
-        .edit(|tracks| tracks.retain(|t| !Arc::ptr_eq(t, &spare)));
+    let mut kept = harness.published_tracks();
+    kept.retain(|t| !Arc::ptr_eq(t, &spare));
+    harness.publish_tracks(kept);
     let before = counts();
     harness.render_into(&mut scratch);
     assert_eq!(
@@ -2633,6 +2627,7 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
     for i in 0..200 {
         source.set_midi_notes(notes_for(i));
         source.set_route_targets(vec![(bus.clone(), 50.0)]);
+        harness.commit_routes();
         harness.automation_tracks.publish(automation_for(i));
         source.set_input(i.is_multiple_of(2).then(|| capture.clone()));
         harness.render_into(&mut scratch);
@@ -2647,6 +2642,7 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
                 i += 1;
                 source.set_midi_notes(notes_for(i));
                 source.set_route_targets(vec![(bus.clone(), (i % 100) as f32)]);
+                harness.commit_routes();
                 harness.automation_tracks.publish(automation_for(i));
                 source.set_input(i.is_multiple_of(2).then(|| capture.clone()));
                 harness.collect_retired();
@@ -2682,11 +2678,10 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
         source.midi_notes.current().unwrap().notes(),
         notes_for(last)
     );
-    let routes = source.route_targets.current().unwrap();
-    assert_eq!(routes.len(), 1);
-    assert!(Arc::ptr_eq(&routes[0].0, &bus));
-    assert_eq!(routes[0].1, (last % 100) as f32);
-    drop(routes);
+    let graph = harness.tracks.current().unwrap();
+    assert!(Arc::ptr_eq(&graph.tracks[1], &bus));
+    assert_eq!(graph.routes[0].to_tracks, vec![(1, (last % 100) as f32)]);
+    drop(graph);
     assert_eq!(
         **harness.automation_tracks.current().unwrap(),
         automation_for(last)
@@ -3166,6 +3161,46 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
             control.name
         );
     }
+}
+
+/// Deleting a Bus and rerouting its source to Master is one publish: the
+/// staged reroute is invisible to the audio thread until the track list
+/// without the Bus goes out with it, so no block sees the source routed
+/// to a Bus that is gone (silent) or to both (doubled).
+#[test]
+fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
+    let source = TrackHandle::new(1);
+    source.set_instrument(Some(Box::new(ConstantInstrument)));
+    source.set_output_gain(100.0);
+    source.set_pan(50.0);
+    let bus = TrackHandle::new(2);
+    bus.set_output_gain(37.0);
+    bus.set_pan(50.0);
+    source.set_route_targets(vec![(bus.clone(), 100.0)]);
+    source.set_routes_to_master(false);
+    let reference = TrackHandle::new(3);
+    reference.set_instrument(Some(Box::new(ConstantInstrument)));
+    reference.set_output_gain(100.0);
+    reference.set_pan(50.0);
+
+    let harness = MixHarness::new(vec![source.clone(), bus.clone()]);
+    let through_bus = harness.render_block();
+    assert!(energy(&through_bus) > 0.0);
+
+    // Staged only: the audio thread still plays the old graph.
+    source.set_route_targets(Vec::new());
+    source.set_routes_to_master(true);
+    assert_eq!(harness.render_block(), through_bus);
+
+    // The removal publishes the reroute with it.
+    harness.publish_tracks(vec![source.clone()]);
+    let direct = harness.render_block();
+    let expected = MixHarness::new(vec![reference]).render_block();
+    assert_eq!(direct, expected, "straight to Master, at full level");
+    let graph = harness.tracks.current().unwrap();
+    assert_eq!(graph.tracks.len(), 1);
+    assert_eq!(graph.routes[0].to_tracks, Vec::new());
+    assert_eq!(graph.routes[0].to_master, Some(100.0));
 }
 
 mod engine_backend_tests;

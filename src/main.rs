@@ -1799,12 +1799,7 @@ impl eframe::App for SlimphonicApp {
 
         // Push per-track state into the audio-shared handles once per frame.
         let beats_per_bar = self.time_sig_num.max(1) as f32;
-        // Built ahead of the loop to avoid a second borrow of `self.tracks`.
-        let track_by_id: std::collections::HashMap<u64, Arc<audio::TrackHandle>> = self
-            .tracks
-            .iter()
-            .map(|c| (c.id, c.track.clone()))
-            .collect();
+        self.sync_routes_to_engine();
         // Read ahead of the `iter_mut` loop.
         let sample_library = &self.sample_library;
         let playhead_beats = self.playhead_beats;
@@ -1814,23 +1809,6 @@ impl eframe::App for SlimphonicApp {
         for (track_idx, track) in self.tracks.iter_mut().enumerate() {
             track.track.set_input_gain(track.input_volume);
             track.track.set_muted(track.effective_muted());
-            let master_edge = track
-                .route_targets
-                .iter()
-                .find(|e| e.target == RouteTarget::Master);
-            let route_targets: Vec<(Arc<audio::TrackHandle>, f32)> = track
-                .route_targets
-                .iter()
-                .filter_map(|e| match e.target {
-                    RouteTarget::Master => None,
-                    RouteTarget::Track(id) => track_by_id.get(&id).cloned().map(|t| (t, e.gain)),
-                })
-                .collect();
-            track.track.set_routes_to_master(master_edge.is_some());
-            track
-                .track
-                .set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
-            track.track.set_route_targets(route_targets);
             track.track.set_midi_notes(
                 track
                     .midi_instances
