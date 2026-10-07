@@ -283,6 +283,14 @@ WAVs `target/live/round4/1-grand-treble/{before,after}/`.
 - [ ] C5-C7 hard: bright, not glassy or metallic.
 - [ ] Soft to loud on C4: range a little narrower (Dynamics 0.45): too flat?
 
+### Round 4: bowed dynamics and violin brightness (master, 2026-10-07)
+WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
+- [ ] Resonant Cello and Three-String Violin, one note v30 -> v127: a real
+  pp to ff (~23 dB), never squeaking.
+- [ ] Soft C2-F2 on the cello speak within about half a second.
+- [ ] Violin A and E strings: a little more brilliance around 2-3 kHz, not
+  harsh. Does the G string still sound dark?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
