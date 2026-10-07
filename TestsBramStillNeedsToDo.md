@@ -383,6 +383,32 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Typing in the Browser filter or any rename field: F2 / Ctrl+R do nothing.
 - [ ] Long-press an Automation track's name: it renames, no target picker.
 
+### Grouping chunk 3: Group tracks (master, 2026-10-08)
+`cargo run`, 5 Instrument/Bus tracks.
+- [ ] Ctrl-click tracks 2 and 4, Ctrl+G: a "Group" row where 2 was, 2 and 4
+  directly below it, the Group selected. Mixer: 2 and 4 cable to the Group,
+  the Group to Master. Ctrl+Z: Group gone, tracks back with Master cables.
+- [ ] Track drags now land on release (no longer live): while dragging, an
+  insertion line shows the target (indented when inside a group, red when
+  refused). Does that feel right?
+- [ ] Drag track 5 by its name over the middle of the Group row: the row
+  highlights; on release 5 is the Group's last child, cable to the Group.
+  Drag it over the lower half of the Group's last child: full-width line;
+  on release it's top level, cable to Master.
+- [ ] A second Group dragged onto the middle of the first: red highlight,
+  nothing moves, the status bar says why.
+- [ ] Right-click a grouped track: "Ungroup and reroute" / "Ungroup and break
+  connections". Break: no cable; reroute: to the Group's output.
+- [ ] Mute the Group: its children's M light too. Solo the Group: children
+  audible, everything else dark.
+- [ ] Right-click the Group, Delete: "Delete Group" dialog with the count.
+  "Ungroup and reroute tracks" keeps them (cables to Master). Ctrl+Z, Delete,
+  "Delete group and tracks": all gone.
+- [ ] Release a track drag over the Mixer: nothing moves.
+- [ ] Delay compensation changed: a song with a lookahead Limiter (or other
+  latency plugin) on a Bus/Group plays in time against tracks going straight
+  to Master (it used to lag by the plugin's latency).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
