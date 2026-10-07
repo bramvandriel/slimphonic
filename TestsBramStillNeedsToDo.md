@@ -275,6 +275,14 @@ WAVs `target/live/round3/3-bowed-evenness/` (chromatic runs at v100).
 - [ ] Did some "woodiness" go with the peaks? (knob: VIOLIN_B1_RADIATION
   0.4-0.6)
 
+### Round 4: Grand treble (master, 2026-10-07)
+WAVs `target/live/round4/1-grand-treble/{before,after}/`.
+- [ ] Concert Grand, chromatic C4-C8 and treble melodies at medium
+  velocity: the top two octaves as present as the middle, singing, not
+  plinking.
+- [ ] C5-C7 hard: bright, not glassy or metallic.
+- [ ] Soft to loud on C4: range a little narrower (Dynamics 0.45): too flat?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
