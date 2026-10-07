@@ -879,14 +879,16 @@ fn render_in_blocks(
 /// Plugin-delay-compensation arithmetic, pure so it has a direct unit
 /// test. `own_latency[i]` is track `i`'s instrument + chain latency,
 /// `order` a topological order of the routing graph, `out_edges[i]` the
-/// tracks `i` feeds. Returns how many samples each track's final output
-/// must be delayed so every path into master carries the same total.
+/// tracks `i` feeds, `to_master[i]` whether it also goes to master.
+/// Returns how many samples each track's final output must be delayed so
+/// every path into a Bus or Group, and into master, lines up.
 /// Test-only wrapper over `compute_latency_compensation_into`.
 #[cfg(test)]
 fn compute_latency_compensation(
     own_latency: &[u32],
     order: &[usize],
     out_edges: &[Vec<usize>],
+    to_master: &[bool],
 ) -> Vec<u32> {
     let n = own_latency.len();
     let mut incoming_max_latency = vec![0u32; n];
@@ -896,6 +898,7 @@ fn compute_latency_compensation(
         own_latency,
         order,
         out_edges,
+        to_master,
         &mut incoming_max_latency,
         &mut effective_latency,
         &mut compensation,
@@ -905,10 +908,18 @@ fn compute_latency_compensation(
 
 /// Allocation-free form used per block: the three output slices are
 /// caller-owned and pre-sized; the first two must be zero-filled.
+///
+/// A track feeding other tracks is delayed to the latest input arriving
+/// at them, so a Bus or Group sums its sources aligned and its own
+/// latency then adds once; the tracks going only to master are delayed
+/// to the latest path into master. One delay per track: a track feeding
+/// tracks with different input latencies, or a track *and* master, is
+/// aligned for the latest of its destinations only (a known limitation).
 fn compute_latency_compensation_into(
     own_latency: &[u32],
     order: &[usize],
     out_edges: &[Vec<usize>],
+    to_master: &[bool],
     incoming_max_latency: &mut [u32],
     effective_latency: &mut [u32],
     compensation: &mut [u32],
@@ -919,9 +930,21 @@ fn compute_latency_compensation_into(
             incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
         }
     }
-    let global_max_latency = effective_latency.iter().copied().max().unwrap_or(0);
-    for (c, &e) in compensation.iter_mut().zip(effective_latency.iter()) {
-        *c = global_max_latency - e;
+    let mut master_arrival = 0;
+    for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
+        compensation[i] = edges
+            .iter()
+            .map(|&j| incoming_max_latency[j].saturating_sub(effective_latency[i]))
+            .max()
+            .unwrap_or(0);
+        if to_master[i] {
+            master_arrival = master_arrival.max(effective_latency[i] + compensation[i]);
+        }
+    }
+    for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
+        if edges.is_empty() {
+            compensation[i] = master_arrival.saturating_sub(effective_latency[i]);
+        }
     }
 }
 
@@ -935,7 +958,8 @@ mod latency_compensation_tests {
         let own_latency = vec![0, 200, 500];
         let order = vec![0, 1, 2];
         let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
-        let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
+        let compensation =
+            compute_latency_compensation(&own_latency, &order, &out_edges, &[true; 3]);
         assert_eq!(
             compensation,
             vec![500, 300, 0],
@@ -945,14 +969,50 @@ mod latency_compensation_tests {
 
     #[test]
     fn a_routed_chain_accumulates_latency_along_its_own_path() {
-        // 0 (100) feeds 1 (50), so 1's effective latency is 150, the
-        // global max; 2 (80) goes straight to master.
+        // 0 (100) feeds 1 (50), so 1's output is 150 late, the latest
+        // path; 2 (80) goes straight to master.
         let own_latency = vec![100, 50, 80];
         let order = vec![0, 2, 1]; // 0 must precede 1; 2's own position doesn't matter here
         let out_edges: Vec<Vec<usize>> = vec![vec![1], vec![], vec![]];
-        let compensation = compute_latency_compensation(&own_latency, &order, &out_edges);
-        // Effective latencies: track0=100, track1=100+50=150, track2=80.
-        assert_eq!(compensation, vec![50, 0, 70], "track 1's own inherited+own latency (150) should be the global max, so it needs zero further compensation");
+        let compensation =
+            compute_latency_compensation(&own_latency, &order, &out_edges, &[false, true, true]);
+        // 0 is 1's only input: no delay; the bus adds its 50 once.
+        assert_eq!(compensation, vec![0, 0, 70]);
+    }
+
+    #[test]
+    fn a_group_sums_children_of_different_latency_aligned() {
+        // Children 0 (0) and 1 (300) feed Group 2 (0); track 3 (500)
+        // goes straight to master and is the latest path.
+        let own = vec![0, 300, 0, 500];
+        let out_edges: Vec<Vec<usize>> = vec![vec![2], vec![2], vec![], vec![]];
+        let comp = compute_latency_compensation(
+            &own,
+            &[0, 1, 3, 2],
+            &out_edges,
+            &[false, false, true, true],
+        );
+        // Both children reach the Group at the same time.
+        let at_group = own[0] + comp[0];
+        assert_eq!(at_group, own[1] + comp[1]);
+        // The Group's sum and track 3 reach master together.
+        assert_eq!(at_group + own[2] + comp[2], own[3] + comp[3]);
+        assert_eq!(comp, vec![300, 0, 200, 0]);
+    }
+
+    #[test]
+    fn a_bus_with_its_own_latency_lines_up_with_a_direct_track() {
+        // Children 0, 1 (0) into Bus 2 with a 500-sample lookahead; track
+        // 3 (0) direct. The Bus's sources need no delay; track 3 waits.
+        let own = vec![0, 0, 500, 0];
+        let out_edges: Vec<Vec<usize>> = vec![vec![2], vec![2], vec![], vec![]];
+        let comp = compute_latency_compensation(
+            &own,
+            &[0, 1, 3, 2],
+            &out_edges,
+            &[false, false, true, true],
+        );
+        assert_eq!(comp, vec![0, 0, 0, 500]);
     }
 
     #[test]
@@ -961,7 +1021,7 @@ mod latency_compensation_tests {
         let order = vec![0, 1, 2];
         let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
         assert_eq!(
-            compute_latency_compensation(&own_latency, &order, &out_edges),
+            compute_latency_compensation(&own_latency, &order, &out_edges, &[true; 3]),
             vec![0, 0, 0]
         );
     }
@@ -1846,8 +1906,7 @@ fn plan_routing(
     // Plugin-delay compensation, recomputed every block (cheap, scalar,
     // and needs no invalidation when a plugin's latency changes):
     // effective latency propagates along `out_edges` in topological
-    // order, and every track is delayed by the global maximum minus
-    // its own.
+    // order, and each track is delayed to its destinations' latest input.
     for (i, track) in tracks.iter().enumerate() {
         own_latency[i] = track.instrument_latency() + track.effects.total_latency_samples();
     }
@@ -1855,6 +1914,7 @@ fn plan_routing(
         own_latency,
         order,
         out_edges,
+        direct_to_master,
         incoming_max_latency,
         effective_latency,
         compensation,
@@ -2142,14 +2202,14 @@ fn render_tracks(
 
         // Plugin-delay compensation: delay this track's final output by
         // `compensation[i]` so it lines up with the slowest path.
-        // `.max(1.0)` because `DelayLine::read` reads behind the latest
-        // write; one sample on the slowest track is inaudible.
+        // `DelayLine::read(1.0)` is the sample just written, so `n + 1`
+        // delays by exactly `n`.
         if out_channels >= 2 {
             if let (Ok(mut delay_l), Ok(mut delay_r)) = (
                 track.compensation_delay_l.try_lock_ignore_poison(),
                 track.compensation_delay_r.try_lock_ignore_poison(),
             ) {
-                let comp = (compensation[i] as f32).max(1.0);
+                let comp = compensation[i] as f32 + 1.0;
                 for frame in 0..(track_scratch.len() / out_channels) {
                     let base = frame * out_channels;
                     delay_l.write(track_scratch[base]);

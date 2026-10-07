@@ -3417,3 +3417,112 @@ fn automation_moves_the_input_gain_and_pan_knobs() {
     assert!((track.input_gain() - 0.25 * crate::VOLUME_MAX).abs() < 1e-3);
     assert!((track.input_pan() - 80.0).abs() < 1e-3);
 }
+
+/// One impulse (1.0 on both channels) on the first frame it renders.
+struct ImpulseInstrument {
+    fired: bool,
+}
+impl Instrument for ImpulseInstrument {
+    fn note_on(&mut self, _note: u8, _velocity: u8) {}
+    fn note_off(&mut self, _note: u8) {}
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        _out_channels: usize,
+        _sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        _transport: &crate::instrument::TransportInfo,
+    ) {
+        if !self.fired {
+            output[0] += gain_l;
+            output[1] += gain_r;
+            self.fired = true;
+        }
+    }
+    fn reset(&mut self) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A pure delay, as a plugin with that much latency would be.
+struct LatencyEffect {
+    history: std::collections::VecDeque<f32>,
+}
+impl crate::effects::Effect for LatencyEffect {
+    fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+        for s in buffer.iter_mut() {
+            self.history.push_back(*s);
+            *s = self.history.pop_front().unwrap_or(0.0);
+        }
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A track playing one impulse through a plugin reporting (and delaying
+/// by) `latency` frames.
+fn impulse_track(id: u64, latency: u32) -> Arc<TrackHandle> {
+    let track = TrackHandle::new(id);
+    track.set_instrument(Some(Box::new(ImpulseInstrument { fired: false })));
+    track.set_output_gain(100.0);
+    track.set_pan(50.0);
+    if latency > 0 {
+        let slot = crate::effects::EffectSlot::new(
+            "Latency".to_string(),
+            crate::effects::EffectSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(LatencyEffect {
+                // Interleaved stereo: two samples per frame.
+                history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
+            }),
+            None,
+        );
+        slot.latency.store(latency, Ordering::Relaxed);
+        track.effects.edit(|slots| slots.push(slot));
+    }
+    track
+}
+
+/// The frames at which `output` (stereo) holds a nonzero left sample.
+fn impulse_frames(output: &[f32]) -> Vec<usize> {
+    output
+        .chunks(2)
+        .enumerate()
+        .filter(|(_, f)| f[0].abs() > 1e-6)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Plan 1.11: a Group (a Bus with members) sums children whose plugins
+/// report different latencies aligned, and its sum reaches Master aligned
+/// with a slower track routed there directly, to the frame. Each source
+/// plays alone (the others muted) to see where its impulse lands.
+#[test]
+fn a_groups_children_of_different_latency_reach_master_aligned() {
+    let arrival = |audible: u64| {
+        let fast = impulse_track(1, 0);
+        let slow = impulse_track(2, 64);
+        let group = TrackHandle::new(3);
+        group.set_output_gain(100.0);
+        group.set_pan(50.0);
+        let direct = impulse_track(4, 100);
+        for child in [&fast, &slow] {
+            child.set_route_targets(vec![(group.clone(), 100.0)]);
+            child.set_routes_to_master(false);
+        }
+        for t in [&fast, &slow, &direct] {
+            t.set_muted(t.id() != audible);
+        }
+        let harness = MixHarness::new(vec![fast, slow, group, direct]);
+        impulse_frames(&harness.render_block())
+    };
+    assert_eq!(arrival(1), vec![100], "the child without latency");
+    assert_eq!(arrival(2), vec![100], "the child with 64 frames");
+    assert_eq!(arrival(4), vec![100], "the direct track, the latest path");
+}
