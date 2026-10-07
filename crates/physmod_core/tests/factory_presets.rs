@@ -59,9 +59,11 @@ const PRESETS: &[Preset] = &[
             ("Brightness", 0.95),
             ("Output", 4.0),
             ("Key follow", 0.6),
-            // Every v127 note under the -6 dBFS knee (the bass's G#2-B2
-            // peaked -5.0 dBFS at 0.7).
-            ("Dynamics", 0.6),
+            // Every v127 note under the -6 dBFS knee: at 0.6, once the
+            // treble's head was held light (round 4), G5 peaked about -5 dBFS
+            // (the bentside mic, the lid's lift, its strings, board and
+            // directs in phase); at 0.7 the bass's G#2-B2 -5.0.
+            ("Dynamics", 0.45),
             ("Mics", 1.0),
             ("Mic 1 angle", -50.0),
             ("Mic 2 angle", 50.0),

@@ -344,6 +344,50 @@ const BOW_HAIR_RATIO: f64 = 0.02;
 /// A hammer's strike speed across the velocity range, 0.2..6 m/s at full
 /// Dynamics (plan 4.3), log.
 const HAMMER_SPEED_SPAN: f64 = 30.0;
+/// The physical hammer's head (High) is held no heavier than what the
+/// strings' static spring under it, T / (x (1 - x) L), throws back within
+/// `HAMMER_THROW_PERIODS` of the string's period: a mass on that spring
+/// turns round in pi sqrt(m x (1 - x) L / T). The strings here are longer
+/// than a grand's in the treble (`units::string_length`, L ~ f0^-0.7
+/// against a real scale's ~f0^-0.9 there) and each gets the whole head (a
+/// real one is shared by its unison), so from about E4 up the head stayed
+/// on the strings for more than a period: it rode them and took most of
+/// the strike's energy back, and the Concert Grand's register fell ~14 dB
+/// over E4-D#5, the tone of its top two octaves weak (the Eco pulse, with no
+/// string to ride, never did). A voicer keeps a treble head light for the
+/// same reason. At 0.7 the Concert Grand from C4 down plays as before.
+/// Returns kg.
+fn hammer_mass_cap(string: &StringParams, position: f64, head: &HammerParams) -> f64 {
+    let len = units::string_length(string.f0, string.length_a4);
+    let x = position.clamp(0.01, 0.99);
+    let spring = string.tension / (x * (1.0 - x) * len);
+    let turn = HAMMER_THROW_PERIODS / (std::f64::consts::PI * string.f0);
+    let cap = (turn * turn * spring).min(head.mass);
+    // Only where the strings' spring, not the felt's, holds the head: its
+    // ride (turning on the strings alone) outlasting the felt's own
+    // contact. Under a soft felt (the Init's: its contact ~1.4x the ride)
+    // the felt holds it however light, and a lighter head only struck
+    // softer (the Init hammer's C7 -16 dB).
+    let ride = std::f64::consts::PI * (head.mass / spring).sqrt();
+    let w = ((ride / head.rigid_contact_time() - 1.0) / HAMMER_RIDE_BLEND).clamp(0.0, 1.0);
+    head.mass * (cap / head.mass).powf(w)
+}
+/// How long (string periods) the head may ride the strings.
+const HAMMER_THROW_PERIODS: f64 = 0.7;
+/// The cap comes in as the ride outlasts the felt's contact by 0 to this
+/// share (the Concert Grand's treble: 1.6-1.9x).
+const HAMMER_RIDE_BLEND: f64 = 0.5;
+/// A head held lighter (`hammer_mass_cap`, by m / cap) comes in faster,
+/// by (m / cap)^this: between the same speed (0, which left the treble's
+/// tone 5 LU under the register) and the strike's energy kept (0.5, which
+/// took single v127 notes 3-4 dB over the -6 dBFS knee).
+const HAMMER_HEAD_SPEED: f64 = 0.22;
+/// ... and its felt softens toward what keeps its rigid contact time (an
+/// exponent on that factor): a lighter, faster head on the same felt
+/// shortens the pulse, and at 0 C6 at v127 went metallic (4.3-4.6 kHz
+/// centroid over 0.2-0.8 s, 3.6 before); at 1 the treble lost the lift
+/// with its brightness.
+const HAMMER_FELT_FOLLOWS: f64 = 0.5;
 /// A soft strike's felt contact at most this many times its key's v100
 /// contact (see `note_spec`): a real pp strike stays on the string about
 /// 1.5x as long as an mf one (Askenfelt & Jansson).
@@ -1546,6 +1590,40 @@ impl Instrument {
                         _ => HammerRest::Piano,
                     },
                 };
+                // The knock (the key and shank) follows the strike as
+                // played, before the felt is stiffened below.
+                let knock = KNOCK_FORCE_RATIO
+                    * hammer.peak_force()
+                    * (hammer.rigid_contact_time() / KNOCK_CONTACT_S).min(1.0)
+                    * (440.0 / f0).min(1.0).powf(KNOCK_TREBLE_SLOPE);
+                // The physical head (High) no heavier than the strings
+                // under it throw back within most of a period
+                // (`hammer_mass_cap`), a little faster and on a little
+                // softer felt for it.
+                let (mut faster, mut soften) = (1.0, 1.0);
+                if self.high_tier() {
+                    // The head as it strikes at v100, its felt as voiced.
+                    let head = HammerParams {
+                        velocity: defaults::HAMMER_SPEED_V100,
+                        force_at_1mm: p.get(params::HARDNESS)
+                            * (f0 / 440.0).powf(defaults::HAMMER_HARDNESS_SLOPE)
+                            * self.key_vel_factor(kv::HARDNESS, key, REFERENCE_VELOCITY)
+                            * brightness_hardness(self.voiced_brightness(key)),
+                        ..hammer
+                    };
+                    let cap = hammer_mass_cap(&string, position, &head);
+                    if hammer.mass > cap {
+                        let lighter = cap / hammer.mass;
+                        faster = lighter.powf(-HAMMER_HEAD_SPEED);
+                        // t ~ (m / K)^(1 / (a + 1)) v^((1 - a) / (a + 1)):
+                        // K x lighter x faster^(1 - a) keeps it.
+                        soften =
+                            (lighter * faster.powf(1.0 - hammer.alpha())).powf(HAMMER_FELT_FOLLOWS);
+                        hammer.mass = cap;
+                        hammer.velocity *= faster;
+                        hammer.force_at_1mm *= soften;
+                    }
+                }
                 // A soft strike stays in contact at most SOFT_CONTACT_SPAN
                 // times as long as this key's v100 strike, and no more
                 // than about a period: the slower and softer (Dynamics'
@@ -1557,18 +1635,13 @@ impl Instrument {
                 // made just stiff enough to hold the bound; v100 and up
                 // are untouched.
                 let v100 = HammerParams {
-                    velocity: defaults::HAMMER_SPEED_V100,
+                    velocity: defaults::HAMMER_SPEED_V100 * faster,
                     force_at_1mm: p.get(params::HARDNESS)
                         * (f0 / 440.0).powf(defaults::HAMMER_HARDNESS_SLOPE)
-                        * self.key_vel_factor(kv::HARDNESS, key, REFERENCE_VELOCITY),
+                        * self.key_vel_factor(kv::HARDNESS, key, REFERENCE_VELOCITY)
+                        * soften,
                     ..hammer
                 };
-                // The knock (the key and shank) follows the strike as
-                // played, before the felt is stiffened below.
-                let knock = KNOCK_FORCE_RATIO
-                    * hammer.peak_force()
-                    * (hammer.rigid_contact_time() / KNOCK_CONTACT_S).min(1.0)
-                    * (440.0 / f0).min(1.0).powf(KNOCK_TREBLE_SLOPE);
                 let v100_contact = v100.rigid_contact_time();
                 let limit = (SOFT_CONTACT_SPAN * v100_contact)
                     .min(v100_contact.max(SOFT_CONTACT_PERIODS / f0));

@@ -272,7 +272,8 @@ fn scale_wav(step: &str, name: &str, preset: &str, keys: &[u8], vel: u8) {
 /// board's lowest modes took the top), its v127 at least 1.5 times its
 /// v40's, the Brightness knob reaches the attack (0.3 -> 1.0 at least
 /// x1.3; 502 vs 507 Hz before), and the hard end stays short of metallic:
-/// C6 at v127 under a 4.5 kHz centroid over 0.2-0.8 s.
+/// C6 at v127 under a 4 kHz centroid over 0.2-0.8 s (3.5 kHz since round
+/// 4; a treble head held light on its old felt read 4.7).
 #[test]
 fn the_piano_brightens_with_its_hammer_and_board() {
     let grand = |set: &[(&str, f64)], key: u8, vel: u8, t: f64| {
@@ -304,7 +305,27 @@ fn the_piano_brightens_with_its_hammer_and_board() {
         bright >= 1.3 * dull,
         "Brightness 0.3 {dull:.0}, 1.0 {bright:.0} Hz"
     );
-    assert!(c6 < 4500.0, "C6 v127: {c6:.0} Hz");
+    assert!(c6 < 4000.0, "C6 v127: {c6:.0} Hz");
+}
+
+/// Round 4, the Grand's treble: every key E1-C7 at v100, the first
+/// second's loudness, within an sd of 4 LU and C5-C7 on average within
+/// 4.5 LU of the mean (measured 3.9 LU, -3.9; before the treble's head was
+/// held light, `instrument::hammer_mass_cap`, 6.0 and -7.2: from E4 up
+/// the head rode the strings and the register fell ~14 dB over an
+/// octave).
+#[test]
+fn the_grand_treble_holds_its_register() {
+    let levels: Vec<f64> = (28u8..=96)
+        .map(|k| common::loudness(&note("Concert Grand", &[], k, 100, 1.0, 1.0)))
+        .collect();
+    let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+    let sd = (levels.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / levels.len() as f64).sqrt();
+    let top = &levels[(72 - 28)..];
+    let top = top.iter().sum::<f64>() / top.len() as f64 - mean;
+    println!("Concert Grand E1-C7 at v100: sd {sd:.1} LU, C5-C7 {top:+.1} re the mean");
+    assert!(sd <= 4.0, "sd {sd:.1}");
+    assert!(top >= -4.5, "C5-C7 {top:+.1}");
 }
 
 /// Step 2, the piano's sustain: on the Concert Grand (Bridge mobility
@@ -1287,5 +1308,280 @@ fn diag_survey() {
         "pedalled 10-note chord at 2 s: {held} held, {} voices, {} stolen, {} cut, {} rungs; \
          used {:.0} of {:.0} ns",
         r.voices, r.overload_steals, r.hard_cuts, r.degrades, r.budget_used_ns, r.budget_ns
+    );
+}
+
+/// Round 4, the Grand's treble: per key at v100 (`SLIMPHONIC_PRESET`,
+/// default the Concert Grand; `SLIMPHONIC_SET` on top; `SLIMPHONIC_VEL`),
+/// the first second's loudness re the keys' mean of the whole note, of its
+/// body alone (directs muted) and of its directs alone (the difference),
+/// of the first 0.1 s and of 0.1-1 s; the centroid at 0.1 s and the
+/// fundamental's share of the first second.
+#[test]
+#[ignore]
+fn diag_grand_treble() {
+    let preset = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Concert Grand".into());
+    let vel: u8 = std::env::var("SLIMPHONIC_VEL")
+        .ok()
+        .map_or(100, |v| v.parse().unwrap());
+    let step: usize = std::env::var("SLIMPHONIC_KEY_STEP")
+        .ok()
+        .map_or(3, |v| v.parse().unwrap());
+    let (lo, hi) = std::env::var("SLIMPHONIC_KEYS")
+        .ok()
+        .and_then(|v| {
+            let (a, b) = v.split_once('-')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .unwrap_or((36u8, 108u8));
+    let keys: Vec<u8> = (lo..=hi).step_by(step).collect();
+    let mut rows = Vec::new();
+    for &k in &keys {
+        let render = |direct_db: Option<f64>| {
+            let mut inst = preset_instrument(&preset, &env_set(), 512);
+            if let Some(db) = direct_db {
+                inst.set_direct_gain_db(db);
+            }
+            let (l, r) = render_events(&mut inst, &strike(&[k], vel, 0.0, 1.0), 1.0, 512);
+            mono(&l, &r)
+        };
+        let all = render(None);
+        let body = render(Some(-300.0));
+        let direct: Vec<f32> = all.iter().zip(&body).map(|(a, b)| a - b).collect();
+        let lu = |x: &[f32]| common::loudness(x);
+        let n01 = (0.1 * FS) as usize;
+        let f0 = hz(k);
+        let frame = 0.1f64.max(8.0 / f0);
+        let fund: f64 = partial_track(&all, f0, frame)
+            .iter()
+            .map(|d| 10f64.powf(d / 10.0))
+            .sum();
+        let n = (frame * FS) as usize;
+        let total: f64 = all
+            .chunks(n)
+            .filter(|c| c.len() == n)
+            .map(|c| rms(c).powi(2) / 8.0)
+            .sum();
+        rows.push((
+            k,
+            [
+                lu(&all),
+                lu(&body),
+                lu(&direct),
+                lu(&all[..n01]),
+                lu(&all[n01..]),
+            ],
+            centroid_at(&all, 0.1),
+            10.0 * (fund / total).log10(),
+            peak(&all),
+        ));
+        let at = |x: &[f32]| {
+            let p = peak(x);
+            x.iter().position(|v| v.abs() == p).unwrap_or(0) as f64 / FS * 1e3
+        };
+        println!(
+            "  k{k}: peak {:.2} at {:.1} ms; body {:.2} at {:.1} ms, direct {:.2} at {:.1} ms",
+            peak(&all),
+            at(&all),
+            peak(&body),
+            at(&body),
+            peak(&direct),
+            at(&direct)
+        );
+    }
+    let mean = rows.iter().map(|r| r.1[0]).sum::<f64>() / rows.len() as f64;
+    println!("{preset} v{vel} {:?}: mean {mean:.1} LU", env_set());
+    for (k, l, cen, fund, pk) in &rows {
+        println!(
+            "k{k:3}: all {:+5.1} body {:+5.1} direct {:+5.1} | 0-0.1 {:+5.1} 0.1-1 {:+5.1} | \
+             cen {cen:5.0} Hz ({:4.1} f0) fund {fund:+5.1} dB pk {pk:.2}",
+            l[0] - mean,
+            l[1] - mean,
+            l[2] - mean,
+            l[3] - mean,
+            l[4] - mean,
+            cen / hz(*k),
+        );
+    }
+}
+
+/// Round 4's listening WAVs (`SLIMPHONIC_WAV_DIR`): the Concert Grand
+/// chromatic from C4 to C8 at v100 and from C5 to C7 at v127, and a treble
+/// phrase (a C major arpeggio over C5-C7 and back, v90, pedalled).
+#[test]
+#[ignore]
+fn diag_round4_grand_wavs() {
+    let Ok(dir) = std::env::var("SLIMPHONIC_WAV_DIR") else {
+        return;
+    };
+    let wav = |name: &str, ev: &[(f64, Ev)], len: f64| {
+        let mut inst = preset_instrument("Concert Grand", &env_set(), 512);
+        let (l, r) = render_events(&mut inst, ev, len, 512);
+        std::env::set_var("SLIMPHONIC_BUGHUNT_WAV", &dir);
+        write_wav(name, &l, &r);
+    };
+    let run = |keys: std::ops::RangeInclusive<u8>, vel: u8, step: f64| {
+        let mut ev = Vec::new();
+        for (i, k) in keys.enumerate() {
+            let t = i as f64 * step;
+            ev.push((t, Ev::On(k, vel)));
+            ev.push((t + step * 0.9, Ev::Off(k)));
+        }
+        let len = ev.last().unwrap().0 + 1.5;
+        (ev, len)
+    };
+    let (ev, len) = run(60..=108, 100, 0.45);
+    wav("concert_grand_chromatic_C4-C8_v100", &ev, len);
+    let (ev, len) = run(72..=96, 127, 0.45);
+    wav("concert_grand_chromatic_C5-C7_v127", &ev, len);
+    let arp = [72u8, 76, 79, 84, 88, 91, 96, 91, 88, 84, 79, 76, 72];
+    let mut ev = vec![(0.0, Ev::Pedal(true))];
+    for (i, &k) in arp.iter().enumerate() {
+        ev.push((0.2 * i as f64, Ev::On(k, 90)));
+        ev.push((0.2 * i as f64 + 0.18, Ev::Off(k)));
+    }
+    ev.push((4.0, Ev::Pedal(false)));
+    wav("concert_grand_treble_arpeggio", &ev, 5.0);
+}
+
+/// Where the Concert Grand's hammer actually meets each key's waveguide
+/// string (the junction rounds to a sample of the half loop).
+#[test]
+#[ignore]
+fn diag_junctions() {
+    use physmod_core::waveguide_string::WaveguideString;
+    let inst = preset_instrument("Concert Grand", &env_set(), 256);
+    let mut line = String::new();
+    for key in 60u8..=108 {
+        let (spec, _) = inst.note_spec(key, 100.0 / 127.0);
+        let mut w = WaveguideString::new(FS);
+        w.configure_contacts(
+            &spec.string,
+            spec.position,
+            spec.damper.map(|d| d.position),
+            None,
+            spec.termination,
+        );
+        line += &format!(" {key}:{:.3}", w.junction_position());
+    }
+    println!("nominal {:.3};{line}", inst.note_spec(60, 0.8).0.position);
+}
+
+/// One note's peak and when it falls (`SLIMPHONIC_KEY`, `SLIMPHONIC_VEL`,
+/// `SLIMPHONIC_BLOCK`; `SLIMPHONIC_PRESET`, `SLIMPHONIC_SET`), with the
+/// directs muted too; writes the note to `<WAV_ROOT>/peak/`.
+#[test]
+#[ignore]
+fn diag_one_peak() {
+    let var = |k: &str, d: usize| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+    let preset = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Concert Grand".into());
+    let (key, vel, block) = (
+        var("SLIMPHONIC_KEY", 89) as u8,
+        var("SLIMPHONIC_VEL", 127) as u8,
+        var("SLIMPHONIC_BLOCK", 256),
+    );
+    for direct in [None, Some(-300.0)] {
+        let mut inst = preset_instrument(&preset, &env_set(), block);
+        if let Some(db) = direct {
+            inst.set_direct_gain_db(db);
+        }
+        let (l, r) = render_events(&mut inst, &[(0.0, Ev::On(key, vel))], 0.6, block);
+        let p = peak(&l).max(peak(&r));
+        let at = l.iter().chain(&r).position(|v| v.abs() == p).unwrap() % l.len();
+        let ch = if peak(&l) >= peak(&r) { &l } else { &r };
+        let head = &ch[..(0.03 * FS) as usize];
+        println!(
+            "k{key} v{vel} block {block} directs {direct:?}: peak {p:.3} at {:.2} ms; first 30 \
+             ms under 400 Hz {:.1} dB, under 1 kHz {:.1} dB, centroid {:.0} Hz",
+            at as f64 / FS * 1e3,
+            lf_share_db(head, 400.0),
+            lf_share_db(head, 1000.0),
+            centroid_at(ch, 0.015),
+        );
+        if direct.is_none() {
+            let m = mono(&l, &r);
+            let track = |f: f64| {
+                partial_track(&m, f, 0.05)
+                    .iter()
+                    .map(|d| format!("{d:.0}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            println!("  f0 per 50 ms: {}", track(hz(key)));
+            println!("  2 f0 per 50 ms: {}", track(2.0 * hz(key)));
+            std::env::set_var("SLIMPHONIC_BUGHUNT_WAV", format!("{WAV_ROOT}/peak"));
+            write_wav(&format!("k{key}_v{vel}_b{block}"), &l, &r);
+        }
+    }
+}
+
+/// Round 4: a piano preset's register at a glance (`SLIMPHONIC_PRESET`,
+/// default the Concert Grand; `SLIMPHONIC_SET` on top): every key's first
+/// second at v100 as `diag_survey` reads it (sd, range, C5-C7 re the
+/// mean), C6 at v127's centroid over 0.2-0.8 s, the loudest single v127
+/// note's peak (A0-C8) and the C4 / C6 / C7 centroids at 0.1 s for v40 /
+/// v100 / v127.
+#[test]
+#[ignore]
+fn diag_piano_register() {
+    let preset = std::env::var("SLIMPHONIC_PRESET").unwrap_or("Concert Grand".into());
+    let preset = preset.as_str();
+    let levels: Vec<f64> = (28u8..=96)
+        .map(|k| common::loudness(&note(preset, &[], k, 100, 1.0, 1.0)))
+        .collect();
+    let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+    let sd = (levels.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / levels.len() as f64).sqrt();
+    let (min, max) = levels
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &l| (a.min(l), b.max(l)));
+    let top: Vec<f64> = levels[(72 - 28)..].iter().map(|l| l - mean).collect();
+    let top_mean = top.iter().sum::<f64>() / top.len() as f64;
+    println!(
+        "{preset} {:?}: mean {mean:.1} LU, sd {sd:.1}, range {:.1}; C5-C7 mean {top_mean:+.1}, \
+         min {:+.1}, max {:+.1}",
+        env_set(),
+        max - min,
+        top.iter().fold(f64::MAX, |a, &b| a.min(b)),
+        top.iter().fold(f64::MIN, |a, &b| a.max(b)),
+    );
+    println!(
+        "  {}",
+        levels
+            .iter()
+            .map(|l| format!("{:.0}", l - mean))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let c6_note = note(preset, &[], 84, 127, 1.0, 0.9);
+    let c6 = (2..=8)
+        .map(|i| centroid_at(&c6_note, 0.1 * i as f64))
+        .sum::<f64>()
+        / 7.0;
+    let (mut worst, mut at) = (0.0f32, 0u8);
+    let mut peaks = Vec::new();
+    for key in 21..=108u8 {
+        let mut inst = preset_instrument(preset, &env_set(), 256);
+        let (l, r) = render_events(&mut inst, &[(0.0, Ev::On(key, 127))], 0.6, 256);
+        let p = peak(&l).max(peak(&r));
+        peaks.push(format!("{:.0}", 20.0 * f64::from(p).log10()));
+        if p > worst {
+            (worst, at) = (p, key);
+        }
+    }
+    println!("  v127 peaks (dBFS) A0-C8: {}", peaks.join(" "));
+    let mut line = String::new();
+    for key in [60u8, 84, 96] {
+        line += &format!(" k{key}:");
+        for vel in [40u8, 100, 127] {
+            line += &format!(
+                " {:.0}",
+                centroid_at(&note(preset, &[], key, vel, 1.0, 0.3), 0.1)
+            );
+        }
+    }
+    println!(
+        "  C6 v127 0.2-0.8 s {c6:.0} Hz; loudest v127 note {:+.2} dBFS (key {at}); centroids at \
+         0.1 s v40/100/127:{line}",
+        20.0 * f64::from(worst).log10()
     );
 }
