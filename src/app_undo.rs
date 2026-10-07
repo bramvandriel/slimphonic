@@ -81,6 +81,8 @@ pub(crate) struct AppSnapshot {
 
 struct TrackSnap {
     id: u64,
+    parent_id: Option<u64>,
+    linked_to: Option<u64>,
     name: String,
     color_override: Option<eframe::egui::Color32>,
     input_volume: f32,
@@ -177,6 +179,8 @@ impl SlimphonicApp {
                 .iter()
                 .map(|c| TrackSnap {
                     id: c.id,
+                    parent_id: c.parent_id,
+                    linked_to: c.linked_to,
                     name: c.name.clone(),
                     color_override: c.color_override,
                     input_volume: c.input_volume,
@@ -415,6 +419,8 @@ impl SlimphonicApp {
                 }
             };
             track.name = cs.name;
+            track.parent_id = cs.parent_id;
+            track.linked_to = cs.linked_to;
             track.color_override = cs.color_override;
             track.input_volume = cs.input_volume;
             track.track.set_output_gain(cs.output_volume);
@@ -570,6 +576,7 @@ impl SlimphonicApp {
         // `daw_muted` isn't in the snapshot; recompute from the restored
         // `solo` flags.
         self.recompute_daw_mutes();
+        self.debug_check_hierarchy();
     }
 
     pub(crate) fn undo(&mut self) {

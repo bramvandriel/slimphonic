@@ -62,6 +62,7 @@ mod take_writer;
 mod taper;
 mod theme;
 mod thread_pool;
+mod track_hierarchy;
 mod track_selection;
 mod ui;
 mod vst3_host;
@@ -627,6 +628,30 @@ impl TrackKind {
     fn supports_sample_clips(self) -> bool {
         matches!(self, TrackKind::Sample | TrackKind::Recording)
     }
+
+    /// Whether a track of this kind can hold a `child` track (plan
+    /// `20261007-GroupingUngrouping`, 1.2): Instrument, Samples and Bus
+    /// tracks hold Automation tracks only; Recording and Automation tracks
+    /// hold nothing. (A Group will hold every kind but Group: one arm.)
+    /// Nothing accepts a kind that must stay at the top level, which is
+    /// how such a kind stays at depth 0.
+    pub(crate) fn accepts_child(self, child: TrackKind) -> bool {
+        match self {
+            TrackKind::Instrument | TrackKind::Sample | TrackKind::Bus => {
+                child == TrackKind::Automation
+            }
+            TrackKind::Recording | TrackKind::Automation => false,
+        }
+    }
+
+    /// Whether every child of this kind is a Linked Automation Track,
+    /// bound to automating this track's own parameters only.
+    pub(crate) fn links_children(self) -> bool {
+        matches!(
+            self,
+            TrackKind::Instrument | TrackKind::Sample | TrackKind::Bus
+        )
+    }
 }
 
 /// A Recording track's bound external input, 1:1 (`plans/
@@ -666,8 +691,15 @@ enum ArmState {
 
 struct Track {
     /// Stable identity independent of list position (editor windows are
-    /// keyed on it).
+    /// keyed on it), saved in the project.
     id: u64,
+    /// The track holding this one; the single source of truth for the
+    /// hierarchy (children and depth are derived: `track_hierarchy`).
+    parent_id: Option<u64>,
+    /// Automation tracks only: `Some(parent)` for a Linked Automation
+    /// Track, permanently attached to its parent and automating only its
+    /// parameters.
+    linked_to: Option<u64>,
     name: String,
     /// The user's "Change color" pick; `None` = derived from the name
     /// (`ui::tracks::track_color`).
@@ -775,6 +807,8 @@ impl Track {
     fn new(name: &str, track: Arc<audio::TrackHandle>, id: u64) -> Self {
         Self {
             id,
+            parent_id: None,
+            linked_to: None,
             name: name.to_string(),
             color_override: None,
             input_volume: DEFAULT_VOLUME,

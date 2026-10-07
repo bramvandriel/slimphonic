@@ -222,19 +222,36 @@ pub(crate) fn insert_block(order: &[u64], block: &[u64], before: Option<u64>) ->
 /// The live step of a reorder drag: `dragged` (one of `block`) is held
 /// over `target`'s row, so the block moves next to `target`, before it
 /// when `target` is above `dragged`, after it when below; the same as
-/// moving a single track onto that row. `None` when nothing moves.
+/// moving a single track onto that row. `None` when nothing moves. The
+/// flat rule; the app drags through `track_hierarchy::drag_block_over`,
+/// which adds the hierarchy's.
+#[cfg(test)]
 pub(crate) fn drag_block_over(
     order: &[u64],
     block: &[u64],
     dragged: u64,
     target: u64,
 ) -> Option<Vec<u64>> {
+    let before = drag_insertion_point(order, block, dragged, target)?;
+    let new_order = insert_block(order, block, before);
+    (new_order != order).then_some(new_order)
+}
+
+/// Where `drag_block_over` puts the block: before the returned track
+/// (`Some(None)` = at the end). `None` when `target` is part of the block
+/// or either track is missing.
+pub(crate) fn drag_insertion_point(
+    order: &[u64],
+    block: &[u64],
+    dragged: u64,
+    target: u64,
+) -> Option<Option<u64>> {
     if block.contains(&target) {
         return None;
     }
     let dragged_at = order.iter().position(|x| *x == dragged)?;
     let target_at = order.iter().position(|x| *x == target)?;
-    let before = if target_at < dragged_at {
+    Some(if target_at < dragged_at {
         Some(target)
     } else {
         // The first non-block track below `target`.
@@ -242,9 +259,7 @@ pub(crate) fn drag_block_over(
             .iter()
             .copied()
             .find(|id| !block.contains(id))
-    };
-    let new_order = insert_block(order, block, before);
-    (new_order != order).then_some(new_order)
+    })
 }
 
 /// Names for `count` tracks renamed together to `base`, top to bottom:

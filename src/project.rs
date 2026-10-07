@@ -36,6 +36,15 @@ pub struct ProjectFile {
 
 #[derive(Serialize, Deserialize)]
 pub struct TrackData {
+    /// The track's id, unique in the project: every cross-reference
+    /// (routes, automation targets, sidechain sources, the hierarchy)
+    /// names a track by it, never by position.
+    pub id: u64,
+    /// The track holding this one (`Track::parent_id`); `null` at the top
+    /// level.
+    pub parent_id: Option<u64>,
+    /// `Some(parent)` for a Linked Automation Track (`Track::linked_to`).
+    pub linked_to: Option<u64>,
     pub name: String,
     /// The user's "Change color" pick as `#rrggbb`; absent (or `null`)
     /// means the colour comes from the name.
@@ -84,9 +93,9 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
-        /// The sidechain source, saved by track position (a runtime id
-        /// isn't stable across a reload). On every variant for uniformity.
-        sidechain_source_track_index: Option<usize>,
+        /// The sidechain source's track id. On every variant for
+        /// uniformity.
+        sidechain_source_track_id: Option<u64>,
     },
     Clap {
         plugin_path: String,
@@ -94,7 +103,7 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
-        sidechain_source_track_index: Option<usize>,
+        sidechain_source_track_id: Option<u64>,
         /// Relative path into `<project>/plugins/` to this instance's
         /// `clap.state` blob, or `None` if the plugin has none. When
         /// present it wins over `params` on load.
@@ -107,7 +116,7 @@ pub enum EffectSlotData {
         display_name: String,
         params: Vec<(String, f32)>,
         bypassed: bool,
-        sidechain_source_track_index: Option<usize>,
+        sidechain_source_track_id: Option<u64>,
         /// Relative path into `<project>/plugins/` to this instance's
         /// `getState`/`setState` blob (`vst3_host::Vst3SavedState`), or
         /// `None` if the plugin never returned one (`getState` declined,
@@ -127,31 +136,30 @@ impl EffectSlotData {
         }
     }
 
-    pub fn sidechain_source_track_index(&self) -> Option<usize> {
+    pub fn sidechain_source_track_id(&self) -> Option<u64> {
         match self {
             EffectSlotData::Ladspa {
-                sidechain_source_track_index,
+                sidechain_source_track_id,
                 ..
             }
             | EffectSlotData::Clap {
-                sidechain_source_track_index,
+                sidechain_source_track_id,
                 ..
             }
             | EffectSlotData::Vst3 {
-                sidechain_source_track_index,
+                sidechain_source_track_id,
                 ..
-            } => *sidechain_source_track_index,
+            } => *sidechain_source_track_id,
         }
     }
 }
 
-/// A route's destination, saved by track position (see
-/// `AutomationTargetData`).
+/// A route's destination, by track id.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum RouteTargetData {
     Master,
-    Track { track_index: usize },
+    Track { track_id: u64 },
 }
 
 /// One of a track's outgoing routing connections — see
@@ -286,27 +294,28 @@ pub struct AutomationInstanceData {
 }
 
 /// An Automation track's target, mirroring `ParameterId::PluginParam`.
-/// Saved by position, not runtime ids (none are persisted); position is
-/// stable since tracks and chains reconstruct in written order.
+/// The track by id; an effect slot by its position in the chain (slot
+/// ids aren't persisted; chains reconstruct in written order).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AutomationTargetData {
     pub owner: ParameterOwnerData,
     pub param_index: usize,
 }
 
-/// Mirrors `parameters::ParameterOwner`, every field a position.
+/// Mirrors `parameters::ParameterOwner`: a track by id, a slot by
+/// position.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "owner_kind")]
 pub enum ParameterOwnerData {
     /// Built-in Volume (`param_index` 0) or Pan (1).
     TrackStrip {
-        track_index: usize,
+        track_id: u64,
     },
     Instrument {
-        track_index: usize,
+        track_id: u64,
     },
     TrackEffect {
-        track_index: usize,
+        track_id: u64,
         slot_index: usize,
     },
     MasterEffect {
@@ -575,6 +584,9 @@ mod tests {
             master_effects: Vec::new(),
             tracks: vec![
                 TrackData {
+                    id: 7,
+                    parent_id: None,
+                    linked_to: None,
                     name: "0. Sampler".to_string(),
                     color: None,
                     input_volume: 80.0,
@@ -622,6 +634,9 @@ mod tests {
                     },
                 },
                 TrackData {
+                    id: 3,
+                    parent_id: Some(7),
+                    linked_to: Some(7),
                     name: "Automation".to_string(),
                     color: None,
                     input_volume: 0.0,
@@ -632,10 +647,9 @@ mod tests {
                     kind: "automation".to_string(),
                     midi_instances: Vec::new(),
                     sample_instances: Vec::new(),
-                    // Targets track 0 (the Sampler above) by position —
-                    // see `AutomationTargetData`'s own doc comment.
+                    // Targets the Sampler above by its id.
                     automation_targets: vec![AutomationTargetData {
-                        owner: ParameterOwnerData::TrackStrip { track_index: 0 },
+                        owner: ParameterOwnerData::TrackStrip { track_id: 7 },
                         param_index: 0,
                     }],
                     automation_instances: vec![AutomationInstanceData {
@@ -727,15 +741,18 @@ mod tests {
         assert!((read_back.automation_library[0].points[1].tension - 0.5).abs() < 0.001);
 
         assert_eq!(read_back.tracks[1].kind, "automation");
+        assert_eq!(read_back.tracks[1].id, 3);
+        assert_eq!(read_back.tracks[1].parent_id, Some(7));
+        assert_eq!(read_back.tracks[1].linked_to, Some(7));
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
         match read_back.tracks[1].automation_targets.as_slice() {
             [AutomationTargetData {
-                owner: ParameterOwnerData::TrackStrip { track_index },
+                owner: ParameterOwnerData::TrackStrip { track_id },
                 param_index: 0,
-            }] => assert_eq!(*track_index, 0),
+            }] => assert_eq!(*track_id, 7),
             other => {
-                panic!("expected one TrackStrip{{track_index: 0}}, param_index 0, got {other:?}")
+                panic!("expected one TrackStrip{{track_id: 7}}, param_index 0, got {other:?}")
             }
         }
         match &read_back.tracks[0].instrument {
@@ -813,7 +830,7 @@ mod tests {
             display_name: "Surge XT Effects".to_string(),
             params: vec![("Mix".to_string(), 0.75)],
             bypassed: true,
-            sidechain_source_track_index: Some(2),
+            sidechain_source_track_id: Some(2),
             state_path: Some("plugins/1_2.vst3state".to_string()),
         };
         let json = serde_json::to_string(&slot).unwrap();
@@ -825,7 +842,7 @@ mod tests {
                 display_name,
                 params,
                 bypassed,
-                sidechain_source_track_index,
+                sidechain_source_track_id,
                 state_path,
             } => {
                 assert_eq!(
@@ -839,7 +856,7 @@ mod tests {
                 assert_eq!(display_name, "Surge XT Effects");
                 assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
                 assert!(bypassed);
-                assert_eq!(sidechain_source_track_index, Some(2));
+                assert_eq!(sidechain_source_track_id, Some(2));
                 assert_eq!(state_path.as_deref(), Some("plugins/1_2.vst3state"));
             }
             other => panic!(

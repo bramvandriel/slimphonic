@@ -218,6 +218,7 @@ impl SlimphonicApp {
                 audio.remove_track(&track.track);
             }
         }
+        self.pending_track_removal.clear();
         self.midi_library.clear();
         self.selection = crate::Selection::None;
         self.app_undo_stack.clear();
@@ -261,6 +262,9 @@ impl SlimphonicApp {
                 audio.remove_track(&track.track);
             }
         }
+        // By id: a removal still pending from the old project must not
+        // reach a loaded track.
+        self.pending_track_removal.clear();
         self.midi_library.clear();
         self.selection = crate::Selection::None;
         self.app_undo_stack.clear();
@@ -398,16 +402,28 @@ impl SlimphonicApp {
         }
         self.next_automation_clip_id = max_automation_clip_id;
 
-        // A target names its owning track by position, which may not exist
-        // yet while loading; recorded here and resolved in one pass once
-        // every track exists.
+        // Every cross-reference names a track by its saved id. A track
+        // keeps that id unless this session already used it (per-id state
+        // such as takes, held keys and editor windows must never carry
+        // over from the previous project) or another track in the file
+        // claimed it first; then it gets a fresh one, and `track_ids` maps
+        // the saved id to it.
+        let first_unused_id = self.next_track_id;
+        if let Some(max_saved) = project_file.tracks.iter().map(|t| t.id).max() {
+            self.next_track_id = self.next_track_id.max(max_saved.saturating_add(1));
+        }
+        let mut track_ids: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        // The hierarchy names tracks that may not exist yet while loading;
+        // recorded here (saved ids) and resolved once every track exists.
+        let mut pending_hierarchy: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
+        // Same for an automation target's owning track.
         let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> =
             Vec::new();
         // Same for a route's destination track.
         let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
         // Same for an effect slot's sidechain source, resolved onto the
         // slot itself.
-        let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, usize)> = Vec::new();
+        let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, u64)> = Vec::new();
         // A bound track's `Simple::new` reconnect must never happen on
         // this (GUI) thread -- queued here, kicked off in one pass once
         // every track exists (`app_inputs::reconnect_track_input`).
@@ -415,7 +431,20 @@ impl SlimphonicApp {
 
         for td in project_file.tracks {
             let audio_input_data = td.audio_input;
-            let idx = self.add_track_with_name(td.name);
+            let idx = if td.id >= first_unused_id && !track_ids.contains_key(&td.id) {
+                self.add_track_with_id(td.name, td.id)
+            } else {
+                if track_ids.contains_key(&td.id) {
+                    warnings.push(format!(
+                        "track {}: its id {} was already taken by another track; references to it go to the first",
+                        pending_hierarchy.len() + 1,
+                        td.id
+                    ));
+                }
+                self.add_track_with_name(td.name)
+            };
+            track_ids.entry(td.id).or_insert(self.tracks[idx].id);
+            pending_hierarchy.push((idx, td.parent_id, td.linked_to));
             match td.instrument {
                 project::InstrumentData::Empty => {}
                 project::InstrumentData::Clap {
@@ -546,8 +575,8 @@ impl SlimphonicApp {
                     if let Some(slot) =
                         self.load_effect_onto_chain(&handle.effects, effect_data, &dir)
                     {
-                        if let Some(track_index) = effect_data.sidechain_source_track_index() {
-                            pending_sidechain_sources.push((slot, track_index));
+                        if let Some(source) = effect_data.sidechain_source_track_id() {
+                            pending_sidechain_sources.push((slot, source));
                         }
                     }
                 }
@@ -561,8 +590,8 @@ impl SlimphonicApp {
                 .filter_map(|edge| {
                     let target = match edge.target {
                         project::RouteTargetData::Master => RouteTarget::Master,
-                        project::RouteTargetData::Track { track_index } => {
-                            RouteTarget::Track(self.tracks.get(track_index)?.id)
+                        project::RouteTargetData::Track { track_id } => {
+                            RouteTarget::Track(*track_ids.get(&track_id)?)
                         }
                     };
                     Some(RouteEdge {
@@ -599,19 +628,18 @@ impl SlimphonicApp {
             let resolve_owner =
                 |owner: project::ParameterOwnerData| -> Option<parameters::ParameterOwner> {
                     match owner {
-                        project::ParameterOwnerData::TrackStrip { track_index } => self
-                            .tracks
-                            .get(track_index)
-                            .map(|t| parameters::ParameterOwner::TrackStrip(t.id)),
-                        project::ParameterOwnerData::Instrument { track_index } => self
-                            .tracks
-                            .get(track_index)
-                            .map(|t| parameters::ParameterOwner::Instrument(t.id)),
+                        project::ParameterOwnerData::TrackStrip { track_id } => track_ids
+                            .get(&track_id)
+                            .map(|id| parameters::ParameterOwner::TrackStrip(*id)),
+                        project::ParameterOwnerData::Instrument { track_id } => track_ids
+                            .get(&track_id)
+                            .map(|id| parameters::ParameterOwner::Instrument(*id)),
                         project::ParameterOwnerData::TrackEffect {
-                            track_index,
+                            track_id,
                             slot_index,
                         } => {
-                            let track = self.tracks.get(track_index)?;
+                            let id = *track_ids.get(&track_id)?;
+                            let track = self.tracks.iter().find(|t| t.id == id)?;
                             let slot_id = track.track.effects.snapshot().get(slot_index)?.id;
                             Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
                         }
@@ -640,9 +668,9 @@ impl SlimphonicApp {
             }
         }
 
-        for (slot, track_index) in pending_sidechain_sources {
-            match self.tracks.get(track_index) {
-                Some(track) => slot.set_sidechain_source(Some(track.id)),
+        for (slot, source) in pending_sidechain_sources {
+            match track_ids.get(&source) {
+                Some(id) => slot.set_sidechain_source(Some(*id)),
                 None => {
                     warnings.push(
                         "an effect's sidechain source track no longer exists; sidechain link dropped"
@@ -652,8 +680,40 @@ impl SlimphonicApp {
             }
         }
 
-        for idx in pending_input_reconnects {
-            self.reconnect_track_input(idx);
+        // The hierarchy, now that every track exists; a broken one (a
+        // hand-edited file) is reported and repaired, never kept.
+        for (idx, parent, linked) in pending_hierarchy {
+            let resolve = |saved: Option<u64>| saved.map(|id| track_ids.get(&id).copied());
+            let (parent, linked) = (resolve(parent), resolve(linked));
+            if parent == Some(None) {
+                warnings.push(format!(
+                    "track {}: its parent track doesn't exist; moved to the top level",
+                    idx + 1
+                ));
+            }
+            let track = &mut self.tracks[idx];
+            track.parent_id = parent.flatten();
+            track.linked_to = linked.flatten();
+        }
+        // Reconnects name tracks by position: by id across the reorder.
+        let reconnect_ids: Vec<u64> = pending_input_reconnects
+            .iter()
+            .map(|&idx| self.tracks[idx].id)
+            .collect();
+        for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
+            warnings.push(problem);
+        }
+        self.debug_check_hierarchy();
+        self.stage_routes();
+        if let Some(audio) = &self.audio {
+            let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
+            audio.set_track_order(&handles);
+        }
+
+        for id in reconnect_ids {
+            if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
+                self.reconnect_track_input(idx);
+            }
         }
 
         self.recompute_daw_mutes();
@@ -794,32 +854,27 @@ impl SlimphonicApp {
                 length_beats: clip.length_beats,
             })
             .collect();
-        // Runtime ids aren't persisted: resolve to positions. A target
-        // whose track/slot is gone is dropped.
+        // Tracks by id, effect slots by position. A target whose
+        // track/slot is gone is dropped.
+        let has_track = |id: u64| self.tracks.iter().any(|t| t.id == id);
         let automation_target_data =
             |target: parameters::ParameterId| -> Option<project::AutomationTargetData> {
                 let parameters::ParameterId::PluginParam(owner, param_index) = target;
                 let owner_data = match owner {
-                    parameters::ParameterOwner::TrackStrip(id) => self
-                        .tracks
-                        .iter()
-                        .position(|t| t.id == id)
-                        .map(|track_index| project::ParameterOwnerData::TrackStrip { track_index }),
-                    parameters::ParameterOwner::Instrument(track_id) => self
-                        .tracks
-                        .iter()
-                        .position(|t| t.id == track_id)
-                        .map(|track_index| project::ParameterOwnerData::Instrument { track_index }),
+                    parameters::ParameterOwner::TrackStrip(track_id) => has_track(track_id)
+                        .then_some(project::ParameterOwnerData::TrackStrip { track_id }),
+                    parameters::ParameterOwner::Instrument(track_id) => has_track(track_id)
+                        .then_some(project::ParameterOwnerData::Instrument { track_id }),
                     parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                        let track_index = self.tracks.iter().position(|t| t.id == track_id)?;
-                        let slot_index = self.tracks[track_index]
+                        let track = self.tracks.iter().find(|t| t.id == track_id)?;
+                        let slot_index = track
                             .track
                             .effects
                             .snapshot()
                             .iter()
                             .position(|s| s.id == slot_id)?;
                         Some(project::ParameterOwnerData::TrackEffect {
-                            track_index,
+                            track_id,
                             slot_index,
                         })
                     }
@@ -844,9 +899,8 @@ impl SlimphonicApp {
                 .filter_map(|edge| {
                     let target = match edge.target {
                         RouteTarget::Master => project::RouteTargetData::Master,
-                        RouteTarget::Track(id) => project::RouteTargetData::Track {
-                            track_index: self.tracks.iter().position(|t| t.id == id)?,
-                        },
+                        RouteTarget::Track(id) => has_track(id)
+                            .then_some(project::RouteTargetData::Track { track_id: id })?,
                     };
                     Some(project::RouteEdgeData {
                         target,
@@ -870,9 +924,8 @@ impl SlimphonicApp {
                         .map(|ctl| (ctl.name.clone(), ctl.value.get()))
                         .collect();
                     let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
-                    let sidechain_source_track_index = slot
-                        .sidechain_source()
-                        .and_then(|id| self.tracks.iter().position(|t| t.id == id));
+                    let sidechain_source_track_id =
+                        slot.sidechain_source().filter(|&id| has_track(id));
                     match &slot.source {
                         effects::EffectSource::Ladspa { path, index } => {
                             project::EffectSlotData::Ladspa {
@@ -881,7 +934,7 @@ impl SlimphonicApp {
                                 display_name: slot.display_name.clone(),
                                 params,
                                 bypassed,
-                                sidechain_source_track_index,
+                                sidechain_source_track_id,
                             }
                         }
                         effects::EffectSource::Clap { path, plugin_id } => {
@@ -895,7 +948,7 @@ impl SlimphonicApp {
                                 display_name: slot.display_name.clone(),
                                 params,
                                 bypassed,
-                                sidechain_source_track_index,
+                                sidechain_source_track_id,
                                 state_path,
                             }
                         }
@@ -910,7 +963,7 @@ impl SlimphonicApp {
                                 display_name: slot.display_name.clone(),
                                 params,
                                 bypassed,
-                                sidechain_source_track_index,
+                                sidechain_source_track_id,
                                 state_path,
                             }
                         }
@@ -994,6 +1047,9 @@ impl SlimphonicApp {
             };
 
             track_data.push(project::TrackData {
+                id: track.id,
+                parent_id: track.parent_id,
+                linked_to: track.linked_to,
                 name: track.name.clone(),
                 color: track.color_override.map(name_color::color_to_hex),
                 input_volume: track.input_volume,
@@ -1185,7 +1241,7 @@ mod stale_reference_tests {
     }
 
     #[test]
-    fn a_route_to_a_track_index_that_no_longer_exists_is_dropped_and_reported() {
+    fn a_route_to_a_track_id_that_no_longer_exists_is_dropped_and_reported() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
             let mut app = SlimphonicApp::new(ctx, None, None);
@@ -1205,7 +1261,7 @@ mod stale_reference_tests {
             // that doesn't exist (only 2 tracks were ever saved).
             let mut project_file = project::read(&dir).expect("read back should succeed");
             project_file.tracks[synth_idx].route_targets[0].target =
-                project::RouteTargetData::Track { track_index: 99 };
+                project::RouteTargetData::Track { track_id: 999 };
             project::write(&dir, &project_file).expect("write-back should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -1680,6 +1736,182 @@ mod clap_state_project_tests {
             );
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&kept).ok();
+        });
+    }
+}
+
+#[cfg(test)]
+mod track_id_tests {
+    use super::*;
+    use crate::parameters::{ParameterId, ParameterOwner};
+    use crate::track_hierarchy::check_invariants;
+    use crate::{InstrumentKind, RouteEdge, RouteTarget};
+    use eframe::egui;
+
+    fn temp_project_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_track_ids_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Bus "Drums" with a Linked Automation Track on its volume, Bus "Verb"
+    /// routed into Drums, then Verb moved to the top: positions and ids
+    /// now differ.
+    fn app_with_hierarchy() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let drums = app.add_track(InstrumentKind::Bus);
+        app.tracks[drums].name = "Drums".to_string();
+        let drums_id = app.tracks[drums].id;
+        let auto = app.add_automation_track();
+        app.tracks[auto].name = "Drums volume".to_string();
+        app.tracks[auto].parent_id = Some(drums_id);
+        app.tracks[auto].linked_to = Some(drums_id);
+        app.tracks[auto].automation_targets = vec![ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(drums_id),
+            0,
+        )];
+        let verb = app.add_track(InstrumentKind::Bus);
+        app.tracks[verb].name = "Verb".to_string();
+        app.tracks[verb].route_targets = vec![RouteEdge {
+            target: RouteTarget::Track(drums_id),
+            gain: 70.0,
+        }];
+        let verb_id = app.tracks[verb].id;
+        let order = vec![verb_id, drums_id, app.tracks[auto].id];
+        app.reorder_tracks(&order);
+        assert_eq!(check_invariants(&app.tracks), Ok(()));
+        app
+    }
+
+    fn by_name<'a>(app: &'a SlimphonicApp, name: &str) -> &'a crate::Track {
+        app.tracks.iter().find(|t| t.name == name).expect(name)
+    }
+
+    fn assert_same_structure(app: &SlimphonicApp) {
+        let names: Vec<&str> = app.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["Verb", "Drums", "Drums volume"]);
+        let drums = by_name(app, "Drums").id;
+        let auto = by_name(app, "Drums volume");
+        assert_eq!(auto.parent_id, Some(drums));
+        assert_eq!(auto.linked_to, Some(drums));
+        assert_eq!(
+            auto.automation_targets,
+            vec![ParameterId::PluginParam(
+                ParameterOwner::TrackStrip(drums),
+                0
+            )]
+        );
+        assert_eq!(
+            by_name(app, "Verb").route_targets,
+            vec![RouteEdge {
+                target: RouteTarget::Track(drums),
+                gain: 70.0
+            }]
+        );
+        assert_eq!(check_invariants(&app.tracks), Ok(()));
+    }
+
+    #[test]
+    fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let saved_ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+            let dir = temp_project_dir("round_trip");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+
+            let file = project::read(&dir).expect("read back");
+            let file_ids: Vec<u64> = file.tracks.iter().map(|t| t.id).collect();
+            assert_eq!(file_ids, saved_ids, "project.json stores each track's id");
+
+            // A fresh session keeps the saved ids.
+            let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+            fresh.open_project(dir.clone()).expect("open");
+            assert_same_structure(&fresh);
+            let fresh_ids: Vec<u64> = fresh.tracks.iter().map(|t| t.id).collect();
+            assert_eq!(fresh_ids, saved_ids);
+            let next = fresh.add_track_with_name("new".to_string());
+            assert!(
+                saved_ids.iter().all(|id| *id < fresh.tracks[next].id),
+                "the allocator stays above every loaded id"
+            );
+
+            // Reopened in the session that made it: its ids are taken, so
+            // the tracks get fresh ones and every reference follows.
+            app.open_project(dir.clone()).expect("reopen");
+            assert_same_structure(&app);
+            assert!(app.tracks.iter().all(|t| !saved_ids.contains(&t.id)));
+
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("broken");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+
+            // The linked child moved above its parent, and Verb claims a
+            // parent that doesn't exist.
+            let mut file = project::read(&dir).expect("read back");
+            file.tracks.swap(1, 2);
+            file.tracks[0].parent_id = Some(424_242);
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            assert_same_structure(&reloaded);
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("parent"), "{msg}");
+            assert!(msg.contains("directly below"), "{msg}");
+
+            // A kind its parent can't hold, linked to it.
+            let mut file = project::read(&dir).expect("read back");
+            let verb = file.tracks.iter().position(|t| t.name == "Verb").unwrap();
+            let drums_id = file.tracks.iter().find(|t| t.name == "Drums").unwrap().id;
+            file.tracks[verb].parent_id = Some(drums_id);
+            file.tracks[verb].linked_to = Some(drums_id);
+            project::write(&dir, &file).expect("write back");
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            assert_same_structure(&reloaded);
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("can't hold"), "{msg}");
+
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_duplicate_track_id_gets_a_fresh_one_and_is_reported() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("duplicate");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            // Verb (first in the file) takes the linked track's id.
+            let mut file = project::read(&dir).expect("read back");
+            let auto_id = file.tracks[2].id;
+            file.tracks[0].id = auto_id;
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            let ids: std::collections::HashSet<u64> =
+                reloaded.tracks.iter().map(|t| t.id).collect();
+            assert_eq!(ids.len(), 3, "every track has its own id");
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("already taken"), "{msg}");
+            assert_eq!(check_invariants(&reloaded.tracks), Ok(()));
+
+            std::fs::remove_dir_all(&dir).ok();
         });
     }
 }

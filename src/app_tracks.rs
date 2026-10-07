@@ -635,9 +635,15 @@ impl SlimphonicApp {
     /// A new empty track named exactly `name`; the primitive `add_track`,
     /// project-open and undo restore build on.
     pub(crate) fn add_track_with_name(&mut self, name: String) -> usize {
-        let idx = self.tracks.len();
         let id = self.next_track_id;
-        self.next_track_id += 1;
+        self.add_track_with_id(name, id)
+    }
+
+    /// `add_track_with_name` with a given id (a project's saved one); the
+    /// allocator stays above it.
+    pub(crate) fn add_track_with_id(&mut self, name: String, id: u64) -> usize {
+        let idx = self.tracks.len();
+        self.next_track_id = self.next_track_id.max(id + 1);
         let track = match &self.audio {
             Some(engine) => engine.add_track(id),
             None => audio::TrackHandle::new(id),
@@ -910,19 +916,36 @@ impl SlimphonicApp {
             });
         }
         self.selection.retain(|id| id != removed_id);
+        self.debug_check_hierarchy();
     }
 
-    /// Deletes every track in `indices` as one undo step.
+    /// Debug builds: every hierarchy edit keeps the invariants
+    /// (`track_hierarchy::check_invariants`). A parent goes only with its
+    /// children (`remove_tracks`), so the check holds after each single
+    /// removal of a group delete too.
+    pub(crate) fn debug_check_hierarchy(&self) {
+        debug_assert_eq!(
+            crate::track_hierarchy::check_invariants(&self.tracks),
+            Ok(()),
+            "track hierarchy broken"
+        );
+    }
+
+    /// Deletes every track in `indices`, and every track below one of
+    /// them (a parent goes with its children), as one undo step.
     pub(crate) fn remove_tracks(&mut self, indices: &[usize]) {
-        let ids: Vec<u64> = indices
+        let picked: Vec<u64> = indices
             .iter()
             .filter_map(|&i| self.tracks.get(i).map(|t| t.id))
             .collect();
+        let ids = crate::track_hierarchy::close_over_subtrees(&self.tracks, &picked);
         if ids.is_empty() {
             return;
         }
         self.as_one_undo_step(|app| {
-            for id in ids {
+            // Bottom up: children before their parent, so no track is ever
+            // left pointing at a deleted parent.
+            for id in ids.into_iter().rev() {
                 if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
                     app.remove_track(idx);
                 }
@@ -1364,21 +1387,24 @@ impl SlimphonicApp {
     }
 
     /// The live step of a reorder drag: the dragged track (and every other
-    /// selected track with it, when it is selected) moves next to
-    /// `target_idx`'s row. Returns whether anything moved.
+    /// selected track with it, when it is selected), each with its
+    /// children, moves next to `target_idx`'s row; a Linked Automation
+    /// Track never moves on its own (`track_hierarchy::movable_block`).
+    /// Returns whether anything moved.
     pub(crate) fn drag_tracks_over(&mut self, dragged_id: u64, target_idx: usize) -> bool {
         let Some(target_id) = self.tracks.get(target_idx).map(|t| t.id) else {
             return false;
         };
-        let block: Vec<u64> = if self.selection.contains(dragged_id) {
+        let picked: Vec<u64> = if self.selection.contains(dragged_id) {
             self.selection.track_ids().to_vec()
         } else {
             vec![dragged_id]
         };
-        let order = self.track_order();
-        match crate::track_selection::drag_block_over(&order, &block, dragged_id, target_id) {
+        let block = crate::track_hierarchy::movable_block(&self.tracks, &picked);
+        match crate::track_hierarchy::drag_block_over(&self.tracks, &block, dragged_id, target_id) {
             Some(new_order) => {
                 self.reorder_tracks(&new_order);
+                self.debug_check_hierarchy();
                 true
             }
             None => false,
@@ -3355,5 +3381,85 @@ mod multi_track_tests {
         app.finish_remove_track(0);
         assert_eq!(app.selection, crate::Selection::single(ids[0]));
         assert_eq!(app.focus_track_idx(), Some(1));
+    }
+
+    /// A Linked Automation Track on the volume of the track at
+    /// `parent_idx`, placed directly below it (and its earlier children).
+    pub(crate) fn add_linked_automation(app: &mut SlimphonicApp, parent_idx: usize) -> u64 {
+        let parent = app.tracks[parent_idx].id;
+        let idx = app.add_automation_track();
+        let track = &mut app.tracks[idx];
+        track.parent_id = Some(parent);
+        track.linked_to = Some(parent);
+        track.automation_targets = vec![parameters::ParameterId::PluginParam(
+            parameters::ParameterOwner::TrackStrip(parent),
+            0,
+        )];
+        let id = track.id;
+        let order = crate::track_hierarchy::preorder(&app.tracks);
+        app.reorder_tracks(&order);
+        app.selection = crate::Selection::None;
+        app.app_undo_stack.clear();
+        id
+    }
+
+    #[test]
+    fn deleting_a_parent_takes_its_linked_children_and_undo_brings_all_back() {
+        let mut app = app_with_buses(3);
+        let ids = app.track_order();
+        let child = add_linked_automation(&mut app, 1);
+        let before = app.track_order();
+        assert_eq!(before, vec![ids[0], ids[1], child, ids[2]]);
+        ctrl_select(&mut app, &[1]);
+        let targets = app.menu_targets(1);
+        app.remove_tracks(&targets);
+        assert_eq!(app.track_order(), vec![ids[0], ids[2]]);
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+
+        app.undo();
+        assert_eq!(app.track_order(), before);
+        let restored = &app.tracks[2];
+        assert_eq!(restored.parent_id, Some(ids[1]));
+        assert_eq!(restored.linked_to, Some(ids[1]));
+        assert_eq!(app.selection, crate::Selection::single(ids[1]));
+        assert_eq!(
+            crate::track_hierarchy::check_invariants(&app.tracks),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_parent_drags_with_its_children_and_a_linked_track_never_on_its_own() {
+        let mut app = app_with_buses(4);
+        let ids = app.track_order();
+        let child = add_linked_automation(&mut app, 1);
+        // The parent over the last track: its child comes along.
+        assert!(app.drag_tracks_over(ids[1], 4));
+        assert_eq!(
+            app.track_order(),
+            vec![ids[0], ids[2], ids[3], ids[1], child]
+        );
+        // The linked track alone doesn't move.
+        assert!(!app.drag_tracks_over(child, 0));
+        // Dragged down onto the child's row: below the whole subtree.
+        assert!(app.drag_tracks_over(ids[2], 4));
+        assert_eq!(
+            app.track_order(),
+            vec![ids[0], ids[3], ids[1], child, ids[2]]
+        );
+        // Dragged down onto the parent's row: below its subtree too, never
+        // between the parent and its child.
+        assert!(app.drag_tracks_over(ids[3], 2));
+        assert_eq!(
+            app.track_order(),
+            vec![ids[0], ids[1], child, ids[3], ids[2]]
+        );
+        // Dragged up onto the child's row: that would split the subtree,
+        // so it stays below it (where it is).
+        assert!(!app.drag_tracks_over(ids[3], 2));
+        assert_eq!(
+            crate::track_hierarchy::check_invariants(&app.tracks),
+            Ok(())
+        );
     }
 }
