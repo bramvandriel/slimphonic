@@ -336,6 +336,31 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Ctrl-click two Buses that both receive cables, Delete: one dialog
   ("Delete 2 tracks", "2 Buses still receive audio from N tracks").
 
+### Grouping 1b: no drag handle, two small input knobs (master, 2026-10-08)
+- [ ] No ☰ on any row; names and timeline start where they did.
+- [ ] Drag a track by its name, by the empty strip at the far left, by an
+  empty lane spot, and anywhere on a Bus lane: each moves it live, it ends
+  selected, one Ctrl+Z undoes. With several selected, they move as a block.
+- [ ] Cursor: open hand over the left strip, closed hand while dragging.
+- [ ] Name: click selects, second click opens; a slow drag by the name never
+  opens or renames; a long-press without moving still renames.
+- [ ] Unchanged: dragging clips, clip edges, automation points; middle-mouse
+  pan; Ctrl+drag clip duplicate; dragging on Mute/Solo.
+- [ ] Instrument and Recording-with-input rows: two small knobs, gain over
+  pan. Tight but not touching; right edge close to the name like the old
+  knob; vertically centred on the name; empty space to their left; rows
+  without knobs (Bus, Samples, Automation) have their names at the same x;
+  the Recording gain knob keeps its VU disc; readable at 100 % and HiDPI.
+  (The free strip on the left is 30 px; one constant if you'd rather move
+  names and lanes left instead.)
+- [ ] Hover each knob: "Input gain: …", "Input pan: …"; scroll, double-click
+  and right-click entry work.
+- [ ] Input pan hard left on a synth: only on the left, not quieter overall;
+  sweeping it on a held note: no zipper.
+- [ ] An Automation track's target dialog lists Input gain and Input pan under
+  the track's "Mixer" entry; automating one moves the knob with the ring.
+- [ ] Save, reopen, undo keep both values.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
