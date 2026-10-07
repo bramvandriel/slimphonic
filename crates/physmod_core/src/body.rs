@@ -54,8 +54,14 @@ const END_CORRECTION: f64 = 1.7;
 /// about this share (the phase-1 body's value, kept so Init sounds as it
 /// did).
 const AIR_DRIVE: f64 = 0.6;
-/// A bridge-hill mode (Violin) radiates like a mid-order plate mode.
-const BRIDGE_LISTEN: f64 = 0.25;
+/// A bridge-hill mode (Violin) radiates three times a mid-order plate
+/// mode's 0.25, at Q 10 (`VIOLIN_HILL_Q`, was 15): a real violin's 2-3 kHz
+/// hill radiates within ~10 dB of its A0 and B1 peaks (Bissinger, JASA
+/// 2008; Jansson's bridge hill, about an octave wide), and at 0.25 / Q 15
+/// the Three-String Violin's sustained 1.4-5.7 kHz sat 9.5-17 dB under
+/// its 177 Hz-1.4 kHz from G4 to E5 (now 7.4-14), "darker than real".
+const BRIDGE_LISTEN: f64 = 0.75;
+const VIOLIN_HILL_Q: f64 = 10.0;
 /// The hole-count pill's values (plan 13).
 pub const HOLE_COUNTS: [usize; 4] = [1, 2, 3, 6];
 /// Upright (no air mode): the holes set how much of the mechanics and
@@ -418,7 +424,7 @@ const GRAND_RESIDUAL_Q: f64 = 6.0;
 /// modes, top- and back-dominated (1,1) shapes, both strong radiators),
 /// C4 ~700 (odd-odd, (1,3)); a dense set on the plate law of a 0.36 x
 /// 0.2 top from 800 Hz; and the three-mode bridge hill around 2.3 kHz
-/// (the bridge's own rocking, overlapping at Q 15 into one broad lift).
+/// (the bridge's own rocking, overlapping at `VIOLIN_HILL_Q` into one broad lift).
 /// Q 15-30 (plan 7). Bridge at the body's middle, on the bass-bar side
 /// (x 0.45, y 0.4). Default holes: two f-holes, 55 mm equivalent each.
 /// The B1 pair and A0 are voiced down (`VIOLIN_B1_Q`,
@@ -442,7 +448,7 @@ fn violin() -> TemplateSpec {
     signature[2].radiation = Some(VIOLIN_B1_RADIATION);
     let hill = [2_100.0, 2_350.0, 2_600.0].map(|f| TemplateMode {
         freq_hz: f,
-        q: 15.0,
+        q: VIOLIN_HILL_Q,
         px: 1,
         py: 1,
         kind: ModeKind::Bridge,

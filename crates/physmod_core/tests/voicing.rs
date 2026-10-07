@@ -1486,6 +1486,127 @@ fn diag_soft_bass() {
     }
 }
 
+/// Octave-band levels (dB, Hann, 0.3-1.0 s averaged over 8192-point
+/// frames) of `x` at the centres `bands` (Hz), and the spectral centroid
+/// over the same frames.
+fn sustain_spectrum(x: &[f32], bands: &[f64]) -> (Vec<f64>, f64) {
+    let n = 8192;
+    let w = fft::hann_window(n);
+    let mut power = vec![0.0f64; n / 2];
+    let mut start = (0.3 * FS) as usize;
+    while start + n <= (1.0 * FS) as usize + n / 2 && start + n <= x.len() {
+        let mut re: Vec<f32> = (0..n).map(|i| x[start + i] * w[i]).collect();
+        let mut im = vec![0.0f32; n];
+        fft::fft_in_place(&mut re, &mut im);
+        for k in 1..n / 2 {
+            power[k] += f64::from(re[k] * re[k] + im[k] * im[k]);
+        }
+        start += n / 2;
+    }
+    let hz_of = |k: usize| k as f64 * FS / n as f64;
+    let levels = bands
+        .iter()
+        .map(|&c| {
+            let p: f64 = (1..n / 2)
+                .filter(|&k| hz_of(k) >= c / 2f64.sqrt() && hz_of(k) < c * 2f64.sqrt())
+                .map(|k| power[k])
+                .sum();
+            10.0 * p.max(1e-30).log10()
+        })
+        .collect();
+    let (mut num, mut den) = (0.0, 1e-30);
+    for (k, p) in power.iter().enumerate().skip(1) {
+        let m = p.sqrt();
+        num += hz_of(k) * m;
+        den += m;
+    }
+    (levels, num / den)
+}
+
+/// Round 4: the Three-String Violin's bridge hill. Sustained at v100
+/// (0.3-1.0 s), its 1.4-5.7 kHz is within 11 dB of its 177 Hz-1.4 kHz on
+/// G4, A4, D5 and A5 (a real violin's 2-3 kHz hill radiates within ~10 dB
+/// of its A0 and B1 peaks; measured -9.8, -7.4, -9.2, -1.4 dB; -12.0,
+/// -9.5, -11.5, -3.0 with the hill at a quarter of a plate mode's
+/// radiation and Q 15, `body::BRIDGE_LISTEN`).
+#[test]
+fn the_violin_has_its_bridge_hill() {
+    let bands = [250.0, 500.0, 1000.0, 2000.0, 4000.0];
+    for key in [67u8, 69, 74, 81] {
+        let x = note("Three-String Violin", &[], key, 100, 1.2, 1.1);
+        let (l, _) = sustain_spectrum(&x, &bands);
+        let p = |r: std::ops::Range<usize>| {
+            10.0 * l[r]
+                .iter()
+                .map(|v| 10f64.powf(v / 10.0))
+                .sum::<f64>()
+                .log10()
+        };
+        let hill = p(3..5) - p(0..3);
+        println!("Violin {key}: 1.4-5.7 kHz {hill:+.1} dB re 177 Hz-1.4 kHz");
+        assert!(hill >= -11.0, "{key}: {hill:+.1} dB");
+    }
+}
+
+/// Round 4, violin brightness (`SLIMPHONIC_PRESET`, default the
+/// Three-String Violin; `SLIMPHONIC_SET`, `SLIMPHONIC_TIER`;
+/// `SLIMPHONIC_DIRECT_DB` mutes the directs): per key at v100 the
+/// sustained (0.3-1.0 s) centroid, octave-band levels 250 Hz-8 kHz re the
+/// loudest band, the bridge hill (1.4-5.7 kHz re 177 Hz-1.4 kHz) and
+/// the slope over 1-8 kHz (dB per octave); the centroids' geometric mean.
+#[test]
+#[ignore]
+fn diag_violin_brightness() {
+    let preset = std::env::var("SLIMPHONIC_PRESET")
+        .map_or("Three-String Violin".into(), |p| p.replace('_', " "));
+    let tier: f64 = std::env::var("SLIMPHONIC_TIER").map_or(0.0, |v| v.parse().unwrap());
+    let bands = [250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
+    let keys: &[u8] = if preset.contains("Cello") {
+        &[36, 43, 50, 57, 62, 69, 76]
+    } else {
+        &[55, 62, 67, 69, 74, 76, 81, 88, 93]
+    };
+    let mut logs = 0.0;
+    for &key in keys {
+        let mut set = env_set();
+        set.push(("Quality", tier));
+        let x = note(&preset, &set, key, 100, 1.2, 1.1);
+        let (levels, centroid) = sustain_spectrum(&x, &bands);
+        logs += centroid.ln();
+        let top = levels.iter().fold(f64::MIN, |a, &b| a.max(b));
+        let low = 10.0
+            * (levels[..3]
+                .iter()
+                .map(|l| 10f64.powf(l / 10.0))
+                .sum::<f64>())
+            .max(1e-30)
+            .log10();
+        let hill =
+            10.0 * (10f64.powf(levels[3] / 10.0) + 10f64.powf(levels[4] / 10.0)).log10() - low;
+        // Least squares over the 1, 2, 4, 8 kHz octaves.
+        let pts: Vec<(f64, f64)> = (2..6).map(|i| (i as f64, levels[i])).collect();
+        let mx = pts.iter().map(|p| p.0).sum::<f64>() / 4.0;
+        let my = pts.iter().map(|p| p.1).sum::<f64>() / 4.0;
+        let slope = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>()
+            / pts.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>();
+        println!(
+            "{preset} {key} ({:.0} Hz): centroid {centroid:5.0} Hz ({:.1} f0); octaves {} dB; \
+             1.4-5.7 kHz re 177 Hz-1.4 kHz {hill:+.1} dB; 1-8 kHz {slope:+.1} dB/oct",
+            hz(key),
+            centroid / hz(key),
+            levels
+                .iter()
+                .map(|l| format!("{:+.0}", l - top))
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+    }
+    println!(
+        "{preset}: centroid geometric mean {:.0} Hz",
+        (logs / keys.len() as f64).exp()
+    );
+}
+
 /// Round 4's bowed listening WAVs (`SLIMPHONIC_WAV_DIR`): per bowed preset
 /// a crescendo on a few keys (one 1.4 s note each at v30, 50, 70, 90,
 /// 110, 127) and soft low notes (the Cello's C2-G2 at v45, 1.6 s each).
