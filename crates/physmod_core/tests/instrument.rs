@@ -130,6 +130,72 @@ fn voicing_levels(inst: &Instrument) -> Vec<(u8, f64)> {
     levels
 }
 
+/// Round 4: `NoteSpec::heard` is a gain on what the board hears, outside
+/// the bridge solve: a bowed A3 heard at 0.5 moves its bridge exactly as
+/// at 1 (the strings never see it), and the board's force (with
+/// `StepOut::heard_lean`) carries its ringing at half the level (AC RMS
+/// over 0.2-0.5 s within 0.3 dB of -6 dB). And an instrument hears a
+/// bowed note's velocity: v45 at least 5 dB under v100 there, v127 at
+/// least 2 dB over it (Dynamics 0.6: -6.5 and +3.2).
+#[test]
+fn a_bowed_note_is_heard_with_its_velocity() {
+    use physmod_core::bridge::Template;
+    use physmod_core::engine::StringModel;
+    let string = physmod_core::defaults::init_string(220.0);
+    let mut forces = [Vec::new(), Vec::new()];
+    let mut heard = Vec::new();
+    for (i, gain) in [1.0, 0.5].into_iter().enumerate() {
+        let note = physmod_core::engine::NoteSpec {
+            heard: gain,
+            ..common::bow_note(StringModel::Waveguide, string, 0.6, 0.2, 0.12)
+        };
+        let mut e = Engine::new(common::config_for(Template::Rounded, &string));
+        e.note_on(&note).unwrap();
+        for n in 0..(0.5 * FS) as usize {
+            let s = e.step();
+            forces[i].push(s.force);
+            if n >= (0.2 * FS) as usize {
+                heard.push((i, s.board_force() + s.heard_lean));
+            }
+        }
+    }
+    assert_eq!(forces[0], forces[1], "the bridge moved differently");
+    // The ringing, not the bow's slowly settling static pull: a one-pole
+    // high-pass at ~150 Hz first.
+    let ac_rms = |x: Vec<f64>| {
+        let (mut x1, mut y1, mut sum) = (x[0], 0.0, 0.0);
+        for &v in &x {
+            let y = v - x1 + 0.98 * y1;
+            (x1, y1) = (v, y);
+            sum += y * y;
+        }
+        (sum / x.len() as f64).sqrt()
+    };
+    let level = |which: usize| {
+        ac_rms(
+            heard
+                .iter()
+                .filter(|(i, _)| *i == which)
+                .map(|(_, v)| *v)
+                .collect(),
+        )
+    };
+    let db = 20.0 * (level(1) / level(0)).log10();
+    println!("heard at 0.5: {db:+.2} dB");
+    assert!((db + 6.02).abs() < 0.3, "{db:+.2} dB");
+
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::EXCITER, 3.0);
+    let gain = |vel: f64| inst.note_spec(57, vel / 127.0).0.heard;
+    let (soft, loud) = (gain(45.0) / gain(100.0), gain(127.0) / gain(100.0));
+    println!(
+        "Init bow A3: v45 {:+.1} dB, v127 {:+.1} dB re v100",
+        20.0 * soft.log10(),
+        20.0 * loud.log10()
+    );
+    assert!(20.0 * soft.log10() <= -5.0 && 20.0 * loud.log10() >= 2.0);
+}
+
 /// Test 3 (plan 4.2): bridge-force RMS over the first 100 ms across MIDI
 /// 36..96 within 3 dB for the pick, 4 dB for the hammer (the finger held
 /// to the pick's), at Key follow 0 (its damping and brightness lean

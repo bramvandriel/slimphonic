@@ -184,6 +184,10 @@ pub struct NoteSpec {
     /// The second polarisation's stiffness relative to the primary's (Age's
     /// false beats, plan 4.6 / 19.16).
     pub secondary_stiffness: f64,
+    /// How loud the board and the directs hear this note's strings, re
+    /// the force they put on the bridge (1: as played). The bridge solve,
+    /// and so the strings' own motion, never sees it (`StepOut::heard_lean`).
+    pub heard: f64,
 }
 
 /// A note's damper: its knobs and where it sits (scaled from the bridge).
@@ -207,6 +211,7 @@ impl NoteSpec {
             self.position,
             self.secondary_share,
             self.secondary_stiffness,
+            self.heard,
         ]
         .iter()
         .chain(self.detune_cents.iter())
@@ -376,6 +381,9 @@ struct StringSlot {
     /// static push and the board must not hear (`strike_relief`): a
     /// hammer's, 0 for every other exciter.
     relief: f64,
+    /// `NoteSpec::heard` less 1: the share of this string's ringing force
+    /// added to what the board hears.
+    heard_lean: f64,
     /// DC blockers on the (primary, secondary) waves reaching the bridge:
     /// a pad's static deflection holds a constant wave there, which is
     /// not ringing.
@@ -425,6 +433,7 @@ impl StringSlot {
             slot_fade: 0,
             exciter_force: 0.0,
             relief: 0.0,
+            heard_lean: 0.0,
             ring_dc: [DcBlock::default(); 2],
             active: false,
         }
@@ -511,6 +520,11 @@ pub struct StepOut {
     /// through the short end of their strings (N, `strike_relief`): the
     /// board feels the strings without it.
     pub strike_relief: f64,
+    /// What the board hears on top of [`StepOut::board_force`] (N): each
+    /// string's ringing force at the bridge times its note's
+    /// `NoteSpec::heard` less 1, as the board feels it. A gain on what is
+    /// heard, outside the bridge solve.
+    pub heard_lean: f64,
 }
 
 impl StepOut {
@@ -1030,6 +1044,7 @@ impl Engine {
                 ExciterSpec::None => Exciter::None,
             };
             slot.stroke = [(1.0 - share).sqrt(), share.sqrt()];
+            slot.heard_lean = note.heard - 1.0;
             slot.relief = match exciter {
                 ExciterSpec::Hammer(_) | ExciterSpec::CommutedHammer(_) => {
                     let x = if slot.model == StringModel::Waveguide {
@@ -1800,6 +1815,10 @@ impl Engine {
         self.horizontal.commit(force[1]);
         let v_primary = bridge::port_velocity(dp, u, u_prev, k);
         let v_secondary = bridge::port_velocity(dq, u, u_prev, k);
+        // A port's force as the board feels it (`StepOut::board_force`).
+        let board_p = dp[0] + HORIZONTAL_RADIATION * dp[1];
+        let board_q = dq[0] + HORIZONTAL_RADIATION * dq[1];
+        let mut heard = 0.0;
 
         for &i in &active[..count] {
             let i = i as usize;
@@ -1820,6 +1839,9 @@ impl Engine {
                     guard.add_work(-k * r * (2.0 * v_in - v_primary) * v_primary);
                     let ac = slot.ring_dc[0].step(v_in, self.dc_r);
                     self.ring_power[i / MAX_STRINGS] += r * ac * ac;
+                    if slot.heard_lean != 0.0 {
+                        heard += slot.heard_lean * r * (2.0 * ac - v_primary) * board_p;
+                    }
                     slot.wave.finish(v_primary);
                 }
             }
@@ -1829,6 +1851,9 @@ impl Engine {
                 guard.add_work(-k * r * (2.0 * v_in - v_secondary) * v_secondary);
                 let ac = slot.ring_dc[1].step(v_in, self.dc_r);
                 self.ring_power[i / MAX_STRINGS] += r * ac * ac;
+                if slot.heard_lean != 0.0 {
+                    heard += slot.heard_lean * r * (2.0 * ac - v_secondary) * board_q;
+                }
                 slot.secondary.finish(v_secondary);
             }
         }
@@ -1893,6 +1918,7 @@ impl Engine {
             static_force,
             sympathetic_force: sym_force,
             strike_relief: relief,
+            heard_lean: heard,
         }
     }
 

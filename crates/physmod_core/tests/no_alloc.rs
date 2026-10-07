@@ -40,6 +40,7 @@ fn note(model: StringModel, f0: f64, exciter: ExciterSpec) -> NoteSpec {
         termination: None,
         buzz: None,
         secondary_stiffness: 1.0,
+        heard: 1.0,
     }
 }
 

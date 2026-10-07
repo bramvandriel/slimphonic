@@ -31,6 +31,7 @@ pub fn single(
         termination: None,
         buzz: None,
         secondary_stiffness: 1.0,
+        heard: 1.0,
     }
 }
 

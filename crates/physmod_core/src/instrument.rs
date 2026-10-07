@@ -338,6 +338,17 @@ fn bow_hair_gain(model: BowModel) -> f64 {
     let tier = usize::from(model == BowModel::ElastoPlastic);
     db_to_gain(MECHANICS_TRIM_DB[tier][ExciterKind::Bow as usize])
 }
+/// A bowed note's level follows its velocity as heard, not only as
+/// bowed: `BOW_HEARD_SPAN_DB` x Dynamics per unit of the velocity's lean
+/// from v100 (`NoteSpec::heard`, a gain on what the board and the directs
+/// hear). A player's pp to ff spans ~20-25 dB; bow speed, force and
+/// contact point gave the presets ~14 (v45 to v127), and could give no
+/// more: a slower stroke leaves Helmholtz motion (the elasto-plastic bow
+/// under ~0.05 m/s), a faster one leaves the window. v100 is as bowed.
+fn bow_heard_db(dynamics: f64, lean: f64) -> f64 {
+    BOW_HEARD_SPAN_DB * dynamics * lean
+}
+const BOW_HEARD_SPAN_DB: f64 = 25.0;
 /// Bow-hair noise at Mechanics 1, relative to the bow's normal force at
 /// its bow speed of slip.
 const BOW_HAIR_RATIO: f64 = 0.02;
@@ -527,6 +538,8 @@ pub struct NoteExtras {
     /// Where the note sits along the bridge line, from the A4 spot (m,
     /// *Key spread*).
     pub bridge_x: f64,
+    /// Its `NoteSpec::heard`: a bow's hair is heard as its strings are.
+    pub heard: f64,
 }
 
 /// One note's vibrato (plan 17F): the Error knob's per-note deviation of
@@ -1510,6 +1523,7 @@ impl Instrument {
             position = position.max(BOW_MIN_BETA);
         }
         let (mut bow_speed_factor, mut bow_force_factor) = (1.0, 1.0);
+        let mut heard = 1.0;
         let (exciter, share, mechanics_force) = match kind {
             ExciterKind::Pick | ExciterKind::Finger => {
                 let finger = kind == ExciterKind::Finger;
@@ -1661,7 +1675,20 @@ impl Instrument {
                 // velocity plays inside the window.
                 bow_speed_factor = factor(kv::BOW_SPEED);
                 bow_force_factor = factor(kv::BOW_FORCE);
+                heard = db_to_gain(bow_heard_db(dynamics, lean));
                 let model = self.bow_model(string.f0);
+                if lean < 0.0 && model == BowModel::ElastoPlastic {
+                    // A softer elasto-plastic stroke is never pressed
+                    // harder for its speed than the knob sets: its slower
+                    // bow already narrows the window, and pressed at its
+                    // top the Resonant Cello's C#2 at v45 sat in a weak,
+                    // raucous motion for 0.7 s before it spoke (its Bow
+                    // force vel -0.2 is there to lighten the hard strokes).
+                    // The table bow keeps its lean: lighter there, its
+                    // soft strokes at the split ran 1.4x the
+                    // elasto-plastic bow's centroid.
+                    bow_force_factor = bow_force_factor.min(1.0);
+                }
                 let (force, speed) = self.bow_force_speed(
                     model,
                     &string,
@@ -1761,6 +1788,7 @@ impl Instrument {
             termination: self.termination(&string),
             buzz: self.buzz(&string),
             secondary_stiffness,
+            heard,
         };
         let extras = NoteExtras {
             kind,
@@ -1772,6 +1800,7 @@ impl Instrument {
             bow_force_factor,
             slot,
             bridge_x: (key as f64 - 69.0) * p.get(params::KEY_SPREAD) * 0.01,
+            heard,
         };
         (spec, extras)
     }
@@ -2752,7 +2781,7 @@ impl Instrument {
         // The sympathetic strings' nodes drive the soundboard where they
         // sit, beside the main node.
         // Without the hammers' push on the bridge (`engine::strike_relief`).
-        let board_force = step.board_force() - step.strike_relief;
+        let board_force = step.board_force() - step.strike_relief + step.heard_lean;
         let resonance = self.background.tick(board_force - step.static_force);
         let thump = self.thump.tick();
         let bridge_force = board_force + step.sympathetic_force + resonance;
@@ -2820,7 +2849,12 @@ impl Instrument {
             let slide = self.engine.bow_relative_velocity(v).unwrap_or(0.0).abs()
                 / (speed * extras.bow_speed_factor).max(1e-3);
             let gain = bow_hair_gain(extras.bow_model);
-            let level = amount * gain * BOW_HAIR_RATIO * extras.mechanics_force * slide.min(2.0);
+            let level = amount
+                * gain
+                * BOW_HAIR_RATIO
+                * extras.mechanics_force
+                * extras.heard
+                * slide.min(2.0);
             hair += self.bow_noise[v].tick(level);
         }
         hair
