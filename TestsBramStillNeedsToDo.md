@@ -361,6 +361,28 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   the track's "Mixer" entry; automating one moves the knob with the ring.
 - [ ] Save, reopen, undo keep both values.
 
+### Grouping 1c: one rename rule, F2 / Ctrl+R, long-press (master, 2026-10-08)
+- [ ] Shift-click a track name, a placed clip, a Browser sample, a MIDI clip
+  row, a Drum Kit pad: nothing renames (tracks extend the range, the others
+  select; a sample previews, a pad plays).
+- [ ] Ctrl-click three tracks, F2: a field opens on the last-clicked one;
+  "Drums" + Enter gives Drums / Drums 1 / Drums 2; one Ctrl+Z restores.
+  Same with Ctrl+R.
+- [ ] Click a placed MIDI clip, F2: "Rename Clip" pops up just above that
+  clip, centred on it; on the top track it goes below; at the right edge it
+  stays on screen. Enter renames every placement.
+- [ ] Click a clip, then a track name, then F2: the track renames, not the clip.
+- [ ] Hold the mouse still on a placed clip ~0.5 s: the popup opens above it.
+- [ ] Samples tab: click a folder, F2, new name, Enter: renamed on disk,
+  stays open, a clip from it still plays. An existing sibling's name says
+  "already exists".
+- [ ] Long-press a library heading: renames the display name only (Manage
+  Sample Libraries), not the folder on disk.
+- [ ] Drum Kit: select pad 5, F2 or Ctrl+R: pad 5 shows a name field.
+  Long-press a pad: the field opens and the preview note stops.
+- [ ] Typing in the Browser filter or any rename field: F2 / Ctrl+R do nothing.
+- [ ] Long-press an Automation track's name: it renames, no target picker.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
