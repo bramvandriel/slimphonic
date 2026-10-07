@@ -291,6 +291,33 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Violin A and E strings: a little more brilliance around 2-3 kHz, not
   harsh. Does the G string still sound dark?
 
+### Grouping chunk 1: multi-select, block drag, multi-track menu (master, 2026-10-07)
+`cargo run`, a project with 5-10 tracks.
+- [ ] Click a track name: only that row is tinted, in Tracks and its Mixer strip.
+- [ ] Ctrl-click two more: all three tinted; Filters & Effects shows the last
+  one clicked, the Mixer cables come from it.
+- [ ] Shift-click a track further down: the range from the last plain/Ctrl
+  click to it is selected (also on an empty lane or a Mixer strip).
+- [ ] Ctrl-click a selected track: it drops out.
+- [ ] Right-click a selected name: menu starts "3 tracks selected"; Delete
+  removes all three; one Ctrl+Z brings them back in place, still selected.
+- [ ] Menu Rename to "Pad": "Pad", "Pad 1", "Pad 2" top to bottom; one Ctrl+Z
+  restores. Change color: all change, one Ctrl+Z reverts.
+- [ ] 10 tracks, select 6, 2, 7, drag 6's handle onto track 4: order reads
+  1, 3, 2, 6, 7, 4, 5, 8, 9, 10 while dragging; one Ctrl+Z restores order
+  and selection.
+- [ ] Drag an unselected track's handle: only it moves and becomes selected.
+- [ ] Right-click an unselected name: the selection becomes just that track.
+- [ ] Several selected, play the computer keyboard: only the last-clicked plays.
+- [ ] In a multi-selection, the first click on an instrument name narrows to
+  it, the second opens it. Shift-click on a name no longer starts a rename
+  (long-press and the menu's Rename still do).
+- [ ] Select a clip, press Delete: only the clip goes, never a track.
+- [ ] Click Master in the Mixer: the track selection clears, Filters &
+  Effects shows Master.
+- [ ] Undo now also restores the selection after any step: does that feel
+  right?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
