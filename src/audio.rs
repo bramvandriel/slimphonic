@@ -1157,6 +1157,24 @@ impl RoutingScratch {
     }
 }
 
+/// The one pan law, the Mixer's: constant power, `pan` 0 (left) ..= 1
+/// (right), as the (left, right) gains; -3 dB each at the center.
+pub(crate) fn pan_law(pan: f32) -> (f32, f32) {
+    let pan = pan.clamp(0.0, 1.0);
+    ((1.0 - pan).sqrt(), pan.sqrt())
+}
+
+/// The input stage's (left, right) gains: [`pan_law`] scaled to unity at
+/// the center, so a centered Input pan leaves the signal exactly as the
+/// gain alone would (`x / x` is exactly 1) and a hard pan keeps the
+/// power of a mono source. `gain`/`pan` in the knobs' 0..100 units.
+pub(crate) fn input_stage_gains(gain: f32, pan: f32) -> (f32, f32) {
+    let gain = gain / 100.0;
+    let (l, r) = pan_law(pan / 100.0);
+    let (center, _) = pan_law(0.5);
+    (gain * (l / center), gain * (r / center))
+}
+
 /// Applies a gain to one interleaved channel of `buf`, ramping linearly
 /// from `from` (the value the previous block ended on) to `to` across
 /// the block, and returns the value the block ended on. `from == NaN`
@@ -1606,12 +1624,22 @@ fn apply_track_automation(
                 // user's override itself.
                 let crate::parameters::ParameterId::PluginParam(owner, index) = target;
                 match owner {
-                    // Built-in Volume (0) / Pan (1).
+                    // The track's own knobs (`parameters::strip`).
                     crate::parameters::ParameterOwner::TrackStrip(track_id) => {
                         if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
                             match index {
-                                0 => handle.volume_control.apply_automated_percent(value_percent),
-                                1 => handle.pan_control.apply_automated_percent(value_percent),
+                                crate::parameters::strip::VOLUME => {
+                                    handle.volume_control.apply_automated_percent(value_percent)
+                                }
+                                crate::parameters::strip::PAN => {
+                                    handle.pan_control.apply_automated_percent(value_percent)
+                                }
+                                crate::parameters::strip::INPUT_GAIN => handle
+                                    .input_gain_control
+                                    .apply_automated_percent(value_percent),
+                                crate::parameters::strip::INPUT_PAN => handle
+                                    .input_pan_control
+                                    .apply_automated_percent(value_percent),
                                 _ => {}
                             }
                         }
@@ -1939,8 +1967,6 @@ fn render_tracks(
             }
             continue;
         }
-        let in_gain = load_f32(&track.input_gain_bits) / 100.0;
-
         track_scratch.fill(0.0);
 
         // Instruments render regardless of transport so live input can be
@@ -1968,12 +1994,14 @@ fn render_tracks(
                     );
                 }
                 let render_start = std::time::Instant::now();
+                // Unity here: the input stage's gain and pan ramp below,
+                // over the instrument and the live input together.
                 instrument.render(
                     track_scratch,
                     out_channels,
                     sample_rate,
-                    in_gain,
-                    in_gain,
+                    1.0,
+                    1.0,
                     &transport,
                 );
                 let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
@@ -1989,8 +2017,8 @@ fn render_tracks(
 
         // Live external input (a bound Recording track, `plans/
         // 20260919.AudioInput.md`): mixed in on top of
-        // whatever the hidden Sampler already rendered above, at the
-        // same input-gain knob an Instrument track's own knob reads.
+        // whatever the hidden Sampler already rendered above, through
+        // the same input stage below.
         // `try_lock` only, like every other per-block read here: a
         // miss is silence for this block, never a stall.
         if out_channels >= 2 {
@@ -2002,11 +2030,48 @@ fn render_tracks(
                     }
                     let popped = capture.pop_monitor_stereo(&mut input_scratch[..frames * 2]);
                     for f in 0..popped {
-                        track_scratch[f * out_channels] += input_scratch[f * 2] * in_gain;
-                        track_scratch[f * out_channels + 1] += input_scratch[f * 2 + 1] * in_gain;
+                        track_scratch[f * out_channels] += input_scratch[f * 2];
+                        track_scratch[f * out_channels + 1] += input_scratch[f * 2 + 1];
                     }
                 }
             }
+        }
+
+        // The input stage: Input gain and Input pan, ramped like the
+        // fader, on this track's own signal only (routed-in audio joins
+        // after).
+        let (in_l, in_r) = input_stage_gains(
+            track.input_gain_control.value.get(),
+            track.input_pan_control.value.get(),
+        );
+        if out_channels >= 2 {
+            let ended_l = ramp_gain(
+                track_scratch,
+                0,
+                out_channels,
+                load_f32(&track.last_input_gain_l_bits),
+                in_l,
+            );
+            let ended_r = ramp_gain(
+                track_scratch,
+                1,
+                out_channels,
+                load_f32(&track.last_input_gain_r_bits),
+                in_r,
+            );
+            store_f32(&track.last_input_gain_l_bits, ended_l);
+            store_f32(&track.last_input_gain_r_bits, ended_r);
+        } else {
+            // Mono out has no pan, as the fader's own mono path.
+            let gain = track.input_gain_control.value.get() / 100.0;
+            let ended = ramp_gain(
+                track_scratch,
+                0,
+                1,
+                load_f32(&track.last_input_gain_l_bits),
+                gain,
+            );
+            store_f32(&track.last_input_gain_l_bits, ended);
         }
 
         // Fold in what upstream tracks routed here (already scaled by each
@@ -2044,10 +2109,10 @@ fn render_tracks(
         // Fader/pan, applied once to the whole strip, ramped (see
         // `ramp_gain`).
         let out_gain = track.volume_control.value.get() / 100.0;
-        let pan = (track.pan_control.value.get() / 100.0).clamp(0.0, 1.0);
         if out_channels >= 2 {
-            let gain_l = out_gain * (1.0 - pan).sqrt();
-            let gain_r = out_gain * pan.sqrt();
+            let (pan_l, pan_r) = pan_law(track.pan_control.value.get() / 100.0);
+            let gain_l = out_gain * pan_l;
+            let gain_r = out_gain * pan_r;
             let ended_l = ramp_gain(
                 track_scratch,
                 0,

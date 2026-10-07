@@ -14,21 +14,19 @@ use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
     TimelineView, OVERSCROLL_BARS,
 };
-use super::widgets::{
-    daw_toggle_button, knob_ui, picker_popup, vu_knob_ui, InlineRename, RenameEvent,
-};
+use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
-use crate::ui::KnobSize;
 use crate::{
     automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
     piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
     AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
     InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
-    SlimphonicApp, Track, HEADER_GUTTER_WIDTH, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH,
-    NAME_MAX_CHARS, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    SlimphonicApp, Track, HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP,
+    INPUT_KNOB_SIZE, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, ROW_GAP,
+    ROW_HEIGHT, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
 use row::RowCtx;
@@ -753,17 +751,6 @@ fn track_color_menu(track: &Track) -> ColorMenu {
             "Reset to default color"
         },
     }
-}
-
-/// Whether `track`'s row draws a real input-gain knob or just reserves
-/// the width: every Instrument track, or a Recording track with a
-/// connected input (the same knob then doubles as its input-level trim,
-/// drawn with a VU disc behind it, see the call site). One of the small
-/// capability toggles a `TrackKind` opts into on top of the shared row
-/// primitives.
-fn track_shows_input_knob(track: &Track) -> bool {
-    track.kind == crate::TrackKind::Instrument
-        || (track.kind == crate::TrackKind::Recording && track.audio_input.is_some())
 }
 
 /// An armed track's row pulse period, in beats -- three tiers, each
@@ -2391,6 +2378,7 @@ impl SlimphonicApp {
                         }
 
                         let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
+                        let automated_strip_knobs = parameters::automated_strip_knobs(&self.tracks);
                         let mut row = RowCtx {
                             view,
                             visuals: &visuals,
@@ -2417,6 +2405,7 @@ impl SlimphonicApp {
                             automation_target_params: &automation_target_params,
                             last_touched_target: last_touched_target.as_ref(),
                             input_sources: &self.input_sources,
+                            automated_strip_knobs: &automated_strip_knobs,
                             bound_input_picks: &bound_input_picks,
                             available_plugins: &self.available_plugins,
                             active_takes: &self.active_takes,
@@ -2452,7 +2441,7 @@ impl SlimphonicApp {
                                 egui::Sense::hover(),
                             );
                             ui.allocate_exact_size(
-                                egui::vec2(KNOB_SIZE, KNOB_SIZE),
+                                egui::vec2(INPUT_KNOB_COL_WIDTH, KNOB_SIZE),
                                 egui::Sense::hover(),
                             );
 
@@ -4385,12 +4374,53 @@ mod central_panel_smoke_tests {
     }
 
     /// The middle of row `i`'s name button.
+    /// egui's default horizontal item spacing, between a row's columns.
+    const ITEM_SPACING: f32 = 8.0;
+
+    /// The middle of row `i`'s name button.
     fn name_pos(probe: &TracksLayoutProbe, i: usize) -> egui::Pos2 {
         let row = probe.rows[i].0;
-        egui::pos2(
-            row.left() + HEADER_GUTTER_WIDTH + KNOB_SIZE + 8.0 + NAME_COL_WIDTH / 2.0,
-            row.center().y,
-        )
+        let left = HEADER_GUTTER_WIDTH + INPUT_KNOB_COL_WIDTH + 2.0 * ITEM_SPACING;
+        egui::pos2(row.left() + left + NAME_COL_WIDTH / 2.0, row.center().y)
+    }
+
+    /// The two input knobs sit stacked inside the row, right-aligned where
+    /// the single big knob's right edge was (after a 16 px handle column
+    /// and a `KNOB_SIZE` knob); rows without them keep the same columns.
+    #[test]
+    fn the_input_knobs_stack_inside_the_row_at_the_old_knobs_right_edge() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        assert_eq!(ctx.style().spacing.item_spacing.x, ITEM_SPACING);
+        let mut with_knobs = 0;
+        for (i, track) in app.tracks.iter().enumerate() {
+            let rects: Option<(egui::Rect, egui::Rect)> =
+                ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", track.id))));
+            assert_eq!(rects.is_some(), track.shows_input_knobs(), "{}", track.name);
+            let Some((gain, pan)) = rects else {
+                continue;
+            };
+            with_knobs += 1;
+            let row = probe.rows[i].0;
+            let size = INPUT_KNOB_SIZE.px();
+            assert_eq!((gain.width(), gain.height()), (size, size));
+            assert_eq!((pan.width(), pan.height()), (size, size));
+            assert_eq!(pan.top() - gain.bottom(), INPUT_KNOB_GAP, "stacked, tight");
+            assert!(
+                gain.top() >= row.top() && pan.bottom() <= row.bottom(),
+                "inside the row"
+            );
+            let old_knob_right = row.left() + 16.0 + ITEM_SPACING + KNOB_SIZE;
+            assert_eq!(gain.right(), old_knob_right);
+            assert_eq!(pan.right(), old_knob_right);
+            assert!(
+                (gain.top() - row.top() - (row.bottom() - pan.bottom())).abs() < 0.5,
+                "centered in the row"
+            );
+        }
+        assert!(with_knobs >= 2, "the Instrument tracks show them");
+        let _ = std::fs::remove_file(path);
     }
 
     fn selected_rows(app: &SlimphonicApp) -> Vec<usize> {

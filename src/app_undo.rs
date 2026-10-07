@@ -41,6 +41,7 @@ struct TrackSnapshot {
     name: String,
     color: Option<String>,
     input_volume: f32,
+    input_pan: f32,
     output_volume: f32,
     pan: f32,
     muted: bool,
@@ -86,6 +87,7 @@ struct TrackSnap {
     name: String,
     color_override: Option<eframe::egui::Color32>,
     input_volume: f32,
+    input_pan: f32,
     output_volume: f32,
     pan: f32,
     muted: bool,
@@ -183,7 +185,8 @@ impl SlimphonicApp {
                     linked_to: c.linked_to,
                     name: c.name.clone(),
                     color_override: c.color_override,
-                    input_volume: c.input_volume,
+                    input_volume: c.track.input_gain(),
+                    input_pan: c.track.input_pan(),
                     output_volume: c.track.output_gain(),
                     pan: c.track.pan(),
                     muted: c.muted,
@@ -422,7 +425,8 @@ impl SlimphonicApp {
             track.parent_id = cs.parent_id;
             track.linked_to = cs.linked_to;
             track.color_override = cs.color_override;
-            track.input_volume = cs.input_volume;
+            track.track.set_input_gain(cs.input_volume);
+            track.track.set_input_pan(cs.input_pan);
             track.track.set_output_gain(cs.output_volume);
             track.track.set_pan(cs.pan);
             track.muted = cs.muted;
@@ -630,7 +634,8 @@ impl SlimphonicApp {
                 .map(|c| TrackSnapshot {
                     name: c.name.clone(),
                     color: c.color_override.map(crate::name_color::color_to_hex),
-                    input_volume: c.input_volume,
+                    input_volume: c.track.input_gain(),
+                    input_pan: c.track.input_pan(),
                     output_volume: c.track.output_gain(),
                     pan: c.track.pan(),
                     muted: c.muted,

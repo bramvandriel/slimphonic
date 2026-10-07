@@ -47,7 +47,8 @@ pub trait Instrument: Send {
         self.pitch_bend(value_14bit);
     }
     /// Renders `output.len() / out_channels` frames, *adding* into
-    /// `output`. `gain_l`/`gain_r` are the track's input trim.
+    /// `output`, scaled by `gain_l`/`gain_r`. The engine passes unity and
+    /// ramps the track's input stage over the result itself.
     fn render(
         &mut self,
         output: &mut [f32],

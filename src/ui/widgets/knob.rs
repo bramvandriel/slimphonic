@@ -14,7 +14,7 @@ pub(crate) enum KnobSize {
 }
 
 impl KnobSize {
-    pub(crate) fn px(self) -> f32 {
+    pub(crate) const fn px(self) -> f32 {
         match self {
             KnobSize::S => 14.0,
             KnobSize::M => 20.0,

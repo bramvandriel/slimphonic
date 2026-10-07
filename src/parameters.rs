@@ -17,7 +17,7 @@ use crate::{atomic_value, effects, ui, InstrumentSlot, Track};
 /// Which plugin instance a parameter lives on; format-agnostic.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ParameterOwner {
-    /// A track's built-in Volume (index 0) / Pan (index 1).
+    /// A track's own knobs: Volume, Pan, Input gain, Input pan (`strip`).
     TrackStrip(u64 /* track id */),
     /// A track's own instrument slot.
     Instrument(u64 /* track id */),
@@ -101,15 +101,22 @@ impl Parameter {
     }
 }
 
-/// A track's built-in Volume knob as a `Parameter`.
-pub(crate) fn track_volume(track: &Track) -> Parameter {
-    let ctl = &track.track.volume_control;
+/// The `ParameterOwner::TrackStrip` indices of a track's own knobs.
+pub(crate) mod strip {
+    pub(crate) const VOLUME: usize = 0;
+    pub(crate) const PAN: usize = 1;
+    pub(crate) const INPUT_GAIN: usize = 2;
+    pub(crate) const INPUT_PAN: usize = 3;
+}
+
+/// One of a track's own knobs (`strip`) as a `Parameter`.
+fn strip_param(track: &Track, index: usize, ctl: &effects::EffectControl) -> Parameter {
     Parameter {
-        id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), 0),
-        display_name: format!("{} — Volume", track.name),
+        id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), index),
+        display_name: format!("{} — {}", track.name, ctl.name),
         element: track.name.clone(),
         plugin: MIXER_STRIP_LABEL.to_string(),
-        name: "Volume".to_string(),
+        name: ctl.name.clone(),
         min: ctl.min(),
         max: ctl.max(),
         default: ctl.default(),
@@ -119,22 +126,38 @@ pub(crate) fn track_volume(track: &Track) -> Parameter {
     }
 }
 
+/// A track's built-in Volume knob as a `Parameter`.
+pub(crate) fn track_volume(track: &Track) -> Parameter {
+    strip_param(track, strip::VOLUME, &track.track.volume_control)
+}
+
 /// Same idea as `track_volume`, for the Pan knob.
 pub(crate) fn track_pan(track: &Track) -> Parameter {
-    let ctl = &track.track.pan_control;
-    Parameter {
-        id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), 1),
-        display_name: format!("{} — Pan", track.name),
-        element: track.name.clone(),
-        plugin: MIXER_STRIP_LABEL.to_string(),
-        name: "Pan".to_string(),
-        min: ctl.min(),
-        max: ctl.max(),
-        default: ctl.default(),
-        format: ui::HOST_PERCENT_FORMAT,
-        taper: ctl.range.taper(),
-        accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
-    }
+    strip_param(track, strip::PAN, &track.track.pan_control)
+}
+
+/// The Tracks pane's Input gain knob.
+pub(crate) fn track_input_gain(track: &Track) -> Parameter {
+    strip_param(track, strip::INPUT_GAIN, &track.track.input_gain_control)
+}
+
+/// The Tracks pane's Input pan knob.
+pub(crate) fn track_input_pan(track: &Track) -> Parameter {
+    strip_param(track, strip::INPUT_PAN, &track.track.input_pan_control)
+}
+
+/// Every Automation track's targets among the tracks' own knobs, as
+/// `(track id, strip index)`: the knobs that draw the automation ring.
+pub(crate) fn automated_strip_knobs(tracks: &[Track]) -> std::collections::HashSet<(u64, usize)> {
+    tracks
+        .iter()
+        .filter(|t| t.kind == crate::TrackKind::Automation)
+        .flat_map(|t| t.automation_targets.iter())
+        .filter_map(|target| match *target {
+            ParameterId::PluginParam(ParameterOwner::TrackStrip(id), index) => Some((id, index)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How the dialog's tree labels a track's own Volume/Pan "plugin".
@@ -176,6 +199,10 @@ pub(crate) fn list_parameters(
     for track in tracks {
         params.push(track_volume(track));
         params.push(track_pan(track));
+        if track.shows_input_knobs() {
+            params.push(track_input_gain(track));
+            params.push(track_input_pan(track));
+        }
         let instrument: Option<(&str, &[effects::EffectControl])> = match &track.slot {
             InstrumentSlot::Clap(handle) => Some((&handle.display_name, &handle.controls)),
             InstrumentSlot::Vst3(handle) => Some((&handle.display_name, &handle.controls)),

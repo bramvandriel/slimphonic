@@ -49,7 +49,9 @@ pub struct TrackData {
     /// The user's "Change color" pick as `#rrggbb`; absent (or `null`)
     /// means the colour comes from the name.
     pub color: Option<String>,
+    /// Input gain (0..`VOLUME_MAX`) and Input pan (0..100, 50 = center).
     pub input_volume: f32,
+    pub input_pan: f32,
     pub output_volume: f32,
     pub pan: f32,
     pub muted: bool,
@@ -590,6 +592,7 @@ mod tests {
                     name: "0. Sampler".to_string(),
                     color: None,
                     input_volume: 80.0,
+                    input_pan: 30.0,
                     output_volume: 75.0,
                     pan: 40.0,
                     muted: true,
@@ -640,6 +643,7 @@ mod tests {
                     name: "Automation".to_string(),
                     color: None,
                     input_volume: 0.0,
+                    input_pan: 50.0,
                     output_volume: 0.0,
                     pan: 50.0,
                     muted: false,

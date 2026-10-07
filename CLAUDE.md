@@ -354,8 +354,8 @@ inventing a third way to shape new state.
   Each kind turns specific pieces on or off (an Automation track has no
   volume knob or mute/solo, a Bus has no instrument, ...) inside shared
   rendering/drag/reorder code, rather than duplicating that code per
-  kind. `ui/tracks.rs`'s `draw_track_name_button`/`track_shows_input_
-  knob`/`track_shows_mute_solo` are the concrete "capability" seams this
+  kind. `ui/tracks.rs`'s `draw_track_name_button`/`track_shows_mute_
+  solo` and `Track::shows_input_knobs` are the concrete "capability" seams this
   pattern is built from. This was a deliberate correction mid-project —
   an earlier automation-track implementation started as a parallel,
   bespoke type and was reverted specifically for duplicating logic the
@@ -400,8 +400,8 @@ mechanism (see `plans/D.Automation.md` for the full design):
   same curve — picked in the two-column dialog its name button opens,
   `ui/automation_targets_ui.rs`), each addressed uniformly through
   `ParameterId::PluginParam(ParameterOwner, index)` — `ParameterOwner` names *what* it's on: this
-  DAW's own built-in Volume/Pan (`ParameterOwner::TrackStrip`, index `0`/
-  `1` — folded onto this same `effects::EffectControl`-shaped addressing
+  DAW's own built-in Volume/Pan and Input gain/Input pan
+  (`ParameterOwner::TrackStrip`, indices in `parameters::strip` — folded onto this same `effects::EffectControl`-shaped addressing
   in `plans/Y.DawNativeControlsAsClapPlugins.md`, rather than a pair of
   dedicated `ParameterId` variants pointing at dedicated `TrackHandle`
   atomics, which is how this used to work), a track's own instrument
@@ -536,11 +536,15 @@ conversation, not ad hoc descriptions like "the left panel":
   Instruments/Effects (plugins), and the MIDI clip library.
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see "Core
-  data-model patterns" above). Per row, left to right: reorder handle,
-  input-gain knob (Instrument only), name (a button — clicking opens
-  whatever picker/editor/rename that kind's name button means, per
-  `draw_track_name_button`), mute/solo (not on Automation), then the
-  timeline lane. Deliberately not called "Sequencer."
+  data-model patterns" above). Per row, left to right: an empty gutter
+  (where the hierarchy's indentation goes; there is no reorder handle, a
+  track drags by its background, name or an empty lane spot), two small
+  stacked knobs, Input gain over Input pan (Instrument, and a Recording
+  track with an input; the input stage, `audio::input_stage_gains`, the
+  Mixer's `pan_law` normalized to unity at the center), name (a button —
+  clicking opens whatever picker/editor/rename that kind's name button
+  means, per `draw_track_name_button`), mute/solo (not on Automation),
+  then the timeline lane. Deliberately not called "Sequencer."
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
   Tracks region's rows (same row-height constant, `ROW_HEIGHT`, shared

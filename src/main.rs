@@ -96,9 +96,17 @@ pub(crate) const KNOB_SIZE: f32 = 28.0;
 const NAME_COL_WIDTH: f32 = 92.0;
 const NAME_MAX_CHARS: usize = 11;
 const MUTE_COL_WIDTH: f32 = 24.0;
+/// The Tracks pane's Input gain and Input pan knobs, stacked in one
+/// column: their size and the gap between them (room for both automation
+/// rings, `width / 2 + 2` each, without touching).
+const INPUT_KNOB_SIZE: ui::KnobSize = ui::KnobSize::S;
+const INPUT_KNOB_GAP: f32 = 4.0;
+const INPUT_KNOB_COL_WIDTH: f32 = INPUT_KNOB_SIZE.px();
 /// The empty strip at every row's left edge, where the track hierarchy's
-/// indentation is drawn. A press there is the row background's.
-const HEADER_GUTTER_WIDTH: f32 = 16.0;
+/// indentation is drawn; a press there is the row background's. With the
+/// input knobs' column it spans 44 px, so the knobs' right edge, the
+/// names and the lanes keep their x.
+const HEADER_GUTTER_WIDTH: f32 = 44.0 - INPUT_KNOB_COL_WIDTH;
 /// Ruler height; the mixer reserves the same space above its rows.
 const RULER_HEIGHT: f32 = 20.0;
 /// One text size everywhere; headings differ by weight only. `pub(crate)`
@@ -708,9 +716,6 @@ struct Track {
     /// The user's "Change color" pick; `None` = derived from the name
     /// (`ui::tracks::track_color`).
     color_override: Option<egui::Color32>,
-    /// Input gain into the instrument; hidden for a Bus (its incoming
-    /// edges carry gains instead).
-    input_volume: f32, // 0.0 ..= 100.0
     /// User-set mute; see `effective_muted`.
     muted: bool,
     /// Silenced because another track is soloed; recomputed by
@@ -767,7 +772,7 @@ struct Track {
     vu_peak_hold_l: metering::PeakHold,
     vu_peak_hold_r: metering::PeakHold,
     /// VU-meter ballistics for a bound Recording track's input knob (see
-    /// `ui::tracks::track_shows_input_knob`).
+    /// `Track::shows_input_knobs`).
     input_vu_peak_hold: metering::PeakHold,
 
     /// Placements of library MIDI clips on this lane.
@@ -788,6 +793,15 @@ struct Track {
 }
 
 impl Track {
+    /// Whether the track has an input stage worth trimming, so the Tracks
+    /// pane shows its Input gain and Input pan knobs (and automation lists
+    /// them): an Instrument track, or a Recording track with a bound
+    /// input. A Bus's incoming edges carry gains instead.
+    pub(crate) fn shows_input_knobs(&self) -> bool {
+        self.kind == TrackKind::Instrument
+            || (self.kind == TrackKind::Recording && self.audio_input.is_some())
+    }
+
     /// Whether this track gets a real name-derived color: an Instrument
     /// track with an instrument loaded, or a Recording track with a
     /// connected input (its name carries the input's own name, so the
@@ -815,7 +829,6 @@ impl Track {
             linked_to: None,
             name: name.to_string(),
             color_override: None,
-            input_volume: DEFAULT_VOLUME,
             muted: false,
             daw_muted: false,
             solo: false,
@@ -1482,7 +1495,10 @@ fn row_prefix_spacer(ui: &mut egui::Ui, height: f32) {
         egui::vec2(HEADER_GUTTER_WIDTH, height),
         egui::Sense::hover(),
     );
-    ui.allocate_exact_size(egui::vec2(KNOB_SIZE, height), egui::Sense::hover());
+    ui.allocate_exact_size(
+        egui::vec2(INPUT_KNOB_COL_WIDTH, height),
+        egui::Sense::hover(),
+    );
     ui.allocate_exact_size(egui::vec2(NAME_COL_WIDTH, height), egui::Sense::hover());
     ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, height), egui::Sense::hover());
 }
@@ -1849,7 +1865,6 @@ impl eframe::App for SlimphonicApp {
         // (`reload_sample_track_instrument` needs `&mut self`).
         let mut sample_reloads_needed: Vec<(usize, u64)> = Vec::new();
         for (track_idx, track) in self.tracks.iter_mut().enumerate() {
-            track.track.set_input_gain(track.input_volume);
             track.track.set_muted(track.effective_muted());
             track.track.set_midi_notes(
                 track

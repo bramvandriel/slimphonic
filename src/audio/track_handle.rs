@@ -10,12 +10,16 @@ pub struct TrackHandle {
     /// Same `u64` as the GUI-side `Track::id`; lets the audio thread
     /// resolve a `ParameterOwner::TrackStrip(id)` target to this handle.
     pub(super) id: u64,
-    pub(super) input_gain_bits: AtomicU32,
-    /// Built-in Volume/Pan, shaped like a hosted plugin's parameter so
-    /// automation addresses them uniformly (`ParameterOwner::TrackStrip`,
-    /// index 0 = Volume, 1 = Pan) with the same manual-drag-wins gate.
+    /// Built-in Volume/Pan and Input gain/Input pan, shaped like a hosted
+    /// plugin's parameter so automation addresses them uniformly
+    /// (`ParameterOwner::TrackStrip`, indices in `parameters::strip`)
+    /// with the same manual-drag-wins gate.
     pub volume_control: crate::effects::EffectControl,
     pub pan_control: crate::effects::EffectControl,
+    /// The input stage's trim and pan (0..100, 50 = center), applied to
+    /// the instrument's output and the live input before the effects.
+    pub input_gain_control: crate::effects::EffectControl,
+    pub input_pan_control: crate::effects::EffectControl,
     pub(super) muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Published<SortedNotes<PlacedMidiNote>>,
@@ -99,6 +103,9 @@ pub struct TrackHandle {
     /// stepping (zipper noise). See `ramp_gain`.
     pub(super) last_gain_l_bits: AtomicU32,
     pub(super) last_gain_r_bits: AtomicU32,
+    /// The same, for the input stage's gain/pan pair.
+    pub(super) last_input_gain_l_bits: AtomicU32,
+    pub(super) last_input_gain_r_bits: AtomicU32,
     /// Whether the current instrument implements `clap.preset-load`;
     /// read once in `set_instrument` so the editor doesn't lock
     /// `instrument` every frame to ask.
@@ -163,7 +170,6 @@ impl TrackHandle {
     pub fn new(id: u64) -> Arc<Self> {
         Arc::new(Self {
             id,
-            input_gain_bits: AtomicU32::new(100f32.to_bits()),
             volume_control: crate::effects::EffectControl::new(
                 "Volume".to_string(),
                 Arc::new(AtomicF32::new(crate::DEFAULT_VOLUME)),
@@ -173,6 +179,20 @@ impl TrackHandle {
             ),
             pan_control: crate::effects::EffectControl::new(
                 "Pan".to_string(),
+                Arc::new(AtomicF32::new(crate::DEFAULT_PAN)),
+                0.0,
+                100.0,
+                crate::DEFAULT_PAN,
+            ),
+            input_gain_control: crate::effects::EffectControl::new(
+                "Input gain".to_string(),
+                Arc::new(AtomicF32::new(crate::DEFAULT_VOLUME)),
+                0.0,
+                crate::VOLUME_MAX,
+                crate::DEFAULT_VOLUME,
+            ),
+            input_pan_control: crate::effects::EffectControl::new(
+                "Input pan".to_string(),
                 Arc::new(AtomicF32::new(crate::DEFAULT_PAN)),
                 0.0,
                 100.0,
@@ -209,6 +229,8 @@ impl TrackHandle {
             instrument_preset_load_supported: AtomicBool::new(false),
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
+            last_input_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
+            last_input_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
             input: Published::new(None),
             sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
             controller_override: std::array::from_fn(|_| {
@@ -318,7 +340,17 @@ impl TrackHandle {
     }
 
     pub fn set_input_gain(&self, v: f32) {
-        store_f32(&self.input_gain_bits, v);
+        self.input_gain_control.value.set(v);
+    }
+    pub fn set_input_pan(&self, v: f32) {
+        self.input_pan_control.value.set(v);
+    }
+    /// Live Input gain (0..`VOLUME_MAX`) / Input pan (0..100, 50 = center).
+    pub fn input_gain(&self) -> f32 {
+        self.input_gain_control.value.get()
+    }
+    pub fn input_pan(&self) -> f32 {
+        self.input_pan_control.value.get()
     }
     pub fn set_output_gain(&self, v: f32) {
         self.volume_control.value.set(v);

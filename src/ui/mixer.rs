@@ -37,19 +37,22 @@ pub(crate) fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color
     (fill, held_db >= metering::VU_FULL_AT_DBFS, t)
 }
 
-/// A track strip's Pan or Volume knob: a VU knob (`vu`: its fill and
-/// clip state) reading and writing `param`, which `control` backs. An
+/// One of a track's own knobs (the Mixer's Pan and Volume, the Tracks
+/// pane's Input gain and Input pan), with a VU disc behind it when `vu`
+/// (its fill and clip state) is given, reading and writing `param`, which
+/// `control` backs. An
 /// edit latches the automation override before the write
 /// (`parameters::apply_user_edit`'s order) and a drag holds the control
 /// user-controlled; `automated` draws the under-automation ring.
-fn strip_param_knob(
+pub(crate) fn strip_param_knob(
     ui: &mut egui::Ui,
     id: egui::Id,
     param: &parameters::Parameter,
     control: &crate::effects::EffectControl,
-    vu: (egui::Color32, bool),
+    size: KnobSize,
+    vu: Option<(egui::Color32, bool)>,
     automated: bool,
-) {
+) -> egui::Response {
     let mut value = param.get();
     let response = vu_knob_ui(
         ui,
@@ -57,11 +60,11 @@ fn strip_param_knob(
         &mut value,
         param.min,
         param.max,
-        KnobSize::L,
+        size,
         param.default,
         param.format,
-        Some(vu.0),
-        vu.1,
+        vu.map(|(fill, _)| fill),
+        vu.is_some_and(|(_, clipping)| clipping),
         None,
     );
     if response.changed() {
@@ -77,6 +80,7 @@ fn strip_param_knob(
     if automated {
         draw_under_automation_ring(ui, &response, control);
     }
+    response
 }
 
 /// The "under automation" ring outside a Volume/Pan knob targeted by an
@@ -333,9 +337,8 @@ fn draw_rope(
 struct MixerFrame {
     /// Whether any VU meter still has something to animate.
     any_vu_signal: bool,
-    /// Tracks whose Volume / Pan an Automation track targets.
-    automated_volume_tracks: std::collections::HashSet<u64>,
-    automated_pan_tracks: std::collections::HashSet<u64>,
+    /// The track knobs an Automation track targets.
+    automated_strip_knobs: std::collections::HashSet<(u64, usize)>,
     pointer_released: bool,
     pointer_pos: Option<egui::Pos2>,
     /// Every endpoint's screen position, for the ropes.
@@ -368,32 +371,7 @@ impl SlimphonicApp {
         // Every track targeted by an Automation track, computed before the
         // row loop borrows `self.tracks`; shown whenever connected, not
         // only while a clip covers the playhead.
-        let automated_volume_tracks: std::collections::HashSet<u64> = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == crate::TrackKind::Automation)
-            .flat_map(|t| t.automation_targets.iter().copied())
-            .filter_map(|target| match Some(target) {
-                Some(parameters::ParameterId::PluginParam(
-                    parameters::ParameterOwner::TrackStrip(id),
-                    0,
-                )) => Some(id),
-                _ => None,
-            })
-            .collect();
-        let automated_pan_tracks: std::collections::HashSet<u64> = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == crate::TrackKind::Automation)
-            .flat_map(|t| t.automation_targets.iter().copied())
-            .filter_map(|target| match Some(target) {
-                Some(parameters::ParameterId::PluginParam(
-                    parameters::ParameterOwner::TrackStrip(id),
-                    1,
-                )) => Some(id),
-                _ => None,
-            })
-            .collect();
+        let automated_strip_knobs = parameters::automated_strip_knobs(&self.tracks);
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         // No margin on the panel itself: its two sub-panes (the scrolling
@@ -448,8 +426,7 @@ impl SlimphonicApp {
 
         let mut frame = MixerFrame {
             any_vu_signal,
-            automated_volume_tracks,
-            automated_pan_tracks,
+            automated_strip_knobs,
             pointer_released,
             pointer_pos,
             track_endpoint_positions,
@@ -965,16 +942,22 @@ fn draw_mixer_row(
             egui::Id::new(("mixer_pan", i)),
             &parameters::track_pan(track),
             &track.track.pan_control,
-            (pan_vu_fill, pan_vu_clipping),
-            frame.automated_pan_tracks.contains(&track.id),
+            KnobSize::L,
+            Some((pan_vu_fill, pan_vu_clipping)),
+            frame
+                .automated_strip_knobs
+                .contains(&(track.id, parameters::strip::PAN)),
         );
         strip_param_knob(
             ui,
             egui::Id::new(("mixer_vol", i)),
             &parameters::track_volume(track),
             &track.track.volume_control,
-            (vol_vu_fill, vol_vu_clipping),
-            frame.automated_volume_tracks.contains(&track.id),
+            KnobSize::L,
+            Some((vol_vu_fill, vol_vu_clipping)),
+            frame
+                .automated_strip_knobs
+                .contains(&(track.id, parameters::strip::VOLUME)),
         );
 
         let already_pulling = frame.dragging_source_id == Some(track.id);

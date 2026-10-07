@@ -115,6 +115,8 @@ pub(super) struct RowCtx<'a> {
     pub automation_target_params: &'a [parameters::Parameter],
     pub last_touched_target: Option<&'a (parameters::ParameterId, String)>,
     pub input_sources: &'a [InputSource],
+    /// The track knobs an Automation track targets, for their ring.
+    pub automated_strip_knobs: &'a std::collections::HashSet<(u64, usize)>,
     pub bound_input_picks: &'a HashMap<(String, InputChannels), (u64, String)>,
     pub available_plugins: &'a [AnyPluginInfo],
     pub active_takes: &'a HashMap<u64, ActiveTake>,
@@ -222,59 +224,102 @@ pub(super) fn draw_row_header(
         egui::Sense::hover(),
     );
 
-    if track_shows_input_knob(track) {
-        // A bound Recording track shows a VU disc
-        // behind the same knob so incoming signal
-        // and clipping are visible at all times,
-        // armed or not; a plain Instrument track keeps
-        // its bare knob.
-        let knob_response = match track.track.input_capture() {
-            Some(capture) => {
-                let peak = capture.peak();
-                let held_db = track
-                    .input_vu_peak_hold
-                    .update(metering::dbfs_peak(&[peak]), ui.input(|inp| inp.stable_dt));
-                let (vu_fill, clipping, _) =
-                    crate::ui::mixer::vu_fill_and_clip(held_db, track_color(track));
-                vu_knob_ui(
-                    ui,
-                    egui::Id::new(("track_vol", i)),
-                    &mut track.input_volume,
-                    0.0,
-                    crate::VOLUME_MAX,
-                    KnobSize::L,
-                    crate::DEFAULT_VOLUME,
-                    crate::ui::HOST_PERCENT_FORMAT,
-                    Some(vu_fill),
-                    clipping,
-                    None,
-                )
-            }
-            None => knob_ui(
-                ui,
-                egui::Id::new(("track_vol", i)),
-                &mut track.input_volume,
-                0.0,
-                crate::VOLUME_MAX,
-                KnobSize::L,
-                crate::DEFAULT_VOLUME,
-                crate::ui::HOST_PERCENT_FORMAT,
-                None,
-                None,
-            ),
-        };
-        if knob_response.clicked() {
-            selection_click(ui, i, row);
-        }
-    } else {
-        // No input to trim on a Bus/Sample/Automation track: reserve the
-        // width so columns line up. Hover only, so a click or drag here
-        // is the row background's.
-        ui.allocate_exact_size(egui::vec2(KNOB_SIZE, KNOB_SIZE), egui::Sense::hover());
+    // The input knobs' column, the same width on every row so the names
+    // line up; hover only, so a press beside the knobs is the row
+    // background's.
+    let (column, _) = ui.allocate_exact_size(
+        egui::vec2(INPUT_KNOB_COL_WIDTH, KNOB_SIZE),
+        egui::Sense::hover(),
+    );
+    if track.shows_input_knobs() {
+        draw_input_knobs(ui, i, track, column, row);
     }
 
     draw_name_button(ui, i, track, row);
     draw_mute_solo(ui, i, track, row);
+}
+
+/// Input gain over Input pan, two small knobs stacked in `column`. A
+/// bound Recording track's gain knob carries a VU disc, so incoming
+/// signal and clipping show at all times, armed or not.
+fn draw_input_knobs(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &mut Track,
+    column: egui::Rect,
+    row: &mut RowCtx<'_>,
+) {
+    let (gain_rect, pan_rect) = input_knob_rects(column);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(("input_knob_rects", track.id)),
+            (gain_rect, pan_rect),
+        )
+    });
+    let gain_vu = track.track.input_capture().map(|capture| {
+        let held_db = track.input_vu_peak_hold.update(
+            metering::dbfs_peak(&[capture.peak()]),
+            ui.input(|inp| inp.stable_dt),
+        );
+        let (fill, clipping, _) = crate::ui::mixer::vu_fill_and_clip(held_db, track_color(track));
+        (fill, clipping)
+    });
+    let knobs = [
+        (
+            gain_rect,
+            "track_input_gain",
+            parameters::track_input_gain(track),
+            &track.track.input_gain_control,
+            gain_vu,
+        ),
+        (
+            pan_rect,
+            "track_input_pan",
+            parameters::track_input_pan(track),
+            &track.track.input_pan_control,
+            None,
+        ),
+    ];
+    for (rect, salt, param, control, vu) in knobs {
+        let automated = match param.id {
+            parameters::ParameterId::PluginParam(
+                parameters::ParameterOwner::TrackStrip(id),
+                index,
+            ) => row.automated_strip_knobs.contains(&(id, index)),
+            _ => false,
+        };
+        let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let response = crate::ui::mixer::strip_param_knob(
+            &mut knob_area,
+            egui::Id::new((salt, track.id)),
+            &param,
+            control,
+            INPUT_KNOB_SIZE,
+            vu,
+            automated,
+        );
+        let response = response.on_hover_text(format!(
+            "{}: {}",
+            param.name,
+            param.format.display(param.get())
+        ));
+        if response.clicked() {
+            selection_click(ui, i, row);
+        }
+    }
+}
+
+/// The Input gain (top) and Input pan (bottom) knob rects: stacked
+/// `INPUT_KNOB_GAP` apart, centered on `column`'s middle, right-aligned to
+/// its right edge.
+pub(super) fn input_knob_rects(column: egui::Rect) -> (egui::Rect, egui::Rect) {
+    let size = INPUT_KNOB_SIZE.px();
+    let top = column.center().y - size - INPUT_KNOB_GAP / 2.0;
+    let left = column.right() - size;
+    let gain = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(size, size));
+    let pan = gain.translate(egui::vec2(0.0, size + INPUT_KNOB_GAP));
+    (gain, pan)
 }
 
 /// The name column: an inline rename field while renaming, otherwise the
