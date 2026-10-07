@@ -548,15 +548,13 @@ impl SlimphonicApp {
         }
 
         if let Some((source_id, target, gain)) = frame.new_connection {
-            if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
-                if !track.route_targets.iter().any(|e| e.target == target) {
-                    track.route_targets.push(RouteEdge { target, gain });
-                    // Freshly plugged in: claim the one spring slot pre-loaded with a
-                    // displacement, so it wobbles and settles.
-                    self.rope_pluck_key = Some((source_id, target));
-                    self.rope_pluck_offset = ROPE_CONNECT_WOBBLE_OFFSET;
-                    self.rope_pluck_velocity = 0.0;
-                }
+            // Through the one cycle check: a loop is refused with a message.
+            if self.connect_route(source_id, target, gain) {
+                // Freshly plugged in: claim the one spring slot pre-loaded with a
+                // displacement, so it wobbles and settles.
+                self.rope_pluck_key = Some((source_id, target));
+                self.rope_pluck_offset = ROPE_CONNECT_WOBBLE_OFFSET;
+                self.rope_pluck_velocity = 0.0;
             }
             ctx.request_repaint();
         }

@@ -405,6 +405,56 @@ fn dialog_top_left(
     ))
 }
 
+/// Width of a confirm modal's text, bounded so the window sizes to it
+/// rather than to the screen (`StyleGuideAndTips.md` section 1).
+const CONFIRM_MODAL_WIDTH: f32 = 380.0;
+
+/// A question as a modal: a centered window titled `title` over a
+/// backdrop that swallows clicks, so nothing behind it can be used until
+/// it's answered. `buttons` left to right; returns the index of the one
+/// clicked, `cancel` for Escape, `None` while it's still open. Every
+/// "are you sure" in the main window goes through this.
+pub(crate) fn confirm_modal(
+    ctx: &egui::Context,
+    title: &str,
+    message: &str,
+    buttons: &[&str],
+    cancel: usize,
+) -> Option<usize> {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(("confirm_modal_backdrop", title)))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
+        });
+    let mut answer = None;
+    egui::Window::new(title)
+        .id(egui::Id::new(("confirm_modal", title)))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_max_width(CONFIRM_MODAL_WIDTH);
+            ui.label(message);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (i, label) in buttons.iter().enumerate() {
+                    if ui.button(*label).clicked() {
+                        answer = Some(i);
+                    }
+                }
+            });
+        });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        answer = Some(cancel);
+    }
+    answer
+}
+
 #[cfg(test)]
 mod browse_dialog_tests {
     use super::*;

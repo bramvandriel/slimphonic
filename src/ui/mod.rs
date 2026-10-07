@@ -56,7 +56,9 @@ pub(crate) use widgets::{
 // `KnobSize`/`KnobFormat`/`HOST_PERCENT_FORMAT`/`percent_of_control` are
 // the ones also needed from outside `ui` (`parameters.rs`, alongside
 // `LeftTab` above), so those get re-exported too.
-pub(crate) use widgets::{percent_of_control, KnobFormat, KnobSize, HOST_PERCENT_FORMAT};
+pub(crate) use widgets::{
+    confirm_modal, percent_of_control, KnobFormat, KnobSize, HOST_PERCENT_FORMAT,
+};
 // Every control's knob taper, from the panel that draws it, seeded when
 // a plugin loads (`app_tracks.rs`).
 pub(crate) use effects_ui::seed_control_tapers;

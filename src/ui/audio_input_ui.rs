@@ -300,48 +300,18 @@ fn draw_arm_column(
     action
 }
 
-/// Width of the feedback warning's text, bounded so the window sizes to
-/// it rather than to the screen (`StyleGuideAndTips.md` section 1).
-const FEEDBACK_WARNING_WIDTH: f32 = 380.0;
-
-/// The feedback-risk warning as a modal: a centered window over a
-/// backdrop that swallows clicks, so nothing behind it can be used until
-/// it's answered. `Some(true)` for Connect anyway, `Some(false)` for
-/// Cancel or Escape, `None` while it's still open.
+/// The feedback-risk warning as a modal (`widgets::confirm_modal`).
+/// `Some(true)` for Connect anyway, `Some(false)` for Cancel or Escape,
+/// `None` while it's still open.
 pub(crate) fn draw_feedback_confirm(ctx: &egui::Context, message: &str) -> Option<bool> {
-    let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new("feedback_confirm_backdrop"))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-        });
-    let mut answer = None;
-    egui::Window::new("Feedback risk")
-        .id(egui::Id::new("feedback_confirm"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_max_width(FEEDBACK_WARNING_WIDTH);
-            ui.label(message);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    answer = Some(false);
-                }
-                if ui.button("Connect anyway").clicked() {
-                    answer = Some(true);
-                }
-            });
-        });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        answer = Some(false);
-    }
-    answer
+    crate::ui::confirm_modal(
+        ctx,
+        "Feedback risk",
+        message,
+        &["Cancel", "Connect anyway"],
+        0,
+    )
+    .map(|button| button == 1)
 }
 
 #[cfg(test)]

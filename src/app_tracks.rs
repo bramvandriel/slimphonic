@@ -921,36 +921,14 @@ impl SlimphonicApp {
 
     /// Debug builds: every hierarchy edit keeps the invariants
     /// (`track_hierarchy::check_invariants`). A parent goes only with its
-    /// children (`remove_tracks`), so the check holds after each single
-    /// removal of a group delete too.
+    /// children (`delete_tracks`, children first), so the check holds
+    /// after each single removal of a group delete too.
     pub(crate) fn debug_check_hierarchy(&self) {
         debug_assert_eq!(
             crate::track_hierarchy::check_invariants(&self.tracks),
             Ok(()),
             "track hierarchy broken"
         );
-    }
-
-    /// Deletes every track in `indices`, and every track below one of
-    /// them (a parent goes with its children), as one undo step.
-    pub(crate) fn remove_tracks(&mut self, indices: &[usize]) {
-        let picked: Vec<u64> = indices
-            .iter()
-            .filter_map(|&i| self.tracks.get(i).map(|t| t.id))
-            .collect();
-        let ids = crate::track_hierarchy::close_over_subtrees(&self.tracks, &picked);
-        if ids.is_empty() {
-            return;
-        }
-        self.as_one_undo_step(|app| {
-            // Bottom up: children before their parent, so no track is ever
-            // left pointing at a deleted parent.
-            for id in ids.into_iter().rev() {
-                if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
-                    app.remove_track(idx);
-                }
-            }
-        });
     }
 
     /// Renames every track in `indices` to `base`, top to bottom, each
@@ -3244,7 +3222,7 @@ mod instrument_swap_editor_tests {
 }
 
 #[cfg(test)]
-mod multi_track_tests {
+pub(crate) mod multi_track_tests {
     use super::*;
     use crate::track_selection::ClickMods;
 
@@ -3295,7 +3273,7 @@ mod multi_track_tests {
         ctrl_select(&mut app, &[1, 3, 4]);
         let selection_before = app.selection.clone();
         let targets = app.menu_targets(3);
-        app.remove_tracks(&targets);
+        app.request_delete_tracks(&targets);
         assert_eq!(app.tracks.len(), 2);
         assert_eq!(app.selection, crate::Selection::None);
         assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
@@ -3412,7 +3390,7 @@ mod multi_track_tests {
         assert_eq!(before, vec![ids[0], ids[1], child, ids[2]]);
         ctrl_select(&mut app, &[1]);
         let targets = app.menu_targets(1);
-        app.remove_tracks(&targets);
+        app.request_delete_tracks(&targets);
         assert_eq!(app.track_order(), vec![ids[0], ids[2]]);
         assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
 

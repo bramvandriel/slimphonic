@@ -14,6 +14,7 @@ mod app_midi;
 mod app_midi_sync;
 mod app_plugin_host;
 mod app_project_io;
+mod app_routing;
 mod app_samples;
 mod app_smoke;
 mod app_tracks;
@@ -52,6 +53,7 @@ mod plugin_readouts;
 mod presets;
 mod project;
 mod published;
+mod routing_graph;
 mod rt_priority;
 mod sample_preview;
 mod settings;
@@ -1070,6 +1072,9 @@ struct SlimphonicApp {
     /// output, waiting on the feedback warning's Connect/Cancel
     /// (`app_inputs::draw_feedback_confirm`).
     pending_feedback_confirm: Option<app_inputs::PendingFeedbackConfirm>,
+    /// A Delete waiting on the Bus dialog's Reroute/Break/Cancel
+    /// (`app_routing::draw_bus_delete_confirm`).
+    pending_bus_delete: Option<app_routing::PendingBusDelete>,
     /// One entry per track currently recording a take -- see
     /// `app_inputs::update_recording`/`take_writer.rs`.
     active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
@@ -1309,6 +1314,7 @@ impl SlimphonicApp {
             input_sources: Vec::new(),
             input_sources_rx: None,
             pending_feedback_confirm: None,
+            pending_bus_delete: None,
             active_takes: std::collections::HashMap::new(),
             recording_saw_playing: false,
             record_offsets_us: settings::load_input_record_offsets(),

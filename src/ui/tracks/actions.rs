@@ -205,7 +205,7 @@ impl SlimphonicApp {
         }
         if let Some(idx) = remove_track_idx {
             let targets = self.menu_targets(idx);
-            self.remove_tracks(&targets);
+            self.request_delete_tracks(&targets);
         }
         if let Some((idx, candidate)) = rename_commit {
             // A menu Rename renames the selection it was opened on; a

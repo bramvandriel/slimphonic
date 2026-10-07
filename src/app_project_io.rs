@@ -611,6 +611,28 @@ impl SlimphonicApp {
                 track.route_targets = resolved;
             }
         }
+        // A routing loop (a hand-edited file) is broken where it closes.
+        let mut kept_edges: Vec<(u64, u64)> = Vec::new();
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            let before = track.route_targets.len();
+            track.route_targets.retain(|edge| match edge.target {
+                RouteTarget::Master => true,
+                RouteTarget::Track(to) => {
+                    let loops = crate::routing_graph::would_create_cycle(&kept_edges, track.id, to);
+                    if !loops {
+                        kept_edges.push((track.id, to));
+                    }
+                    !loops
+                }
+            });
+            if track.route_targets.len() < before {
+                warnings.push(format!(
+                    "track {}: {} route(s) closing a routing loop were dropped",
+                    idx + 1,
+                    before - track.route_targets.len()
+                ));
+            }
+        }
 
         if let Some(audio) = &self.audio {
             let master_effects = audio.master_effects.clone();
@@ -1910,6 +1932,38 @@ mod track_id_tests {
             let msg = reloaded.status_message.clone().unwrap_or_default();
             assert!(msg.contains("already taken"), "{msg}");
             assert_eq!(check_invariants(&reloaded.tracks), Ok(()));
+
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_routing_loop_in_a_hand_edited_project_is_broken_and_reported() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("loop");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            // Drums back into Verb, which already feeds Drums.
+            let mut file = project::read(&dir).expect("read back");
+            let verb_id = file.tracks.iter().find(|t| t.name == "Verb").unwrap().id;
+            let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
+            file.tracks[drums]
+                .route_targets
+                .push(project::RouteEdgeData {
+                    target: project::RouteTargetData::Track { track_id: verb_id },
+                    gain: 100.0,
+                });
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            assert_same_structure(&reloaded);
+            let edges = reloaded.connection_edges();
+            let drums_id = by_name(&reloaded, "Drums").id;
+            assert!(!edges.contains(&(drums_id, by_name(&reloaded, "Verb").id)));
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("routing loop"), "{msg}");
 
             std::fs::remove_dir_all(&dir).ok();
         });
