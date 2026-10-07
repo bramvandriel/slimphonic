@@ -318,6 +318,24 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Undo now also restores the selection after any step: does that feel
   right?
 
+### Grouping chunk 2: track ids, loop check, Bus delete dialog (master, 2026-10-07)
+- [ ] A project saved before this change no longer opens (expected, no
+  migration). Save a new one, reopen: same tracks, routes, automation.
+- [ ] Two Instrument tracks routed only to a Bus (drag each Mixer cable onto
+  the Bus, right-click its Master cable away). Right-click the Bus name,
+  Delete: a centred "Delete Bus" dialog over a dimmed window: "Bus 'Bus'
+  still receives audio from 2 tracks.", three buttons.
+- [ ] Reroute connections: Bus gone, each instrument's cable now runs to
+  Master; status bar "Rerouted 2 connections to the deleted Bus's output."
+  Ctrl+Z: Bus back, both cables into it, Bus selected.
+- [ ] Delete again, Break connections: Bus gone, instruments have no cable
+  (silent). Ctrl+Z restores.
+- [ ] Delete again, Cancel (or Escape): nothing changes.
+- [ ] Route Bus 2 into Bus 1, then drag Bus 1's cable onto Bus 2: the cable
+  snaps back, the status bar names the loop.
+- [ ] Ctrl-click two Buses that both receive cables, Delete: one dialog
+  ("Delete 2 tracks", "2 Buses still receive audio from N tracks").
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
