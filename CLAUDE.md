@@ -246,7 +246,10 @@ Three layers, cleanly separated:
      the next block, keeping the beat position (`begin_block`).
    - Owns the master mix, per-track routing graph (any track can route
      to any other, 1-to-N fan-out — resolved as a topological sort each
-     block, see `plan_routing`'s own comment on why), transport, and the
+     block, see `plan_routing`'s own comment on why; plugin delay
+     compensation delays a track feeding a Bus or Group to that sum's
+     latest input, and the tracks going to Master to the latest path
+     there, `compute_latency_compensation_into`), transport, and the
      oversampled hard-clip on the master bus (`oversampling.rs` — clips
      at a higher rate than the output, then filters back down, so the
      clip's own harmonics don't fold back as aliasing). The output stream
@@ -289,7 +292,14 @@ Three layers, cleanly separated:
    - `app_routing.rs` — routing edits: `connect_route` (every new
      connection, through `routing_graph::would_create_cycle`, the one
      loop check) and deleting a Bus that still receives audio (the
-     Reroute / Break / Cancel dialog, `routing_graph::reroute_around`).
+     Reroute / Break / Cancel dialog, `routing_graph::reroute_around`)
+     or a Group that holds tracks (Ungroup and reroute tracks / Delete
+     group and tracks / Cancel).
+   - `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
+     Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
+     menu), and the track drop (`drop_tracks`): each worked out by
+     `track_hierarchy`'s and `routing_graph::membership_routes`' pure
+     functions first, then applied whole as one undo step.
    - `app_transport.rs` — the main song transport: play/stop, the
      audio-callback watchdog, song/loop-length helpers.
    - `app_midi_sync.rs` — external MIDI clock sync (the BPM field's
@@ -350,7 +360,9 @@ Two patterns repeat throughout the codebase; reach for them first before
 inventing a third way to shape new state.
 
 - **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
-  `Sample`, `Recording`, `Automation`) — not five separate track types.
+  `Sample`, `Recording`, `Automation`, `Group`) — not six separate track
+  types. A `Group` is a Bus with membership: Bus behaviour reaches it
+  through `TrackKind::is_bus_like`, never a copy.
   Each kind turns specific pieces on or off (an Automation track has no
   volume knob or mute/solo, a Bus has no instrument, ...) inside shared
   rendering/drag/reorder code, rather than duplicating that code per
@@ -789,11 +801,13 @@ tracks go out as one `audio::TrackGraph`, so a routing edit reaches the
 audio thread whole: routes are staged on each `TrackHandle` and
 published by `AudioEngine::commit_routes` or a track-list edit),
 `track_hierarchy.rs` (the track hierarchy from `Track::parent_id`
-alone: depth/children/subtree, `check_invariants`, `repair`, and the
-subtree-aware block drag; `TrackKind::accepts_child` is the kind
+alone: depth/children/subtree, `check_invariants`, `repair`, the
+subtree-aware block drag, and in `track_hierarchy/edits.rs` the drop
+slot under the pointer and the drop/group/ungroup edits worked out
+before anything changes; `TrackKind::accepts_child` is the kind
 rule), `track_selection.rs` (the multi-selection by id),
-`routing_graph.rs` (the routing loop check and the reroute a deleted
-Bus leaves behind),
+`routing_graph.rs` (the routing loop check, the reroute a deleted
+Bus leaves behind, and the routes a Group membership change leads to),
 `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives
 every foreign-content load path now uses — see "Established
 conventions" below), `live_events.rs` (the MIDI/GUI-to-audio event
