@@ -388,6 +388,13 @@ pub(crate) fn fold_member_count<T: LayoutNode>(nodes: &[T], id: u64) -> usize {
         .count()
 }
 
+/// Whether Ctrl+0 (plan 2.5) changes anything: some Group is folded or
+/// some row is drawn other than Standard.
+pub(crate) fn differs_from_all_standard<T: LayoutNode>(nodes: &[T]) -> bool {
+    nodes.iter().any(|n| n.folded())
+        || (0..nodes.len()).any(|i| effective_state(nodes, i) != HeightState::Standard)
+}
+
 /// Puts a loaded project's height choices right (a hand-edited file),
 /// once its hierarchy is settled: `folded` on anything but a Group is
 /// dropped, and so is a height to return to on a track no folded Group
@@ -975,5 +982,23 @@ pub(crate) mod tests {
         sync_folds(&mut rows);
         assert_eq!(own(&rows, 11), (Standard, None));
         assert_eq!(own(&rows, 12), (Standard, None));
+    }
+
+    #[test]
+    fn only_a_fold_or_a_non_standard_row_differs_from_all_standard() {
+        let mut rows = six();
+        assert!(!differs_from_all_standard(&rows));
+        // A linked track's own state is never drawn.
+        set(&mut rows, 12, Collapsed);
+        assert!(!differs_from_all_standard(&rows));
+        set(&mut rows, 30, Expanded);
+        assert!(differs_from_all_standard(&rows));
+        set(&mut rows, 30, Standard);
+        rows[0].folded = true;
+        assert!(differs_from_all_standard(&rows));
+        // An empty folded Group counts too: Ctrl+0 unfolds it.
+        let mut empty = vec![row(1, TrackKind::Group, None)];
+        empty[0].folded = true;
+        assert!(differs_from_all_standard(&empty));
     }
 }

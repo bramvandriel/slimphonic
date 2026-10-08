@@ -1778,6 +1778,7 @@ impl eframe::App for SlimphonicApp {
         }
         self.handle_rename_shortcut(ctx);
         self.handle_group_shortcuts(ctx);
+        self.handle_reset_heights_shortcut(ctx);
 
         // Computer keyboard as a scale-locked MIDI keyboard
         // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets

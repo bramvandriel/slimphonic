@@ -839,3 +839,77 @@ fn a_linked_automation_track_collapses_and_folds_with_its_parent() {
         (Standard, Standard)
     );
 }
+
+/// One frame with Ctrl/Cmd+0 pressed, a focused text field in it when
+/// `typing` (focused the frame before, as a click would).
+fn press_ctrl_0(app: &mut SlimphonicApp, ctx: &egui::Context, typing: bool) {
+    let mut text = String::new();
+    let mut run = |app: &mut SlimphonicApp, events: Vec<egui::Event>, first: bool| {
+        let input = egui::RawInput {
+            events,
+            modifiers: egui::Modifiers::COMMAND,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            if typing {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let field = ui.text_edit_singleline(&mut text);
+                    if first {
+                        field.request_focus();
+                    }
+                });
+            }
+            app.handle_reset_heights_shortcut(ctx);
+        });
+    };
+    run(app, Vec::new(), true);
+    run(
+        app,
+        vec![egui::Event::Key {
+            key: egui::Key::Num0,
+            physical_key: Some(egui::Key::Num0),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+        false,
+    );
+}
+
+/// Plan 2.5: Ctrl+0 unfolds every Group and puts every track at
+/// Standard, one undo step; nothing (no undo step) when that is already
+/// so, and nothing while typing.
+#[test]
+fn ctrl_0_resets_every_height_and_unfolds_as_one_undo_step() {
+    use HeightState::*;
+    let (mut app, ids) = app_with(5);
+    let g = group(&mut app, &[ids[1], ids[2]]);
+    set_state(&mut app, ids[1], Expanded);
+    assert!(app.toggle_group_fold(g));
+    set_state(&mut app, ids[0], Collapsed);
+    set_state(&mut app, ids[3], Expanded);
+    set_state(&mut app, g, Expanded);
+    app.app_undo_stack.clear();
+    let ctx = egui::Context::default();
+    let before = drawn(&mut app);
+
+    press_ctrl_0(&mut app, &ctx, true);
+    assert!(app.app_undo_stack.is_empty(), "ignored while typing");
+    assert!(track(&app, g).folded);
+
+    press_ctrl_0(&mut app, &ctx, false);
+    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert!(app.tracks.iter().all(|t| !t.folded));
+    assert!(app.tracks.iter().all(|t| t.height_before_fold.is_none()));
+    assert_eq!(drawn(&mut app), vec![Standard; 6]);
+    // Already all Standard: nothing, no undo step.
+    press_ctrl_0(&mut app, &ctx, false);
+    assert_eq!(app.app_undo_stack.len(), 1);
+    app.undo();
+    assert!(track(&app, g).folded);
+    assert_eq!(drawn(&mut app), before);
+    assert_eq!(
+        track(&app, ids[1]).height_before_fold.map(|h| h.state),
+        Some(Expanded)
+    );
+}
