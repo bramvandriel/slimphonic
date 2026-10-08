@@ -665,7 +665,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   far distance travel, signed distance to the outline) and its mics
   (`mics.rs`: one or two, each mode heard by its nearness to the mic).
   The app links it too, so the Luthier panel's canvas draws the same
-  geometry and ids the plugin computes with.
+  geometry and ids the plugin computes with. Also here: the Harp body
+  template (Shape 4, `bridge.rs`/`body`), the mechanics layer's own mic
+  send, the damper's pad relief, strings 2-3 stored as offsets from the
+  main row, phantom partials and the tension-modulation glide (the
+  string engine); the residual FIR is a partitioned FFT convolution
+  (`residual.rs`, on `crates/fft`).
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
   own voice architecture.
 - `rt_handoff` — wait-free handoff to the audio thread with no
@@ -1326,6 +1331,17 @@ Letters are chronological. **Done** (`plans/done/`):
   elasto-plastic bow's bristle corner), MPE (phase 7), a symmetric pair's
   width on the other Shapes (near mono today: each mode is heard at one
   antinode; a multipole radiation model is the proposed next step).
+  Since 2026-10-08 (review campaign, `plans/20261007.LuthierReview.md`):
+  fixed the radiation shelf (radiativity on the strings' directs), a real
+  hammer speed, the damper (soft landing, push kept off the board), the
+  note-off/steal bugs (a plain note-off answers one note-on, a note steals
+  at most one voice), NOTE_END (one CLAP note-end per note), T60 following
+  pitch, locking unisons, the Harp Shape, phantom partials and the tension
+  glide; CPU work (body retune and early-outs, a partitioned-FFT residual
+  FIR; opt-level 3 and a running guard sum measured and declined) and a
+  halved test run (120 s to 61 s). Still open: Old Upright unison nulls,
+  the Eco finger, piano levels under the knee, the Init hammer compass
+  above MIDI 72, and a user-adjustable glide.
 
 - **20260927. JACK and recording robustness** — steps 1, 2 and the
   fallback's S1+S2 built. An audit
