@@ -381,6 +381,14 @@ struct StringSlot {
     /// static push and the board must not hear (`strike_relief`): a
     /// hammer's, 0 for every other exciter.
     relief: f64,
+    /// The same for each pad's push (the primary and secondary
+    /// polarisation): the share of its force the bridge takes as a static
+    /// reaction and the board must not hear.
+    damper_relief: [f64; 2],
+    /// What the pads took off `StepOut::strike_relief` at the last step
+    /// (summed), handed on to `relief_p`/`relief_q` when the voice ends,
+    /// as the pads' static load is to the bias.
+    damper_now: f64,
     /// `NoteSpec::heard` less 1: the share of this string's ringing force
     /// added to what the board hears.
     heard_lean: f64,
@@ -433,6 +441,8 @@ impl StringSlot {
             slot_fade: 0,
             exciter_force: 0.0,
             relief: 0.0,
+            damper_relief: [0.0; 2],
+            damper_now: 0.0,
             heard_lean: 0.0,
             ring_dc: [DcBlock::default(); 2],
             active: false,
@@ -518,7 +528,7 @@ pub struct StepOut {
     pub sympathetic_force: f64,
     /// The part of [`StepOut::force`] that is the hammers' static push
     /// through the short end of their strings (N, `strike_relief`): the
-    /// board feels the strings without it.
+    /// board feels the strings without it. Includes the dampers' pushes.
     pub strike_relief: f64,
     /// What the board hears on top of [`StepOut::board_force`] (N): each
     /// string's ringing force at the bridge times its note's
@@ -604,6 +614,9 @@ pub struct Engine {
     dc_x1: f64,
     dc_y1: f64,
     dc_r: f64,
+    /// Retired voices' pad relief, let go like the bias (`bias_p`).
+    relief_p: f64,
+    relief_q: f64,
     /// Note-on order (voice ages); only `reset` restarts it.
     note_counter: u64,
     /// Seeds the per-note RNGs; restarts on `reset` and `reseed` (a
@@ -678,6 +691,8 @@ impl Engine {
             dc_x1: 0.0,
             dc_y1: 0.0,
             dc_r: (-2.0 * std::f64::consts::PI * DC_BLOCK_HZ / config.sample_rate).exp(),
+            relief_p: 0.0,
+            relief_q: 0.0,
             note_counter: 0,
             seed_counter: 0,
             guard_phase: 0,
@@ -1068,6 +1083,19 @@ impl Engine {
                 .filter(|_| slot.model == StringModel::Waveguide)
                 .map(|d| Damper::new(&d.params));
             slot.damper = [pad, pad.filter(|_| has_secondary)];
+            // Like the hammer's: the pad's push on the string reaches the
+            // bridge as a static reaction, a board knock at every
+            // key-off; the string's own damping is untouched.
+            slot.damper_now = 0.0;
+            let pad_relief = strike_relief(slot.wave.second_position());
+            slot.damper_relief = [
+                pad.map_or(0.0, |_| pad_relief),
+                if has_secondary && pad.is_some() {
+                    pad_relief * HORIZONTAL_RADIATION
+                } else {
+                    0.0
+                },
+            ];
             slot.exciter_work = [0.0; 2];
             slot.was_pushing = false;
             slot.exciter_force = 0.0;
@@ -1311,6 +1339,9 @@ impl Engine {
                             add(dq, 2.0 * slot.secondary.impedance() * slot.ring_dc[1].x1);
                         }
                     }
+                    self.relief_p += slot.damper_now;
+                    self.relief_q += slot.damper_now;
+                    slot.damper_now = 0.0;
                     slot.secondary_fade = 0;
                     slot.retire_exciter(&mut self.stats.bow);
                     slot.active = false;
@@ -1358,6 +1389,8 @@ impl Engine {
             if slot.has_secondary {
                 add(dq, 2.0 * slot.secondary.impedance() * slot.ring_dc[1].x1);
             }
+            self.relief_p += slot.damper_now;
+            self.relief_q += slot.damper_now;
         }
         self.kill_voice(voice);
     }
@@ -1664,6 +1697,8 @@ impl Engine {
         self.dc_y1 = 0.0;
         self.bias_p = [0.0; 2];
         self.bias_q = [0.0; 2];
+        self.relief_p = 0.0;
+        self.relief_q = 0.0;
         self.onsets = 0;
     }
 
@@ -1732,11 +1767,15 @@ impl Engine {
                     slot.secondary.apply_force(s * f);
                 }
             }
+            slot.damper_now = 0.0;
             // The dampers, at their own junction: independent of the exciter
             // within the sample (the waves between them take >= 1 sample).
             // The pad presses down: the string feels -f.
             if let (Some(damper), Some(q)) = (&mut slot.damper[0], slot.wave.second_port()) {
                 let f = damper.step(&q, k);
+                let c = -slot.damper_relief[0] * f;
+                relief += c;
+                slot.damper_now += c;
                 if f != 0.0 {
                     guard.add_work(-k * f * (q.v_free - q.zeta_v * f));
                     slot.wave.apply_second_force(-f);
@@ -1752,6 +1791,9 @@ impl Engine {
             }
             if let (Some(damper), Some(q)) = (&mut slot.damper[1], slot.secondary.second_port()) {
                 let f = damper.step(&q, k);
+                let c = -slot.damper_relief[1] * f;
+                relief += c;
+                slot.damper_now += c;
                 if f != 0.0 {
                     guard.add_work(-k * f * (q.v_free - q.zeta_v * f));
                     slot.secondary.apply_second_force(-f);
@@ -1804,8 +1846,19 @@ impl Engine {
             self.bias_p[i] *= self.bias_a;
             self.bias_q[i] = self.bias_a * self.bias_q[i] + (1.0 - self.bias_a) * self.bias_p[i];
         }
+        // The retired pads' load is static like the bias: the units fed
+        // without the static force must not see its relief either.
+        let retired_relief = self.relief_q;
+        relief += retired_relief;
+        self.relief_p *= self.bias_a;
+        self.relief_q = self.bias_a * self.relief_q + (1.0 - self.bias_a) * self.relief_p;
         let (u, force) = ports.solve([a_v, a_h], [b_v, b_h]);
-        if !(u[0].is_finite() && u[1].is_finite() && force[0].is_finite() && force[1].is_finite()) {
+        if !(u[0].is_finite()
+            && u[1].is_finite()
+            && force[0].is_finite()
+            && force[1].is_finite()
+            && relief.is_finite())
+        {
             // Per-instance guard (plan 5): a non-finite value would reach
             // every voice through the shared node.
             self.reset_network();
@@ -1915,7 +1968,7 @@ impl Engine {
                 + sym_velocity,
             force: force[0],
             horizontal_force: force[1],
-            static_force,
+            static_force: static_force - retired_relief,
             sympathetic_force: sym_force,
             strike_relief: relief,
             heard_lean: heard,

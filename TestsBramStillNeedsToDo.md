@@ -607,8 +607,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   Cello's bow noise is a little less bright than before (centroid 0.64).
 - [ ] B1, the damper is a faint touch: Init patch with the Hammer and the
   Finger, release a held note at Release 0, 0.5 and 1: the key-off knock
-  is barely there at every Release (it used to grow with the knob), close
-  and far. Release 1 should still stop the note a touch more firmly. Also
-  the Concert Grand and Old Upright at a few velocities: no late damper
-  (the note now stops about 80 ms after the key-off at the default
-  Release, a real damper bites sooner than that; say if it feels slow).
+  is barely there at every Release (it used to grow with the knob), and
+  from a mic outside the case (Distance far) it is inaudible. Inside the
+  case it is a faint felt touch under the note. The note stops within
+  about 0.1 s of the key-off; say if the damper feels late or too dead.
+- [ ] B1, Concert Grand and Old Upright, a few velocities, and a bowed
+  Cello held a long time: no damper tick while holding, no click when a
+  released note dies away.

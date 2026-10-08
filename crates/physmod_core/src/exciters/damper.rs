@@ -14,7 +14,8 @@ use super::{Collision, ContactPort};
 pub struct DamperParams {
     /// The pad's mass (kg), 2..10 g.
     pub mass: f64,
-    /// The lever's cruise speed when pressed (m/s); the pad touches down slower (`APPROACH_FLOOR`).
+    /// The lever's speed as the pad touches down (m/s); before that
+    /// the gap is crossed faster (`APPROACH_CRUISE`).
     pub speed: f64,
     /// Felt stiffness: the contact's force per metre of compression at
     /// 1 mm (N/m), felt 1e3 .. metal 1e5.
@@ -37,10 +38,12 @@ const HOLD_STIFFNESS: f64 = 400.0;
 /// The felt's power law (compressed felt stiffens roughly quadratically).
 const FELT_ALPHA: f64 = 2.0;
 
-/// The lever eases into the string: its speed follows a quarter sine of
-/// the distance left (over the whole travel), never under this share of
-/// the cruise speed, so the pad touches down at a fraction of it.
-const APPROACH_FLOOR: f64 = 0.15;
+/// The lever crosses the clear gap fast (the string may swing a few mm
+/// under the lifted pad, so the gap stays), then slows to the landing
+/// speed by a raised cosine over the last `APPROACH_SPAN` before the pad
+/// touches: the bite is soon, the touch soft.
+const APPROACH_CRUISE: f64 = 0.3;
+const APPROACH_SPAN: f64 = 0.002;
 
 impl DamperParams {
     fn contact_stiffness(&self) -> f64 {
@@ -102,10 +105,9 @@ impl Damper {
     /// downward.
     pub fn step(&mut self, port: &ContactPort, k: f64) -> f64 {
         let left = self.goal - self.anchor;
-        let ease = (left.abs() / (LIFT_GAP + PRESS_DEPTH)).min(1.0);
-        let speed = self.p.speed
-            * (APPROACH_FLOOR
-                + (1.0 - APPROACH_FLOOR) * (std::f64::consts::FRAC_PI_2 * ease).sin());
+        let t = ((left.abs() - PRESS_DEPTH) / APPROACH_SPAN).clamp(0.0, 1.0);
+        let blend = 0.5 * (1.0 - (std::f64::consts::PI * t).cos());
+        let speed = self.p.speed + (APPROACH_CRUISE - self.p.speed) * blend;
         let step = left.clamp(-speed * k, speed * k);
         self.anchor += step;
         let anchor_velocity = step / k;

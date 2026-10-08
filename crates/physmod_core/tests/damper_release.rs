@@ -132,14 +132,10 @@ fn diag_damper_release() {
     }
 }
 
-/// Before the landing was capped (inside mic, Init, A3 v100, off at 1 s):
-/// the time to fall 20 dB, per exciter and Release 0 / 0.5 / 1.
-const OLD_T20_S: [(usize, [f64; 3]); 2] = [(2, [0.15, 0.17, 0.18]), (1, [0.16, 0.19, 0.20])];
-
 #[test]
 fn the_damper_lands_softly_and_still_stops_the_note() {
-    for (exciter, old) in OLD_T20_S {
-        for (release, old_t20) in [0.0, 0.5, 1.0].into_iter().zip(old) {
+    for exciter in [2usize, 1] {
+        for release in [0.0, 0.5, 1.0] {
             for (zone, travel) in [ZONES[0], ZONES[2]] {
                 let m = measure(exciter, release, travel);
                 let what = format!("exciter {exciter} Release {release} {zone}");
@@ -150,54 +146,77 @@ fn the_damper_lands_softly_and_still_stops_the_note() {
                     "{what}: peak {:+.1} dB re the attack",
                     m.peak_db
                 );
-                // The landing alone (a note struck at v1): it was +5 dB
-                // at Release 1 with the full-strength pad.
-                assert!(m.thump_db <= -24.0, "{what}: thump {:+.1} dB", m.thump_db);
-                // 20 % + one 5 ms step of the measurement.
-                assert!(
-                    (m.t20_s - old_t20).abs() <= 0.2 * old_t20 + 0.005,
-                    "{what}: stops in {:.3} s, was {old_t20}",
-                    m.t20_s
-                );
+                // The landing alone (a note struck at v1) is under the
+                // note, even outside the case (it was +5 dB at Release 1
+                // when the pad's push drove the board).
+                assert!(m.thump_db <= -35.0, "{what}: thump {:+.1} dB", m.thump_db);
             }
         }
     }
 }
 
-/// The A3 fundamental's level (dB re its level at the key-off) every
-/// 25 ms after the key-off, on the string's bridge force.
+/// The string is what stops the note, and the pad's relief (a board-only
+/// subtraction) never touches it: it bites within 40 ms of the key-off
+/// and the fundamental is 20 dB down within the span the old pad took
+/// across Releases (55-130 ms).
 #[test]
-#[ignore]
-fn diag_damper_fundamental() {
+fn the_damper_bites_soon_and_stops_the_string() {
+    for release in [0.0, 0.5, 1.0] {
+        let (bite, t20) = string_stop(release);
+        assert!(bite <= 0.040, "Release {release}: bites after {bite:.3} s");
+        assert!(
+            (0.05..=0.14).contains(&t20),
+            "Release {release}: 20 dB down after {t20:.3} s"
+        );
+    }
+}
+
+/// The string alone (its bridge force, A3 v100) after a key-off at 0.5 s:
+/// seconds until the pad first touches it (the force departs from the
+/// same note left ringing), and until the fundamental is 20 dB down.
+pub fn string_stop(release: f64) -> (f64, f64) {
     use physmod_core::analysis::band_envelope_db;
     use physmod_core::engine::Engine;
+    let mut inst = Instrument::new();
+    inst.set_param_now(params::RELEASE, release);
+    let (spec, _) = inst.note_spec(57, V100);
+    let mut e = Engine::new(Instrument::engine_config(FS));
+    let voice = e.note_on(&spec).unwrap();
+    let off = (0.5 * FS) as usize;
+    let mut held = Engine::new(Instrument::engine_config(FS));
+    held.note_on(&spec).unwrap();
+    let mut bite = f64::NAN;
+    let x: Vec<f32> = (0..(1.5 * FS) as usize)
+        .map(|i| {
+            if i == off {
+                e.note_off(voice);
+                e.press_damper(voice);
+            }
+            let (step, ringing) = (e.step(), held.step());
+            if i >= off && bite.is_nan() && step.force != ringing.force {
+                bite = (i - off) as f64 / FS;
+            }
+            step.force as f32
+        })
+        .collect();
+    let env = band_envelope_db(&x, FS, 220.0, 0.02, 0.005);
+    let base = env.iter().find(|p| p.0 >= 0.5).map_or(0.0, |p| p.1);
+    let t20 = env
+        .iter()
+        .find(|p| p.0 >= 0.5 && p.1 <= base - 20.0)
+        .map_or(f64::NAN, |p| p.0 - 0.5);
+    (bite, t20)
+}
+
+#[test]
+#[ignore]
+fn diag_damper_bite() {
     for release in [0.0, 0.5, 1.0] {
-        let mut inst = Instrument::new();
-        inst.set_param_now(params::RELEASE, release);
-        let (spec, _) = inst.note_spec(57, V100);
-        let mut e = Engine::new(Instrument::engine_config(FS));
-        let voice = e.note_on(&spec).unwrap();
-        let off = (0.5 * FS) as usize;
-        let x: Vec<f32> = (0..(1.5 * FS) as usize)
-            .map(|i| {
-                if i == off {
-                    e.note_off(voice);
-                    e.press_damper(voice);
-                }
-                e.step().force as f32
-            })
-            .collect();
-        let env = band_envelope_db(&x, FS, 220.0, 0.02, 0.005);
-        let at = |t: f64| {
-            env.iter()
-                .find(|(tt, _)| *tt >= t)
-                .map(|p| p.1)
-                .unwrap_or(f64::NAN)
-        };
-        let base = at(0.5);
-        let cells: Vec<String> = (0..12)
-            .map(|i| format!("{:.0}", at(0.5 + 0.025 * i as f64) - base))
-            .collect();
-        println!("Release {release}: {}", cells.join(" "));
+        let (bite, t20) = string_stop(release);
+        println!(
+            "Release {release}: bites {:.1} ms after the key-off, fundamental 20 dB down at {:.0} ms",
+            1e3 * bite,
+            1e3 * t20
+        );
     }
 }

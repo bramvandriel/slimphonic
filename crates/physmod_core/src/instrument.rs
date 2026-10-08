@@ -459,7 +459,7 @@ pub fn macro_share(id: u32, dynamics: f64, key_follow: f64) -> Option<f64> {
 /// Release 1), so Release sets how firmly the pad holds, not how it lands.
 const DAMPER_SOFT_MASS_KG: f64 = 0.002;
 const DAMPER_MAX_MASS_KG: f64 = 0.010;
-const DAMPER_LANDING_SPEED: f64 = 0.06;
+const DAMPER_LANDING_SPEED: f64 = 0.02;
 const DAMPER_RELEASE_SPAN: f64 = 20.0;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100

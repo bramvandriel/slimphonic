@@ -345,7 +345,7 @@ fn test_20_the_damper() {
     let damped = string_force(&[], V100, true, 2.0);
     let (t_open, t_damped) = (
         t60_between(&open, 0.55, 1.9),
-        t60_between(&damped, 0.6, 0.68),
+        t60_between(&damped, 0.53, 0.6),
     );
     println!(
         "string T60 after note-off: ringing {t_open:.2} s, damped {t_damped:.3} s ({:.0}x)",
