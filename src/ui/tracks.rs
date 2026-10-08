@@ -27,8 +27,7 @@ use crate::{
     AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
     InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
     SlimphonicApp, Track, HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP,
-    INPUT_KNOB_SIZE, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, ROW_GAP,
-    ROW_HEIGHT, RULER_HEIGHT,
+    INPUT_KNOB_SIZE, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
 use row::RowCtx;
@@ -1104,8 +1103,8 @@ fn group_menu_entries(
 /// WaveformLodAndInlineAutomation.md` Part B).
 #[derive(Clone, Copy)]
 /// Purely `egui::Rect`-driven -- every method reads only `clip_rect`
-/// (plus `trim_start`/`window_length`), never a fixed constant like
-/// `ROW_HEIGHT`, so this maps just as correctly onto a tall rect (the
+/// (plus `trim_start`/`window_length`), never a fixed row height, so
+/// this maps just as correctly onto a tall rect (the
 /// piano roll's own clip-bound automation lane, `piano_roll.rs`) as it
 /// does onto a Tracks-pane row -- confirmed by `lane_map_scales_to_a_
 /// much_taller_rect_than_a_tracks_pane_row` below rather than assumed.
@@ -2207,6 +2206,8 @@ impl SlimphonicApp {
     /// frame, if any; the caller sends that after the window exists. A
     /// piano roll's focus is handled by `MidiClip::focus_until` instead.
     pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) -> Option<egui::ViewportId> {
+        self.ensure_track_layout();
+        let config = self.track_layout_config;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         let mut focus_viewport: Option<egui::ViewportId> = None;
@@ -2413,9 +2414,9 @@ impl SlimphonicApp {
                     .id_salt("tracks_scroll")
                     .show(ui, |ui| {
                         let visuals = ui.visuals().clone();
-                        // Explicit, tight, and identical to the Mixer's own
-                        // — see `ROW_GAP`'s own doc comment.
-                        ui.spacing_mut().item_spacing.y = ROW_GAP;
+                        // The rows' own spacing, identical to the Mixer's, so
+                        // the ruler and the add row sit where they always have.
+                        ui.spacing_mut().item_spacing.y = config.track_spacing;
 
                         // Ruler: reserves the same knob/name/mute width as the
                         // rows below so its timeline starts at the same x.
@@ -2483,36 +2484,71 @@ impl SlimphonicApp {
                             track_rename: &mut self.track_rename,
                             track_rename_group: &mut self.track_rename_group,
                             group_menus: &group_menus,
+                            row_height: config.standard_height,
                             actions: &mut actions,
                         };
+                        // Every row's place comes from the one layout pass the
+                        // Mixer reads too (`track_layout`), stacked from just
+                        // below the ruler; only rows on screen are drawn.
+                        let rows_origin = ui.cursor().min;
+                        let rows_width = ui.available_width();
+                        let on_screen = ui.clip_rect();
+                        // Every drawn-state row, on screen or not: the drop
+                        // indicator finds its slots among them.
                         let mut row_rects: Vec<(u64, egui::Rect)> =
                             Vec::with_capacity(self.tracks.len());
                         for (i, track) in self.tracks.iter_mut().enumerate() {
-                            row::draw_row_background(ui, i, track, &mut row);
-                            let mut lane_rect_for_row = None;
-                            let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
-                                row::draw_row_header(ui, i, track, &mut row);
-                                lane_rect_for_row =
-                                    Some(row::draw_track_lane(ui, i, track, &mut row));
+                            let Some(layout) = self.track_layout.row(i).copied() else {
+                                continue;
+                            };
+                            if !layout.visible() {
+                                continue;
+                            }
+                            let rect = layout.rect(rows_origin, rows_width);
+                            row_rects.push((track.id, rect));
+                            // A row being renamed stays drawn, so its text
+                            // field keeps the focus while scrolled away.
+                            if !on_screen.intersects(rect) && !row.track_rename.is(&track.id) {
+                                continue;
+                            }
+                            row.row_height = rect.height();
+                            let builder = egui::UiBuilder::new()
+                                .id_salt(("track_row", track.id))
+                                .max_rect(rect);
+                            ui.allocate_new_ui(builder, |ui| {
+                                let click = layout.click_rect(rows_origin, rows_width);
+                                row::draw_row_background(ui, i, track, rect, click, &mut row);
+                                let mut lane_rect_for_row = None;
+                                let row_rect = row_frame(ui, rect.height(), |ui| {
+                                    row::draw_row_header(ui, i, track, &mut row);
+                                    lane_rect_for_row =
+                                        Some(row::draw_track_lane(ui, i, track, &mut row));
+                                });
+                                let lane_rect = lane_rect_for_row.unwrap_or(row_rect);
+                                #[cfg(test)]
+                                layout_probe.rows.push((row_rect, lane_rect));
+                                row::draw_row_drop_targets(
+                                    ui, i, track.kind, row_rect, lane_rect, &mut row,
+                                );
                             });
-                            let lane_rect = lane_rect_for_row.unwrap_or(row_rect);
-                            #[cfg(test)]
-                            layout_probe.rows.push((row_rect, lane_rect));
-                            row::draw_row_drop_targets(
-                                ui, i, track.kind, row_rect, lane_rect, &mut row,
-                            );
-                            row_rects.push((track.id, row_rect));
                         }
+                        // What follows the rows starts where the stack ends,
+                        // however many of them were drawn.
+                        let rows_end = rows_origin.y + self.track_layout.content_height();
+                        ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
                         // After the loop, which holds the tracks mutably;
                         // the gutter has nothing else in it to cover.
-                        for (track, (_, row_rect)) in self.tracks.iter().zip(&row_rects) {
-                            indent::draw_indent_bars(
-                                ui,
-                                &self.tracks,
-                                track.id,
-                                &self.selection,
-                                *row_rect,
-                            );
+                        for (id, row_rect) in &row_rects {
+                            if on_screen.intersects(*row_rect) {
+                                indent::draw_indent_bars(
+                                    ui,
+                                    &self.tracks,
+                                    *id,
+                                    &self.selection,
+                                    *row_rect,
+                                    &config,
+                                );
+                            }
                         }
                         reorder::draw_track_drop_indicator(
                             ui,
@@ -2521,13 +2557,14 @@ impl SlimphonicApp {
                             self.dragging.as_ref(),
                             &row_rects,
                             (pointer_pos, pointer_released),
+                            &config,
                             &mut actions,
                         );
 
                         // The "add track" slot sits right after the last track: no
                         // border, no lane, just the button aligned with a real row's
                         // name column.
-                        let add_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+                        let add_rect = row_frame(ui, config.standard_height, |ui| {
                             ui.allocate_exact_size(
                                 egui::vec2(HEADER_GUTTER_WIDTH, KNOB_SIZE),
                                 egui::Sense::hover(),
@@ -3137,6 +3174,8 @@ mod midi_instance_drag_tests {
 mod mute_solo_vertical_centering_tests {
     use super::*;
 
+    const ROW_HEIGHT: f32 = crate::settings::TrackLayoutConfig::DEFAULT.standard_height;
+
     /// The Mute/Solo block used to sit in `ui.scope`, which paints
     /// top-anchored in the full row height; this checks it ends up
     /// centered in a 38px row.
@@ -3396,8 +3435,8 @@ mod automation_lane_tests {
         assert_eq!(map().window(), (2.0, 10.0));
     }
 
-    /// `map()` above uses a 40px-tall rect, matching a Tracks-pane row
-    /// (`ROW_HEIGHT` = 38.0). The piano roll's own clip-bound automation
+    /// `map()` above uses a 40px-tall rect, matching a Standard Tracks-pane
+    /// row (38 px). The piano roll's own clip-bound automation
     /// lane (`piano_roll.rs`) hands this same map a much taller rect
     /// (`AUTOMATION_LANE_HEIGHT` = 200.0) -- confirming the round-trips
     /// still hold there, not just at row height, is the concrete proof
@@ -3821,7 +3860,10 @@ mod central_panel_smoke_tests {
         app.create_midi_instance(synth, midi_id, 0.0);
         app.add_empty_instrument_track();
         let samples = app.add_track(InstrumentKind::Sample);
-        let path = temp_wav("central_panel_smoke", 44100, 44100);
+        // One file per call: tests run in parallel and each deletes its own.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = temp_wav(&format!("central_panel_smoke_{n}"), 44100, 44100);
         app.create_sample_instance(samples, &path, 1.0);
         let recording = app.add_track(InstrumentKind::Recording);
         app.create_sample_instance(recording, &path, 2.0);
@@ -3910,6 +3952,128 @@ mod central_panel_smoke_tests {
         assert!(
             app.selected_clip_instance().is_some(),
             "the click selected a placement"
+        );
+    }
+
+    /// Both panes' rows for every track, from one frame drawing both:
+    /// the Tracks pane's probe, and the Mixer's `(track id, rect)`s.
+    fn both_panes(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+    ) -> (TracksLayoutProbe, Vec<(u64, egui::Rect)>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        // Twice: the first frame of a fresh context has no layout memory yet.
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.draw_mixer(ctx);
+                app.draw_central_panel(ctx);
+            });
+        }
+        let mixer = ctx
+            .data(|d| {
+                d.get_temp::<Vec<(u64, egui::Rect)>>(egui::Id::new(crate::ui::mixer::ROWS_PROBE_ID))
+            })
+            .expect("the Mixer was drawn");
+        (TracksLayoutProbe::last(ctx), mixer)
+    }
+
+    /// With every track at Standard, rows sit at today's fixed pitch
+    /// (38 px rows, 1.5 px apart, the first just below the ruler), and
+    /// each track's Mixer strip has exactly its Tracks-pane row's y range.
+    #[test]
+    fn tracks_and_mixer_rows_line_up_at_the_standard_pitch() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let (probe, mixer) = both_panes(&mut app, &ctx);
+        assert_eq!(probe.rows.len(), app.tracks.len());
+        assert_eq!(mixer.len(), app.tracks.len());
+        let first = probe.rows[0].0.top();
+        assert_eq!(
+            first,
+            probe.ruler.bottom() + 1.5,
+            "the first row below the ruler"
+        );
+        for (i, ((row, lane), (id, strip))) in probe.rows.iter().zip(&mixer).enumerate() {
+            assert_eq!(*id, app.tracks[i].id);
+            assert_eq!(row.top(), first + i as f32 * (38.0 + 1.5), "row {i}'s top");
+            assert_eq!(row.height(), 38.0, "row {i}'s height");
+            assert_eq!(lane.y_range(), row.y_range(), "row {i}'s lane");
+            assert_eq!(strip.y_range(), row.y_range(), "row {i}'s Mixer strip");
+        }
+        let last = probe.rows.last().unwrap().0;
+        assert_eq!(
+            probe.add_slot.top(),
+            last.bottom() + 1.5,
+            "the add row follows"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// With mixed heights (an Expanded track, a Hidden one), each track's
+    /// Tracks-pane row and Mixer strip both sit exactly on its row from the
+    /// layout pass, and a Hidden track is drawn in neither pane.
+    #[test]
+    fn mixed_heights_keep_both_panes_on_the_layouts_rows() {
+        use crate::track_layout::HeightState;
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        app.tracks[0].height.state = HeightState::Expanded;
+        app.tracks[2].height.state = HeightState::Hidden;
+        app.refresh_track_layout();
+        let (probe, mixer) = both_panes(&mut app, &ctx);
+        let shown: Vec<usize> = (0..app.tracks.len()).filter(|&i| i != 2).collect();
+        assert_eq!(probe.rows.len(), shown.len());
+        assert_eq!(mixer.len(), shown.len());
+        let first = probe.rows[0].0;
+        assert_eq!(first.height(), 2.0 * 38.0, "Expanded: twice Standard");
+        for (k, &i) in shown.iter().enumerate() {
+            let expected = app
+                .track_layout
+                .row(i)
+                .unwrap()
+                .rect(first.min, first.width());
+            assert_eq!(probe.rows[k].0, expected, "track {i}'s row");
+            assert_eq!(mixer[k].0, app.tracks[i].id);
+            assert_eq!(
+                mixer[k].1.y_range(),
+                expected.y_range(),
+                "track {i}'s strip"
+            );
+        }
+        assert_eq!(
+            probe.add_slot.top(),
+            first.top() + app.track_layout.content_height(),
+            "the add row follows the stack"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Only rows on screen are drawn; the stack keeps its full height, so
+    /// the add row and the scroll range are where they would be with every
+    /// row drawn.
+    #[test]
+    fn only_rows_on_screen_are_drawn() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        for _ in 0..40 {
+            app.add_empty_instrument_track();
+        }
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        assert!(
+            probe.rows.len() < 20,
+            "{} of 40 rows drawn in a 700 px window",
+            probe.rows.len()
+        );
+        let first = probe.rows[0].0;
+        assert_eq!(first.top(), probe.ruler.bottom() + 1.5);
+        assert_eq!(app.track_layout.content_height(), 40.0 * (38.0 + 1.5));
+        assert_eq!(
+            probe.add_slot.top(),
+            first.top() + app.track_layout.content_height()
         );
     }
 
@@ -5065,8 +5229,9 @@ mod central_panel_smoke_tests {
         let shapes = flat_shapes(&output.shapes);
         let visuals = theme::daw_visuals();
         let group_color = track_color(&app.tracks[0]);
-        let lit = bar_fill(&visuals, BarRole::ParentSelected, group_color);
-        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT);
+        let tint = app.track_layout_config.group_tint_strength;
+        let lit = bar_fill(&visuals, BarRole::ParentSelected, group_color, tint);
+        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT, tint);
         // Filled rects inside row `i`'s gutter, left to right.
         let gutter_rects = |i: usize| {
             let row = probe.rows[i].0;
@@ -5129,6 +5294,7 @@ mod central_panel_smoke_tests {
                 |_| false,
                 egui::Rect::ZERO,
                 HEADER_GUTTER_WIDTH,
+                app.track_layout_config.indent_bar_width,
             )
             .len()
         };
@@ -5578,6 +5744,9 @@ mod voice_info_readout_tests {
 #[cfg(test)]
 mod tracks_drop_zone_tests {
     use super::*;
+
+    const ROW_HEIGHT: f32 = crate::settings::TrackLayoutConfig::DEFAULT.standard_height;
+    const ROW_GAP: f32 = crate::settings::TrackLayoutConfig::DEFAULT.track_spacing;
 
     const SPLIT: f32 = 200.0;
 

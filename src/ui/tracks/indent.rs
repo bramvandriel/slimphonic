@@ -10,8 +10,9 @@
 //! lines up with them.
 
 use super::*;
+use crate::settings::TrackLayoutConfig;
 use crate::track_hierarchy::{self, HierarchyNode};
-use crate::{INDENT_BAR_GAP, INDENT_BAR_WIDTH, INDENT_TINT_STRENGTH};
+use crate::INDENT_BAR_GAP;
 
 /// How a bar is coloured.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,18 +35,19 @@ pub(crate) struct IndentBar {
 }
 
 /// The bars' horizontal spans for `depth` levels, as offsets from the
-/// row's left edge: `INDENT_BAR_WIDTH` wide, `INDENT_BAR_GAP` apart. When
+/// row's left edge: `bar_width` wide (the config's `indent_bar_width`),
+/// `INDENT_BAR_GAP` apart. When
 /// they would overrun `gutter`, bar and gap shrink together to fill it
 /// exactly; below 1 px a bar keeps 1 px with no gap and any level past
 /// the gutter is left out (never reached with today's two levels).
-pub(crate) fn bar_spans(depth: usize, gutter: f32) -> Vec<egui::Rangef> {
+pub(crate) fn bar_spans(depth: usize, gutter: f32, bar_width: f32) -> Vec<egui::Rangef> {
     if depth == 0 || gutter <= 0.0 {
         return Vec::new();
     }
     let n = depth as f32;
-    let natural = n * INDENT_BAR_WIDTH + (n - 1.0) * INDENT_BAR_GAP;
+    let natural = n * bar_width + (n - 1.0) * INDENT_BAR_GAP;
     let scale = (gutter / natural).min(1.0);
-    let (mut width, mut gap) = (INDENT_BAR_WIDTH * scale, INDENT_BAR_GAP * scale);
+    let (mut width, mut gap) = (bar_width * scale, INDENT_BAR_GAP * scale);
     if width < 1.0 {
         width = 1.0;
         gap = 0.0;
@@ -61,8 +63,10 @@ pub(crate) fn bar_spans(depth: usize, gutter: f32) -> Vec<egui::Rangef> {
 
 /// Where `depth`'s bars end, from the row's left edge: the x an insertion
 /// line for a track landing at that depth starts at (0 at the top level).
-pub(crate) fn indent_extent(depth: usize, gutter: f32) -> f32 {
-    bar_spans(depth, gutter).last().map_or(0.0, |span| span.max)
+pub(crate) fn indent_extent(depth: usize, gutter: f32, bar_width: f32) -> f32 {
+    bar_spans(depth, gutter, bar_width)
+        .last()
+        .map_or(0.0, |span| span.max)
 }
 
 /// `id`'s bars in `row`, outermost first, each lit when `selected` says
@@ -73,11 +77,12 @@ pub(crate) fn indent_bars<T: HierarchyNode>(
     selected: impl Fn(u64) -> bool,
     row: egui::Rect,
     gutter: f32,
+    bar_width: f32,
 ) -> Vec<IndentBar> {
     // Nearest first, so reversed: level 1 is the outermost ancestor.
     let mut parents = track_hierarchy::ancestors(nodes, id);
     parents.reverse();
-    bar_spans(parents.len(), gutter)
+    bar_spans(parents.len(), gutter, bar_width)
         .into_iter()
         .zip(parents)
         .enumerate()
@@ -104,16 +109,17 @@ pub(crate) fn plain_bar_fill(visuals: &egui::Visuals) -> egui::Color32 {
 }
 
 /// A bar's fill: plain, or the parent's own track colour dimmed over the
-/// plain fill.
+/// plain fill by `tint` (the config's `group_tint_strength`).
 pub(crate) fn bar_fill(
     visuals: &egui::Visuals,
     role: BarRole,
     parent_color: egui::Color32,
+    tint: f32,
 ) -> egui::Color32 {
     let plain = plain_bar_fill(visuals);
     match role {
         BarRole::Plain => plain,
-        BarRole::ParentSelected => blend_color(plain, parent_color, INDENT_TINT_STRENGTH),
+        BarRole::ParentSelected => blend_color(plain, parent_color, tint),
     }
 }
 
@@ -124,6 +130,7 @@ pub(super) fn draw_indent_bars(
     track_id: u64,
     selection: &crate::Selection,
     row: egui::Rect,
+    config: &TrackLayoutConfig,
 ) {
     let bars = indent_bars(
         tracks,
@@ -131,6 +138,7 @@ pub(super) fn draw_indent_bars(
         |id| selection.contains(id),
         row,
         HEADER_GUTTER_WIDTH,
+        config.indent_bar_width,
     );
     for bar in bars {
         let parent_color = tracks
@@ -140,7 +148,12 @@ pub(super) fn draw_indent_bars(
         ui.painter().rect_filled(
             bar.rect,
             0.0,
-            bar_fill(ui.visuals(), bar.role, parent_color),
+            bar_fill(
+                ui.visuals(),
+                bar.role,
+                parent_color,
+                config.group_tint_strength,
+            ),
         );
     }
 }
@@ -153,8 +166,10 @@ mod tests {
 
     const ROW: egui::Rect = egui::Rect {
         min: egui::pos2(10.0, 100.0),
-        max: egui::pos2(900.0, 100.0 + ROW_HEIGHT),
+        max: egui::pos2(900.0, 100.0 + TrackLayoutConfig::DEFAULT.standard_height),
     };
+    const INDENT_BAR_WIDTH: f32 = TrackLayoutConfig::DEFAULT.indent_bar_width;
+    const TINT: f32 = TrackLayoutConfig::DEFAULT.group_tint_strength;
 
     fn under(id: u64, parent: u64, kind: TrackKind) -> Node {
         Node {
@@ -189,6 +204,7 @@ mod tests {
             |t| selected.contains(&t),
             ROW,
             HEADER_GUTTER_WIDTH,
+            INDENT_BAR_WIDTH,
         )
     }
 
@@ -259,7 +275,7 @@ mod tests {
         let fits =
             |d: usize| d as f32 * INDENT_BAR_WIDTH + (d - 1) as f32 * INDENT_BAR_GAP <= gutter;
         let deep = (1..64).find(|&d| !fits(d)).unwrap();
-        let spans = bar_spans(deep, gutter);
+        let spans = bar_spans(deep, gutter, INDENT_BAR_WIDTH);
         assert_eq!(spans.len(), deep, "shrunk, every level still drawn");
         assert!(
             (spans.last().unwrap().max - gutter).abs() < 1e-3,
@@ -267,17 +283,20 @@ mod tests {
         );
         assert!(spans[0].span() < INDENT_BAR_WIDTH);
         // Far past it: 1 px bars, the deepest levels left out.
-        let spans = bar_spans(100, gutter);
+        let spans = bar_spans(100, gutter, INDENT_BAR_WIDTH);
         assert!(spans.iter().all(|s| (s.span() - 1.0).abs() < 1e-6));
         assert!(spans.last().unwrap().max <= gutter);
     }
 
     #[test]
     fn the_extent_is_the_last_bars_right_edge() {
-        assert_eq!(indent_extent(0, HEADER_GUTTER_WIDTH), 0.0);
-        assert_eq!(indent_extent(1, HEADER_GUTTER_WIDTH), INDENT_BAR_WIDTH);
+        assert_eq!(indent_extent(0, HEADER_GUTTER_WIDTH, INDENT_BAR_WIDTH), 0.0);
         assert_eq!(
-            indent_extent(2, HEADER_GUTTER_WIDTH),
+            indent_extent(1, HEADER_GUTTER_WIDTH, INDENT_BAR_WIDTH),
+            INDENT_BAR_WIDTH
+        );
+        assert_eq!(
+            indent_extent(2, HEADER_GUTTER_WIDTH, INDENT_BAR_WIDTH),
             2.0 * INDENT_BAR_WIDTH + INDENT_BAR_GAP
         );
     }
@@ -285,10 +304,10 @@ mod tests {
     #[test]
     fn a_selected_parents_bar_is_its_colour_dimmed_and_the_plain_bar_darker_than_the_row() {
         let visuals = theme::daw_visuals();
-        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::RED);
+        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::RED, TINT);
         let panel = visuals.panel_fill;
         assert!(plain.r() < panel.r() && plain.g() < panel.g() && plain.b() < panel.b());
-        let lit = bar_fill(&visuals, BarRole::ParentSelected, egui::Color32::RED);
+        let lit = bar_fill(&visuals, BarRole::ParentSelected, egui::Color32::RED, TINT);
         assert!(lit.r() > plain.r() && lit.r() < 255, "red, dimmed");
         assert!(
             lit.g() <= plain.g() && lit.b() <= plain.b(),

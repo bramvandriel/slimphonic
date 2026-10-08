@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::{
     metering, name_color, parameters, row_frame, theme, DragPayload, MasterChartMode, RouteEdge,
-    RouteTarget, SlimphonicApp, KNOB_SIZE, ROW_GAP, ROW_HEIGHT, RULER_HEIGHT,
+    RouteTarget, SlimphonicApp, KNOB_SIZE, RULER_HEIGHT,
 };
 
 use super::tracks::{selected_row_tint, track_color};
@@ -15,6 +15,10 @@ use crate::track_selection::ClickMods;
 /// Where the last frame drew each track's routing endpoint, for tests.
 #[cfg(test)]
 const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
+/// Where the last frame drew each track's strip row, `(track id, rect)`,
+/// for the row-alignment tests.
+#[cfg(test)]
+pub(crate) const ROWS_PROBE_ID: &str = "mixer_rows_probe";
 use super::widgets::{vu_knob_ui, KnobSize};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
@@ -365,6 +369,8 @@ struct MixerFrame {
 
 impl SlimphonicApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
+        self.ensure_track_layout();
+        let config = self.track_layout_config;
         // Whether any VU meter still has something to animate; once dark
         // and stopped, stop requesting continuous repaints.
         let any_vu_signal = self.playing;
@@ -479,9 +485,9 @@ impl SlimphonicApp {
                             .max_height(ui.available_height())
                             .vertical_scroll_offset(self.tracks_scroll_y)
                             .show(ui, |ui| {
-                                // Explicit, tight, and identical to the Tracks
-                                // pane's own — see `ROW_GAP`'s own doc comment.
-                                ui.spacing_mut().item_spacing.y = ROW_GAP;
+                                // The Tracks pane's own row spacing, so the
+                                // ruler's stand-in ends where its ruler does.
+                                ui.spacing_mut().item_spacing.y = config.track_spacing;
 
                                 // The same `row_frame` call as the ruler, so row 0
                                 // lines up exactly with the track list.
@@ -492,19 +498,53 @@ impl SlimphonicApp {
                                     );
                                 });
 
+                                // Each strip at its track's row from the layout
+                                // pass the Tracks pane draws from. Every strip
+                                // is drawn, on screen or not: a rope to an
+                                // off-screen track still needs its endpoint.
+                                let rows_origin = ui.cursor().min;
+                                let rows_width = ui.available_width();
+                                #[cfg(test)]
+                                let mut rows_probe: Vec<(
+                                    u64,
+                                    egui::Rect,
+                                )> = Vec::new();
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
+                                    let Some(layout) = self.track_layout.row(i).copied() else {
+                                        continue;
+                                    };
+                                    if !layout.visible() {
+                                        continue;
+                                    }
+                                    let rect = layout.rect(rows_origin, rows_width);
                                     let already_selected =
                                         frame.selected_source_id == Some(track.id);
                                     let in_selection = self.selection.contains(track.id);
-                                    draw_mixer_row(
-                                        ui,
-                                        i,
-                                        track,
-                                        (already_selected, in_selection),
-                                        &mut self.dragging,
-                                        &mut frame,
-                                    );
+                                    let builder = egui::UiBuilder::new()
+                                        .id_salt(("mixer_row", track.id))
+                                        .max_rect(rect);
+                                    let _row_rect = ui
+                                        .allocate_new_ui(builder, |ui| {
+                                            draw_mixer_row(
+                                                ui,
+                                                i,
+                                                track,
+                                                rect,
+                                                (already_selected, in_selection),
+                                                &mut self.dragging,
+                                                &mut frame,
+                                            )
+                                        })
+                                        .inner;
+                                    #[cfg(test)]
+                                    rows_probe.push((track.id, _row_rect));
                                 }
+                                let rows_end = rows_origin.y + self.track_layout.content_height();
+                                ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
+                                #[cfg(test)]
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(egui::Id::new(ROWS_PROBE_ID), rows_probe)
+                                });
                             });
                     });
             });
@@ -637,7 +677,7 @@ impl SlimphonicApp {
         let mut master_pan_rect = egui::Rect::NOTHING;
         let mut master_vol_rect = egui::Rect::NOTHING;
         let mut master_endpoint_rect = egui::Rect::NOTHING;
-        let master_row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+        let master_row_rect = row_frame(ui, self.track_layout_config.standard_height, |ui| {
             master_pan_rect = vu_knob_ui(
                 ui,
                 egui::Id::new("master_pan"),
@@ -868,30 +908,27 @@ impl SlimphonicApp {
 /// automation ring), the routing endpoint, the row as a click target and
 /// a cable drop target, and the endpoint's Route/Sidechain menu. An
 /// Automation track gets an empty row, so the rows stay aligned with the
-/// Tracks pane.
+/// Tracks pane. `rect` is the track's row from the layout pass; returns
+/// the drawn row's rect.
 fn draw_mixer_row(
     ui: &mut egui::Ui,
     i: usize,
     track: &mut crate::Track,
+    rect: egui::Rect,
     (already_selected, in_selection): (bool, bool),
     dragging: &mut Option<DragPayload>,
     frame: &mut MixerFrame,
-) {
+) -> egui::Rect {
     // Every selected track's strip carries the Tracks pane's selection
     // tint, so the two panes read as one row.
     if in_selection {
-        let bg_rect = egui::Rect::from_min_size(
-            ui.cursor().min,
-            egui::vec2(ui.available_width(), ROW_HEIGHT),
-        );
         ui.painter()
-            .rect_filled(bg_rect, 0.0, selected_row_tint(ui, track));
+            .rect_filled(rect, 0.0, selected_row_tint(ui, track));
     }
     // An Automation track has no strip, but still an
     // empty row so later rows stay aligned.
     if track.kind == crate::TrackKind::Automation {
-        row_frame(ui, ROW_HEIGHT, |_ui| {});
-        return;
+        return row_frame(ui, rect.height(), |_ui| {});
     }
     let is_selected_sender = already_selected && !track.route_targets.is_empty();
     // A receiving endpoint reflects only the selected
@@ -936,7 +973,7 @@ fn draw_mixer_row(
     // menu.
     let mut endpoint_rect = egui::Rect::NOTHING;
     let mut endpoint_clicked = false;
-    let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {
+    let row_rect = row_frame(ui, rect.height(), |ui| {
         strip_param_knob(
             ui,
             egui::Id::new(("mixer_pan", i)),
@@ -1049,6 +1086,7 @@ fn draw_mixer_row(
             });
         }
     }
+    row_rect
 }
 
 /// The Master strip's meter state, kept across frames.

@@ -57,6 +57,168 @@ struct SettingsFile {
     /// no UI yet (set by hand, later by a loopback measurement).
     #[serde(default)]
     input_record_offsets_us: std::collections::BTreeMap<String, i64>,
+    /// The track layout's sizes; written out with the defaults when
+    /// missing, so they can be edited by hand (no UI).
+    #[serde(default)]
+    track_layout: Option<TrackLayoutConfig>,
+}
+
+/// The Tracks pane's and Mixer's row sizes (plan
+/// `20261007-GroupingUngrouping` 2.2), in logical pixels so they scale
+/// with the display. Both panes read them through `track_layout::compute`
+/// only. A key missing from the file takes its default; an out-of-range
+/// value is clamped on load, with a warning (`sanitized`).
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TrackLayoutConfig {
+    /// A Collapsed track's line.
+    pub(crate) collapsed_height: f32,
+    /// A Standard row: the height every track had before height states.
+    pub(crate) standard_height: f32,
+    /// An Expanded track's height as a multiple of Standard, unless the
+    /// track sets its own, and the range any multiple is held to.
+    pub(crate) expanded_multiple: f32,
+    pub(crate) expanded_multiple_min: f32,
+    pub(crate) expanded_multiple_max: f32,
+    /// The gap between two rows.
+    pub(crate) track_spacing: f32,
+    /// One indentation bar's width (`ui/tracks/indent.rs`).
+    pub(crate) indent_bar_width: f32,
+    /// The least height a Collapsed track's click target has, centred on
+    /// its line.
+    pub(crate) collapsed_click_height: f32,
+    /// How much of a selected parent's colour its descendants'
+    /// indentation bars take over their dark fill: its dimmed accent.
+    pub(crate) group_tint_strength: f32,
+    /// Below this row height a clip draws as a plain coloured bar, without
+    /// its waveform, notes or automation curve.
+    pub(crate) clip_content_min_height: f32,
+}
+
+impl TrackLayoutConfig {
+    /// Today's sizes: rows 38 px high, 1.5 px apart.
+    pub(crate) const DEFAULT: Self = Self {
+        collapsed_height: 2.0,
+        standard_height: 38.0,
+        expanded_multiple: 2.0,
+        expanded_multiple_min: 1.0,
+        expanded_multiple_max: 4.0,
+        track_spacing: 1.5,
+        indent_bar_width: 6.0,
+        collapsed_click_height: 8.0,
+        group_tint_strength: 0.6,
+        clip_content_min_height: 38.0,
+    };
+
+    /// An Expanded track's multiple: its own, or the default, held to
+    /// the range.
+    pub(crate) fn expanded_multiple_or_default(&self, own: Option<f32>) -> f32 {
+        own.filter(|m| m.is_finite())
+            .unwrap_or(self.expanded_multiple)
+            .clamp(self.expanded_multiple_min, self.expanded_multiple_max)
+    }
+
+    /// Every value held to a range the panes can draw (no zero or
+    /// negative height, a click target no smaller than the line, ...);
+    /// each value moved is reported in `warnings`.
+    pub(crate) fn sanitized(self, warnings: &mut crate::load_safety::LoadWarnings) -> Self {
+        let d = Self::DEFAULT;
+        let mut clamp = |name: &str, value: f32, min: f32, max: f32, default: f32| -> f32 {
+            let fixed = if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                default.clamp(min, max)
+            };
+            if fixed != value {
+                warnings.push(format!(
+                    "track_layout.{name} {value} is outside {min}..={max}; using {fixed}"
+                ));
+            }
+            fixed
+        };
+        let standard_height = clamp(
+            "standard_height",
+            self.standard_height,
+            30.0,
+            200.0,
+            d.standard_height,
+        );
+        let collapsed_height = clamp(
+            "collapsed_height",
+            self.collapsed_height,
+            1.0,
+            12.0,
+            d.collapsed_height,
+        );
+        let expanded_multiple_min = clamp(
+            "expanded_multiple_min",
+            self.expanded_multiple_min,
+            1.0,
+            8.0,
+            d.expanded_multiple_min,
+        );
+        let expanded_multiple_max = clamp(
+            "expanded_multiple_max",
+            self.expanded_multiple_max,
+            expanded_multiple_min,
+            8.0,
+            d.expanded_multiple_max,
+        );
+        Self {
+            collapsed_height,
+            standard_height,
+            expanded_multiple: clamp(
+                "expanded_multiple",
+                self.expanded_multiple,
+                expanded_multiple_min,
+                expanded_multiple_max,
+                d.expanded_multiple,
+            ),
+            expanded_multiple_min,
+            expanded_multiple_max,
+            track_spacing: clamp(
+                "track_spacing",
+                self.track_spacing,
+                0.0,
+                8.0,
+                d.track_spacing,
+            ),
+            indent_bar_width: clamp(
+                "indent_bar_width",
+                self.indent_bar_width,
+                1.0,
+                16.0,
+                d.indent_bar_width,
+            ),
+            collapsed_click_height: clamp(
+                "collapsed_click_height",
+                self.collapsed_click_height,
+                collapsed_height,
+                standard_height,
+                d.collapsed_click_height,
+            ),
+            group_tint_strength: clamp(
+                "group_tint_strength",
+                self.group_tint_strength,
+                0.0,
+                1.0,
+                d.group_tint_strength,
+            ),
+            clip_content_min_height: clamp(
+                "clip_content_min_height",
+                self.clip_content_min_height,
+                0.0,
+                1000.0,
+                d.clip_content_min_height,
+            ),
+        }
+    }
+}
+
+impl Default for TrackLayoutConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Cap on the "Recent" list.
@@ -171,6 +333,31 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
     let tmp_path = dir.join(format!("settings.json.{unique}.tmp"));
     std::fs::write(&tmp_path, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp_path, dir.join("settings.json")).map_err(|e| e.to_string())
+}
+
+/// The track layout's sizes, clamped (`TrackLayoutConfig::sanitized`, its
+/// complaints in `warnings`). A file without them gets the defaults
+/// written in, so there is something to edit.
+pub(crate) fn load_track_layout(
+    warnings: &mut crate::load_safety::LoadWarnings,
+) -> TrackLayoutConfig {
+    let file = read_settings_file();
+    match file.track_layout {
+        Some(config) => config.sanitized(warnings),
+        None => {
+            if let Err(e) = save_track_layout(&TrackLayoutConfig::DEFAULT) {
+                warnings.push(format!("couldn't write the track layout defaults: {e}"));
+            }
+            TrackLayoutConfig::DEFAULT
+        }
+    }
+}
+
+/// Saves the track layout's sizes, leaving other settings untouched.
+pub(crate) fn save_track_layout(config: &TrackLayoutConfig) -> Result<(), String> {
+    let mut file = read_settings_file();
+    file.track_layout = Some(*config);
+    write_settings_file(&file)
 }
 
 pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
@@ -498,6 +685,76 @@ mod tests {
             assert_eq!(load_midi_sync(), sync, "other settings don't clobber it");
             assert_eq!(load_last_midi_port(), Some("Keyboard".to_string()));
         });
+    }
+
+    #[test]
+    fn the_track_layout_round_trips_and_defaults_are_written_when_missing() {
+        with_temp_config_home(|| {
+            let mut warnings = crate::load_safety::LoadWarnings::default();
+            assert_eq!(load_track_layout(&mut warnings), TrackLayoutConfig::DEFAULT);
+            assert!(warnings.into_status_message("x").is_none());
+            assert_eq!(
+                read_settings_file().track_layout,
+                Some(TrackLayoutConfig::DEFAULT),
+                "the defaults went into the file"
+            );
+            let custom = TrackLayoutConfig {
+                standard_height: 44.0,
+                track_spacing: 2.0,
+                expanded_multiple: 3.0,
+                ..TrackLayoutConfig::DEFAULT
+            };
+            save_track_layout(&custom).unwrap();
+            save_last_midi_port("Some port").unwrap();
+            let mut warnings = crate::load_safety::LoadWarnings::default();
+            assert_eq!(load_track_layout(&mut warnings), custom);
+            assert!(warnings.into_status_message("x").is_none());
+        });
+    }
+
+    #[test]
+    fn a_bad_track_layout_value_is_clamped_with_a_warning() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{"track_layout": {"standard_height": 0, "collapsed_height": -3,
+                    "collapsed_click_height": 500, "expanded_multiple": 9}}"#,
+            )
+            .unwrap();
+            let mut warnings = crate::load_safety::LoadWarnings::default();
+            let config = load_track_layout(&mut warnings);
+            assert_eq!(config.standard_height, 30.0);
+            assert_eq!(config.collapsed_height, 1.0);
+            assert_eq!(config.collapsed_click_height, 30.0, "no taller than a row");
+            assert_eq!(config.expanded_multiple, 4.0);
+            // Keys left out keep their defaults, silently.
+            assert_eq!(
+                config.track_spacing,
+                TrackLayoutConfig::DEFAULT.track_spacing
+            );
+            let message = warnings.into_status_message("Settings").unwrap();
+            for key in [
+                "standard_height",
+                "collapsed_height",
+                "collapsed_click_height",
+                "expanded_multiple",
+            ] {
+                assert!(message.contains(key), "{message}");
+            }
+            assert!(!message.contains("track_spacing"), "{message}");
+        });
+    }
+
+    #[test]
+    fn the_default_track_layout_needs_no_clamping() {
+        let mut warnings = crate::load_safety::LoadWarnings::default();
+        assert_eq!(
+            TrackLayoutConfig::DEFAULT.sanitized(&mut warnings),
+            TrackLayoutConfig::DEFAULT
+        );
+        assert!(warnings.into_status_message("x").is_none());
     }
 
     #[test]

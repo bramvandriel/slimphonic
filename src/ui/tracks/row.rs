@@ -153,27 +153,28 @@ pub(super) struct RowCtx<'a> {
     pub track_rename: &'a mut InlineRename<u64>,
     pub track_rename_group: &'a mut Vec<u64>,
     pub group_menus: &'a crate::app_grouping::GroupMenus,
+    /// The row being drawn's height, from the layout pass.
+    pub row_height: f32,
     pub actions: &'a mut TracksPaneActions,
 }
 
 /// The row's selection click target (registered before its content so
 /// real widgets still win hit-testing) and its tint: selected, or pulsing
-/// with the tempo while armed.
+/// with the tempo while armed. `bg_rect` is the row's rect from the layout
+/// pass, `click_rect` its click target (taller than a Collapsed line).
 pub(super) fn draw_row_background(
     ui: &mut egui::Ui,
     i: usize,
     track: &Track,
+    bg_rect: egui::Rect,
+    click_rect: egui::Rect,
     row: &mut RowCtx<'_>,
 ) {
     // The full row is always a click target for selecting the
     // track, registered before the row's content so the real
     // widgets still win hit-testing; this catches the gaps.
-    let bg_rect = egui::Rect::from_min_size(
-        ui.cursor().min,
-        egui::vec2(ui.available_width(), ROW_HEIGHT),
-    );
     let bg_response = ui.interact(
-        bg_rect,
+        click_rect,
         ui.id().with(("track_row_bg", i)),
         egui::Sense::click_and_drag(),
     );
@@ -783,7 +784,7 @@ pub(super) fn draw_track_lane(
 ) -> egui::Rect {
     if track.kind.is_bus_like() {
         // A Bus or Group has no lane: a plain clickable placeholder.
-        let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+        let lane_size = egui::vec2(ui.available_width(), row.row_height);
         let (lane_rect, lane_response) =
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
         ui.painter()
@@ -798,9 +799,9 @@ pub(super) fn draw_track_lane(
         return lane_rect;
     }
 
-    // The full `ROW_HEIGHT`: a filled rectangle a few px
+    // The row's full height: a filled rectangle a few px
     // short leaves a visible seam between rows.
-    let lane_size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+    let lane_size = egui::vec2(ui.available_width(), row.row_height);
     let (lane_rect, lane_response) =
         ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
     let ids = LaneIds::new(&lane_response);

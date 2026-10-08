@@ -66,6 +66,7 @@ mod taper;
 mod theme;
 mod thread_pool;
 mod track_hierarchy;
+mod track_layout;
 mod track_selection;
 mod ui;
 mod vst3_host;
@@ -86,11 +87,6 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 /// model.
 const DIRTY_CHECK_INTERVAL_SECS: f64 = 0.25;
 
-/// Shared row height for the Tracks and Mixer rows, so they stay aligned.
-const ROW_HEIGHT: f32 = 38.0;
-/// Row gap shared by the Tracks pane and the Mixer so their rows stay
-/// aligned.
-const ROW_GAP: f32 = 1.5;
 pub(crate) const KNOB_SIZE: f32 = 28.0;
 
 /// Fixed so every lane starts at the same x and the ruler can reserve it.
@@ -108,14 +104,11 @@ const INPUT_KNOB_COL_WIDTH: f32 = INPUT_KNOB_SIZE.px();
 /// input knobs' column it spans 44 px, so the knobs' right edge, the
 /// names and the lanes keep their x.
 const HEADER_GUTTER_WIDTH: f32 = 44.0 - INPUT_KNOB_COL_WIDTH;
-/// One indentation bar's width: a track at depth `d` draws `d` of them
-/// side by side in `HEADER_GUTTER_WIDTH` (plan 1.9, `ui/tracks/indent.rs`),
-/// `INDENT_BAR_GAP` apart so neighbouring levels read as separate bars.
-const INDENT_BAR_WIDTH: f32 = 6.0;
+/// The gap between two indentation bars: a track at depth `d` draws `d`
+/// bars side by side in `HEADER_GUTTER_WIDTH` (plan 1.9,
+/// `ui/tracks/indent.rs`), each `TrackLayoutConfig::indent_bar_width`
+/// wide, this far apart so neighbouring levels read as separate bars.
 const INDENT_BAR_GAP: f32 = 2.0;
-/// How much of a selected parent's colour its descendants' bars for its
-/// level take, over the bar's own dark fill: its dimmed accent.
-const INDENT_TINT_STRENGTH: f32 = 0.6;
 /// Ruler height; the mixer reserves the same space above its rows.
 const RULER_HEIGHT: f32 = 20.0;
 /// One text size everywhere; headings differ by weight only. `pub(crate)`
@@ -681,6 +674,26 @@ impl TrackKind {
         }
     }
 
+    /// Whether a track of this kind may be drawn at `state` (plan 2.1):
+    /// every kind takes every state except that an Automation track
+    /// never expands. A Linked Automation Track's height also follows its
+    /// parent's, which `track_layout::effective_state` derives.
+    pub(crate) fn allows_height(self, state: track_layout::HeightState) -> bool {
+        !(self == TrackKind::Automation && state == track_layout::HeightState::Expanded)
+    }
+
+    /// `state`, or Standard when this kind can't take it.
+    pub(crate) fn clamp_height(
+        self,
+        state: track_layout::HeightState,
+    ) -> track_layout::HeightState {
+        if self.allows_height(state) {
+            state
+        } else {
+            track_layout::HeightState::Standard
+        }
+    }
+
     /// Whether every child of this kind is a Linked Automation Track,
     /// bound to automating this track's own parameters only.
     pub(crate) fn links_children(self) -> bool {
@@ -736,10 +749,13 @@ struct Track {
     /// Automation tracks only: `Some(parent)` for a Linked Automation
     /// Track, permanently attached to its parent and automating only its
     /// parameters (`track_hierarchy::link_allows`).
-    // TODO(grouping step 2): a linked track's height follows its parent's
-    // and is never set on its own (plan 1.8 last bullet, 2.5 last
-    // bullet); there is no height state yet.
     linked_to: Option<u64>,
+    /// How tall the track is drawn (`track_layout`). A Linked Automation
+    /// Track's own is never drawn: it follows its parent's
+    /// (`track_layout::effective_state`).
+    height: track_layout::TrackHeight,
+    /// Groups only: folded, every descendant drawn Collapsed.
+    folded: bool,
     name: String,
     /// The user's "Change color" pick; `None` = derived from the name
     /// (`ui::tracks::track_color`).
@@ -870,6 +886,8 @@ impl Track {
             id,
             parent_id: None,
             linked_to: None,
+            height: track_layout::TrackHeight::STANDARD,
+            folded: false,
             name: name.to_string(),
             color_override: None,
             muted: false,
@@ -1253,6 +1271,11 @@ struct SlimphonicApp {
 
     /// Shared scroll offset of the track list and the mixer.
     tracks_scroll_y: f32,
+    /// The track rows' sizes, read from the settings at startup.
+    track_layout_config: settings::TrackLayoutConfig,
+    /// Where every track's row sits this frame: the one layout pass both
+    /// the Tracks pane and the Mixer draw from (`refresh_track_layout`).
+    track_layout: track_layout::TrackLayout,
     /// Where editor windows open and were moved to, this session only.
     window_placements: ui::window_placement::WindowPlacements,
     /// Horizontal zoom/pan of the lanes and ruler.
@@ -1313,6 +1336,13 @@ impl SlimphonicApp {
         // the user's settings.
         #[cfg(not(test))]
         midi.auto_connect(preferred_midi_port.as_deref());
+        // Tests keep the default sizes, whatever the user's settings say.
+        let mut settings_warnings = load_safety::LoadWarnings::default();
+        let track_layout_config = if cfg!(test) {
+            settings::TrackLayoutConfig::DEFAULT
+        } else {
+            settings::load_track_layout(&mut settings_warnings)
+        };
         Self {
             last_touched_parameter: None,
             param_poll_cursor: 0,
@@ -1388,7 +1418,7 @@ impl SlimphonicApp {
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),
-            status_message: None,
+            status_message: settings_warnings.into_status_message("Settings file"),
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             rt_warnings: Default::default(),
@@ -1425,6 +1455,8 @@ impl SlimphonicApp {
             sample_library_rename: Default::default(),
             main_window_was_focused: true,
             tracks_scroll_y: 0.0,
+            track_layout_config,
+            track_layout: Default::default(),
             window_placements: Default::default(),
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
@@ -1465,6 +1497,21 @@ impl SlimphonicApp {
             } else {
                 settings::load_midi_sync()
             }),
+        }
+    }
+
+    /// Lays out every track's row (`track_layout::compute`): once per
+    /// frame, before any pane draws.
+    fn refresh_track_layout(&mut self) {
+        self.track_layout = track_layout::compute(&self.tracks, &self.track_layout_config);
+    }
+
+    /// Refreshes the layout if the track list changed since it was
+    /// computed: a pane drawn after a mid-frame edit, or one drawn on its
+    /// own (tests), never draws a row at another track's place.
+    fn ensure_track_layout(&mut self) {
+        if !self.track_layout.matches(&self.tracks) {
+            self.refresh_track_layout();
         }
     }
 
@@ -1871,6 +1918,7 @@ impl eframe::App for SlimphonicApp {
             ui::draw_drag_ghost(ctx, pointer_pos, text);
         }
 
+        self.refresh_track_layout();
         self.draw_top_bar(ctx);
         self.draw_file_browser(ctx);
         self.draw_mixer(ctx);

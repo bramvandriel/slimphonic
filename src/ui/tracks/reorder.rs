@@ -43,18 +43,20 @@ pub(crate) enum SlotMark {
     Line { y: f32, depth: usize },
 }
 
+/// `gap` is the spacing between rows: a line sits in its middle.
 pub(crate) fn slot_mark<T: HierarchyNode>(
     nodes: &[T],
     rows: &[(u64, egui::Rect)],
     slot: DropSlot,
+    gap: f32,
 ) -> Option<SlotMark> {
     let rect_of = |id: u64| rows.iter().find(|(t, _)| *t == id).map(|(_, r)| *r);
     match slot {
         DropSlot::Into(group) => rect_of(group).map(SlotMark::Header),
         DropSlot::At { parent, before } => {
             let y = match before {
-                Some(b) => rect_of(b)?.top() - ROW_GAP / 2.0,
-                None => rows.last()?.1.bottom() + ROW_GAP / 2.0,
+                Some(b) => rect_of(b)?.top() - gap / 2.0,
+                None => rows.last()?.1.bottom() + gap / 2.0,
             };
             let depth = parent.map_or(0, |p| track_hierarchy::depth(nodes, p) + 1);
             Some(SlotMark::Line { y, depth })
@@ -64,14 +66,15 @@ pub(crate) fn slot_mark<T: HierarchyNode>(
 
 /// Where an insertion line for `depth` starts, in a row whose left edge
 /// is `row_left`: at the right edge of that depth's indentation bars.
-pub(crate) fn line_left(row_left: f32, depth: usize) -> f32 {
-    row_left + super::indent::indent_extent(depth, HEADER_GUTTER_WIDTH)
+pub(crate) fn line_left(row_left: f32, depth: usize, bar_width: f32) -> f32 {
+    row_left + super::indent::indent_extent(depth, HEADER_GUTTER_WIDTH, bar_width)
 }
 
 /// While a track drag is on: marks the slot under the pointer, and on
 /// release records the drop for `apply_tracks_pane_actions`. Plain
 /// arguments, not `&self`: it runs inside the Tracks pane's scroll area,
 /// which holds other fields of the app.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_track_drop_indicator(
     ui: &egui::Ui,
     tracks: &[Track],
@@ -79,6 +82,7 @@ pub(super) fn draw_track_drop_indicator(
     dragging: Option<&DragPayload>,
     rows: &[(u64, egui::Rect)],
     pointer: (Option<egui::Pos2>, bool),
+    config: &crate::settings::TrackLayoutConfig,
     actions: &mut TracksPaneActions,
 ) {
     let Some(&DragPayload::TrackReorder { track_id }) = dragging else {
@@ -105,12 +109,12 @@ pub(super) fn draw_track_drop_indicator(
         theme::palette().drag_drop_highlight
     };
     let stroke = egui::Stroke::new(2.0_f32, color);
-    match slot_mark(tracks, rows, slot) {
+    match slot_mark(tracks, rows, slot, config.track_spacing) {
         Some(SlotMark::Header(rect)) => {
             ui.painter().rect_stroke(rect, 2.0, stroke);
         }
         Some(SlotMark::Line { y, depth }) => {
-            let left = line_left(x_range.min, depth);
+            let left = line_left(x_range.min, depth, config.indent_bar_width);
             ui.painter()
                 .hline(egui::Rangef::new(left, x_range.max), y, stroke);
         }
@@ -124,8 +128,13 @@ pub(super) fn draw_track_drop_indicator(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::TrackLayoutConfig;
     use crate::track_hierarchy::tests::{top, Node};
     use crate::TrackKind;
+
+    const ROW_HEIGHT: f32 = TrackLayoutConfig::DEFAULT.standard_height;
+    const ROW_GAP: f32 = TrackLayoutConfig::DEFAULT.track_spacing;
+    const BAR: f32 = TrackLayoutConfig::DEFAULT.indent_bar_width;
 
     fn rows(ids: &[u64]) -> Vec<(u64, egui::Rect)> {
         ids.iter()
@@ -161,13 +170,13 @@ mod tests {
         let slot = slot_under(&nodes, &[], &rows, y_in(1, 0.5)).unwrap();
         assert_eq!(slot, DropSlot::Into(10));
         assert_eq!(
-            slot_mark(&nodes, &rows, slot),
+            slot_mark(&nodes, &rows, slot, ROW_GAP),
             Some(SlotMark::Header(rows[1].1))
         );
         // The lower half of the member: outside, a top-level line above 2.
         let slot = slot_under(&nodes, &[], &rows, y_in(2, 0.8)).unwrap();
         assert_eq!(
-            slot_mark(&nodes, &rows, slot),
+            slot_mark(&nodes, &rows, slot, ROW_GAP),
             Some(SlotMark::Line {
                 y: rows[3].1.top() - ROW_GAP / 2.0,
                 depth: 0
@@ -176,7 +185,7 @@ mod tests {
         // The Group header's bottom quarter: inside, an indented line.
         let slot = slot_under(&nodes, &[], &rows, y_in(1, 0.9)).unwrap();
         assert!(matches!(
-            slot_mark(&nodes, &rows, slot),
+            slot_mark(&nodes, &rows, slot, ROW_GAP),
             Some(SlotMark::Line { depth: 1, .. })
         ));
         // Below every row: the end, at the top level.
@@ -218,7 +227,7 @@ mod tests {
         let rows = rows(&[10, 11, 12, 13]);
         let bar_right = |id: u64| {
             let row = rows.iter().find(|(t, _)| *t == id).unwrap().1;
-            indent_bars(&nodes, id, |_| false, row, HEADER_GUTTER_WIDTH)
+            indent_bars(&nodes, id, |_| false, row, HEADER_GUTTER_WIDTH, BAR)
                 .last()
                 .map_or(row.left(), |b| b.rect.right())
         };
@@ -246,12 +255,12 @@ mod tests {
             ),
         ];
         for (slot, neighbour) in cases {
-            let Some(SlotMark::Line { depth, .. }) = slot_mark(&nodes, &rows, slot) else {
+            let Some(SlotMark::Line { depth, .. }) = slot_mark(&nodes, &rows, slot, ROW_GAP) else {
                 panic!("{slot:?}: a line");
             };
             assert_eq!(depth, crate::track_hierarchy::depth(&nodes, neighbour));
             assert_eq!(
-                line_left(rows[0].1.left(), depth),
+                line_left(rows[0].1.left(), depth, BAR),
                 bar_right(neighbour),
                 "{slot:?}"
             );

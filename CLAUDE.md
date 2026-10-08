@@ -574,9 +574,12 @@ conversation, not ad hoc descriptions like "the left panel":
   then the timeline lane. Deliberately not called "Sequencer."
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
-  Tracks region's rows (same row-height constant, `ROW_HEIGHT`, shared
-  by both — this is why an Automation track still reserves a same-
-  height empty mixer row rather than being skipped outright). Pan/
+  Tracks region's rows: both panes place every row from the one layout
+  pass, `track_layout::compute` (each track's `HeightState`, sizes from
+  `settings::TrackLayoutConfig`), computed once per frame into
+  `SlimphonicApp::track_layout`; no drawing code works out a row's y
+  itself. This is why an Automation track still reserves a same-height
+  empty mixer row rather than being skipped outright. Pan/
   volume knobs, a routing endpoint for cable-based routing to Master or
   a bus, and (per `plans/D.Automation.md` section 5) a ring around a
   knob currently targeted by an Automation track.
@@ -1057,7 +1060,7 @@ Letters are chronological. **Done** (`plans/done/`):
   only ever names a library `clip_id`, never a track, so the exact same
   `SlimphonicApp` apply methods (`app_automation.rs`) handle an edit from
   either lane. `AutomationLaneMap` is driven purely by whatever `egui::
-  Rect` it's given (never a fixed constant like `ROW_HEIGHT`), confirmed
+  Rect` it's given (never a fixed row height), confirmed
   by `ui/tracks.rs`'s `automation_lane_tests` round-tripping it at a
   much taller rect, not just assumed — which is what let the piano roll
   give its own lane real room: `AUTOMATION_LANE_HEIGHT` (200px) replaces
