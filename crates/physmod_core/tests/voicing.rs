@@ -1840,3 +1840,32 @@ fn diag_piano_register() {
         20.0 * f64::from(worst).log10()
     );
 }
+
+/// A new note on a clock that can't hold even the chord already playing
+/// takes room from at most one voice, never the whole chord (the steal
+/// loop used to run until it was alone).
+#[test]
+fn a_new_note_on_a_slow_clock_does_not_empty_the_chord() {
+    const BUDGET_NS: f64 = 3_000.0;
+    for q in [0.0, 1.0] {
+        let mut inst = preset_instrument("Concert Grand", &[("Quality", q)], 256);
+        inst.set_governor_manual();
+        inst.set_budget_ns_at_48k(BUDGET_NS);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        for &k in &[48u8, 55, 60] {
+            inst.note_on(k, 0.7, 0);
+        }
+        inst.process(&mut l, &mut r);
+        // The clock slows: the chord alone is now over budget.
+        inst.set_load_factor(8.0);
+        inst.note_on(64, 0.7, 0);
+        for _ in 0..8 {
+            inst.process(&mut l, &mut r);
+        }
+        let live = [48u8, 55, 60, 64]
+            .into_iter()
+            .filter(|&k| inst.held_pitch_ratio(k).is_some())
+            .count();
+        assert!(live >= 3, "tier {q}: only {live} of 4 notes left");
+    }
+}

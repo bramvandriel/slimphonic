@@ -2337,9 +2337,17 @@ impl Instrument {
             spec.secondary = false;
             price = self.price_shaped(key, spec.strings, Some(false));
         }
+        // A new note takes the budget's room from at most one voice: when
+        // the clock can't hold even that, it is admitted over budget and
+        // the governor sheds per block (`govern`), instead of this loop
+        // emptying a chord to make room for its last note.
+        let mut budget_steals = 0;
         while self.live_voices().count() >= POLYPHONY
-            || (self.live_voices().count() > 0 && self.budget_used() + price > budget)
+            || (self.live_voices().count() > 0
+                && budget_steals < 1
+                && self.budget_used() + price > budget)
         {
+            budget_steals += 1;
             match self.steal_candidate() {
                 Some(v) => self.engine.fade_voice(v),
                 None => break,
