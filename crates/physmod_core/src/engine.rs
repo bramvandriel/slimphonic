@@ -569,6 +569,8 @@ const NODE_SLEW_S: f64 = 0.05;
 pub struct Engine {
     config: EngineConfig,
     k: f64,
+    /// 1 / (2 k), for the node solves.
+    inv_2k: f64,
     /// The main node's glide: (vertical, horizontal) from and to, and the
     /// samples done of `slew_len` (`slew_done == slew_len`: none running).
     slew_from: [ModalNode; 2],
@@ -661,6 +663,7 @@ impl Engine {
             .collect();
         let mut engine = Self {
             k: 1.0 / f_int,
+            inv_2k: 0.5 * f_int,
             slew_from: [vertical, horizontal],
             slew_to: [vertical, horizontal],
             slew_done: 0,
@@ -1705,6 +1708,7 @@ impl Engine {
     /// One sample of the whole network.
     pub fn step(&mut self) -> StepOut {
         let k = self.k;
+        let inv_2k = self.inv_2k;
         self.onsets = 0;
         let (a_v, b_v) = self.vertical.predict();
         let (a_h, b_h) = self.horizontal.predict();
@@ -1816,7 +1820,7 @@ impl Engine {
                         slot.wave.impedance(),
                         dp,
                         u_prev,
-                        k,
+                        inv_2k,
                     );
                 }
             }
@@ -1826,7 +1830,7 @@ impl Engine {
                     slot.secondary.impedance(),
                     dq,
                     u_prev,
-                    k,
+                    inv_2k,
                 );
             }
         }
@@ -1836,7 +1840,7 @@ impl Engine {
             if sym.active {
                 *seg_in = sym.segment.begin();
                 sym.string.begin();
-                ports.add_wave(seg_in.0, sym.segment.impedance(), VERTICAL, u_prev, k);
+                ports.add_wave(seg_in.0, sym.segment.impedance(), VERTICAL, u_prev, inv_2k);
             }
         }
 
@@ -1866,8 +1870,8 @@ impl Engine {
         }
         self.vertical.commit(force[0]);
         self.horizontal.commit(force[1]);
-        let v_primary = bridge::port_velocity(dp, u, u_prev, k);
-        let v_secondary = bridge::port_velocity(dq, u, u_prev, k);
+        let v_primary = bridge::port_velocity(dp, u, u_prev, inv_2k);
+        let v_secondary = bridge::port_velocity(dq, u, u_prev, inv_2k);
         // A port's force as the board feels it (`StepOut::board_force`).
         let board_p = dp[0] + HORIZONTAL_RADIATION * dp[1];
         let board_q = dq[0] + HORIZONTAL_RADIATION * dq[1];
@@ -1912,7 +1916,7 @@ impl Engine {
         }
 
         let (mut sym_velocity, mut sym_force) = (0.0, 0.0);
-        let v_main = bridge::port_velocity(VERTICAL, u, u_prev, k);
+        let v_main = bridge::port_velocity(VERTICAL, u, u_prev, inv_2k);
         for (sym, seg_in) in self.sympathetic.iter_mut().zip(seg_in) {
             if !sym.active {
                 continue;
@@ -1924,12 +1928,12 @@ impl Engine {
                 sym.string.bridge_incoming(),
                 sym.string.impedance(),
                 node_prev,
-                k,
+                inv_2k,
             );
-            sp.add_wave(seg_in.1, sym.segment.impedance(), node_prev, k);
+            sp.add_wave(seg_in.1, sym.segment.impedance(), node_prev, inv_2k);
             let (un, fn_) = sp.solve(a, b);
             sym.node.commit(fn_);
-            let v_far = (un - node_prev) / (2.0 * k);
+            let v_far = (un - node_prev) * inv_2k;
             sym.string.finish(v_far);
             sym.segment.finish(v_main, v_far);
             sym_velocity += v_far;

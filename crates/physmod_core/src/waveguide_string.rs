@@ -227,6 +227,10 @@ pub struct WaveguideString {
     /// Its design, for the loop's tuning (`node_delay`).
     term: Option<Termination>,
     impedance: f64,
+    /// 1 / (2 R) and 1 / (2 k): the junctions' and the node's divisors,
+    /// worked out once per note.
+    inv_2r: f64,
+    inv_2k: f64,
     k: f64,
     at_bridge: f32,
     nut_out: f32,
@@ -279,6 +283,8 @@ impl WaveguideString {
             termination: None,
             term: None,
             impedance: 1.0,
+            inv_2r: 0.5,
+            inv_2k: 0.5 * f_int,
             k: 1.0 / f_int,
             at_bridge: 0.0,
             nut_out: 0.0,
@@ -344,6 +350,7 @@ impl WaveguideString {
         // The nut node's reflection delays the loop like a filter does:
         // the lines are tuned around it (review R2).
         self.impedance = p.wave_impedance();
+        self.inv_2r = 0.5 / self.impedance;
         self.term = termination.filter(|t| t.mass > 0.0);
         self.node_w1 = self.node_delay(self.w1);
         self.loss = self.loss_design(&p.loss());
@@ -678,10 +685,10 @@ impl WaveguideString {
                 let (a, b) = node.predict();
                 let (_, prev) = node.displacement();
                 let mut ports = ScalarPorts::default();
-                ports.add_wave(arriving as f64, self.impedance, prev, self.k);
+                ports.add_wave(arriving as f64, self.impedance, prev, self.inv_2k);
                 let (u, f) = ports.solve(a, b);
                 node.commit(f);
-                let v = (u - prev) / (2.0 * self.k);
+                let v = (u - prev) * self.inv_2k;
                 (v - arriving as f64) as f32
             }
         };
@@ -708,7 +715,7 @@ impl WaveguideString {
     fn port_at(&self, j: usize) -> ContactPort {
         let junction = &self.junctions[j];
         let w = junction.from_left as f64 + junction.from_right as f64;
-        let zeta_v = 1.0 / (2.0 * self.impedance);
+        let zeta_v = self.inv_2r;
         if self.centred_contact {
             ContactPort {
                 u_free: junction.u_prev + 2.0 * self.k * w,
@@ -776,11 +783,11 @@ impl WaveguideString {
     pub fn finish(&mut self, v_bridge: f64) {
         let n = self.count;
         let g = self.damping;
-        let impedance = self.impedance;
+        let inv_2r = self.inv_2r;
         self.fwd[0].write(g[0] * (v_bridge - self.at_bridge as f64) as f32);
         for j in 0..n {
             let junction = &self.junctions[j];
-            let phi = junction.force / (2.0 * impedance);
+            let phi = junction.force * inv_2r;
             // (continuing toward the nut, continuing toward the bridge)
             let right = junction.from_left as f64 + phi;
             let left = junction.from_right as f64 + phi;
@@ -790,7 +797,7 @@ impl WaveguideString {
         self.back[n].write(g[n] * self.nut_out);
         let (k, centred) = (self.k, self.centred_contact);
         for j in &mut self.junctions[..n] {
-            let v = j.from_left as f64 + j.from_right as f64 + j.force / (2.0 * impedance);
+            let v = j.from_left as f64 + j.from_right as f64 + j.force * inv_2r;
             let next = if centred {
                 j.u_prev + 2.0 * k * v
             } else {

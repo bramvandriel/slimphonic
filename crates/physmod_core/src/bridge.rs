@@ -481,14 +481,17 @@ impl PortSums {
 
     /// Waveguide port of impedance `r` with incoming wave `v_in`, given
     /// the node's displacement at n-1 (`u_prev`).
-    pub fn add_wave(&mut self, v_in: f64, r: f64, d: [f64; 2], u_prev: [f64; 2], k: f64) {
+    ///
+    /// `inv_2k` is 1 / (2 k), k the time step: worked out once, not per
+    /// string per sample.
+    pub fn add_wave(&mut self, v_in: f64, r: f64, d: [f64; 2], u_prev: [f64; 2], inv_2k: f64) {
         let du_prev = d[0] * u_prev[0] + d[1] * u_prev[1];
-        let g = r / (2.0 * k);
+        let g = r * inv_2k;
         for i in 0..2 {
             for j in 0..2 {
                 self.m[i][j] += g * d[i] * d[j];
             }
-            self.f[i] += d[i] * r * (2.0 * v_in + du_prev / (2.0 * k));
+            self.f[i] += d[i] * r * (2.0 * v_in + du_prev * inv_2k);
         }
     }
 
@@ -524,8 +527,8 @@ pub fn fdtd_connection_force(c: f64, e: f64, d: [f64; 2], u: [f64; 2]) -> f64 {
 }
 
 /// The port velocity d.v for a waveguide attached in direction d.
-pub fn port_velocity(d: [f64; 2], u: [f64; 2], u_prev: [f64; 2], k: f64) -> f64 {
-    (d[0] * (u[0] - u_prev[0]) + d[1] * (u[1] - u_prev[1])) / (2.0 * k)
+pub fn port_velocity(d: [f64; 2], u: [f64; 2], u_prev: [f64; 2], inv_2k: f64) -> f64 {
+    (d[0] * (u[0] - u_prev[0]) + d[1] * (u[1] - u_prev[1])) * inv_2k
 }
 
 /// A lossless bidirectional delay segment of impedance R joining two
@@ -636,9 +639,9 @@ pub struct ScalarPorts {
 }
 
 impl ScalarPorts {
-    pub fn add_wave(&mut self, v_in: f64, r: f64, u_prev: f64, k: f64) {
-        self.m += r / (2.0 * k);
-        self.f += r * (2.0 * v_in + u_prev / (2.0 * k));
+    pub fn add_wave(&mut self, v_in: f64, r: f64, u_prev: f64, inv_2k: f64) {
+        self.m += r * inv_2k;
+        self.f += r * (2.0 * v_in + u_prev * inv_2k);
     }
 
     /// Returns (u next, force on the node).
