@@ -1294,6 +1294,21 @@ Letters are chronological. **Done** (`plans/done/`):
   external sync is its own feature (MIDI clock from the BPM field's
   right-click menu), and the Clip/Note shared base moved to the
   structure-refactor plan.
+- **20260926. Structure refactor** — Parts A and B all merged (B5, the
+  `clap_host` split, included; the last leftover, physmod_core's
+  allocator test, `a9526a3`), and section C's Clip/Note shared base
+  shipped as `clip_placement::Placement`/`PlacedClip` (`39b0106`; see
+  "Core data-model patterns").
+- **20261002. Adversarial review of everything since 2026-09-26** — a
+  209-commit range reviewed per `AdversarialReviewGuide.md` (three
+  read-only reviewers; the UI-widget-reuse hunt was the special request);
+  all 25 units of its work order shipped by 2026-10-02 (master `9bb8c9f`):
+  the CLAP param-adoption race, the MIDI clock tempo estimator's crash
+  path, a seek at the wrong tempo, double-click/long-press through the
+  shared `list_click` helpers, NaN and size guards on untrusted input, and
+  the panel-section consolidation (`ParamCurve`, the shared dynamics
+  sections, `InlineRename`, `BrowseDialog`). Left as is by choice:
+  `decode_mono_or_stereo` taking its channel count from the last packet.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -1396,8 +1411,10 @@ Letters are chronological. **Done** (`plans/done/`):
   Windows/macOS later behind the same trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
-  test recipe in `MidiSyncTesting.md`). Open: Ableton Link, which needs
-  Ableton's C++ Link library, so decide on that dependency first.
+  test recipe in `MidiSyncTesting.md`). Ableton Link: decided 2026-10-01
+  to build it as an optional, Link-enabled build (Link is GPLv2+ or a
+  commercial licence; Slimphonic stays MIT, only a Link build becomes
+  GPL), then put on hold by Bram pending that licence question.
 - **20260922. Preset management** — built for the Triadic Synth, Luthier
   and Drum Kit (`presets.rs`, one JSON file per preset, the Load dialog
   that loads on selection, the Init / Load / arrows / Save bar in
@@ -1405,9 +1422,29 @@ Letters are chronological. **Done** (`plans/done/`):
   `clap.state` where `preset_carries_state`). Factory presets live in
   `assets/presets/<plugin>/`, tracked in git. The Sampler has no presets
   (Bram's decision). Open: factory Drum Kit presets, a Presets tab.
-- **20260926. Structure refactor** — Part A and B1-B4, B9 merged; B5
-  (the `clap_host` split, branch `refactor`) and the rest of Part B open,
-  plus section C: a Clip/Note shared-base proposal (analysis first).
+- **20261004. Test-suite review** — every test timed and assessed; the
+  speed and cleanup work shipped on 2026-10-08 (`Tests: ...` commits up to
+  `d409910`: the `fft` crate built optimized in dev, the monitor-drift
+  tests shortened with a control that can fail, `MixHarness` keeping one
+  scratch across blocks, UI sweeps on the real layout, stress runs
+  bounded by work, a whole-`process` allocation test for every bundled
+  effect, the missing-plugin "skipping" tests failing instead, ~20
+  redundant tests gone) and the physmod_core suite halved (Luthier D8).
+  Still open: the 72 s recording-alignment test (`app_inputs/
+  alignment_tests.rs`: shorter simulated time at a larger ppm, the long
+  one `#[ignore]`d), the Luthier panel id test, and the Sampler's and
+  Drum Kit's param changes landing on their own frame (the test is
+  committed `#[ignore]`d: both apply `PARAM_VALUE` at block start).
+- **20261007. Grouping and flexible track height** — Step 1 shipped
+  (2026-10-08, master `3583b64`): multi-select with Shift/Ctrl and a block
+  drag, persisted track ids and a hierarchy (`track_hierarchy.rs`, `app_
+  grouping.rs`), the Group Track with Ctrl+G/Ctrl+Shift+G and the reroute
+  dialog, delay compensation per Bus/Group sum, Linked Automation Tracks,
+  indentation bars. Step 2 (flexible track height): chunk 6 shipped — the
+  height states and the one layout pass (`track_layout.rs`, read by the
+  Tracks pane and the Mixer alike; `settings::TrackLayoutConfig`), heights
+  and fold state saved and undoable; chunk 7 (Collapsed/Expanded drawing,
+  the +/- buttons) and chunk 8 (Group folding, Ctrl+0) in progress.
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
