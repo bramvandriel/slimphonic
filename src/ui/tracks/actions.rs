@@ -74,6 +74,9 @@ pub(super) struct TracksPaneActions {
     pub add_automation_for: Option<u64>,
     /// Exclusive solo needs every other track's state.
     pub solo_clicked_idx: Option<usize>,
+    /// A +/- height button pressed on this track id: every selected
+    /// track steps (`track_layout::height_press`), one undo step.
+    pub height_step: Option<(u64, crate::track_layout::HeightStep)>,
     /// A second click on this selected Collapsed track: back to Standard.
     pub expand_collapsed: Option<u64>,
 }
@@ -123,9 +126,14 @@ impl SlimphonicApp {
             group_action,
             add_automation_for,
             solo_clicked_idx,
+            height_step,
             expand_collapsed,
         } = actions;
         let mut focus_viewport = None;
+        if let Some((pressed, step)) = height_step {
+            let selected = self.selection.track_ids().to_vec();
+            self.step_track_heights(&selected, pressed, step);
+        }
         if let Some(id) = expand_collapsed {
             self.step_track_heights(&[id], id, crate::track_layout::HeightStep::Larger);
         }

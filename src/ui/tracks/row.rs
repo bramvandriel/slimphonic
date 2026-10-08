@@ -405,6 +405,76 @@ pub(super) fn collapsed_row_clicks(
     }
 }
 
+/// The +/- height buttons on a selected Standard or Expanded row
+/// (`HeightState::height_buttons`), at the lane's right edge on the
+/// row's Standard band. Drawn after the lane, so a hovered button takes
+/// the press (click and drag both) and the lane under it never sees it;
+/// a press steps every selected track (`track_layout::height_press`).
+pub(super) fn draw_height_buttons(
+    ui: &mut egui::Ui,
+    track: &Track,
+    rect: egui::Rect,
+    state: HeightState,
+    row: &mut RowCtx<'_>,
+) {
+    let steps = state.height_buttons();
+    let band_height = row.layout_config.standard_height.min(rect.height());
+    let rects = height_button_rects(rect.right(), rect.top() + band_height / 2.0, steps.len());
+    for (&step, button) in steps.iter().zip(rects) {
+        let response = ui.interact(
+            button,
+            ui.id().with(("height_button", track.id, step)),
+            egui::Sense::click_and_drag(),
+        );
+        let hovered = response.hovered();
+        let painter = ui.painter();
+        let alpha = if hovered {
+            HEIGHT_BUTTON_FILL_HOVER_ALPHA
+        } else {
+            HEIGHT_BUTTON_FILL_ALPHA
+        };
+        painter.rect_filled(
+            button,
+            button.height() / 2.0,
+            egui::Color32::from_black_alpha(alpha),
+        );
+        let glyph = egui::Stroke::new(
+            HEIGHT_BUTTON_GLYPH_WIDTH,
+            if hovered {
+                HEIGHT_BUTTON_GLYPH_HOVER
+            } else {
+                HEIGHT_BUTTON_GLYPH
+            },
+        );
+        let c = button.center();
+        let half = HEIGHT_BUTTON_GLYPH_HALF;
+        painter.line_segment(
+            [c - egui::vec2(half, 0.0), c + egui::vec2(half, 0.0)],
+            glyph,
+        );
+        if step == HeightStep::Larger {
+            painter.line_segment(
+                [c - egui::vec2(0.0, half), c + egui::vec2(0.0, half)],
+                glyph,
+            );
+        }
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new(("height_button_probe", track.id, step)),
+                button,
+            )
+        });
+        let response = response.on_hover_text(height_button_tooltip(step, state));
+        if response.clicked() {
+            row.actions.height_step = Some((track.id, step));
+        }
+    }
+}
+
 /// Input gain over Input pan, two small knobs stacked in `column`. A
 /// bound Recording track's gain knob carries a VU disc, so incoming
 /// signal and clipping show at all times, armed or not.

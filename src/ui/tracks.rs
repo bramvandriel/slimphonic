@@ -21,7 +21,7 @@ use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
-use crate::track_layout::HeightState;
+use crate::track_layout::{HeightState, HeightStep};
 use crate::{
     automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
     piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
@@ -162,6 +162,46 @@ fn tracks_separator_rect(
 ) -> egui::Rect {
     let right = (split_x * pixels_per_point).round() / pixels_per_point;
     egui::Rect::from_x_y_ranges(right - width..=right, y)
+}
+
+/// The +/- height buttons on a selected row (plan 2.5): small dark,
+/// see-through pills with a grey glyph at the lane's right edge, centred
+/// on the row's Standard-height band so they stay put when it expands.
+const HEIGHT_BUTTON_SIZE: egui::Vec2 = egui::vec2(18.0, 12.0);
+/// Between the two buttons, and from the last one to the lane's edge.
+const HEIGHT_BUTTON_GAP: f32 = 3.0;
+const HEIGHT_BUTTON_MARGIN: f32 = 4.0;
+/// Black at this alpha (of 255): dark on any lane, the clips still
+/// showing through.
+const HEIGHT_BUTTON_FILL_ALPHA: u8 = 150;
+const HEIGHT_BUTTON_FILL_HOVER_ALPHA: u8 = 210;
+const HEIGHT_BUTTON_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
+const HEIGHT_BUTTON_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
+/// The glyph's half-length and stroke width.
+const HEIGHT_BUTTON_GLYPH_HALF: f32 = 3.5;
+const HEIGHT_BUTTON_GLYPH_WIDTH: f32 = 1.5;
+
+/// The height buttons' rects for a row whose lane ends at `right` and
+/// whose Standard band is centred on `centre_y`, left to right in `steps`
+/// order (minus before plus).
+fn height_button_rects(right: f32, centre_y: f32, count: usize) -> Vec<egui::Rect> {
+    let w = HEIGHT_BUTTON_SIZE.x;
+    (0..count)
+        .map(|k| {
+            let from_right = (count - 1 - k) as f32 * (w + HEIGHT_BUTTON_GAP);
+            let max_x = right - HEIGHT_BUTTON_MARGIN - from_right;
+            egui::Rect::from_center_size(egui::pos2(max_x - w / 2.0, centre_y), HEIGHT_BUTTON_SIZE)
+        })
+        .collect()
+}
+
+/// A height button's hover text.
+fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'static str {
+    match (step, state) {
+        (HeightStep::Larger, _) => "Expand",
+        (HeightStep::Smaller, HeightState::Expanded) => "Back to standard",
+        (HeightStep::Smaller, _) => "Collapse",
+    }
 }
 
 /// A Collapsed track's line: the track's colour darkened by this much
@@ -2553,6 +2593,17 @@ impl SlimphonicApp {
                                     row::draw_row_drop_targets(
                                         ui, i, track.kind, rect, lane_rect, &mut row,
                                     );
+                                    // Last, over the lane and its clips, so
+                                    // a hovered button wins its gestures.
+                                    if row.selection.contains(track.id) {
+                                        row::draw_height_buttons(
+                                            ui,
+                                            track,
+                                            rect,
+                                            layout.state,
+                                            &mut row,
+                                        );
+                                    }
                                 }
                             });
                         }
@@ -5948,6 +5999,111 @@ mod central_panel_smoke_tests {
         assert_eq!(expanded.3, standard.3, "the strip's knobs stay put");
         assert_eq!(expanded.4, standard.4, "the routing endpoint stays put");
         let _ = std::fs::remove_file(path);
+    }
+
+    /// A height button's rect on track `id`, if the last frame drew it.
+    fn height_button(ctx: &egui::Context, id: u64, step: HeightStep) -> Option<egui::Rect> {
+        ctx.data(|d| d.get_temp(egui::Id::new(("height_button_probe", id, step))))
+    }
+
+    /// Plan 2.5: the +/- buttons show on selected rows only (minus and
+    /// plus at Standard, minus alone at Expanded); a press moves every
+    /// selected track to the pressed track's next state, one undo step
+    /// each, and never reaches the lane under it.
+    #[test]
+    fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
+        use HeightStep::{Larger, Smaller};
+        let (mut app, _, _) = empty_instruments(4);
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        app.click_track(0, crate::track_selection::ClickMods::Plain);
+        app.click_track(2, crate::track_selection::ClickMods::Toggle);
+        app.tracks[2].height.state = HeightState::Expanded;
+        app.refresh_track_layout();
+        let fresh = egui::Context::default();
+        let probe = layout_at(&mut app, &fresh, 1200.0);
+        assert!(height_button(&fresh, ids[0], Smaller).is_some());
+        assert!(height_button(&fresh, ids[0], Larger).is_some());
+        assert!(height_button(&fresh, ids[2], Smaller).is_some());
+        assert!(
+            height_button(&fresh, ids[2], Larger).is_none(),
+            "nothing above Expanded"
+        );
+        for i in [1, 3] {
+            assert!(
+                height_button(&fresh, ids[i], Smaller).is_none(),
+                "row {i} unselected"
+            );
+            assert!(
+                height_button(&fresh, ids[i], Larger).is_none(),
+                "row {i} unselected"
+            );
+        }
+        // At the lane's right edge, on the Standard band: same place on
+        // the Standard row and the Expanded one.
+        let minus = |i: usize| height_button(&fresh, ids[i], Smaller).unwrap();
+        let (row0, lane0) = probe.rows[0];
+        assert!(lane0.contains_rect(minus(0)) && minus(0).right() < lane0.right());
+        assert!(minus(0).left() > height_button(&fresh, ids[0], Larger).unwrap().left() - 30.0);
+        assert_eq!(minus(0).center().y, row0.center().y);
+        assert_eq!(
+            minus(2).center().y - probe.rows[2].0.top(),
+            minus(0).center().y - row0.top()
+        );
+
+        // Minus on the Standard row: both selected tracks collapse.
+        let depth = app.app_undo_stack.len();
+        let primary = egui::PointerButton::Primary;
+        click_with(
+            &mut app,
+            &fresh,
+            minus(0).center(),
+            primary,
+            egui::Modifiers::NONE,
+        );
+        let states = |app: &SlimphonicApp| -> Vec<HeightState> {
+            app.tracks.iter().map(|t| t.height.state).collect()
+        };
+        use HeightState::*;
+        assert_eq!(states(&app), vec![Collapsed, Standard, Collapsed, Standard]);
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(selected_rows(&app), vec![0, 2], "the selection is kept");
+        app.undo();
+        assert_eq!(states(&app), vec![Standard, Standard, Expanded, Standard]);
+        // The app lays out every frame; a lone pane doesn't.
+        app.refresh_track_layout();
+
+        // Plus on the Standard row: both expand.
+        // egui hit-tests against last frame's widgets: let the restored
+        // rows be drawn once, as they would be before anyone clicks.
+        layout_at(&mut app, &fresh, 1200.0);
+        let plus = height_button(&fresh, ids[0], Larger).unwrap();
+        click_with(
+            &mut app,
+            &fresh,
+            plus.center(),
+            primary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(states(&app), vec![Expanded, Standard, Expanded, Standard]);
+        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        // Minus on an Expanded row: both back to Standard.
+        let probe = layout_at(&mut app, &fresh, 1200.0);
+        assert_eq!(probe.rows[0].0.height(), 76.0);
+        click_with(
+            &mut app,
+            &fresh,
+            minus(2).center(),
+            primary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(states(&app), vec![Standard; 4]);
+        assert_eq!(app.app_undo_stack.len(), depth + 2);
+
+        // A click on the lane beside the buttons is still the lane's.
+        let beside = minus(0).center() - egui::vec2(60.0, 0.0);
+        click_with(&mut app, &fresh, beside, primary, egui::Modifiers::NONE);
+        assert_eq!(selected_rows(&app), vec![0]);
+        assert_eq!(app.app_undo_stack.len(), depth + 2);
     }
 
     /// A drawn waveform scales with its clip: the same audio fills a clip

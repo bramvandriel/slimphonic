@@ -252,7 +252,6 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum HeightStep {
     /// Minus: Expanded to Standard, Standard to Collapsed.
-    #[allow(dead_code)] // Pressed by the +/- buttons only, not built yet.
     Smaller,
     /// Plus: Collapsed to Standard, Standard to Expanded.
     Larger,
@@ -268,6 +267,17 @@ impl HeightState {
             (Standard, HeightStep::Smaller) => Some(Collapsed),
             (Standard, HeightStep::Larger) => Some(Expanded),
             _ => None,
+        }
+    }
+
+    /// The +/- buttons a selected row in this state shows, left to right:
+    /// minus and plus at Standard, minus only at Expanded, none on a
+    /// Collapsed line (a second click expands it) or a Hidden row.
+    pub(crate) fn height_buttons(self) -> &'static [HeightStep] {
+        match self {
+            HeightState::Standard => &[HeightStep::Smaller, HeightStep::Larger],
+            HeightState::Expanded => &[HeightStep::Smaller],
+            HeightState::Collapsed | HeightState::Hidden => &[],
         }
     }
 }
@@ -633,7 +643,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn steps_follow_the_three_visible_states() {
+    fn steps_and_buttons_follow_the_three_visible_states() {
         use HeightStep::*;
         assert_eq!(Standard.stepped(Smaller), Some(Collapsed));
         assert_eq!(Standard.stepped(Larger), Some(Expanded));
@@ -642,6 +652,10 @@ pub(crate) mod tests {
         assert_eq!(Collapsed.stepped(Larger), Some(Standard));
         assert_eq!(Collapsed.stepped(Smaller), None);
         assert_eq!(Hidden.stepped(Larger), None);
+        assert_eq!(Standard.height_buttons(), &[Smaller, Larger]);
+        assert_eq!(Expanded.height_buttons(), &[Smaller]);
+        assert!(Collapsed.height_buttons().is_empty());
+        assert!(Hidden.height_buttons().is_empty());
     }
 
     #[test]
