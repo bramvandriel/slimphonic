@@ -685,3 +685,17 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   soft notes stay put. A bad sound would be a wobble or a seasick rise:
   tell me. Old Upright Output is now -2.4 (was 9.5 before the review's
   hammer, shelf and glide changes) to keep every loud note under the knee.
+
+## Tabs widget (2026-10-08)
+
+- Browser pane: Samples/Insts/Effects/Clips read as tabs (rounded top corners, open
+  at the bottom); the active one opens into the filter box, the others sit on one
+  unbroken baseline; right-click Samples still offers "Manage sample libraries...".
+- An effect editor's Native/Generic strip, and an instrument editor's: same look,
+  switching works, a plugin without a native GUI shows one active "Generic" tab.
+- Hover on an inactive tab gives a faint fill, nothing on the active one.
+- The baseline continues under the controls to the right (DAW toggle, sidechain
+  picker, preset load, undo) without a break.
+- [ ] Recorder take view: Waveform / Spectrogram are now a tab strip over the
+  plot, the baseline running on under "Snap to zero crossing"; switching
+  views still keeps the zoom and selection.
