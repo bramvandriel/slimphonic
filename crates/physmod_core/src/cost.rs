@@ -88,8 +88,12 @@ pub const BACKGROUND_RETUNE_NS: f64 = 40.0;
 /// `tests/bench.rs` (`bench_body`), power-saver profile, the fastest of
 /// four runs (cpu0 ~1.1 GHz; the others read 2.4-2.7x slower as the clock
 /// fell): retune 1503 ns, a whole body tick (bank, shelf, leak) 41.8 ns.
+/// Re-measured 2026-10-08 on `balanced` after the body began to cache its
+/// reference response and work the level gain out once per knob move: the
+/// retune 8603 ns before, 4290 after (the old 1503 had gone stale as
+/// `level_norm`, `hold_wolves` and the open boards' radiation joined it).
 /// Unit 6 re-measures the table in one process.
-pub const BODY_RETUNE_NS: f64 = 1_500.0;
+pub const BODY_RETUNE_NS: f64 = 4_300.0;
 pub const BODY_BANK_NS: f64 = 42.0;
 /// One rattle in play, per sample: its displacement readout, the board
 /// contact's solve, and, unless it is parked on its rest (`Rattle::

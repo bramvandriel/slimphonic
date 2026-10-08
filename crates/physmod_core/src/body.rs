@@ -988,8 +988,12 @@ pub const ACCELERATION_CORNER_HZ: f64 = 500.0;
 /// Every mode of `spec` under `shape`, as the bank runs them: Size and
 /// Thickness move the modes, not the level (`level_norm`).
 pub fn modes_for(spec: &TemplateSpec, shape: &Shape) -> [ModeSpec; MAX_MODES] {
+    modes_with_norm(spec, shape, level_norm(spec, shape))
+}
+
+/// [`modes_for`] at a level gain already worked out (`level_norm`).
+fn modes_with_norm(spec: &TemplateSpec, shape: &Shape, norm: f64) -> [ModeSpec; MAX_MODES] {
     let mut modes = raw_modes(spec, shape);
-    let norm = level_norm(spec, shape);
     for (m, t) in modes.iter_mut().zip(spec.modes()) {
         m.listen *= norm;
         if t.kind == ModeKind::Plate {
@@ -1102,17 +1106,32 @@ fn band_response(modes: &[ModeSpec], scale: f64) -> f64 {
 /// alone over-lifts it. The Init A3 now stays within 5-6.5 dB per
 /// template over that range (`tests/bughunt.rs` `diag_body_level`).
 pub fn level_norm(spec: &TemplateSpec, shape: &Shape) -> f64 {
-    let reference = Shape {
-        size_m: DEFAULT_SIZE_M,
-        thickness_m: DEFAULT_THICKNESS_M,
-        ..*shape
-    };
+    let reference = reference_of(shape);
     if *shape == reference {
         return 1.0;
     }
+    level_norm_against(spec, shape, reference_response(spec, &reference))
+}
+
+/// `shape` at the default Size and Thickness: what the level is put back to.
+fn reference_of(shape: &Shape) -> Shape {
+    Shape {
+        size_m: DEFAULT_SIZE_M,
+        thickness_m: DEFAULT_THICKNESS_M,
+        ..*shape
+    }
+}
+
+/// The reference body's response over the notes' band (it moves with the
+/// template, Material, Age and holes, not Size or Thickness).
+fn reference_response(spec: &TemplateSpec, reference: &Shape) -> f64 {
+    band_response(&raw_modes(spec, reference)[..spec.count], 1.0)
+}
+
+fn level_norm_against(spec: &TemplateSpec, shape: &Shape, want: f64) -> f64 {
+    let reference = reference_of(shape);
     let count = spec.count;
     let modes = raw_modes(spec, shape);
-    let want = band_response(&raw_modes(spec, &reference)[..count], 1.0);
     let fixed = band_response(&modes[..count], 1.0);
     let moved = band_response(
         &modes[..count],
@@ -1288,6 +1307,16 @@ pub struct Body {
     fade_len: u32,
     target: Shape,
     current: Shape,
+    /// The level gain (`level_norm`) at the target, and the one the bank
+    /// runs with: gliding to it with the shape, so a glide works the norm
+    /// out once per knob move (not once per sub-block). The bank retunes
+    /// every sub-block still: a coarser step audibly stairs a fast Size
+    /// sweep (3.4 dB in the 1-2 kHz octave at every fourth).
+    norm_target: f64,
+    norm_current: f64,
+    /// The reference response `norm_target` is read against, with the
+    /// template and reference shape it was computed for.
+    reference_cache: Option<(usize, Shape, f64)>,
     /// Counts retunes: whatever reads the bank's modes (the rattles'
     /// couplings) refreshes when it moves.
     generation: u32,
@@ -1342,6 +1371,9 @@ impl Body {
             fade_len: ((TEMPLATE_FADE_S * sample_rate) as u32).max(1),
             target: shape,
             current: shape,
+            norm_target: 1.0,
+            norm_current: 1.0,
+            reference_cache: None,
             generation: 0,
             shelf_a: (-2.0 * PI * corner / sample_rate).exp(),
             shelf_lp: [0.0; LISTENERS],
@@ -1385,7 +1417,31 @@ impl Body {
 
     /// The shape the knobs ask for; the body glides to it per sub-block.
     pub fn set_shape(&mut self, shape: Shape) {
-        self.target = shape;
+        if shape != self.target {
+            self.target = shape;
+            self.refresh_norm();
+        }
+    }
+
+    /// Works out the level gain at the target for the running template,
+    /// reading the reference body's response from the cache.
+    fn refresh_norm(&mut self) {
+        let template = index(self.template);
+        let spec = &self.specs[template];
+        let reference = reference_of(&self.target);
+        self.norm_target = if self.target == reference {
+            1.0
+        } else {
+            let want = match self.reference_cache {
+                Some((t, shape, want)) if t == template && shape == reference => want,
+                _ => {
+                    let want = reference_response(spec, &reference);
+                    self.reference_cache = Some((template, reference, want));
+                    want
+                }
+            };
+            level_norm_against(spec, &self.target, want)
+        };
     }
 
     /// The shape the bank is tuned to now.
@@ -1401,6 +1457,8 @@ impl Body {
         }
         self.fade_left = 0;
         self.current = self.target;
+        self.refresh_norm();
+        self.norm_current = self.norm_target;
         let spec = self.specs[index(self.template)];
         self.trim = db_to_gain(spec.trim_db);
         self.bank.reset();
@@ -1512,7 +1570,13 @@ impl Body {
         lin_follow(&mut c.material[1], t.material[1]);
         lin_follow(&mut c.age, t.age);
         if self.current != before {
-            self.retune();
+            if self.current == self.target {
+                self.norm_current = self.norm_target;
+                self.retune();
+            } else {
+                self.norm_current += (self.norm_target - self.norm_current) * step;
+                self.retune();
+            }
         }
         if self.weights != self.weights_target {
             let step = step as f32;
@@ -1553,6 +1617,8 @@ impl Body {
         self.trim = db_to_gain(spec.trim_db);
         self.bank.reset();
         self.bank.set_count(spec.count);
+        self.refresh_norm();
+        self.norm_current = self.norm_target;
         self.retune();
         // The incoming bank starts from rest: its weights jump.
         self.aim_listeners();
@@ -1564,7 +1630,7 @@ impl Body {
     /// Retunes the running bank to the current shape, in place.
     fn retune(&mut self) {
         let spec = &self.specs[index(self.template)];
-        let modes = modes_for(spec, &self.current);
+        let modes = modes_with_norm(spec, &self.current, self.norm_current);
         for (i, m) in modes[..spec.count].iter().enumerate() {
             self.bank.set_mode(i, m);
         }
@@ -1731,6 +1797,29 @@ mod tests {
     use super::*;
 
     const FS: f64 = 48_000.0;
+
+    /// A glide lands on exactly the modes a body built at the target has:
+    /// the level gain, worked out once at the target, is the one
+    /// `level_norm` gives, and the last retune is at the landing.
+    #[test]
+    fn a_landed_glide_has_the_modes_of_its_target() {
+        for template in Template::ALL {
+            let mut body = Body::new(FS, template, Shape::default());
+            let target = Shape::new(1.7, 0.006, [0.4, 0.7], 2, 0.04).with_age(0.3);
+            body.set_shape(target);
+            let mut steps = 0;
+            while body.is_moving() {
+                body.sub_block(0.05);
+                steps += 1;
+                assert!(steps < 10_000);
+            }
+            let spec = &body.specs[index(template)];
+            assert_eq!(body.norm_current, level_norm(spec, &target), "{template:?}");
+            let landed = modes_with_norm(spec, &body.current, body.norm_current);
+            let direct = modes_for(spec, &target);
+            assert!(landed == direct, "{template:?}");
+        }
+    }
 
     fn plate_freqs(spec: &TemplateSpec, shape: &Shape) -> Vec<f64> {
         let modes = modes_for(spec, shape);
