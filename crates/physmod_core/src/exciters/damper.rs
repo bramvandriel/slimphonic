@@ -12,9 +12,9 @@ use super::{Collision, ContactPort};
 /// Damper knobs in physical units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DamperParams {
-    /// The pad's mass (kg), 2..40 g.
+    /// The pad's mass (kg), 2..10 g.
     pub mass: f64,
-    /// How fast it lands on the string when pressed (m/s), 0.05..1.
+    /// The lever's cruise speed when pressed (m/s); the pad touches down slower (`APPROACH_FLOOR`).
     pub speed: f64,
     /// Felt stiffness: the contact's force per metre of compression at
     /// 1 mm (N/m), felt 1e3 .. metal 1e5.
@@ -22,6 +22,9 @@ pub struct DamperParams {
     /// Hunt-Crossley loss of the contact (s/m): how much of the string's
     /// motion the felt soaks up.
     pub damping: f64,
+    /// The holding spring's strength, 1 = 0.4 N of press at rest: how
+    /// firmly the pad stays on the string, so how fast the note stops.
+    pub hold: f64,
 }
 
 /// Lifted, the pad hangs this far above the string (m).
@@ -33,6 +36,11 @@ const PRESS_DEPTH: f64 = 0.001;
 const HOLD_STIFFNESS: f64 = 400.0;
 /// The felt's power law (compressed felt stiffens roughly quadratically).
 const FELT_ALPHA: f64 = 2.0;
+
+/// The lever eases into the string: its speed follows a quarter sine of
+/// the distance left (over the whole travel), never under this share of
+/// the cruise speed, so the pad touches down at a fraction of it.
+const APPROACH_FLOOR: f64 = 0.15;
 
 impl DamperParams {
     fn contact_stiffness(&self) -> f64 {
@@ -56,6 +64,7 @@ pub struct Damper {
     pressed: bool,
     /// The holding spring's angular frequency sqrt(k / m), fixed per note.
     omega: f64,
+    hold_stiffness: f64,
 }
 
 impl Damper {
@@ -71,7 +80,8 @@ impl Damper {
             goal: LIFT_GAP,
             contact,
             pressed: false,
-            omega: (HOLD_STIFFNESS / p.mass).sqrt(),
+            omega: (HOLD_STIFFNESS * p.hold / p.mass).sqrt(),
+            hold_stiffness: HOLD_STIFFNESS * p.hold,
         }
     }
 
@@ -91,7 +101,12 @@ impl Damper {
     /// contact force pushing the two apart (N): the string feels it
     /// downward.
     pub fn step(&mut self, port: &ContactPort, k: f64) -> f64 {
-        let step = (self.goal - self.anchor).clamp(-self.p.speed * k, self.p.speed * k);
+        let left = self.goal - self.anchor;
+        let ease = (left.abs() / (LIFT_GAP + PRESS_DEPTH)).min(1.0);
+        let speed = self.p.speed
+            * (APPROACH_FLOOR
+                + (1.0 - APPROACH_FLOOR) * (std::f64::consts::FRAC_PI_2 * ease).sin());
+        let step = left.clamp(-speed * k, speed * k);
         self.anchor += step;
         let anchor_velocity = step / k;
         let m = self.p.mass;
@@ -99,7 +114,7 @@ impl Damper {
         let v = (self.y - self.y_prev) / k;
         // The pad follows the anchor through a critically damped spring.
         let spring =
-            -HOLD_STIFFNESS * (self.y - self.anchor) - 2.0 * m * omega * (v - anchor_velocity);
+            -self.hold_stiffness * (self.y - self.anchor) - 2.0 * m * omega * (v - anchor_velocity);
         let y_free = 2.0 * self.y - self.y_prev + k * k * spring / m;
         let pad_compliance = k * k / m;
         // Compression: the string rising into the pad. The string moves by

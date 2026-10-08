@@ -635,7 +635,7 @@ pub const BEND_RANGE_SEMITONES: [f64; 3] = [2.0, 7.0, 12.0];
 pub const SUSTAIN: u32 = STRING_0 + 5;
 pub const SUSTAIN_LABELS: &[&str] = &["Off", "On"];
 /// The damper (plan 17B), always pressed on note-off: *Release* sets its
-/// mass and landing speed together; its felt's stiffness and loss are
+/// mass and how firmly it presses; its felt's stiffness and loss are
 /// Workshop knobs.
 pub const DAMPER_STIFFNESS: u32 = STRING_0 + 16;
 pub const DAMPER_DAMPING: u32 = STRING_0 + 17;

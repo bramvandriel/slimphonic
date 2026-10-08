@@ -605,3 +605,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] B2, Concert Grand and Old Upright: the key-on knock and bow noise
   still read as natural with the mic placement of the preset; the Resonant
   Cello's bow noise is a little less bright than before (centroid 0.64).
+- [ ] B1, the damper is a faint touch: Init patch with the Hammer and the
+  Finger, release a held note at Release 0, 0.5 and 1: the key-off knock
+  is barely there at every Release (it used to grow with the knob), close
+  and far. Release 1 should still stop the note a touch more firmly. Also
+  the Concert Grand and Old Upright at a few velocities: no late damper
+  (the note now stops about 80 ms after the key-off at the default
+  Release, a real damper bites sooner than that; say if it feels slow).

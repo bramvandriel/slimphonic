@@ -452,10 +452,14 @@ pub fn macro_share(id: u32, dynamics: f64, key_follow: f64) -> Option<f64> {
     Some(share.clamp(-1.0, 1.0))
 }
 
-/// The damper pad's Release knob range (plan 17B): the soft end scaled by
-/// up to 20x in mass and speed.
+/// The damper pad's Release knob range: the soft end scaled by up to 20x
+/// in mass (capped at 10 g) and 20^0.25 in holding force. The lever's
+/// cruise speed does not follow Release: a hard landing is a knock the
+/// tone path carries to the bridge (measured +5 dB re the note's attack at
+/// Release 1), so Release sets how firmly the pad holds, not how it lands.
 const DAMPER_SOFT_MASS_KG: f64 = 0.002;
-const DAMPER_SOFT_SPEED: f64 = 0.05;
+const DAMPER_MAX_MASS_KG: f64 = 0.010;
+const DAMPER_LANDING_SPEED: f64 = 0.06;
 const DAMPER_RELEASE_SPAN: f64 = 20.0;
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
@@ -1968,8 +1972,9 @@ impl Instrument {
     }
 
     /// The damper a new note gets (plan 17B, 13): *Release* scales the
-    /// pad's mass and landing speed together, soft (2 g at 5 cm/s) to hard
-    /// (40 g at 1 m/s), and its Key/Vel pairs the mass and the position.
+    /// pad's mass up to a cap and how firmly the holding spring presses it
+    /// (how fast the note stops), not the landing, which stays a faint
+    /// touch; its Key/Vel pairs the mass and the position.
     fn damper_spec(
         &self,
         string: &StringParams,
@@ -1980,10 +1985,11 @@ impl Instrument {
         let hardness = DAMPER_RELEASE_SPAN.powf(p.get(params::RELEASE));
         DamperSpec {
             params: DamperParams {
-                mass: DAMPER_SOFT_MASS_KG * hardness * mass_factor,
-                speed: DAMPER_SOFT_SPEED * hardness,
+                mass: (DAMPER_SOFT_MASS_KG * hardness * mass_factor).min(DAMPER_MAX_MASS_KG),
+                speed: DAMPER_LANDING_SPEED,
                 stiffness: p.get(params::DAMPER_STIFFNESS),
                 damping: p.get(params::DAMPER_DAMPING),
+                hold: hardness.powf(0.25),
             },
             position: self.position_on(params::DAMPER_POSITION, position_factor, string),
         }
