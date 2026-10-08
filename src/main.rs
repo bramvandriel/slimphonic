@@ -756,6 +756,8 @@ struct Track {
     height: track_layout::TrackHeight,
     /// Groups only: folded, every descendant drawn Collapsed.
     folded: bool,
+    /// A folded Group's member: the height it goes back to on unfold.
+    height_before_fold: Option<track_layout::TrackHeight>,
     name: String,
     /// The user's "Change color" pick; `None` = derived from the name
     /// (`ui::tracks::track_color`).
@@ -888,6 +890,7 @@ impl Track {
             linked_to: None,
             height: track_layout::TrackHeight::STANDARD,
             folded: false,
+            height_before_fold: None,
             name: name.to_string(),
             color_override: None,
             muted: false,

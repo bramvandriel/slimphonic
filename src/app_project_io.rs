@@ -508,6 +508,10 @@ impl SlimphonicApp {
             track.muted = td.muted;
             track.solo = td.solo;
             track.kind = TrackKind::from_project_str(&td.kind);
+            // Checked once the hierarchy is settled (`repair_heights`).
+            track.height = height_from_data(td.height);
+            track.folded = td.folded;
+            track.height_before_fold = td.height_before_fold.map(height_from_data);
             track.audio_input = audio_input_from_data(audio_input_data);
             if track.audio_input.is_some() {
                 pending_input_reconnects.push(idx);
@@ -724,6 +728,11 @@ impl SlimphonicApp {
             .map(|&idx| self.tracks[idx].id)
             .collect();
         for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
+            warnings.push(problem);
+        }
+        for problem in
+            crate::track_layout::repair_heights(&mut self.tracks, &self.track_layout_config)
+        {
             warnings.push(problem);
         }
         self.debug_check_hierarchy();
@@ -1073,6 +1082,9 @@ impl SlimphonicApp {
                 id: track.id,
                 parent_id: track.parent_id,
                 linked_to: track.linked_to,
+                height: height_to_data(track.height),
+                folded: track.folded,
+                height_before_fold: track.height_before_fold.map(height_to_data),
                 name: track.name.clone(),
                 color: track.color_override.map(name_color::color_to_hex),
                 input_volume: track.track.input_gain(),
@@ -1326,6 +1338,34 @@ impl SlimphonicApp {
 /// `project::write` rather than raw string patching, so the mutation
 /// is precise and the rest of the file stays exactly what a real save
 /// would have produced.
+fn height_to_data(height: crate::track_layout::TrackHeight) -> project::TrackHeightData {
+    use crate::track_layout::HeightState;
+    use project::HeightStateData;
+    project::TrackHeightData {
+        state: match height.state {
+            HeightState::Hidden => HeightStateData::Hidden,
+            HeightState::Collapsed => HeightStateData::Collapsed,
+            HeightState::Standard => HeightStateData::Standard,
+            HeightState::Expanded => HeightStateData::Expanded,
+        },
+        expanded_multiple: height.expanded_multiple,
+    }
+}
+
+fn height_from_data(data: project::TrackHeightData) -> crate::track_layout::TrackHeight {
+    use crate::track_layout::HeightState;
+    use project::HeightStateData;
+    crate::track_layout::TrackHeight {
+        state: match data.state {
+            HeightStateData::Hidden => HeightState::Hidden,
+            HeightStateData::Collapsed => HeightState::Collapsed,
+            HeightStateData::Standard => HeightState::Standard,
+            HeightStateData::Expanded => HeightState::Expanded,
+        },
+        expanded_multiple: data.expanded_multiple,
+    }
+}
+
 #[cfg(test)]
 mod stale_reference_tests {
     use super::*;
@@ -2006,6 +2046,110 @@ mod track_id_tests {
             assert!(msg.contains("already taken"), "{msg}");
             assert_eq!(check_invariants(&reloaded.tracks), Ok(()));
 
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// Height, expanded multiple and fold state survive a save and open:
+    /// a folded Group, its member's height to return to, an Expanded
+    /// track with its own multiple, and a Hidden one.
+    #[test]
+    fn heights_and_fold_state_round_trip() {
+        use crate::track_layout::{HeightState, TrackHeight};
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let verb = by_name(&app, "Verb").id;
+            let drums = by_name(&app, "Drums").id;
+            let group = app.group_tracks(&[verb, drums]).expect("grouped");
+            let expanded = TrackHeight {
+                state: HeightState::Expanded,
+                expanded_multiple: Some(3.0),
+            };
+            for t in app.tracks.iter_mut() {
+                match t.name.as_str() {
+                    "Group" => t.folded = true,
+                    "Verb" => t.height_before_fold = Some(expanded),
+                    "Drums" => t.height.state = HeightState::Hidden,
+                    _ => {}
+                }
+            }
+            let dir = temp_project_dir("heights");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+
+            let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+            fresh.open_project(dir.clone()).expect("open");
+            assert_eq!(fresh.status_message.as_deref(), Some("Project ready."));
+            let g = fresh.tracks.iter().find(|t| t.id == group).unwrap();
+            assert!(g.folded);
+            assert_eq!(by_name(&fresh, "Verb").height_before_fold, Some(expanded));
+            assert_eq!(by_name(&fresh, "Drums").height.state, HeightState::Hidden);
+            assert_eq!(
+                by_name(&fresh, "Drums volume").height,
+                TrackHeight::STANDARD
+            );
+
+            // An Expanded track with its own multiple, unfolded.
+            fresh.tracks.iter_mut().for_each(|t| {
+                t.folded = false;
+                t.height_before_fold = None;
+            });
+            fresh.tracks[1].height = expanded;
+            fresh.save_project().expect("save");
+            let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
+            again.open_project(dir.clone()).expect("open");
+            assert_eq!(again.tracks[1].height, expanded);
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// A hand-edited file's impossible heights are put right and reported
+    /// through the load's warnings: an Expanded Automation track, a folded
+    /// track that isn't a Group, a height to return to on a track no
+    /// folded Group holds, and a multiple out of range.
+    #[test]
+    fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
+        use crate::track_layout::{HeightState, TrackHeight};
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("bad_heights");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            let mut file = project::read(&dir).expect("read back");
+            let pos = |file: &project::ProjectFile, name: &str| {
+                file.tracks.iter().position(|t| t.name == name).unwrap()
+            };
+            let (verb, drums, auto) = (
+                pos(&file, "Verb"),
+                pos(&file, "Drums"),
+                pos(&file, "Drums volume"),
+            );
+            file.tracks[auto].height.state = project::HeightStateData::Expanded;
+            file.tracks[drums].folded = true;
+            file.tracks[verb].height_before_fold = Some(file.tracks[verb].height);
+            file.tracks[verb].height = project::TrackHeightData {
+                state: project::HeightStateData::Expanded,
+                expanded_multiple: Some(40.0),
+            };
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.starts_with("Project loaded with issues"), "{msg}");
+            assert!(msg.contains("can't be Expanded"), "{msg}");
+            assert!(msg.contains("only a Group folds"), "{msg}");
+            assert!(msg.contains("no folded Group holds it"), "{msg}");
+            assert!(msg.contains("multiple"), "{msg}");
+            assert_eq!(
+                by_name(&reloaded, "Drums volume").height,
+                TrackHeight::STANDARD
+            );
+            assert!(!by_name(&reloaded, "Drums").folded);
+            let verb = by_name(&reloaded, "Verb");
+            assert_eq!(verb.height_before_fold, None);
+            assert_eq!(verb.height.state, HeightState::Expanded);
+            assert_eq!(verb.height.expanded_multiple, Some(4.0));
             std::fs::remove_dir_all(&dir).ok();
         });
     }

@@ -219,6 +219,70 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
     }
 }
 
+/// Puts a loaded project's height choices right (a hand-edited file),
+/// once its hierarchy is settled: `folded` on anything but a Group is
+/// dropped, and so is a height to return to on a track no folded Group
+/// holds; a state the track's kind can't take becomes Standard; an
+/// expanded multiple outside the config's range is clamped. Returns one
+/// line per fix, for the load's warnings.
+pub(crate) fn repair_heights(
+    tracks: &mut [crate::Track],
+    config: &TrackLayoutConfig,
+) -> Vec<String> {
+    let mut report = Vec::new();
+    for track in tracks.iter_mut() {
+        if track.folded && track.kind != crate::TrackKind::Group {
+            track.folded = false;
+            report.push(format!(
+                "track \"{}\" was folded, but only a Group folds; unfolded",
+                track.name
+            ));
+        }
+    }
+    let held: Vec<bool> = tracks
+        .iter()
+        .map(|t| {
+            track_hierarchy::ancestors(tracks, t.id)
+                .iter()
+                .any(|&a| tracks.iter().any(|g| g.id == a && g.folded))
+        })
+        .collect();
+    for (track, held) in tracks.iter_mut().zip(held) {
+        if track.height_before_fold.is_some() && !held {
+            track.height_before_fold = None;
+            report.push(format!(
+                "track \"{}\" had a height to return to on unfold, but no folded Group holds it; dropped",
+                track.name
+            ));
+        }
+        let (kind, name) = (track.kind, track.name.clone());
+        let mut fix = |height: &mut TrackHeight, what: &str| {
+            if !kind.allows_height(height.state) {
+                report.push(format!(
+                    "track \"{name}\"{what} can't be {:?}; Standard instead",
+                    height.state
+                ));
+                height.state = kind.clamp_height(height.state);
+            }
+            if let Some(multiple) = height.expanded_multiple {
+                let fixed = config.expanded_multiple_or_default(Some(multiple));
+                if fixed != multiple {
+                    report.push(format!(
+                        "track \"{name}\"{what}: expanded multiple {multiple} is outside {}..={}; using {fixed}",
+                        config.expanded_multiple_min, config.expanded_multiple_max
+                    ));
+                    height.expanded_multiple = Some(fixed);
+                }
+            }
+        };
+        fix(&mut track.height, "");
+        if let Some(before) = track.height_before_fold.as_mut() {
+            fix(before, " (its height before folding)");
+        }
+    }
+    report
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

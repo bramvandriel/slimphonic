@@ -46,6 +46,8 @@ struct TrackSnapshot {
     pan: f32,
     muted: bool,
     solo: bool,
+    /// Height, fold state and the height to return to on unfold.
+    height: String,
     midi_instances: Vec<(u64, f32, f32, Option<f32>)>,
     instrument: InstrumentSnapshot,
 }
@@ -84,6 +86,9 @@ struct TrackSnap {
     id: u64,
     parent_id: Option<u64>,
     linked_to: Option<u64>,
+    height: crate::track_layout::TrackHeight,
+    folded: bool,
+    height_before_fold: Option<crate::track_layout::TrackHeight>,
     name: String,
     color_override: Option<eframe::egui::Color32>,
     input_volume: f32,
@@ -183,6 +188,9 @@ impl SlimphonicApp {
                     id: c.id,
                     parent_id: c.parent_id,
                     linked_to: c.linked_to,
+                    height: c.height,
+                    folded: c.folded,
+                    height_before_fold: c.height_before_fold,
                     name: c.name.clone(),
                     color_override: c.color_override,
                     input_volume: c.track.input_gain(),
@@ -424,6 +432,9 @@ impl SlimphonicApp {
             track.name = cs.name;
             track.parent_id = cs.parent_id;
             track.linked_to = cs.linked_to;
+            track.height = cs.height;
+            track.folded = cs.folded;
+            track.height_before_fold = cs.height_before_fold;
             track.color_override = cs.color_override;
             track.track.set_input_gain(cs.input_volume);
             track.track.set_input_pan(cs.input_pan);
@@ -634,6 +645,7 @@ impl SlimphonicApp {
                 .map(|c| TrackSnapshot {
                     name: c.name.clone(),
                     color: c.color_override.map(crate::name_color::color_to_hex),
+                    height: format!("{:?}", (c.height, c.folded, c.height_before_fold)),
                     input_volume: c.track.input_gain(),
                     input_pan: c.track.input_pan(),
                     output_volume: c.track.output_gain(),
@@ -785,5 +797,50 @@ fn reload_sample(
         if track.track.instrument_load_sample(buffer) {
             *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
         }
+    }
+}
+
+#[cfg(test)]
+mod height_undo_tests {
+    use crate::track_layout::{HeightState, TrackHeight};
+    use crate::{InstrumentKind, SlimphonicApp};
+    use eframe::egui;
+
+    /// A height or fold change made after an undo checkpoint is one undo
+    /// step: undo brings every track's height, multiple, fold state and
+    /// height-before-fold back, redo reapplies them; and each one counts
+    /// as an unsaved change.
+    #[test]
+    fn undo_restores_heights_and_fold_state() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let group = app.add_group_track();
+        app.mark_saved();
+        let clean = app.dirty_fingerprint();
+        let heights = |app: &SlimphonicApp| -> Vec<(TrackHeight, bool, Option<TrackHeight>)> {
+            app.tracks
+                .iter()
+                .map(|t| (t.height, t.folded, t.height_before_fold))
+                .collect()
+        };
+        let before = heights(&app);
+
+        app.push_app_undo();
+        app.tracks[a].height = TrackHeight {
+            state: HeightState::Expanded,
+            expanded_multiple: Some(3.0),
+        };
+        app.tracks[b].height.state = HeightState::Collapsed;
+        app.tracks[b].height_before_fold = Some(TrackHeight::STANDARD);
+        app.tracks[group].folded = true;
+        let after = heights(&app);
+        assert_ne!(app.dirty_fingerprint(), clean, "a height change is unsaved");
+
+        app.undo();
+        assert_eq!(heights(&app), before);
+        assert_eq!(app.dirty_fingerprint(), clean);
+        app.redo();
+        assert_eq!(heights(&app), after);
     }
 }

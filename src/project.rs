@@ -45,6 +45,12 @@ pub struct TrackData {
     pub parent_id: Option<u64>,
     /// `Some(parent)` for a Linked Automation Track (`Track::linked_to`).
     pub linked_to: Option<u64>,
+    /// How tall the track is drawn (`Track::height`).
+    pub height: TrackHeightData,
+    /// Groups only: folded (`Track::folded`).
+    pub folded: bool,
+    /// A folded Group's member: the height it returns to on unfold.
+    pub height_before_fold: Option<TrackHeightData>,
     pub name: String,
     /// The user's "Change color" pick as `#rrggbb`; absent (or `null`)
     /// means the colour comes from the name.
@@ -162,6 +168,25 @@ impl EffectSlotData {
 pub enum RouteTargetData {
     Master,
     Track { track_id: u64 },
+}
+
+/// A track's height (`track_layout::TrackHeight`).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct TrackHeightData {
+    pub state: HeightStateData,
+    /// An Expanded track's multiple of the standard height; `null`
+    /// follows the app's configured default.
+    pub expanded_multiple: Option<f32>,
+}
+
+/// `"hidden"`, `"collapsed"`, `"standard"` or `"expanded"`.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum HeightStateData {
+    Hidden,
+    Collapsed,
+    Standard,
+    Expanded,
 }
 
 /// One of a track's outgoing routing connections — see
@@ -589,6 +614,12 @@ mod tests {
                     id: 7,
                     parent_id: None,
                     linked_to: None,
+                    height: TrackHeightData {
+                        state: HeightStateData::Expanded,
+                        expanded_multiple: Some(3.0),
+                    },
+                    folded: false,
+                    height_before_fold: None,
                     name: "0. Sampler".to_string(),
                     color: None,
                     input_volume: 80.0,
@@ -640,6 +671,15 @@ mod tests {
                     id: 3,
                     parent_id: Some(7),
                     linked_to: Some(7),
+                    height: TrackHeightData {
+                        state: HeightStateData::Collapsed,
+                        expanded_multiple: None,
+                    },
+                    folded: false,
+                    height_before_fold: Some(TrackHeightData {
+                        state: HeightStateData::Standard,
+                        expanded_multiple: None,
+                    }),
                     name: "Automation".to_string(),
                     color: None,
                     input_volume: 0.0,
@@ -748,6 +788,12 @@ mod tests {
         assert_eq!(read_back.tracks[1].id, 3);
         assert_eq!(read_back.tracks[1].parent_id, Some(7));
         assert_eq!(read_back.tracks[1].linked_to, Some(7));
+        assert_eq!(read_back.tracks[0].height, file.tracks[0].height);
+        assert_eq!(read_back.tracks[1].height, file.tracks[1].height);
+        assert_eq!(
+            read_back.tracks[1].height_before_fold,
+            file.tracks[1].height_before_fold
+        );
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
         match read_back.tracks[1].automation_targets.as_slice() {
