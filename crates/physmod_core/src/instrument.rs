@@ -816,6 +816,7 @@ struct Voice {
     glide_cents: f64,
     /// The semitones the note plays at, the glide aside (tests).
     base_semitones: f64,
+    last_semitones: f64,
     glide_phase: usize,
     /// How long after its note-on the voice is spared when one must give
     /// way (`STEAL_SPARE_S`, plus a bow's attack: still speaking).
@@ -842,6 +843,7 @@ impl Default for Voice {
             age: 0.0,
             glide_cents: 0.0,
             base_semitones: 0.0,
+            last_semitones: f64::NAN,
             glide_phase: 0,
             spare_s: STEAL_SPARE_S,
             ratio: 1.0,
@@ -1001,6 +1003,23 @@ pub struct Instrument {
     /// Smoothed physical values per excited-string slot: log T60 and
     /// Brightness; and the output gain (linear).
     log_t60: [f64; MAX_STRINGS],
+    /// Counts parameter writes: the housekeeping that reads parameters
+    /// (the loss targets, the output gain, the mics' scene) looks again
+    /// only when it moves.
+    params_version: u64,
+    /// The loss knobs' targets (ln T60, Brightness) per string, read at
+    /// `loss_version`.
+    loss_targets: ([f64; MAX_STRINGS], [f64; MAX_STRINGS]),
+    loss_version: u64,
+    /// `log_t60` as a T60 (s), valid until the glide moves it.
+    t60_now: [f64; MAX_STRINGS],
+    t60_valid: bool,
+    /// The output gain target and what it was worked out from.
+    gain_for: Option<(u64, usize)>,
+    /// What the mics' scene was last built from besides parameters.
+    mic_inputs: Option<(u64, f64, u32)>,
+    /// What the background's pedal damping was last set for.
+    bg_damp_key: Option<(u128, bool, i64, usize, usize)>,
     brightness: [f64; MAX_STRINGS],
     gain: f64,
     /// Output's linear gain, set once per sub-block; `gain` ramps to it.
@@ -1114,6 +1133,14 @@ impl Instrument {
             voices: [Voice::default(); MAX_VOICES],
             params,
             log_t60: [0.0; MAX_STRINGS],
+            params_version: 0,
+            loss_targets: ([0.0; MAX_STRINGS], [0.0; MAX_STRINGS]),
+            loss_version: u64::MAX,
+            t60_now: [0.0; MAX_STRINGS],
+            t60_valid: false,
+            gain_for: None,
+            mic_inputs: None,
+            bg_damp_key: None,
             brightness: [0.0; MAX_STRINGS],
             gain: 0.0,
             gain_target: 0.0,
@@ -1294,6 +1321,11 @@ impl Instrument {
         self.bg_rate = 0.0;
         self.bg_tuned = None;
         self.bg_decay = None;
+        self.t60_valid = false;
+        self.gain_for = None;
+        self.mic_inputs = None;
+        self.bg_damp_key = None;
+        self.loss_version = u64::MAX;
         self.tuning = params::tuning(&self.params, 0);
         self.bend = self.bend_target;
         let template = self.template();
@@ -1313,6 +1345,13 @@ impl Instrument {
     /// of those moved; the body's listeners and the channels' targets
     /// follow it.
     fn update_mics(&mut self) {
+        // Nothing the scene is read from moved: it is the one it was.
+        let inputs = (self.params_version, self.last_x, self.rattles_live);
+        if self.mic_scene.is_some() && self.mic_inputs == Some(inputs) {
+            self.mic_moved = false;
+            return;
+        }
+        self.mic_inputs = Some(inputs);
         let p = &self.params;
         // The placement's part first (`MIC_PLACE_LEN`), then what the
         // mics hear.
@@ -1541,6 +1580,7 @@ impl Instrument {
     /// Sets a parameter now, outside `process` (state load, tests).
     pub fn set_param_now(&mut self, id: u32, value: f64) {
         self.params.set(id, value);
+        self.params_version += 1;
         self.wake();
     }
 
@@ -2413,6 +2453,15 @@ impl Instrument {
         }
         let sustaining = self.sustaining();
         let low = self.bg_root.round() as i64 - (strings / 2) as i64;
+        let mut held_bits = 0u128;
+        for (k, h) in held.iter().enumerate() {
+            held_bits |= u128::from(*h) << k;
+        }
+        let damp_key = (held_bits, sustaining, low, strings, lo);
+        if !new_layout && self.bg_damp_key == Some(damp_key) {
+            return;
+        }
+        self.bg_damp_key = Some(damp_key);
         for j in 0..strings {
             let key = low + j as i64;
             let free = sustaining
@@ -2522,6 +2571,7 @@ impl Instrument {
             age: 0.0,
             glide_cents: 0.0,
             base_semitones: 0.0,
+            last_semitones: f64::NAN,
             glide_phase: 0,
             spare_s: STEAL_SPARE_S
                 + if extras.kind == ExciterKind::Bow {
@@ -2585,6 +2635,11 @@ impl Instrument {
         let cents = vibrato + voice.seek.offset(voice.age);
         voice.base_semitones = self.tuning - voice.tuning_on + bend + cents / 100.0;
         let semitones = voice.base_semitones + voice.glide_cents / 100.0;
+        // The same pitch as the last look needs no power.
+        if semitones == voice.last_semitones {
+            return;
+        }
+        voice.last_semitones = semitones;
         let ratio = 2f64.powf(semitones / 12.0);
         // 0.004 ct of change: the glide's tail is not worth a retune.
         if (ratio / voice.ratio - 1.0).abs() > GLIDE_RETUNE_STEP {
@@ -2751,7 +2806,10 @@ impl Instrument {
                 self.note_event();
             }
             Event::Choke(m) => self.choke_voices(m),
-            Event::Param { id, value } => self.params.set(id, value),
+            Event::Param { id, value } => {
+                self.params.set(id, value);
+                self.params_version += 1;
+            }
             Event::Reseed => {
                 self.engine.reseed();
                 self.creak.reseed();
@@ -2788,11 +2846,16 @@ impl Instrument {
             *current != before
         };
         let mut loss_moved = false;
+        if self.loss_version != self.params_version {
+            self.loss_version = self.params_version;
+            for s in 0..MAX_STRINGS {
+                self.loss_targets.0[s] = params::slot_value(&self.params, params::DAMPING, s).ln();
+                self.loss_targets.1[s] = params::slot_value(&self.params, params::BRIGHTNESS, s);
+            }
+        }
         for s in 0..MAX_STRINGS {
-            let damping = params::slot_value(&self.params, params::DAMPING, s);
-            let brightness = params::slot_value(&self.params, params::BRIGHTNESS, s);
-            loss_moved |= follow(&mut self.log_t60[s], damping.ln());
-            loss_moved |= follow(&mut self.brightness[s], brightness);
+            loss_moved |= follow(&mut self.log_t60[s], self.loss_targets.0[s]);
+            loss_moved |= follow(&mut self.brightness[s], self.loss_targets.1[s]);
         }
         follow(&mut self.tuning, params::tuning(&self.params, 0));
         // A bend glides faster than a knob: a wheel is played.
@@ -2801,8 +2864,16 @@ impl Instrument {
         if (self.bend - self.bend_target).abs() < 1e-9 {
             self.bend = self.bend_target;
         }
-        self.gain_target = db_to_gain(self.output_db());
-        let t60 = self.log_t60.map(f64::exp);
+        let gain_for = (self.params_version, self.last_kind as usize);
+        if self.gain_for != Some(gain_for) {
+            self.gain_for = Some(gain_for);
+            self.gain_target = db_to_gain(self.output_db());
+        }
+        if loss_moved || !self.t60_valid {
+            self.t60_now = self.log_t60.map(f64::exp);
+            self.t60_valid = true;
+        }
+        let t60 = self.t60_now;
         // Held bows follow their knobs (the bow ramps each change over
         // 10 ms itself).
         let bow_knobs = [

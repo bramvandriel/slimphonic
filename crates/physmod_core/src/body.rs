@@ -1550,6 +1550,9 @@ impl Body {
         }
         let before = self.current;
         let log_follow = |c: &mut f64, t: f64| {
+            if *c == t {
+                return;
+            }
             let next = (c.ln() + (t.ln() - c.ln()) * step).exp();
             *c = if (next / t - 1.0).abs() < 1e-4 {
                 t

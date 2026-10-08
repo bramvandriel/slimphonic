@@ -524,6 +524,8 @@ struct Channel {
     line: DelayLine,
     dc_x1: f64,
     dc_y1: f64,
+    /// The filters have not been made from the smoothed values yet.
+    refilter_due: bool,
 }
 
 /// Where the far low-pass's corner sits when there is none: high enough
@@ -553,6 +555,7 @@ impl Channel {
             line: DelayLine::new((MAX_DELAY_S * sample_rate) as usize + 8),
             dc_x1: 0.0,
             dc_y1: 0.0,
+            refilter_due: true,
         };
         for lp in c.proximity_lp.iter_mut() {
             lp.set_hz(PROXIMITY_HZ, sample_rate);
@@ -620,13 +623,19 @@ impl Mics {
             for (k, target) in c.clinks.iter_mut().zip(t.clinks) {
                 *k += (target - *k) * step;
             }
+            // The filters are a function of these alone: unmoved, they are
+            // what `refilter` last made them.
+            let before = (c.proximity_db, c.hole_db, c.lid_db, c.log_lowpass);
             for (now, target) in c.proximity_db.iter_mut().zip(t.proximity_db) {
                 *now += (target - *now) * step;
             }
             c.hole_db += (t.hole_db - c.hole_db) * step;
             c.lid_db += (t.lid_db - c.lid_db) * step;
             c.log_lowpass += (log_corner(t.lowpass_hz) - c.log_lowpass) * step;
-            Self::refilter(c, fs);
+            if c.refilter_due || before != (c.proximity_db, c.hole_db, c.lid_db, c.log_lowpass) {
+                Self::refilter(c, fs);
+                c.refilter_due = false;
+            }
         }
     }
 
