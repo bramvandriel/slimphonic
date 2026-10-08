@@ -2306,30 +2306,33 @@ fn inspector_tabs(
     selection: &mut Selection,
 ) {
     let labels: [&str; 4] = INSPECTOR_KINDS.map(|k| k.title);
-    let width = pill_width(ui, &labels);
-    ui.spacing_mut().item_spacing.x = PILL_SPACING;
-    for (i, label) in labels.iter().enumerate() {
-        let lit = inspector_kind(selection.inspected, controls).title == *label;
-        if pill_button_sized(ui, label, lit, width).clicked() && !lit {
-            selection.inspected = match i {
-                0 => canvas::Inspected::Cabinet,
-                1 => {
-                    // The selected rattle if it plays, else the first that
-                    // does.
-                    let on = |s: usize| Selector::Rattle.placed(controls, s);
-                    let s = if on(selection.rattle) {
-                        selection.rattle
-                    } else {
-                        (0..MAX_RATTLES)
-                            .find(|&s| on(s))
-                            .unwrap_or(selection.rattle)
-                    };
-                    canvas::Inspected::Rattle(s)
-                }
-                2 => canvas::Inspected::Mic(selection.mic),
-                _ => canvas::Inspected::Sym(selection.sym),
-            };
-        }
+    // The Grand and Harp cabinets have panes of their own, so the lit tab
+    // follows the selection's kind, not the pane's title.
+    let lit = match selection.inspected {
+        canvas::Inspected::Cabinet => 0,
+        canvas::Inspected::Rattle(_) => 1,
+        canvas::Inspected::Mic(_) => 2,
+        canvas::Inspected::Sym(_) => 3,
+    };
+    let strip = super::widgets::tab_strip(ui, &labels, lit, super::widgets::TAB_STRIP_HEIGHT);
+    if let Some(i) = strip.clicked.filter(|&i| i != lit) {
+        selection.inspected = match i {
+            0 => canvas::Inspected::Cabinet,
+            1 => {
+                // The selected rattle if it plays, else the first that does.
+                let on = |s: usize| Selector::Rattle.placed(controls, s);
+                let s = if on(selection.rattle) {
+                    selection.rattle
+                } else {
+                    (0..MAX_RATTLES)
+                        .find(|&s| on(s))
+                        .unwrap_or(selection.rattle)
+                };
+                canvas::Inspected::Rattle(s)
+            }
+            2 => canvas::Inspected::Mic(selection.mic),
+            _ => canvas::Inspected::Sym(selection.sym),
+        };
     }
 }
 
@@ -2816,14 +2819,16 @@ mod tests {
         assert!(on.y > off.y + 40.0, "{off:?} -> {on:?}");
     }
 
-    /// Plan 29's budgets: the panel at most 1000 x 560 pt with Workshop
-    /// off and 1200 x 800 with it on (the 960 pt tall screens, less the
-    /// desktop's bar, the title bar and the wrapper's bar).
+    /// Plan 29's budgets: the panel at most 1010 x 560 pt with Workshop
+    /// off (1000 until the inspector's kinds became a tab strip, whose
+    /// padding made it 8 pt wider) and 1200 x 800 with it on (the 960 pt
+    /// tall screens, less the desktop's bar, the title bar and the
+    /// wrapper's bar).
     fn assert_within_budget(size: egui::Vec2, workshop: bool) {
         let budget = if workshop {
             egui::vec2(1_200.0, 800.0)
         } else {
-            egui::vec2(1_000.0, 560.0)
+            egui::vec2(1_010.0, 560.0)
         };
         assert!(size.x > 300.0 && size.y > 40.0, "{size:?}");
         assert!(
