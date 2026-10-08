@@ -96,8 +96,7 @@ pub(crate) fn ancestors<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
 }
 
 /// How many levels below the top `id` sits (0 = top level): the
-/// indentation rendering's input (plan 1.9), not drawn yet.
-#[cfg_attr(not(test), allow(dead_code))]
+/// indentation rendering's input (plan 1.9, `ui/tracks/indent.rs`).
 pub(crate) fn depth<T: HierarchyNode>(nodes: &[T], id: u64) -> usize {
     ancestors(nodes, id).len()
 }

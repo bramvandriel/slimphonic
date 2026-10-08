@@ -1,6 +1,7 @@
 //! The track reorder drag's target (plan `20261007-GroupingUngrouping`
 //! 1.4, 1.8): which slot the pointer is over, an insertion line between
-//! rows (indented when the slot is inside a parent) or the header of the
+//! rows (starting where the landing depth's indentation bars end) or the
+//! header of the
 //! parent the drop goes into (a Group, or the track a free Automation
 //! track would be linked to) lit up, red when the drop would be refused,
 //! and the drop itself on release. Nothing moves while dragging: the
@@ -9,10 +10,6 @@
 
 use super::*;
 use crate::track_hierarchy::{self, DropSlot, HierarchyNode};
-
-/// How far right an insertion line inside a parent starts, so it reads as
-/// "in it" before indentation is drawn.
-const INSIDE_INDENT: f32 = 16.0;
 
 /// The slot under the pointer's `y` for a drag of `block`, over the rows'
 /// `(track id, rect)` top to bottom. Above the first row is above it;
@@ -41,11 +38,16 @@ pub(crate) fn slot_under<T: HierarchyNode>(
 pub(crate) enum SlotMark {
     /// A Group's header lit up: the drop appends to it.
     Header(egui::Rect),
-    /// An insertion line at `y`, `inside` a Group or at the top level.
-    Line { y: f32, inside: bool },
+    /// An insertion line at `y` for tracks landing at `depth` (0 = top
+    /// level).
+    Line { y: f32, depth: usize },
 }
 
-pub(crate) fn slot_mark(rows: &[(u64, egui::Rect)], slot: DropSlot) -> Option<SlotMark> {
+pub(crate) fn slot_mark<T: HierarchyNode>(
+    nodes: &[T],
+    rows: &[(u64, egui::Rect)],
+    slot: DropSlot,
+) -> Option<SlotMark> {
     let rect_of = |id: u64| rows.iter().find(|(t, _)| *t == id).map(|(_, r)| *r);
     match slot {
         DropSlot::Into(group) => rect_of(group).map(SlotMark::Header),
@@ -54,12 +56,16 @@ pub(crate) fn slot_mark(rows: &[(u64, egui::Rect)], slot: DropSlot) -> Option<Sl
                 Some(b) => rect_of(b)?.top() - ROW_GAP / 2.0,
                 None => rows.last()?.1.bottom() + ROW_GAP / 2.0,
             };
-            Some(SlotMark::Line {
-                y,
-                inside: parent.is_some(),
-            })
+            let depth = parent.map_or(0, |p| track_hierarchy::depth(nodes, p) + 1);
+            Some(SlotMark::Line { y, depth })
         }
     }
+}
+
+/// Where an insertion line for `depth` starts, in a row whose left edge
+/// is `row_left`: at the right edge of that depth's indentation bars.
+pub(crate) fn line_left(row_left: f32, depth: usize) -> f32 {
+    row_left + super::indent::indent_extent(depth, HEADER_GUTTER_WIDTH)
 }
 
 /// While a track drag is on: marks the slot under the pointer, and on
@@ -99,12 +105,12 @@ pub(super) fn draw_track_drop_indicator(
         theme::palette().drag_drop_highlight
     };
     let stroke = egui::Stroke::new(2.0_f32, color);
-    match slot_mark(rows, slot) {
+    match slot_mark(tracks, rows, slot) {
         Some(SlotMark::Header(rect)) => {
             ui.painter().rect_stroke(rect, 2.0, stroke);
         }
-        Some(SlotMark::Line { y, inside }) => {
-            let left = x_range.min + if inside { INSIDE_INDENT } else { 0.0 };
+        Some(SlotMark::Line { y, depth }) => {
+            let left = line_left(x_range.min, depth);
             ui.painter()
                 .hline(egui::Rangef::new(left, x_range.max), y, stroke);
         }
@@ -154,21 +160,24 @@ mod tests {
         // The Group header's middle: into it, the header lit.
         let slot = slot_under(&nodes, &[], &rows, y_in(1, 0.5)).unwrap();
         assert_eq!(slot, DropSlot::Into(10));
-        assert_eq!(slot_mark(&rows, slot), Some(SlotMark::Header(rows[1].1)));
+        assert_eq!(
+            slot_mark(&nodes, &rows, slot),
+            Some(SlotMark::Header(rows[1].1))
+        );
         // The lower half of the member: outside, a top-level line above 2.
         let slot = slot_under(&nodes, &[], &rows, y_in(2, 0.8)).unwrap();
         assert_eq!(
-            slot_mark(&rows, slot),
+            slot_mark(&nodes, &rows, slot),
             Some(SlotMark::Line {
                 y: rows[3].1.top() - ROW_GAP / 2.0,
-                inside: false
+                depth: 0
             })
         );
         // The Group header's bottom quarter: inside, an indented line.
         let slot = slot_under(&nodes, &[], &rows, y_in(1, 0.9)).unwrap();
         assert!(matches!(
-            slot_mark(&rows, slot),
-            Some(SlotMark::Line { inside: true, .. })
+            slot_mark(&nodes, &rows, slot),
+            Some(SlotMark::Line { depth: 1, .. })
         ));
         // Below every row: the end, at the top level.
         let below = rows[3].1.bottom() + 30.0;
@@ -181,5 +190,71 @@ mod tests {
                 before: Some(1)
             })
         );
+    }
+
+    /// An insertion line starts at the right edge of the bars a track
+    /// landing there will draw: one bar inside a Group, two between an
+    /// Instrument's Linked Automation Tracks inside a Group.
+    #[test]
+    fn the_insertion_line_starts_where_the_landing_depths_bars_end() {
+        use super::super::indent::indent_bars;
+        let nodes = vec![
+            top(10, TrackKind::Group),
+            Node {
+                parent: Some(10),
+                ..top(11, TrackKind::Instrument)
+            },
+            Node {
+                parent: Some(11),
+                linked: Some(11),
+                ..top(12, TrackKind::Automation)
+            },
+            Node {
+                parent: Some(11),
+                linked: Some(11),
+                ..top(13, TrackKind::Automation)
+            },
+        ];
+        let rows = rows(&[10, 11, 12, 13]);
+        let bar_right = |id: u64| {
+            let row = rows.iter().find(|(t, _)| *t == id).unwrap().1;
+            indent_bars(&nodes, id, |_| false, row, HEADER_GUTTER_WIDTH)
+                .last()
+                .map_or(row.left(), |b| b.rect.right())
+        };
+        let cases = [
+            (
+                DropSlot::At {
+                    parent: None,
+                    before: Some(10),
+                },
+                10,
+            ),
+            (
+                DropSlot::At {
+                    parent: Some(10),
+                    before: Some(11),
+                },
+                11,
+            ),
+            (
+                DropSlot::At {
+                    parent: Some(11),
+                    before: Some(13),
+                },
+                13,
+            ),
+        ];
+        for (slot, neighbour) in cases {
+            let Some(SlotMark::Line { depth, .. }) = slot_mark(&nodes, &rows, slot) else {
+                panic!("{slot:?}: a line");
+            };
+            assert_eq!(depth, crate::track_hierarchy::depth(&nodes, neighbour));
+            assert_eq!(
+                line_left(rows[0].1.left(), depth),
+                bar_right(neighbour),
+                "{slot:?}"
+            );
+        }
     }
 }

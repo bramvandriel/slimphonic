@@ -108,6 +108,14 @@ const INPUT_KNOB_COL_WIDTH: f32 = INPUT_KNOB_SIZE.px();
 /// input knobs' column it spans 44 px, so the knobs' right edge, the
 /// names and the lanes keep their x.
 const HEADER_GUTTER_WIDTH: f32 = 44.0 - INPUT_KNOB_COL_WIDTH;
+/// One indentation bar's width: a track at depth `d` draws `d` of them
+/// side by side in `HEADER_GUTTER_WIDTH` (plan 1.9, `ui/tracks/indent.rs`),
+/// `INDENT_BAR_GAP` apart so neighbouring levels read as separate bars.
+const INDENT_BAR_WIDTH: f32 = 6.0;
+const INDENT_BAR_GAP: f32 = 2.0;
+/// How much of a selected parent's colour its descendants' bars for its
+/// level take, over the bar's own dark fill: its dimmed accent.
+const INDENT_TINT_STRENGTH: f32 = 0.6;
 /// Ruler height; the mixer reserves the same space above its rows.
 const RULER_HEIGHT: f32 = 20.0;
 /// One text size everywhere; headings differ by weight only. `pub(crate)`

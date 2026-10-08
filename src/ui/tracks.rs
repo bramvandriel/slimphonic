@@ -6,6 +6,7 @@
 use eframe::egui;
 
 mod actions;
+mod indent;
 mod reorder;
 mod row;
 
@@ -2502,6 +2503,17 @@ impl SlimphonicApp {
                             );
                             row_rects.push((track.id, row_rect));
                         }
+                        // After the loop, which holds the tracks mutably;
+                        // the gutter has nothing else in it to cover.
+                        for (track, (_, row_rect)) in self.tracks.iter().zip(&row_rects) {
+                            indent::draw_indent_bars(
+                                ui,
+                                &self.tracks,
+                                track.id,
+                                &self.selection,
+                                *row_rect,
+                            );
+                        }
                         reorder::draw_track_drop_indicator(
                             ui,
                             &self.tracks,
@@ -4962,6 +4974,135 @@ mod central_panel_smoke_tests {
         );
         assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "\u{2630}")));
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Every shape of `shapes`, nested `Vec`s flattened.
+    fn flat_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                other => out.push(other.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+        out
+    }
+
+    /// Plan 1.9 on a real frame: a Group > Instrument > Linked Automation
+    /// chain, the Group selected. The linked track's gutter holds two
+    /// bars (the Group's lit, the Instrument's plain), the Instrument's one
+    /// (lit), the Group's none; names and lanes keep the x of top-level
+    /// tracks of the same kind and name.
+    #[test]
+    fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
+        use super::indent::{bar_fill, BarRole};
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let first = app.add_empty_instrument_track();
+        let inst = app.tracks[first].id;
+        app.add_empty_instrument_track();
+        app.add_automation_track();
+        let group = app.group_tracks(&[inst]).expect("grouped");
+        let linked = app.add_automation_for(inst).expect("linked");
+        let ids = app.track_order();
+        let (top_inst, free_auto) = (ids[3], ids[4]);
+        assert_eq!(ids[..3], [group, inst, linked]);
+        for (id, name) in [
+            (inst, "Same"),
+            (top_inst, "Same"),
+            (linked, "Auto"),
+            (free_auto, "Auto"),
+        ] {
+            app.tracks.iter_mut().find(|t| t.id == id).unwrap().name = name.into();
+        }
+        app.click_track(0, crate::track_selection::ClickMods::Plain);
+        assert!(app.selection.contains(group) && !app.selection.contains(inst));
+
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_central_panel(ctx);
+            },
+        );
+        let shapes = flat_shapes(&output.shapes);
+        let visuals = theme::daw_visuals();
+        let group_color = track_color(&app.tracks[0]);
+        let lit = bar_fill(&visuals, BarRole::ParentSelected, group_color);
+        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT);
+        // Filled rects inside row `i`'s gutter, left to right.
+        let gutter_rects = |i: usize| {
+            let row = probe.rows[i].0;
+            let gutter =
+                egui::Rect::from_min_size(row.min, egui::vec2(HEADER_GUTTER_WIDTH, row.height()));
+            let mut rects: Vec<(egui::Rect, egui::Color32)> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if gutter.contains_rect(r.rect) && r.rect.width() < HEADER_GUTTER_WIDTH =>
+                    {
+                        Some((r.rect, r.fill))
+                    }
+                    _ => None,
+                })
+                .collect();
+            rects.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+            rects
+        };
+        assert!(gutter_rects(0).is_empty(), "the Group is level 0");
+        let one = gutter_rects(1);
+        assert_eq!(one.iter().map(|r| r.1).collect::<Vec<_>>(), vec![lit]);
+        let two = gutter_rects(2);
+        assert_eq!(
+            two.iter().map(|r| r.1).collect::<Vec<_>>(),
+            vec![lit, plain]
+        );
+        assert_eq!(two[0].0.left(), probe.rows[2].0.left());
+        assert_eq!(two[0].0.x_range(), one[0].0.x_range(), "level 1 lines up");
+        assert!(two[0].0.right() < two[1].0.left(), "side by side, apart");
+        assert!(gutter_rects(3).is_empty() && gutter_rects(4).is_empty());
+
+        // Lanes and names keep their x.
+        let lane_left = probe.rows[0].1.left();
+        assert!(probe.rows.iter().all(|(_, lane)| lane.left() == lane_left));
+        let name_x = |i: usize, name: &str| {
+            let row = probe.rows[i].0;
+            shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t)
+                        if t.galley.text() == name && row.y_range().contains(t.pos.y) =>
+                    {
+                        Some(t.pos.x)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("row {i} draws {name}"))
+        };
+        assert_eq!(name_x(1, "Same"), name_x(3, "Same"));
+        assert_eq!(name_x(2, "Auto"), name_x(4, "Auto"));
+
+        // Dissolving the Group moves its members up a level, and their
+        // bars follow: the Instrument has none, its linked track one.
+        assert!(app.ungroup_tracks(&[group], crate::routing_graph::LeaveMode::Reroute));
+        let bars = |id: u64| {
+            super::indent::indent_bars(
+                &app.tracks,
+                id,
+                |_| false,
+                egui::Rect::ZERO,
+                HEADER_GUTTER_WIDTH,
+            )
+            .len()
+        };
+        assert_eq!((bars(inst), bars(linked)), (0, 1));
     }
 
     /// One frame with `key` pressed under `modifiers`, through the main
