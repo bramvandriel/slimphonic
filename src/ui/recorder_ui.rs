@@ -21,8 +21,8 @@ use super::widgets::{
     checkbox_ui, compute_waveform_peaks_with, heat_color, waveform_peaks_ui, waveform_region_ui,
 };
 use super::widgets::{
-    control_checkbox, control_combo, control_drag_value, control_toggle_button, waveform_scrollbar,
-    WaveView, WAVEFORM_MIN_VISIBLE_SECS,
+    control_checkbox, control_combo, control_drag_value, control_toggle_button, tab_strip,
+    waveform_scrollbar, WaveView, TAB_STRIP_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
 };
 use crate::{effects, theme};
 
@@ -716,7 +716,7 @@ struct TakeViewSummary {
     is_dirty: bool,
 }
 
-/// The take view: Waveform/Spectrogram tabs, the zoomable plot with its
+/// The take view: the Waveform/Spectrogram tab strip, the zoomable plot with its
 /// selection markers and hitpoint ticks, and the scrollbar row. `None`
 /// when there is no take: the empty plot, same size.
 fn draw_take_view(
@@ -733,8 +733,15 @@ fn draw_take_view(
     let mut is_dirty = false;
     if let Some(tv) = take.as_deref_mut() {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut tv.view_mode, ViewMode::Waveform, "Waveform");
-            ui.selectable_value(&mut tv.view_mode, ViewMode::Spectrogram, "Spectrogram");
+            let selected = match tv.view_mode {
+                ViewMode::Waveform => 0,
+                ViewMode::Spectrogram => 1,
+            };
+            if let Some(i) =
+                tab_strip(ui, &["Waveform", "Spectrogram"], selected, TAB_STRIP_HEIGHT).clicked
+            {
+                tv.view_mode = [ViewMode::Waveform, ViewMode::Spectrogram][i];
+            }
             checkbox_ui(ui, &mut tv.snap_to_zero_crossing, "Snap to zero crossing");
             if tv.dirty {
                 ui.colored_label(colors.status_error, "(unsaved edits)");

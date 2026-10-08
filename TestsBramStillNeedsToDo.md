@@ -664,3 +664,6 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - Hover on an inactive tab gives a faint fill, nothing on the active one.
 - The baseline continues under the controls to the right (DAW toggle, sidechain
   picker, preset load, undo) without a break.
+- [ ] Recorder take view: Waveform / Spectrogram are now a tab strip over the
+  plot, the baseline running on under "Snap to zero crossing"; switching
+  views still keeps the zoom and selection.
