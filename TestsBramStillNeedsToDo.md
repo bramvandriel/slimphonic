@@ -742,3 +742,26 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] After launching once, ~/.config/slimphonic/settings.json has a
   `track_layout` section; setting `standard_height` to 0 there gives a
   status-bar warning and 30 px rows (then put it back to 38).
+
+## Grouping Step 2, chunk 7: Collapsed, Expanded, the +/- buttons (2026-10-08)
+
+- [ ] Select one track: minus and plus pills appear at the lane's right edge.
+  Minus: a thin line in a darker shade of the track colour, each clip a
+  coloured mark over its time span, no name/knobs/M/S. Plus: the row doubles;
+  name, knobs and M/S stay where they were, clips stretch taller with notes,
+  waveform or curve visible.
+- [ ] Hover a collapsed line: the name tooltip. One click selects it (the line
+  shows the track colour in the gaps beside it); a second click, or a
+  double-click, brings it back to Standard.
+- [ ] Select a Standard, an Expanded and a Collapsed track; press minus on the
+  Standard one: all go Collapsed. Press minus on an Expanded one: all go
+  Standard. Press plus on a Standard one: all go Expanded.
+- [ ] On a Group: minus collapses the Group and its members.
+- [ ] An Instrument with linked Automation: the automation follows it in every
+  state; pressing the automation's own button moves the parent too. A free
+  Automation track can be Expanded.
+- [ ] Mixer stays row-aligned with mixed heights; Pan/Vol/endpoint don't move
+  between Standard and Expanded; a collapsed track shows no strip and a rope
+  to it ends on its line.
+- [ ] Ctrl+Z undoes each press or click-expand as one step. Scrolling stays
+  smooth and aligned with mixed heights.
