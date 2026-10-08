@@ -674,26 +674,6 @@ impl TrackKind {
         }
     }
 
-    /// Whether a track of this kind may be drawn at `state` (plan 2.1):
-    /// every kind takes every state except that an Automation track
-    /// never expands. A Linked Automation Track's height also follows its
-    /// parent's, which `track_layout::effective_state` derives.
-    pub(crate) fn allows_height(self, state: track_layout::HeightState) -> bool {
-        !(self == TrackKind::Automation && state == track_layout::HeightState::Expanded)
-    }
-
-    /// `state`, or Standard when this kind can't take it.
-    pub(crate) fn clamp_height(
-        self,
-        state: track_layout::HeightState,
-    ) -> track_layout::HeightState {
-        if self.allows_height(state) {
-            state
-        } else {
-            track_layout::HeightState::Standard
-        }
-    }
-
     /// Whether every child of this kind is a Linked Automation Track,
     /// bound to automating this track's own parameters only.
     pub(crate) fn links_children(self) -> bool {

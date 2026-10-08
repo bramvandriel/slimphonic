@@ -155,6 +155,7 @@ pub(super) struct RowCtx<'a> {
     pub group_menus: &'a crate::app_grouping::GroupMenus,
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
+    pub layout_config: crate::settings::TrackLayoutConfig,
     pub actions: &'a mut TracksPaneActions,
 }
 
@@ -266,6 +267,40 @@ pub(super) fn draw_row_header(
 
     draw_name_button(ui, i, track, row);
     draw_mute_solo(ui, i, track, row);
+}
+
+/// A Standard or Expanded row's header and lane. The header keeps its
+/// Standard place at the top of the row (plan 2.4/2.5: nothing in it
+/// moves when the row expands); the lane spans the whole row, its clips
+/// scaled to it. Returns the lane's rect.
+pub(super) fn draw_row_content(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &mut Track,
+    rect: egui::Rect,
+    row: &mut RowCtx<'_>,
+) -> egui::Rect {
+    let band = egui::Rect::from_min_size(
+        rect.min,
+        egui::vec2(
+            rect.width(),
+            row.layout_config.standard_height.min(rect.height()),
+        ),
+    );
+    // Where the lane starts: right after the header, as if laid out on
+    // the same line.
+    let mut lane_left = rect.left();
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(band), |ui| {
+        row_frame(ui, band.height(), |ui| {
+            draw_row_header(ui, i, track, row);
+            lane_left = ui.cursor().min.x;
+        });
+    });
+    let lane_area = egui::Rect::from_x_y_ranges(lane_left..=rect.right(), rect.y_range());
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(lane_area), |ui| {
+        draw_track_lane(ui, i, track, row)
+    })
+    .inner
 }
 
 /// Input gain over Input pan, two small knobs stacked in `column`. A
@@ -1593,6 +1628,7 @@ fn draw_lane_contents(
         row.selected_instance
             .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
             .map(|sel| (sel.kind, sel.instance_id)),
+        crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
     );
     // Where F2 / Ctrl+R's clip rename popup goes for the selected
     // placement.
@@ -1630,23 +1666,25 @@ fn draw_lane_contents(
             theme::palette().record_active.gamma_multiply(0.55),
         );
         let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
-        take.writer.with_buckets_so_far(|buckets| {
-            draw_clip_waveform(
-                &painter,
-                row.view,
-                lane_rect,
-                rect,
-                take.start_beat,
-                0.0,
-                0.0,
-                length_beats,
-                60.0 / row.tempo_bpm.max(1.0),
-                buckets,
-                take.writer.buckets_per_second(),
-                channels,
-                egui::Color32::WHITE.gamma_multiply(0.8),
-            )
-        });
+        if crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config) {
+            take.writer.with_buckets_so_far(|buckets| {
+                draw_clip_waveform(
+                    &painter,
+                    row.view,
+                    lane_rect,
+                    rect,
+                    take.start_beat,
+                    0.0,
+                    0.0,
+                    length_beats,
+                    60.0 / row.tempo_bpm.max(1.0),
+                    buckets,
+                    take.writer.buckets_per_second(),
+                    channels,
+                    egui::Color32::WHITE.gamma_multiply(0.8),
+                )
+            });
+        }
         painter.text(
             rect.left_top() + egui::vec2(3.0, 1.0),
             egui::Align2::LEFT_TOP,

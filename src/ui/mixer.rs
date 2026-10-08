@@ -14,7 +14,7 @@ use crate::track_selection::ClickMods;
 
 /// Where the last frame drew each track's routing endpoint, for tests.
 #[cfg(test)]
-const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
+pub(crate) const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
 /// Where the last frame drew each track's strip row, `(track id, rect)`,
 /// for the row-alignment tests.
 #[cfg(test)]
@@ -529,7 +529,7 @@ impl SlimphonicApp {
                                                 ui,
                                                 i,
                                                 track,
-                                                rect,
+                                                (rect, config.standard_height),
                                                 (already_selected, in_selection),
                                                 &mut self.dragging,
                                                 &mut frame,
@@ -908,19 +908,21 @@ impl SlimphonicApp {
 /// automation ring), the routing endpoint, the row as a click target and
 /// a cable drop target, and the endpoint's Route/Sidechain menu. An
 /// Automation track gets an empty row, so the rows stay aligned with the
-/// Tracks pane. `rect` is the track's row from the layout pass; returns
-/// the drawn row's rect.
+/// Tracks pane. `rect` is the track's row from the layout pass: an
+/// Expanded row keeps its strip at its Standard place, top-aligned, so
+/// nothing moves between the two.
+/// Returns the row's rect.
 fn draw_mixer_row(
     ui: &mut egui::Ui,
     i: usize,
     track: &mut crate::Track,
-    rect: egui::Rect,
+    (rect, standard_height): (egui::Rect, f32),
     (already_selected, in_selection): (bool, bool),
     dragging: &mut Option<DragPayload>,
     frame: &mut MixerFrame,
 ) -> egui::Rect {
     // Every selected track's strip carries the Tracks pane's selection
-    // tint, so the two panes read as one row.
+    // tint, across the whole row, so the two panes read as one row.
     if in_selection {
         ui.painter()
             .rect_filled(rect, 0.0, selected_row_tint(ui, track));
@@ -928,8 +930,10 @@ fn draw_mixer_row(
     // An Automation track has no strip, but still an
     // empty row so later rows stay aligned.
     if track.kind == crate::TrackKind::Automation {
-        return row_frame(ui, rect.height(), |_ui| {});
+        ui.allocate_rect(rect, egui::Sense::hover());
+        return rect;
     }
+    let strip_height = standard_height.min(rect.height());
     let is_selected_sender = already_selected && !track.route_targets.is_empty();
     // A receiving endpoint reflects only the selected
     // track's edge into it; other connections have no
@@ -973,7 +977,7 @@ fn draw_mixer_row(
     // menu.
     let mut endpoint_rect = egui::Rect::NOTHING;
     let mut endpoint_clicked = false;
-    let row_rect = row_frame(ui, rect.height(), |ui| {
+    row_frame(ui, strip_height, |ui| {
         strip_param_knob(
             ui,
             egui::Id::new(("mixer_pan", i)),
@@ -1022,6 +1026,8 @@ fn draw_mixer_row(
             .track_endpoint_positions
             .insert(track.id, endpoint_rect.center());
     });
+    // The whole row, however tall, is the strip's click and drop target.
+    let row_rect = rect;
     if editable {
         frame.new_edge_gains.push((
             frame.selected_source_id.unwrap(),

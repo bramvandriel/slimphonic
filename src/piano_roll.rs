@@ -1830,6 +1830,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 automation_library,
                 ui.input(|i| i.pointer.hover_pos()),
                 crate::theme::palette().waveform_selected,
+                true,
             );
 
             // Drag-to-move, tracked in `ui.memory` as (instance id, grab

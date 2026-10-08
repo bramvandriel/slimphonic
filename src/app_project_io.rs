@@ -2104,12 +2104,12 @@ mod track_id_tests {
     }
 
     /// A hand-edited file's impossible heights are put right and reported
-    /// through the load's warnings: an Expanded Automation track, a folded
-    /// track that isn't a Group, a height to return to on a track no
-    /// folded Group holds, and a multiple out of range.
+    /// through the load's warnings: a folded track that isn't a Group, a
+    /// height to return to on a track no folded Group holds, and a
+    /// multiple out of range. An Expanded Automation track is valid.
     #[test]
     fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
-        use crate::track_layout::{HeightState, TrackHeight};
+        use crate::track_layout::HeightState;
         crate::settings::with_temp_config_home(|| {
             let mut app = app_with_hierarchy();
             let dir = temp_project_dir("bad_heights");
@@ -2137,13 +2137,13 @@ mod track_id_tests {
             reloaded.open_project(dir.clone()).expect("opens anyway");
             let msg = reloaded.status_message.clone().unwrap_or_default();
             assert!(msg.starts_with("Project loaded with issues"), "{msg}");
-            assert!(msg.contains("can't be Expanded"), "{msg}");
             assert!(msg.contains("only a Group folds"), "{msg}");
             assert!(msg.contains("no folded Group holds it"), "{msg}");
             assert!(msg.contains("multiple"), "{msg}");
+            assert!(!msg.contains("Drums volume"), "{msg}");
             assert_eq!(
-                by_name(&reloaded, "Drums volume").height,
-                TrackHeight::STANDARD
+                by_name(&reloaded, "Drums volume").height.state,
+                HeightState::Expanded
             );
             assert!(!by_name(&reloaded, "Drums").folded);
             let verb = by_name(&reloaded, "Verb");

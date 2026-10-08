@@ -1321,7 +1321,10 @@ pub(crate) fn clip_content_color() -> egui::Color32 {
 /// all the geometry this needs (`AutomationLaneMap`'s own doc comment
 /// explains why that's enough to make it height-agnostic). `curve_color`
 /// draws the curve and its dots: [`clip_content_color`] on a Tracks-pane
-/// lane, the accent in the piano roll's own lane.
+/// lane, the accent in the piano roll's own lane. Without `show_curves`
+/// (a row too short for content, `track_layout::shows_clip_content`) each
+/// clip is its box alone.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_automation_instances(
     painter: &egui::Painter,
     view: TimelineView,
@@ -1330,6 +1333,7 @@ pub(crate) fn draw_automation_instances(
     automation_library: &[automation::AutomationLibraryClip],
     pointer_pos: Option<egui::Pos2>,
     curve_color: egui::Color32,
+    show_curves: bool,
 ) {
     // Between clips, and after the last one, an Automation track holds
     // the value the preceding clip ended on (see
@@ -1337,7 +1341,7 @@ pub(crate) fn draw_automation_instances(
     // clip's color from its end to the next clip's start (or the lane's
     // right edge), at the held value's height. Clipped to the lane, so it
     // stays visible with the clip itself scrolled out of view.
-    {
+    if show_curves {
         let mut spans: Vec<(f32, f32, f32, egui::Color32)> = automation_instances
             .iter()
             .filter_map(|inst| {
@@ -1392,7 +1396,7 @@ pub(crate) fn draw_automation_instances(
         // border stroke left at full strength for contrast.
         painter.rect_filled(clip_rect, 2.0, fill.gamma_multiply(0.35));
         painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, fill));
-        if clip_rect.width() > 6.0 {
+        if show_curves && clip_rect.width() > 6.0 {
             // The exact curve, not an approximation: the placement's own
             // window (trimmed from `trim_start`, holding its last value
             // past the curve's end) mapped through `segment_screen_
@@ -1521,6 +1525,10 @@ fn draw_lane(
     // The placement a click selected on this lane (what Delete removes),
     // outlined so it's clear which one that is.
     selected_instance: Option<(ClipKind, u64)>,
+    // Whether the row is tall enough for clip content (notes, waveforms,
+    // automation curves); below that each clip is its coloured bar alone
+    // (`track_layout::shows_clip_content`).
+    show_content: bool,
 ) {
     let painter = painter.with_clip_rect(rect);
     let beats_per_bar = time_sig_num.max(1);
@@ -1613,7 +1621,7 @@ fn draw_lane(
         // A miniature piano-roll silhouette: the notes actually playing
         // in this window (loop-tiling included), pitch mapped to this
         // clip's own range so the contour reads. Skipped on slivers.
-        if clip_rect.width() > 10.0 {
+        if show_content && clip_rect.width() > 10.0 {
             let notes = instance_notes(inst, midi_library, beats_per_bar as f32);
             if let (Some(min_note), Some(max_note)) = (
                 notes.iter().map(|n| n.note).min(),
@@ -1679,7 +1687,7 @@ fn draw_lane(
         // content stays visibly bare. `None` until the background worker
         // (`waveform_overview.rs`) has an answer -- the clip still draws
         // its box, border and name meanwhile.
-        if let Some(lib_clip) = lib_clip {
+        if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
             if let Some(overview) = &lib_clip.overview {
                 if !overview.buckets.is_empty() && lib_clip.natural_length_beats > 0.0 {
                     let content_end_beats = lib_clip
@@ -1736,6 +1744,7 @@ fn draw_lane(
         automation_library,
         pointer_pos,
         clip_content_color(),
+        show_content,
     );
 
     // The selected placement: outlined in the piano roll's "selected"
@@ -2485,6 +2494,7 @@ impl SlimphonicApp {
                             track_rename_group: &mut self.track_rename_group,
                             group_menus: &group_menus,
                             row_height: config.standard_height,
+                            layout_config: config,
                             actions: &mut actions,
                         };
                         // Every row's place comes from the one layout pass the
@@ -2518,17 +2528,11 @@ impl SlimphonicApp {
                             ui.allocate_new_ui(builder, |ui| {
                                 let click = layout.click_rect(rows_origin, rows_width);
                                 row::draw_row_background(ui, i, track, rect, click, &mut row);
-                                let mut lane_rect_for_row = None;
-                                let row_rect = row_frame(ui, rect.height(), |ui| {
-                                    row::draw_row_header(ui, i, track, &mut row);
-                                    lane_rect_for_row =
-                                        Some(row::draw_track_lane(ui, i, track, &mut row));
-                                });
-                                let lane_rect = lane_rect_for_row.unwrap_or(row_rect);
+                                let lane_rect = row::draw_row_content(ui, i, track, rect, &mut row);
                                 #[cfg(test)]
-                                layout_probe.rows.push((row_rect, lane_rect));
+                                layout_probe.rows.push((rect, lane_rect));
                                 row::draw_row_drop_targets(
-                                    ui, i, track.kind, row_rect, lane_rect, &mut row,
+                                    ui, i, track.kind, rect, lane_rect, &mut row,
                                 );
                             });
                         }
@@ -5708,6 +5712,132 @@ mod central_panel_smoke_tests {
         assert!(has(&texts, "Add last tweaked"), "{texts:?}");
         assert!(has(&texts, "▶ Other bus"));
         assert!(has(&texts, "▶ (empty)"));
+    }
+
+    /// Plan 2.1 state 3 and 2.4: an Expanded row's lane is the multiple of
+    /// its Standard one, while its header (input knobs, name) and its
+    /// Mixer strip (knobs, routing endpoint) stay exactly where they were
+    /// at Standard.
+    #[test]
+    fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
+        use crate::track_layout::HeightState;
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let id = app.tracks[0].id;
+        let measure = |app: &mut SlimphonicApp| {
+            let (probe, _) = both_panes(app, &ctx);
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.draw_mixer(ctx);
+                    app.draw_central_panel(ctx);
+                },
+            );
+            // Every text in the row's header: the name, M and S.
+            let (row, lane) = probe.rows[0];
+            let header_texts: Vec<(String, egui::Pos2)> = flat_shapes(&output.shapes)
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Text(t) if t.pos.x < lane.left() && row.contains(t.pos) => {
+                        Some((t.galley.text().to_string(), t.pos))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(header_texts.len() >= 3, "{header_texts:?}");
+            let knobs: (egui::Rect, egui::Rect) = ctx
+                .data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
+                .expect("input knobs drawn");
+            let strip: Vec<egui::Rect> = ["mixer_pan", "mixer_vol"]
+                .iter()
+                .map(|salt| {
+                    ctx.read_response(egui::Id::new((*salt, 0_usize)))
+                        .expect("strip knob drawn")
+                        .rect
+                })
+                .collect();
+            let endpoint = ctx
+                .data(|d| {
+                    d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                        crate::ui::mixer::ENDPOINT_PROBE_ID,
+                    ))
+                })
+                .and_then(|m| m.get(&id).copied())
+                .expect("endpoint drawn");
+            (probe.rows[0], header_texts, knobs, strip, endpoint)
+        };
+        let standard = measure(&mut app);
+        app.tracks[0].height.state = HeightState::Expanded;
+        app.refresh_track_layout();
+        let expanded = measure(&mut app);
+        let ((row_s, lane_s), (row_e, lane_e)) = (standard.0, expanded.0);
+        assert_eq!(row_e.top(), row_s.top());
+        assert_eq!(row_e.height(), 2.0 * row_s.height());
+        assert_eq!(lane_e.x_range(), lane_s.x_range());
+        assert_eq!(lane_e.y_range(), row_e.y_range(), "the lane spans the row");
+        assert_eq!(lane_e.height(), 2.0 * lane_s.height());
+        assert_eq!(expanded.1, standard.1, "the name, M and S stay put");
+        assert_eq!(expanded.2, standard.2, "the input knobs stay put");
+        assert_eq!(expanded.3, standard.3, "the strip's knobs stay put");
+        assert_eq!(expanded.4, standard.4, "the routing endpoint stays put");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A drawn waveform scales with its clip: the same audio fills a clip
+    /// twice as tall to twice the height (the lane's LOD code is driven by
+    /// the clip rect alone, so an Expanded row needs nothing of its own).
+    #[test]
+    fn a_waveform_fills_a_taller_clip() {
+        let buckets = vec![[-1.0, 1.0, -1.0, 1.0]; 64];
+        let view = TimelineView::new(1.0, 0.0, 4.0);
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
+        let span = |height: f32| {
+            let ctx = egui::Context::default();
+            let clip = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(200.0, height));
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                draw_clip_waveform(
+                    &painter,
+                    view,
+                    lane,
+                    clip,
+                    0.0,
+                    0.0,
+                    0.0,
+                    4.0,
+                    0.25,
+                    &buckets,
+                    64.0,
+                    2,
+                    egui::Color32::WHITE,
+                );
+            });
+            let rects: Vec<egui::Rect> = flat_shapes(&output.shapes)
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            assert!(!rects.is_empty());
+            let top = rects.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+            let bottom = rects
+                .iter()
+                .map(|r| r.bottom())
+                .fold(f32::NEG_INFINITY, f32::max);
+            bottom - top
+        };
+        let (standard, expanded) = (span(35.0), span(73.0));
+        assert!(
+            (expanded - (standard + 38.0)).abs() < 0.01,
+            "{standard} -> {expanded}: the waveform grows with its clip"
+        );
     }
 }
 

@@ -140,32 +140,44 @@ impl TrackLayout {
     }
 }
 
-/// The state `nodes[index]` is drawn in: its own, or its parent's when it
-/// is a Linked Automation Track (plan 2.5: it follows its parent);
-/// Collapsed when a folded Group holds it (unless Hidden); and never a
-/// state its kind can't take (`TrackKind::clamp_height`).
-pub(crate) fn effective_state<T: LayoutNode>(nodes: &[T], index: usize) -> HeightState {
-    let node = &nodes[index];
-    // Follow `linked_to` to the track whose state counts; bounded, so a
-    // hand-built loop can't spin.
-    let mut source = node;
+/// The track whose height choice `nodes[index]` is drawn with: itself,
+/// or for a Linked Automation Track the parent it is linked to (plan 2.5:
+/// it follows its parent in every state, at the same multiple).
+fn height_source<T: LayoutNode>(nodes: &[T], index: usize) -> usize {
+    // Follow `linked_to`; bounded, so a hand-built loop can't spin.
+    let mut source = index;
     for _ in 0..nodes.len() {
-        match source
+        let here = &nodes[source];
+        match here
             .linked_to()
-            .and_then(|p| nodes.iter().find(|n| n.node_id() == p))
+            .and_then(|p| nodes.iter().position(|n| n.node_id() == p))
         {
-            Some(parent) if parent.node_id() != source.node_id() => source = parent,
+            Some(parent) if parent != source => source = parent,
             _ => break,
         }
     }
-    let mut state = source.height().state;
-    let folded_away = track_hierarchy::ancestors(nodes, node.node_id())
+    source
+}
+
+/// Whether a folded Group holds `id`, which then draws Collapsed whatever
+/// its own state.
+fn folded_away<T: LayoutNode>(nodes: &[T], id: u64) -> bool {
+    track_hierarchy::ancestors(nodes, id)
         .iter()
-        .any(|&a| nodes.iter().any(|n| n.node_id() == a && n.folded()));
-    if folded_away && state != HeightState::Hidden {
-        state = HeightState::Collapsed;
+        .any(|&a| nodes.iter().any(|n| n.node_id() == a && n.folded()))
+}
+
+/// The state `nodes[index]` is drawn in: its own, or its parent's when it
+/// is a Linked Automation Track (plan 2.5: it follows its parent); and
+/// Collapsed when a folded Group holds it (unless Hidden). Every kind
+/// takes every state.
+pub(crate) fn effective_state<T: LayoutNode>(nodes: &[T], index: usize) -> HeightState {
+    let state = nodes[height_source(nodes, index)].height().state;
+    if state != HeightState::Hidden && folded_away(nodes, nodes[index].node_id()) {
+        HeightState::Collapsed
+    } else {
+        state
     }
-    node.node_kind().clamp_height(state)
 }
 
 /// A row's drawn height in `state`; `expanded_multiple` is the track's
@@ -185,6 +197,13 @@ pub(crate) fn height_px(
     }
 }
 
+/// Whether a clip in a row `height` tall draws its content (notes, a
+/// waveform, an automation curve) or only its coloured bar (plan 2.3):
+/// from the config's threshold, Standard by default, up.
+pub(crate) fn shows_clip_content(height: f32, config: &TrackLayoutConfig) -> bool {
+    height >= config.clip_content_min_height
+}
+
 /// The one layout pass: every track's row, stacked in track order.
 pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) -> TrackLayout {
     let mut y = 0.0_f32;
@@ -192,7 +211,10 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
         .map(|index| {
             let node = &nodes[index];
             let state = effective_state(nodes, index);
-            let height = height_px(state, node.height().expanded_multiple, config);
+            let multiple = nodes[height_source(nodes, index)]
+                .height()
+                .expanded_multiple;
+            let height = height_px(state, multiple, config);
             let click = if state == HeightState::Collapsed {
                 let band = height.max(config.collapsed_click_height);
                 let centre = y + height / 2.0;
@@ -222,8 +244,8 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
 /// Puts a loaded project's height choices right (a hand-edited file),
 /// once its hierarchy is settled: `folded` on anything but a Group is
 /// dropped, and so is a height to return to on a track no folded Group
-/// holds; a state the track's kind can't take becomes Standard; an
-/// expanded multiple outside the config's range is clamped. Returns one
+/// holds; an expanded multiple outside the config's range is clamped.
+/// Every kind takes every state, so no state itself is wrong. Returns one
 /// line per fix, for the load's warnings.
 pub(crate) fn repair_heights(
     tracks: &mut [crate::Track],
@@ -239,14 +261,7 @@ pub(crate) fn repair_heights(
             ));
         }
     }
-    let held: Vec<bool> = tracks
-        .iter()
-        .map(|t| {
-            track_hierarchy::ancestors(tracks, t.id)
-                .iter()
-                .any(|&a| tracks.iter().any(|g| g.id == a && g.folded))
-        })
-        .collect();
+    let held: Vec<bool> = tracks.iter().map(|t| folded_away(tracks, t.id)).collect();
     for (track, held) in tracks.iter_mut().zip(held) {
         if track.height_before_fold.is_some() && !held {
             track.height_before_fold = None;
@@ -255,15 +270,8 @@ pub(crate) fn repair_heights(
                 track.name
             ));
         }
-        let (kind, name) = (track.kind, track.name.clone());
+        let name = track.name.clone();
         let mut fix = |height: &mut TrackHeight, what: &str| {
-            if !kind.allows_height(height.state) {
-                report.push(format!(
-                    "track \"{name}\"{what} can't be {:?}; Standard instead",
-                    height.state
-                ));
-                height.state = kind.clamp_height(height.state);
-            }
             if let Some(multiple) = height.expanded_multiple {
                 let fixed = config.expanded_multiple_or_default(Some(multiple));
                 if fixed != multiple {
@@ -420,11 +428,11 @@ pub(crate) mod tests {
         set(&mut rows, 30, Hidden);
         let layout = compute(&rows, &config());
         let heights: Vec<f32> = layout.rows().iter().map(|r| r.height).collect();
-        // The linked track follows its parent but can't expand.
-        assert_eq!(heights, vec![38.0, 76.0, 38.0, 2.0, 38.0, 0.0]);
+        // The linked track follows its parent, Expanded included.
+        assert_eq!(heights, vec![38.0, 76.0, 76.0, 2.0, 38.0, 0.0]);
         assert_eq!(
             states(&layout),
-            vec![Standard, Expanded, Standard, Collapsed, Standard, Hidden]
+            vec![Standard, Expanded, Expanded, Collapsed, Standard, Hidden]
         );
         assert_stacked(&layout);
     }
@@ -480,10 +488,14 @@ pub(crate) mod tests {
         assert_eq!(effective_state(&rows, 2), Collapsed);
         set(&mut rows, 11, Hidden);
         assert_eq!(effective_state(&rows, 2), Hidden);
-        // An Automation track never expands: Standard instead.
-        set(&mut rows, 11, Expanded);
-        assert_eq!(effective_state(&rows, 2), Standard);
-        // A free Automation track's own Expanded is clamped too.
+        // Expanded too, at the parent's own multiple.
+        rows[1].height = TrackHeight {
+            state: Expanded,
+            expanded_multiple: Some(3.0),
+        };
+        assert_eq!(effective_state(&rows, 2), Expanded);
+        assert_eq!(compute(&rows, &config()).rows()[2].height, 3.0 * 38.0);
+        // A free Automation track takes every state, Expanded included.
         let free = vec![Row {
             height: TrackHeight {
                 state: Expanded,
@@ -491,7 +503,7 @@ pub(crate) mod tests {
             },
             ..row(1, TrackKind::Automation, None)
         }];
-        assert_eq!(compute(&free, &config()).rows()[0].height, 38.0);
+        assert_eq!(compute(&free, &config()).rows()[0].height, 3.0 * 38.0);
     }
 
     #[test]
@@ -528,5 +540,16 @@ pub(crate) mod tests {
         moved.swap(4, 5);
         assert!(!layout.matches(&moved));
         assert!(!layout.matches(&six()[..5]));
+    }
+
+    #[test]
+    fn clip_content_shows_from_the_configs_threshold_up() {
+        let mut c = config();
+        assert!(shows_clip_content(38.0, &c), "Standard draws content");
+        assert!(shows_clip_content(76.0, &c), "so does Expanded");
+        assert!(!shows_clip_content(37.9, &c), "anything shorter is a bar");
+        assert!(!shows_clip_content(2.0, &c));
+        c.clip_content_min_height = 20.0;
+        assert!(shows_clip_content(24.0, &c));
     }
 }
