@@ -1,0 +1,263 @@
+//! The notebook tab strip (requested live, with a sketch: "tabs that
+//! look like tabs"): each tab an outline open at the bottom, rounded at
+//! the top, on one baseline that runs under every inactive tab and stops
+//! under the active one, so the active tab opens straight into the
+//! content below and the others read as closed boxes behind it. One
+//! call draws the whole strip, so the baseline is a single line with one
+//! gap, whatever the spacing between tabs; the row's remaining width is
+//! underlined too, so controls to the right of the tabs sit on the same
+//! line.
+
+use super::*;
+
+const TAB_CORNER_RADIUS: f32 = 6.0;
+const TAB_GAP: f32 = 10.0;
+const TAB_H_PAD: f32 = 14.0;
+/// How far a narrow row may squeeze the padding and gaps (1.0 = natural).
+const MIN_SQUEEZE: f32 = 0.2;
+const STROKE_WIDTH: f32 = 1.5;
+/// Points on each rounded corner's quarter arc.
+const ARC_STEPS: usize = 6;
+/// A strip's own height where the row has none of its own (the Browser).
+pub(crate) const TAB_STRIP_HEIGHT: f32 = 26.0;
+
+/// What `tab_strip` drew: one response per tab (for a context menu on a
+/// tab), which tab was clicked, and the baseline's place (tests).
+pub(crate) struct TabStrip {
+    pub responses: Vec<egui::Response>,
+    pub clicked: Option<usize>,
+    #[cfg(test)]
+    pub baseline_y: f32,
+    /// The baseline's gap: the active tab's span.
+    #[cfg(test)]
+    pub gap: egui::Rangef,
+}
+
+/// Draws `labels` as a row of tabs `height` tall with `selected` open,
+/// inside the current horizontal row. The baseline spans the row's whole
+/// width.
+pub(crate) fn tab_strip(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+    height: f32,
+) -> TabStrip {
+    let row = ui.max_rect();
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let galleys: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let color = if i == selected {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            (
+                ui.painter()
+                    .layout_no_wrap(label.to_string(), font.clone(), color),
+                color,
+            )
+        })
+        .collect();
+    // A narrow pane squeezes padding and gaps rather than overflowing.
+    let text_width: f32 = galleys.iter().map(|(g, _)| g.size().x).sum();
+    let chrome =
+        labels.len() as f32 * 2.0 * TAB_H_PAD + labels.len().saturating_sub(1) as f32 * TAB_GAP;
+    let squeeze = ((row.width() - text_width) / chrome).clamp(MIN_SQUEEZE, 1.0);
+    // The gap is ours alone, not ours plus the row's item spacing.
+    let item_spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
+    let mut tabs = Vec::with_capacity(labels.len());
+    for (i, (galley, color)) in galleys.into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(TAB_GAP * squeeze);
+        }
+        let width = galley.size().x + 2.0 * TAB_H_PAD * squeeze;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+        tabs.push((rect, response, galley, color));
+    }
+    ui.spacing_mut().item_spacing.x = item_spacing;
+    // The bottom edge of every tab: the baseline runs along it, half a
+    // stroke inside the allocated height so nothing is clipped.
+    let bottom = tabs
+        .first()
+        .map_or(row.bottom(), |(rect, ..)| rect.bottom())
+        - STROKE_WIDTH / 2.0;
+    let painter = ui.painter();
+    let baseline_y = painter.round_to_pixel(bottom);
+    let line = egui::Stroke::new(STROKE_WIDTH, ui.visuals().weak_text_color());
+    let mut gap = egui::Rangef::NOTHING;
+    for (i, (rect, response, galley, color)) in tabs.iter().enumerate() {
+        let open = i == selected;
+        let rounding = egui::Rounding {
+            nw: TAB_CORNER_RADIUS,
+            ne: TAB_CORNER_RADIUS,
+            sw: 0.0,
+            se: 0.0,
+        };
+        if response.hovered() && !open {
+            painter.rect_filled(*rect, rounding, ui.visuals().faint_bg_color);
+        }
+        let stroke = egui::Stroke::new(STROKE_WIDTH, *color);
+        painter.add(egui::Shape::line(
+            tab_outline(painter, *rect, baseline_y),
+            stroke,
+        ));
+        painter.galley(rect.center() - galley.size() / 2.0, galley.clone(), *color);
+        if open {
+            gap = egui::Rangef::new(rect.left(), rect.right());
+        }
+    }
+    let (left, right) = (row.left(), row.right());
+    if gap == egui::Rangef::NOTHING {
+        painter.hline(left..=right, baseline_y, line);
+    } else {
+        painter.hline(left..=gap.min, baseline_y, line);
+        painter.hline(gap.max..=right, baseline_y, line);
+    }
+    let clicked = tabs.iter().position(|(_, r, ..)| r.clicked());
+    TabStrip {
+        responses: tabs.into_iter().map(|(_, r, ..)| r).collect(),
+        clicked,
+        #[cfg(test)]
+        baseline_y,
+        #[cfg(test)]
+        gap,
+    }
+}
+
+/// A tab's outline from the baseline up its left side, over its two
+/// rounded top corners and down its right side to the baseline again.
+fn tab_outline(painter: &egui::Painter, rect: egui::Rect, baseline_y: f32) -> Vec<egui::Pos2> {
+    let r = TAB_CORNER_RADIUS.min(rect.width() / 2.0);
+    let left = painter.round_to_pixel(rect.left()) + STROKE_WIDTH / 2.0;
+    let right = painter.round_to_pixel(rect.right()) - STROKE_WIDTH / 2.0;
+    let top = painter.round_to_pixel(rect.top()) + STROKE_WIDTH / 2.0;
+    let mut points = Vec::with_capacity(2 * ARC_STEPS + 4);
+    points.push(egui::pos2(left, baseline_y));
+    points.push(egui::pos2(left, top + r));
+    let arc = |points: &mut Vec<egui::Pos2>, centre: egui::Pos2, from: f32, to: f32| {
+        for k in 1..ARC_STEPS {
+            let a = from + (to - from) * k as f32 / ARC_STEPS as f32;
+            points.push(centre + r * egui::vec2(a.cos(), a.sin()));
+        }
+    };
+    let pi = std::f32::consts::PI;
+    arc(&mut points, egui::pos2(left + r, top + r), pi, 1.5 * pi);
+    points.push(egui::pos2(left + r, top));
+    points.push(egui::pos2(right - r, top));
+    arc(
+        &mut points,
+        egui::pos2(right - r, top + r),
+        1.5 * pi,
+        2.0 * pi,
+    );
+    points.push(egui::pos2(right, top + r));
+    points.push(egui::pos2(right, baseline_y));
+    points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draw(selected: usize) -> (TabStrip, egui::Rect) {
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let row = ui.max_rect();
+                let strip = ui
+                    .horizontal(|ui| tab_strip(ui, &["Tab A", "Tab B", "Tab C"], selected, 26.0))
+                    .inner;
+                out = Some((strip, row));
+            });
+        });
+        out.unwrap()
+    }
+
+    #[test]
+    fn every_tab_sits_on_the_one_baseline_and_only_the_open_one_breaks_it() {
+        for selected in 0..3 {
+            let (strip, row) = draw(selected);
+            assert_eq!(strip.responses.len(), 3);
+            let rects: Vec<egui::Rect> = strip.responses.iter().map(|r| r.rect).collect();
+            for (i, rect) in rects.iter().enumerate() {
+                assert!(
+                    (rect.bottom() - strip.baseline_y).abs() <= STROKE_WIDTH,
+                    "tab {i} bottom {} vs baseline {}",
+                    rect.bottom(),
+                    strip.baseline_y
+                );
+                assert_eq!(rect.height(), 26.0);
+            }
+            for pair in rects.windows(2) {
+                assert!(pair[0].right() < pair[1].left(), "tabs overlap: {pair:?}");
+            }
+            assert_eq!(
+                strip.gap,
+                egui::Rangef::new(rects[selected].left(), rects[selected].right())
+            );
+            assert!(
+                rects.last().unwrap().right() < row.right(),
+                "the baseline runs on past the tabs"
+            );
+        }
+    }
+
+    #[test]
+    fn the_outline_starts_and_ends_on_the_baseline_and_stays_inside_its_tab() {
+        let ctx = egui::Context::default();
+        let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::EVERYTHING);
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 26.0));
+        let baseline_y = rect.bottom() - STROKE_WIDTH / 2.0;
+        let points = tab_outline(&painter, rect, baseline_y);
+        assert_eq!(points.first().unwrap().y, baseline_y);
+        assert_eq!(points.last().unwrap().y, baseline_y);
+        for p in &points {
+            assert!(rect.expand(0.01).contains(*p), "{p:?} outside {rect:?}");
+        }
+        let top = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        assert!(top >= rect.top(), "top {top} above the tab");
+    }
+
+    #[test]
+    fn the_browser_row_has_four_tabs_that_do_not_overlap_in_a_narrow_pane() {
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::SidePanel::left("probe")
+                .exact_width(200.0)
+                .show(ctx, |ui| {
+                    let row = ui.max_rect();
+                    let strip = ui
+                        .horizontal(|ui| {
+                            tab_strip(
+                                ui,
+                                &["Samples", "Insts", "Effects", "Clips"],
+                                1,
+                                TAB_STRIP_HEIGHT,
+                            )
+                        })
+                        .inner;
+                    out = Some((strip, row));
+                });
+        });
+        let (strip, row) = out.unwrap();
+        assert_eq!(strip.responses.len(), 4);
+        let rects: Vec<egui::Rect> = strip.responses.iter().map(|r| r.rect).collect();
+        for pair in rects.windows(2) {
+            assert!(pair[0].right() <= pair[1].left(), "tabs overlap: {pair:?}");
+        }
+        assert!(rects.iter().all(|r| r.height() == TAB_STRIP_HEIGHT));
+        assert_eq!(
+            strip.gap,
+            egui::Rangef::new(rects[1].left(), rects[1].right())
+        );
+        assert!(
+            rects.last().unwrap().right() <= row.right() + 0.01,
+            "tabs overflow the pane: {rects:?} {row:?}"
+        );
+    }
+}

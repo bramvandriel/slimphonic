@@ -457,6 +457,8 @@ extract, don't reimplement":
   Instrument" submenu. `picker_popup` applies egui's own (private) menu
   style inside a `popup_below_widget`, so "+ Add track", the effect
   chain's "+" and an Automation track's connect list all read the same.
+- **A tab row is `widgets::tab_strip`**, one call per row (never a tab
+  button per tab: the baseline is the strip's).
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
   ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed

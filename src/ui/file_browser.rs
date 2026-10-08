@@ -7,7 +7,7 @@ use eframe::egui;
 
 use super::list_click::{list_click, long_pressed, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
-use super::widgets::RenameEvent;
+use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::{
     clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
@@ -2031,28 +2031,38 @@ impl SlimphonicApp {
             .frame(side_panel_frame)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let samples_tab_response =
-                        ui.selectable_value(&mut self.left_tab, LeftTab::Samples, "Samples");
-                    samples_tab_response.context_menu(|ui| {
-                        if ui.button("Manage sample libraries…").clicked() {
-                            self.sample_library_manager = Some(SampleLibraryManager::new());
-                            ui.close_menu();
-                        }
-                    });
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Instruments, "Insts");
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Effects, "Effects");
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Clips, "Clips");
+                let tabs = [
+                    LeftTab::Samples,
+                    LeftTab::Instruments,
+                    LeftTab::Effects,
+                    LeftTab::Clips,
+                ];
+                let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
+                let strip = ui
+                    .horizontal(|ui| {
+                        tab_strip(
+                            ui,
+                            &["Samples", "Insts", "Effects", "Clips"],
+                            selected,
+                            TAB_STRIP_HEIGHT,
+                        )
+                    })
+                    .inner;
+                strip.responses[0].clone().context_menu(|ui| {
+                    if ui.button("Manage sample libraries…").clicked() {
+                        self.sample_library_manager = Some(SampleLibraryManager::new());
+                        ui.close_menu();
+                    }
                 });
+                if let Some(i) = strip.clicked {
+                    self.left_tab = tabs[i];
+                }
                 // Its own filter box per tab (`BrowserFilters`), focused the
                 // instant a tab is switched.
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
                 let active_filter = self.browser_filters.get_mut(self.left_tab);
                 let filter_was_empty = active_filter.is_empty();
-                // A line under the tabs, like the one under the Tracks
-                // pane's ruler and the Mixer's title.
-                ui.separator();
                 let filter_response = ui.add(
                     egui::TextEdit::singleline(active_filter)
                         .hint_text("Filter…")

@@ -14,8 +14,8 @@ use super::list_click::list_click;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, draw_adsr_knob_cluster,
-    knob_control_ui, percent_of_control, picker_popup, right_aligned_knob, wrapper_tab_button,
-    AdsrLabels, KnobFormat, KnobSize, PILL_HEIGHT,
+    knob_control_ui, percent_of_control, picker_popup, right_aligned_knob, tab_strip, AdsrLabels,
+    KnobFormat, KnobSize, PILL_HEIGHT,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -1212,26 +1212,15 @@ fn draw_effect_editor_window(
                     ui.add_space(4.0);
                     {
                         let mut wrapper_tab = slot.wrapper_tab.lock_ignore_poison();
+                        let height = ui.available_height();
                         if gui_supported {
-                            if wrapper_tab_button(
-                                ui,
-                                effective_tab == crate::WrapperTab::Native,
-                                "Native",
-                            )
-                            .clicked()
-                            {
-                                *wrapper_tab = Some(crate::WrapperTab::Native);
+                            let selected = usize::from(effective_tab == crate::WrapperTab::Generic);
+                            match tab_strip(ui, &["Native", "Generic"], selected, height).clicked {
+                                Some(0) => *wrapper_tab = Some(crate::WrapperTab::Native),
+                                Some(_) => *wrapper_tab = Some(crate::WrapperTab::Generic),
+                                None => {}
                             }
-                            if wrapper_tab_button(
-                                ui,
-                                effective_tab == crate::WrapperTab::Generic,
-                                "Generic",
-                            )
-                            .clicked()
-                            {
-                                *wrapper_tab = Some(crate::WrapperTab::Generic);
-                            }
-                        } else if wrapper_tab_button(ui, true, "Generic").clicked() {
+                        } else if tab_strip(ui, &["Generic"], 0, height).clicked.is_some() {
                             *wrapper_tab = Some(crate::WrapperTab::Generic);
                         }
                     }
@@ -2890,23 +2879,13 @@ fn draw_instrument_window(
                         } else {
                             "Slimphonic"
                         };
-                        if wrapper_tab_button(
-                            ui,
-                            effective_tab == crate::WrapperTab::Native,
-                            first_tab_label,
-                        )
-                        .clicked()
+                        let selected = usize::from(effective_tab == crate::WrapperTab::Generic);
+                        let height = ui.available_height();
+                        match tab_strip(ui, &[first_tab_label, "Generic"], selected, height).clicked
                         {
-                            *wrapper_tab = Some(crate::WrapperTab::Native);
-                        }
-                        if wrapper_tab_button(
-                            ui,
-                            effective_tab == crate::WrapperTab::Generic,
-                            "Generic",
-                        )
-                        .clicked()
-                        {
-                            *wrapper_tab = Some(crate::WrapperTab::Generic);
+                            Some(0) => *wrapper_tab = Some(crate::WrapperTab::Native),
+                            Some(_) => *wrapper_tab = Some(crate::WrapperTab::Generic),
+                            None => {}
                         }
                         // Computer keyboard alphanumeric passthrough
                         // (`plans/` computer-keyboard work): while the
@@ -2946,7 +2925,8 @@ fn draw_instrument_window(
                         // here (this viewport has no X11-grabbing
                         // companion window to steal it), so the
                         // passthrough toggle has nothing to do.
-                        let _ = wrapper_tab_button(ui, true, "Generic");
+                        let height = ui.available_height();
+                        let _ = tab_strip(ui, &["Generic"], 0, height);
                     }
                     if host_panel_shown {
                         ui.separator();

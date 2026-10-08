@@ -27,6 +27,7 @@ mod knob;
 mod panes;
 mod param_curve;
 mod popups;
+mod tabs;
 mod waveform;
 
 pub(crate) use buttons::*;
@@ -36,4 +37,5 @@ pub(crate) use knob::*;
 pub(crate) use panes::*;
 pub(crate) use param_curve::*;
 pub(crate) use popups::*;
+pub(crate) use tabs::*;
 pub(crate) use waveform::*;

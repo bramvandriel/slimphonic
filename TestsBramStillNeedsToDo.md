@@ -653,3 +653,14 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   decay. Each extra unison string now differs a little (0.3 ct, 5 % stiffness,
   10 % strength, the same every time for a key). The Old Upright has less
   age (0.3), so it is a little less dead and shorter than before.
+
+## Tabs widget (2026-10-08)
+
+- Browser pane: Samples/Insts/Effects/Clips read as tabs (rounded top corners, open
+  at the bottom); the active one opens into the filter box, the others sit on one
+  unbroken baseline; right-click Samples still offers "Manage sample libraries...".
+- An effect editor's Native/Generic strip, and an instrument editor's: same look,
+  switching works, a plugin without a native GUI shows one active "Generic" tab.
+- Hover on an inactive tab gives a faint fill, nothing on the active one.
+- The baseline continues under the controls to the right (DAW toggle, sidechain
+  picker, preset load, undo) without a break.
