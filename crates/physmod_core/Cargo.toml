@@ -11,11 +11,11 @@ publish = false
 
 [dependencies]
 delay_line = { path = "../delay_line" }
+# The residual FIR's partitioned convolution (in-repo, f32 radix-2).
+fft = { path = "../fft" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }
-# Spectra for the spike and the aliasing test (in-repo, f32 radix-2).
-fft = { path = "../fft" }
 
 # The physics tests render seconds of f64 FDTD audio; unoptimised they
 # take minutes instead of seconds.

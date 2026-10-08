@@ -2785,6 +2785,7 @@ name = "physmod_core"
 version = "0.1.0"
 dependencies = [
  "delay_line",
+ "fft",
 ]
 
 [[package]]

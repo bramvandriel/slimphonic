@@ -127,17 +127,124 @@ pub struct ResidualTable {
     pub sample_rate: f64,
     pub level: f32,
     pub taps: Box<[f32]>,
+    /// The spectra of the taps' partitions past the first (`HEAD` taps
+    /// each, zero-padded to `FFT_LEN`): per partition `BINS` real parts,
+    /// then `BINS` imaginary ones. The running FIR multiplies them by the
+    /// input's spectra; worked out here, on the main thread.
+    spectra: Box<[f32]>,
+}
+
+/// The convolution's block (the head's taps), its transform and the bins
+/// of a real signal's half spectrum.
+const FFT_LEN: usize = 2 * HEAD;
+const BINS: usize = HEAD + 1;
+
+/// Partitions 1.. of `taps` as spectra (see [`ResidualTable::spectra`]).
+fn tail_spectra(taps: &[f32]) -> Box<[f32]> {
+    let partitions = taps.len().div_ceil(HEAD);
+    let transform = RealFft::new();
+    let mut out = Vec::with_capacity(partitions.saturating_sub(1) * 2 * BINS);
+    for part in 1..partitions {
+        let mut x = [0.0f32; FFT_LEN];
+        let (from, to) = (part * HEAD, ((part + 1) * HEAD).min(taps.len()));
+        x[..to - from].copy_from_slice(&taps[from..to]);
+        let (mut re, mut im) = ([0.0f32; BINS], [0.0f32; BINS]);
+        transform.forward(&x, &mut re, &mut im);
+        out.extend_from_slice(&re);
+        out.extend_from_slice(&im);
+    }
+    out.into_boxed_slice()
+}
+
+/// The transforms of a real block of `FFT_LEN` through a complex one of
+/// half the length (even samples as the real part, odd as the imaginary),
+/// half the work of a complex transform with a zero imaginary part.
+struct RealFft {
+    half: Vec<(f32, f32)>,
+    /// e^(-j 2 pi k / FFT_LEN), k < FFT_LEN / 2.
+    rotate: Vec<(f32, f32)>,
+}
+
+const HALF: usize = FFT_LEN / 2;
+
+impl RealFft {
+    fn new() -> Self {
+        Self {
+            half: fft::precompute_twiddles(HALF),
+            rotate: fft::precompute_twiddles(FFT_LEN),
+        }
+    }
+
+    /// The half spectrum (bins 0..=HALF) of the real block `x`.
+    fn forward(&self, x: &[f32], re: &mut [f32; BINS], im: &mut [f32; BINS]) {
+        let mut zr = [0.0f32; HALF];
+        let mut zi = [0.0f32; HALF];
+        for n in 0..HALF {
+            zr[n] = x[2 * n];
+            zi[n] = x[2 * n + 1];
+        }
+        fft::fft_in_place_with_twiddles(&mut zr, &mut zi, &self.half);
+        for k in 0..=HALF {
+            let (a, b) = (k % HALF, (HALF - k) % HALF);
+            // E = (Z[k] + conj Z[-k]) / 2, O = (Z[k] - conj Z[-k]) / 2j.
+            let (er, ei) = (0.5 * (zr[a] + zr[b]), 0.5 * (zi[a] - zi[b]));
+            let (or, oi) = (0.5 * (zi[a] + zi[b]), -0.5 * (zr[a] - zr[b]));
+            let (wr, wi) = if k < HALF {
+                self.rotate[k]
+            } else {
+                (-1.0, 0.0)
+            };
+            re[k] = er + or * wr - oi * wi;
+            im[k] = ei + or * wi + oi * wr;
+        }
+    }
+
+    /// The real block whose half spectrum is (`re`, `im`) (bins 0..=HALF).
+    fn inverse(&self, re: &[f32; BINS], im: &[f32; BINS], out: &mut [f32; FFT_LEN]) {
+        let mut zr = [0.0f32; HALF];
+        let mut zi = [0.0f32; HALF];
+        for k in 0..HALF {
+            let m = HALF - k;
+            // E = (Y[k] + conj Y[HALF-k]) / 2, O = (Y[k] - conj Y[HALF-k])
+            // / 2 times e^(+j 2 pi k / FFT_LEN); Z = E + jO.
+            let (er, ei) = (0.5 * (re[k] + re[m]), 0.5 * (im[k] - im[m]));
+            let (dr, di) = (0.5 * (re[k] - re[m]), 0.5 * (im[k] + im[m]));
+            let (wr, wi) = self.rotate[k];
+            let (or, oi) = (dr * wr + di * wi, di * wr - dr * wi);
+            // Conjugated for the inverse (ifft = conj fft conj / HALF).
+            zr[k] = er - oi;
+            zi[k] = -(ei + or);
+        }
+        fft::fft_in_place_with_twiddles(&mut zr, &mut zi, &self.half);
+        let s = 1.0 / HALF as f32;
+        for n in 0..HALF {
+            out[2 * n] = zr[n] * s;
+            out[2 * n + 1] = -zi[n] * s;
+        }
+    }
 }
 
 impl ResidualTable {
-    /// A table that adds nothing (measurements of the body without it).
-    pub fn silent(key: ResidualKey, sample_rate: f64) -> Self {
+    /// A table of `taps` at `level`.
+    pub fn from_taps(key: ResidualKey, sample_rate: f64, level: f32, taps: Box<[f32]>) -> Self {
+        let spectra = tail_spectra(&taps);
         Self {
             key,
             sample_rate,
-            level: 0.0,
-            taps: vec![0.0; taps_at(sample_rate)].into_boxed_slice(),
+            level,
+            taps,
+            spectra,
         }
+    }
+
+    /// A table that adds nothing (measurements of the body without it).
+    pub fn silent(key: ResidualKey, sample_rate: f64) -> Self {
+        Self::from_taps(
+            key,
+            sample_rate,
+            0.0,
+            vec![0.0; taps_at(sample_rate)].into_boxed_slice(),
+        )
     }
 
     /// The table's response magnitude at `f` Hz (tests, measurements).
@@ -173,10 +280,8 @@ pub fn design_with(
     let plate = body::plate_factor(&shape);
     let top = top_hz.min(MAX_MODE_FRACTION * sample_rate);
     let modes = body::residual_modes(key.template, &shape, top, t60_max_s, MAX_RESIDUAL_MODES);
-    let empty = || ResidualTable {
-        taps: vec![0.0; taps].into_boxed_slice(),
-        ..ResidualTable::silent(key, sample_rate)
-    };
+    let empty =
+        || ResidualTable::from_taps(key, sample_rate, 0.0, vec![0.0; taps].into_boxed_slice());
     if modes.is_empty() {
         return empty();
     }
@@ -245,12 +350,12 @@ pub fn design_with(
     hr[..taps].copy_from_slice(&h);
     fft(&mut hr, &mut hi, false);
     let gain = (0..m / 2).map(|i| hr[i].hypot(hi[i])).fold(0.0, f64::max);
-    ResidualTable {
+    ResidualTable::from_taps(
         key,
         sample_rate,
-        level: (gain * 10f64.powf(spec.trim_db / 20.0)) as f32,
-        taps: h.iter().map(|v| (v / gain) as f32).collect(),
-    }
+        (gain * 10f64.powf(spec.trim_db / 20.0)) as f32,
+        h.iter().map(|v| (v / gain) as f32).collect(),
+    )
 }
 
 /// The high-pass mask: 0 below `corner`, a raised cosine in log frequency
@@ -321,6 +426,14 @@ pub struct ResidualFir {
     phase: usize,
     /// This block's long-tap sums, per table (current, previous).
     tail: [[f32; HEAD]; 2],
+    /// The input's spectra, one per block back (a ring of the table
+    /// length's partitions less one: `BINS` real parts and `BINS`
+    /// imaginary ones each), the newest at `fdl_head`; `fdl_zero` while all
+    /// of it is silence.
+    fdl: Box<[f32]>,
+    fdl_head: usize,
+    fdl_zero: bool,
+    transform: RealFft,
     current: Option<Box<ResidualTable>>,
     previous: Option<Box<ResidualTable>>,
     fade_left: u32,
@@ -339,6 +452,11 @@ impl ResidualFir {
             w: len,
             phase: 0,
             tail: [[0.0; HEAD]; 2],
+            fdl: vec![0.0; len.div_ceil(HEAD).saturating_sub(1).max(1) * 2 * BINS]
+                .into_boxed_slice(),
+            fdl_head: 0,
+            fdl_zero: true,
+            transform: RealFft::new(),
             current: Some(Box::new(table)),
             previous: None,
             fade_left: 0,
@@ -389,6 +507,8 @@ impl ResidualFir {
         self.w = self.len;
         self.phase = 0;
         self.tail = [[0.0; HEAD]; 2];
+        self.fdl.fill(0.0);
+        self.fdl_zero = true;
         self.fade_left = 0;
         self.quiet = usize::MAX / 2;
     }
@@ -439,25 +559,58 @@ impl ResidualFir {
     }
 
     /// The long taps' sums for the block starting now (before its first
-    /// input is written): `tail[j] = sum_{k >= HEAD} h[k] x[n0 + j - k]`.
+    /// input is written): `tail[j] = sum_{k >= HEAD} h[k] x[n0 + j - k]`,
+    /// by uniform partitioned convolution: the last two blocks' spectrum
+    /// joins the ring, and each table's partitions past the first multiply
+    /// the spectra of the blocks they reach back to; one inverse transform
+    /// gives the block.
     fn block_tails(&mut self) {
+        let slots = self.fdl.len() / (2 * BINS);
         if self.quiet >= self.len {
             self.tail = [[0.0; HEAD]; 2];
+            // Silent for the whole table: nothing the ring holds reaches
+            // the next block.
+            if !self.fdl_zero {
+                self.fdl.fill(0.0);
+                self.fdl_zero = true;
+            }
             return;
         }
+        let (mut re, mut im) = ([0.0f32; BINS], [0.0f32; BINS]);
+        self.transform
+            .forward(&self.hist[self.w - FFT_LEN..self.w], &mut re, &mut im);
+        self.fdl_head = (self.fdl_head + 1) % slots;
+        let at = self.fdl_head * 2 * BINS;
+        self.fdl[at..at + BINS].copy_from_slice(&re);
+        self.fdl[at + BINS..at + 2 * BINS].copy_from_slice(&im);
+        self.fdl_zero = false;
         let tables = [self.current.as_deref(), self.previous.as_deref()];
         let runs = if self.fade_left > 0 { 2 } else { 1 };
         for (slot, table) in tables.iter().enumerate().take(runs) {
-            let mut acc = [0.0f32; HEAD];
+            let mut out = [0.0f32; HEAD];
             if let Some(t) = table {
-                for (k, &h) in t.taps.iter().enumerate().skip(HEAD) {
-                    let x = &self.hist[self.w - k..self.w - k + HEAD];
-                    for (a, x) in acc.iter_mut().zip(x) {
-                        *a += h * x;
+                let (mut acc_re, mut acc_im) = ([0.0f32; BINS], [0.0f32; BINS]);
+                for (part, h) in t.spectra.as_chunks::<{ 2 * BINS }>().0.iter().enumerate() {
+                    // Partition `part + 1` reaches back `part` blocks past
+                    // the newest spectrum.
+                    let ring = (self.fdl_head + slots - part % slots) % slots * 2 * BINS;
+                    let (xr, xi) = self.fdl[ring..ring + 2 * BINS].split_at(BINS);
+                    let (hr, hi) = h.split_at(BINS);
+                    // Fixed lengths, so the loop vectorises.
+                    let (xr, xi): (&[f32; BINS], &[f32; BINS]) =
+                        (xr.try_into().unwrap(), xi.try_into().unwrap());
+                    let (hr, hi): (&[f32; BINS], &[f32; BINS]) =
+                        (hr.try_into().unwrap(), hi.try_into().unwrap());
+                    for k in 0..BINS {
+                        acc_re[k] += hr[k] * xr[k] - hi[k] * xi[k];
+                        acc_im[k] += hr[k] * xi[k] + hi[k] * xr[k];
                     }
                 }
+                let mut block = [0.0f32; FFT_LEN];
+                self.transform.inverse(&acc_re, &acc_im, &mut block);
+                out.copy_from_slice(&block[HEAD..]);
             }
-            self.tail[slot] = acc;
+            self.tail[slot] = out;
         }
     }
 }

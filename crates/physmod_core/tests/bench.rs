@@ -330,7 +330,7 @@ fn bench_residual() {
         );
     }
     // Shorter tables at 48 kHz (the cheaper variants' FIR part).
-    for taps in [512, 256] {
+    for taps in [512, 256, 128, 64] {
         let key = ResidualKey::new(Template::Upright, &Shape::default());
         let table = residual::design_with(key, 48_000.0, taps, 0.007, residual::TOP_HZ);
         let mut fir = ResidualFir::new(48_000.0, table);
