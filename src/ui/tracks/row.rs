@@ -626,6 +626,45 @@ pub(super) fn input_knob_rects(column: egui::Rect) -> (egui::Rect, egui::Rect) {
     (gain, pan)
 }
 
+/// The warning glyph at the right end of an Automation track's name
+/// button while it has `lost_targets`; true when clicked (the caller opens
+/// the target dialog). Drawn over the button, so it takes no row space.
+fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Response) -> bool {
+    if track.lost_targets.is_empty() {
+        return false;
+    }
+    let size = KNOB_SIZE.min(name.rect.height());
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(name.rect.right() - size, name.rect.center().y - size / 2.0),
+        egui::vec2(size, size),
+    );
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(("lost_targets_glyph_probe", track.id)), rect));
+    let response = ui.interact(
+        rect,
+        ui.id().with(("lost_targets", track.id)),
+        egui::Sense::click(),
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "⚠",
+        egui::FontId::proportional(size * 0.8),
+        theme::palette().status_error,
+    );
+    let hovered = response.hovered();
+    let clicked = response.clicked();
+    response.on_hover_text(format!(
+        "Lost target(s):\n{}\nPick a new target.",
+        track.lost_targets.join("\n")
+    ));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    clicked
+}
+
 /// The name column: an inline rename field while renaming, otherwise the
 /// kind's name button (Automation: target picker; Recording: input
 /// dialog; Instrument/Bus/Samples: select-then-open) with its context
@@ -714,6 +753,10 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 track.automation_targets.retain(|t| *t != id);
             }
             None => {}
+        }
+        if draw_lost_targets_glyph(ui, track, &name_response) {
+            row.actions.focus_track_idx = Some(i);
+            ui.memory_mut(|m| m.open_popup(popup_id));
         }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();

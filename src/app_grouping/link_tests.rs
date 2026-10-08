@@ -337,3 +337,52 @@ fn a_removed_effect_takes_the_targets_on_it() {
     assert_eq!(app.plugin_removed(ParameterOwner::MasterEffect(7)), 1);
     assert!(track(&app, free).automation_targets.is_empty());
 }
+
+#[test]
+fn a_removed_effect_leaves_its_target_names_on_the_track_until_a_new_pick() {
+    let mut app = fresh_app();
+    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
+    let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
+    let other = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 3);
+    let free = free_automation(&mut app, vec![gone, other]);
+    app.automation_target_names = vec![
+        (gone, "Bus — Delay — Time".to_string()),
+        (other, "Bus — Delay — Mix".to_string()),
+    ];
+    app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
+    let expect = vec![
+        "Bus — Delay — Time".to_string(),
+        "Bus — Delay — Mix".to_string(),
+    ];
+    assert_eq!(track(&app, free).lost_targets, expect);
+    // A second removal naming the same parameter doesn't repeat it.
+    let fi = idx(&app, free);
+    app.tracks[fi].automation_targets = vec![gone];
+    app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
+    assert_eq!(track(&app, free).lost_targets, expect);
+    // Picking a target clears the warning.
+    let volume = ParameterId::PluginParam(ParameterOwner::TrackStrip(bus), 0);
+    assert!(app.tracks[fi].add_automation_target(volume));
+    assert!(track(&app, free).lost_targets.is_empty());
+}
+
+#[test]
+fn undoing_a_plugin_removal_clears_the_lost_names_and_redo_restores_them() {
+    let mut app = fresh_app();
+    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
+    let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
+    let free = free_automation(&mut app, vec![gone]);
+    app.automation_target_names = vec![(gone, "Bus — Delay — Time".to_string())];
+    app.push_app_undo();
+    app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
+    assert_eq!(track(&app, free).lost_targets.len(), 1);
+    app.undo();
+    assert!(track(&app, free).lost_targets.is_empty());
+    assert_eq!(track(&app, free).automation_targets, vec![gone]);
+    app.redo();
+    assert_eq!(
+        track(&app, free).lost_targets,
+        vec!["Bus — Delay — Time".to_string()]
+    );
+    assert!(track(&app, free).automation_targets.is_empty());
+}

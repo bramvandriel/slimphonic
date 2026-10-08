@@ -74,6 +74,8 @@ pub struct TrackData {
     /// The parameters this track's lane drives — only ever non-empty for
     /// an `"automation"`-kind track.
     pub automation_targets: Vec<AutomationTargetData>,
+    /// Names of the targets lost to a removed plugin, until a new one is picked.
+    pub lost_targets: Vec<String>,
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
@@ -646,6 +648,7 @@ mod tests {
                         },
                     }],
                     automation_targets: Vec::new(),
+                    lost_targets: Vec::new(),
                     automation_instances: Vec::new(),
                     instrument: InstrumentData::Clap {
                         plugin_path: "/opt/plugins/sampler.clap".to_string(),
@@ -692,6 +695,7 @@ mod tests {
                     midi_instances: Vec::new(),
                     sample_instances: Vec::new(),
                     // Targets the Sampler above by its id.
+                    lost_targets: Vec::new(),
                     automation_targets: vec![AutomationTargetData {
                         owner: ParameterOwnerData::TrackStrip { track_id: 7 },
                         param_index: 0,

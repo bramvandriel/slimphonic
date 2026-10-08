@@ -811,6 +811,9 @@ struct Track {
     /// The parameters this lane drives, every one of them getting the
     /// same curve (Automation tracks only).
     automation_targets: Vec<parameters::ParameterId>,
+    /// Display names of the targets `plugin_removed` dropped, shown as a
+    /// warning on the track until the user picks a new target.
+    lost_targets: Vec<String>,
     /// Placements of library automation clips (Automation tracks only).
     automation_instances: Vec<AutomationClipInstance>,
     /// This track's bound external input (Recording tracks only) -- see
@@ -840,6 +843,7 @@ impl Track {
             return false;
         }
         self.automation_targets.push(target);
+        self.lost_targets.clear();
         true
     }
 
@@ -908,6 +912,7 @@ impl Track {
             sample_instances: Vec::new(),
             loaded_sample_id: None,
             automation_targets: Vec::new(),
+            lost_targets: Vec::new(),
             automation_instances: Vec::new(),
             audio_input: None,
         }
@@ -1008,6 +1013,10 @@ impl MasterChartMode {
 }
 
 struct SlimphonicApp {
+    /// Display names of every parameter an Automation track targets, as of
+    /// the last Tracks-pane frame: `plugin_removed` runs after the plugin is
+    /// gone, when `list_parameters` can no longer name its parameters.
+    automation_target_names: Vec<(parameters::ParameterId, String)>,
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
@@ -1327,6 +1336,7 @@ impl SlimphonicApp {
             settings::load_track_layout(&mut settings_warnings)
         };
         Self {
+            automation_target_names: Vec::new(),
             last_touched_parameter: None,
             param_poll_cursor: 0,
             param_poll_last_round_robin: f64::NEG_INFINITY,

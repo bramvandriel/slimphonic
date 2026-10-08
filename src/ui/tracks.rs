@@ -2449,6 +2449,16 @@ impl SlimphonicApp {
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),
             );
+            self.automation_target_names = self
+                .tracks
+                .iter()
+                .filter(|t| t.kind == crate::TrackKind::Automation)
+                .flat_map(|t| t.automation_targets.iter())
+                .filter_map(|id| {
+                    let p = automation_target_params.iter().find(|p| p.id == *id)?;
+                    Some((*id, p.display_name.clone()))
+                })
+                .collect();
             // The last knob the user moved anywhere, for the dialog's "Add
             // last tweaked" shortcut; cloned out before the row loop borrows
             // `self.tracks`.
@@ -4066,6 +4076,43 @@ mod central_panel_smoke_tests {
             }
         }
         centres
+    }
+
+    fn lost_glyph_rect(ctx: &egui::Context, id: u64) -> Option<egui::Rect> {
+        ctx.data(|d| d.get_temp(egui::Id::new(("lost_targets_glyph_probe", id))))
+    }
+
+    #[test]
+    fn the_lost_targets_glyph_shows_only_on_a_standard_row_with_lost_targets() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let auto = app
+            .tracks
+            .iter()
+            .position(|t| t.kind == crate::TrackKind::Automation)
+            .unwrap();
+        let id = app.tracks[auto].id;
+        frame(&mut app, &ctx, vec![]);
+        assert!(
+            lost_glyph_rect(&ctx, id).is_none(),
+            "nothing lost, no glyph"
+        );
+
+        app.tracks[auto].lost_targets = vec!["Bus — Delay — Time".to_string()];
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(lost_glyph_rect(&ctx, id).is_some(), "lost targets show it");
+
+        let ctx = egui::Context::default();
+        app.tracks[auto].height.state = crate::track_layout::HeightState::Collapsed;
+        app.refresh_track_layout();
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(
+            lost_glyph_rect(&ctx, id).is_none(),
+            "a Collapsed row has no header"
+        );
+        std::fs::remove_file(path).ok();
     }
 
     /// Clicks the first placed clip's body, selecting it.

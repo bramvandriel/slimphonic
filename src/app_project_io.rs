@@ -570,6 +570,9 @@ impl SlimphonicApp {
                     placement: placement_from_data(ad.placement),
                 });
             }
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.lost_targets = td.lost_targets.clone();
+            }
             for target in td.automation_targets {
                 pending_automation_targets.push((idx, target));
             }
@@ -1096,6 +1099,7 @@ impl SlimphonicApp {
                 kind: track.kind.as_project_str().to_string(),
                 midi_instances,
                 sample_instances,
+                lost_targets: track.lost_targets.clone(),
                 automation_targets: track
                     .automation_targets
                     .iter()
@@ -1947,6 +1951,30 @@ mod track_id_tests {
             assert_same_structure(&app);
             assert!(app.tracks.iter().all(|t| !saved_ids.contains(&t.id)));
 
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn lost_target_names_round_trip() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let auto = app.add_automation_track();
+            app.tracks[auto].lost_targets = vec!["Bus — Delay — Time".to_string()];
+            let dir = temp_project_dir("lost_targets");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+            fresh.open_project(dir.clone()).expect("open");
+            let reloaded = fresh
+                .tracks
+                .iter()
+                .find(|t| t.kind == crate::TrackKind::Automation)
+                .unwrap();
+            assert_eq!(
+                reloaded.lost_targets,
+                vec!["Bus — Delay — Time".to_string()]
+            );
             std::fs::remove_dir_all(&dir).ok();
         });
     }

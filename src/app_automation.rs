@@ -574,16 +574,27 @@ impl SlimphonicApp {
     /// went in the status bar; returns that count.
     pub(crate) fn plugin_removed(&mut self, owner: crate::parameters::ParameterOwner) -> usize {
         let mut dropped = 0;
+        let names = &self.automation_target_names;
         for track in self
             .tracks
             .iter_mut()
             .filter(|t| t.kind == TrackKind::Automation)
         {
-            let before = track.automation_targets.len();
-            track
-                .automation_targets
-                .retain(|&crate::parameters::ParameterId::PluginParam(o, _)| o != owner);
-            dropped += before - track.automation_targets.len();
+            let (gone, kept): (Vec<crate::parameters::ParameterId>, Vec<_>) =
+                std::mem::take(&mut track.automation_targets)
+                    .into_iter()
+                    .partition(|&crate::parameters::ParameterId::PluginParam(o, _)| o == owner);
+            dropped += gone.len();
+            for id in gone {
+                let name = names
+                    .iter()
+                    .find(|(known, _)| *known == id)
+                    .map_or_else(|| "(unknown parameter)".to_string(), |(_, n)| n.clone());
+                if !track.lost_targets.contains(&name) {
+                    track.lost_targets.push(name);
+                }
+            }
+            track.automation_targets = kept;
         }
         if dropped > 0 {
             self.status_message = Some(if dropped == 1 {

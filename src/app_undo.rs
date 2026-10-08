@@ -103,6 +103,7 @@ struct TrackSnap {
     midi_instances: Vec<MidiClipInstance>,
     sample_instances: Vec<SampleClipInstance>,
     automation_targets: Vec<parameters::ParameterId>,
+    lost_targets: Vec<String>,
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
     /// The instrument's full plugin state, captured only when that
@@ -228,6 +229,7 @@ impl SlimphonicApp {
                     midi_instances: c.midi_instances.clone(),
                     sample_instances: c.sample_instances.clone(),
                     automation_targets: c.automation_targets.clone(),
+                    lost_targets: c.lost_targets.clone(),
                     automation_instances: c.automation_instances.clone(),
                     audio_input: c.audio_input.clone(),
                     instrument_state: None,
@@ -447,6 +449,7 @@ impl SlimphonicApp {
             track.midi_instances = cs.midi_instances;
             track.sample_instances = cs.sample_instances;
             track.automation_targets = cs.automation_targets;
+            track.lost_targets = cs.lost_targets;
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
             tracks.push(track);
