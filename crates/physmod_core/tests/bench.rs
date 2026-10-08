@@ -337,7 +337,7 @@ fn bench_mics() {
         let x = input(n);
         clinks[0] = 0.1 * x;
         clinks[2] = -0.1 * x;
-        let [l, r] = m.tick([x, -x], &clinks, 0b101, 0.3 * x, 1.0);
+        let [l, r] = m.tick([x, -x], &clinks, 0b101, 0.3 * x, 0.1 * x, 1.0);
         acc += l + r;
     }
     let chains = start.elapsed().as_nanos() as f64 / samples as f64;

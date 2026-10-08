@@ -95,6 +95,9 @@ pub const DIRECT_GAIN_DB: f64 = -10.0;
 /// the strings as loud as the board right over them.
 pub const DIRECT_INSIDE_DB: f64 = -6.0;
 pub const BODY_INSIDE_DB: f64 = -6.0;
+/// The mechanics layer inside the cabinet, on top of the directs' own
+/// inside level: the mic is a few centimetres from the pick or hammer.
+pub const MECHANICS_INSIDE_DB: f64 = 12.0;
 /// w_in's blend: inside from s < -0.1, outside from s > 0.1 (Size).
 const ZONE_BLEND: f64 = 0.1;
 /// Cardioid off-axis loss at the back (plan 9: voicing, not a null).
@@ -215,6 +218,9 @@ pub struct ChannelTargets {
     /// inside the mic is (w_in: the leak applies to the rest).
     pub body: f64,
     pub direct: f64,
+    /// The mechanics layer's own gain (a small airborne source, so a true
+    /// spreading law with distance; before the case leak).
+    pub mechanics: f64,
     pub inside: f64,
     /// Each rattle's clink gain.
     pub clinks: [f64; MAX_RATTLES],
@@ -234,6 +240,7 @@ impl Default for ChannelTargets {
         Self {
             body: 0.0,
             direct: 0.0,
+            mechanics: 0.0,
             inside: 0.0,
             clinks: [0.0; MAX_RATTLES],
             delay_s: 0.0,
@@ -391,6 +398,11 @@ pub fn setup_placed(scene: &Scene, placement: &Placement) -> Setup {
             * db((DIRECT_INSIDE_DB - DIRECT_GAIN_DB) * w_in)
             * m.off_axis(bridge)
             * pan(bridge.0);
+        // The bow, pick and hammer noises are small sources next to the
+        // bridge: loud to a mic in the case, then true 1/(1+s) spreading
+        // (the strings' own send keeps the weak `DISTANCE_EXP`).
+        out.mechanics = out.direct * db(MECHANICS_INSIDE_DB * w_in)
+            / (1.0 + m.s.max(0.0)).powf(1.0 - DISTANCE_EXP);
         out.inside = w_in;
         for (r, &at) in rattles.iter().enumerate() {
             out.clinks[r] = if scene.rattle_mask & (1 << r) != 0 {
@@ -493,6 +505,7 @@ impl OnePole {
 struct Channel {
     body: Glide,
     direct: Glide,
+    mechanics: Glide,
     delay: Glide,
     inside: f64,
     clinks: [f64; MAX_RATTLES],
@@ -522,6 +535,7 @@ impl Channel {
         let mut c = Self {
             body: Glide::default(),
             direct: Glide::default(),
+            mechanics: Glide::default(),
             delay: Glide::default(),
             inside: 0.0,
             clinks: [0.0; MAX_RATTLES],
@@ -600,6 +614,7 @@ impl Mics {
         for (c, t) in self.channels.iter_mut().zip(targets) {
             c.body.aim(t.body, step, samples);
             c.direct.aim(t.direct, step, samples);
+            c.mechanics.aim(t.mechanics, step, samples);
             c.delay.aim(t.delay_s * fs, step, samples);
             c.inside += (t.inside - c.inside) * step;
             for (k, target) in c.clinks.iter_mut().zip(t.clinks) {
@@ -621,6 +636,7 @@ impl Mics {
         for (c, t) in self.channels.iter_mut().zip(targets) {
             c.body.snap(t.body);
             c.direct.snap(t.direct);
+            c.mechanics.snap(t.mechanics);
             c.delay.snap(t.delay_s * fs);
             c.inside = t.inside;
             c.clinks = t.clinks;
@@ -654,6 +670,7 @@ impl Mics {
         clinks: &[f64; MAX_RATTLES],
         mask: u32,
         direct: f64,
+        mechanics: f64,
         leak: f64,
     ) -> [f64; 2] {
         let mut out = [0.0; 2];
@@ -662,7 +679,9 @@ impl Mics {
             let b = b + (c.proximity_gain[0] - 1.0) * c.proximity_lp[0].tick(b);
             let d = direct * (leak + (1.0 - leak) * c.inside);
             let d = d + (c.proximity_gain[1] - 1.0) * c.proximity_lp[1].tick(d);
-            let mut x = c.body.next() * b + c.direct.next() * d;
+            let case = leak + (1.0 - leak) * c.inside;
+            let mut x =
+                c.body.next() * b + c.direct.next() * d + c.mechanics.next() * mechanics * case;
             let mut bits = mask;
             while bits != 0 {
                 let r = bits.trailing_zeros() as usize;
@@ -794,7 +813,7 @@ mod tests {
                 mics.sub_block(&t.channels, 32);
             }
             let x = if i == 0 { 1.0 } else { 0.0 };
-            first.push(mics.tick([x, x], &[0.0; MAX_RATTLES], 0, 0.0, 1.0)[0]);
+            first.push(mics.tick([x, x], &[0.0; MAX_RATTLES], 0, 0.0, 0.0, 1.0)[0]);
         }
         let arrival = first.iter().position(|v| v.abs() > 0.5).unwrap();
         assert_eq!(arrival, 0);
@@ -803,7 +822,7 @@ mod tests {
             if i % 32 == 0 {
                 mics.sub_block(&t.channels, 32);
             }
-            last = mics.tick([1.0, 1.0], &[0.0; MAX_RATTLES], 0, 1.0, 1.0);
+            last = mics.tick([1.0, 1.0], &[0.0; MAX_RATTLES], 0, 1.0, 0.0, 1.0);
         }
         assert!(
             last[0].abs() < 1e-3 && last[1].abs() < 1e-3,

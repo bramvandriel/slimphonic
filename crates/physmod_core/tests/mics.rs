@@ -182,7 +182,7 @@ fn test_17_two_mics_half_a_metre_apart_notch_at_343_hz() {
             }
             t += 1;
             let x = noise();
-            let [l, r] = m.tick([x, x], &[0.0; MAX_RATTLES], 0, 0.0, 1.0);
+            let [l, r] = m.tick([x, x], &[0.0; MAX_RATTLES], 0, 0.0, 0.0, 1.0);
             *v = (l + r) as f32;
         }
         if block < 2 {

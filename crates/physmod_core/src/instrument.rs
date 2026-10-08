@@ -2807,9 +2807,9 @@ impl Instrument {
         for c in out.clinks.iter_mut() {
             *c *= BODY_TO_OUTPUT * CLINK_LISTEN;
         }
-        let direct = self.direct_gain
-            * FORCE_TO_OUTPUT
-            * (bridge_force + MECHANICS_TO_MIC * (scrape + knock + hair));
+        let direct = self.direct_gain * FORCE_TO_OUTPUT * bridge_force;
+        let mechanics =
+            self.direct_gain * FORCE_TO_OUTPUT * MECHANICS_TO_MIC * (scrape + knock + hair);
         // On Upright the holes decide how much of the direct and
         // mechanics sound leaks out of the case (plan 7), to a mic
         // outside it.
@@ -2818,6 +2818,7 @@ impl Instrument {
             &out.clinks,
             self.rattles_live,
             direct,
+            mechanics,
             self.body.direct_leak(),
         );
         // Output follows its knob per sample (a gain, not a coefficient),

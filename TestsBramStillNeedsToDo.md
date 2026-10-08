@@ -592,3 +592,16 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] MIDI clock send/follow: see `MidiSyncTesting.md` (send via
   `aseqdump`, follow via the test clock source, two Slimphonics, M4
   hardware).
+
+---
+
+## Luthier review (2026-10-08)
+
+- [ ] B2, Mechanics has its own mic send: on the Init patch (Pick, then
+  Hammer and Bow) at Mechanics 0.25, mic Distance inside / close / far:
+  the pick scrape / hammer knock / bow hair is clearly there inside the
+  case (about -10 LU under the note at A3), faint close, and nearly gone
+  far away. Check it no longer sounds as loud far as it does close.
+- [ ] B2, Concert Grand and Old Upright: the key-on knock and bow noise
+  still read as natural with the mic placement of the preset; the Resonant
+  Cello's bow noise is a little less bright than before (centroid 0.64).
