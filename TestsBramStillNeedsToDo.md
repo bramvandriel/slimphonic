@@ -409,6 +409,27 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   latency plugin) on a Bus/Group plays in time against tracks going straight
   to Master (it used to lag by the plugin's latency).
 
+### Grouping chunk 4: linked automation tracks (master, 2026-10-08)
+- [ ] A Triadic Synth track and a Bus. Right-click the synth's name, "Add
+  Automation" (bottom): an "Automation" row right below the synth, selected.
+  Again: a second one below the first.
+- [ ] Click the new track's name twice: the dialog starts with grey "Linked
+  automation track: its parent's parameters only", no "Add last tweaked";
+  the tree lists only the synth, not the Bus.
+- [ ] Right-click a linked automation track's name: only "Delete".
+- [ ] A free Automation track (+ menu) targeting the Bus's Volume, dragged by
+  its name onto the middle of the synth row: red outline, nothing moves,
+  status "Can't link…". Remove that target, drag again: normal outline, it
+  lands below the synth's linked tracks, now linked (menu Delete only).
+- [ ] Delete the synth: it and its 3 linked tracks go; status "Deleted 1
+  track with 3 linked automation tracks." Ctrl+Z restores all, still linked.
+- [ ] A synth with a linked track on a synth parameter, Change Instrument →
+  Bus: the status bar says the target was disconnected; Volume/Pan targets
+  stay.
+- [ ] Add Automation on a Group: the new track is the Group's last row and can
+  target anything.
+- [ ] Linked tracks still rename with long-press / F2.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
