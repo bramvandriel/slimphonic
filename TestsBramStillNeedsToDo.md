@@ -646,3 +646,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   treble dies sooner (C6 about 0.5x, C7 0.4x). Listen to the Harp and Grand
   up high (G6 on the Harp still rings 3.3 s; the Harp preset's Sustain and
   treble are a separate unit, C6) and to the low Upright and Cello.
+- [ ] C5, unisons that lock: Concert Grand (Unison detune now 0.6 ct) and
+  Old Upright (Age 0.3, detune 2.5 ct, Output -1.3 dB): hold single notes
+  and chords in the middle register: the sustained note should hold its
+  level without a slow tremolo or a dip to nothing, and keep the two-stage
+  decay. Each extra unison string now differs a little (0.3 ct, 5 % stiffness,
+  10 % strength, the same every time for a key). The Old Upright has less
+  age (0.3), so it is a little less dead and shorter than before.

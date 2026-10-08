@@ -1209,7 +1209,8 @@ fn extra_strings_cost_and_play_their_own_tuning() {
     let (spec, _) = inst.note_spec(57, V100);
     assert_eq!(spec.strings, 2);
     let octave = spec.overrides[1].unwrap().f0 / spec.string.f0;
-    assert!((octave - 2.0).abs() < 1e-9, "{octave}");
+    // Within the string's 0.3 ct of its own (no two strings alike).
+    assert!((octave - 2.0).abs() < 5e-4, "{octave}");
 }
 
 /// Plan 26 item 2: once a note has rung out (60 dB under its peak) the

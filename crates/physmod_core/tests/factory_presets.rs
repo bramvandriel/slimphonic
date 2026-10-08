@@ -53,7 +53,7 @@ const PRESETS: &[Preset] = &[
             ("Hammer mass", 8.0),
             ("Felt", 0.15),
             ("Strings", 2.0),
-            ("Unison detune", 1.5),
+            ("Unison detune", 0.6),
             ("Bridge mobility", 0.35),
             ("Damping", 25.0),
             ("Brightness", 0.95),
@@ -89,7 +89,7 @@ const PRESETS: &[Preset] = &[
             ("Shape", 0.0),
             ("Size", 1.2),
             ("Thickness", 6.0),
-            ("Age", 0.7),
+            ("Age", 0.3),
             ("Exciter", 2.0),
             ("Rest", 0.0),
             ("Hardness", 100.0),
@@ -100,11 +100,11 @@ const PRESETS: &[Preset] = &[
             // took C8 at v127 over the -6 dBFS knee.
             ("Hardness key", 0.25),
             ("Strings", 2.0),
-            ("Unison detune", 5.5),
+            ("Unison detune", 2.5),
             ("Bridge mobility", 0.35),
             ("Damping", 11.0),
             ("Brightness", 0.45),
-            ("Output", 9.2),
+            ("Output", 8.2),
             // Every v127 note under the -6 dBFS knee: at 0.6 the tenor's
             // D#3 peaked -4.9 dBFS.
             ("Dynamics", 0.5),

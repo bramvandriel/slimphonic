@@ -84,6 +84,11 @@ const AGE_DRIFT_CENTS: f64 = 15.0;
 const AGE_OTHER_DRIFT_CENTS: f64 = 8.0;
 const AGE_DULLING: f64 = 0.4;
 const AGE_SHORTENING: f64 = 0.25;
+/// The per-string differences of a young unison: pitch (cents), stiffness
+/// and strike strength, as the largest share either way.
+const MICRO_DETUNE_CENTS: f64 = 0.3;
+const MICRO_STIFFNESS: f64 = 0.05;
+const MICRO_STRENGTH: f64 = 0.10;
 const AGE_JITTER: f64 = 0.2;
 
 /// A fixed number in -1..1 for (key, slot, what): Age's per-key drift is
@@ -1835,6 +1840,16 @@ impl Instrument {
         for (s, o) in overrides.iter_mut().enumerate().take(n).skip(1) {
             let pitch = key as f64 + params::tuning(p, s);
             *o = Some(self.slot_string(s, pitch, key, damping_factor, brightness_factor));
+        }
+        // No two real strings are alike: each extra unison string differs a
+        // little from the first, fixed per key and string, so the partials'
+        // beats decohere instead of nulling to nothing (review C5).
+        for s in 1..n {
+            if let Some(o) = overrides[s].as_mut() {
+                o.f0 *= 2f64.powf(MICRO_DETUNE_CENTS * age_draw(key as i64, s, 3) / 1200.0);
+                o.stiffness *= 1.0 + MICRO_STIFFNESS * age_draw(key as i64, s, 4);
+            }
+            strength[s] *= 1.0 + MICRO_STRENGTH * age_draw(key as i64, s, 5);
         }
         if slot > 0 {
             // Stopped on that string: its own string, at the key's pitch.
