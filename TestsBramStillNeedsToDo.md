@@ -783,3 +783,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   renaming a track does nothing. (egui's own Ctrl+0 zoom reset no longer
   fires in the main window — say if you used it.)
 - [ ] A drag starting on the triangle strip still moves the Group.
+
+## Automation tracks warn about lost targets (2026-10-08, Bram's judgement call 4)
+
+- [ ] Make an Automation track target an effect's parameter, then remove that
+  effect in Filters & Effects: the status bar reports the disconnected
+  target and a red ⚠ appears at the right end of the track's name button.
+  Hover: "Lost target(s): Track — Effect — Param … Pick a new target."
+- [ ] Click the ⚠: the target dialog opens; pick any target: the ⚠ is gone.
+- [ ] Ctrl+Z after the removal: the target returns and the ⚠ is gone; Ctrl+Y:
+  the ⚠ comes back. Collapse the track: no glyph.
