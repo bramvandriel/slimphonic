@@ -675,6 +675,18 @@ impl NoteMatch {
     }
 }
 
+/// A note that has ended (its voice is free): what the host is told with
+/// CLAP's note-end event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteEnd {
+    pub key: u8,
+    pub channel: i16,
+    pub note_id: Option<i32>,
+}
+
+/// How many ended notes wait for the wrapper between two blocks.
+const NOTE_END_QUEUE: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Event {
     NoteOn {
@@ -855,6 +867,12 @@ pub struct Instrument {
     /// Per key: note-offs still due from notes struck again over (their
     /// voices faded at the retrigger).
     owed_offs: [u8; 128],
+    /// Bit v: voice v holds a note the host has not been told ended.
+    started: u32,
+    /// Ended notes not yet taken (`take_note_end`): a fixed ring.
+    note_ends: [NoteEnd; NOTE_END_QUEUE],
+    note_ends_head: usize,
+    note_ends_len: usize,
     /// The una corda pedal is down: a hammer strikes two of three strings.
     una_corda: bool,
     /// Placed sympathetic strings (plan 6.1): each slot's pitch glide and
@@ -975,6 +993,14 @@ impl Instrument {
             wheel: 0.0,
             pedal: false,
             owed_offs: [0; 128],
+            started: 0,
+            note_ends: [NoteEnd {
+                key: 0,
+                channel: 0,
+                note_id: None,
+            }; NOTE_END_QUEUE],
+            note_ends_head: 0,
+            note_ends_len: 0,
             una_corda: false,
             sym: [Glide::default(); MAX_SYMPATHETIC],
             sym_applied: [None; MAX_SYMPATHETIC],
@@ -1124,6 +1150,7 @@ impl Instrument {
         self.background.reset();
         self.thump = Thump::new(self.sample_rate);
         self.engine.reset();
+        self.reap_ended_notes();
         self.body.reset();
         for r in self.rattles.iter_mut() {
             r.settle();
@@ -1166,8 +1193,8 @@ impl Instrument {
 
     fn snap_smoothing(&mut self) {
         for s in 0..MAX_STRINGS {
-            self.log_t60[s] = self.params.get(params::slot_param(params::DAMPING, s)).ln();
-            self.brightness[s] = self.params.get(params::slot_param(params::BRIGHTNESS, s));
+            self.log_t60[s] = params::slot_value(&self.params, params::DAMPING, s).ln();
+            self.brightness[s] = params::slot_value(&self.params, params::BRIGHTNESS, s);
         }
         self.gain = db_to_gain(self.output_db());
         self.gain_target = self.gain;
@@ -1829,7 +1856,7 @@ impl Instrument {
         brightness_factor: f64,
     ) -> StringParams {
         let p = &self.params;
-        let get = |base: u32| p.get(params::slot_param(base, s));
+        let get = |base: u32| params::slot_value(p, base, s);
         let f0 = units::midi_to_hz(pitch + self.stretch(pitch)).max(units::MIN_F0_HZ);
         let (wound_b, _) = self.winding(key);
         StringParams {
@@ -2311,6 +2338,7 @@ impl Instrument {
                 self.engine.fade_voice(v);
             }
         }
+        self.reap_ended_notes();
         let (mut spec, extras) = self.note_spec(key, velocity);
         if self.strings_mode() {
             // A new note on a busy string: the old one is damped, as a
@@ -2367,6 +2395,7 @@ impl Instrument {
                 let Some(oldest) = oldest else { return };
                 self.engine.kill_voice(oldest);
                 self.readouts.hard_cuts += 1;
+                self.reap_ended_notes();
                 match self.engine.note_on(&spec) {
                     Ok(v) => v,
                     Err(_) => return,
@@ -2375,6 +2404,7 @@ impl Instrument {
             Err(NoteError::Invalid) => return,
         };
         self.note_counter += 1;
+        self.started |= 1 << voice;
         let seed = (voice as u64) << 40 | self.note_counter;
         self.voices[voice] = Voice {
             key: Some(key),
@@ -2456,6 +2486,51 @@ impl Instrument {
         if value.is_finite() {
             self.push(frame_offset, Event::ModWheel(value.clamp(0.0, 1.0)));
         }
+    }
+
+    /// Queues a note end for every voice that stopped since the last look
+    /// (a retired, stolen, choked or killed one). Called before a voice
+    /// slot can be reused and at the end of each block.
+    fn reap_ended_notes(&mut self) {
+        let mut bits = self.started;
+        while bits != 0 {
+            let v = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if self.engine.voice_active(v) {
+                continue;
+            }
+            self.started &= !(1 << v);
+            if self.note_ends_len < NOTE_END_QUEUE {
+                let voice = &self.voices[v];
+                let at = (self.note_ends_head + self.note_ends_len) % NOTE_END_QUEUE;
+                self.note_ends[at] = NoteEnd {
+                    key: voice.key.unwrap_or(0),
+                    channel: voice.channel,
+                    note_id: voice.note_id,
+                };
+                self.note_ends_len += 1;
+            }
+        }
+    }
+
+    /// The oldest ended note not yet taken, if any.
+    pub fn peek_note_end(&self) -> Option<NoteEnd> {
+        (self.note_ends_len > 0).then(|| self.note_ends[self.note_ends_head])
+    }
+
+    /// Drops the note `peek_note_end` showed (the host took the event).
+    pub fn pop_note_end(&mut self) {
+        if self.note_ends_len > 0 {
+            self.note_ends_head = (self.note_ends_head + 1) % NOTE_END_QUEUE;
+            self.note_ends_len -= 1;
+        }
+    }
+
+    /// The oldest ended note, removed.
+    pub fn take_note_end(&mut self) -> Option<NoteEnd> {
+        let end = self.peek_note_end();
+        self.pop_note_end();
+        end
     }
 
     fn release(&mut self, m: NoteMatch) {
@@ -2593,8 +2668,8 @@ impl Instrument {
         };
         let mut loss_moved = false;
         for s in 0..MAX_STRINGS {
-            let damping = self.params.get(params::slot_param(params::DAMPING, s));
-            let brightness = self.params.get(params::slot_param(params::BRIGHTNESS, s));
+            let damping = params::slot_value(&self.params, params::DAMPING, s);
+            let brightness = params::slot_value(&self.params, params::BRIGHTNESS, s);
             loss_moved |= follow(&mut self.log_t60[s], damping.ln());
             loss_moved |= follow(&mut self.brightness[s], brightness);
         }
@@ -2772,6 +2847,7 @@ impl Instrument {
         }
         self.events.clear();
         self.engine.end_block();
+        self.reap_ended_notes();
         self.body.flush_denormals();
         self.background.flush_denormals();
         self.mics.flush_denormals();

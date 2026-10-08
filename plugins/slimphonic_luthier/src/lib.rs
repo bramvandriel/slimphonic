@@ -292,6 +292,41 @@ impl AudioState {
         }
     }
 
+    /// Tells the host which notes ended during the block (CLAP's note-end
+    /// event, one per note), at the block's last frame. A full host queue
+    /// leaves the rest for the next block.
+    ///
+    /// # Safety
+    /// `out` is the host's output list for this block, or null.
+    unsafe fn emit_note_ends(&mut self, out: *const ClapOutputEvents, frames: usize) {
+        if out.is_null() {
+            // Nobody to tell: do not let them pile up.
+            while self.instrument.take_note_end().is_some() {}
+            return;
+        }
+        let time = frames.saturating_sub(1) as u32;
+        while let Some(end) = self.instrument.peek_note_end() {
+            let event = ClapEventNote {
+                header: ClapEventHeader {
+                    size: std::mem::size_of::<ClapEventNote>() as u32,
+                    time,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    event_type: CLAP_EVENT_NOTE_END,
+                    flags: 0,
+                },
+                note_id: end.note_id.unwrap_or(-1),
+                port_index: 0,
+                channel: end.channel,
+                key: i16::from(end.key),
+                velocity: 0.0,
+            };
+            if !((*out).try_push)(out, &event.header) {
+                break;
+            }
+            self.instrument.pop_note_end();
+        }
+    }
+
     /// Asks the host for `on_main_thread` when the cabinet knobs want a
     /// residual table not yet asked for (after the block, whose events may
     /// have moved them).
@@ -539,6 +574,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             // zero-length process does), so they are not replayed at stale
             // offsets inside the next block.
             audio.instrument.process(&mut [], &mut []);
+            audio.emit_note_ends(proc.out_events, frame_count);
             audio.ask_residual(Plugin::host_of(plugin));
             shared.publish(&audio.instrument);
             return CLAP_PROCESS_CONTINUE;
@@ -547,6 +583,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
         audio.instrument.process(out_l, out_r);
+        audio.emit_note_ends(proc.out_events, frame_count);
         audio.ask_residual(Plugin::host_of(plugin));
         shared.publish(&audio.instrument);
         CLAP_PROCESS_CONTINUE
@@ -801,12 +838,20 @@ fn slot_base(id: u32) -> u32 {
     if id == params::BG_STIFFNESS {
         return params::STIFFNESS;
     }
-    for base in [params::STEP, params::FINE, params::STIFFNESS] {
+    for base in [params::STEP, params::FINE] {
         if (0..params::MAX_EXCITED).any(|s| params::slot_param(base, s) == id) {
             return base;
         }
     }
     id
+}
+
+/// Whether `id` is string 2's or 3's Damping, Brightness or Stiffness: a
+/// signed offset from the main row, shown with its sign.
+fn slot_offset_base(id: u32) -> Option<u32> {
+    [params::DAMPING, params::BRIGHTNESS, params::STIFFNESS]
+        .into_iter()
+        .find(|&base| (1..params::MAX_EXCITED).any(|s| params::slot_param(base, s) == id))
 }
 
 const NOTE_NAMES: [&str; 12] = [
@@ -836,6 +881,13 @@ fn format_value(id: u32, value: f64) -> Option<String> {
     let spec = params::spec(id)?;
     if spec.is_choice() {
         return spec.label(value).map(str::to_string);
+    }
+    if let Some(base) = slot_offset_base(id) {
+        return Some(if base == params::DAMPING {
+            format!("{value:+.2} s")
+        } else {
+            format!("{:+.0} %", value * 100.0)
+        });
     }
     Some(match (slot_base(id), spec.unit) {
         (params::STEP, _) => format!("{:+.0} st", value.round()),
@@ -1378,6 +1430,30 @@ mod tests {
             .map_or(std::ptr::null(), |e| &e.header)
     }
 
+    thread_local! {
+        /// The note-end events the host side of `process_notes` was
+        /// pushed: (note id, channel, key).
+        static NOTE_ENDS: std::cell::RefCell<Vec<(i32, i16, i16)>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+
+    unsafe extern "C" fn count_try_push(
+        _list: *const ClapOutputEvents,
+        header: *const ClapEventHeader,
+    ) -> bool {
+        if (*header).event_type == CLAP_EVENT_NOTE_END {
+            let e = &*(header as *const ClapEventNote);
+            NOTE_ENDS.with(|n| n.borrow_mut().push((e.note_id, e.channel, e.key)));
+        }
+        true
+    }
+
+    /// The note-end events pushed so far on this thread, taken.
+    fn take_note_ends() -> Vec<(i32, i16, i16)> {
+        NOTE_ENDS.with(|n| std::mem::take(&mut *n.borrow_mut()))
+    }
+
     /// One block through the C ABI with CLAP note events (ids, channels,
     /// wildcards) and an optional transport; returns the voice count.
     fn process_notes(
@@ -1414,6 +1490,10 @@ mod tests {
             tsig_num: 4,
             tsig_denom: 4,
         });
+        let out_events = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push: count_try_push,
+        };
         let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
         let mut channels = [l.as_mut_ptr(), r.as_mut_ptr()];
         let mut output = ClapAudioBuffer {
@@ -1434,7 +1514,7 @@ mod tests {
             audio_inputs_count: 0,
             audio_outputs_count: 1,
             in_events: &in_events,
-            out_events: std::ptr::null(),
+            out_events: &out_events,
         };
         unsafe { ((*plugin.ptr()).process)(plugin.ptr(), &process) };
         let ext = unsafe {
@@ -1496,6 +1576,40 @@ mod tests {
         process_notes(&plugin, &[off(60, 0, -1)], None, 256);
         let (_, v) = process_notes(&plugin, &[], None, 48_000);
         assert_eq!(v, 0, "its own off releases it");
+    }
+
+    /// Every note ends once: a released one when its damper has stopped
+    /// it, a choked or stolen one when its fade is done, each with the
+    /// note's own key, channel and id.
+    #[test]
+    fn every_note_sends_exactly_one_note_end() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let on = |key, ch, id| note_event(CLAP_EVENT_NOTE_ON, key, ch, id);
+        let off = |key, ch, id| note_event(CLAP_EVENT_NOTE_OFF, key, ch, id);
+        let choke = |key, ch, id| note_event(CLAP_EVENT_NOTE_CHOKE, key, ch, id);
+        take_note_ends();
+        process_notes(
+            &plugin,
+            &[on(60, 0, 11), on(64, 2, 12), on(67, 0, 13), on(72, 1, 14)],
+            None,
+            256,
+        );
+        assert!(take_note_ends().is_empty(), "nothing ended yet");
+        // 64 is choked, 60 released; 67 and 72 keep sounding.
+        process_notes(&plugin, &[choke(64, 2, 12), off(60, 0, 11)], None, 256);
+        for _ in 0..40 {
+            process_notes(&plugin, &[], None, 1_024);
+        }
+        let mut ends = take_note_ends();
+        ends.sort_unstable();
+        assert_eq!(ends, vec![(11, 0, 60), (12, 2, 64)]);
+        // The rest go with the host's stop (reset), once each.
+        unsafe { ((*plugin.ptr()).reset)(plugin.ptr()) };
+        process_notes(&plugin, &[], None, 256);
+        process_notes(&plugin, &[], None, 256);
+        let mut ends = take_note_ends();
+        ends.sort_unstable();
+        assert_eq!(ends, vec![(13, 0, 67), (14, 1, 72)]);
     }
 
     /// Plan 3 / queue item 6: the transport's rising edge reseeds, so the

@@ -166,6 +166,7 @@ fn test_13_instrument_path_does_not_allocate() {
         .into_iter()
         .collect();
     let mut retired = Vec::with_capacity(4);
+    let mut note_ends = 0u32;
     let before = counts();
     for block in 0..200u32 {
         if block == 25 || block == 150 {
@@ -285,6 +286,10 @@ fn test_13_instrument_path_does_not_allocate() {
             }
         }
         inst.process(&mut l, &mut r);
+        // The wrapper hands the ended notes to the host after each block.
+        while inst.take_note_end().is_some() {
+            note_ends += 1;
+        }
     }
     let _ = inst.readouts();
     assert_eq!(
@@ -292,6 +297,7 @@ fn test_13_instrument_path_does_not_allocate() {
         before,
         "(allocations, frees) on the instrument's block path"
     );
+    assert!(note_ends > 0, "notes ended and were taken");
     assert_eq!(retired.len(), 2);
     assert_eq!(inst.readouts().engine.network_resets, 1);
     assert!(l.iter().all(|v| v.is_finite()));

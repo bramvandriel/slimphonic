@@ -630,3 +630,7 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   unison strings, gets shorter and longer. String 2 and 3 rows show
   +/- readouts with 0 at the centre (Damping in s, Brightness and
   Stiffness in %, Step and Fine as before).
+- [ ] A8, note-end events: play and release notes on a Luthier track in the
+  app and from a clip; nothing should change to the ear. A host that lights
+  or frees voices from CLAP's note-end (Bitwig-style voice meters) now sees
+  each note end once, also for choked and stolen ones.

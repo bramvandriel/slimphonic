@@ -944,9 +944,8 @@ fn output_decay(set: &[(u32, f64)]) -> (f64, f64) {
     inst.set_param_now(params::EXCITER, 2.0);
     inst.set_param_now(params::KEY_FOLLOW, 0.0);
     inst.set_param_now(params::MECHANICS, 0.0);
-    for s in 0..3 {
-        inst.set_param_now(params::slot_param(params::DAMPING, s), 12.0);
-    }
+    // Strings 2 and 3 follow the main row (their offsets stay 0).
+    inst.set_param_now(params::DAMPING, 12.0);
     for &(id, v) in set {
         inst.set_param_now(id, v);
     }
@@ -1570,4 +1569,42 @@ fn a_wildcard_off_leaves_a_retriggered_key_ringing() {
         render(&mut inst, 48_000);
         assert_eq!(inst.readouts().voices, 0);
     }
+}
+
+/// Every note that was started ends exactly once, whether it was released,
+/// stolen for another or retriggered over.
+#[test]
+fn every_started_note_ends_exactly_once() {
+    let mut inst = Instrument::new();
+    inst.activate(FS, 256);
+    // Tight enough that notes are stolen.
+    inst.set_budget_ns_at_48k(3_000.0);
+    let mut started = 0u32;
+    let mut ends = Vec::new();
+    for round in 0..60u32 {
+        let key = 36 + (round * 7 % 40) as u8;
+        // Some keys come again while still sounding.
+        inst.note_on_with(key, 0, Some(round as i32), V100, 0);
+        started += 1;
+        if round % 5 == 4 {
+            inst.note_off(key, 10);
+        }
+        render(&mut inst, 1_024);
+        while let Some(e) = inst.take_note_end() {
+            ends.push(e);
+        }
+    }
+    inst.all_notes_off(0);
+    for _ in 0..200 {
+        render(&mut inst, 1_024);
+        while let Some(e) = inst.take_note_end() {
+            ends.push(e);
+        }
+    }
+    assert_eq!(inst.readouts().voices, 0);
+    assert_eq!(ends.len() as u32, started, "one end per note");
+    let mut ids: Vec<i32> = ends.iter().map(|e| e.note_id.unwrap()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len() as u32, started, "no note ends twice");
 }
