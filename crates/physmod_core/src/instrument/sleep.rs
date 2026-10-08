@@ -52,6 +52,9 @@ impl Instrument {
             self.creak.rest();
             self.mics.reset();
             self.direct_lp = 0.0;
+            self.phantom_env = 0.0;
+            self.phantom_dc = 0.0;
+            self.phantom_gate = 1.0;
             // As a fresh instance: the next note's place along the bridge
             // (where the directs come from) glides in from the A4 spot.
             self.last_x = 0.0;

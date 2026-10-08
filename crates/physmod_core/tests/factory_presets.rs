@@ -107,7 +107,7 @@ const PRESETS: &[Preset] = &[
             ("Bridge mobility", 0.35),
             ("Damping", 11.0),
             ("Brightness", 0.45),
-            ("Output", 0.2),
+            ("Output", -1.4),
             // Every v127 note under the -6 dBFS knee: at 0.6 the tenor's
             // D#3 peaked -4.9 dBFS.
             ("Dynamics", 0.5),

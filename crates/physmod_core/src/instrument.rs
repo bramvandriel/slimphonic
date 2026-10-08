@@ -483,6 +483,14 @@ fn pitch_t60(key: u8) -> f64 {
     (T60_PITCH_REF_HZ / units::midi_to_hz(f64::from(key))).powf(T60_PITCH_EXPONENT)
 }
 
+/// The phantom partials' gain (N per N^3: the square of the bridge force
+/// times its running level, over `PHANTOM_ENV_S`, so the term grows as the
+/// cube of how hard the note is struck, 27 dB from v40 to v127 where a
+/// square would give 18), and the running mean's pole.
+const PHANTOM_GAIN: f64 = 0.0015;
+const PHANTOM_ENV_S: f64 = 0.01;
+const PHANTOM_DC_A: f64 = 1e-3;
+
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_the_init_level`).
@@ -944,6 +952,15 @@ pub struct Instrument {
     /// pass (`DIRECT_SHELF_HZ`) and the pole.
     direct_lp: f64,
     direct_lp_a: f64,
+    /// Phantom partials (review C7): the term's gain, the bridge force's
+    /// running level and the term's running mean.
+    phantom_gain: f64,
+    phantom_env_a: f64,
+    phantom_env: f64,
+    phantom_dc: f64,
+    /// 1 while no bow is sounding (a bow's sustained force would hold the
+    /// term on), eased so the switch is no click.
+    phantom_gate: f64,
     /// Where the latest note sits along the bridge (m, *Key spread*): the
     /// sympathetic strings' coupling distance follows it.
     last_x: f64,
@@ -1057,6 +1074,11 @@ impl Instrument {
             stretch_for: None,
             thump: Thump::new(sample_rate),
             direct_lp: 0.0,
+            phantom_gain: PHANTOM_GAIN,
+            phantom_env_a: 1.0 - (-1.0 / (PHANTOM_ENV_S * sample_rate)).exp(),
+            phantom_env: 0.0,
+            phantom_dc: 0.0,
+            phantom_gate: 1.0,
             direct_lp_a: (-2.0 * std::f64::consts::PI * DIRECT_SHELF_HZ / sample_rate).exp(),
             last_x: 0.0,
             // A fresh instance is a reset one: the first block's events
@@ -1186,6 +1208,9 @@ impl Instrument {
         self.background.reset();
         self.thump = Thump::new(self.sample_rate);
         self.direct_lp = 0.0;
+        self.phantom_dc = 0.0;
+        self.phantom_env = 0.0;
+        self.phantom_gate = 1.0;
         self.engine.reset();
         self.reap_ended_notes();
         self.body.reset();
@@ -2978,8 +3003,19 @@ impl Instrument {
         } else {
             0.0
         };
+        // Phantom partials: a loud note stretches its strings, and the
+        // bridge feels the stretch's square: lines at the sums and
+        // differences of the partials (Bank & Sujbert), absent from a
+        // soft note. Into the board only (the strings never hear it), with
+        // its running mean taken off so it holds no DC.
+        let ac = bridge_force - step.static_force;
+        self.phantom_env += (ac.abs() - self.phantom_env) * self.phantom_env_a;
+        self.phantom_gate += (f64::from(u8::from(!self.bowing)) - self.phantom_gate) * 1e-3;
+        let phantom_raw = self.phantom_gain * self.phantom_gate * ac * ac * self.phantom_env;
+        self.phantom_dc += (phantom_raw - self.phantom_dc) * PHANTOM_DC_A;
+        let phantom = phantom_raw - self.phantom_dc;
         let mut out = self.body.tick_masked(
-            bridge_force + into_body + thump + creak,
+            bridge_force + into_body + thump + creak + phantom,
             &mut self.rattles,
             self.rattles_live,
         );
@@ -3042,6 +3078,18 @@ impl Instrument {
             hair += self.bow_noise[v].tick(level);
         }
         hair
+    }
+
+    /// Test hook: the phantom partials' gain now.
+    #[doc(hidden)]
+    pub fn phantom_gain_now(&self) -> f64 {
+        self.phantom_gain
+    }
+
+    /// Test hook: the phantom partials' gain.
+    #[doc(hidden)]
+    pub fn set_phantom_gain(&mut self, gain: f64) {
+        self.phantom_gain = gain;
     }
 
     /// The pitch ratio the sounding note on `key` plays at (tests).

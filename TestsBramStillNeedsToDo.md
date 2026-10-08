@@ -675,3 +675,7 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   boom. Try the Shape pill on the other presets: the Harp board is a
   light, quick, bright board (canvas: a slender trapezoid lying along x;
   holes in a column on the player's side).
+- [ ] C7, phantom partials: play the Concert Grand loud (v127) in the
+  middle: a faint extra shimmer on top of the note, ringing with it
+  (about 34 dB under the fundamental at C4), nothing audible at soft
+  velocities, and no change to the level. Bowed notes have none (gated).
