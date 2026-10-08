@@ -159,6 +159,13 @@ fn height_source<T: LayoutNode>(nodes: &[T], index: usize) -> usize {
     source
 }
 
+/// The id whose own height a change to `id` sets: `id` itself, or the
+/// parent a Linked Automation Track follows.
+fn height_owner<T: LayoutNode>(nodes: &[T], id: u64) -> Option<u64> {
+    let index = nodes.iter().position(|n| n.node_id() == id)?;
+    Some(nodes[height_source(nodes, index)].node_id())
+}
+
 /// Whether a folded Group holds `id`, which then draws Collapsed whatever
 /// its own state.
 fn folded_away<T: LayoutNode>(nodes: &[T], id: u64) -> bool {
@@ -239,6 +246,73 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
         rows,
         content_height: y,
     }
+}
+
+/// Which way a height button moves a track (plan 2.5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) enum HeightStep {
+    /// Minus: Expanded to Standard, Standard to Collapsed.
+    #[allow(dead_code)] // Pressed by the +/- buttons only, not built yet.
+    Smaller,
+    /// Plus: Collapsed to Standard, Standard to Expanded.
+    Larger,
+}
+
+impl HeightState {
+    /// One step from this state, if there is one: Hidden is never stepped
+    /// into or out of.
+    pub(crate) fn stepped(self, step: HeightStep) -> Option<HeightState> {
+        use HeightState::*;
+        match (self, step) {
+            (Collapsed, HeightStep::Larger) | (Expanded, HeightStep::Smaller) => Some(Standard),
+            (Standard, HeightStep::Smaller) => Some(Collapsed),
+            (Standard, HeightStep::Larger) => Some(Expanded),
+            _ => None,
+        }
+    }
+}
+
+/// What pressing `step` on track `pressed` does (plan 2.5, "+/- with mixed
+/// heights"): every track in `selected` (or `pressed` alone when it isn't
+/// selected) takes the state one step from the *pressed* track's drawn
+/// state. A selected track implies everything below it (a Group its
+/// members), and a Linked Automation Track's change goes to the parent it
+/// follows, so the two never diverge. A track a folded Group holds, or a
+/// Hidden one, is skipped: its drawn state isn't its own to change. Returns
+/// `(track id, new state)` for each track whose own state changes, top to
+/// bottom; empty when the step goes nowhere.
+pub(crate) fn height_press<T: LayoutNode>(
+    nodes: &[T],
+    selected: &[u64],
+    pressed: u64,
+    step: HeightStep,
+) -> Vec<(u64, HeightState)> {
+    let Some(index) = nodes.iter().position(|n| n.node_id() == pressed) else {
+        return Vec::new();
+    };
+    let Some(target) = effective_state(nodes, index).stepped(step) else {
+        return Vec::new();
+    };
+    let roots: &[u64] = if selected.contains(&pressed) {
+        selected
+    } else {
+        std::slice::from_ref(&pressed)
+    };
+    let mut owners: Vec<u64> = Vec::new();
+    for id in track_hierarchy::close_over_subtrees(nodes, roots) {
+        if let Some(owner) = height_owner(nodes, id) {
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+    }
+    nodes
+        .iter()
+        .filter(|n| owners.contains(&n.node_id()))
+        .filter(|n| n.height().state != HeightState::Hidden && !folded_away(nodes, n.node_id()))
+        .filter(|n| n.height().state != target)
+        .map(|n| (n.node_id(), target))
+        .collect()
 }
 
 /// Puts a loaded project's height choices right (a hand-edited file),
@@ -540,6 +614,141 @@ pub(crate) mod tests {
         moved.swap(4, 5);
         assert!(!layout.matches(&moved));
         assert!(!layout.matches(&six()[..5]));
+    }
+
+    fn press(
+        rows: &[Row],
+        selected: &[u64],
+        pressed: u64,
+        step: HeightStep,
+    ) -> Vec<(u64, HeightState)> {
+        height_press(rows, selected, pressed, step)
+    }
+
+    /// Applies a press's changes, as the app does.
+    fn apply(rows: &mut [Row], changes: &[(u64, HeightState)]) {
+        for &(id, state) in changes {
+            set(rows, id, state);
+        }
+    }
+
+    #[test]
+    fn steps_follow_the_three_visible_states() {
+        use HeightStep::*;
+        assert_eq!(Standard.stepped(Smaller), Some(Collapsed));
+        assert_eq!(Standard.stepped(Larger), Some(Expanded));
+        assert_eq!(Expanded.stepped(Smaller), Some(Standard));
+        assert_eq!(Expanded.stepped(Larger), None);
+        assert_eq!(Collapsed.stepped(Larger), Some(Standard));
+        assert_eq!(Collapsed.stepped(Smaller), None);
+        assert_eq!(Hidden.stepped(Larger), None);
+    }
+
+    #[test]
+    fn a_single_track_steps_from_its_own_state() {
+        let mut rows = six();
+        assert_eq!(
+            press(&rows, &[20], 20, HeightStep::Smaller),
+            vec![(20, Collapsed)]
+        );
+        assert_eq!(
+            press(&rows, &[20], 20, HeightStep::Larger),
+            vec![(20, Expanded)]
+        );
+        set(&mut rows, 20, Expanded);
+        assert_eq!(
+            press(&rows, &[20], 20, HeightStep::Smaller),
+            vec![(20, Standard)]
+        );
+        assert!(
+            press(&rows, &[20], 20, HeightStep::Larger).is_empty(),
+            "nothing above Expanded"
+        );
+        // An unselected track's press is its own.
+        assert_eq!(
+            press(&rows, &[30], 20, HeightStep::Smaller),
+            vec![(20, Standard)]
+        );
+    }
+
+    #[test]
+    fn a_mixed_selection_jumps_to_the_pressed_tracks_target() {
+        let mut rows = six();
+        set(&mut rows, 20, Expanded);
+        set(&mut rows, 13, Collapsed);
+        // 30 Standard, 20 Expanded, 13 Collapsed: minus on 30 collapses
+        // all three (13 already is).
+        let all = [13, 20, 30];
+        assert_eq!(
+            press(&rows, &all, 30, HeightStep::Smaller),
+            vec![(20, Collapsed), (30, Collapsed)]
+        );
+        // Plus on the Expanded one goes nowhere, for anyone.
+        assert!(press(&rows, &all, 20, HeightStep::Larger).is_empty());
+        // Minus on the Expanded one: all to Standard.
+        let changes = press(&rows, &all, 20, HeightStep::Smaller);
+        assert_eq!(changes, vec![(13, Standard), (20, Standard)]);
+        apply(&mut rows, &changes);
+        assert!(rows.iter().all(|r| r.height.state == Standard));
+        // Plus on a Standard one: all to Expanded, the Collapsed included.
+        set(&mut rows, 13, Collapsed);
+        assert_eq!(
+            press(&rows, &all, 30, HeightStep::Larger),
+            vec![(13, Expanded), (20, Expanded), (30, Expanded)]
+        );
+    }
+
+    #[test]
+    fn a_selected_group_takes_its_members_along() {
+        let mut rows = six();
+        set(&mut rows, 13, Expanded);
+        let changes = press(&rows, &[10], 10, HeightStep::Smaller);
+        // The Group, its members, and the linked track through its parent.
+        assert_eq!(
+            changes,
+            vec![(10, Collapsed), (11, Collapsed), (13, Collapsed)]
+        );
+        apply(&mut rows, &changes);
+        let layout = compute(&rows, &config());
+        assert_eq!(&states(&layout)[..4], &[Collapsed; 4]);
+        // A folded Group's members aren't theirs to change.
+        let mut folded = six();
+        folded[0].folded = true;
+        assert_eq!(
+            press(&folded, &[10], 10, HeightStep::Larger),
+            vec![(10, Expanded)]
+        );
+    }
+
+    #[test]
+    fn a_linked_automation_track_in_the_selection_follows_its_parent() {
+        let mut rows = six();
+        // The linked track alone: its press moves its parent.
+        let changes = press(&rows, &[12], 12, HeightStep::Smaller);
+        assert_eq!(changes, vec![(11, Collapsed)]);
+        apply(&mut rows, &changes);
+        assert_eq!(effective_state(&rows, 1), Collapsed);
+        assert_eq!(effective_state(&rows, 2), Collapsed);
+        // Pressed on another track, with the linked one selected too.
+        let changes = press(&rows, &[12, 20], 20, HeightStep::Larger);
+        assert_eq!(changes, vec![(11, Expanded), (20, Expanded)]);
+        apply(&mut rows, &changes);
+        assert_eq!(effective_state(&rows, 2), effective_state(&rows, 1));
+        // Its own state never changes, so it can't diverge later.
+        assert_eq!(rows[2].height.state, Standard);
+        // Parent and linked both selected: one change, the parent's.
+        let changes = press(&rows, &[11, 12], 12, HeightStep::Smaller);
+        assert_eq!(changes, vec![(11, Standard)]);
+    }
+
+    #[test]
+    fn hidden_tracks_are_skipped() {
+        let mut rows = six();
+        set(&mut rows, 30, Hidden);
+        assert_eq!(
+            press(&rows, &[20, 30], 20, HeightStep::Smaller),
+            vec![(20, Collapsed)]
+        );
     }
 
     #[test]

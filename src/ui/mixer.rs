@@ -10,6 +10,7 @@ use crate::{
 };
 
 use super::tracks::{selected_row_tint, track_color};
+use crate::track_layout::HeightState;
 use crate::track_selection::ClickMods;
 
 /// Where the last frame drew each track's routing endpoint, for tests.
@@ -347,6 +348,13 @@ struct MixerFrame {
     pointer_pos: Option<egui::Pos2>,
     /// Every endpoint's screen position, for the ropes.
     track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2>,
+    /// Where a drawn strip's endpoint sits from its row's left edge: the
+    /// same on every strip, so a Collapsed track's rope end (on its row's
+    /// centre line) lines up with the drawn ones.
+    endpoint_offset_x: Option<f32>,
+    /// Collapsed tracks' rows, given their rope end once the strips are
+    /// drawn.
+    collapsed_rows: Vec<(u64, egui::Rect)>,
     master_endpoint_pos: Option<egui::Pos2>,
     /// The track a cable is being pulled from, if any.
     dragging_source_id: Option<u64>,
@@ -436,6 +444,8 @@ impl SlimphonicApp {
             pointer_released,
             pointer_pos,
             track_endpoint_positions,
+            endpoint_offset_x: None,
+            collapsed_rows: Vec::new(),
             master_endpoint_pos,
             dragging_source_id,
             selected_source_id,
@@ -529,7 +539,7 @@ impl SlimphonicApp {
                                                 ui,
                                                 i,
                                                 track,
-                                                (rect, config.standard_height),
+                                                (rect, layout.state, config.standard_height),
                                                 (already_selected, in_selection),
                                                 &mut self.dragging,
                                                 &mut frame,
@@ -538,6 +548,18 @@ impl SlimphonicApp {
                                         .inner;
                                     #[cfg(test)]
                                     rows_probe.push((track.id, _row_rect));
+                                }
+                                // A Collapsed track's ropes end on its line,
+                                // under where its endpoint would be.
+                                for (id, rect) in std::mem::take(&mut frame.collapsed_rows) {
+                                    let x = frame
+                                        .endpoint_offset_x
+                                        .map_or(rect.right() - COLLAPSED_ROPE_END_INSET, |dx| {
+                                            rect.left() + dx
+                                        });
+                                    frame
+                                        .track_endpoint_positions
+                                        .insert(id, egui::pos2(x, rect.center().y));
                                 }
                                 let rows_end = rows_origin.y + self.track_layout.content_height();
                                 ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
@@ -904,23 +926,32 @@ impl SlimphonicApp {
     }
 }
 
+/// Where a Collapsed track's rope ends, in from its row's right edge,
+/// when no strip is drawn to take the endpoint's place from.
+const COLLAPSED_ROPE_END_INSET: f32 = 12.0;
+
 /// One track's Mixer row: Pan and Volume with stereo VU (and the
 /// automation ring), the routing endpoint, the row as a click target and
 /// a cable drop target, and the endpoint's Route/Sidechain menu. An
 /// Automation track gets an empty row, so the rows stay aligned with the
-/// Tracks pane. `rect` is the track's row from the layout pass: an
-/// Expanded row keeps its strip at its Standard place, top-aligned, so
-/// nothing moves between the two.
+/// Tracks pane; so does a Collapsed track (plan 2.4: no mixer elements),
+/// its ropes ending on its row's centre line. `rect` and `state` are the
+/// track's row from the layout pass: an Expanded row keeps its strip at
+/// its Standard place, top-aligned, so nothing moves between the two.
 /// Returns the row's rect.
 fn draw_mixer_row(
     ui: &mut egui::Ui,
     i: usize,
     track: &mut crate::Track,
-    (rect, standard_height): (egui::Rect, f32),
+    (rect, state, standard_height): (egui::Rect, HeightState, f32),
     (already_selected, in_selection): (bool, bool),
     dragging: &mut Option<DragPayload>,
     frame: &mut MixerFrame,
 ) -> egui::Rect {
+    if state == HeightState::Collapsed {
+        frame.collapsed_rows.push((track.id, rect));
+        return rect;
+    }
     // Every selected track's strip carries the Tracks pane's selection
     // tint, across the whole row, so the two panes read as one row.
     if in_selection {
@@ -1026,6 +1057,7 @@ fn draw_mixer_row(
             .track_endpoint_positions
             .insert(track.id, endpoint_rect.center());
     });
+    frame.endpoint_offset_x = Some(endpoint_rect.center().x - rect.left());
     // The whole row, however tall, is the strip's click and drop target.
     let row_rect = rect;
     if editable {

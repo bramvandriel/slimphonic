@@ -86,6 +86,30 @@ impl SlimphonicApp {
         }
     }
 
+    /// A height step on track `pressed` (a +/- button, or the second click
+    /// on a Collapsed line with `selected` just that track): every track
+    /// `track_layout::height_press` names takes its new state, one undo
+    /// step. Returns whether anything changed.
+    pub(crate) fn step_track_heights(
+        &mut self,
+        selected: &[u64],
+        pressed: u64,
+        step: crate::track_layout::HeightStep,
+    ) -> bool {
+        let changes = crate::track_layout::height_press(&self.tracks, selected, pressed, step);
+        if changes.is_empty() {
+            return false;
+        }
+        self.push_app_undo();
+        for (id, state) in changes {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                track.height.state = state;
+            }
+        }
+        self.refresh_track_layout();
+        true
+    }
+
     /// A selecting click on track `idx` (its row, name, handle or empty
     /// lane), with Shift/Ctrl/Cmd applied. The tracks become what F2 /
     /// Ctrl+R and Delete act on, not a placement clicked before.

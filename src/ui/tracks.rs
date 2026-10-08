@@ -21,6 +21,7 @@ use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
+use crate::track_layout::HeightState;
 use crate::{
     automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
     piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
@@ -162,6 +163,13 @@ fn tracks_separator_rect(
     let right = (split_x * pixels_per_point).round() / pixels_per_point;
     egui::Rect::from_x_y_ranges(right - width..=right, y)
 }
+
+/// A Collapsed track's line: the track's colour darkened by this much
+/// toward black; its clips are marked on it at full strength.
+const COLLAPSED_LINE_DARKEN: f32 = 0.45;
+/// A selected Collapsed line shows its track's colour at this strength in
+/// the gaps either side of it (the row tint would be all but invisible).
+const COLLAPSED_SELECTED_ALPHA: f32 = 0.5;
 
 /// Bars the Tracks pane always lets you scroll past the song's last
 /// content, so there is room to place the next clip.
@@ -2507,6 +2515,8 @@ impl SlimphonicApp {
                         // indicator finds its slots among them.
                         let mut row_rects: Vec<(u64, egui::Rect)> =
                             Vec::with_capacity(self.tracks.len());
+                        // Collapsed rows' click bands, `(index, band)`.
+                        let mut collapsed_bands: Vec<(usize, egui::Rect)> = Vec::new();
                         for (i, track) in self.tracks.iter_mut().enumerate() {
                             let Some(layout) = self.track_layout.row(i).copied() else {
                                 continue;
@@ -2527,19 +2537,34 @@ impl SlimphonicApp {
                                 .max_rect(rect);
                             ui.allocate_new_ui(builder, |ui| {
                                 let click = layout.click_rect(rows_origin, rows_width);
-                                row::draw_row_background(ui, i, track, rect, click, &mut row);
-                                let lane_rect = row::draw_row_content(ui, i, track, rect, &mut row);
-                                #[cfg(test)]
-                                layout_probe.rows.push((rect, lane_rect));
-                                row::draw_row_drop_targets(
-                                    ui, i, track.kind, rect, lane_rect, &mut row,
-                                );
+                                if layout.state == HeightState::Collapsed {
+                                    // A thin line, only its clips marked; a
+                                    // click selects, a second one expands.
+                                    let _lane_rect = row::draw_collapsed_row(ui, track, rect, &row);
+                                    collapsed_bands.push((i, click));
+                                    #[cfg(test)]
+                                    layout_probe.rows.push((rect, _lane_rect));
+                                } else {
+                                    row::draw_row_background(ui, i, track, rect, click, &mut row);
+                                    let lane_rect =
+                                        row::draw_row_content(ui, i, track, rect, &mut row);
+                                    #[cfg(test)]
+                                    layout_probe.rows.push((rect, lane_rect));
+                                    row::draw_row_drop_targets(
+                                        ui, i, track.kind, rect, lane_rect, &mut row,
+                                    );
+                                }
                             });
                         }
                         // What follows the rows starts where the stack ends,
                         // however many of them were drawn.
                         let rows_end = rows_origin.y + self.track_layout.content_height();
                         ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
+                        for (i, band) in collapsed_bands {
+                            if let Some(track) = self.tracks.get(i) {
+                                row::collapsed_row_clicks(ui, i, track, band, &mut row);
+                            }
+                        }
                         // After the loop, which holds the tracks mutably;
                         // the gutter has nothing else in it to cover.
                         for (id, row_rect) in &row_rects {
@@ -4017,7 +4042,8 @@ mod central_panel_smoke_tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// With mixed heights (an Expanded track, a Hidden one), each track's
+    /// With mixed heights (an Expanded track, a Collapsed one, a Hidden
+    /// one), each track's
     /// Tracks-pane row and Mixer strip both sit exactly on its row from the
     /// layout pass, and a Hidden track is drawn in neither pane.
     #[test]
@@ -4027,6 +4053,7 @@ mod central_panel_smoke_tests {
         let ctx = egui::Context::default();
         app.tracks[0].height.state = HeightState::Expanded;
         app.tracks[2].height.state = HeightState::Hidden;
+        app.tracks[3].height.state = HeightState::Collapsed;
         app.refresh_track_layout();
         let (probe, mixer) = both_panes(&mut app, &ctx);
         let shown: Vec<usize> = (0..app.tracks.len()).filter(|&i| i != 2).collect();
@@ -5714,13 +5741,147 @@ mod central_panel_smoke_tests {
         assert!(has(&texts, "▶ (empty)"));
     }
 
+    /// One frame of the Tracks pane at the test screen size, its shapes.
+    fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_central_panel(ctx);
+            },
+        );
+        flat_shapes(&output.shapes)
+    }
+
+    /// Plan 2.1 state 1 on a real frame: a Collapsed track is one line in
+    /// its darkened colour across the whole row and one mark per placed
+    /// clip, over that clip's span, for every clip kind; no name, no knobs.
+    #[test]
+    fn a_collapsed_track_is_a_line_with_one_mark_per_clip() {
+        let (mut app, path) = populated_app();
+        app.selection = crate::Selection::None;
+        // Instrument (MIDI), Samples (sample), Automation (automation).
+        let collapsed = [0, 2, 4];
+        for i in collapsed {
+            app.tracks[i].height.state = HeightState::Collapsed;
+        }
+        app.refresh_track_layout();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let shapes = shapes_of(&mut app, &ctx);
+        let view = view_of(&app);
+        let libs = app.clip_libraries();
+        for i in collapsed {
+            let track = &app.tracks[i];
+            let (row, lane) = probe.rows[i];
+            assert_eq!(row.height(), 2.0, "track {i} is a 2 px line");
+            let on_line: Vec<(egui::Rect, egui::Color32)> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.rect.y_range() == row.y_range() => {
+                        Some((r.rect, r.fill))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let line = blend_color(
+                track_color(track),
+                egui::Color32::BLACK,
+                COLLAPSED_LINE_DARKEN,
+            );
+            assert!(
+                on_line.contains(&(row, line)),
+                "track {i}: the line spans the whole row, gutter included"
+            );
+            let marks: Vec<_> = on_line.iter().filter(|(r, _)| *r != row).collect();
+            assert_eq!(marks.len(), 1, "track {i}: one mark for its one clip");
+            let (kind, id) = if let Some(c) = track.midi_instances.first() {
+                (ClipKind::Midi, c.id)
+            } else if let Some(c) = track.sample_instances.first() {
+                (ClipKind::Sample, c.id)
+            } else {
+                (ClipKind::Automation, track.automation_instances[0].id)
+            };
+            let (start, len) = libs.span(track, kind, id).unwrap();
+            let mark = marks[0].0;
+            assert!((mark.left() - view.beat_to_x(lane, start).max(lane.left())).abs() < 0.01);
+            assert!(
+                (mark.right() - view.beat_to_x(lane, start + len).min(lane.right())).abs() < 0.01
+            );
+            if kind == ClipKind::Midi {
+                assert_eq!(
+                    marks[0].1,
+                    track_color(track),
+                    "a MIDI clip in its track's colour"
+                );
+            }
+            // Nothing else is drawn on the row: no name, no knob.
+            let band = row.expand2(egui::vec2(0.0, 3.0));
+            assert!(
+                !shapes
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::Text(t) if band.contains(t.pos))),
+                "track {i} draws no text"
+            );
+            assert!(
+                !shapes
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == track.name)),
+                "track {i}'s name isn't drawn"
+            );
+            let knobs: Option<(egui::Rect, egui::Rect)> =
+                ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", track.id))));
+            assert!(knobs.is_none(), "track {i} draws no input knobs");
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Plan 2.5: a click anywhere on a Collapsed track's band (here on its
+    /// clip, off the 2 px line) selects it and nothing else; a second
+    /// click sets it back to Standard as one undo step.
+    #[test]
+    fn a_collapsed_line_selects_on_a_click_and_expands_on_the_second() {
+        let (mut app, path) = populated_app();
+        app.tracks[0].height.state = HeightState::Collapsed;
+        app.click_track(1, crate::track_selection::ClickMods::Plain);
+        app.refresh_track_layout();
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let (row, lane) = probe.rows[0];
+        let clip = &app.tracks[0].midi_instances[0];
+        let length = clip.effective_length(&app.midi_library, app.time_sig_num as f32);
+        let x = view_of(&app).beat_to_x(lane, clip.start_beat + length / 2.0);
+        // Off the line, inside the taller click band (and over the gap
+        // into the next row's edge, which the band wins).
+        let pos = egui::pos2(x, row.center().y + 3.0);
+        let undo_depth = app.app_undo_stack.len();
+        let primary = egui::PointerButton::Primary;
+        click_with(&mut app, &ctx, pos, primary, egui::Modifiers::NONE);
+        assert_eq!(selected_rows(&app), vec![0], "the click selects the track");
+        assert_eq!(app.tracks[0].height.state, HeightState::Collapsed);
+        assert!(app.selected_clip_instance().is_none(), "no clip selected");
+        assert!(app.dragging.is_none() && !app.track_rename.is(&app.tracks[0].id));
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        click_with(&mut app, &ctx, pos, primary, egui::Modifiers::NONE);
+        assert_eq!(app.tracks[0].height.state, HeightState::Standard);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(layout_at(&mut app, &ctx, 1200.0).rows[0].0.height(), 38.0);
+        app.undo();
+        assert_eq!(app.tracks[0].height.state, HeightState::Collapsed);
+        let _ = std::fs::remove_file(path);
+    }
+
     /// Plan 2.1 state 3 and 2.4: an Expanded row's lane is the multiple of
     /// its Standard one, while its header (input knobs, name) and its
     /// Mixer strip (knobs, routing endpoint) stay exactly where they were
     /// at Standard.
     #[test]
     fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
-        use crate::track_layout::HeightState;
         let (mut app, path) = populated_app();
         let ctx = egui::Context::default();
         let id = app.tracks[0].id;

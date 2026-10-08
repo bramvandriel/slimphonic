@@ -303,6 +303,108 @@ pub(super) fn draw_row_content(
     .inner
 }
 
+/// Every placement on `track` as `(start beat, length, colour)`: the
+/// marks on its Collapsed line. A MIDI clip in its track's colour, as on
+/// the lane; a sample or automation clip in its own.
+fn collapsed_clip_marks(track: &Track, libs: &ClipLibraries<'_>) -> Vec<(f32, f32, egui::Color32)> {
+    let track_colour = track_color(track);
+    let own = |clip: ClipRef| libs.own_color(clip).map_or(track_colour, |(c, _)| c);
+    let midi = track.midi_instances.iter().map(|c| {
+        (
+            c.start_beat,
+            c.effective_length(libs.midi, libs.beats_per_bar),
+            track_colour,
+        )
+    });
+    let samples = track.sample_instances.iter().map(|c| {
+        (
+            c.start_beat,
+            c.length_beats(libs.sample),
+            own(ClipRef::Sample(c.sample_id)),
+        )
+    });
+    let automation = track.automation_instances.iter().map(|c| {
+        (
+            c.start_beat,
+            c.effective_length(libs.automation),
+            own(ClipRef::Automation(c.clip_id)),
+        )
+    });
+    midi.chain(samples).chain(automation).collect()
+}
+
+/// A Collapsed row (plan 2.1 state 1): a thin line in the track's
+/// darkened colour across the whole row, gutter included, each placement
+/// a mark on it in its own colour over its time span, nothing else. A
+/// selected line shows the track's colour in the gaps either side. Its
+/// click band is [`collapsed_row_clicks`]. Returns the lane's span on the
+/// line.
+pub(super) fn draw_collapsed_row(
+    ui: &mut egui::Ui,
+    track: &Track,
+    rect: egui::Rect,
+    row: &RowCtx<'_>,
+) -> egui::Rect {
+    let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
+    let colour = track_color(track);
+    let painter = ui.painter();
+    if row.selection.contains(track.id) {
+        let band = rect.expand2(egui::vec2(0.0, row.layout_config.track_spacing));
+        painter.rect_filled(band, 0.0, colour.gamma_multiply(COLLAPSED_SELECTED_ALPHA));
+    }
+    painter.rect_filled(
+        rect,
+        0.0,
+        blend_color(colour, egui::Color32::BLACK, COLLAPSED_LINE_DARKEN),
+    );
+    for (start, length, mark) in collapsed_clip_marks(track, row.libs) {
+        let x0 = row.view.beat_to_x(lane_rect, start).max(lane_rect.left());
+        let x1 = row
+            .view
+            .beat_to_x(lane_rect, start + length)
+            .min(lane_rect.right());
+        if x1 > x0 {
+            painter.rect_filled(
+                egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range()),
+                0.0,
+                mark,
+            );
+        }
+    }
+    lane_rect
+}
+
+/// A Collapsed row's click band (plan 2.5), `click_rect`, taller than its
+/// line and registered after every row so it wins over its neighbours'
+/// edges: hovering names the track; a click selects it and nothing else
+/// (no clip, no drag, no rename), and a plain click on it once selected,
+/// which a double-click is too, sets it back to Standard.
+pub(super) fn collapsed_row_clicks(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &Track,
+    click_rect: egui::Rect,
+    row: &mut RowCtx<'_>,
+) {
+    // Drag-sensing too, and the drag ignored: otherwise a drag from the
+    // band would go to a neighbour row's background under it.
+    let response = ui
+        .interact(
+            click_rect,
+            egui::Id::new(("collapsed_row", track.id)),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text(track.name.as_str());
+    if response.clicked() {
+        let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
+        if mods == ClickMods::Plain && row.selection.contains(track.id) {
+            row.actions.expand_collapsed = Some(track.id);
+        } else {
+            row.actions.click_track_idx = Some((i, mods));
+        }
+    }
+}
+
 /// Input gain over Input pan, two small knobs stacked in `column`. A
 /// bound Recording track's gain knob carries a VU disc, so incoming
 /// signal and clipping show at all times, armed or not.
