@@ -430,6 +430,25 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   target anything.
 - [ ] Linked tracks still rename with long-press / F2.
 
+### Grouping chunk 5: indentation bars (master, 2026-10-08)
+- [ ] Group two tracks (Ctrl+G): each member shows one dark 6 px bar flush at
+  the far left, full row height; the Group row none; names, knobs, lanes
+  exactly where ungrouped tracks have them.
+- [ ] A grouped Instrument, right-click > Add Automation: the linked track
+  shows two 6 px bars 2 px apart.
+- [ ] Click the Group: every member's outer bar turns light grey (~#282828);
+  give the Group a colour: the bars take it, dimmed. Click elsewhere: back
+  to near-black.
+- [ ] Select an Instrument with a plugin and linked automation: only the
+  linked tracks' inner bar takes its colour; the outer bar stays dark.
+- [ ] Drag a track over a Group's members: the insertion line starts at the
+  bar's right edge (6 px); between linked tracks at 14 px; top level at 0.
+- [ ] Ungroup/delete the Group keeping its children: members lose their bar,
+  linked tracks drop from two bars to one.
+- [ ] Contrast: plain bar (#0B0B0B) visible enough against a row (#1B1B1B)
+  and a selected row? Hairline breaks between members acceptable? Should the
+  Mixer rows get bars too (left out: no free space there)?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
