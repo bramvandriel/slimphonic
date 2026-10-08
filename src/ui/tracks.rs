@@ -204,6 +204,37 @@ fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'static str {
     }
 }
 
+/// A Group header's fold triangle (plan 2.1, default 7), in the free space
+/// left of its name: its centre's offset from the row's left edge, and
+/// half its size (it points right folded, down open).
+const FOLD_TRIANGLE_X: f32 = 10.0;
+const FOLD_TRIANGLE_HALF: f32 = 4.0;
+/// The folded count's left edge, from the triangle's centre.
+const FOLD_COUNT_GAP: f32 = 7.0;
+const FOLD_GLYPH: egui::Color32 = HEIGHT_BUTTON_GLYPH;
+const FOLD_GLYPH_HOVER: egui::Color32 = HEIGHT_BUTTON_GLYPH_HOVER;
+/// A Group with nothing in it draws its triangle this faint, unclickable.
+const FOLD_GLYPH_EMPTY: egui::Color32 = egui::Color32::from_gray(80);
+
+/// The fold triangle's points around `centre`: pointing right when
+/// `folded`, down when open.
+fn fold_triangle(centre: egui::Pos2, folded: bool) -> Vec<egui::Pos2> {
+    let h = FOLD_TRIANGLE_HALF;
+    if folded {
+        vec![
+            centre + egui::vec2(-h * 0.7, -h),
+            centre + egui::vec2(h * 0.9, 0.0),
+            centre + egui::vec2(-h * 0.7, h),
+        ]
+    } else {
+        vec![
+            centre + egui::vec2(-h, -h * 0.7),
+            centre + egui::vec2(h, -h * 0.7),
+            centre + egui::vec2(0.0, h * 0.9),
+        ]
+    }
+}
+
 /// A Collapsed track's line: the track's colour darkened by this much
 /// toward black; its clips are marked on it at full strength.
 const COLLAPSED_LINE_DARKEN: f32 = 0.45;
@@ -2329,6 +2360,17 @@ impl SlimphonicApp {
 
             let mut actions = TracksPaneActions::default();
             let group_menus = self.group_menus();
+            let fold_members: std::collections::HashMap<u64, usize> = self
+                .tracks
+                .iter()
+                .filter(|t| t.kind == crate::TrackKind::Group)
+                .map(|t| {
+                    (
+                        t.id,
+                        crate::track_layout::fold_member_count(&self.tracks, t.id),
+                    )
+                })
+                .collect();
             let beats_per_bar_val = self.time_sig_num.max(1) as f32;
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
@@ -2541,6 +2583,7 @@ impl SlimphonicApp {
                             track_rename: &mut self.track_rename,
                             track_rename_group: &mut self.track_rename_group,
                             group_menus: &group_menus,
+                            fold_members: &fold_members,
                             row_height: config.standard_height,
                             layout_config: config,
                             actions: &mut actions,
@@ -6155,6 +6198,102 @@ mod central_panel_smoke_tests {
             (expanded - (standard + 38.0)).abs() < 0.01,
             "{standard} -> {expanded}: the waveform grows with its clip"
         );
+    }
+
+    /// The fold control the last frame drew on track `id`: its area, the
+    /// member count and whether the Group was folded.
+    fn fold_control(ctx: &egui::Context, id: u64) -> Option<(egui::Rect, usize, bool)> {
+        ctx.data(|d| d.get_temp(egui::Id::new(("fold_control_probe", id))))
+    }
+
+    /// The texts a frame painted inside `area`.
+    fn texts_in(app: &mut SlimphonicApp, ctx: &egui::Context, area: egui::Rect) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+        flat_shapes(&output.shapes)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) if area.contains(t.visual_bounding_rect().center()) => {
+                    Some(t.galley.text().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Plan 2.1, default 7, on a real frame: only a Group header has the
+    /// fold triangle, left of its name; a click folds the Group (its
+    /// members drawn as lines, its header unchanged, the count of folded
+    /// tracks beside the triangle) and another unfolds it, one undo step
+    /// each.
+    #[test]
+    fn the_fold_triangle_folds_and_unfolds_a_group() {
+        let (mut app, _, _) = empty_instruments(3);
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        let g = app.group_tracks(&[ids[0], ids[1]]).unwrap();
+        app.selection = crate::Selection::None;
+        app.app_undo_stack.clear();
+        app.refresh_track_layout();
+        let ctx = egui::Context::default();
+        let open = layout_at(&mut app, &ctx, 1200.0);
+        for &id in &ids {
+            assert!(fold_control(&ctx, id).is_none(), "track {id}: no triangle");
+        }
+        let (area, members, folded) = fold_control(&ctx, g).expect("on the Group header");
+        assert_eq!((members, folded), (2, false));
+        let header = open.rows[0].0;
+        assert!(header.contains_rect(area));
+        assert!(
+            area.right() <= name_pos(&open, 0).x - NAME_COL_WIDTH / 2.0,
+            "left of the name, which doesn't move"
+        );
+        assert!(texts_in(&mut app, &ctx, area).is_empty(), "no count open");
+
+        click_with(
+            &mut app,
+            &ctx,
+            area.center(),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.tracks[0].folded);
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+        app.refresh_track_layout();
+        let folded_probe = layout_at(&mut app, &ctx, 1200.0);
+        let collapsed = crate::settings::TrackLayoutConfig::DEFAULT.collapsed_height;
+        assert_eq!(folded_probe.rows[0].0, header, "the header is unchanged");
+        assert_eq!(folded_probe.rows[1].0.height(), collapsed);
+        assert_eq!(folded_probe.rows[2].0.height(), collapsed);
+        assert_eq!(folded_probe.rows[3].0.height(), 38.0, "outside the Group");
+        assert_eq!(fold_control(&ctx, g).map(|c| (c.1, c.2)), Some((2, true)));
+        assert_eq!(texts_in(&mut app, &ctx, area), vec!["2".to_string()]);
+        assert_eq!(
+            selected_rows(&app),
+            Vec::<usize>::new(),
+            "no selecting click"
+        );
+
+        click_with(
+            &mut app,
+            &ctx,
+            area.center(),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.tracks[0].folded);
+        assert_eq!(app.app_undo_stack.len(), 2);
+        app.refresh_track_layout();
+        let reopened = layout_at(&mut app, &ctx, 1200.0);
+        assert_eq!(reopened.rows, open.rows);
+        assert!(texts_in(&mut app, &ctx, area).is_empty());
     }
 }
 

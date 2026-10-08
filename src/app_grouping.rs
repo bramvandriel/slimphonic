@@ -219,8 +219,9 @@ impl SlimphonicApp {
 
     /// Sets the parents and the order `edit` gives (routes are the
     /// caller's); a track landing in an Instrument, Samples or Bus track is
-    /// linked to it (`track_hierarchy::link_under`). No undo step of its
-    /// own.
+    /// linked to it (`track_hierarchy::link_under`). A track leaving a
+    /// folded Group takes its own height back, one landing in one is folded
+    /// away (`sync_fold_heights`). No undo step of its own.
     pub(crate) fn apply_hierarchy_edit(&mut self, edit: &HierarchyEdit) {
         for &(id, _, parent) in &edit.moves {
             let linked = track_hierarchy::link_under(&self.tracks, parent);
@@ -229,6 +230,7 @@ impl SlimphonicApp {
                 track.linked_to = linked;
             }
         }
+        self.sync_fold_heights();
         self.reorder_tracks(&edit.order);
         self.debug_check_hierarchy();
     }
@@ -374,6 +376,8 @@ impl SlimphonicApp {
                     app.set_routes(routes);
                 }
             }
+            // Folded away at once when the Group is folded.
+            app.sync_fold_heights();
             app.reorder_tracks(&order);
             app.publish_track_list();
             app.debug_check_hierarchy();

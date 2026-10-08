@@ -54,6 +54,8 @@ pub(crate) trait LayoutNode: HierarchyNode {
     fn height(&self) -> TrackHeight;
     /// Whether this track, a Group, is folded: its descendants collapse.
     fn folded(&self) -> bool;
+    /// The height a folded Group's member goes back to on unfold.
+    fn height_before_fold(&self) -> Option<TrackHeight>;
 }
 
 impl LayoutNode for crate::Track {
@@ -62,6 +64,9 @@ impl LayoutNode for crate::Track {
     }
     fn folded(&self) -> bool {
         self.folded
+    }
+    fn height_before_fold(&self) -> Option<TrackHeight> {
+        self.height_before_fold
     }
 }
 
@@ -325,6 +330,64 @@ pub(crate) fn height_press<T: LayoutNode>(
         .collect()
 }
 
+/// One track's height after folding or unfolding: its own height and the
+/// one it returns to on unfold.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct FoldChange {
+    pub(crate) id: u64,
+    pub(crate) height: TrackHeight,
+    pub(crate) height_before_fold: Option<TrackHeight>,
+}
+
+/// What brings every track's own height in line with the folds (plan 2.1,
+/// default 7), after a Group folds or unfolds or tracks move in or out of
+/// one: a track a folded Group newly holds stores its height and goes
+/// Collapsed; one no folded Group holds any more takes its stored height
+/// back. A track already holding a stored height keeps it, so folding an
+/// outer Group over a folded inner one, then unfolding the outer, leaves
+/// the inner one's members as they were. A Hidden track is left alone
+/// (folding never uses Hidden). Top to bottom.
+pub(crate) fn fold_changes<T: LayoutNode>(nodes: &[T]) -> Vec<FoldChange> {
+    nodes
+        .iter()
+        .filter_map(|n| {
+            let (id, height) = (n.node_id(), n.height());
+            match (folded_away(nodes, id), n.height_before_fold()) {
+                (true, None) if height.state != HeightState::Hidden => Some(FoldChange {
+                    id,
+                    height: TrackHeight {
+                        state: HeightState::Collapsed,
+                        ..height
+                    },
+                    height_before_fold: Some(height),
+                }),
+                (false, Some(before)) => Some(FoldChange {
+                    id,
+                    height: before,
+                    height_before_fold: None,
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// How many of Group `id`'s tracks its fold hides away: every descendant
+/// that isn't Hidden. The count a folded header shows, and whether its
+/// fold control does anything at all.
+pub(crate) fn fold_member_count<T: LayoutNode>(nodes: &[T], id: u64) -> usize {
+    track_hierarchy::subtree(nodes, id)
+        .into_iter()
+        .filter(|&d| d != id)
+        .filter(|&d| {
+            nodes
+                .iter()
+                .position(|n| n.node_id() == d)
+                .is_some_and(|i| effective_state(nodes, i) != HeightState::Hidden)
+        })
+        .count()
+}
+
 /// Puts a loaded project's height choices right (a hand-edited file),
 /// once its hierarchy is settled: `folded` on anything but a Group is
 /// dropped, and so is a height to return to on a track no folded Group
@@ -391,6 +454,7 @@ pub(crate) mod tests {
         linked: Option<u64>,
         height: TrackHeight,
         folded: bool,
+        before_fold: Option<TrackHeight>,
     }
 
     impl HierarchyNode for Row {
@@ -418,6 +482,9 @@ pub(crate) mod tests {
         fn folded(&self) -> bool {
             self.folded
         }
+        fn height_before_fold(&self) -> Option<TrackHeight> {
+            self.before_fold
+        }
     }
 
     fn row(id: u64, kind: TrackKind, parent: Option<u64>) -> Row {
@@ -428,6 +495,7 @@ pub(crate) mod tests {
             linked: None,
             height: TrackHeight::STANDARD,
             folded: false,
+            before_fold: None,
         }
     }
 
@@ -774,5 +842,138 @@ pub(crate) mod tests {
         assert!(!shows_clip_content(2.0, &c));
         c.clip_content_min_height = 20.0;
         assert!(shows_clip_content(24.0, &c));
+    }
+
+    /// Applies `fold_changes`, as the app does; returns how many tracks
+    /// changed.
+    fn sync_folds(rows: &mut [Row]) -> usize {
+        let changes = fold_changes(rows);
+        for c in &changes {
+            let r = rows.iter_mut().find(|r| r.id == c.id).unwrap();
+            r.height = c.height;
+            r.before_fold = c.height_before_fold;
+        }
+        changes.len()
+    }
+
+    fn fold(rows: &mut [Row], id: u64, folded: bool) {
+        rows.iter_mut().find(|r| r.id == id).unwrap().folded = folded;
+        sync_folds(rows);
+    }
+
+    fn own(rows: &[Row], id: u64) -> (HeightState, Option<HeightState>) {
+        let r = rows.iter().find(|r| r.id == id).unwrap();
+        (r.height.state, r.before_fold.map(|h| h.state))
+    }
+
+    #[test]
+    fn folding_stores_every_members_height_and_unfolding_restores_it() {
+        let mut rows = six();
+        rows[1].height = TrackHeight {
+            state: Expanded,
+            expanded_multiple: Some(3.0),
+        };
+        set(&mut rows, 13, Collapsed);
+        set(&mut rows, 20, Expanded);
+        let before = rows.clone();
+        fold(&mut rows, 10, true);
+        assert_eq!(own(&rows, 10), (Standard, None), "the header keeps its own");
+        assert_eq!(own(&rows, 11), (Collapsed, Some(Expanded)));
+        assert_eq!(own(&rows, 12), (Collapsed, Some(Standard)));
+        assert_eq!(own(&rows, 13), (Collapsed, Some(Collapsed)));
+        assert_eq!(own(&rows, 20), (Expanded, None), "outside the Group");
+        assert_eq!(sync_folds(&mut rows), 0, "settled");
+        assert_eq!(
+            states(&compute(&rows, &config())),
+            vec![Standard, Collapsed, Collapsed, Collapsed, Expanded, Standard]
+        );
+        assert_eq!(fold_member_count(&rows, 10), 3);
+        fold(&mut rows, 10, false);
+        for (now, was) in rows.iter().zip(&before) {
+            assert_eq!(now.height, was.height, "track {} restored", now.id);
+            assert_eq!(now.before_fold, None);
+        }
+        // A Hidden member is left as it is, and isn't counted.
+        set(&mut rows, 13, Hidden);
+        fold(&mut rows, 10, true);
+        assert_eq!(own(&rows, 13), (Hidden, None));
+        assert_eq!(fold_member_count(&rows, 10), 2);
+        fold(&mut rows, 10, false);
+        assert_eq!(own(&rows, 13), (Hidden, None));
+        assert_eq!(fold_member_count(&rows, 20), 0, "no members");
+    }
+
+    /// Outer Group 1 holding inner Group 2 (holding 3) and 4; then 5. The
+    /// app never nests Groups today; the fold rules don't rely on that.
+    fn nested() -> Vec<Row> {
+        vec![
+            row(1, TrackKind::Group, None),
+            row(2, TrackKind::Group, Some(1)),
+            row(3, TrackKind::Instrument, Some(2)),
+            row(4, TrackKind::Instrument, Some(1)),
+            row(5, TrackKind::Bus, None),
+        ]
+    }
+
+    #[test]
+    fn unfolding_an_outer_group_leaves_a_folded_inner_one_folded() {
+        let mut rows = nested();
+        set(&mut rows, 3, Expanded);
+        set(&mut rows, 4, Collapsed);
+        fold(&mut rows, 2, true);
+        assert_eq!(own(&rows, 3), (Collapsed, Some(Expanded)));
+        fold(&mut rows, 1, true);
+        assert_eq!(own(&rows, 2), (Collapsed, Some(Standard)));
+        assert_eq!(
+            own(&rows, 3),
+            (Collapsed, Some(Expanded)),
+            "kept, not overwritten"
+        );
+        assert_eq!(own(&rows, 4), (Collapsed, Some(Collapsed)));
+        assert_eq!(fold_member_count(&rows, 1), 3);
+        fold(&mut rows, 1, false);
+        assert!(rows[1].folded, "the inner Group keeps its own fold");
+        assert_eq!(own(&rows, 2), (Standard, None));
+        assert_eq!(own(&rows, 4), (Collapsed, None));
+        assert_eq!(
+            own(&rows, 3),
+            (Collapsed, Some(Expanded)),
+            "still folded away"
+        );
+        assert_eq!(
+            states(&compute(&rows, &config())),
+            vec![Standard, Standard, Collapsed, Collapsed, Standard]
+        );
+        fold(&mut rows, 2, false);
+        assert_eq!(own(&rows, 3), (Expanded, None));
+        // Folding the outer one alone folds everything under it.
+        fold(&mut rows, 1, true);
+        assert_eq!(
+            states(&compute(&rows, &config()))[1..4],
+            [Collapsed, Collapsed, Collapsed]
+        );
+    }
+
+    #[test]
+    fn a_track_leaving_a_folded_group_unfolds_and_one_joining_folds() {
+        let mut rows = six();
+        set(&mut rows, 13, Expanded);
+        fold(&mut rows, 10, true);
+        // 13 dragged out to the top level: its own height back.
+        rows[3].parent = None;
+        assert_eq!(sync_folds(&mut rows), 1);
+        assert_eq!(own(&rows, 13), (Expanded, None));
+        // 20 dropped into the folded Group: folded away, height stored.
+        set(&mut rows, 20, Expanded);
+        rows[4].parent = Some(10);
+        assert_eq!(sync_folds(&mut rows), 1);
+        assert_eq!(own(&rows, 20), (Collapsed, Some(Expanded)));
+        assert_eq!(compute(&rows, &config()).rows()[4].state, Collapsed);
+        // An Instrument carrying its Linked Automation Track out takes it
+        // along: both unfold.
+        rows[1].parent = None;
+        sync_folds(&mut rows);
+        assert_eq!(own(&rows, 11), (Standard, None));
+        assert_eq!(own(&rows, 12), (Standard, None));
     }
 }

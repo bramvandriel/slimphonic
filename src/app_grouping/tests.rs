@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app_routing::DeleteDialog;
+use crate::track_layout::{HeightState, HeightStep};
 use crate::{RouteTarget, Track};
 use eframe::egui;
 
@@ -682,4 +683,159 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
         }
     }
     assert!(linked_by_drop > 0, "the run links some drops");
+}
+
+fn state(app: &SlimphonicApp, id: u64) -> HeightState {
+    track(app, id).height.state
+}
+
+fn set_state(app: &mut SlimphonicApp, id: u64, state: HeightState) {
+    app.tracks
+        .iter_mut()
+        .find(|t| t.id == id)
+        .unwrap()
+        .height
+        .state = state;
+}
+
+/// What each track draws as, from the app's own layout.
+fn drawn(app: &mut SlimphonicApp) -> Vec<HeightState> {
+    app.refresh_track_layout();
+    (0..app.tracks.len())
+        .map(|i| app.track_layout.row(i).unwrap().state)
+        .collect()
+}
+
+/// Plan 2.1, default 7: the triangle folds a Group, its members storing
+/// their heights and drawing Collapsed, and unfolds it, every height
+/// back; one undo step per click. An empty Group doesn't fold.
+#[test]
+fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
+    use HeightState::*;
+    let (mut app, ids) = app_with(4);
+    let g = group(&mut app, &[ids[1], ids[2]]);
+    set_state(&mut app, ids[1], Expanded);
+    set_state(&mut app, ids[3], Expanded);
+    let before: Vec<HeightState> = drawn(&mut app);
+    assert!(app.toggle_group_fold(g));
+    assert!(track(&app, g).folded);
+    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(state(&app, ids[1]), Collapsed);
+    assert_eq!(
+        track(&app, ids[1]).height_before_fold.map(|h| h.state),
+        Some(Expanded)
+    );
+    // Order: tracks 0, Group, 1, 2, 3.
+    assert_eq!(
+        drawn(&mut app),
+        vec![Standard, Standard, Collapsed, Collapsed, Expanded]
+    );
+    assert!(app.toggle_group_fold(g));
+    assert_eq!(app.app_undo_stack.len(), 2);
+    assert_eq!(drawn(&mut app), before);
+    assert!(app.tracks.iter().all(|t| t.height_before_fold.is_none()));
+    app.undo();
+    assert!(track(&app, g).folded);
+    assert_eq!(state(&app, ids[1]), Collapsed);
+    app.undo();
+    assert!(!track(&app, g).folded);
+    assert_eq!(drawn(&mut app), before);
+
+    // A Group holding nothing has nothing to fold.
+    let empty_idx = app.add_group_track();
+    let empty = app.tracks[empty_idx].id;
+    app.app_undo_stack.clear();
+    assert!(!app.toggle_group_fold(empty));
+    assert!(!track(&app, empty).folded);
+    assert!(app.app_undo_stack.is_empty());
+    // Nor does anything that isn't a Group.
+    assert!(!app.toggle_group_fold(ids[0]));
+}
+
+/// A track dragged out of a folded Group takes its own height back; one
+/// dropped into a folded Group is folded away, its height kept for the
+/// unfold. Both undo in one step.
+#[test]
+fn a_drop_out_of_a_folded_group_unfolds_the_track_and_one_into_it_folds() {
+    use HeightState::*;
+    let (mut app, ids) = app_with(5);
+    let g = group(&mut app, &[ids[1], ids[2]]);
+    set_state(&mut app, ids[1], Expanded);
+    set_state(&mut app, ids[4], Expanded);
+    assert!(app.toggle_group_fold(g));
+    app.app_undo_stack.clear();
+    // Out, to the top level below the Group.
+    let slot = DropSlot::At {
+        parent: None,
+        before: Some(ids[3]),
+    };
+    app.selection = Selection::None;
+    assert!(app.drop_tracks(ids[1], slot));
+    assert_eq!(parent(&app, ids[1]), None);
+    assert_eq!(state(&app, ids[1]), Expanded);
+    assert_eq!(track(&app, ids[1]).height_before_fold, None);
+    // In, onto the folded Group's header.
+    assert!(app.drop_tracks(ids[4], DropSlot::Into(g)));
+    assert_eq!(parent(&app, ids[4]), Some(g));
+    assert_eq!(state(&app, ids[4]), Collapsed);
+    assert_eq!(
+        track(&app, ids[4]).height_before_fold.map(|h| h.state),
+        Some(Expanded)
+    );
+    let row = app.tracks.iter().position(|t| t.id == ids[4]).unwrap();
+    assert_eq!(drawn(&mut app)[row], Collapsed);
+    assert_eq!(app.app_undo_stack.len(), 2);
+    // Unfolding gives it its height back.
+    assert!(app.toggle_group_fold(g));
+    assert_eq!(state(&app, ids[4]), Expanded);
+    app.undo();
+    app.undo();
+    assert_eq!(state(&app, ids[4]), Expanded);
+    assert_eq!(parent(&app, ids[4]), None);
+    app.undo();
+    assert_eq!(parent(&app, ids[1]), Some(g));
+    assert_eq!(state(&app, ids[1]), Collapsed, "folded away again");
+    // Ungrouping a folded Group's member is a drop out too.
+    assert!(app.ungroup_tracks(&[ids[1]], LeaveMode::Reroute));
+    assert_eq!(state(&app, ids[1]), Expanded);
+}
+
+/// Plan 2.5 last bullet, with folding: an Instrument and its Linked
+/// Automation Track collapse together from either one, and a folded
+/// Group folds them away together.
+#[test]
+fn a_linked_automation_track_collapses_and_folds_with_its_parent() {
+    use HeightState::*;
+    let (mut app, ids) = app_with(3);
+    let g = group(&mut app, &[ids[0]]);
+    let auto = app.add_automation_for(ids[0]).unwrap();
+    app.app_undo_stack.clear();
+    let row = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id).unwrap();
+    // Minus on the linked track collapses both, and vice versa.
+    app.selection = Selection::single(auto);
+    assert!(app.step_track_heights(&[auto], auto, HeightStep::Smaller));
+    let d = drawn(&mut app);
+    assert_eq!(
+        (d[row(&app, ids[0])], d[row(&app, auto)]),
+        (Collapsed, Collapsed)
+    );
+    assert!(app.step_track_heights(&[ids[0]], ids[0], HeightStep::Larger));
+    let d = drawn(&mut app);
+    assert_eq!(
+        (d[row(&app, ids[0])], d[row(&app, auto)]),
+        (Standard, Standard)
+    );
+    // Folding the Group folds both away; unfolding brings both back.
+    assert!(app.toggle_group_fold(g));
+    let d = drawn(&mut app);
+    assert_eq!(
+        (d[row(&app, ids[0])], d[row(&app, auto)]),
+        (Collapsed, Collapsed)
+    );
+    assert!(app.toggle_group_fold(g));
+    let d = drawn(&mut app);
+    assert_eq!(
+        (d[row(&app, ids[0])], d[row(&app, auto)]),
+        (Standard, Standard)
+    );
 }

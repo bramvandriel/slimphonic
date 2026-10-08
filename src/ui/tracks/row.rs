@@ -153,6 +153,9 @@ pub(super) struct RowCtx<'a> {
     pub track_rename: &'a mut InlineRename<u64>,
     pub track_rename_group: &'a mut Vec<u64>,
     pub group_menus: &'a crate::app_grouping::GroupMenus,
+    /// Each Group's count of tracks its fold hides away
+    /// (`track_layout::fold_member_count`).
+    pub fold_members: &'a HashMap<u64, usize>,
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
     pub layout_config: crate::settings::TrackLayoutConfig,
@@ -249,7 +252,7 @@ pub(super) fn draw_row_header(
 ) {
     // The strip left free for the hierarchy's indentation; a press here
     // is the row background's (select, or drag the track).
-    ui.allocate_exact_size(
+    let (gutter, _) = ui.allocate_exact_size(
         egui::vec2(HEADER_GUTTER_WIDTH, KNOB_SIZE),
         egui::Sense::hover(),
     );
@@ -264,9 +267,74 @@ pub(super) fn draw_row_header(
     if track.shows_input_knobs() {
         draw_input_knobs(ui, i, track, column, row);
     }
+    if track.kind == crate::TrackKind::Group {
+        // A Group is always top level and has no input knobs: the whole
+        // strip left of its name is free.
+        draw_fold_control(ui, track, gutter.union(column), row);
+    }
 
     draw_name_button(ui, i, track, row);
     draw_mute_solo(ui, i, track, row);
+}
+
+/// A Group header's disclosure triangle in `area`, the strip left of its
+/// name (plan 2.1, default 7): pointing down while open, right while
+/// folded with the count of tracks folded away beside it. A click folds
+/// or unfolds (`SlimphonicApp::toggle_group_fold`); a drag from it is
+/// still the row's. A Group holding nothing draws it faint and takes no
+/// click.
+fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &mut RowCtx<'_>) {
+    let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
+    let centre = egui::pos2(area.left() + FOLD_TRIANGLE_X, area.center().y);
+    let hovered = if members == 0 {
+        false
+    } else {
+        let response = ui
+            .interact(
+                area,
+                egui::Id::new(("fold_control", track.id)),
+                egui::Sense::click(),
+            )
+            .on_hover_text(if track.folded {
+                "Unfold: show the group's tracks"
+            } else {
+                "Fold: collapse the group's tracks to lines"
+            });
+        if response.clicked() {
+            row.actions.toggle_fold = Some(track.id);
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        response.hovered()
+    };
+    let colour = match (members, hovered) {
+        (0, _) => FOLD_GLYPH_EMPTY,
+        (_, true) => FOLD_GLYPH_HOVER,
+        (_, false) => FOLD_GLYPH,
+    };
+    let painter = ui.painter();
+    painter.add(egui::Shape::convex_polygon(
+        fold_triangle(centre, track.folded),
+        colour,
+        egui::Stroke::NONE,
+    ));
+    if track.folded && members > 0 {
+        painter.text(
+            centre + egui::vec2(FOLD_COUNT_GAP, 0.0),
+            egui::Align2::LEFT_CENTER,
+            members.to_string(),
+            egui::FontId::proportional(crate::UI_FONT_SIZE),
+            colour,
+        );
+    }
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(("fold_control_probe", track.id)),
+            (area, members, track.folded),
+        )
+    });
 }
 
 /// A Standard or Expanded row's header and lane. The header keeps its

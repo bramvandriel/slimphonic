@@ -79,6 +79,8 @@ pub(super) struct TracksPaneActions {
     pub height_step: Option<(u64, crate::track_layout::HeightStep)>,
     /// A second click on this selected Collapsed track: back to Standard.
     pub expand_collapsed: Option<u64>,
+    /// A Group header's fold triangle clicked: fold or unfold it.
+    pub toggle_fold: Option<u64>,
 }
 
 impl SlimphonicApp {
@@ -128,6 +130,7 @@ impl SlimphonicApp {
             solo_clicked_idx,
             height_step,
             expand_collapsed,
+            toggle_fold,
         } = actions;
         let mut focus_viewport = None;
         if let Some((pressed, step)) = height_step {
@@ -136,6 +139,9 @@ impl SlimphonicApp {
         }
         if let Some(id) = expand_collapsed {
             self.step_track_heights(&[id], id, crate::track_layout::HeightStep::Larger);
+        }
+        if let Some(id) = toggle_fold {
+            self.toggle_group_fold(id);
         }
         if let Some(beats) = seek_to {
             self.playhead_beats = beats;

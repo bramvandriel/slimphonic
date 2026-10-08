@@ -110,6 +110,40 @@ impl SlimphonicApp {
         true
     }
 
+    /// Brings every track's own height in line with the folds
+    /// (`track_layout::fold_changes`): after a fold or unfold, and after
+    /// any edit that moves tracks into or out of a Group. No undo step of
+    /// its own.
+    pub(crate) fn sync_fold_heights(&mut self) {
+        for change in crate::track_layout::fold_changes(&self.tracks) {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == change.id) {
+                track.height = change.height;
+                track.height_before_fold = change.height_before_fold;
+            }
+        }
+    }
+
+    /// Group `id`'s disclosure triangle (plan 2.1, default 7): folds or
+    /// unfolds it, one undo step. A Group with nothing to fold away
+    /// doesn't change. Returns whether it did.
+    pub(crate) fn toggle_group_fold(&mut self, id: u64) -> bool {
+        let Some(idx) = self
+            .tracks
+            .iter()
+            .position(|t| t.id == id && t.kind == TrackKind::Group)
+        else {
+            return false;
+        };
+        if crate::track_layout::fold_member_count(&self.tracks, id) == 0 {
+            return false;
+        }
+        self.push_app_undo();
+        self.tracks[idx].folded = !self.tracks[idx].folded;
+        self.sync_fold_heights();
+        self.refresh_track_layout();
+        true
+    }
+
     /// A selecting click on track `idx` (its row, name, handle or empty
     /// lane), with Shift/Ctrl/Cmd applied. The tracks become what F2 /
     /// Ctrl+R and Delete act on, not a placement clicked before.
