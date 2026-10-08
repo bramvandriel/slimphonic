@@ -1037,3 +1037,17 @@ rename swaps the directory entry; the running process keeps the old
 inode and picks up the new binary on its next launch. Every plugin's
 documented rebuild command and `tools/install_clap_plugins.sh` do it
 this way.
+
+
+## 19. A drag that starts on a click-only widget goes to the drag-sensing widget under it
+
+egui gives a drag to whatever widget under the press senses drags. A
+button that senses only clicks (Mute, Solo) does not stop it: once the
+track row's background was made drag-sensing (so a track drags by its
+body, grouping chunk 1b), a drag that began on Mute moved the whole
+track. When you make a large area drag-sensing, give every click-only
+control on top of it its own drag sense and ignore the drag there (the
+"drag guard" on Mute/Solo in `ui/tracks/row.rs`), and test it with a
+real drag (`a_drag_starting_on_mute_does_not_move_the_track`). The same
+rule makes the name button carry its own drag sense: that way its
+long-press sees the drag and never starts a rename.
