@@ -45,13 +45,14 @@ const PICK_TIP: Tip = Tip {
     contact_stiffness: 2.0 / 1e-6, // 2 N / (0.1 mm)^1.5
     contact_alpha: 1.5,
 };
-/// A fingertip: the string rolls off a pad about 4 mm wide (a 2 mm
-/// radius), flesh is ten times softer than a pick's edge and stiffens
+/// A fingertip: the string rolls off a pad about 2 mm wide (a 1 mm
+/// radius; 2 mm left the High tier's fourth partial 23 dB under the
+/// fundamental at A3, now 12), flesh is ten times softer than a pick's edge and stiffens
 /// faster as it compresses (exponent 2), and more of the finger moves.
 /// The wide, soft release is what takes the top off the spectrum.
 const FINGER_TIP: Tip = Tip {
     mass: 2e-3,
-    radius: 2e-3,
+    radius: 1e-3,
     contact_stiffness: 0.2 / 1e-8, // 0.2 N at 0.1 mm
     contact_alpha: 2.0,
 };

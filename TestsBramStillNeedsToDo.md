@@ -662,3 +662,7 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   softly). Init patch with the Hammer: as loud as before, noticeably
   brighter and closer to the Pick. Check the treble of the Grand (C6 and up)
   for metallic edge.
+- [ ] C3, finger: Init patch with the Finger (Eco and High): a little more
+  life in the attack (the High tier's fourth partial 11 dB higher); same
+  loudness. The Concert Harp is unchanged to the ear (it is moved in the
+  next unit).

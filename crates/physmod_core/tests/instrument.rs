@@ -203,7 +203,8 @@ fn a_bowed_note_is_heard_with_its_velocity() {
 /// law, not a gain.
 #[test]
 fn test_03_voicing_across_the_compass() {
-    // Finger and hammer miss the plan's 3 and 4 dB by a little (3.6 and
+    // The finger's 1 mm fingertip (3.9 dB; review C3) and the hammer miss
+    // the plan's 3 and 4 dB by a little (3.6 and
     // 4.2 dB measured, see `defaults::FINGER_DEPTH_SLOPE` and
     // `HAMMER_MASS_SLOPE`), and the pick by 0.04 dB since the Rounded
     // template's own stiffness slope (0.5, Bram #9) took over from 0.9:
@@ -212,7 +213,7 @@ fn test_03_voicing_across_the_compass() {
     // Init's soft felt holds a treble string longer than its period and
     // gives the strings less (bridge force down ~10 dB from MIDI 72 to
     // 96); the presets voice their own treble (Hardness, the Key sliders).
-    for (kind, limit) in [(0.0, 3.1), (1.0, 3.75), (2.0, 10.5), (3.0, 4.0)] {
+    for (kind, limit) in [(0.0, 3.1), (1.0, 4.0), (2.0, 10.5), (3.0, 4.0)] {
         let mut inst = Instrument::new();
         inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::KEY_FOLLOW, 0.0);
