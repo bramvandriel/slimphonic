@@ -765,3 +765,21 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   to it ends on its line.
 - [ ] Ctrl+Z undoes each press or click-expand as one step. Scrolling stays
   smooth and aligned with mixed heights.
+
+## Grouping Step 2, chunk 8: Group folding and Ctrl+0 (2026-10-08)
+
+- [ ] Fold/unfold: put Expanded, Collapsed and Standard tracks in a Group and
+  click the triangle left of its name: the members become lines, the header
+  stays put and shows "▸ n". Click again: every height comes back. Ctrl+Z
+  undoes each click on its own.
+- [ ] Linked automation: fold a Group holding an Instrument with a Linked
+  Automation Track; both become lines and both come back on unfold.
+- [ ] Empty Group: the triangle is faint and does nothing.
+- [ ] Drag out and in: drag an Expanded member out of a folded Group — it shows
+  Expanded again; drag an Expanded track onto the folded Group's header — it
+  becomes a line and comes back Expanded on unfold. Undo each.
+- [ ] Ctrl+0 after mixed heights and a fold: everything Standard and unfolded;
+  one Ctrl+Z restores it all; a second Ctrl+0 adds no undo step; Ctrl+0 while
+  renaming a track does nothing. (egui's own Ctrl+0 zoom reset no longer
+  fires in the main window — say if you used it.)
+- [ ] A drag starting on the triangle strip still moves the Group.
