@@ -261,35 +261,34 @@ const PRESETS: &[Preset] = &[
     Preset {
         name: "Concert Harp",
         category: "Pluck",
-        comment: "Gut strings plucked firmly by the fingertip low on the string for a bright, \
-                  ringing tone, open and undamped: every note rings out, the bass longest, \
-                  and the strings around it answer. A \
-                  light box with holes at the back; two omnis a metre out. Slim Reverb: Hall, \
-                  decay 2.5 s, pre-delay 25 ms, mix 25 %.",
+        comment: "Gut strings plucked by the fingertip, a palm damping each as the finger \
+                  lets go: the bass rings 10 s, the treble about a second, and the background \
+                  strings around it answer. A long narrow soundboard strung along its \
+                  centre line, a column of holes at the back; two omnis a metre out. Slim \
+                  Reverb: Hall, decay 2.5 s, pre-delay 25 ms, mix 25 %.",
         set: &[
             // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -10.5),
-            ("Shape", 1.0),
-            ("Size", 0.8),
-            ("Thickness", 2.2),
+            ("Output", -6.7),
+            ("Shape", 4.0),
+            ("Size", 1.0),
+            ("Thickness", 3.0),
             ("Holes", 2.0),
-            ("Hole size", 60.0),
             ("Exciter", 1.0),
-            ("Finger position", 6.0),
+            ("Finger position", 12.0),
             ("Bridge mobility", 0.4),
             ("Finger pin", 0.0),
             ("Finger depth", 6.0),
             ("Finger stiffness", 1000.0),
             ("Stroke", 1.0),
             ("Termination", 0.0),
-            ("Sustain", 1.0),
-            ("Release", 1.0),
-            ("Damping", 14.0),
+            ("Sustain", 0.0),
+            ("Release", 0.2),
+            ("Damping", 7.5),
             ("Brightness", 1.0),
-            ("Key follow", 0.6),
+            ("Key follow", 1.0),
             ("Dynamics", 0.6),
             ("Mechanics", 0.3),
-            ("Sympathetic strings", 2.0),
+            ("Sympathetic strings", 0.0),
             ("Background amount", 0.7),
             ("Background range", 2.0),
             ("Mics", 1.0),

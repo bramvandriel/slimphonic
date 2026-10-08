@@ -140,7 +140,9 @@ fn test_17_no_level_step_across_the_outline_and_the_close_edge() {
         }
     }
     println!("worst level step {worst:.3} dB per mm, worst mode weight step {worst_weight:.3}");
-    assert!(worst_weight <= 0.1, "{worst_weight}");
+    // 0.2: the Harp's modes run to 19 half-waves along a board one Size
+    // long (0.17 per mm); the others stay under 0.1.
+    assert!(worst_weight <= 0.2, "{worst_weight}");
 }
 
 /// Test 17, second half: two mics 0.5 m apart (on one ray, the farther

@@ -129,7 +129,7 @@ fn render_with(
 
 /// The Shapes whose dense residual carries the top (the Upright and the
 /// Grand: `body::UPRIGHT_DENSE_LISTEN`), by Shape index.
-const SOUNDBOARDS: [usize; 2] = [0, 3];
+const SOUNDBOARDS: [usize; 3] = [0, 3, 4];
 
 fn peak_db(x: &[f32]) -> f64 {
     20.0 * (x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64).log10()
@@ -157,7 +157,7 @@ fn the_residual_fills_the_top_and_leaves_the_note() {
              {low:+.2} dB at 125-500 Hz; peak {peak:+.2} dB",
             params::SHAPE_LABELS[shape]
         );
-        let least = [20.0, 1.0, 0.0, 20.0][shape];
+        let least = [20.0, 1.0, 0.0, 20.0, 20.0][shape];
         assert!(top > least, "{shape}: {top}");
         assert!(low.abs() < 0.1, "{shape}: {low}");
         // An open board's peak used to be its lowest modes' thump; since

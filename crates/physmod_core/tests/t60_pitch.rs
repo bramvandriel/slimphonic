@@ -76,3 +76,13 @@ fn a_higher_string_decays_faster() {
         assert!(g6 < c6, "{name}: G6 {g6} vs C6 {c6}");
     }
 }
+
+/// The Concert Harp (Bram's: a real harp's treble dies in under a second
+/// and a half, its bass rings 8-12 s): C2 8-12 s, G6 under 1.5 s.
+#[test]
+fn the_harp_rings_long_in_the_bass_and_short_in_the_treble() {
+    let (c2, g6) = (t60("Concert Harp", 36), t60("Concert Harp", 91));
+    println!("Concert Harp: C2 {c2:.2} s, G6 {g6:.2} s");
+    assert!((8.0..=12.0).contains(&c2), "C2 {c2}");
+    assert!(g6 < 1.5, "G6 {g6}");
+}

@@ -406,6 +406,38 @@ fn grand() -> TemplateSpec {
         GRAND_TRIM_DB,
     )
 }
+/// *Harp* (a concert harp's soundboard, ~1.6 m long, 0.1-0.4 m wide,
+/// 2-3 mm spruce, strung along its centre line): no air mode (a few back
+/// holes, open to the room), and a dense set from a plate law of the
+/// board's mean aspect, 0.16 wide per length: its first mode at about
+/// 98 Hz and the (1, q) half-waves across the narrow width 7 to 30 Hz
+/// apart up to 340 Hz, then the lengthwise ones: denser than the Grand's
+/// 22 Hz. Voicing from the geometry, not a measured modal analysis.
+fn harp() -> TemplateSpec {
+    let n = MAX_MODES as f64 - 1.0;
+    let modes: Vec<TemplateMode> = dense_law(Template::Harp, 20_000.0)
+        .into_iter()
+        .take(MAX_MODES)
+        .enumerate()
+        .map(|(i, (f, p, q))| plate(f, HARP_Q.0 - (HARP_Q.0 - HARP_Q.1) * i as f64 / n, p, q))
+        .collect();
+    spec_from(
+        &modes,
+        canvas::bridge_point(Template::Harp),
+        None,
+        HARP_TRIM_DB,
+    )
+}
+/// The Harp's mean aspect, its first mode (Hz), and its Q, bottom to top
+/// (a light board rings a little longer than the Grand's), the residual's.
+const HARP_ASPECT: f64 = 0.16;
+const HARP_FIRST_HZ: f64 = 98.0;
+const HARP_Q: (f64, f64) = (25.0, 10.0);
+const HARP_RESIDUAL_Q: f64 = 6.0;
+/// The Harp untrimmed against the Init level (calibrated by
+/// `tests/cabinet.rs`).
+const HARP_TRIM_DB: f64 = 0.0;
+
 /// The Grand's rectangle (width per length) and its Q, bottom to top.
 const GRAND_ASPECT: f64 = 0.373;
 const GRAND_Q: (f64, f64) = (20.0, 10.0);
@@ -581,6 +613,19 @@ fn dense_law_of(template: Template) -> DenseLaw {
             listen: None,
         },
         // The signature modes are the law's three lowest (1, q).
+        // A long (1) narrow (HARP_ASPECT) board: its first mode at 98 Hz,
+        // the half-waves along its length ~7 Hz apart at the bottom.
+        Template::Harp => DenseLaw {
+            a: 1.0,
+            b: HARP_ASPECT,
+            scale: HARP_FIRST_HZ / (1.0 + 1.0 / (HARP_ASPECT * HARP_ASPECT)),
+            explicit: MAX_MODES,
+            q_top: HARP_RESIDUAL_Q,
+            // The strings drive the board along its centre line: the
+            // modes odd across its width, which reach 1 kHz in 30.
+            keep: |_, _, q| q % 2 == 1,
+            listen: Some(UPRIGHT_DENSE_LISTEN),
+        },
         Template::Grand => DenseLaw {
             a: GRAND_ASPECT,
             b: 1.0,
@@ -671,6 +716,7 @@ pub fn template_spec(template: Template) -> TemplateSpec {
         Template::Rounded => rounded(),
         Template::Violin => violin(),
         Template::Grand => grand(),
+        Template::Harp => harp(),
     }
 }
 
@@ -827,7 +873,7 @@ fn air_listen(spec: &TemplateSpec, shape: &Shape) -> f64 {
 pub fn direct_leak(template: Template, shape: &Shape) -> f64 {
     match template {
         Template::Upright => {}
-        Template::Grand => return db_to_gain(UPRIGHT_DIRECT_DB),
+        Template::Grand | Template::Harp => return db_to_gain(UPRIGHT_DIRECT_DB),
         Template::Rounded | Template::Violin => return 1.0,
     }
     let (lo, hi) = LEAK_AREA_RANGE_M2;

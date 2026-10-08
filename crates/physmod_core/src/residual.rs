@@ -611,7 +611,7 @@ mod tests {
             // centroid less than the 1 / (p q) rule.
             let moves = match template {
                 Template::Upright => 1.75,
-                Template::Grand => 1.6,
+                Template::Grand | Template::Harp => 1.6,
                 Template::Rounded | Template::Violin => 2.0,
             };
             assert!(c1 / c2 > moves, "{template:?}: {c1} -> {c2}");

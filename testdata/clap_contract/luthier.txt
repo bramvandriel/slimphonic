@@ -249,8 +249,8 @@ params 185
   #79 id=7 name="Background amount" module="Global" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0 %" / "50 %" / "100 %"
      text_to_value(text(default)) = 0.5
-  #80 id=205 name="Shape" module="Cabinet" min=0.0 max=3.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Upright" / "Rounded" / "Grand"
+  #80 id=205 name="Shape" module="Cabinet" min=0.0 max=4.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "Upright" / "Rounded" / "Harp"
      text_to_value(text(default)) = 1.0
   #81 id=206 name="Size" module="Cabinet" min=0.3 max=3.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.30 m" / "1.00 m" / "3.00 m"

@@ -52,6 +52,7 @@ pub enum Template {
     Rounded,
     Violin,
     Grand,
+    Harp,
 }
 
 /// A template's node: (frequency Hz, Q) of its strongest modes, the
@@ -65,11 +66,12 @@ pub struct NodeSpec {
 
 impl Template {
     /// Every template, in the Shape pill's order.
-    pub const ALL: [Template; 4] = [
+    pub const ALL: [Template; 5] = [
         Template::Upright,
         Template::Rounded,
         Template::Violin,
         Template::Grand,
+        Template::Harp,
     ];
     pub const COUNT: usize = Self::ALL.len();
 
@@ -125,6 +127,15 @@ impl Template {
                 ratio: 360.0,
                 broadband_ratio: 480.0,
             },
+            // Harp: the long narrow board's two lowest modes (`body::harp`,
+            // 98 and 105 Hz, two like the Upright's and the Grand's so a
+            // voice costs the same), a light board on a light neck: the
+            // Upright's node, voiced a little softer than the Grand's.
+            Template::Harp => NodeSpec {
+                modes: &[(98.0, 15.0), (105.0, 15.0)],
+                ratio: 300.0,
+                broadband_ratio: 400.0,
+            },
         }
     }
 
@@ -142,6 +153,9 @@ impl Template {
             // slope, 0.8, made the bass stiffer than the Upright's, and on
             // Eco a stiff bass string costs more: 16 held notes +2.6 %.)
             Template::Grand => 1.0,
+            // Gut and nylon strings: little inharmonicity, falling off to
+            // the bass as a grand's does.
+            Template::Harp => 0.8,
         }
     }
 
@@ -154,6 +168,9 @@ impl Template {
             Template::Violin => None,
             // A grand's bass bridge break: wound from about A2 down.
             Template::Grand => Some(45.0),
+            // A concert harp's wound bass strings: the lowest octave and a
+            // half.
+            Template::Harp => Some(40.0),
         }
     }
 

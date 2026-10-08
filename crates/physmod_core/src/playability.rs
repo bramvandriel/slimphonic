@@ -54,7 +54,7 @@ fn measured(template: Template) -> [(f64, f64); 3] {
         Template::Rounded => [(0.178, 5.81), (0.563, 19.18), (0.753, 16.54)],
         Template::Violin => [(0.178, 5.81), (0.563, 14.29), (0.650, 18.03)],
         // The Upright's: the same kind of low, stiff soundboard node.
-        Template::Grand => [(0.178, 5.81), (0.563, 18.04), (0.753, 7.46)],
+        Template::Grand | Template::Harp => [(0.178, 5.81), (0.563, 18.04), (0.753, 7.46)],
     }
 }
 
@@ -66,7 +66,7 @@ fn pitch_cap(template: Template) -> [f64; 3] {
         Template::Upright => [2.78, 2.8, 7.46],
         Template::Rounded => [3.07, 3.0, 9.1],
         Template::Violin => [2.65, 2.77, 8.6],
-        Template::Grand => [2.78, 2.8, 7.46],
+        Template::Grand | Template::Harp => [2.78, 2.8, 7.46],
     }
 }
 

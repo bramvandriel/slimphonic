@@ -1107,10 +1107,14 @@ mod tests {
                 for b in &discs[i + 1..] {
                     assert!(
                         a.1.distance(b.1) >= a.2 + b.2,
-                        "{:?}: {} overlaps {}",
+                        "{:?}: {} overlaps {} ({:?} r {} / {:?} r {})",
                         model.template,
                         a.0,
-                        b.0
+                        b.0,
+                        a.1,
+                        a.2,
+                        b.1,
+                        b.2
                     );
                 }
             }

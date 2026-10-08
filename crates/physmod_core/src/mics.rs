@@ -82,7 +82,7 @@ const DISTANCE_EXP: f64 = 0.25;
 /// rise that their acceleration tilt took (`body::acceleration_tilt`);
 /// the Violin's 2 dB since its A0 and B1 pair radiate less
 /// (`body::VIOLIN_B1_RADIATION`), so inside the strings stand out more.
-const INSIDE_LEVEL_DB: [f64; crate::bridge::Template::COUNT] = [-9.0, 3.3, 2.3 - 2.0, -12.6];
+const INSIDE_LEVEL_DB: [f64; crate::bridge::Template::COUNT] = [-9.0, 3.3, 2.3 - 2.0, -12.6, -10.0];
 /// The string directs outside the cabinet, re the body's level. Plan 9
 /// says -18 dB, but the directs also stand in for the dense radiating
 /// modes the 32-mode body lacks above ~1 kHz: at -18 dB the body's two

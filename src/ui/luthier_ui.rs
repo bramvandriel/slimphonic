@@ -1084,6 +1084,31 @@ const GRAND_CABINET_PANE: Pane = Pane {
     greyed_unless: None,
 };
 
+/// The Harp's cabinet: the column of back holes is open to the room (no
+/// air mode), so Hole size has nothing to move and is left out.
+const HARP_CABINET_PANE: Pane = Pane {
+    title: "Cabinet",
+    pills: &[
+        pills(SHAPE_PILLS),
+        pills(HOLE_PILLS),
+        workshop_pills(CABINET_WORKSHOP_PILLS),
+    ],
+    rows: &[
+        KnobRow {
+            tuning: false,
+            workshop: false,
+            slots: &[
+                every(&SIZE),
+                every(&THICKNESS),
+                every(&STRAIN),
+                every(&MATERIAL),
+            ],
+        },
+        CABINET_WORKSHOP_ROW,
+    ],
+    greyed_unless: None,
+};
+
 const RATTLE_SELECTOR: &[Pills] = &[Pills::Selector(Selector::Rattle)];
 const RATTLE_READOUT: &[Pills] = &[Pills::Impacts];
 
@@ -1144,10 +1169,11 @@ const MIC_PANE: Pane = Pane {
 const TOP_ROW: [&Pane; 2] = [&STRING_PANE, &PLAY_PANE];
 /// The inspector's kinds, in its tabs' order.
 const INSPECTOR_KINDS: [&Pane; 4] = [&CABINET_PANE, &RATTLE_PANE, &MIC_PANE, &SYM_PANE];
-/// Every pane the inspector can show: its kinds and the Grand's cabinet.
-const INSPECTOR_PANES: [&Pane; 5] = [
+/// Every pane the inspector can show: its kinds and the Grand's and Harp's cabinets.
+const INSPECTOR_PANES: [&Pane; 6] = [
     &CABINET_PANE,
     &GRAND_CABINET_PANE,
+    &HARP_CABINET_PANE,
     &RATTLE_PANE,
     &MIC_PANE,
     &SYM_PANE,
@@ -2220,6 +2246,7 @@ fn inspector_kind(
             let shape = canvas::value_of(controls, lp::SHAPE).round() as i64;
             match physmod_core::bridge::Template::from_index(shape) {
                 physmod_core::bridge::Template::Grand => &GRAND_CABINET_PANE,
+                physmod_core::bridge::Template::Harp => &HARP_CABINET_PANE,
                 _ => &CABINET_PANE,
             }
         }

@@ -51,6 +51,9 @@ pub fn board_size(template: Template) -> (f64, f64) {
         Template::Violin => (0.56, 1.0),
         // A concert grand's case, 1.57 x 2.74 m.
         Template::Grand => (GRAND_WIDTH, 1.0),
+        // The Harp lies along x like the Upright (the bridge line, Key
+        // spread, runs along the board's length).
+        Template::Harp => (1.0, 0.5),
     }
 }
 
@@ -65,6 +68,10 @@ pub fn bridge_point(template: Template) -> (f64, f64) {
         // The long bridge's tenor stretch, a little left of the middle
         // and toward the keyboard, off the (1, 2) mode's node line.
         Template::Grand => (0.38, 0.42),
+        // The strings enter along the centre line (a little off it, so
+        // the board's cross modes are excited, weakly), at A4's place
+        // toward the middle of the board.
+        Template::Harp => (0.55, 0.43),
     }
 }
 
@@ -142,16 +149,51 @@ fn grand_outline(points: &mut [(f64, f64); OUTLINE_POINTS]) {
     }
 }
 
+/// The Harp's half width (canvas y) at canvas x: a slender trapezoid, wide
+/// at the bass end (-x) and narrowing toward the treble, the corners
+/// rounded off. (Drawn about twice as wide as the 1.6 m board's 0.1-0.4 m
+/// against its length, for the canvas's mics and rattles to have room.)
+fn harp_half_width(x: f64) -> f64 {
+    let t = (x + 0.5).clamp(0.0, 1.0);
+    let end = (1.0 - (2.0 * t - 1.0).abs().powi(8)).max(0.0).sqrt();
+    (0.25 - 0.05 * t) * end.max(0.05)
+}
+
+/// The Harp's soundboard from above, the bass end to the left: along the
+/// bottom edge (the player's side, -y) to the treble end and back along
+/// the top, counter-clockwise from the bass end.
+fn harp_outline(points: &mut [(f64, f64); OUTLINE_POINTS]) {
+    let half = OUTLINE_POINTS / 2;
+    for k in 0..half {
+        let t = 0.5 - 0.5 * (std::f64::consts::PI * k as f64 / half as f64).cos();
+        let x = t - 0.5;
+        points[k] = (x, -harp_half_width(x));
+        let t = 0.5 + 0.5 * (std::f64::consts::PI * k as f64 / half as f64).cos();
+        let x = t - 0.5;
+        points[half + k] = (x, harp_half_width(x));
+    }
+}
+
 /// A plate point in canvas units.
 pub fn plate_to_canvas(template: Template, (u, v): (f64, f64)) -> (f64, f64) {
     let (w, h) = board_size(template);
-    ((u - 0.5) * w, (v - 0.5) * h)
+    ((u - 0.5) * w, (v - 0.5) * h * template_flip(template))
+}
+
+/// The Harp's plate v runs away from the player (+y on the canvas is the
+/// far side of its long board); the others' run toward +y.
+fn template_flip(template: Template) -> f64 {
+    if template == Template::Harp {
+        -1.0
+    } else {
+        1.0
+    }
 }
 
 /// A canvas point in plate coordinates (not clamped).
 pub fn canvas_to_plate(template: Template, (x, y): (f64, f64)) -> (f64, f64) {
     let (w, h) = board_size(template);
-    (x / w + 0.5, y / h + 0.5)
+    (x / w + 0.5, y / h * template_flip(template) + 0.5)
 }
 
 /// The unit vector at `angle_deg`: 0 toward the player (-y), +90 toward
@@ -250,6 +292,7 @@ impl Outline {
                 }
             }
             Template::Grand => grand_outline(&mut points),
+            Template::Harp => harp_outline(&mut points),
         }
         Self { template, points }
     }
@@ -510,6 +553,18 @@ pub fn holes(template: Template, count: usize) -> ([(f64, f64); MAX_HOLES], usiz
             (0.6, 0.76),
         ],
         (Template::Grand, _) => &[],
+        // A column of back holes along the board, on the player's side.
+        (Template::Harp, 1) => &[(0.5, 0.72)],
+        (Template::Harp, 2) => &[(0.4, 0.72), (0.6, 0.72)],
+        (Template::Harp, 3) => &[(0.3, 0.72), (0.5, 0.72), (0.7, 0.72)],
+        (Template::Harp, _) => &[
+            (0.2, 0.72),
+            (0.32, 0.72),
+            (0.44, 0.72),
+            (0.56, 0.72),
+            (0.68, 0.72),
+            (0.8, 0.72),
+        ],
         (Template::Upright, 1) => &[(0.5, 0.88)],
         (Template::Upright, 2) => &[(0.25, 0.88), (0.75, 0.88)],
         (Template::Upright, 3) => &[(0.2, 0.88), (0.5, 0.88), (0.8, 0.88)],

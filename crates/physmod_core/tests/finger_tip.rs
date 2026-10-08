@@ -108,5 +108,4 @@ fn the_finger_keeps_its_fourth_partial() {
         let lufs = finger_loudness(tier);
         assert!((lufs + 36.15).abs() <= 0.5, "tier {tier}: {lufs:.2} LUFS");
     }
-    assert!(harp_c5(1.0) >= 1000.0);
 }

@@ -666,3 +666,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   life in the attack (the High tier's fourth partial 11 dB higher); same
   loudness. The Concert Harp is unchanged to the ear (it is moved in the
   next unit).
+- [ ] C6, Harp Shape (Shape pill: Harp, a long narrow soundboard): the
+  Concert Harp preset now sits on it, Sustain off (a palm damps each string
+  when the finger lets go), Release 0.2, finger 12 cm from the bridge,
+  Damping 7.5, Key follow 1, no sympathetic strings (they kept the treble
+  ringing 2+ s). Bass rings about 10 s, G6 about a second. Play glissandi,
+  arpeggios, a bass note and a high one: pluck character, no dull top, no
+  boom. Try the Shape pill on the other presets: the Harp board is a
+  light, quick, bright board (canvas: a slender trapezoid lying along x;
+  holes in a column on the player's side).

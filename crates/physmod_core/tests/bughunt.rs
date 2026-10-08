@@ -220,6 +220,25 @@ fn pick_and_finger_noise_follows_the_velocity_and_the_mics() {
     }
 }
 
+/// The same bound on the Harp board (an open board too): a hammered Harp's
+/// knock, the board's lowest modes rung by the strike, stays 8 dB under
+/// the note at every velocity (review C6: the Shape 4 template).
+#[test]
+fn the_harp_boards_hammer_knock_stays_under_the_note() {
+    for key in [60u8, 72] {
+        for vel in [20u8, 64, 100, 127] {
+            let mut inst = preset_instrument("Concert Harp", &[("Exciter", 2.0)], 512);
+            let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 0.5, 512);
+            let (lo, hi) = knock_and_tone_db(&mono(&l, &r), 150.0);
+            println!(
+                "Harp hammer {key} v{vel}: knock {lo:.1} dB, {:+.1} re the note",
+                lo - hi
+            );
+            assert!(lo - hi < -8.0, "Harp {key} v{vel}: {:.1}", lo - hi);
+        }
+    }
+}
+
 /// Bram's item 5 ("Cello: when pressed hard, sometimes white noise is the
 /// only thing I hear"): a held note of the bowed presets at v100 and v127
 /// keeps sounding as a tone. Before: from C2 to G#3 the Resonant Cello's

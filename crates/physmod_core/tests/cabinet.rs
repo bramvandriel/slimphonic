@@ -69,7 +69,10 @@ fn every_shape_plays_the_init_note_at_the_init_level() {
             } else {
                 0.0
             };
-            let open = matches!(Template::ALL[shape], Template::Upright | Template::Grand);
+            let open = matches!(
+                Template::ALL[shape],
+                Template::Upright | Template::Grand | Template::Harp
+            );
             if open {
                 if (lufs - rounded).abs() > 3.0 || peak > INIT_PEAK_DBFS + 1.5 {
                     failures.push(format!("shape {shape} tier {tier}: {lufs:.1} LUFS"));

@@ -151,7 +151,7 @@ const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
 /// polarisation and its node lift Violin's Init 1.1 LU more than
 /// Rounded's, the open boards' 1.4 LU less (`tests/loudness.rs`'s
 /// `diag_shape_levels`).
-const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
+const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5, -0.5];
 /// Output trim (dB) per Shape on both tiers: the open boards (Upright,
 /// Grand) radiate their low modes through the acoustic short circuit
 /// (`body::open_board_radiation`), which took 11.9 and 15.8 LU of the
@@ -170,7 +170,7 @@ const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
 /// (`DIRECT_SHELF_DB`) added to the Init A3: -1.6 (-2.2 for the Upright's
 /// v127 treble knee), 0, -1.95 and -2.3 dB.
 const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] =
-    [17.5 + 1.0 - 2.2, 0.0, 4.4 - 1.95, 18.0 - 2.3];
+    [17.5 + 1.0 - 2.2, 0.0, 4.4 - 1.95, 18.0 - 2.3, 16.5];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force

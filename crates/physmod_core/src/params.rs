@@ -259,7 +259,7 @@ pub const KEY_SPREAD: u32 = CABINET + 4;
 /// count (a pill) and *Hole size* (diameter, mm), and in the Workshop
 /// *Bridge mobility* (every bridge impedance divided by it).
 pub const SHAPE: u32 = CABINET + 5;
-pub const SHAPE_LABELS: &[&str] = &["Upright", "Rounded", "Violin", "Grand"];
+pub const SHAPE_LABELS: &[&str] = &["Upright", "Rounded", "Violin", "Grand", "Harp"];
 pub const SIZE: u32 = CABINET + 6;
 pub const THICKNESS: u32 = CABINET + 7;
 pub const MATERIAL_X: u32 = CABINET + 8;
