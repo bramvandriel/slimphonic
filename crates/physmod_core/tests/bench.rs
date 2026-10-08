@@ -379,3 +379,39 @@ fn bench_mics() {
          ns/sample; a mic move {moving:.0} ns per sub-block ({acc:e})"
     );
 }
+
+/// The passivity guard's `energy()` (review D4): ns per call of one
+/// polarisation's loop sum at several pitches, and per sample at the
+/// guard's one look per 32 samples. A running sum would add a read, a
+/// square and an add per line per sample (6-8 lines): not cheaper than
+/// this vectorised sum even at E1, so the guard keeps summing.
+#[test]
+#[ignore]
+fn bench_guard_energy() {
+    use physmod_core::fdtd_string::StringParams;
+    use physmod_core::waveguide_string::WaveguideString;
+    for f0 in [41.2, 82.4, 131.0, 262.0, 1046.0] {
+        let p = StringParams {
+            f0,
+            tension: 600.0,
+            length_a4: 0.35,
+            stiffness: 1e-4,
+            t60: 4.0,
+            brightness: 0.6,
+            bend_range: 2.0,
+        };
+        let mut w = WaveguideString::new(FS);
+        w.configure(&p, 0.15);
+        let n = 200_000;
+        let start = Instant::now();
+        let mut acc = 0.0;
+        for _ in 0..n {
+            acc += w.energy();
+        }
+        let ns = start.elapsed().as_nanos() as f64 / n as f64;
+        println!(
+            "guard energy at {f0} Hz: {ns:.0} ns per call, {:.1} ns per sample per polarisation ({acc:e})",
+            ns / 32.0
+        );
+    }
+}
