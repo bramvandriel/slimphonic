@@ -559,9 +559,13 @@ conversation, not ad hoc descriptions like "the left panel":
   Instruments/Effects (plugins), and the MIDI clip library.
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see "Core
-  data-model patterns" above). Per row, left to right: an empty gutter
-  (where the hierarchy's indentation goes; there is no reorder handle, a
-  track drags by its background, name or an empty lane spot), two small
+  data-model patterns" above). Per row, left to right: a gutter holding
+  the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark
+  bar per level of `track_hierarchy::depth`, `INDENT_BAR_WIDTH` wide,
+  lit in a selected parent's dimmed colour; nothing else in the row
+  moves, and the drag's insertion line starts where the landing depth's
+  bars end; there is no reorder handle, a track drags by its background,
+  name or an empty lane spot), two small
   stacked knobs, Input gain over Input pan (Instrument, and a Recording
   track with an input; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
