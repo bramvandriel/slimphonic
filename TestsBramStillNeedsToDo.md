@@ -699,3 +699,31 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Recorder take view: Waveform / Spectrogram are now a tab strip over the
   plot, the baseline running on under "Snap to zero crossing"; switching
   views still keeps the zoom and selection.
+
+## Luthier preset voicing (2026-10-08)
+
+- [ ] Levels: load each factory preset in turn and play a C3-E3-G3-C4 chord at
+  v100: Cello, Violin, Tango and Harp sit within 1 dB of each other (chord RMS
+  -28 dBFS); the two pianos 3-5 dB under (Grand -31.4, Upright -32.9) because
+  one hot key each (Grand B5, Upright F#7) reaches the -6 dBFS knee at v127
+  first. If you want the pianos matched, the fix is a per-key level law for the
+  pianos, not more Output: say so and it becomes a unit.
+- [ ] Concert Grand (Output 0.6 -> 1.5): v127 single notes stay clean, a v127
+  chord only lightly rounded by the ceiling.
+- [ ] Old Upright (Output -2.4 -> -0.2, Rattle 1 gap 0.035 -> 0.05): the loose
+  part still buzzes on hard bass notes but no longer slaps on A0 at v127; a
+  slammed v127 chord compresses a little (in character). Say if the buzz is now
+  too tame.
+- [ ] Resonant Cello (Bow speed vel 0.75 -> 0.7): soft (v40) bass notes a few
+  LU more audible, still clearly softer than v100 (v45-v127 span 17-28 dB);
+  v100 unchanged.
+- [ ] Tango 12-string (Output -9 -> -14, Dynamics 0.8 -> 0.5, Pick stiffness key
+  0.6): a v127 strum no longer clips; the top octave (C6 and up) is no longer
+  5-8 dB weaker than the middle; velocity range narrower than before (v40 to
+  v127 about 13 dB) - say if you want it wider.
+- [ ] Concert Harp (Output -6.7 -> -5.7): 1 dB up; a glissando's peak 0.55.
+- [ ] Three-String Violin: unchanged.
+- [ ] Distinctness: play the same phrase on all six: Grand (bright, long, wide
+  pair), Upright (close, dark, buzzing), Cello (dark bowed, vibrato), Violin
+  (bright bowed section), Tango (bright picked courses), Harp (gut plucks on a
+  long board) should each be unmistakable.

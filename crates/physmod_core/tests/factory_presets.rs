@@ -60,7 +60,11 @@ const PRESETS: &[Preset] = &[
             // The real strike speed (v100 1.5 m/s) brightens the treble
             // head: C6 at v127 read 5.3 kHz; the strings give back 0.65.
             ("Brightness key", -1.0),
-            ("Output", 0.6),
+            // Voicing pass 2026-10-08: the set sits at a chord RMS of about
+            // -28 dBFS; the Grand gets as near as every v127 note under the
+            // -6 dBFS knee allows (B5 peaks -6.3 dBFS at 1.5; 4.1 would put
+            // it at -3.7), about 3 dB under the others.
+            ("Output", 1.5),
             ("Key follow", 0.6),
             // Every v127 note under the -6 dBFS knee: at 0.6, once the
             // treble's head was held light (round 4), G5 peaked about -5 dBFS
@@ -107,7 +111,11 @@ const PRESETS: &[Preset] = &[
             ("Bridge mobility", 0.35),
             ("Damping", 11.0),
             ("Brightness", 0.45),
-            ("Output", -2.4),
+            // Voicing pass 2026-10-08: as near the set's -28 dBFS chord RMS
+            // as the knee allows (F#7 at v127 peaks -6.2 dBFS here, the
+            // treble's harder hammers); a slammed v127 chord still sits a
+            // few percent in the ceiling, in character.
+            ("Output", -0.2),
             // Every v127 note under the -6 dBFS knee: at 0.6 the tenor's
             // D#3 peaked -4.9 dBFS.
             ("Dynamics", 0.5),
@@ -123,8 +131,10 @@ const PRESETS: &[Preset] = &[
             ("Mic 2 level", 0.0),
             ("Rattle 1 on", 1.0),
             ("Rattle 1 weight", 6.0),
-            // At 0.02 mm a hard bass note slapped it to -4.2 dBFS.
-            ("Rattle 1 gap", 0.035),
+            // At 0.02 mm a hard bass note slapped it to -4.2 dBFS; at 0.035
+            // the A0 at v127 still slapped it to 0.54, twice the knee, and
+            // held the whole preset's Output down.
+            ("Rattle 1 gap", 0.05),
             ("Rattle 1 tone", 1800.0),
             ("Background range", 1.0),
         ],
@@ -154,7 +164,10 @@ const PRESETS: &[Preset] = &[
             // table bow's window top), a soft one slow and over the
             // fingerboard. v40 to v127 ~10-19 dB apart. (Position vel
             // -1 sent B2 at v64 up an octave.)
-            ("Bow speed vel", 0.75),
+            // 0.75 left v40 bass notes 20 LU under v100 (C2 at -61 LU, near
+            // inaudible); 0.7 brings them up a few LU, v100 unchanged, and
+            // keeps the v45-v127 span over 17 dB on every key.
+            ("Bow speed vel", 0.7),
             ("Position vel", -0.8),
             ("Bow force vel", -0.2),
             ("Stroke", 1.0),
@@ -188,15 +201,19 @@ const PRESETS: &[Preset] = &[
                   bright, velocity and key follow up. Slim Reverb: Room, decay 1.2 s, \
                   pre-delay 12 ms, mix 15 %.",
         set: &[
-            // Chord RMS -25.7 dBFS, a little over the others' -27 (a bright
-            // pick may sit forward); its v127 notes stay under the knee.
-            ("Output", -9.0),
+            // Chord RMS -28 dBFS with the others; at -9 the v127 strum sat
+            // 2 dB deep in the ceiling (clipped), at -14 with Dynamics 0.5
+            // it is -13 dB in it.
+            ("Output", -14.0),
             ("Shape", 1.0),
             ("Size", 0.5),
             ("Thickness", 2.6),
             ("Exciter", 0.0),
             ("Protrusion", 2.5),
             ("Pick stiffness", 2500.0),
+            // A stiffer pick up the keys: the top octave read 5-8 LU under
+            // the mean at v100 (sd 4.0, range 16 dB), 2-4 with it (sd 3.0).
+            ("Pick stiffness key", 0.6),
             ("Pick position", 5.0),
             ("Strings", 2.0),
             ("String 2 step", 12.0),
@@ -209,7 +226,8 @@ const PRESETS: &[Preset] = &[
             ("Buzz gap", 2.0),
             ("Damping", 6.0),
             ("Brightness", 0.95),
-            ("Dynamics", 0.8),
+            // 0.8 put every v127 strum into the ceiling whatever the Output.
+            ("Dynamics", 0.5),
             ("Key follow", 0.6),
             ("Mechanics", 0.35),
             ("Mics", 1.0),
@@ -267,8 +285,8 @@ const PRESETS: &[Preset] = &[
                   centre line, a column of holes at the back; two omnis a metre out. Slim \
                   Reverb: Hall, decay 2.5 s, pre-delay 25 ms, mix 25 %.",
         set: &[
-            // Level-matched to the Old Upright (chord RMS about -27 dBFS).
-            ("Output", -6.7),
+            // Chord RMS -28 dBFS with the others.
+            ("Output", -5.7),
             ("Shape", 4.0),
             ("Size", 1.0),
             ("Thickness", 3.0),

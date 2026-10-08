@@ -119,9 +119,12 @@ fn the_hammer_knock_follows_the_strike_and_the_mics() {
         ("Concert Grand", 72),
     ] {
         let knock = |vel: u8, travel: Option<f64>| {
-            let set: Vec<(&str, f64)> = travel
-                .map(|t| vec![("Mic 1 distance", t), ("Mic 2 distance", t)])
-                .unwrap_or_default();
+            // Without the Old Upright's rattle: its slap on a hard note
+            // lands in the knock band and would stand in for the knock.
+            let mut set: Vec<(&str, f64)> = vec![("Rattle 1 on", 0.0)];
+            if let Some(t) = travel {
+                set.extend([("Mic 1 distance", t), ("Mic 2 distance", t)]);
+            }
             let mut inst = preset_instrument(preset, &set, 512);
             let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.0), 0.5, 512);
             knock_and_tone_db(&mono(&l, &r), 150.0)
