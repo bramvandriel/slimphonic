@@ -69,9 +69,19 @@ fn bench_instrument_costs() {
     // Eco is the default tier (Bram #2); High adds the second
     // polarisation and the elasto-plastic bow.
     let high16 = ns_per_sample(&[(params::DAMPING, 30.0), (params::QUALITY, 1.0)], &chord);
-    let bows = [48, 52, 55, 60];
-    let bow4 = ns_per_sample(&[(params::EXCITER, 3.0)], &bows);
-    let bow4_high = ns_per_sample(&[(params::EXCITER, 3.0), (params::QUALITY, 1.0)], &bows);
+    // The split bow: below E4 the elasto-plastic bow on either tier (Eco's
+    // too), from E4 up the table bow (`Instrument::bow_model`), so
+    // `TABLE_BOW_NS` is read off keys above the split, `BOW_NS` off keys
+    // below it.
+    let ep_keys = [48, 52, 55, 60];
+    let table_keys = [67, 71, 74, 79];
+    let bow_ep = ns_per_sample(&[(params::EXCITER, 3.0)], &ep_keys);
+    let bow_ep_high = ns_per_sample(&[(params::EXCITER, 3.0), (params::QUALITY, 1.0)], &ep_keys);
+    let bow_table = ns_per_sample(&[(params::EXCITER, 3.0)], &table_keys);
+    let bow_table_high = ns_per_sample(
+        &[(params::EXCITER, 3.0), (params::QUALITY, 1.0)],
+        &table_keys,
+    );
     let strings3 = ns_per_sample(
         &[(params::DAMPING, 30.0), (params::STRINGS, 2.0)],
         &chord[..8],
@@ -113,10 +123,41 @@ fn bench_instrument_costs() {
         (high16 - pluck16) / 16.0
     );
     println!(
-        "4 table bows (Eco) {bow4:.0} -> {:.0} ns per voice; 4 elasto-plastic (High) \
-         {bow4_high:.0} -> {:.0}",
-        (bow4 - idle) / 4.0,
-        (bow4_high - idle) / 4.0
+        "4 elasto-plastic bows (E2..C4) Eco {bow_ep:.0} -> {:.0} ns per voice, High \
+         {bow_ep_high:.0} -> {:.0}; 4 table bows (G4..G5) Eco {bow_table:.0} -> {:.0}, High \
+         {bow_table_high:.0} -> {:.0}",
+        (bow_ep - idle) / 4.0,
+        (bow_ep_high - idle) / 4.0,
+        (bow_table - idle) / 4.0,
+        (bow_table_high - idle) / 4.0
+    );
+    // What cost.rs prices the same voices at.
+    use physmod_core::cost::{voice_ns, Bowing, VoiceShape};
+    let priced = |key: f64, bowing: Bowing, secondary: bool| {
+        voice_ns(&VoiceShape {
+            strings: 1,
+            fdtd_points: 0,
+            loop_samples: FS / (440.0 * 2f64.powf((key - 69.0) / 12.0)),
+            bowing,
+            secondary,
+            terminated: false,
+        })
+    };
+    println!(
+        "priced / measured per voice: Eco pluck {:.0} / {:.0}, High pluck {:.0} / {:.0}, \
+         EP bow Eco {:.0} / {:.0}, High {:.0} / {:.0}, table bow Eco {:.0} / {:.0}, High {:.0} / {:.0}",
+        priced(57.0, Bowing::None, false),
+        (pluck16 - idle) / 16.0,
+        priced(57.0, Bowing::None, true),
+        (high16 - idle) / 16.0,
+        priced(54.0, Bowing::ElastoPlastic, false),
+        (bow_ep - idle) / 4.0,
+        priced(54.0, Bowing::ElastoPlastic, true),
+        (bow_ep_high - idle) / 4.0,
+        priced(75.0, Bowing::Table, false),
+        (bow_table - idle) / 4.0,
+        priced(75.0, Bowing::Table, true),
+        (bow_table_high - idle) / 4.0
     );
     println!(
         "8 voices x 3 strings {strings3:.0} vs x 1 {strings1:.0}: {:.0} ns per extra string",

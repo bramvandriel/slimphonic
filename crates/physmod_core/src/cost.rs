@@ -20,6 +20,26 @@
 //! on 8 voices (unpriced); a sympathetic string 58-61; a background
 //! resonator 1.33-1.39 (Wide, Eco); a fretted voice +25-26.
 //!
+//! Re-measured 2026-10-08 (`balanced`, three runs, the constants below
+//! unchanged on purpose: the governor already reads 1.2-1.3 on a High
+//! chord, and re-pricing would shrink every preset's polyphony by a
+//! quarter): an Eco pluck 79-81 ns per voice (priced 60), a High pluck
+//! 150-154 (119), its second polarisation 69-74 (52-53 then), an extra
+//! unison string 85 (59-61 then), an elasto-plastic bow 344-345 Eco, 409-413
+//! High (priced 315 / 375; 364-370 then), a table bow 98-103 on either tier
+//! (77 priced; 72-76 then: the High tier's second polarisation is off for
+//! it), a sympathetic string 59-61 (same), a fretted voice +27-33, vibrato
+//! +5-7 % on 8 voices, the awake network 248-254 including the mics and
+//! the residual FIR (priced 232). So a per-string regression crept in:
+//! about +33 % per waveguide polarisation since 2026-09-27 (the pluck, the
+//! second polarisation, the unison string and the table bow alike; the
+//! elasto-plastic bow, dominated by its own solve, did not move), which the
+//! per-string per-sample bookkeeping added since (`ring_dc`, `heard_lean`,
+//! the relief, onset detection) is the candidate for; the clock is faster
+//! now, not slower. The old "4 table bows (Eco)" line used keys 48-60,
+//! which are elasto-plastic bows since the split: the bench now times both
+//! bows on keys either side of E4.
+//!
 //! The budget is 35 % of the period, 7292 ns at 48 kHz (it was 2600 ns,
 //! which held the 16 plucked voices of either tier but 5-7 notes of the
 //! Concert Grand's three-string High hammers, ~330 ns a note: Bram's
