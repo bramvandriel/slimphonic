@@ -634,3 +634,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   app and from a clip; nothing should change to the ear. A host that lights
   or frees voices from CLAP's note-end (Bitwig-style voice meters) now sees
   each note end once, also for choked and stolen ones.
+- [ ] C1, radiativity shelf (+6 dB above ~600 Hz on the strings' directs):
+  play every factory preset, A/B against your memory of the dull version:
+  brighter, more present, at the same loudness (every preset within 1 LU of
+  before). Listen to the Concert Grand's and Concert Harp's treble, and for
+  any harshness on the pick (Init, Tango). High keys (A4 and up) get the
+  most lift (the partials come within ~0 dB of the fundamental there):
+  tell me if the top octave is too bright, the shelf can then follow the key.

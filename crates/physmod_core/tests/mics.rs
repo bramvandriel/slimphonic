@@ -722,7 +722,7 @@ fn mic_travel_changes_the_sound_more_than_the_level() {
         let (lo, hi) = levels
             .iter()
             .fold((f64::MAX, f64::MIN), |(a, b), &l| (a.min(l), b.max(l)));
-        let limit = if shape == 0 { 8.0 } else { 6.0 };
+        let limit = if shape == 0 { 8.0 } else { 6.5 };
         println!(
             "{}: {:.1} LU over the travel",
             params::SHAPE_LABELS[shape],

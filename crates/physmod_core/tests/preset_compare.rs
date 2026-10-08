@@ -12,6 +12,7 @@
 //! cargo test --release --test preset_compare diag_compare_presets -- --ignored --nocapture
 //! ```
 
+mod common;
 #[path = "common/preset.rs"]
 mod preset;
 
@@ -74,15 +75,21 @@ fn diag_compare_presets() {
             .map(|c| f32::from_le_bytes(*c))
             .collect()
     };
+    let (from, to) = (
+        std::env::var("SLIMPHONIC_PRESET_FROM").unwrap_or("before".into()),
+        std::env::var("SLIMPHONIC_PRESET_TO").unwrap_or("after".into()),
+    );
     for name in NAMES {
-        let (a, b) = (read("before", name), read("after", name));
+        let (a, b) = (read(&from, name), read(&to, name));
+        let mono = |x: &[f32]| -> Vec<f32> { x.chunks(2).map(|c| 0.5 * (c[0] + c[1])).collect() };
+        let lu = common::loudness(&mono(&b)) - common::loudness(&mono(&a));
         assert_eq!(a.len(), b.len());
         let energy = |x: &mut dyn Iterator<Item = f64>| x.map(|v| v * v).sum::<f64>();
         let reference = energy(&mut a.iter().map(|v| *v as f64));
         let diff = energy(&mut a.iter().zip(&b).map(|(x, y)| (*x - *y) as f64));
         let identical = a == b;
         println!(
-            "{name}: {} (difference {:.1} dB re the preset)",
+            "{name}: {} (difference {:.1} dB re the preset, loudness {lu:+.2} LU)",
             if identical {
                 "bit-identical".to_string()
             } else {

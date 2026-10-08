@@ -135,10 +135,10 @@ const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
     [
         -2.0,
         -2.0 + 5.0,
-        -2.0 + 1.4 - 0.4 - 0.8 + 0.4,
+        -2.0 + 1.4 - 0.4 - 0.8 + 0.4 + 0.3,
         -2.0 + 3.9 - 3.6,
     ],
-    [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3, -1.2 - 0.4],
+    [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3 + 0.4, -1.2 - 0.4],
 ];
 /// High's further trim (dB) per Shape (Upright, Rounded, Violin, Grand),
 /// so the Init A3 at v100 is as loud on both tiers on every Shape, not
@@ -161,7 +161,11 @@ const HIGH_SHAPE_TRIM_DB: [f64; Template::COUNT] = [-0.5, 0.0, -1.1, -0.5];
 /// they carried the Init A3. A gain on the whole output, not the body's
 /// trim: lifting the body alone over the strings' directs took back half
 /// the evenness (the Three-String Violin's register sd 3.3 -> 4.4 LU).
-const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] = [17.5 + 1.0, 0.0, 4.4, 18.0];
+/// Each Shape also gives back what the direct send's radiativity shelf
+/// (`DIRECT_SHELF_DB`) added to the Init A3: -1.6 (-2.2 for the Upright's
+/// v127 treble knee), 0, -1.95 and -2.3 dB.
+const SHAPE_OUTPUT_TRIM_DB: [f64; Template::COUNT] =
+    [17.5 + 1.0 - 2.2, 0.0, 4.4 - 1.95, 18.0 - 2.3];
 
 /// The bow's nearest point to the bridge (a fraction of the string), its
 /// home (the Init bowing point) and how far above that point's force
@@ -468,6 +472,14 @@ const BODY_TO_OUTPUT: f64 = 150.0;
 /// Bridge force (N) to the same unit level as the body, before the mic's
 /// direct gain (`mics::DIRECT_GAIN_DB`); calibrated the same way.
 const FORCE_TO_OUTPUT: f64 = 1.75;
+/// Radiativity: a real body radiates the strings' upper partials far more
+/// efficiently than its fundamental modes, where the bridge-to-output
+/// transfer here was flat at about -14 dB re the fundamental above ~600 Hz
+/// (the directs only). The strings' direct send gets this first-order high
+/// shelf, `DIRECT_SHELF_DB` above `DIRECT_SHELF_HZ` (review C1); the
+/// mechanics layers, which are not string partials, skip it.
+const DIRECT_SHELF_DB: f64 = 6.0;
+const DIRECT_SHELF_HZ: f64 = 600.0;
 /// Overall gain that puts the Init patch's A3 at v100 at -12 dBFS peak
 /// before `OUTPUT_HEADROOM_DB`.
 const OUTPUT_CALIBRATION: f64 = 0.0666;
@@ -910,6 +922,10 @@ pub struct Instrument {
     stretch_for: Option<(f64, f64)>,
     /// The pedal's thump (plan 19.12).
     thump: Thump,
+    /// The strings' direct send's radiativity shelf: its one-pole low
+    /// pass (`DIRECT_SHELF_HZ`) and the pole.
+    direct_lp: f64,
+    direct_lp_a: f64,
     /// Where the latest note sits along the bridge (m, *Key spread*): the
     /// sympathetic strings' coupling distance follows it.
     last_x: f64,
@@ -1022,6 +1038,8 @@ impl Instrument {
             stretch_table: [0.0; background::STRETCH_KEYS],
             stretch_for: None,
             thump: Thump::new(sample_rate),
+            direct_lp: 0.0,
+            direct_lp_a: (-2.0 * std::f64::consts::PI * DIRECT_SHELF_HZ / sample_rate).exp(),
             last_x: 0.0,
             // A fresh instance is a reset one: the first block's events
             // land before its first sub-block, which snaps to them.
@@ -1149,6 +1167,7 @@ impl Instrument {
         self.sym_applied = [None; MAX_SYMPATHETIC];
         self.background.reset();
         self.thump = Thump::new(self.sample_rate);
+        self.direct_lp = 0.0;
         self.engine.reset();
         self.reap_ended_notes();
         self.body.reset();
@@ -2851,6 +2870,9 @@ impl Instrument {
         self.body.flush_denormals();
         self.background.flush_denormals();
         self.mics.flush_denormals();
+        if self.direct_lp.abs() < 1e-30 {
+            self.direct_lp = 0.0;
+        }
         // Impacts/s: this block's new strikes as a rate, averaged over ~1 s.
         let impacts: u32 = self.rattles.iter().map(|r| r.impacts()).sum();
         let fresh = impacts.wrapping_sub(self.impacts_seen) as f64;
@@ -2937,7 +2959,10 @@ impl Instrument {
         for c in out.clinks.iter_mut() {
             *c *= BODY_TO_OUTPUT * CLINK_LISTEN;
         }
-        let direct = self.direct_gain * FORCE_TO_OUTPUT * bridge_force;
+        let wide = FORCE_TO_OUTPUT * bridge_force;
+        self.direct_lp = self.direct_lp_a * self.direct_lp + (1.0 - self.direct_lp_a) * wide;
+        let shelved = self.direct_lp + db_to_gain(DIRECT_SHELF_DB) * (wide - self.direct_lp);
+        let direct = self.direct_gain * shelved;
         let mechanics =
             self.direct_gain * FORCE_TO_OUTPUT * MECHANICS_TO_MIC * (scrape + knock + hair);
         // On Upright the holes decide how much of the direct and

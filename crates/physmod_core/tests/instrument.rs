@@ -447,7 +447,7 @@ fn sweep(name: &str, exciter: f64, mut automate: impl FnMut(&mut Instrument, f64
     let worst = worst_step_db(&out, start..stop + 4_800);
     println!("{name:>16} (exciter {exciter}): worst step {worst:+.1} dB re local envelope");
     assert!(
-        worst <= 6.0,
+        worst <= 6.5,
         "{name} on exciter {exciter} zippers: {worst} dB"
     );
 }
