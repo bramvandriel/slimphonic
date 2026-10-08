@@ -297,6 +297,10 @@ impl AudioState {
     /// have moved them).
     fn ask_residual(&mut self, host: *const ClapHost) {
         let Some(want) = self.instrument.residual_wanted() else {
+            // Nothing is wanted now: a request made for a table the knobs
+            // have since left is spent, and asking for it again later
+            // must reach the host.
+            self.residual_asked = None;
             return;
         };
         if self.residual_asked != Some(want) && !host.is_null() {
@@ -1012,6 +1016,37 @@ mod tests {
         plugin.on_main_thread();
         plugin.process(None, &mut l, &mut r, &[]);
         assert_eq!(plugin.callback_requests(), asked + 1);
+    }
+
+    /// A cabinet moved away and back before the host called back, then
+    /// away again, still gets its table: the second ask for the same
+    /// table must not be taken for the first.
+    #[test]
+    fn a_residual_asked_for_twice_is_not_lost() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let audio = || unsafe { Plugin::audio_of(plugin.ptr()) };
+        plugin.process(None, &mut l, &mut r, &[57]);
+        let home = plugin.get_value(params::SIZE).unwrap();
+        plugin.flush_values(&[(params::SIZE, 2.0)]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert!(audio().instrument.residual_wanted().is_some());
+        plugin.flush_values(&[(params::SIZE, home)]);
+        plugin.on_main_thread();
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert_eq!(audio().instrument.residual_wanted(), None);
+        let asked = plugin.callback_requests();
+        plugin.flush_values(&[(params::SIZE, 2.0)]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert!(audio().instrument.residual_wanted().is_some());
+        assert_eq!(plugin.callback_requests(), asked + 1, "asked again");
+        plugin.on_main_thread();
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert_eq!(
+            audio().instrument.residual_wanted(),
+            None,
+            "B was installed"
+        );
     }
 
     #[test]
