@@ -297,8 +297,11 @@ Three layers, cleanly separated:
      group and tracks / Cancel).
    - `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
      Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
-     menu), and the track drop (`drop_tracks`): each worked out by
-     `track_hierarchy`'s and `routing_graph::membership_routes`' pure
+     menu), the track drop (`drop_tracks`, which also links a free
+     Automation track dropped into an Instrument, Samples or Bus track)
+     and Add Automation (`add_automation_for`: a Linked Automation Track
+     below its parent, or a free last child of a Group): each worked out
+     by `track_hierarchy`'s and `routing_graph::membership_routes`' pure
      functions first, then applied whole as one undo step.
    - `app_transport.rs` — the main song transport: play/stop, the
      audio-callback watchdog, song/loop-length helpers.
@@ -421,7 +424,15 @@ mechanism (see `plans/D.Automation.md` for the full design):
   — discoverable via `parameters::list_parameters` and resolved on the
   audio thread by `audio::apply_track_automation`, one phase of
   `mix_callback`. Several automation tracks targeting the same parameter *sum*,
-  then hard-clip — never last-write-wins.
+  then hard-clip — never last-write-wins. A **Linked Automation Track**
+  (`Track::linked_to`, a child of an Instrument, Samples or Bus track)
+  automates only its parent's own parameters: `track_hierarchy::
+  link_allows` is the one rule, used by the targets dialog (which then
+  lists only the parent and has no "Add last tweaked"),
+  `Track::add_automation_target` (every target edit), a drop that links
+  and `check_invariants`. When a plugin goes (a replaced instrument, a
+  removed effect, a deleted track), every Automation track's targets on
+  it go too (`SlimphonicApp::plugin_removed`).
 - **The user's input wins over automation for the rest of the pass**
   (`automation_override.rs`): once the user moves a parameter,
   automation leaves it alone until the song loops, Stop is pressed or
