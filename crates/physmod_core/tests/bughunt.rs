@@ -295,20 +295,26 @@ fn a_hard_bow_keeps_its_tone() {
 /// Cello's A#4 and C#5 strings onto their second mode.
 #[test]
 fn bowed_presets_never_squeak() {
-    for (name, keys) in [
-        ("Resonant Cello", 36u8..=76),
-        ("Three-String Violin", 55..=96),
-    ] {
-        for key in keys {
-            let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
-            for vel in [20u8, 64, 100, 127] {
-                let mut inst = preset_instrument(name, &[], 512);
-                let (l, r) = render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
-                let m = sounding_multiple(&mono(&l, &r), f0);
-                assert!(m != 2 && m != 4, "{name} {key} v{vel}: sounds {m} x f0");
+    // Every note is its own instrument: run them side by side.
+    std::thread::scope(|scope| {
+        for (name, keys) in [
+            ("Resonant Cello", 36u8..=76),
+            ("Three-String Violin", 55..=96),
+        ] {
+            for key in keys {
+                scope.spawn(move || {
+                    let f0 = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+                    for vel in [20u8, 64, 100, 127] {
+                        let mut inst = preset_instrument(name, &[], 512);
+                        let (l, r) =
+                            render_events(&mut inst, &strike(&[key], vel, 0.0, 1.2), 1.05, 512);
+                        let m = sounding_multiple(&mono(&l, &r), f0);
+                        assert!(m != 2 && m != 4, "{name} {key} v{vel}: sounds {m} x f0");
+                    }
+                });
             }
         }
-    }
+    });
 }
 
 /// Bram's item 7 ("Cello and Violin: attack speed may be faster"): from

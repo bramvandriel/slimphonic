@@ -81,9 +81,29 @@ fn test_05_four_sympathetic_strings_are_passive() {
 /// Test 6 (plan 5): the stress patch — 16 voices at velocity 127 struck
 /// and re-struck for 30 s, each a 3-string unison, with six sympathetic
 /// strings at unison — trips neither guard, on every template.
-#[test]
-fn test_06_stress_patch_trips_no_guard() {
-    for template in Template::ALL {
+/// One test per template, so the 30 s soaks run side by side.
+macro_rules! stress_test {
+    ($name:ident, $template:expr) => {
+        #[test]
+        fn $name() {
+            stress_patch_trips_no_guard($template);
+        }
+    };
+}
+stress_test!(
+    test_06_stress_patch_trips_no_guard_upright,
+    Template::Upright
+);
+stress_test!(
+    test_06_stress_patch_trips_no_guard_rounded,
+    Template::Rounded
+);
+stress_test!(test_06_stress_patch_trips_no_guard_violin, Template::Violin);
+stress_test!(test_06_stress_patch_trips_no_guard_grand, Template::Grand);
+stress_test!(test_06_stress_patch_trips_no_guard_harp, Template::Harp);
+
+fn stress_patch_trips_no_guard(template: Template) {
+    {
         let mut e = Engine::new(EngineConfig::new(FS, template));
         all_at(&mut e, midi_to_hz(45.0));
         let (detune_cents, strength) = defaults::unison(3);

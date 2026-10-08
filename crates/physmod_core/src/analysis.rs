@@ -28,34 +28,55 @@ pub fn dtft_magnitude(x: &[f32], f: f64, fs: f64) -> f64 {
     (re * re + im * im).sqrt() * 2.0 / n as f64
 }
 
-/// Frequency of the strongest peak within `guess * (1 +- rel)`: a coarse
-/// grid, then golden-section refinement of the windowed DTFT.
+/// Frequency of the strongest peak within `guess * (1 +- rel)`: a
+/// zero-padded FFT of the Hann-windowed signal finds the strongest bin
+/// (a quarter-bin grid, like the scan it replaced), then golden-section
+/// refinement of the windowed DTFT.
 pub fn peak_frequency(x: &[f32], fs: f64, guess: f64, rel: f64) -> f64 {
     let lo = guess * (1.0 - rel);
     let hi = guess * (1.0 + rel);
-    let bin = fs / x.len() as f64;
-    let steps = (((hi - lo) / (bin / 4.0)).ceil() as usize).clamp(8, 4000);
-    let mut best = (lo, 0.0);
-    for i in 0..=steps {
-        let f = lo + (hi - lo) * i as f64 / steps as f64;
-        let m = dtft_magnitude(x, f, fs);
+    let n = x.len();
+    // Four times the length (twice past a million samples, to bound the
+    // memory); at least 8 bins in the range, as the scan's floor was.
+    let mut size = (n * if n > 1 << 20 { 2 } else { 4 }).next_power_of_two();
+    while (hi - lo) / (fs / size as f64) < 8.0 && size < 1 << 24 {
+        size *= 2;
+    }
+    let mut re = vec![0.0f32; size];
+    let mut im = vec![0.0f32; size];
+    for (i, (r, &v)) in re.iter_mut().zip(x).enumerate() {
+        *r = v * hann(i, n) as f32;
+    }
+    fft::fft_in_place(&mut re, &mut im);
+    let spacing = fs / size as f64;
+    let first = (lo / spacing).ceil() as usize;
+    let last = ((hi / spacing).floor() as usize).min(size / 2);
+    let mut best = (first, 0.0f32);
+    for k in first..=last.max(first) {
+        let m = re[k] * re[k] + im[k] * im[k];
         if m > best.1 {
-            best = (f, m);
+            best = (k, m);
         }
     }
-    let step = (hi - lo) / steps as f64;
-    let (mut a, mut b) = (best.0 - step, best.0 + step);
+    let centre = best.0 as f64 * spacing;
+    let step = spacing;
+    let (mut a, mut b) = (centre - step, centre + step);
+    refine(x, fs, &mut a, &mut b);
+    0.5 * (a + b)
+}
+
+/// Golden-section search for the DTFT magnitude's maximum inside `[a, b]`.
+fn refine(x: &[f32], fs: f64, a: &mut f64, b: &mut f64) {
     let g = (5f64.sqrt() - 1.0) / 2.0;
     for _ in 0..40 {
-        let c = b - g * (b - a);
-        let d = a + g * (b - a);
+        let c = *b - g * (*b - *a);
+        let d = *a + g * (*b - *a);
         if dtft_magnitude(x, c, fs) > dtft_magnitude(x, d, fs) {
-            b = d;
+            *b = d;
         } else {
-            a = c;
+            *a = c;
         }
     }
-    0.5 * (a + b)
 }
 
 /// Level (dB) of the component at `f` in consecutive windows.
@@ -120,6 +141,64 @@ mod tests {
             .collect();
         let est = peak_frequency(&x, fs, 262.0, 0.03);
         assert!((1200.0 * (est / f).log2()).abs() < 0.01, "{est}");
+    }
+
+    /// The scan peak_frequency replaced: frequency of the strongest peak within `guess * (1 +- rel)`: a coarse
+    /// grid, then golden-section refinement of the windowed DTFT.
+    fn peak_frequency_scan(x: &[f32], fs: f64, guess: f64, rel: f64) -> f64 {
+        let lo = guess * (1.0 - rel);
+        let hi = guess * (1.0 + rel);
+        let bin = fs / x.len() as f64;
+        let steps = (((hi - lo) / (bin / 4.0)).ceil() as usize).clamp(8, 4000);
+        let mut best = (lo, 0.0);
+        for i in 0..=steps {
+            let f = lo + (hi - lo) * i as f64 / steps as f64;
+            let m = dtft_magnitude(x, f, fs);
+            if m > best.1 {
+                best = (f, m);
+            }
+        }
+        let step = (hi - lo) / steps as f64;
+        let (mut a, mut b) = (best.0 - step, best.0 + step);
+        let g = (5f64.sqrt() - 1.0) / 2.0;
+        for _ in 0..40 {
+            let c = b - g * (b - a);
+            let d = a + g * (b - a);
+            if dtft_magnitude(x, c, fs) > dtft_magnitude(x, d, fs) {
+                b = d;
+            } else {
+                a = c;
+            }
+        }
+        0.5 * (a + b)
+    }
+
+    #[test]
+    fn the_fft_search_agrees_with_the_scan_it_replaced() {
+        let fs = 48_000.0;
+        for (f, guess, rel, len) in [
+            (261.7, 262.0, 0.03, 48_000),
+            (82.4, 80.0, 0.06, 30_000),
+            (1046.5, 1040.0, 0.02, 20_000),
+            (3951.0, 3900.0, 0.03, 9_000),
+        ] {
+            // A fundamental, a weaker partial and a weaker neighbour.
+            let x: Vec<f32> = (0..len)
+                .map(|i| {
+                    let t = i as f64 / fs;
+                    let s = (2.0 * PI * f * t).sin()
+                        + 0.3 * (2.0 * PI * 2.01 * f * t).sin()
+                        + 0.2 * (2.0 * PI * f * 1.013 * t).sin();
+                    (s * (-t).exp()) as f32
+                })
+                .collect();
+            let new = peak_frequency(&x, fs, guess, rel);
+            let old = peak_frequency_scan(&x, fs, guess, rel);
+            assert!(
+                (1200.0 * (new / old).log2()).abs() < 0.1,
+                "{f}: {new} vs {old}"
+            );
+        }
     }
 
     #[test]

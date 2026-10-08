@@ -281,7 +281,6 @@ fn test_21_the_termination_across_the_compass() {
         let env = band_envelope_db(&out, fs, f, 0.05, 0.02);
         (f, fit_t60(&env, 0.3, seconds - 0.2))
     };
-    let mut worst: f64 = 0.0;
     let cases: Vec<(f64, Vec<u8>, f64)> = vec![
         (
             48_000.0,
@@ -291,40 +290,52 @@ fn test_21_the_termination_across_the_compass() {
         (96_000.0, vec![21, 45, 69, 93, 108], 1.5),
         (192_000.0, vec![21, 69, 108], 1.2),
     ];
-    for (fs, keys, seconds) in cases {
-        for key in keys {
-            let f0 = physmod_core::units::midi_to_hz(key as f64);
-            let (f_open, t_open) = measure(fs, &spec_at(fs, &[], key), f0, seconds);
-            for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
-                // At the default gap, which grows below E2 so the bass no
-                // longer rests on the fret (checkpoint review #9).
-                let set = [(params::TERMINATION, pill)];
-                let spec = spec_at(fs, &set, key);
-                let (f, t) = measure(fs, &spec, f0, seconds);
-                let cents = 1200.0 * (f / f_open).log2();
-                println!(
+    // Every key is its own pair of renders: run them side by side.
+    let (spec_at, measure) = (&spec_at, &measure);
+    let worst = std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for (fs, keys, seconds) in cases {
+            for key in keys {
+                jobs.push(scope.spawn(move || {
+                    let mut worst: f64 = 0.0;
+                    let f0 = physmod_core::units::midi_to_hz(key as f64);
+                    let (f_open, t_open) = measure(fs, &spec_at(fs, &[], key), f0, seconds);
+                    for (name, pill) in [("Fingered", 1.0), ("Fretted", 2.0)] {
+                        // At the default gap, which grows below E2 so the bass no
+                        // longer rests on the fret (checkpoint review #9).
+                        let set = [(params::TERMINATION, pill)];
+                        let spec = spec_at(fs, &set, key);
+                        let (f, t) = measure(fs, &spec, f0, seconds);
+                        let cents = 1200.0 * (f / f_open).log2();
+                        println!(
                     "{:>3} kHz key {key:>3} {name:<8}: {cents:+6.2} cents, T60 {t:.2} s (open \
                      {t_open:.2}, x{:.2})",
                     fs / 1000.0,
                     t / t_open
                 );
-                worst = worst.max(cents.abs());
-                assert!(
-                    cents.abs() <= 10.0,
-                    "{fs} {name} key {key}: {cents:+.2} cents"
-                );
-                assert!(
-                    t >= 0.5 * t_open,
-                    "{fs} {name} key {key}: T60 {t:.2} vs open {t_open:.2}"
-                );
-                if pill == 2.0 {
-                    assert!(
-                        (t / t_open - 1.0).abs() < 0.05,
-                        "{fs} {name} key {key}: T60 {t:.2}"
-                    );
-                }
+                        worst = worst.max(cents.abs());
+                        assert!(
+                            cents.abs() <= 10.0,
+                            "{fs} {name} key {key}: {cents:+.2} cents"
+                        );
+                        assert!(
+                            t >= 0.5 * t_open,
+                            "{fs} {name} key {key}: T60 {t:.2} vs open {t_open:.2}"
+                        );
+                        if pill == 2.0 {
+                            assert!(
+                                (t / t_open - 1.0).abs() < 0.05,
+                                "{fs} {name} key {key}: T60 {t:.2}"
+                            );
+                        }
+                    }
+                    worst
+                }));
             }
         }
-    }
+        jobs.into_iter()
+            .map(|j| j.join().unwrap())
+            .fold(0.0f64, f64::max)
+    });
     println!("worst {worst:.2} cents");
 }

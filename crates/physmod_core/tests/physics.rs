@@ -34,19 +34,30 @@ fn tuning_render(template: Template, f0: f64, b: f64, bend_range: f64, mobility:
 /// 1 cent with a rigid bridge, MIDI 36..96, B = 0.
 #[test]
 fn test_01_tuning_within_3_cents_on_the_default_node() {
-    let mut worst = (0.0f64, 0);
-    let mut worst_rigid = (0.0f64, 0);
-    for note in 36..=96 {
-        let f0 = midi_to_hz(note as f64);
-        for (mobility, w) in [(1.0, &mut worst), (1e-6, &mut worst_rigid)] {
-            let out = tuning_render(Template::Rounded, f0, 0.0, 2.0, mobility);
-            let est = peak_frequency(&out[12_000..], FS, f0, 0.02);
-            let c = cents(est / f0).abs();
-            if c > w.0 {
-                *w = (c, note);
-            }
-        }
-    }
+    // Every note is its own pair of renders: run them side by side.
+    let per_note: Vec<[(f64, i32); 2]> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (36..=96)
+            .map(|note| {
+                scope.spawn(move || {
+                    let f0 = midi_to_hz(note as f64);
+                    [1.0, 1e-6].map(|mobility| {
+                        let out = tuning_render(Template::Rounded, f0, 0.0, 2.0, mobility);
+                        let est = peak_frequency(&out[12_000..], FS, f0, 0.02);
+                        (cents(est / f0).abs(), note)
+                    })
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    });
+    // The first note to reach the worst value, as the sequential loop kept.
+    let pick = |i: usize| {
+        per_note
+            .iter()
+            .map(|n| n[i])
+            .fold((0.0f64, 0), |w, c| if c.0 > w.0 { c } else { w })
+    };
+    let (worst, worst_rigid) = (pick(0), pick(1));
     println!("worst: default node {worst:?}, rigid {worst_rigid:?} (cents, MIDI)");
     assert!(worst.0 <= 3.0, "default node: {worst:?}");
     assert!(worst_rigid.0 <= 1.0, "rigid bridge: {worst_rigid:?}");

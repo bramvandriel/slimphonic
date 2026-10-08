@@ -544,38 +544,44 @@ fn the_high_bowed_treble_stays_periodic() {
 /// 1285 vs 2225 Hz).
 #[test]
 fn the_split_bow_matches_across_its_split() {
-    for (q, keys) in [(0.0, 58u8..=69), (1.0, 58u8..=69)] {
-        for preset in ["Resonant Cello", "Three-String Violin"] {
-            let mean = |split: (f64, f64)| {
-                let (mut p, mut c, mut n) = (0.0, 0.0, 0.0);
-                for key in keys.clone() {
-                    // Not v127: its stroke, as the presets shape it, is one
-                    // the table bow under E4 can't play (why the split sits
-                    // at E4).
-                    for vel in [45u8, 100] {
-                        let (l, cen, _, _) = bowed(preset, q, Some(split), key, vel);
-                        p += 10f64.powf(l / 10.0);
-                        c += cen.ln();
-                        n += 1.0;
-                    }
-                }
-                (10.0 * (p / n).log10(), (c / n).exp())
-            };
-            let (ep, table) = (mean((1e9, 1e9)), mean((0.0, 0.0)));
-            println!(
+    // The four (tier, preset) cases are independent: run them side by side.
+    std::thread::scope(|scope| {
+        for (q, keys) in [(0.0, 58u8..=69), (1.0, 58u8..=69)] {
+            for preset in ["Resonant Cello", "Three-String Violin"] {
+                let keys = keys.clone();
+                scope.spawn(move || {
+                    let mean = |split: (f64, f64)| {
+                        let (mut p, mut c, mut n) = (0.0, 0.0, 0.0);
+                        for key in keys.clone() {
+                            // Not v127: its stroke, as the presets shape it, is one
+                            // the table bow under E4 can't play (why the split sits
+                            // at E4).
+                            for vel in [45u8, 100] {
+                                let (l, cen, _, _) = bowed(preset, q, Some(split), key, vel);
+                                p += 10f64.powf(l / 10.0);
+                                c += cen.ln();
+                                n += 1.0;
+                            }
+                        }
+                        (10.0 * (p / n).log10(), (c / n).exp())
+                    };
+                    let (ep, table) = (mean((1e9, 1e9)), mean((0.0, 0.0)));
+                    println!(
                 "{preset} tier {q}: elasto-plastic {:.1} dB {:.0} Hz, table {:.1} dB {:.0} Hz",
                 ep.0, ep.1, table.0, table.1
             );
-            assert!((ep.0 - table.0).abs() <= 2.5, "{preset} tier {q}");
-            if preset == "Resonant Cello" {
-                let ratio = ep.1 / table.1;
-                assert!(
-                    (0.5..=1.54).contains(&ratio),
-                    "{preset} tier {q}: {ratio:.2}"
-                );
+                    assert!((ep.0 - table.0).abs() <= 2.5, "{preset} tier {q}");
+                    if preset == "Resonant Cello" {
+                        let ratio = ep.1 / table.1;
+                        assert!(
+                            (0.5..=1.54).contains(&ratio),
+                            "{preset} tier {q}: {ratio:.2}"
+                        );
+                    }
+                });
             }
         }
-    }
+    });
 }
 
 /// Step 5, *Bow attack*: at 600 ms a stroke swells (its 50 ms level never

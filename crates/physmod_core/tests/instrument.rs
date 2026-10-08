@@ -408,21 +408,28 @@ fn test_08_instrument_renders_are_deterministic() {
 /// once on a held bow, whose force and speed follow their knobs live.
 #[test]
 fn test_14_parameter_sweeps_do_not_zipper() {
-    for exciter in [0.0, 3.0] {
-        for p in PARAMS {
-            sweep(p.name, exciter, |inst, t| {
-                let v = if p.log {
-                    p.min * (p.max / p.min).powf(t)
-                } else {
-                    p.min + (p.max - p.min) * t
-                };
-                inst.set_param_at(p.id, v, 0);
+    // Every sweep is its own instrument: run them side by side.
+    std::thread::scope(|scope| {
+        for exciter in [0.0, 3.0] {
+            for p in PARAMS {
+                scope.spawn(move || {
+                    sweep(p.name, exciter, |inst, t| {
+                        let v = if p.log {
+                            p.min * (p.max / p.min).powf(t)
+                        } else {
+                            p.min + (p.max - p.min) * t
+                        };
+                        inst.set_param_at(p.id, v, 0);
+                    });
+                });
+            }
+            scope.spawn(move || {
+                sweep("Pitch bend", exciter, |inst, t| {
+                    inst.pitch_bend(2.0 * t - 1.0, 0)
+                });
             });
         }
-        sweep("Pitch bend", exciter, |inst, t| {
-            inst.pitch_bend(2.0 * t - 1.0, 0)
-        });
-    }
+    });
 }
 
 /// Plays A3 on `exciter`, runs `automate(t)` every 64 samples for t in
