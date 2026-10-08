@@ -401,6 +401,12 @@ unsafe extern "C" fn plugin_activate(
         audio.instrument.activate(sample_rate, max_frames as usize);
         audio.applied.fill(f64::NAN);
         audio.sync_params(shared);
+        // Nothing offered or retired before this activation belongs to it:
+        // a table designed for the old rate would otherwise be installed
+        // by the first block, and the host's transport starts afresh.
+        drop(shared.residual.take());
+        shared.residual.collect_retired();
+        audio.was_playing = false;
         shared
             .sample_rate_bits
             .store(sample_rate.to_bits(), Ordering::Relaxed);
@@ -1047,6 +1053,34 @@ mod tests {
             None,
             "B was installed"
         );
+    }
+
+    /// A table offered before a re-activation is dropped with it: one
+    /// designed for the old rate (44.1 and 48 kHz share a length, so the
+    /// engine would not refuse it) must not reach the first block.
+    #[test]
+    fn activate_drops_a_stale_residual_offer() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        let ptr = plugin.ptr();
+        unsafe {
+            let shared = Plugin::shared_of(ptr);
+            let key = instrument::residual_key_for(&shared.param_values());
+            shared
+                .residual
+                .offer(Box::new(residual::design(key, 48_000.0)));
+            ((*ptr).stop_processing)(ptr);
+            ((*ptr).deactivate)(ptr);
+            assert!(((*ptr).activate)(ptr, 44_100.0, 1, 8192));
+            assert!(
+                shared.residual.take().is_none(),
+                "the 48 kHz offer survived the activation"
+            );
+            assert!(((*ptr).start_processing)(ptr));
+        }
+        plugin.process(None, &mut l, &mut r, &[]);
+        assert!(l.iter().all(|v| v.is_finite()));
     }
 
     #[test]
