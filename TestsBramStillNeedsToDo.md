@@ -727,3 +727,18 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   pair), Upright (close, dark, buzzing), Cello (dark bowed, vibrato), Violin
   (bright bowed section), Tango (bright picked courses), Harp (gut plucks on a
   long board) should each be unmistakable.
+
+## Grouping Step 2, chunk 6: the layout pass (2026-10-08) — nothing should look different
+
+- [ ] Row heights and gaps in the Tracks pane are as before; Mixer strips line up
+  exactly with their tracks at the top and bottom of the list and while
+  scrolling; Master's height unchanged.
+- [ ] Ropes from a track scrolled off screen still draw.
+- [ ] The drag insertion line sits in the gap between rows, indented inside a
+  group; the Group header still lights up; indentation bars unchanged,
+  including the tint when the parent is selected.
+- [ ] With ~40 tracks, scrolling to the bottom still shows "+ Add track";
+  renaming a track and scrolling it off screen keeps the text field.
+- [ ] After launching once, ~/.config/slimphonic/settings.json has a
+  `track_layout` section; setting `standard_height` to 0 there gives a
+  status-bar warning and 30 px rows (then put it back to 38).
