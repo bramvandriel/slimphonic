@@ -1539,3 +1539,35 @@ fn diag_render_fingerprint() {
     }
     println!("render fingerprint {hash:016x}");
 }
+
+/// A note-off with a key and channel but no id (a plain MIDI off) answers
+/// one note-on: a key struck again meanwhile (a clip and a live key on one
+/// pitch) keeps ringing.
+#[test]
+fn a_wildcard_off_leaves_a_retriggered_key_ringing() {
+    use physmod_core::instrument::NoteMatch;
+    let off = NoteMatch {
+        key: Some(60),
+        channel: Some(0),
+        note_id: None,
+    };
+    for same_frame in [false, true] {
+        let mut inst = Instrument::new();
+        inst.activate(FS, 256);
+        inst.note_on(60, V100, 0);
+        render(&mut inst, 9_600);
+        let at = if same_frame { 0 } else { 100 };
+        inst.note_on(60, V100, at);
+        inst.note_off_matching(off, at + 1);
+        render(&mut inst, 2_048);
+        let tail = render(&mut inst, 48_000);
+        assert!(
+            peak(&tail[24_000..]) > 1e-3,
+            "the new note rings (same frame {same_frame})"
+        );
+        // The second off releases the second note.
+        inst.note_off_matching(off, 0);
+        render(&mut inst, 48_000);
+        assert_eq!(inst.readouts().voices, 0);
+    }
+}

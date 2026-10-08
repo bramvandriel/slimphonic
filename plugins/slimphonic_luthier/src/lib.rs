@@ -1318,6 +1318,25 @@ mod tests {
         assert_eq!(v, 1);
     }
 
+    /// A plain MIDI-style off (key and channel, id -1) answers one on: a
+    /// key struck again (a clip and a live key) keeps the later note
+    /// ringing through the ABI.
+    #[test]
+    fn a_wildcard_off_leaves_a_retriggered_key_ringing_through_the_abi() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let on = |key, ch, id| note_event(CLAP_EVENT_NOTE_ON, key, ch, id);
+        let off = |key, ch, id| note_event(CLAP_EVENT_NOTE_OFF, key, ch, id);
+        process_notes(&plugin, &[on(60, 0, -1)], None, 4_096);
+        // The clip's off and the live key's on land in one block.
+        process_notes(&plugin, &[on(60, 0, -1), off(60, 0, -1)], None, 4_096);
+        let (tail, v) = process_notes(&plugin, &[], None, 24_000);
+        assert_eq!(v, 1, "the new note is still held");
+        assert!(tail[12_000..].iter().any(|x| x.abs() > 1e-4));
+        process_notes(&plugin, &[off(60, 0, -1)], None, 256);
+        let (_, v) = process_notes(&plugin, &[], None, 48_000);
+        assert_eq!(v, 0, "its own off releases it");
+    }
+
     /// Plan 3 / queue item 6: the transport's rising edge reseeds, so the
     /// same note after two starts renders bit-identically (Mechanics on,
     /// everything rung down in between).

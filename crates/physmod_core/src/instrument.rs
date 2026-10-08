@@ -848,6 +848,9 @@ pub struct Instrument {
     wheel: f64,
     /// The sustain pedal is down.
     pedal: bool,
+    /// Per key: note-offs still due from notes struck again over (their
+    /// voices faded at the retrigger).
+    owed_offs: [u8; 128],
     /// The una corda pedal is down: a hammer strikes two of three strings.
     una_corda: bool,
     /// Placed sympathetic strings (plan 6.1): each slot's pitch glide and
@@ -967,6 +970,7 @@ impl Instrument {
             bend_target: 0.0,
             wheel: 0.0,
             pedal: false,
+            owed_offs: [0; 128],
             una_corda: false,
             sym: [Glide::default(); MAX_SYMPATHETIC],
             sym_applied: [None; MAX_SYMPATHETIC],
@@ -1142,6 +1146,7 @@ impl Instrument {
         // Played state a fresh instance starts without (review R9).
         self.last_x = 0.0;
         self.pedal = false;
+        self.owed_offs = [0; 128];
         self.una_corda = false;
         self.bend_target = 0.0;
         self.wheel = 0.0;
@@ -2293,6 +2298,12 @@ impl Instrument {
         // One string per key: re-plucking a sounding key stops it first.
         for v in 0..MAX_VOICES {
             if self.voices[v].key == Some(key) && self.engine.voice_active(v) {
+                if !self.engine.voice_released(v) {
+                    // Its note-off is still to come: it must not release
+                    // this new note (`release`).
+                    let owed = &mut self.owed_offs[key as usize & 127];
+                    *owed = owed.saturating_add(1).min(4);
+                }
                 self.engine.fade_voice(v);
             }
         }
@@ -2431,6 +2442,22 @@ impl Instrument {
 
     fn release(&mut self, m: NoteMatch) {
         let sustaining = self.sustaining();
+        // One MIDI note-off answers one note-on: with a key and channel but
+        // no id, it goes to the note that was struck again over (its voice
+        // faded out at the retrigger) before it reaches the new one, so a
+        // clip and a live key on one pitch keep the later note ringing.
+        let one_only = m.key.is_some() && m.channel.is_some() && m.note_id.is_none();
+        if let (true, Some(key)) = (one_only, m.key) {
+            let owed = &mut self.owed_offs[key as usize & 127];
+            if *owed > 0 {
+                *owed -= 1;
+                return;
+            }
+        } else if let Some(key) = m.key {
+            self.owed_offs[key as usize & 127] = 0;
+        } else {
+            self.owed_offs = [0; 128];
+        }
         for v in 0..MAX_VOICES {
             if m.matches(&self.voices[v])
                 && self.engine.voice_active(v)
@@ -2441,6 +2468,9 @@ impl Instrument {
                     self.voices[v].damper_pending = true;
                 } else {
                     self.engine.press_damper(v);
+                }
+                if one_only {
+                    break;
                 }
             }
         }
