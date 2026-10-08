@@ -305,18 +305,49 @@ const PRESETS: &[Preset] = &[
 
 fn values(p: &Preset) -> Vec<(&'static str, u32, f64)> {
     let mut over: HashMap<_, _> = p.set.iter().copied().collect();
-    // Strings 2 and 3 have their own rows; unless a preset sets them,
-    // they follow string 1's.
+    let default_of = |name: &str| {
+        params::PARAMS
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no param {name:?}"))
+            .default
+    };
+    let main = |over: &HashMap<&'static str, f64>, name: &'static str| {
+        over.get(name).copied().unwrap_or_else(|| default_of(name))
+    };
+    // Strings 2 and 3 hold offsets from string 1's row (0 = the same). A
+    // preset lists them as the values the strings play with: the
+    // generator turns those into offsets, and a string left unlisted
+    // follows string 1's.
+    let mut converted: Vec<(&'static str, f64)> = Vec::new();
     for (base, rows) in [
         ("Damping", ["String 2 damping", "String 3 damping"]),
         ("Brightness", ["String 2 brightness", "String 3 brightness"]),
         ("Stiffness", ["String 2 stiffness", "String 3 stiffness"]),
     ] {
-        if let Some(&v) = over.get(base) {
-            for row in rows {
-                over.entry(row).or_insert(v);
-            }
+        let m = main(&over, base);
+        for row in rows {
+            let played = over.get(row).copied().unwrap_or(m);
+            converted.push((row, played - m));
         }
+    }
+    // Tuning: a string's Step and Fine were its own pitch against the key;
+    // now they are added to string 1's.
+    let tuning = |over: &HashMap<&'static str, f64>, step: &'static str, fine: &'static str| {
+        main(over, step).round() + main(over, fine) / 100.0
+    };
+    let t0 = tuning(&over, "Step", "Fine");
+    for (step, fine) in [
+        ("String 2 step", "String 2 fine"),
+        ("String 3 step", "String 3 fine"),
+    ] {
+        let offset = tuning(&over, step, fine) - t0;
+        let whole = offset.round();
+        converted.push((step, whole));
+        converted.push((fine, (offset - whole) * 100.0));
+    }
+    for (name, v) in converted {
+        over.insert(name, v);
     }
     for name in over.keys() {
         assert!(

@@ -3516,7 +3516,8 @@ mod knob_taper_tests {
     }
 
     /// Luthier's formats come from its pane layout, including another
-    /// string's and a sympathetic string's copy of a knob.
+    /// string's (a signed offset from the main row, so linear) and a
+    /// sympathetic string's copy of a knob.
     #[test]
     fn luthier_knobs_take_their_layout_format() {
         assert_eq!(
@@ -3525,7 +3526,7 @@ mod knob_taper_tests {
                 true,
                 &["Damping", "String 2 damping", "Sym 3 damping", "Unknown"]
             ),
-            [Taper::Log, Taper::Log, Taper::Log, Taper::Linear]
+            [Taper::Log, Taper::Linear, Taper::Log, Taper::Linear]
         );
         // The Cabinet and Rattles panes (phase 4 unit 7), any rattle slot.
         assert_eq!(

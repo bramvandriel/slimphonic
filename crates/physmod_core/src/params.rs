@@ -581,15 +581,38 @@ pub const BUZZ: u32 = STRING_0 + 39;
 /// on it.
 pub const SEEK: u32 = STRING_0 + 18;
 
-/// Excited-string slot `slot`'s tuning in semitones: its Step plus its
-/// Fine.
+/// Excited-string slot `slot`'s tuning in semitones: the main row's Step
+/// plus Fine, and for strings 2 and 3 their own Step and Fine on top (an
+/// offset, 0 = in unison with string 1).
 pub fn tuning(values: &ParamValues, slot: usize) -> f64 {
-    values.get(slot_param(STEP, slot)).round() + values.get(slot_param(FINE, slot)) / 100.0
+    let own = |s: usize| {
+        values.get(slot_param(STEP, s)).round() + values.get(slot_param(FINE, s)) / 100.0
+    };
+    if slot == 0 {
+        own(0)
+    } else {
+        own(0) + own(slot)
+    }
 }
 
-/// Excited-string slot `slot`'s copy of a String-row parameter (`base` is
-/// slot 0's id: [`STEP`], [`FINE`], [`DAMPING`], [`BRIGHTNESS`],
-/// [`STIFFNESS`]).
+/// Excited-string slot `slot`'s value of the String-row parameter `base`
+/// ([`DAMPING`], [`BRIGHTNESS`], [`STIFFNESS`]): the main row's, and for
+/// strings 2 and 3 plus their own signed offset (0 = same as string 1),
+/// held to the knob's range.
+pub fn slot_value(values: &ParamValues, base: u32, slot: usize) -> f64 {
+    let main = values.get(base);
+    if slot == 0 {
+        return main;
+    }
+    match spec(base) {
+        Some(spec) => (main + values.get(slot_param(base, slot))).clamp(spec.min, spec.max),
+        None => main,
+    }
+}
+
+/// Excited-string slot `slot`'s own parameter of a String-row one (`base`
+/// is slot 0's id: [`STEP`], [`FINE`], [`DAMPING`], [`BRIGHTNESS`],
+/// [`STIFFNESS`]); on strings 2 and 3 an offset from the main row.
 pub const fn slot_param(base: u32, slot: usize) -> u32 {
     base + 100 * slot as u32
 }
@@ -1152,24 +1175,24 @@ const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(
         slot_param(DAMPING, 1),
         "String 2 damping",
-        (0.2, 30.0),
-        4.0,
+        (-30.0, 30.0),
+        0.0,
         "s",
-        true,
+        false,
     ),
     ParamSpec::knob(
         slot_param(BRIGHTNESS, 1),
         "String 2 brightness",
-        (0.0, 1.0),
-        0.6,
+        (-1.0, 1.0),
+        0.0,
         "",
         false,
     ),
     ParamSpec::knob(
         slot_param(STIFFNESS, 1),
         "String 2 stiffness",
-        (0.0, 1.0),
-        STIFFNESS_DEFAULT_KNOB,
+        (-1.0, 1.0),
+        0.0,
         "",
         false,
     ),
@@ -1191,24 +1214,24 @@ const BASE_PARAMS: &[ParamSpec] = &[
     ParamSpec::knob(
         slot_param(DAMPING, 2),
         "String 3 damping",
-        (0.2, 30.0),
-        4.0,
+        (-30.0, 30.0),
+        0.0,
         "s",
-        true,
+        false,
     ),
     ParamSpec::knob(
         slot_param(BRIGHTNESS, 2),
         "String 3 brightness",
-        (0.0, 1.0),
-        0.6,
+        (-1.0, 1.0),
+        0.0,
         "",
         false,
     ),
     ParamSpec::knob(
         slot_param(STIFFNESS, 2),
         "String 3 stiffness",
-        (0.0, 1.0),
-        STIFFNESS_DEFAULT_KNOB,
+        (-1.0, 1.0),
+        0.0,
         "",
         false,
     ),
@@ -1341,6 +1364,29 @@ impl ParamValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Strings 2 and 3 hold offsets from the main row: Step and Fine add,
+    /// Damping, Brightness and Stiffness add and stay in the knob's range.
+    #[test]
+    fn slot_rows_are_offsets_from_the_main_row() {
+        let mut v = ParamValues::default();
+        assert_eq!(slot_value(&v, DAMPING, 1), v.get(DAMPING), "0 = the same");
+        v.set(DAMPING, 10.0);
+        v.set(slot_param(DAMPING, 1), 2.5);
+        v.set(slot_param(DAMPING, 2), 29.0);
+        assert_eq!(slot_value(&v, DAMPING, 0), 10.0);
+        assert_eq!(slot_value(&v, DAMPING, 1), 12.5);
+        assert_eq!(slot_value(&v, DAMPING, 2), 30.0, "held to the range");
+        v.set(BRIGHTNESS, 0.3);
+        v.set(slot_param(BRIGHTNESS, 1), -0.5);
+        assert_eq!(slot_value(&v, BRIGHTNESS, 1), 0.0);
+        v.set(STEP, 2.0);
+        v.set(FINE, 10.0);
+        v.set(slot_param(STEP, 1), -5.0);
+        v.set(slot_param(FINE, 1), 20.0);
+        assert!((tuning(&v, 0) - 2.1).abs() < 1e-12);
+        assert!((tuning(&v, 1) - (2.1 - 5.0 + 0.2)).abs() < 1e-12);
+    }
 
     #[test]
     fn ids_are_unique_and_defaults_in_range() {

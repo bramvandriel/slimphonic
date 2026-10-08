@@ -277,22 +277,77 @@ const FINE: Knob = Knob {
     centered: true,
     ..named(Name::Excited("Fine", "fine"), "fine", |_| FINE_FORMAT, None)
 };
+/// Strings 2 and 3 ("String {n} ..."): their Damping, Brightness and
+/// Stiffness are signed offsets from string 1's row, 0 at the centre.
+fn is_offset_row(control: &effects::EffectControl) -> bool {
+    control.name.starts_with("String ")
+}
+
+fn signed_seconds_show(v: f32) -> String {
+    format!("{v:+.2} s")
+}
+
+fn signed_seconds_number(v: f32) -> String {
+    format!("{v:+.2}")
+}
+
+fn signed_percent_show(v: f32) -> String {
+    format!("{:+.0} %", v * 100.0)
+}
+
+fn signed_percent_number(v: f32) -> String {
+    format!("{:+.0}", v * 100.0)
+}
+
+fn percent_to_unit(v: f32) -> f32 {
+    v / 100.0
+}
+
+const SIGNED_SECONDS: KnobFormat = KnobFormat::Mapped {
+    show: signed_seconds_show,
+    number: signed_seconds_number,
+    from_number: identity,
+};
+const SIGNED_PERCENT: KnobFormat = KnobFormat::Mapped {
+    show: signed_percent_show,
+    number: signed_percent_number,
+    from_number: percent_to_unit,
+};
+
 const DAMPING: Knob = named(
     Name::Excited("Damping", "damping"),
     "Damping",
-    |_| log_raw(2, " s"),
+    |c| {
+        if is_offset_row(c) {
+            SIGNED_SECONDS
+        } else {
+            log_raw(2, " s")
+        }
+    },
     Some(kv::DAMPING),
 );
 const BRIGHTNESS: Knob = named(
     Name::Excited("Brightness", "brightness"),
     "Brightness",
-    percent_of_control,
+    |c| {
+        if is_offset_row(c) {
+            SIGNED_PERCENT
+        } else {
+            percent_of_control(c)
+        }
+    },
     Some(kv::BRIGHTNESS),
 );
 const STIFFNESS: Knob = named(
     Name::Excited("Stiffness", "stiffness"),
     "Stiffness",
-    STIFFNESS_FORMAT,
+    |c| {
+        if is_offset_row(c) {
+            SIGNED_PERCENT
+        } else {
+            STIFFNESS_FORMAT(c)
+        }
+    },
     None,
 );
 const PROTRUSION: Knob = knob(
@@ -1255,7 +1310,7 @@ fn knob_column(
             return;
         }
         let format = (knob.format)(control);
-        if knob.centered {
+        if knob.centered || is_offset_row(control) {
             pan_knob_control_ui(ui, id, control, knob.size, format);
         } else {
             knob_control_ui(ui, id, control, knob.size, format);

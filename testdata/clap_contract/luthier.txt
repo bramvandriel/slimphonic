@@ -411,30 +411,30 @@ params 185
   #133 id=1110 name="String 2 fine" module="String 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 ct" / "+0 ct" / "+100 ct"
      text_to_value(text(default)) = 0.0
-  #134 id=1101 name="String 2 damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
-     text min/default/max: "0.20 s" / "4.00 s" / "30.00 s"
-     text_to_value(text(default)) = 4.0
-  #135 id=1102 name="String 2 brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
-     text min/default/max: "0 %" / "60 %" / "100 %"
-     text_to_value(text(default)) = 0.6
-  #136 id=1103 name="String 2 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
-     text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
-     text_to_value(text(default)) = 0.4
+  #134 id=1101 name="String 2 damping" module="String 1" min=-30.0 max=30.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.00 s" / "+0.00 s" / "+30.00 s"
+     text_to_value(text(default)) = 0.0
+  #135 id=1102 name="String 2 brightness" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-100 %" / "+0 %" / "+100 %"
+     text_to_value(text(default)) = 0.0
+  #136 id=1103 name="String 2 stiffness" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-100 %" / "+0 %" / "+100 %"
+     text_to_value(text(default)) = 0.0
   #137 id=1200 name="String 3 step" module="String 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "-24 st" / "+0 st" / "+24 st"
      text_to_value(text(default)) = 0.0
   #138 id=1210 name="String 3 fine" module="String 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100 ct" / "+0 ct" / "+100 ct"
      text_to_value(text(default)) = 0.0
-  #139 id=1201 name="String 3 damping" module="String 1" min=0.2 max=30.0 default=4.0 flags=0x20 value=4.0
-     text min/default/max: "0.20 s" / "4.00 s" / "30.00 s"
-     text_to_value(text(default)) = 4.0
-  #140 id=1202 name="String 3 brightness" module="String 1" min=0.0 max=1.0 default=0.6 flags=0x20 value=0.6
-     text min/default/max: "0 %" / "60 %" / "100 %"
-     text_to_value(text(default)) = 0.6
-  #141 id=1203 name="String 3 stiffness" module="String 1" min=0.0 max=1.0 default=0.4 flags=0x20 value=0.4
-     text min/default/max: "0.000 x1e-3" / "0.500 x1e-3" / "20.000 x1e-3"
-     text_to_value(text(default)) = 0.4
+  #139 id=1201 name="String 3 damping" module="String 1" min=-30.0 max=30.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.00 s" / "+0.00 s" / "+30.00 s"
+     text_to_value(text(default)) = 0.0
+  #140 id=1202 name="String 3 brightness" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-100 %" / "+0 %" / "+100 %"
+     text_to_value(text(default)) = 0.0
+  #141 id=1203 name="String 3 stiffness" module="String 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-100 %" / "+0 %" / "+100 %"
+     text_to_value(text(default)) = 0.0
   #142 id=1 name="Quality" module="Global" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Eco" / "Eco" / "High"
      text_to_value(text(default)) = 0.0
@@ -600,10 +600,10 @@ state_default 2128 bytes
     223a312e302c2231303634223a362e302c2231303635223a312e302c22313036
     36223a342e3337352c2231303637223a302e302c2231303638223a382e37352c
     2231303639223a302e302c2231303730223a332e352c2231303731223a302e30
-    2c2231313030223a302e302c2231313031223a342e302c2231313032223a302e
-    362c2231313033223a302e342c2231313130223a302e302c2231323030223a30
-    2e302c2231323031223a342e302c2231323032223a302e362c2231323033223a
-    302e342c2231323130223a302e302c2232303030223a302e302c223230303122
+    2c2231313030223a302e302c2231313031223a302e302c2231313032223a302e
+    302c2231313033223a302e302c2231313130223a302e302c2231323030223a30
+    2e302c2231323031223a302e302c2231323032223a302e302c2231323033223a
+    302e302c2231323130223a302e302c2232303030223a302e302c223230303122
     3a322e302c2232303033223a362e302c2232303034223a302e352c2232303035
     223a312e302c2232303036223a302e35352c2232303037223a302e302c223230
     3038223a312e302c2232313030223a372e302c2232313031223a312e302c2232
@@ -668,10 +668,10 @@ state_after_first_min_last_max 2130 bytes
     3633223a312e302c2231303634223a362e302c2231303635223a312e302c2231
     303636223a342e3337352c2231303637223a302e302c2231303638223a382e37
     352c2231303639223a302e302c2231303730223a332e352c2231303731223a30
-    2e302c2231313030223a302e302c2231313031223a342e302c2231313032223a
-    302e362c2231313033223a302e342c2231313130223a302e302c223132303022
-    3a302e302c2231323031223a342e302c2231323032223a302e362c2231323033
-    223a302e342c2231323130223a302e302c2232303030223a302e302c22323030
+    2e302c2231313030223a302e302c2231313031223a302e302c2231313032223a
+    302e302c2231313033223a302e302c2231313130223a302e302c223132303022
+    3a302e302c2231323031223a302e302c2231323032223a302e302c2231323033
+    223a302e302c2231323130223a302e302c2232303030223a302e302c22323030
     31223a322e302c2232303033223a362e302c2232303034223a302e352c223230
     3035223a312e302c2232303036223a302e35352c2232303037223a302e302c22
     32303038223a312e302c2232313030223a372e302c2232313031223a312e302c

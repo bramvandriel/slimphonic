@@ -1902,3 +1902,23 @@ fn a_bow_still_swelling_in_is_not_the_quietest_to_steal() {
     );
     assert!(inst.held_pitch_ratio(62).is_some());
 }
+
+/// The main Damping knob sets every unison string's decay: Tango's strings
+/// 2 and 3 follow it (their rows are offsets), so the note's T60 rises
+/// with it all the way (it used to stop at the unison strings' own 6 s).
+#[test]
+fn the_main_damping_knob_drives_the_unison_strings() {
+    use physmod_core::analysis::{band_envelope_db, fit_t60};
+    let f0 = 440.0 * 2f64.powf((52.0 - 69.0) / 12.0);
+    let t60 = |damping: f64| {
+        let mut inst = preset_instrument("Tango 12-string", &[("Damping", damping)], 256);
+        inst.set_budget_ns_at_48k(1e9);
+        let events = [(0.0, Ev::On(52, 100))];
+        let (l, r) = render_events(&mut inst, &events, 6.0, 256);
+        let x = mono(&l, &r);
+        fit_t60(&band_envelope_db(&x, FS, f0, 0.1, 0.05), 0.4, 5.0)
+    };
+    let (short, mid, long) = (t60(1.0), t60(6.0), t60(20.0));
+    println!("Tango T60 at Damping 1 / 6 / 20: {short:.2} / {mid:.2} / {long:.2} s");
+    assert!(short < mid && mid < long, "{short} {mid} {long}");
+}
