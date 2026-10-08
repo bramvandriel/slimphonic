@@ -623,3 +623,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   whole chord at once when one more note arrives. With a bowed Cello and
   Bow attack 400 ms: a slowly swelling soft low note is not the first one
   given up when you add notes over the budget.
+- [ ] A7, strings 2 and 3 are offsets: load each factory preset (Grand,
+  Harp, Upright, Cello, Tango, Violin) and play a few notes: every one
+  sounds as before (the render compare says bit-identical). Then on the
+  Tango, turn the main Damping knob 1, 6, 20: the whole note, all three
+  unison strings, gets shorter and longer. String 2 and 3 rows show
+  +/- readouts with 0 at the centre (Damping in s, Brightness and
+  Stiffness in %, Step and Fine as before).
