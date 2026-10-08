@@ -679,3 +679,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   middle: a faint extra shimmer on top of the note, ringing with it
   (about 34 dB under the fundamental at C4), nothing audible at soft
   velocities, and no change to the level. Bowed notes have none (gated).
+- [ ] C8, tension-modulation glide: play the Concert Grand loud (v127) in
+  the middle and low register: the note starts a few cents (about 4.5 at
+  C4) sharp and settles within about half a second, like a real piano's;
+  soft notes stay put. A bad sound would be a wobble or a seasick rise:
+  tell me. Old Upright Output is now -2.4 (was 9.5 before the review's
+  hammer, shelf and glide changes) to keep every loud note under the knee.

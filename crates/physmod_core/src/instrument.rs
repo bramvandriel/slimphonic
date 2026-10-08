@@ -491,6 +491,19 @@ const PHANTOM_GAIN: f64 = 0.0015;
 const PHANTOM_ENV_S: f64 = 0.01;
 const PHANTOM_DC_A: f64 = 1e-3;
 
+/// Tension modulation: a hard-struck string is stretched while it swings
+/// and sounds sharp, settling as the swing dies. Cents per unit of the
+/// voice's ringing power (`Engine::voice_ring_power`), the most it may
+/// reach, how fast it follows (s), and the smallest pitch change worth a
+/// retune.
+const GLIDE_CENTS_PER_RING: f64 = 0.115;
+const GLIDE_EXPONENT: f64 = 0.7;
+const GLIDE_MAX_CENTS: f64 = 12.0;
+const GLIDE_EASE_S: f64 = 0.02;
+const GLIDE_EVERY: usize = 4;
+const GLIDE_FLOOR_CENTS: f64 = 0.03;
+const GLIDE_RETUNE_STEP: f64 = 2.3e-6;
+
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_the_init_level`).
@@ -798,6 +811,12 @@ struct Voice {
     /// The fretless fingertip's landing and the time since note-on.
     seek: Seek,
     age: f64,
+    /// The tension-modulation glide now (cents): the energy-following
+    /// sharpness of a hard-struck string, eased.
+    glide_cents: f64,
+    /// The semitones the note plays at, the glide aside (tests).
+    base_semitones: f64,
+    glide_phase: usize,
     /// How long after its note-on the voice is spared when one must give
     /// way (`STEAL_SPARE_S`, plus a bow's attack: still speaking).
     spare_s: f64,
@@ -821,6 +840,9 @@ impl Default for Voice {
             vibrato: Vibrato::default(),
             seek: Seek::default(),
             age: 0.0,
+            glide_cents: 0.0,
+            base_semitones: 0.0,
+            glide_phase: 0,
             spare_s: STEAL_SPARE_S,
             ratio: 1.0,
             damper_pending: false,
@@ -955,6 +977,8 @@ pub struct Instrument {
     /// Phantom partials (review C7): the term's gain, the bridge force's
     /// running level and the term's running mean.
     phantom_gain: f64,
+    /// The tension-modulation glide's strength (1: as shipped).
+    glide_scale: f64,
     phantom_env_a: f64,
     phantom_env: f64,
     phantom_dc: f64,
@@ -1075,6 +1099,7 @@ impl Instrument {
             thump: Thump::new(sample_rate),
             direct_lp: 0.0,
             phantom_gain: PHANTOM_GAIN,
+            glide_scale: 1.0,
             phantom_env_a: 1.0 - (-1.0 / (PHANTOM_ENV_S * sample_rate)).exp(),
             phantom_env: 0.0,
             phantom_dc: 0.0,
@@ -2495,6 +2520,9 @@ impl Instrument {
                 Seek::default()
             },
             age: 0.0,
+            glide_cents: 0.0,
+            base_semitones: 0.0,
+            glide_phase: 0,
             spare_s: STEAL_SPARE_S
                 + if extras.kind == ExciterKind::Bow {
                     self.params.get(params::BOW_ATTACK) * 1e-3
@@ -2532,13 +2560,34 @@ impl Instrument {
         let range = params::BEND_RANGE_SEMITONES[(p.get(params::BEND_RANGE).round() as usize)
             .min(params::BEND_RANGE_SEMITONES.len() - 1)];
         let bend = self.bend * range;
+        // A string stretched by a hard strike sounds sharp and settles as
+        // its swing dies: the rise follows the ringing energy (tension
+        // modulation, Bank & Sujbert's longitudinal coupling). It moves
+        // slowly, so it is looked at every `GLIDE_EVERY` sub-blocks: each
+        // retune walks every string of the voice.
+        let swing = self.engine.voice_ring_power(v);
+        let glide_scale = self.glide_scale;
         let voice = &mut self.voices[v];
         let vibrato = voice.vibrato.step(dt, rate, depth, delay, attack);
         voice.age += dt;
+        voice.glide_phase = (voice.glide_phase + 1) % GLIDE_EVERY;
+        if voice.glide_phase == 0 {
+            let target = (glide_scale * GLIDE_CENTS_PER_RING * swing.powf(GLIDE_EXPONENT))
+                .min(GLIDE_MAX_CENTS);
+            let ease = 1.0 - (-dt * GLIDE_EVERY as f64 / GLIDE_EASE_S).exp();
+            voice.glide_cents += (target - voice.glide_cents) * ease;
+            // Spent: back to exactly in tune (a retuned string reads its
+            // loop through a fractional delay, which costs).
+            if voice.glide_cents < GLIDE_FLOOR_CENTS && target < GLIDE_FLOOR_CENTS {
+                voice.glide_cents = 0.0;
+            }
+        }
         let cents = vibrato + voice.seek.offset(voice.age);
-        let semitones = self.tuning - voice.tuning_on + bend + cents / 100.0;
+        voice.base_semitones = self.tuning - voice.tuning_on + bend + cents / 100.0;
+        let semitones = voice.base_semitones + voice.glide_cents / 100.0;
         let ratio = 2f64.powf(semitones / 12.0);
-        if ratio != voice.ratio {
+        // 0.004 ct of change: the glide's tail is not worth a retune.
+        if (ratio / voice.ratio - 1.0).abs() > GLIDE_RETUNE_STEP {
             voice.ratio = ratio;
             self.engine.set_voice_pitch(v, ratio);
         }
@@ -3080,6 +3129,18 @@ impl Instrument {
         hair
     }
 
+    /// Test hook: the tension-modulation glide's strength, 1 as shipped.
+    #[doc(hidden)]
+    pub fn set_glide_scale(&mut self, scale: f64) {
+        self.glide_scale = scale;
+    }
+
+    /// Test hook: voice `v`'s ringing power now.
+    #[doc(hidden)]
+    pub fn ring_power_of_voice(&self, v: usize) -> f64 {
+        self.engine.voice_ring_power(v)
+    }
+
     /// Test hook: the phantom partials' gain now.
     #[doc(hidden)]
     pub fn phantom_gain_now(&self) -> f64 {
@@ -3092,12 +3153,13 @@ impl Instrument {
         self.phantom_gain = gain;
     }
 
-    /// The pitch ratio the sounding note on `key` plays at (tests).
+    /// The pitch ratio the sounding note on `key` plays at, the tension
+    /// glide aside (tests).
     #[doc(hidden)]
     pub fn held_pitch_ratio(&self, key: u8) -> Option<f64> {
         (0..MAX_VOICES)
             .find(|&v| self.voices[v].key == Some(key) && self.engine.voice_active(v))
-            .map(|v| self.voices[v].ratio)
+            .map(|v| 2f64.powf(self.voices[v].base_semitones / 12.0))
     }
 
     /// The Mechanics layer's gain for `kind` on this tier

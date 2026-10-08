@@ -45,6 +45,11 @@ pub const FDTD_POINT_NS: f64 = 1.3;
 /// One waveguide polarisation (lines, loss, dispersion and tuning filters,
 /// its junctions and port), per sample, before its loop's length ...
 pub const WAVEGUIDE_STRING_NS: f64 = 54.0;
+/// A retuned string (the tension glide, vibrato, a bend) reads its loop
+/// through a fractional delay: measured +8.3 ns per polarisation on 16
+/// held Grand notes (+16 % at 5.5 us a sample, balanced profile) while the
+/// glide lasts, a note's first second or two; priced at half.
+pub const GLIDE_NS: f64 = 4.0;
 /// ... plus this per sample of its loop (fs / f0).
 pub const LOOP_NS_PER_SAMPLE: f64 = 0.007;
 /// The second polarisation, per excited string: one more waveguide.
@@ -164,7 +169,8 @@ pub struct VoiceShape {
 /// What one voice costs per host sample.
 pub fn voice_ns(v: &VoiceShape) -> f64 {
     let strings = v.strings as f64;
-    let polarisation = WAVEGUIDE_STRING_NS + LOOP_NS_PER_SAMPLE * v.loop_samples.max(0.0);
+    let polarisation =
+        WAVEGUIDE_STRING_NS + GLIDE_NS + LOOP_NS_PER_SAMPLE * v.loop_samples.max(0.0);
     let string_cost = if v.fdtd_points > 0 {
         v.fdtd_points as f64 * FDTD_POINT_NS
     } else {

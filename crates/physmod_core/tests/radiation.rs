@@ -28,6 +28,8 @@ fn instrument(patch: &Patch) -> Instrument {
     // (`tests/phantom.rs`) fill weak partials of the output the string's
     // own force doesn't have.
     inst.set_phantom_gain(0.0);
+    // Nor does the string's own force carry the tension glide.
+    inst.set_glide_scale(0.0);
     inst
 }
 
