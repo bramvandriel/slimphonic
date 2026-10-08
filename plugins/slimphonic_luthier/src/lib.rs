@@ -966,7 +966,7 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap_test_host::TestPlugin;
+    use clap_test_host::{TestPlugin, TimedEvent};
 
     #[test]
     fn process_runs_safely_while_state_is_loaded_and_read() {
@@ -1081,6 +1081,98 @@ mod tests {
         }
         plugin.process(None, &mut l, &mut r, &[]);
         assert!(l.iter().all(|v| v.is_finite()));
+    }
+
+    const FRAMES: usize = 256;
+
+    /// A note at frame 100 is silent before it and sounds from there on.
+    #[test]
+    fn a_note_starts_on_its_own_frame() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        plugin.process_timed(None, &mut l, &mut r, &[TimedEvent::On(100, 60, 1.0)]);
+        assert!(
+            l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0),
+            "silent before frame 100"
+        );
+        assert!(
+            l[100..].iter().any(|s| s.abs() > 1e-6),
+            "sounds from frame 100"
+        );
+    }
+
+    /// A release and a param change mid-block render exactly as if the
+    /// block had been split at their frames: the same audio, bit for bit.
+    #[test]
+    fn mid_block_events_match_a_block_split_at_their_frames() {
+        let setup = [TimedEvent::On(0, 57, 0.8)];
+        let off = TimedEvent::Off(0, 57);
+        let level = TimedEvent::Param(0, params::OUTPUT, -9.0);
+        let at = |event: TimedEvent, frame: u32| match event {
+            TimedEvent::On(_, k, v) => TimedEvent::On(frame, k, v),
+            TimedEvent::Off(_, k) => TimedEvent::Off(frame, k),
+            TimedEvent::Param(_, id, v) => TimedEvent::Param(frame, id, v),
+        };
+        let run = |split: bool| {
+            let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+            let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+            // Several blocks of the note, then the two events.
+            plugin.process_timed(None, &mut l, &mut r, &setup);
+            for _ in 0..8 {
+                plugin.process_timed(None, &mut l, &mut r, &[]);
+            }
+            let mut out = Vec::new();
+            if split {
+                for (from, to, event) in [
+                    (0, 70, None),
+                    (70, 190, Some(at(off, 0))),
+                    (190, FRAMES, Some(at(level, 0))),
+                ] {
+                    let events: Vec<TimedEvent> = event.into_iter().collect();
+                    plugin.process_timed(None, &mut l[from..to], &mut r[from..to], &events);
+                }
+            } else {
+                plugin.process_timed(None, &mut l, &mut r, &[at(off, 70), at(level, 190)]);
+            }
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+            out
+        };
+        let whole = run(false);
+        assert!(whole.iter().any(|s| s.abs() > 1e-6));
+        assert_eq!(whole, run(true));
+    }
+
+    /// After a reset (the host's Stop) a note sounds exactly as on a fresh
+    /// instance: no leftover voices, bend, wheel or Mechanics noise state.
+    #[test]
+    fn reset_returns_to_the_start_up_state() {
+        let play = |plugin: &TestPlugin| {
+            let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+            let mut out = Vec::new();
+            plugin.process_timed(None, &mut l, &mut r, &[TimedEvent::On(0, 60, 0.9)]);
+            out.extend_from_slice(&l);
+            for _ in 0..40 {
+                plugin.process_timed(None, &mut l, &mut r, &[]);
+                out.extend_from_slice(&l);
+                out.extend_from_slice(&r);
+            }
+            out
+        };
+        let fresh = play(&TestPlugin::new(&clap_entry, PLUGIN_ID));
+        let used = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        let busy = [
+            TimedEvent::On(0, 40, 0.7),
+            TimedEvent::On(5, 52, 1.0),
+            TimedEvent::On(9, 67, 0.4),
+        ];
+        used.process_timed(None, &mut l, &mut r, &busy);
+        for _ in 0..30 {
+            used.process_timed(None, &mut l, &mut r, &[]);
+        }
+        used.reset();
+        assert_eq!(play(&used), fresh);
     }
 
     #[test]
