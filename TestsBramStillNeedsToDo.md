@@ -614,3 +614,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] B1, Concert Grand and Old Upright, a few velocities, and a bowed
   Cello held a long time: no damper tick while holding, no click when a
   released note dies away.
+- [ ] A1, a key struck again: play a MIDI clip with a note on C3 and press
+  C3 on the live keyboard while it sounds. Releasing either one should not
+  cut the later note short: it rings until both offs have come (the second
+  off releases it).
+- [ ] A2, A3, power saver on, Concert Grand: play fast chords of 5 to 8
+  notes. Notes drop out gradually (the quality ladder first), never the
+  whole chord at once when one more note arrives. With a bowed Cello and
+  Bow attack 400 ms: a slowly swelling soft low note is not the first one
+  given up when you add notes over the budget.

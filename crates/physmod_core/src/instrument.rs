@@ -748,6 +748,9 @@ struct Voice {
     /// The fretless fingertip's landing and the time since note-on.
     seek: Seek,
     age: f64,
+    /// How long after its note-on the voice is spared when one must give
+    /// way (`STEAL_SPARE_S`, plus a bow's attack: still speaking).
+    spare_s: f64,
     /// The pitch ratio last handed to the engine.
     ratio: f64,
     /// Released while sustained: its damper drops when the sustain ends.
@@ -768,6 +771,7 @@ impl Default for Voice {
             vibrato: Vibrato::default(),
             seek: Seek::default(),
             age: 0.0,
+            spare_s: STEAL_SPARE_S,
             ratio: 1.0,
             damper_pending: false,
         }
@@ -2010,7 +2014,7 @@ impl Instrument {
     }
 
     /// The voice to give up for a new note: a note still starting
-    /// (`STEAL_SPARE_S`) only if nothing else sounds, then released ones
+    /// (`Voice::spare_s`: `STEAL_SPARE_S`, and a bow's attack) only if nothing else sounds, then released ones
     /// before held ones; among those the quietest now, the oldest on a tie
     /// (Bram's play test: the oldest went first, so a held chord's notes
     /// went before a pedalled tail struck later, and a pedalled bass note
@@ -2025,7 +2029,7 @@ impl Instrument {
         self.live_voices().filter(|&v| pick(v)).min_by(|&a, &b| {
             let key = |v: usize| {
                 (
-                    self.voices[v].age < STEAL_SPARE_S,
+                    self.voices[v].age < self.voices[v].spare_s,
                     !self.engine.voice_released(v),
                 )
             };
@@ -2389,6 +2393,12 @@ impl Instrument {
                 Seek::default()
             },
             age: 0.0,
+            spare_s: STEAL_SPARE_S
+                + if extras.kind == ExciterKind::Bow {
+                    self.params.get(params::BOW_ATTACK) * 1e-3
+                } else {
+                    0.0
+                },
             ratio: 1.0,
         };
         self.bowing |= extras.kind == ExciterKind::Bow;

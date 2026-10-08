@@ -1869,3 +1869,36 @@ fn a_new_note_on_a_slow_clock_does_not_empty_the_chord() {
         assert!(live >= 3, "tier {q}: only {live} of 4 notes left");
     }
 }
+
+/// A bowed note still swelling in (Bow attack 400 ms) is quiet because it
+/// has only just started, not because it is the one to give up: a new note
+/// over the budget takes the loud one that has been ringing.
+#[test]
+fn a_bow_still_swelling_in_is_not_the_quietest_to_steal() {
+    let mut inst = physmod_core::instrument::Instrument::new();
+    inst.set_param_now(physmod_core::params::EXCITER, 3.0);
+    inst.set_param_now(physmod_core::params::BOW_ATTACK, 400.0);
+    inst.activate(FS, 256);
+    inst.set_governor_manual();
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    inst.note_on(60, 0.9, 0);
+    for _ in 0..130 {
+        inst.process(&mut l, &mut r);
+    }
+    inst.note_on(36, 0.25, 0);
+    for _ in 0..60 {
+        inst.process(&mut l, &mut r);
+    }
+    // Room for the two notes sounding, not a third.
+    let used = inst.readouts().budget_used_ns;
+    inst.set_budget_ns_at_48k(used * 1.1);
+    inst.note_on(62, 0.7, 0);
+    for _ in 0..8 {
+        inst.process(&mut l, &mut r);
+    }
+    assert!(
+        inst.held_pitch_ratio(36).is_some(),
+        "the swelling C2 was stolen"
+    );
+    assert!(inst.held_pitch_ratio(62).is_some());
+}
