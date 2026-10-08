@@ -278,15 +278,15 @@ fn phrase(inst: &mut Instrument) -> Vec<f32> {
 
 /// Test 30 on the instrument's engine (plan 23: the waveguide): the Init
 /// pick at A4 v100, on the default node with both polarisations, rings
-/// with a T60 of at least 2.5 s and in tune within 3 cents (on the
+/// with a T60 of at least 1.9 s (2.14 measured: the pitch law's 0.76 at A4) and in tune within 3 cents (on the
 /// bridge's radiating velocity, before body and mic). Pinned on the
 /// other templates too, at what their nodes give (plan 5: a violin's
 /// bridge is far more mobile, and is allowed 8 cents): Upright T60 >=
-/// 1.5 s (1.69 measured), Violin >= 1.0 s (1.12).
+/// 1.15 s, Violin >= 0.8 s.
 #[test]
 fn test_30_init_note_sustains_and_is_in_tune() {
     use physmod_core::analysis::{band_envelope_db, fit_t60, peak_frequency};
-    for (shape, min_t60, max_cents) in [(1.0, 2.5, 3.0), (0.0, 1.5, 3.0), (2.0, 1.0, 8.0)] {
+    for (shape, min_t60, max_cents) in [(1.0, 1.9, 3.0), (0.0, 1.15, 3.0), (2.0, 0.8, 8.0)] {
         let mut inst = Instrument::new();
         inst.set_param_now(params::SHAPE, shape);
         let (spec, _) = inst.note_spec(69, V100);

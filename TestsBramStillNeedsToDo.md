@@ -641,3 +641,8 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   any harshness on the pick (Init, Tango). High keys (A4 and up) get the
   most lift (the partials come within ~0 dB of the fundamental there):
   tell me if the top octave is too bright, the shelf can then follow the key.
+- [ ] C4, T60 follows the pitch ((220 Hz / f0)^0.4): on each preset the
+  A3 region sounds as before; the bass rings longer (C2 about 1.6x), the
+  treble dies sooner (C6 about 0.5x, C7 0.4x). Listen to the Harp and Grand
+  up high (G6 on the Harp still rings 3.3 s; the Harp preset's Sustain and
+  treble are a separate unit, C6) and to the low Upright and Cello.

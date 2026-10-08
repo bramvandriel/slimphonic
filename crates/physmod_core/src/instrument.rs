@@ -465,6 +465,18 @@ const DAMPER_SOFT_MASS_KG: f64 = 0.002;
 const DAMPER_MAX_MASS_KG: f64 = 0.010;
 const DAMPER_LANDING_SPEED: f64 = 0.02;
 const DAMPER_RELEASE_SPAN: f64 = 20.0;
+/// Strings decay faster the higher they sit: T60 follows (220 Hz / f0)^0.4
+/// (the review's (440/f0)^0.4 about the A3 the presets are voiced at, so
+/// the Damping knob is the A3's T60 and no preset moves there): a C2 rings
+/// 1.6 times, a C6 0.5 times, a C7 0.4 times as long. Key follow only
+/// deviates from the law.
+const T60_PITCH_EXPONENT: f64 = 0.4;
+const T60_PITCH_REF_HZ: f64 = 220.0;
+
+fn pitch_t60(key: u8) -> f64 {
+    (T60_PITCH_REF_HZ / units::midi_to_hz(f64::from(key))).powf(T60_PITCH_EXPONENT)
+}
+
 /// Body output per unit of the body bank's velocity sum; with it the
 /// body reads at unit level. Calibrated on the Init patch at A3, v100
 /// (tests/instrument.rs, `init_patch_sits_at_the_init_level`).
@@ -1555,7 +1567,7 @@ impl Instrument {
         // The note's own leans on Damping and Brightness: Key/Vel, a wound
         // string, Age's dead strings. Held notes keep them (`NoteExtras`).
         let (_, wound_t60) = self.winding(key);
-        let damping_factor = factor(kv::DAMPING) * wound_t60 * self.age_t60();
+        let damping_factor = factor(kv::DAMPING) * wound_t60 * self.age_t60() * pitch_t60(key);
         let brightness_factor = factor(kv::BRIGHTNESS) * self.age_brightness();
         let string = StringParams {
             f0,
