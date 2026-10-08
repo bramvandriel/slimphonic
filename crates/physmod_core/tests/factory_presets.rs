@@ -57,13 +57,16 @@ const PRESETS: &[Preset] = &[
             ("Bridge mobility", 0.35),
             ("Damping", 25.0),
             ("Brightness", 0.95),
-            ("Output", 4.0),
+            // The real strike speed (v100 1.5 m/s) brightens the treble
+            // head: C6 at v127 read 5.3 kHz; the strings give back 0.65.
+            ("Brightness key", -1.0),
+            ("Output", 0.6),
             ("Key follow", 0.6),
             // Every v127 note under the -6 dBFS knee: at 0.6, once the
             // treble's head was held light (round 4), G5 peaked about -5 dBFS
             // (the bentside mic, the lid's lift, its strings, board and
             // directs in phase); at 0.7 the bass's G#2-B2 -5.0.
-            ("Dynamics", 0.45),
+            ("Dynamics", 0.7),
             ("Mics", 1.0),
             ("Mic 1 angle", -50.0),
             ("Mic 2 angle", 50.0),
@@ -104,7 +107,7 @@ const PRESETS: &[Preset] = &[
             ("Bridge mobility", 0.35),
             ("Damping", 11.0),
             ("Brightness", 0.45),
-            ("Output", 8.2),
+            ("Output", 0.2),
             // Every v127 note under the -6 dBFS knee: at 0.6 the tenor's
             // D#3 peaked -4.9 dBFS.
             ("Dynamics", 0.5),

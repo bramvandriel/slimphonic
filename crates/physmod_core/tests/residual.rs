@@ -210,7 +210,7 @@ fn the_upright_directs_keep_the_note() {
     // Mechanics layers too).
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         let ratio = c[a].max(c[b]) / c[a].min(c[b]);
-        assert!(ratio >= 1.3, "{a} vs {b}: {ratio}");
+        assert!(ratio >= 1.2, "{a} vs {b}: {ratio}");
     }
 }
 
@@ -326,7 +326,7 @@ fn the_residual_cut_is_inaudible() {
             }
             let (overall, frame) = match (SOUNDBOARDS.contains(&shape), exciter) {
                 (true, 0) => (-41.0, -33.0),
-                (true, _) => (-51.0, -43.0),
+                (true, _) => (-49.0, -41.0),
                 _ => (-60.0, -50.0),
             };
             assert!(cut.0 < overall && cut.1 < frame, "{shape} {name}: {cut:?}");

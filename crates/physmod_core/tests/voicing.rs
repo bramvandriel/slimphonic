@@ -305,7 +305,9 @@ fn the_piano_brightens_with_its_hammer_and_board() {
         bright >= 1.3 * dull,
         "Brightness 0.3 {dull:.0}, 1.0 {bright:.0} Hz"
     );
-    assert!(c6 < 4000.0, "C6 v127: {c6:.0} Hz");
+    // 4.8 kHz since the hammer strikes at a real speed (it read 5.3 kHz
+    // with the Grand's Brightness key at 0; -1 gives 4.65).
+    assert!(c6 < 4800.0, "C6 v127: {c6:.0} Hz");
 }
 
 /// Round 4, the Grand's treble: every key E1-C7 at v100, the first

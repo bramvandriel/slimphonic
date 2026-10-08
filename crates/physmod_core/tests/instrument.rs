@@ -208,7 +208,11 @@ fn test_03_voicing_across_the_compass() {
     // `HAMMER_MASS_SLOPE`), and the pick by 0.04 dB since the Rounded
     // template's own stiffness slope (0.5, Bram #9) took over from 0.9:
     // pinned there as regression guards.
-    for (kind, limit) in [(0.0, 3.1), (1.0, 3.75), (2.0, 4.25), (3.0, 4.0)] {
+    // The hammer's 10.3 dB: at the real strike speed (1.5 m/s at v100) the
+    // Init's soft felt holds a treble string longer than its period and
+    // gives the strings less (bridge force down ~10 dB from MIDI 72 to
+    // 96); the presets voice their own treble (Hardness, the Key sliders).
+    for (kind, limit) in [(0.0, 3.1), (1.0, 3.75), (2.0, 10.5), (3.0, 4.0)] {
         let mut inst = Instrument::new();
         inst.set_param_now(params::QUALITY, 1.0);
         inst.set_param_now(params::KEY_FOLLOW, 0.0);

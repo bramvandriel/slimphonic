@@ -27,9 +27,12 @@ pub const HAMMER_MASS_A4_KG: f64 = 0.006;
 /// head; the Key follow macro is the knob for it.
 pub const HAMMER_MASS_SLOPE: f64 = -0.1;
 pub const HAMMER_HARDNESS_SLOPE: f64 = 1.0;
-/// The instrument's strike speed at v100 (m/s): sized so a hammered note
-/// sits near a plucked one's level rather than 12 dB above it.
-pub const HAMMER_SPEED_V100: f64 = 0.35;
+/// The instrument's strike speed at v100 (m/s): a real piano hammer's
+/// (its mezzo-forte is 1-2 m/s), whose short contact time keeps the upper
+/// partials. The level a hammered note then has over a plucked one is taken
+/// back as the hammer rows of `instrument::OUTPUT_TRIM_DB`, a gain outside
+/// the bridge solve (-17.1 dB on Eco, -13.8 on High).
+pub const HAMMER_SPEED_V100: f64 = 1.5;
 /// The bow's speed across the keys, (f0 / 440)^0.45 (test 3): the
 /// string impedance's f0^-0.3 in the bridge force, plus the node's
 /// low modes loading the bass notes.

@@ -653,17 +653,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   decay. Each extra unison string now differs a little (0.3 ct, 5 % stiffness,
   10 % strength, the same every time for a key). The Old Upright has less
   age (0.3), so it is a little less dead and shorter than before.
-
-## Tabs widget (2026-10-08)
-
-- Browser pane: Samples/Insts/Effects/Clips read as tabs (rounded top corners, open
-  at the bottom); the active one opens into the filter box, the others sit on one
-  unbroken baseline; right-click Samples still offers "Manage sample libraries...".
-- An effect editor's Native/Generic strip, and an instrument editor's: same look,
-  switching works, a plugin without a native GUI shows one active "Generic" tab.
-- Hover on an inactive tab gives a faint fill, nothing on the active one.
-- The baseline continues under the controls to the right (DAW toggle, sidechain
-  picker, preset load, undo) without a break.
-- [ ] Recorder take view: Waveform / Spectrogram are now a tab strip over the
-  plot, the baseline running on under "Snap to zero crossing"; switching
-  views still keeps the zoom and selection.
+- [ ] C2, a real hammer (1.5 m/s at v100, was 0.35): play the Concert Grand
+  and Old Upright across the keys and velocities: a clearly brighter, more
+  alive attack, soft notes much softer (Grand Dynamics now 0.7: v40 to v127
+  spans about 15 LU at C4, was 10). The Grand is about 4 LU and the Upright
+  about 2.5 LU quieter than before at v100 so that v127 stays under the knee;
+  turn the Output up if you want it back (the loudest v127 notes then clip
+  softly). Init patch with the Hammer: as loud as before, noticeably
+  brighter and closer to the Pick. Check the treble of the Grand (C6 and up)
+  for metallic edge.

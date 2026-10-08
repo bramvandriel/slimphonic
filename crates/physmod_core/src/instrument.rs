@@ -140,10 +140,10 @@ const OUTPUT_TRIM_DB: [[f64; 4]; 2] = [
     [
         -2.0,
         -2.0 + 5.0,
-        -2.0 + 1.4 - 0.4 - 0.8 + 0.4 + 0.3,
+        -2.0 + 1.4 - 0.4 - 0.8 + 0.4 + 0.3 - 17.1,
         -2.0 + 3.9 - 3.6,
     ],
-    [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3 + 0.4, -1.2 - 0.4],
+    [-2.3, -3.3 - 2.4, -1.1 - 1.7 - 0.3 + 0.4 - 13.8, -1.2 - 0.4],
 ];
 /// High's further trim (dB) per Shape (Upright, Rounded, Violin, Grand),
 /// so the Init A3 at v100 is as loud on both tiers on every Shape, not
@@ -337,7 +337,8 @@ const KNOCK_TREBLE_SLOPE: f64 = 0.4;
 /// paths (it read 2.0 LU over the pick at 0.5, the test's limit). Eco's
 /// bow 2.1 dB more since its window's top came down under 314 Hz
 /// (`playability`, Bram's play test #5): the Init A3 bows 30 % lighter.
-const MECHANICS_TRIM_DB: [[f64; 4]; 2] = [[0.0, 6.0, 14.6, -4.3], [0.0, 14.4, 17.2, 9.4]];
+const MECHANICS_TRIM_DB: [[f64; 4]; 2] =
+    [[0.0, 6.0, 14.6 + 3.1, -4.3], [0.0, 14.4, 17.2 - 1.5, 9.4]];
 /// The bow hair's Mechanics trim follows the bow, not the tier (the split
 /// bow): the table bow presses several times harder, so its row is Eco's
 /// and the elasto-plastic bow's High's. With the tier's, a table-bowed
