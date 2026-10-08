@@ -567,6 +567,68 @@ impl SlimphonicApp {
             self.cancel_pending_undo();
         }
     }
+
+    /// Drops every Automation track's targets on `owner`, a plugin that is
+    /// gone (a removed effect, a replaced instrument), as a deleted track's
+    /// are: free and linked tracks alike, their clips kept. Says how many
+    /// went in the status bar; returns that count.
+    pub(crate) fn plugin_removed(&mut self, owner: crate::parameters::ParameterOwner) -> usize {
+        let mut dropped = 0;
+        for track in self
+            .tracks
+            .iter_mut()
+            .filter(|t| t.kind == TrackKind::Automation)
+        {
+            let before = track.automation_targets.len();
+            track
+                .automation_targets
+                .retain(|&crate::parameters::ParameterId::PluginParam(o, _)| o != owner);
+            dropped += before - track.automation_targets.len();
+        }
+        if dropped > 0 {
+            self.status_message = Some(if dropped == 1 {
+                "An automation target on the removed plugin was disconnected.".to_string()
+            } else {
+                format!("{dropped} automation targets on the removed plugin were disconnected.")
+            });
+        }
+        dropped
+    }
+
+    /// After track `idx`'s instrument was replaced ("Change Instrument"),
+    /// maybe with its kind: automation targets on the old instrument go
+    /// (`plugin_removed`), and when the new kind holds no automation
+    /// tracks (a Recording track), its Linked Automation Tracks become
+    /// free ones where they are, in its own parent (a Group) or at the top
+    /// level, keeping their other targets. Part of the caller's undo step.
+    pub(crate) fn instrument_changed(&mut self, idx: usize) {
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
+        let (id, kind, outer) = (track.id, track.kind, track.parent_id);
+        let name = track.name.clone();
+        self.plugin_removed(crate::parameters::ParameterOwner::Instrument(id));
+        if kind.accepts_child(TrackKind::Automation) {
+            return;
+        }
+        let mut freed = 0;
+        for child in self.tracks.iter_mut().filter(|t| t.parent_id == Some(id)) {
+            child.parent_id = outer;
+            child.linked_to = None;
+            freed += 1;
+        }
+        if freed > 0 {
+            self.status_message = Some(format!(
+                "'{name}' can't hold automation tracks: {} now free.",
+                if freed == 1 {
+                    "its linked automation track is".to_string()
+                } else {
+                    format!("its {freed} linked automation tracks are")
+                }
+            ));
+        }
+        self.debug_check_hierarchy();
+    }
 }
 
 #[cfg(test)]

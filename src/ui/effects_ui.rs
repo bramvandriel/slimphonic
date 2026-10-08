@@ -1640,9 +1640,10 @@ fn draw_effect_chain_ui(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
-) -> (Option<AnyPluginInfo>, bool) {
+) -> (Option<AnyPluginInfo>, bool, Option<u64>) {
     let mut result = None;
     let mut gui_destroyed = false;
+    let mut removed_slot = None;
     // Counted from the snapshot drawn below, so the "+" square always
     // matches what the row shows.
     let mut slot_count = 0usize;
@@ -1953,6 +1954,7 @@ fn draw_effect_chain_ui(
                     // Dropped here, after `edit` released every lock: the
                     // plugin's teardown never runs under the audio thread's.
                     let removed = chain.edit(|slots| (idx < slots.len()).then(|| slots.remove(idx)));
+                    removed_slot = removed.as_ref().map(|slot| slot.id);
                     drop(removed);
                     slot_count = slot_count.saturating_sub(1);
                 }
@@ -2017,7 +2019,7 @@ fn draw_effect_chain_ui(
             }
         }
     }
-    (result, gui_destroyed)
+    (result, gui_destroyed, removed_slot)
 }
 
 impl SlimphonicApp {
@@ -2129,6 +2131,7 @@ impl SlimphonicApp {
             Master,
             Track(Arc<crate::audio::TrackHandle>),
         }
+        let shown_track_id = shown_track.and_then(|i| self.tracks.get(i)).map(|c| c.id);
         let chain_owner = if shown_master {
             Some(ChainOwner::Master)
         } else {
@@ -2148,6 +2151,7 @@ impl SlimphonicApp {
             .cloned()
             .collect();
         let mut picked_effect: Option<AnyPluginInfo> = None;
+        let mut removed_effect: Option<crate::parameters::ParameterOwner> = None;
 
         // Matches the selected track row's highlight; Master gets no tint
         // (it has no name-derived color). Painted behind the header only.
@@ -2287,26 +2291,28 @@ impl SlimphonicApp {
                 // already sets it apart from the slots.
                 ui.add_space(HEADER_TO_SLOTS_GAP);
                 let mut effect_gui_destroyed = false;
+                let mut removed_slot = None;
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {
                         Some(chain) => {
-                            (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(
-                                ui,
-                                chain,
-                                &mut self.selected_effect_slot,
-                                slot_selection_accent,
-                                dragging_effect.as_ref(),
-                                pointer_pos,
-                                pointer_released,
-                                &available_effects,
-                            );
+                            (picked_effect, effect_gui_destroyed, removed_slot) =
+                                draw_effect_chain_ui(
+                                    ui,
+                                    chain,
+                                    &mut self.selected_effect_slot,
+                                    slot_selection_accent,
+                                    dragging_effect.as_ref(),
+                                    pointer_pos,
+                                    pointer_released,
+                                    &available_effects,
+                                );
                         }
                         None => {
                             ui.weak("No audio device — effects unavailable.");
                         }
                     },
                     Some(ChainOwner::Track(track)) => {
-                        (picked_effect, effect_gui_destroyed) = draw_effect_chain_ui(
+                        (picked_effect, effect_gui_destroyed, removed_slot) = draw_effect_chain_ui(
                             ui,
                             &track.effects,
                             &mut self.selected_effect_slot,
@@ -2322,7 +2328,18 @@ impl SlimphonicApp {
                 if effect_gui_destroyed {
                     self.any_gui_destroyed_at = Some(self.ui_time);
                 }
+                removed_effect = removed_slot.and_then(|slot| match &chain_owner {
+                    Some(ChainOwner::Master) => {
+                        Some(crate::parameters::ParameterOwner::MasterEffect(slot))
+                    }
+                    Some(ChainOwner::Track(_)) => shown_track_id
+                        .map(|track| crate::parameters::ParameterOwner::TrackEffect(track, slot)),
+                    None => None,
+                });
             });
+        if let Some(owner) = removed_effect {
+            self.plugin_removed(owner);
+        }
         if let Some(plugin) = picked_effect {
             match &chain_owner {
                 Some(ChainOwner::Master) => {

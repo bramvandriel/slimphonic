@@ -4,6 +4,9 @@
 //! Parameter tree of every automatable parameter in the session
 //! (`parameters::list_parameters`), and Add. Right: the track's current
 //! targets and Remove. Double-clicking a parameter in the tree adds it.
+//! A Linked Automation Track's dialog lists only its parent's own
+//! parameters and has no "last tweaked" (plan
+//! `20261007-GroupingUngrouping` 1.8).
 //! The dialog only reports what the user asked for
 //! (`AutomationTargetsAction`); `ui/tracks.rs` applies it to the track.
 
@@ -79,7 +82,9 @@ fn first_and_last_part(display_name: &str) -> String {
 /// Draws the dialog below `anchor` while its popup is open and returns
 /// what the user asked for this frame (at most one action). `params` is
 /// the session's full parameter list, `targets` the track's current
-/// ones, `last_touched` the last knob the user moved anywhere.
+/// ones, `last_touched` the last knob the user moved anywhere,
+/// `linked_to` the parent of a Linked Automation Track.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_automation_targets_popup(
     ui: &egui::Ui,
     popup_id: egui::Id,
@@ -88,7 +93,9 @@ pub(crate) fn draw_automation_targets_popup(
     params: &[Parameter],
     targets: &[ParameterId],
     last_touched: Option<&(ParameterId, String)>,
+    linked_to: Option<u64>,
 ) -> Option<AutomationTargetsAction> {
+    let offered = offered_params(params, linked_to);
     let mut state: DialogState = ui
         .memory(|m| m.data.get_temp(state_id(track_id)))
         .unwrap_or_default();
@@ -127,7 +134,14 @@ pub(crate) fn draw_automation_targets_popup(
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(column_h);
-                        action = draw_add_column(ui, &mut state, params, targets, last_touched);
+                        action = draw_add_column(
+                            ui,
+                            &mut state,
+                            &offered,
+                            targets,
+                            last_touched.filter(|_| linked_to.is_none()),
+                            linked_to.is_some(),
+                        );
                     },
                 );
                 ui.separator();
@@ -148,28 +162,52 @@ pub(crate) fn draw_automation_targets_popup(
     action
 }
 
+/// What the dialog's tree offers: every parameter for a free Automation
+/// track, only its parent's own for a linked one (`track_hierarchy::
+/// target_allowed`, the rule every target edit checks).
+pub(crate) fn offered_params(params: &[Parameter], linked_to: Option<u64>) -> Vec<&Parameter> {
+    params
+        .iter()
+        .filter(|p| crate::track_hierarchy::target_allowed(linked_to, p.id))
+        .collect()
+}
+
 fn draw_add_column(
     ui: &mut egui::Ui,
     state: &mut DialogState,
-    params: &[Parameter],
+    params: &[&Parameter],
     targets: &[ParameterId],
     last_touched: Option<&(ParameterId, String)>,
+    linked: bool,
 ) -> Option<AutomationTargetsAction> {
     let mut action = None;
-    let last = last_touched.filter(|(id, _)| !targets.contains(id));
-    let label = match last {
-        Some((_, name)) => format!("Add last tweaked:\n{}", first_and_last_part(name)),
-        None => "Add last tweaked:\n(nothing tweaked yet)".to_string(),
-    };
-    if ui
-        .add_enabled(
-            last.is_some(),
-            egui::Button::new(label).min_size(egui::vec2(0.0, LAST_TWEAKED_BUTTON_HEIGHT)),
-        )
-        .clicked()
-    {
-        if let Some((id, _)) = last {
-            action = Some(AutomationTargetsAction::Add(*id));
+    if linked {
+        // Same height as the button it replaces, so both columns' floors
+        // still line up.
+        ui.allocate_ui_with_layout(
+            egui::vec2(COLUMN_WIDTH, LAST_TWEAKED_BUTTON_HEIGHT),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_height(LAST_TWEAKED_BUTTON_HEIGHT);
+                ui.weak("Linked automation track:\nits parent's parameters only");
+            },
+        );
+    } else {
+        let last = last_touched.filter(|(id, _)| !targets.contains(id));
+        let label = match last {
+            Some((_, name)) => format!("Add last tweaked:\n{}", first_and_last_part(name)),
+            None => "Add last tweaked:\n(nothing tweaked yet)".to_string(),
+        };
+        if ui
+            .add_enabled(
+                last.is_some(),
+                egui::Button::new(label).min_size(egui::vec2(0.0, LAST_TWEAKED_BUTTON_HEIGHT)),
+            )
+            .clicked()
+        {
+            if let Some((id, _)) = last {
+                action = Some(AutomationTargetsAction::Add(*id));
+            }
         }
     }
     ui.separator();
@@ -216,7 +254,7 @@ fn list_then_floor_button(ui: &mut egui::Ui, id_salt: &str, add_list: impl FnOnc
 fn draw_tree(
     ui: &mut egui::Ui,
     state: &mut DialogState,
-    params: &[Parameter],
+    params: &[&Parameter],
     targets: &[ParameterId],
 ) -> Option<AutomationTargetsAction> {
     let mut action = None;

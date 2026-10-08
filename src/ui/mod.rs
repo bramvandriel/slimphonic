@@ -10,7 +10,7 @@
 //! too) rather than belonging to any one of them.
 
 pub(crate) mod audio_input_ui;
-mod automation_targets_ui;
+pub(crate) mod automation_targets_ui;
 pub(crate) mod automation_ui;
 mod compressor_ui;
 mod delay_ui;

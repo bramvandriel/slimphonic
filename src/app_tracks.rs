@@ -719,6 +719,7 @@ impl SlimphonicApp {
                 track.kind = TrackKind::Bus;
                 track.name = name;
             }
+            self.instrument_changed(idx);
             return;
         }
         if kind == InstrumentKind::Sample || kind == InstrumentKind::Recording {
@@ -745,6 +746,7 @@ impl SlimphonicApp {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.name = name;
             }
+            self.instrument_changed(idx);
             return;
         }
         let (path, id) = kind.bundled_path_and_id();
@@ -763,6 +765,7 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
+        self.instrument_changed(idx);
     }
 
     /// `add_track` for a discovered CLAP instrument plugin.
@@ -819,6 +822,7 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
+        self.instrument_changed(idx);
     }
 
     /// Same as `add_track_with_clap_plugin`, for a discovered VST3
@@ -859,6 +863,7 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
+        self.instrument_changed(idx);
     }
 
     /// Removes a track. With its editor open the removal is deferred one
@@ -3431,9 +3436,9 @@ pub(crate) mod multi_track_tests {
         assert!(!app.drop_tracks(child, above(Some(ids[0]))));
         // The pointer between the parent and its child means below the
         // whole subtree, never between them.
-        let between = crate::track_hierarchy::drop_slot_at(&app.tracks, child, 0.1);
+        let between = crate::track_hierarchy::drop_slot_at(&app.tracks, &[ids[2]], child, 0.1);
         assert_eq!(between, above(None));
-        let lower_half = crate::track_hierarchy::drop_slot_at(&app.tracks, ids[1], 0.7);
+        let lower_half = crate::track_hierarchy::drop_slot_at(&app.tracks, &[ids[2]], ids[1], 0.7);
         assert_eq!(lower_half, above(None));
         assert!(app.drop_tracks(ids[2], between));
         assert_eq!(

@@ -1,36 +1,39 @@
 //! The track reorder drag's target (plan `20261007-GroupingUngrouping`
-//! 1.4): which slot the pointer is over, an insertion line between rows
-//! (indented when the slot is inside a Group) or a Group header's
-//! highlight, red when the drop would be refused, and the drop itself on
-//! release. Nothing moves while dragging: the tracks land on release, so a
-//! drop into or out of a Group shows exactly where it goes first.
+//! 1.4, 1.8): which slot the pointer is over, an insertion line between
+//! rows (indented when the slot is inside a parent) or the header of the
+//! parent the drop goes into (a Group, or the track a free Automation
+//! track would be linked to) lit up, red when the drop would be refused,
+//! and the drop itself on release. Nothing moves while dragging: the
+//! tracks land on release, so a drop into or out of a parent shows exactly
+//! where it goes first.
 
 use super::*;
 use crate::track_hierarchy::{self, DropSlot, HierarchyNode};
 
-/// How far right an insertion line inside a Group starts, so it reads as
-/// "in the group" before indentation is drawn.
+/// How far right an insertion line inside a parent starts, so it reads as
+/// "in it" before indentation is drawn.
 const INSIDE_INDENT: f32 = 16.0;
 
-/// The slot under the pointer's `y`, over the rows' `(track id, rect)`
-/// top to bottom. Above the first row is above it; below the last row is
-/// the end of the list, at the top level. The gap between two rows
-/// belongs to the row above.
+/// The slot under the pointer's `y` for a drag of `block`, over the rows'
+/// `(track id, rect)` top to bottom. Above the first row is above it;
+/// below the last row is the end of the list, at the top level. The gap
+/// between two rows belongs to the row above.
 pub(crate) fn slot_under<T: HierarchyNode>(
     nodes: &[T],
+    block: &[u64],
     rows: &[(u64, egui::Rect)],
     y: f32,
 ) -> Option<DropSlot> {
     let (first, last) = (rows.first()?, rows.last()?);
     if y < first.1.top() {
-        return Some(track_hierarchy::drop_slot_at(nodes, first.0, 0.0));
+        return Some(track_hierarchy::drop_slot_at(nodes, block, first.0, 0.0));
     }
     if y >= last.1.bottom() {
         return Some(DropSlot::END);
     }
     let (id, rect) = rows.iter().rev().find(|(_, r)| y >= r.top())?;
     let fraction = ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-    Some(track_hierarchy::drop_slot_at(nodes, *id, fraction))
+    Some(track_hierarchy::drop_slot_at(nodes, block, *id, fraction))
 }
 
 /// How a slot is drawn.
@@ -86,7 +89,8 @@ pub(super) fn draw_track_drop_indicator(
     if !x_range.contains(pos.x) {
         return;
     }
-    let Some(slot) = slot_under(tracks, rows, pos.y) else {
+    let block = crate::app_grouping::dragged_block(tracks, selection, track_id);
+    let Some(slot) = slot_under(tracks, &block, rows, pos.y) else {
         return;
     };
     let color = if crate::app_grouping::drop_refused(tracks, selection, track_id, slot) {
@@ -148,11 +152,11 @@ mod tests {
         let rows = rows(&[1, 10, 11, 2]);
         let y_in = |row: usize, f: f32| rows[row].1.top() + f * ROW_HEIGHT;
         // The Group header's middle: into it, the header lit.
-        let slot = slot_under(&nodes, &rows, y_in(1, 0.5)).unwrap();
+        let slot = slot_under(&nodes, &[], &rows, y_in(1, 0.5)).unwrap();
         assert_eq!(slot, DropSlot::Into(10));
         assert_eq!(slot_mark(&rows, slot), Some(SlotMark::Header(rows[1].1)));
         // The lower half of the member: outside, a top-level line above 2.
-        let slot = slot_under(&nodes, &rows, y_in(2, 0.8)).unwrap();
+        let slot = slot_under(&nodes, &[], &rows, y_in(2, 0.8)).unwrap();
         assert_eq!(
             slot_mark(&rows, slot),
             Some(SlotMark::Line {
@@ -161,17 +165,17 @@ mod tests {
             })
         );
         // The Group header's bottom quarter: inside, an indented line.
-        let slot = slot_under(&nodes, &rows, y_in(1, 0.9)).unwrap();
+        let slot = slot_under(&nodes, &[], &rows, y_in(1, 0.9)).unwrap();
         assert!(matches!(
             slot_mark(&rows, slot),
             Some(SlotMark::Line { inside: true, .. })
         ));
         // Below every row: the end, at the top level.
         let below = rows[3].1.bottom() + 30.0;
-        assert_eq!(slot_under(&nodes, &rows, below), Some(DropSlot::END));
+        assert_eq!(slot_under(&nodes, &[], &rows, below), Some(DropSlot::END));
         // Above every row: above the first.
         assert_eq!(
-            slot_under(&nodes, &rows, -5.0),
+            slot_under(&nodes, &[], &rows, -5.0),
             Some(DropSlot::At {
                 parent: None,
                 before: Some(1)

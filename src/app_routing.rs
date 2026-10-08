@@ -251,7 +251,23 @@ impl SlimphonicApp {
             .filter(|&bus| self.is_bus_like(bus) && self.sources_into(bus, &ids) > 0)
             .collect();
         if groups.is_empty() && fed.is_empty() {
+            // No question to ask, so the count of Linked Automation Tracks
+            // going with their parent goes to the status bar (one Ctrl+Z
+            // brings all back).
+            let linked = self.linked_going_with_parent(&ids);
             self.delete_tracks(&ids, false);
+            if linked > 0 {
+                let deleted = ids.len() - linked;
+                self.status_message = Some(format!(
+                    "Deleted {} with {}.",
+                    plural(deleted, "track", "tracks"),
+                    plural(
+                        linked,
+                        "linked automation track",
+                        "linked automation tracks"
+                    )
+                ));
+            }
             return;
         }
         let sources = self
@@ -264,11 +280,7 @@ impl SlimphonicApp {
                     .any(|e| matches!(e.target, RouteTarget::Track(b) if fed.contains(&b)))
             })
             .count();
-        let linked_children = self
-            .tracks
-            .iter()
-            .filter(|t| ids.contains(&t.id) && t.linked_to.is_some())
-            .count();
+        let linked_children = self.linked_going_with_parent(&ids);
         let named = |ids: &[u64]| {
             self.tracks
                 .iter()
@@ -312,6 +324,15 @@ impl SlimphonicApp {
                 members: members.len(),
             }
         });
+    }
+
+    /// How many of `ids` are Linked Automation Tracks whose parent is in
+    /// `ids` too: the ones a delete takes along with their parent.
+    fn linked_going_with_parent(&self, ids: &[u64]) -> usize {
+        self.tracks
+            .iter()
+            .filter(|t| ids.contains(&t.id) && t.linked_to.is_some_and(|p| ids.contains(&p)))
+            .count()
     }
 
     pub(crate) fn kind_of(&self, id: u64) -> Option<TrackKind> {

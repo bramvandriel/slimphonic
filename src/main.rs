@@ -727,7 +727,10 @@ struct Track {
     parent_id: Option<u64>,
     /// Automation tracks only: `Some(parent)` for a Linked Automation
     /// Track, permanently attached to its parent and automating only its
-    /// parameters.
+    /// parameters (`track_hierarchy::link_allows`).
+    // TODO(grouping step 2): a linked track's height follows its parent's
+    // and is never set on its own (plan 1.8 last bullet, 2.5 last
+    // bullet); there is no height state yet.
     linked_to: Option<u64>,
     name: String,
     /// The user's "Change color" pick; `None` = derived from the name
@@ -817,6 +820,21 @@ impl Track {
     pub(crate) fn shows_input_knobs(&self) -> bool {
         self.kind == TrackKind::Instrument
             || (self.kind == TrackKind::Recording && self.audio_input.is_some())
+    }
+
+    /// Adds `target` to an Automation track's targets unless it is there
+    /// already or the track may not have it (a Linked Automation Track
+    /// automates only its parent's parameters, `track_hierarchy::
+    /// target_allowed`). Every target edit goes through this. Returns
+    /// whether it was added.
+    pub(crate) fn add_automation_target(&mut self, target: parameters::ParameterId) -> bool {
+        if self.automation_targets.contains(&target)
+            || !track_hierarchy::target_allowed(self.linked_to, target)
+        {
+            return false;
+        }
+        self.automation_targets.push(target);
+        true
     }
 
     /// Whether this track gets a real name-derived color: an Instrument

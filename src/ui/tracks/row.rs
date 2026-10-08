@@ -85,6 +85,26 @@ fn menu_targets(
     }
 }
 
+/// A Linked Automation Track's right-click menu: the selection line when
+/// it acts on several tracks, then Delete only.
+fn draw_linked_automation_menu(
+    response: &egui::Response,
+    target_count: usize,
+    on_remove: impl FnOnce(),
+) {
+    response.context_menu(|ui| {
+        if let Some((label, tooltip)) = selection_line(target_count) {
+            ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
+                .on_hover_text(tooltip);
+            ui.separator();
+        }
+        if ui.button("Delete").clicked() {
+            on_remove();
+            ui.close_menu();
+        }
+    });
+}
+
 /// The Group / Ungroup entries of `track`'s menu: the selection's when
 /// it belongs to it, else its own.
 fn group_menu_for(track: &Track, row: &RowCtx<'_>) -> crate::app_grouping::GroupMenu {
@@ -408,12 +428,11 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.automation_target_params,
             &track.automation_targets,
             row.last_touched_target,
+            track.linked_to,
         );
         match action {
             Some(crate::ui::automation_targets_ui::AutomationTargetsAction::Add(id)) => {
-                if !track.automation_targets.contains(&id) {
-                    track.automation_targets.push(id);
-                }
+                track.add_automation_target(id);
             }
             Some(crate::ui::automation_targets_ui::AutomationTargetsAction::Remove(id)) => {
                 track.automation_targets.retain(|t| *t != id);
@@ -422,23 +441,31 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();
-        let grouping = group_menu_for(track, row);
-        let group_targets = targets.clone();
-        draw_track_context_menu(
-            &name_response,
-            || selection_line(target_count).into_iter().collect(),
-            track_color_menu(track),
-            |pick| row.actions.set_track_color = Some((i, pick)),
-            || {
-                row.track_rename.start(track.id, track.name.clone());
-                *row.track_rename_group = targets;
-            },
-            || row.actions.remove_track_idx = Some(i),
-            grouping,
-            |action| row.actions.group_action = Some((action, group_targets)),
-            // No extra options for Automation yet.
-            |_ui| {},
-        );
+        if track.linked_to.is_some() {
+            // A Linked Automation Track never moves, recolors or ungroups
+            // on its own: Delete is all its menu offers (plan 1.8).
+            draw_linked_automation_menu(&name_response, target_count, || {
+                row.actions.remove_track_idx = Some(i)
+            });
+        } else {
+            let grouping = group_menu_for(track, row);
+            let group_targets = targets.clone();
+            draw_track_context_menu(
+                &name_response,
+                || selection_line(target_count).into_iter().collect(),
+                track_color_menu(track),
+                |pick| row.actions.set_track_color = Some((i, pick)),
+                || {
+                    row.track_rename.start(track.id, track.name.clone());
+                    *row.track_rename_group = targets;
+                },
+                || row.actions.remove_track_idx = Some(i),
+                grouping,
+                |action| row.actions.group_action = Some((action, group_targets)),
+                // No extra options for Automation yet.
+                |_ui| {},
+            );
+        }
         let name_response = name_response.on_hover_text(match target_names.as_slice() {
             [] => "Not connected — click to add automation targets".to_string(),
             names => format!("Automating:\n{}", names.join("\n")),
@@ -629,27 +656,38 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             || row.actions.remove_track_idx = Some(i),
             grouping,
             |action| row.actions.group_action = Some((action, group_targets)),
-            |ui| match track.kind {
-                crate::TrackKind::Instrument => {
-                    ui.separator();
-                    ui.menu_button("Change Instrument", |ui| {
-                        instrument_picker_ui(ui, row.available_plugins, true, |slot| {
-                            row.actions.change_instrument_action = Some((i, slot))
+            |ui| {
+                match track.kind {
+                    crate::TrackKind::Instrument => {
+                        ui.separator();
+                        ui.menu_button("Change Instrument", |ui| {
+                            instrument_picker_ui(ui, row.available_plugins, true, |slot| {
+                                row.actions.change_instrument_action = Some((i, slot))
+                            });
                         });
-                    });
+                    }
+                    kind if kind.is_bus_like() => {
+                        ui.separator();
+                        if ui
+                            .button("Clear incoming connections")
+                            .on_hover_text(
+                                "Unbind every other track currently routed into this bus",
+                            )
+                            .clicked()
+                        {
+                            row.actions.clear_incoming_connections_for = Some(track.id);
+                            ui.close_menu();
+                        }
+                    }
+                    _ => {}
                 }
-                kind if kind.is_bus_like() => {
+                if let Some(hover) = crate::app_grouping::add_automation_hover(track.kind) {
                     ui.separator();
-                    if ui
-                        .button("Clear incoming connections")
-                        .on_hover_text("Unbind every other track currently routed into this bus")
-                        .clicked()
-                    {
-                        row.actions.clear_incoming_connections_for = Some(track.id);
+                    if ui.button("Add Automation").on_hover_text(hover).clicked() {
+                        row.actions.add_automation_for = Some(track.id);
                         ui.close_menu();
                     }
                 }
-                _ => {}
             },
         );
         // Long-press (without dragging) to rename.

@@ -5210,6 +5210,168 @@ mod central_panel_smoke_tests {
         }
         let _ = std::fs::remove_file(path);
     }
+
+    /// A real drag of a free Automation track onto an Instrument's header
+    /// links it there; one automating another track is refused: nothing
+    /// moves and the status bar says why.
+    #[test]
+    fn a_free_automation_track_dragged_onto_an_instrument_links_or_snaps_back() {
+        let (mut app, ctx, _) = empty_instruments(2);
+        let ids = app.track_order();
+        let fits = app.add_automation_track();
+        let fits = app.tracks[fits].id;
+        let foreign = app.add_automation_track();
+        app.tracks[foreign].automation_targets = vec![parameters::ParameterId::PluginParam(
+            parameters::ParameterOwner::TrackStrip(ids[1]),
+            parameters::strip::VOLUME,
+        )];
+        let foreign = app.tracks[foreign].id;
+        app.selection = crate::Selection::None;
+        app.app_undo_stack.clear();
+        // Rows: ids[0], ids[1], fits, foreign.
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let at = |i: usize, f: f32| {
+            let row = probe.rows[i].0;
+            egui::pos2(probe.rows[i].1.center().x, row.top() + row.height() * f)
+        };
+        let order = app.track_order();
+        drag(&mut app, &ctx, at(3, 0.5), at(0, 0.5), 0.2);
+        assert_eq!(app.track_order(), order, "snapped back");
+        assert!(app.app_undo_stack.is_empty());
+        let message = app.status_message.clone().unwrap_or_default();
+        assert!(message.starts_with("Can't link"), "{message}");
+
+        drag(&mut app, &ctx, at(2, 0.5), at(0, 0.5), 0.2);
+        assert_eq!(app.track_order(), vec![ids[0], fits, ids[1], foreign]);
+        let linked = app.tracks.iter().find(|t| t.id == fits).unwrap();
+        assert_eq!(linked.parent_id, Some(ids[0]));
+        assert_eq!(linked.linked_to, Some(ids[0]));
+        assert_eq!(app.app_undo_stack.len(), 1);
+    }
+
+    /// Right-clicks `pos` and returns what the next frame paints (the menu
+    /// last, on top).
+    fn right_click_texts(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+    ) -> Vec<(String, egui::Pos2)> {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        painted_texts(app, ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+        painted_texts(app, ctx, vec![press(false)]);
+        painted_texts(app, ctx, Vec::new())
+    }
+
+    /// A primary click on the text `label` in `texts`.
+    fn click_text(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        texts: &[(String, egui::Pos2)],
+        label: &str,
+    ) {
+        let pos = texts
+            .iter()
+            .rev()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label} is painted"))
+            .1
+            + egui::vec2(4.0, 4.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        painted_texts(app, ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+        painted_texts(app, ctx, vec![press(false)]);
+        painted_texts(app, ctx, Vec::new());
+    }
+
+    /// "Add Automation" in an Instrument track's menu makes a Linked
+    /// Automation Track below it, whose own menu offers Delete only.
+    #[test]
+    fn add_automation_from_the_menu_and_a_linked_tracks_delete_only_menu() {
+        let (mut app, ctx, _) = empty_instruments(2);
+        let ids = app.track_order();
+        app.app_undo_stack.clear();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
+        click_text(&mut app, &ctx, &texts, "Add Automation");
+        assert_eq!(app.tracks.len(), 3);
+        let linked = &app.tracks[1];
+        assert_eq!(linked.kind, crate::TrackKind::Automation);
+        assert_eq!(linked.linked_to, Some(ids[0]));
+        let linked_id = linked.id;
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let texts: Vec<(String, egui::Pos2)> =
+            right_click_texts(&mut app, &ctx, name_pos(&probe, 1));
+        let has = |label: &str| texts.iter().any(|(t, _)| t == label);
+        assert!(has("Delete"), "{texts:?}");
+        for absent in ["Rename", "Change color", "Add Automation", "Group"] {
+            assert!(!has(absent), "{absent} offered on a linked track");
+        }
+        click_text(&mut app, &ctx, &texts, "Delete");
+        assert_eq!(app.track_order(), ids);
+        assert!(app.tracks.iter().all(|t| t.id != linked_id));
+    }
+
+    /// A Linked Automation Track's targets dialog lists only its parent
+    /// and has no "Add last tweaked"; a free one's lists every track.
+    #[test]
+    fn a_linked_tracks_targets_dialog_lists_only_its_parent() {
+        let (mut app, ctx, _) = empty_instruments(1);
+        let ins = app.tracks[0].id;
+        let bus = app.add_track(InstrumentKind::Bus);
+        app.tracks[bus].name = "Other bus".to_string();
+        let linked = app.add_automation_for(ins).unwrap();
+        let free = app.add_automation_track();
+        let free = app.tracks[free].id;
+        let row_of = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id);
+        let dialog_texts = |app: &mut SlimphonicApp, id: u64| {
+            app.selection = crate::Selection::single(id);
+            let probe = layout_at(app, &ctx, 1200.0);
+            let pos = name_pos(&probe, row_of(app, id).unwrap());
+            click_with(
+                app,
+                &ctx,
+                pos,
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+            );
+            let texts: Vec<String> = painted_texts(app, &ctx, Vec::new())
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect();
+            // Closed again by a click elsewhere, for the next one.
+            click_with(
+                app,
+                &ctx,
+                egui::pos2(1190.0, 690.0),
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+            );
+            texts
+        };
+        let texts = dialog_texts(&mut app, linked);
+        let has = |texts: &[String], s: &str| texts.iter().any(|t| t.contains(s));
+        assert!(has(&texts, "Automation targets:"), "the dialog is open");
+        assert!(has(&texts, "Linked automation"), "{texts:?}");
+        assert!(!has(&texts, "Add last tweaked"));
+        assert!(has(&texts, "▶ (empty)"), "its parent: {texts:?}");
+        assert!(!has(&texts, "▶ Other bus"), "no other track");
+
+        let texts = dialog_texts(&mut app, free);
+        assert!(has(&texts, "Add last tweaked"), "{texts:?}");
+        assert!(has(&texts, "▶ Other bus"));
+        assert!(has(&texts, "▶ (empty)"));
+    }
 }
 
 #[cfg(test)]

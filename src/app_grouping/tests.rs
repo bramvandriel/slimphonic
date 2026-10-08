@@ -301,7 +301,7 @@ fn dropping_into_a_group_joins_it_and_out_of_it_reroutes() {
     assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
     // Track 1 dropped below the group's last child: out, rerouted to the
     // Group's own output.
-    let slot = track_hierarchy::drop_slot_at(&app.tracks, ids[0], 0.9);
+    let slot = track_hierarchy::drop_slot_at(&app.tracks, &[ids[1]], ids[0], 0.9);
     assert!(app.drop_tracks(ids[1], slot));
     assert_eq!(parent(&app, ids[1]), None);
     assert_eq!(routes(&app, ids[1]), vec![to(ids[4], 60.0)]);
@@ -544,8 +544,9 @@ fn grouping_reaches_the_audio_thread_in_one_publish() {
 }
 
 /// The plan's acceptance checks over random sequences: group, ungroup
-/// (reroute), drop, dissolve, delete a Group (ungrouping its tracks) and
-/// undo never break the hierarchy invariants or leave a track that
+/// (reroute), drop, dissolve, delete a Group (ungrouping its tracks),
+/// Add Automation, drops that link a free Automation track and undo never
+/// break the hierarchy invariants or leave a track that
 /// reached Master silent; undo restores hierarchy, routes and selection.
 #[test]
 fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
@@ -578,6 +579,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
         false
     }
     let mut rng = Rng(0x6e0c_7a11_d00d_0003);
+    let mut linked_by_drop = 0;
     for round in 0..12 {
         let (mut app, _) = app_with(6);
         app.app_undo_stack.clear();
@@ -591,7 +593,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                 .filter(|&id| reaches_master(&app, id))
                 .collect();
             let selection = app.selection.clone();
-            match rng.below(6) {
+            match rng.below(8) {
                 0 => {
                     let sel: Vec<u64> = (0..1 + rng.below(3)).map(|_| pick(&mut rng)).collect();
                     app.group_tracks(&sel);
@@ -605,7 +607,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     app.selection = Selection::single(dragged);
                     let row = pick(&mut rng);
                     let f = rng.below(100) as f32 / 100.0;
-                    let slot = track_hierarchy::drop_slot_at(&app.tracks, row, f);
+                    let slot = drop_slot_for(&app.tracks, &app.selection, dragged, row, f);
                     app.drop_tracks(dragged, slot);
                 }
                 3 => {
@@ -620,6 +622,32 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     if !app.app_undo_stack.is_empty() {
                         app.undo();
                         continue;
+                    }
+                }
+                6 => {
+                    app.add_automation_for(pick(&mut rng));
+                }
+                7 => {
+                    // A free Automation track on some track's Volume (or
+                    // on nothing), dropped onto a random row's middle:
+                    // linked when that row is its parent-to-be.
+                    let target = pick(&mut rng);
+                    let id = {
+                        let i = app.add_automation_track();
+                        if rng.below(2) == 0 {
+                            app.tracks[i].add_automation_target(
+                                crate::parameters::ParameterId::PluginParam(
+                                    crate::parameters::ParameterOwner::TrackStrip(target),
+                                    0,
+                                ),
+                            );
+                        }
+                        app.tracks[i].id
+                    };
+                    let row = pick(&mut rng);
+                    let slot = drop_slot_for(&app.tracks, &app.selection, id, row, 0.5);
+                    if app.drop_tracks(id, slot) && track(&app, id).linked_to.is_some() {
+                        linked_by_drop += 1;
                     }
                 }
                 _ => {
@@ -653,4 +681,5 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
             }
         }
     }
+    assert!(linked_by_drop > 0, "the run links some drops");
 }

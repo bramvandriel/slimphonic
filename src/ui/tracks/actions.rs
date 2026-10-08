@@ -70,6 +70,8 @@ pub(super) struct TracksPaneActions {
     pub track_drop: Option<(u64, crate::track_hierarchy::DropSlot)>,
     /// A track menu's Group / Ungroup entry, on the menu's targets.
     pub group_action: Option<(crate::app_grouping::GroupAction, Vec<u64>)>,
+    /// "Add Automation" on this track id.
+    pub add_automation_for: Option<u64>,
     /// Exclusive solo needs every other track's state.
     pub solo_clicked_idx: Option<usize>,
 }
@@ -117,6 +119,7 @@ impl SlimphonicApp {
             refresh_sources_requested,
             track_drop,
             group_action,
+            add_automation_for,
             solo_clicked_idx,
         } = actions;
         let mut focus_viewport = None;
@@ -278,6 +281,9 @@ impl SlimphonicApp {
         }
         if let Some((action, ids)) = group_action {
             self.apply_group_action(action, &ids);
+        }
+        if let Some(parent) = add_automation_for {
+            self.add_automation_for(parent);
         }
         if let Some((idx, sample_id)) = open_sampler_for {
             self.set_sample_editor_target(idx, sample_id);

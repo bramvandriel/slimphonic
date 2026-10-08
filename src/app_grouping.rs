@@ -1,7 +1,8 @@
 //! Group Tracks on the session model (plan `20261007-GroupingUngrouping`
-//! 1.4, 1.6, 1.7): grouping the selection (Ctrl/Cmd+G), ungrouping and
+//! 1.4, 1.6, 1.7, 1.8): grouping the selection (Ctrl/Cmd+G), ungrouping and
 //! dissolving (Ctrl/Cmd+Shift+G and the track menu), and the
-//! hierarchy-aware track drop. The rules are `track_hierarchy`'s and
+//! hierarchy-aware track drop, plus Add Automation (a Linked Automation
+//! Track, or a free one in a Group). The rules are `track_hierarchy`'s and
 //! `routing_graph`'s pure functions; this applies what they work out, all
 //! of it or none of it, as one undo step whose routes reach the audio
 //! thread in one publish.
@@ -51,6 +52,19 @@ pub(crate) struct GroupMenu {
     pub(crate) has_members: bool,
     /// Some target is a Group.
     pub(crate) has_groups: bool,
+}
+
+/// The "Add Automation" menu entry's hover text for a track of `kind`,
+/// `None` for a kind that doesn't offer it (plan 1.8, 1.6 item 5): what
+/// `SlimphonicApp::add_automation_for` makes on it.
+pub(crate) fn add_automation_hover(kind: TrackKind) -> Option<&'static str> {
+    if kind == TrackKind::Group {
+        Some("A new automation track, the last track in this group")
+    } else if kind.links_children() {
+        Some("A new automation track linked to this track, for its own parameters only")
+    } else {
+        None
+    }
 }
 
 /// Every track menu's grouping entries for one frame, worked out once
@@ -112,6 +126,8 @@ impl SlimphonicApp {
             Refusal::ParentRefuses { child, parent } => {
                 let reason = if self.kind_of(child) == Some(TrackKind::Group) {
                     "a Group can't go into another track"
+                } else if self.kind_of(parent).is_some_and(TrackKind::links_children) {
+                    "only a free Automation track can be linked to it"
                 } else {
                     "only a Group takes dropped tracks"
                 };
@@ -121,6 +137,12 @@ impl SlimphonicApp {
                     self.name_of(parent)
                 )
             }
+            Refusal::ForeignTargets { track, parent } => format!(
+                "Can't link '{}' to '{}': it automates parameters that aren't '{}''s own.",
+                self.name_of(track),
+                self.name_of(parent),
+                self.name_of(parent)
+            ),
             Refusal::HasParent { track } => format!(
                 "Can't group '{}': only top-level tracks can be grouped.",
                 self.name_of(track)
@@ -196,11 +218,15 @@ impl SlimphonicApp {
     }
 
     /// Sets the parents and the order `edit` gives (routes are the
-    /// caller's). No undo step of its own.
+    /// caller's); a track landing in an Instrument, Samples or Bus track is
+    /// linked to it (`track_hierarchy::link_under`). No undo step of its
+    /// own.
     pub(crate) fn apply_hierarchy_edit(&mut self, edit: &HierarchyEdit) {
         for &(id, _, parent) in &edit.moves {
+            let linked = track_hierarchy::link_under(&self.tracks, parent);
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
                 track.parent_id = parent;
+                track.linked_to = linked;
             }
         }
         self.reorder_tracks(&edit.order);
@@ -307,6 +333,55 @@ impl SlimphonicApp {
         true
     }
 
+    /// "Add Automation" on track `parent` (plan 1.8, 1.6 item 5), as one
+    /// undo step: on an Instrument, Samples or Bus track, a Linked
+    /// Automation Track right below it and its earlier children; on a
+    /// Group, a free Automation track as the Group's last track, its route
+    /// to Master going to the Group like any track joining it. The new
+    /// track is selected. Returns its id; `None` for a kind that takes no
+    /// automation child.
+    pub(crate) fn add_automation_for(&mut self, parent: u64) -> Option<u64> {
+        let kind = self.kind_of(parent)?;
+        if !kind.accepts_child(TrackKind::Automation) {
+            return None;
+        }
+        let id = self.next_track_id;
+        // The order with the new track right after `parent`'s subtree.
+        let mut order = self.track_order();
+        let subtree = track_hierarchy::subtree(&self.tracks, parent);
+        let at = order
+            .iter()
+            .rposition(|t| subtree.contains(t))
+            .map_or(order.len(), |last| last + 1);
+        order.insert(at, id);
+        let joins_group = kind == TrackKind::Group;
+        self.as_one_undo_step(|app| {
+            let name = app.unique_instrument_name("Automation");
+            let idx = app.add_track_unpublished(name, id);
+            let track = &mut app.tracks[idx];
+            track.kind = TrackKind::Automation;
+            track.parent_id = Some(parent);
+            track.linked_to = kind.links_children().then_some(parent);
+            if joins_group {
+                let change = MembershipChange {
+                    track: id,
+                    from: None,
+                    to: Some(parent),
+                };
+                // Joining a Group can't close a loop: nothing routes into
+                // the new track.
+                if let Ok(routes) = app.routes_after(&[change], LeaveMode::Reroute) {
+                    app.set_routes(routes);
+                }
+            }
+            app.reorder_tracks(&order);
+            app.publish_track_list();
+            app.debug_check_hierarchy();
+            app.selection = Selection::single(id);
+        });
+        Some(id)
+    }
+
     /// A track menu's grouping entry on its targets `ids`.
     pub(crate) fn apply_group_action(&mut self, action: GroupAction, ids: &[u64]) {
         match action {
@@ -345,9 +420,12 @@ impl SlimphonicApp {
     /// dragged block lands there; a track that changes Group has its
     /// connection rerouted (into a Group from the top level: its route to
     /// Master; between Groups: its routes to the old one; out to the top
-    /// level: to the old Group's own output). A drop that is illegal for
-    /// any dragged track, or would make a routing loop, changes nothing
-    /// and says why. Returns whether anything moved.
+    /// level: to the old Group's own output). Free Automation tracks
+    /// dropped into an Instrument, Samples or Bus track are linked to it
+    /// for good (plan 1.8), said in the status bar. A drop that is illegal
+    /// for any dragged track (a target that isn't the new parent's own
+    /// among them), or would make a routing loop, changes nothing and says
+    /// why. Returns whether anything moved.
     pub(crate) fn drop_tracks(&mut self, dragged: u64, slot: DropSlot) -> bool {
         let block = dragged_block(&self.tracks, &self.selection, dragged);
         let edit = match track_hierarchy::plan_drop(&self.tracks, &block, slot) {
@@ -366,10 +444,34 @@ impl SlimphonicApp {
                 return false;
             }
         };
+        let linking: Vec<u64> = edit
+            .moves
+            .iter()
+            .filter(|(_, _, to)| track_hierarchy::link_under(&self.tracks, *to).is_some())
+            .map(|(id, _, _)| *id)
+            .collect();
         self.as_one_undo_step(|app| {
             app.set_routes(routes);
             app.apply_hierarchy_edit(&edit);
         });
+        if let (Some(first), Some(parent)) = (
+            linking.first(),
+            slot.parent().filter(|_| !linking.is_empty()),
+        ) {
+            self.status_message = Some(if linking.len() == 1 {
+                format!(
+                    "'{}' is now linked to '{}' and automates only its parameters.",
+                    self.name_of(*first),
+                    self.name_of(parent)
+                )
+            } else {
+                format!(
+                    "{} automation tracks are now linked to '{}' and automate only its parameters.",
+                    linking.len(),
+                    self.name_of(parent)
+                )
+            });
+        }
         true
     }
 }
@@ -386,6 +488,20 @@ pub(crate) fn dragged_block(tracks: &[Track], selection: &Selection, dragged: u6
     track_hierarchy::movable_block(tracks, &picked)
 }
 
+#[cfg(test)]
+/// The slot under the pointer for a drag of `dragged` over track `row`
+/// (`track_hierarchy::drop_slot_at` with the block it carries).
+pub(crate) fn drop_slot_for(
+    tracks: &[Track],
+    selection: &Selection,
+    dragged: u64,
+    row: u64,
+    fraction: f32,
+) -> DropSlot {
+    let block = dragged_block(tracks, selection, dragged);
+    track_hierarchy::drop_slot_at(tracks, &block, row, fraction)
+}
+
 /// Whether a drop of `dragged` at `slot` would be refused (the drop
 /// indicator then turns into a warning).
 pub(crate) fn drop_refused(
@@ -398,5 +514,7 @@ pub(crate) fn drop_refused(
     track_hierarchy::plan_drop(tracks, &block, slot).is_err()
 }
 
+#[cfg(test)]
+mod link_tests;
 #[cfg(test)]
 mod tests;

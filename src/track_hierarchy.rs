@@ -6,6 +6,7 @@
 //! Nothing here assumes a maximum depth: only `TrackKind::accepts_child`
 //! limits it.
 
+use crate::parameters::ParameterId;
 use crate::TrackKind;
 
 mod edits;
@@ -18,18 +19,39 @@ pub(crate) trait HierarchyNode {
     fn parent_id(&self) -> Option<u64>;
     /// `Some(parent)` for a Linked Automation Track.
     fn linked_to(&self) -> Option<u64>;
-    /// For every parameter this track automates, the track it belongs to
-    /// (`None` for one on no track: a Master effect).
-    fn target_tracks(&self) -> Vec<Option<u64>>;
+    /// Every parameter this track automates.
+    fn targets(&self) -> Vec<ParameterId>;
 }
 
 /// The setters `repair` needs.
 pub(crate) trait HierarchyNodeMut: HierarchyNode {
     fn set_parent_id(&mut self, parent: Option<u64>);
     fn set_linked_to(&mut self, linked: Option<u64>);
-    /// Drops every automation target not on track `owner`; returns how
-    /// many went.
-    fn retain_targets_on(&mut self, owner: u64) -> usize;
+    /// Drops every automation target a track linked to `parent` may not
+    /// have (`link_allows`); returns how many went.
+    fn retain_targets_allowed_under(&mut self, parent: u64) -> usize;
+}
+
+/// Whether a Linked Automation Track under `parent` may automate `target`
+/// (plan 1.2 invariant 3): only the parent's own parameters, its strip
+/// knobs, its instrument and its effects; nothing on another track or on
+/// Master. The one rule the targets dialog, every target edit, a drop
+/// that links and `check_invariants` all use.
+pub(crate) fn link_allows(parent: u64, target: ParameterId) -> bool {
+    let ParameterId::PluginParam(owner, _) = target;
+    owner.track_id() == Some(parent)
+}
+
+/// Whether an automation track linked to `linked_to` (`None`: a free
+/// one, which may automate anything) may automate `target`.
+pub(crate) fn target_allowed(linked_to: Option<u64>, target: ParameterId) -> bool {
+    linked_to.is_none_or(|parent| link_allows(parent, target))
+}
+
+/// The `linked_to` a track gets under `parent`: the parent itself when
+/// its kind links its children (plan 1.8), else none.
+pub(crate) fn link_under<T: HierarchyNode>(nodes: &[T], parent: Option<u64>) -> Option<u64> {
+    parent.filter(|&p| find(nodes, p).is_some_and(|n| n.node_kind().links_children()))
 }
 
 /// A broken hierarchy invariant, naming the first track found breaking it.
@@ -162,7 +184,7 @@ pub(crate) fn check_invariants<T: HierarchyNode>(nodes: &[T]) -> Result<(), Viol
         if node.linked_to() != wants_link.then_some(parent_id) {
             return Err(Violation::BadLink { track: id });
         }
-        if node.linked_to().is_some() && node.target_tracks().iter().any(|t| *t != Some(parent_id))
+        if node.linked_to().is_some() && !node.targets().iter().all(|&t| link_allows(parent_id, t))
         {
             return Err(Violation::ForeignTarget { track: id });
         }
@@ -269,7 +291,7 @@ pub(crate) fn repair<T: HierarchyNodeMut>(
             nodes[i].set_linked_to(wanted);
         }
         if let Some(parent) = wanted {
-            let dropped = nodes[i].retain_targets_on(parent);
+            let dropped = nodes[i].retain_targets_allowed_under(parent);
             if dropped > 0 {
                 report.push(format!(
                     "track '{}': {dropped} automation target(s) not on its parent were dropped",
@@ -300,11 +322,8 @@ impl HierarchyNode for crate::Track {
     fn linked_to(&self) -> Option<u64> {
         self.linked_to
     }
-    fn target_tracks(&self) -> Vec<Option<u64>> {
-        self.automation_targets
-            .iter()
-            .map(|crate::parameters::ParameterId::PluginParam(owner, _)| owner.track_id())
-            .collect()
+    fn targets(&self) -> Vec<ParameterId> {
+        self.automation_targets.clone()
     }
 }
 
@@ -315,12 +334,9 @@ impl HierarchyNodeMut for crate::Track {
     fn set_linked_to(&mut self, linked: Option<u64>) {
         self.linked_to = linked;
     }
-    fn retain_targets_on(&mut self, owner: u64) -> usize {
+    fn retain_targets_allowed_under(&mut self, parent: u64) -> usize {
         let before = self.automation_targets.len();
-        self.automation_targets
-            .retain(|crate::parameters::ParameterId::PluginParam(o, _)| {
-                o.track_id() == Some(owner)
-            });
+        self.automation_targets.retain(|&t| link_allows(parent, t));
         before - self.automation_targets.len()
     }
 }
@@ -336,7 +352,7 @@ pub(crate) mod tests {
         pub(crate) kind: TrackKind,
         pub(crate) parent: Option<u64>,
         pub(crate) linked: Option<u64>,
-        pub(crate) targets: Vec<Option<u64>>,
+        pub(crate) targets: Vec<ParameterId>,
     }
 
     impl HierarchyNode for Node {
@@ -352,7 +368,7 @@ pub(crate) mod tests {
         fn linked_to(&self) -> Option<u64> {
             self.linked
         }
-        fn target_tracks(&self) -> Vec<Option<u64>> {
+        fn targets(&self) -> Vec<ParameterId> {
             self.targets.clone()
         }
     }
@@ -364,11 +380,21 @@ pub(crate) mod tests {
         fn set_linked_to(&mut self, linked: Option<u64>) {
             self.linked = linked;
         }
-        fn retain_targets_on(&mut self, owner: u64) -> usize {
+        fn retain_targets_allowed_under(&mut self, parent: u64) -> usize {
             let before = self.targets.len();
-            self.targets.retain(|t| *t == Some(owner));
+            self.targets.retain(|&t| link_allows(parent, t));
             before - self.targets.len()
         }
+    }
+
+    /// A parameter on track `track` (its Volume).
+    pub(crate) fn on(track: u64) -> ParameterId {
+        ParameterId::PluginParam(crate::parameters::ParameterOwner::TrackStrip(track), 0)
+    }
+
+    /// A parameter of a Master effect.
+    pub(crate) fn on_master() -> ParameterId {
+        ParameterId::PluginParam(crate::parameters::ParameterOwner::MasterEffect(1), 0)
     }
 
     pub(crate) fn top(id: u64, kind: TrackKind) -> Node {
@@ -388,7 +414,7 @@ pub(crate) mod tests {
             kind: TrackKind::Automation,
             parent: Some(parent),
             linked: Some(parent),
-            targets: vec![Some(parent)],
+            targets: vec![on(parent)],
         }
     }
 
@@ -471,6 +497,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_linked_track_may_automate_only_its_parents_own_parameters() {
+        use crate::parameters::{strip, ParameterOwner};
+        let p = |owner, index| ParameterId::PluginParam(owner, index);
+        let parent = 5;
+        // The parent's strip knobs, instrument and effects, whatever kind
+        // the parent is (the dialog lists only the knobs it has).
+        for index in [
+            strip::VOLUME,
+            strip::PAN,
+            strip::INPUT_GAIN,
+            strip::INPUT_PAN,
+        ] {
+            assert!(link_allows(
+                parent,
+                p(ParameterOwner::TrackStrip(parent), index)
+            ));
+        }
+        assert!(link_allows(
+            parent,
+            p(ParameterOwner::Instrument(parent), 12)
+        ));
+        assert!(link_allows(
+            parent,
+            p(ParameterOwner::TrackEffect(parent, 3), 0)
+        ));
+        // Another track's anything, and Master's effects: refused. "Last
+        // tweaked" is just one of these, so it is refused unless it is the
+        // parent's own.
+        for other in [
+            p(ParameterOwner::TrackStrip(6), strip::VOLUME),
+            p(ParameterOwner::Instrument(6), 0),
+            p(ParameterOwner::TrackEffect(6, 3), 0),
+            p(ParameterOwner::MasterEffect(3), 0),
+        ] {
+            assert!(!link_allows(parent, other), "{other:?}");
+            assert!(!target_allowed(Some(parent), other));
+            assert!(target_allowed(None, other), "a free track takes anything");
+        }
+    }
+
+    #[test]
+    fn link_follows_the_parents_kind() {
+        let mut nodes = sample_tree();
+        nodes.push(top(9, TrackKind::Group));
+        assert_eq!(link_under(&nodes, Some(1)), Some(1));
+        assert_eq!(link_under(&nodes, Some(4)), Some(4));
+        assert_eq!(link_under(&nodes, Some(6)), Some(6));
+        assert_eq!(link_under(&nodes, Some(9)), None, "a Group's stay free");
+        assert_eq!(link_under(&nodes, Some(8)), None);
+        assert_eq!(link_under(&nodes, None), None);
+    }
+
+    #[test]
     fn which_kinds_hold_which() {
         use TrackKind::*;
         for parent in [Instrument, Sample, Bus] {
@@ -549,12 +628,12 @@ pub(crate) mod tests {
         );
 
         let mut nodes = sample_tree();
-        nodes[4].targets = vec![Some(4), Some(1)];
+        nodes[4].targets = vec![on(4), on(1)];
         assert_eq!(
             check_invariants(&nodes),
             Err(Violation::ForeignTarget { track: 5 })
         );
-        nodes[4].targets = vec![None];
+        nodes[4].targets = vec![on_master()];
         assert_eq!(
             check_invariants(&nodes),
             Err(Violation::ForeignTarget { track: 5 }),
@@ -578,7 +657,7 @@ pub(crate) mod tests {
             Node {
                 parent: Some(1),
                 linked: None,
-                targets: vec![Some(1), Some(4)],
+                targets: vec![on(1), on(4)],
                 ..top(5, TrackKind::Automation) // unlinked, foreign target
             },
             Node {
@@ -590,7 +669,7 @@ pub(crate) mod tests {
         assert!(report.len() >= 4, "{report:?}");
         assert_eq!(check_invariants(&broken), Ok(()));
         assert_eq!(ids(&broken), vec![1, 3, 5, 4, 6]);
-        assert_eq!(broken[2].targets, vec![Some(1)]);
+        assert_eq!(broken[2].targets, vec![on(1)]);
         assert_eq!(broken[3].parent, None);
     }
 
@@ -599,7 +678,7 @@ pub(crate) mod tests {
         let nodes = sample_tree();
         let drop = |sel: &[u64], row: u64, f: f32| {
             let block = movable_block(&nodes, sel);
-            plan_drop(&nodes, &block, drop_slot_at(&nodes, row, f))
+            plan_drop(&nodes, &block, drop_slot_at(&nodes, &block, row, f))
                 .unwrap()
                 .map(|edit| edit.order)
         };
@@ -646,7 +725,10 @@ pub(crate) mod tests {
         let mut out = nodes.to_vec();
         out.extend(group.map(|g| top(g, TrackKind::Group)));
         for &(id, _, parent) in &edit.moves {
-            out.iter_mut().find(|n| n.id == id).unwrap().parent = parent;
+            let linked = link_under(&out, parent);
+            let node = out.iter_mut().find(|n| n.id == id).unwrap();
+            node.parent = parent;
+            node.linked = linked;
         }
         out.sort_by_key(|n| edit.order.iter().position(|id| *id == n.id));
         out
@@ -656,6 +738,7 @@ pub(crate) mod tests {
     fn random_edits_and_undos_never_break_the_invariants() {
         let mut rng = Rng(0x5eed_1234_abcd_0001);
         let mut next_id = 100;
+        let mut links_made = 0;
         for _round in 0..200 {
             let mut nodes = sample_tree();
             let mut history: Vec<Vec<Node>> = Vec::new();
@@ -665,7 +748,7 @@ pub(crate) mod tests {
                 }
                 let pick = |rng: &mut Rng, nodes: &[Node]| nodes[rng.below(nodes.len())].id;
                 let before = nodes.clone();
-                match rng.below(8) {
+                match rng.below(11) {
                     0 | 1 => {
                         // A drop of a random selection under the pointer.
                         let sel: Vec<u64> = (0..1 + rng.below(3))
@@ -674,7 +757,7 @@ pub(crate) mod tests {
                         let block = movable_block(&nodes, &sel);
                         let row = pick(&mut rng, &nodes);
                         let f = rng.below(100) as f32 / 100.0;
-                        let slot = drop_slot_at(&nodes, row, f);
+                        let slot = drop_slot_at(&nodes, &block, row, f);
                         if let Ok(Some(edit)) = plan_drop(&nodes, &block, slot) {
                             nodes = apply_edit(&nodes, &edit, None);
                         }
@@ -721,6 +804,72 @@ pub(crate) mod tests {
                             nodes.retain(|n| n.id != id);
                         }
                     }
+                    8 => {
+                        // Add Automation on a random track: linked under an
+                        // Instrument/Samples/Bus, free as a Group's last
+                        // child, nothing on other kinds.
+                        let parent = pick(&mut rng, &nodes);
+                        let kind = nodes.iter().find(|n| n.id == parent).unwrap().kind;
+                        if kind.accepts_child(TrackKind::Automation) {
+                            let id = next_id;
+                            next_id += 1;
+                            let linked = link_under(&nodes, Some(parent));
+                            let at = nodes
+                                .iter()
+                                .rposition(|n| subtree(&nodes, parent).contains(&n.id))
+                                .unwrap();
+                            nodes.insert(
+                                at + 1,
+                                Node {
+                                    id,
+                                    kind: TrackKind::Automation,
+                                    parent: Some(parent),
+                                    linked,
+                                    targets: if linked.is_some() {
+                                        vec![on(parent)]
+                                    } else {
+                                        Vec::new()
+                                    },
+                                },
+                            );
+                        }
+                    }
+                    9 => {
+                        // A free Automation track on some track's (or
+                        // Master's) parameter, or on none.
+                        let id = next_id;
+                        next_id += 1;
+                        let target = match rng.below(3) {
+                            0 => Vec::new(),
+                            1 => vec![on_master()],
+                            _ => vec![on(pick(&mut rng, &nodes))],
+                        };
+                        nodes.push(Node {
+                            targets: target,
+                            ..top(id, TrackKind::Automation)
+                        });
+                    }
+                    10 => {
+                        // A free Automation track dropped onto a random
+                        // track's header: linked when that track takes it.
+                        let free: Vec<u64> = nodes
+                            .iter()
+                            .filter(|n| n.kind == TrackKind::Automation && n.linked.is_none())
+                            .map(|n| n.id)
+                            .collect();
+                        if !free.is_empty() {
+                            let dragged = free[rng.below(free.len())];
+                            let block = movable_block(&nodes, &[dragged]);
+                            let row = pick(&mut rng, &nodes);
+                            let slot = drop_slot_at(&nodes, &block, row, 0.5);
+                            if let Ok(Some(edit)) = plan_drop(&nodes, &block, slot) {
+                                nodes = apply_edit(&nodes, &edit, None);
+                                links_made += usize::from(
+                                    nodes.iter().any(|n| n.id == dragged && n.linked.is_some()),
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         if let Some(previous) = history.pop() {
                             nodes = previous;
@@ -735,5 +884,6 @@ pub(crate) mod tests {
                 assert_eq!(check_invariants(&nodes), Ok(()), "{:?}", ids(&nodes));
             }
         }
+        assert!(links_made > 0, "the run links some drops");
     }
 }

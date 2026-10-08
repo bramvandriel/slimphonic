@@ -5,8 +5,10 @@
 //! app applies all of it or none of it.
 
 use super::{
-    ancestors, check_invariants, children_of, close_over_subtrees, find, subtree, HierarchyNode,
+    ancestors, check_invariants, children_of, close_over_subtrees, find, link_allows, link_under,
+    subtree, HierarchyNode,
 };
+use crate::parameters::ParameterId;
 use crate::TrackKind;
 
 /// The tracks of `block` whose parent isn't in it: what a move re-parents
@@ -23,11 +25,25 @@ pub(crate) fn block_roots<T: HierarchyNode>(nodes: &[T], block: &[u64]) -> Vec<u
         .collect()
 }
 
-/// Whether a drag may drop tracks into a track of this kind. Only a Group
-/// for now: dropping a free Automation Track onto its future parent, which
-/// links it, is the plan's next step (1.8).
-fn takes_dropped_children(kind: TrackKind) -> bool {
-    kind == TrackKind::Group
+/// Whether a drag may drop tracks into a track of this kind: a Group
+/// always; an Instrument, Samples or Bus track only while the drag
+/// `links` (carries free Automation tracks only, which it would link,
+/// plan 1.8). Whether each dragged track may land there is `plan_drop`'s.
+fn takes_dropped_children(kind: TrackKind, links: bool) -> bool {
+    kind == TrackKind::Group || (links && kind.links_children())
+}
+
+/// Whether a drag of `block` could link it to a new parent: every track it
+/// moves (its roots) is a free Automation track. Only such a drag sees
+/// the slots inside an Instrument, Samples or Bus track; any other drag
+/// skips them, since nothing else can land there.
+pub(crate) fn drag_links<T: HierarchyNode>(nodes: &[T], block: &[u64]) -> bool {
+    let roots = block_roots(nodes, block);
+    !roots.is_empty()
+        && roots.iter().all(|&id| {
+            find(nodes, id)
+                .is_some_and(|n| n.node_kind() == TrackKind::Automation && n.linked_to().is_none())
+        })
 }
 
 /// Where a track drag would land (plan 1.4).
@@ -70,18 +86,26 @@ fn after_subtree<T: HierarchyNode>(nodes: &[T], id: u64, skip: &[u64]) -> Option
         .find(|id| !skip.contains(id))
 }
 
-/// The slot under the pointer while dragging over track `row`, at
+/// The slot under the pointer while dragging `block` over track `row`, at
 /// `fraction` of its height (0 = its top edge, 1 = its bottom edge). A
-/// Group's header takes its middle half as "into"; above a row is that
-/// row's own level; below a row is the next row's level, so below a
-/// group's last child is the top level (plan 1.4). A slot inside a parent
-/// that doesn't take dropped children (between a track and its Linked
-/// Automation Tracks) moves out to just below that parent's subtree.
-pub(crate) fn drop_slot_at<T: HierarchyNode>(nodes: &[T], row: u64, fraction: f32) -> DropSlot {
+/// drop parent's header takes its middle half as "into"; above a row is
+/// that row's own level; below a row is the next row's level, so below a
+/// parent's last child is outside it (plan 1.4). A drop parent is a Group,
+/// or an Instrument, Samples or Bus track while dragging free Automation
+/// tracks (`drag_links`). A slot inside a parent that doesn't take this
+/// drag (between a track and its Linked Automation Tracks, for any other
+/// drag) moves out to just below that parent's subtree.
+pub(crate) fn drop_slot_at<T: HierarchyNode>(
+    nodes: &[T],
+    block: &[u64],
+    row: u64,
+    fraction: f32,
+) -> DropSlot {
     let Some(node) = find(nodes, row) else {
         return DropSlot::END;
     };
-    let is_drop_parent = takes_dropped_children(node.node_kind());
+    let links = drag_links(nodes, block);
+    let is_drop_parent = takes_dropped_children(node.node_kind(), links);
     let (upper, lower) = if is_drop_parent {
         (fraction < 0.25, fraction > 0.75)
     } else {
@@ -109,10 +133,14 @@ pub(crate) fn drop_slot_at<T: HierarchyNode>(nodes: &[T], row: u64, fraction: f3
             before: next,
         }
     };
-    lift_out_of_closed_parents(nodes, slot)
+    lift_out_of_closed_parents(nodes, slot, links)
 }
 
-fn lift_out_of_closed_parents<T: HierarchyNode>(nodes: &[T], mut slot: DropSlot) -> DropSlot {
+fn lift_out_of_closed_parents<T: HierarchyNode>(
+    nodes: &[T],
+    mut slot: DropSlot,
+    links: bool,
+) -> DropSlot {
     // Each step moves one level up, so the depth bounds it.
     for _ in 0..=nodes.len() {
         let DropSlot::At {
@@ -123,7 +151,7 @@ fn lift_out_of_closed_parents<T: HierarchyNode>(nodes: &[T], mut slot: DropSlot)
             return slot;
         };
         match find(nodes, parent) {
-            Some(p) if !takes_dropped_children(p.node_kind()) => {
+            Some(p) if !takes_dropped_children(p.node_kind(), links) => {
                 slot = DropSlot::At {
                     parent: p.parent_id(),
                     before: after_subtree(nodes, parent, &[]),
@@ -151,6 +179,10 @@ pub(crate) enum Refusal {
     /// `parent` doesn't take `child` (a Group into a Group, a track into
     /// an Instrument).
     ParentRefuses { child: u64, parent: u64 },
+    /// A free Automation track dropped onto an Instrument, Samples or Bus
+    /// track `parent` automates something that isn't `parent`'s own, so
+    /// it can't be linked to it (plan 1.8).
+    ForeignTargets { track: u64, parent: u64 },
     /// Grouping is offered only for top-level tracks.
     HasParent { track: u64 },
     /// A Group can't be grouped.
@@ -164,7 +196,7 @@ struct Simulated {
     kind: TrackKind,
     parent: Option<u64>,
     linked: Option<u64>,
-    targets: Vec<Option<u64>>,
+    targets: Vec<ParameterId>,
 }
 
 impl HierarchyNode for Simulated {
@@ -180,7 +212,7 @@ impl HierarchyNode for Simulated {
     fn linked_to(&self) -> Option<u64> {
         self.linked
     }
-    fn target_tracks(&self) -> Vec<Option<u64>> {
+    fn targets(&self) -> Vec<ParameterId> {
         self.targets.clone()
     }
 }
@@ -198,7 +230,7 @@ fn simulate<T: HierarchyNode>(
             kind: n.node_kind(),
             parent: n.parent_id(),
             linked: n.linked_to(),
-            targets: n.target_tracks(),
+            targets: n.targets(),
         })
         .chain(extra.map(|(id, kind)| Simulated {
             id,
@@ -209,8 +241,10 @@ fn simulate<T: HierarchyNode>(
         }))
         .collect();
     for &(id, _, parent) in &edit.moves {
+        let linked = link_under(&out, parent);
         if let Some(n) = out.iter_mut().find(|n| n.id == id) {
             n.parent = parent;
+            n.linked = linked;
         }
     }
     out.sort_by_key(|n| edit.order.iter().position(|id| *id == n.id));
@@ -251,16 +285,10 @@ pub(crate) fn plan_drop<T: HierarchyNode>(
         }
     }
     let roots = block_roots(nodes, block);
-    if let Some(p) = parent.and_then(|p| find(nodes, p)) {
+    if let Some(p) = parent {
         for &root in &roots {
-            let accepted = find(nodes, root).is_some_and(|r| {
-                takes_dropped_children(p.node_kind()) && p.node_kind().accepts_child(r.node_kind())
-            });
-            if !accepted {
-                return Err(Refusal::ParentRefuses {
-                    child: root,
-                    parent: p.node_id(),
-                });
+            if let Some(refusal) = landing_refusal(nodes, root, p) {
+                return Err(refusal);
             }
         }
     }
@@ -284,6 +312,43 @@ pub(crate) fn plan_drop<T: HierarchyNode>(
         return Ok(None);
     }
     Ok(Some(edit))
+}
+
+/// Why track `root` can't be dropped into `parent`, if it can't: a Group
+/// takes every kind it accepts; an Instrument, Samples or Bus track takes
+/// a free Automation track automating nothing but its own parameters
+/// (`link_allows`), which the drop then links to it for good (plan 1.8);
+/// nothing else takes a dropped track.
+pub(crate) fn landing_refusal<T: HierarchyNode>(
+    nodes: &[T],
+    root: u64,
+    parent: u64,
+) -> Option<Refusal> {
+    let refuses = Some(Refusal::ParentRefuses {
+        child: root,
+        parent,
+    });
+    let (Some(r), Some(p)) = (find(nodes, root), find(nodes, parent)) else {
+        return refuses;
+    };
+    let kind = p.node_kind();
+    if !kind.accepts_child(r.node_kind()) {
+        return refuses;
+    }
+    if kind == TrackKind::Group {
+        return None;
+    }
+    if !kind.links_children() || r.linked_to().is_some() {
+        return refuses;
+    }
+    if r.targets().iter().all(|&t| link_allows(parent, t)) {
+        None
+    } else {
+        Some(Refusal::ForeignTargets {
+            track: root,
+            parent,
+        })
+    }
 }
 
 /// The tracks of `ids` not below another one of them, top to bottom: a
@@ -398,8 +463,9 @@ pub(crate) fn plan_ungroup<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Hierar
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{linked, top, Node};
+    use super::super::tests::{linked, on, on_master, top, Node};
     use super::*;
+    use crate::parameters::ParameterOwner;
 
     fn member(id: u64, kind: TrackKind, group: u64) -> Node {
         Node {
@@ -429,7 +495,10 @@ mod tests {
     fn apply(nodes: &[Node], edit: &HierarchyEdit) -> Vec<Node> {
         let mut out = nodes.to_vec();
         for &(id, _, parent) in &edit.moves {
-            out.iter_mut().find(|n| n.id == id).unwrap().parent = parent;
+            let linked = link_under(&out, parent);
+            let node = out.iter_mut().find(|n| n.id == id).unwrap();
+            node.parent = parent;
+            node.linked = linked;
         }
         out.sort_by_key(|n| edit.order.iter().position(|id| *id == n.id));
         out
@@ -533,28 +602,28 @@ mod tests {
         let at = |parent, before| DropSlot::At { parent, before };
         // A Group header: top quarter above it, middle into it, bottom
         // quarter before its first child.
-        assert_eq!(drop_slot_at(&nodes, 10, 0.1), at(None, Some(10)));
-        assert_eq!(drop_slot_at(&nodes, 10, 0.5), DropSlot::Into(10));
-        assert_eq!(drop_slot_at(&nodes, 10, 0.9), at(Some(10), Some(11)));
+        assert_eq!(drop_slot_at(&nodes, &[], 10, 0.1), at(None, Some(10)));
+        assert_eq!(drop_slot_at(&nodes, &[], 10, 0.5), DropSlot::Into(10));
+        assert_eq!(drop_slot_at(&nodes, &[], 10, 0.9), at(Some(10), Some(11)));
         // Between two children.
-        assert_eq!(drop_slot_at(&nodes, 13, 0.2), at(Some(10), Some(13)));
+        assert_eq!(drop_slot_at(&nodes, &[], 13, 0.2), at(Some(10), Some(13)));
         // Below a group's last child: outside, at the top level.
-        assert_eq!(drop_slot_at(&nodes, 13, 0.8), at(None, Some(2)));
-        assert_eq!(drop_slot_at(&nodes, 21, 0.8), DropSlot::END);
+        assert_eq!(drop_slot_at(&nodes, &[], 13, 0.8), at(None, Some(2)));
+        assert_eq!(drop_slot_at(&nodes, &[], 21, 0.8), DropSlot::END);
         // An empty group's bottom quarter: below it, top level.
         let mut empty = grouped_tree();
         empty.pop();
-        assert_eq!(drop_slot_at(&empty, 20, 0.9), DropSlot::END);
+        assert_eq!(drop_slot_at(&empty, &[], 20, 0.9), DropSlot::END);
         // Between a track and its linked child: below the whole subtree.
-        assert_eq!(drop_slot_at(&nodes, 2, 0.8), at(None, Some(4)));
-        assert_eq!(drop_slot_at(&nodes, 3, 0.1), at(None, Some(4)));
+        assert_eq!(drop_slot_at(&nodes, &[], 2, 0.8), at(None, Some(4)));
+        assert_eq!(drop_slot_at(&nodes, &[], 3, 0.1), at(None, Some(4)));
         // Inside a group, between an Instrument and its linked child:
         // below that subtree, still in the group.
-        assert_eq!(drop_slot_at(&nodes, 12, 0.2), at(Some(10), Some(13)));
-        assert_eq!(drop_slot_at(&nodes, 11, 0.7), at(Some(10), Some(13)));
+        assert_eq!(drop_slot_at(&nodes, &[], 12, 0.2), at(Some(10), Some(13)));
+        assert_eq!(drop_slot_at(&nodes, &[], 11, 0.7), at(Some(10), Some(13)));
         // A plain row's halves.
-        assert_eq!(drop_slot_at(&nodes, 4, 0.3), at(None, Some(4)));
-        assert_eq!(drop_slot_at(&nodes, 4, 0.6), at(None, Some(20)));
+        assert_eq!(drop_slot_at(&nodes, &[], 4, 0.3), at(None, Some(4)));
+        assert_eq!(drop_slot_at(&nodes, &[], 4, 0.6), at(None, Some(20)));
     }
 
     fn drop(nodes: &[Node], sel: &[u64], slot: DropSlot) -> Result<Option<Vec<Node>>, Refusal> {
@@ -604,7 +673,7 @@ mod tests {
         let after = apply(&nodes, &edit);
         assert_eq!(ids(&after), vec![11, 12, 1, 10, 13, 2, 3, 4, 20, 21]);
         // Just below its group's last child is outside too.
-        let after = drop(&nodes, &[11], drop_slot_at(&nodes, 13, 0.9))
+        let after = drop(&nodes, &[11], drop_slot_at(&nodes, &[], 13, 0.9))
             .unwrap()
             .unwrap();
         assert_eq!(ids(&after), vec![1, 10, 13, 11, 12, 2, 3, 4, 20, 21]);
@@ -658,7 +727,7 @@ mod tests {
                 parent: 10
             })
         );
-        // Into an Instrument (no drop parent yet, and never a Sample).
+        // Into an Instrument: only a free Automation track lands there.
         assert_eq!(
             drop(&nodes, &[4], DropSlot::Into(1)),
             Err(Refusal::ParentRefuses {
@@ -678,7 +747,7 @@ mod tests {
     fn the_plans_gather_example_still_holds_at_the_top_level() {
         // Ten top-level tracks; select 6, 2, 7; drop between 3 and 4.
         let nodes: Vec<Node> = (1..=10).map(|id| top(id, TrackKind::Bus)).collect();
-        let slot = drop_slot_at(&nodes, 4, 0.2);
+        let slot = drop_slot_at(&nodes, &[], 4, 0.2);
         let after = drop(&nodes, &[6, 2, 7], slot).unwrap().unwrap();
         assert_eq!(ids(&after), vec![1, 3, 2, 6, 7, 4, 5, 8, 9, 10]);
     }
@@ -688,5 +757,184 @@ mod tests {
         let nodes = grouped_tree();
         assert_eq!(drop(&nodes, &[12], DropSlot::END), Ok(None));
         assert_eq!(drop(&nodes, &[3], DropSlot::Into(10)), Ok(None));
+    }
+
+    /// A free Automation track automating `targets`.
+    fn free_auto(id: u64, targets: Vec<ParameterId>) -> Node {
+        Node {
+            targets,
+            ..top(id, TrackKind::Automation)
+        }
+    }
+
+    fn instrument_param(track: u64) -> ParameterId {
+        ParameterId::PluginParam(ParameterOwner::Instrument(track), 3)
+    }
+
+    fn effect_param(track: u64) -> ParameterId {
+        ParameterId::PluginParam(ParameterOwner::TrackEffect(track, 77), 0)
+    }
+
+    /// `grouped_tree` plus free Automation tracks: 30 (no targets), 31 (on
+    /// track 1's instrument and effect), 32 (on track 2's Volume), 33 (on
+    /// a Master effect), and 34, a free one inside Group 10.
+    fn tree_with_free_automation() -> Vec<Node> {
+        let mut nodes = grouped_tree();
+        let in_group = Node {
+            parent: Some(10),
+            ..free_auto(34, vec![instrument_param(11)])
+        };
+        // After 13, the Group's last member.
+        nodes.insert(5, in_group);
+        nodes.extend([
+            free_auto(30, Vec::new()),
+            free_auto(31, vec![instrument_param(1), effect_param(1)]),
+            free_auto(32, vec![on(2)]),
+            free_auto(33, vec![on_master()]),
+        ]);
+        assert_eq!(super::super::check_invariants(&nodes), Ok(()));
+        nodes
+    }
+
+    fn linked_to(nodes: &[Node], id: u64) -> Option<u64> {
+        nodes.iter().find(|n| n.id == id).unwrap().linked
+    }
+
+    #[test]
+    fn only_a_drag_of_free_automation_tracks_sees_the_slots_inside_a_track() {
+        let nodes = tree_with_free_automation();
+        assert!(drag_links(&nodes, &[30]));
+        assert!(drag_links(&nodes, &[30, 32]));
+        assert!(drag_links(&nodes, &[34]), "a free one in a Group too");
+        assert!(!drag_links(&nodes, &[30, 4]), "not with a Sample along");
+        assert!(!drag_links(&nodes, &[]));
+        // Over the Instrument's middle: into it for automation, a plain
+        // half for anything else.
+        assert_eq!(drop_slot_at(&nodes, &[30], 1, 0.5), DropSlot::Into(1));
+        assert_eq!(
+            drop_slot_at(&nodes, &[4], 1, 0.5),
+            DropSlot::At {
+                parent: None,
+                before: Some(10)
+            }
+        );
+        // Between a Bus and its linked child: inside it for automation,
+        // below its subtree for anything else.
+        assert_eq!(
+            drop_slot_at(&nodes, &[30], 3, 0.2),
+            DropSlot::At {
+                parent: Some(2),
+                before: Some(3)
+            }
+        );
+        assert_eq!(
+            drop_slot_at(&nodes, &[4], 3, 0.2),
+            DropSlot::At {
+                parent: None,
+                before: Some(4)
+            }
+        );
+        // Below a parent's last linked child: outside it.
+        assert_eq!(
+            drop_slot_at(&nodes, &[30], 3, 0.8),
+            DropSlot::At {
+                parent: None,
+                before: Some(4)
+            }
+        );
+        // A Recording track is never a drop parent; a Sample is.
+        assert_ne!(drop_slot_at(&nodes, &[30], 21, 0.5), DropSlot::Into(21));
+        assert_eq!(drop_slot_at(&nodes, &[30], 4, 0.5), DropSlot::Into(4));
+    }
+
+    #[test]
+    fn a_free_automation_track_dropped_onto_its_parent_is_linked() {
+        let nodes = tree_with_free_automation();
+        // No targets, onto the Bus header: its last child, linked.
+        let after = drop(&nodes, &[30], DropSlot::Into(2)).unwrap().unwrap();
+        assert_eq!(parent(&after, 30), Some(2));
+        assert_eq!(linked_to(&after, 30), Some(2));
+        let at = after.iter().position(|n| n.id == 30).unwrap();
+        assert_eq!(after[at - 1].id, 3, "below the existing linked child");
+        // Targets on the Instrument's own instrument and effect: linked.
+        let after = drop(&nodes, &[31], DropSlot::Into(1)).unwrap().unwrap();
+        assert_eq!(linked_to(&after, 31), Some(1));
+        assert_eq!(ids(&after)[..2], [1, 31]);
+        // Between a Bus and its linked child: linked there.
+        let slot = drop_slot_at(&nodes, &[32], 3, 0.2);
+        let after = drop(&nodes, &[32], slot).unwrap().unwrap();
+        assert_eq!(linked_to(&after, 32), Some(2));
+        let at = after.iter().position(|n| n.id == 32).unwrap();
+        assert_eq!((after[at - 1].id, after[at + 1].id), (2, 3));
+        // A Sample track takes one too.
+        let after = drop(&nodes, &[30], DropSlot::Into(4)).unwrap().unwrap();
+        assert_eq!(linked_to(&after, 30), Some(4));
+        // A free one in a Group, onto an Instrument in that Group: linked
+        // there, two levels down.
+        let after = drop(&nodes, &[34], DropSlot::Into(11)).unwrap().unwrap();
+        assert_eq!(linked_to(&after, 34), Some(11));
+        assert_eq!(super::super::depth(&after, 34), 2);
+        // Several at once.
+        let after = drop(&nodes, &[30, 32], DropSlot::Into(2)).unwrap().unwrap();
+        assert_eq!(
+            (linked_to(&after, 30), linked_to(&after, 32)),
+            (Some(2), Some(2))
+        );
+    }
+
+    #[test]
+    fn a_drop_that_would_link_foreign_targets_is_refused_whole() {
+        let nodes = tree_with_free_automation();
+        assert_eq!(
+            drop(&nodes, &[32], DropSlot::Into(1)),
+            Err(Refusal::ForeignTargets {
+                track: 32,
+                parent: 1
+            })
+        );
+        assert_eq!(
+            drop(&nodes, &[33], DropSlot::Into(2)),
+            Err(Refusal::ForeignTargets {
+                track: 33,
+                parent: 2
+            }),
+            "a Master effect isn't the Bus's"
+        );
+        assert_eq!(
+            drop(&nodes, &[31], DropSlot::Into(2)),
+            Err(Refusal::ForeignTargets {
+                track: 31,
+                parent: 2
+            })
+        );
+        // One foreign track rejects the whole selection.
+        assert!(drop(&nodes, &[30, 32], DropSlot::Into(1)).is_err());
+        // A Recording track takes nothing, a Group keeps it free.
+        assert_eq!(
+            drop(&nodes, &[30], DropSlot::Into(21)),
+            Err(Refusal::ParentRefuses {
+                child: 30,
+                parent: 21
+            })
+        );
+        let after = drop(&nodes, &[32], DropSlot::Into(20)).unwrap().unwrap();
+        assert_eq!(parent(&after, 32), Some(20));
+        assert_eq!(linked_to(&after, 32), None, "free in a Group");
+        // Anything but an Automation track is refused by a track.
+        assert!(drop(&nodes, &[4], DropSlot::Into(2)).is_err());
+    }
+
+    #[test]
+    fn a_linked_track_with_a_foreign_target_breaks_invariant_3() {
+        let mut nodes = tree_with_free_automation();
+        let three = nodes.iter_mut().find(|n| n.id == 3).unwrap();
+        three.targets = vec![on(2), instrument_param(2), effect_param(2)];
+        assert_eq!(super::super::check_invariants(&nodes), Ok(()));
+        let three = nodes.iter_mut().find(|n| n.id == 3).unwrap();
+        three.targets.push(instrument_param(1));
+        assert_eq!(
+            super::super::check_invariants(&nodes),
+            Err(super::super::Violation::ForeignTarget { track: 3 })
+        );
     }
 }
