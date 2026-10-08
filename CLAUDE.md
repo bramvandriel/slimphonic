@@ -1440,11 +1440,17 @@ Letters are chronological. **Done** (`plans/done/`):
   drag, persisted track ids and a hierarchy (`track_hierarchy.rs`, `app_
   grouping.rs`), the Group Track with Ctrl+G/Ctrl+Shift+G and the reroute
   dialog, delay compensation per Bus/Group sum, Linked Automation Tracks,
-  indentation bars. Step 2 (flexible track height): chunk 6 shipped — the
-  height states and the one layout pass (`track_layout.rs`, read by the
-  Tracks pane and the Mixer alike; `settings::TrackLayoutConfig`), heights
-  and fold state saved and undoable; chunk 7 (Collapsed/Expanded drawing,
-  the +/- buttons) and chunk 8 (Group folding, Ctrl+0) in progress.
+  indentation bars. Step 2 (flexible track height) shipped (2026-10-08):
+  each track is Collapsed (a thin line, its clips marked), Standard or
+  Expanded (Hidden exists, unused), placed by one layout pass
+  (`track_layout::compute`, read by the Tracks pane and the Mixer alike;
+  `settings::TrackLayoutConfig`); +/- buttons on selected rows step the
+  whole selection, a Linked Automation Track follows its parent. A Group's
+  disclosure triangle folds it: its members store their heights and draw
+  Collapsed (`track_layout::fold_changes`, also run on every hierarchy
+  edit, so a track dropped in or out folds or unfolds); Ctrl+0 unfolds
+  everything and puts every track at Standard. All of it saved and
+  undoable, one step per action.
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
