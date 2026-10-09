@@ -1104,3 +1104,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Slim Portable Gain: both sliders fully visible with their labels (the
   plugin now reports its size times the scale; its .clap was rebuilt).
 - [ ] Luthier opens without scrollbars; Triadic unchanged.
+
+## Visual tweaks W16: Mix / Output knob in the effect header (2026-10-10)
+
+- [ ] Compressor slot in the Filters & Effects pane: Bypass (◌/◉) then a
+  small unlabelled Mix knob at the top right; the Mix row is gone from the
+  slot's own list. Hover shows "Mix: 100 %".
+- [ ] Compressor editor window: the header knob and the panel's own Mix
+  knob move together. Saturation promotes Mix (Output stays in the panel).
+- [ ] An effect with neither (Gate, Limiter, EQ): the editor header now
+  shows a Bypass button only (new there), the pane slot as before.
