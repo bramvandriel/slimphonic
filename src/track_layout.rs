@@ -219,7 +219,7 @@ pub(crate) fn shows_clip_content(height: f32, config: &TrackLayoutConfig) -> boo
 /// The one layout pass: every track's row, stacked in track order.
 pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) -> TrackLayout {
     let mut y = 0.0_f32;
-    let rows = (0..nodes.len())
+    let mut rows: Vec<RowLayout> = (0..nodes.len())
         .map(|index| {
             let node = &nodes[index];
             let state = effective_state(nodes, index);
@@ -247,9 +247,38 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
             row
         })
         .collect();
+    clip_collapsed_bands(&mut rows);
     TrackLayout {
         rows,
         content_height: y,
+    }
+}
+
+/// A Collapsed line's click band is taller than the line, so two lines
+/// close together would both claim the space between them. Each band stops
+/// at the midpoint to a Collapsed neighbouring row, so the bands partition
+/// the space (and still contain their own line). Against a taller row the
+/// band deliberately wins its edge.
+fn clip_collapsed_bands(rows: &mut [RowLayout]) {
+    let visible: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].visible()).collect();
+    for (at, &i) in visible.iter().enumerate() {
+        if rows[i].state != HeightState::Collapsed {
+            continue;
+        }
+        let mut band = rows[i].click;
+        if at > 0 {
+            let above = &rows[visible[at - 1]];
+            if above.state == HeightState::Collapsed {
+                band.min = band.min.max((above.y + above.height + rows[i].y) / 2.0);
+            }
+        }
+        if let Some(&next) = visible.get(at + 1) {
+            if rows[next].state == HeightState::Collapsed {
+                let mid = (rows[i].y + rows[i].height + rows[next].y) / 2.0;
+                band.max = band.max.min(mid);
+            }
+        }
+        rows[i].click = band;
     }
 }
 
@@ -680,6 +709,30 @@ pub(crate) mod tests {
         let drawn = line.rect(origin, 300.0);
         let click = line.click_rect(origin, 300.0);
         assert!(click.contains_rect(drawn) && click.height() > drawn.height());
+    }
+
+    #[test]
+    fn adjacent_collapsed_bands_do_not_overlap_and_still_hold_their_line() {
+        let mut rows = six();
+        for id in [10, 11, 12, 13] {
+            set(&mut rows, id, Collapsed);
+        }
+        let layout = compute(&rows, &config());
+        let visible: Vec<_> = layout.rows().iter().filter(|r| r.visible()).collect();
+        for pair in visible.windows(2) {
+            if pair.iter().any(|r| r.state != Collapsed) {
+                continue;
+            }
+            assert!(
+                pair[0].click.max <= pair[1].click.min + 1e-4,
+                "bands of {} and {} overlap",
+                pair[0].id,
+                pair[1].id
+            );
+        }
+        for row in &visible {
+            assert!(row.click.min <= row.y && row.click.max >= row.y + row.height);
+        }
     }
 
     #[test]

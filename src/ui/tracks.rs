@@ -4151,6 +4151,56 @@ mod central_panel_smoke_tests {
         (TracksLayoutProbe::last(ctx), mixer)
     }
 
+    /// Clicks the centre of each listed track's drawn row and returns the
+    /// tracks (by index) each click selected.
+    fn selected_by_clicking_rows(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        indices: &[usize],
+    ) -> Vec<Vec<u64>> {
+        let (probe, _) = both_panes(app, ctx);
+        let centres: Vec<egui::Pos2> = indices.iter().map(|&i| probe.rows[i].0.center()).collect();
+        centres
+            .into_iter()
+            .map(|pos| {
+                click(app, ctx, pos);
+                app.tracks
+                    .iter()
+                    .filter(|t| app.selection.contains(t.id))
+                    .map(|t| t.id)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_click_on_a_collapsed_line_selects_it_not_the_collapsed_line_below() {
+        use crate::track_layout::HeightState;
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        app.tracks[3].height.state = HeightState::Collapsed;
+        app.tracks[4].height.state = HeightState::Collapsed;
+        app.refresh_track_layout();
+        let picked = selected_by_clicking_rows(&mut app, &ctx, &[3, 4]);
+        assert_eq!(picked[0], vec![app.tracks[3].id]);
+        assert_eq!(picked[1], vec![app.tracks[4].id]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_click_on_a_folded_groups_member_lines_selects_that_member() {
+        let (mut app, path) = populated_app();
+        let ctx = egui::Context::default();
+        let ids = [app.tracks[1].id, app.tracks[2].id];
+        let group = app.group_tracks(&ids).expect("two top-level tracks group");
+        let group_at = app.tracks.iter().position(|t| t.id == group).unwrap();
+        app.tracks[group_at].folded = true;
+        app.refresh_track_layout();
+        let picked = selected_by_clicking_rows(&mut app, &ctx, &[group_at + 1, group_at + 2]);
+        assert_eq!(picked[0], vec![app.tracks[group_at + 1].id]);
+        assert_eq!(picked[1], vec![app.tracks[group_at + 2].id]);
+        let _ = std::fs::remove_file(path);
+    }
     /// With every track at Standard, rows sit at today's fixed pitch
     /// (38 px rows, 1.5 px apart, the first just below the ruler), and
     /// each track's Mixer strip has exactly its Tracks-pane row's y range.
