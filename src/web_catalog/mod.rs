@@ -1,8 +1,10 @@
 //! The "Web" Browser tab's plugin catalogue: a curated, embedded manifest of
 //! open-source plugins and everything that checks it. `plans/20261009.WebPluginCatalog.md`
-//! has the design; this tree grows one file per unit of its work order.
+//! has the design; CLAUDE.md's "Where things live" names each file's concern.
 
-// Nothing consumes the manifest until the install and UI units land.
+// A handful of helpers (tool version probes, a few accessors) have no caller outside the
+// tests yet; a cleanup pass decides which stay. CI builds with -D warnings.
+#![allow(dead_code)]
 
 pub(crate) mod archive;
 pub(crate) mod download;
