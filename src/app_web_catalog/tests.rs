@@ -287,3 +287,89 @@ fn a_quarantine_marker_shows_at_start_up() {
         assert_eq!(message.matches("Bad.clap").count(), 1, "{message}");
     });
 }
+
+/// How the catalogue's `formats.clap.plugin_ids` / `formats.vst3.class_ids` get filled: run
+/// `cargo test print_scanned_plugin_ids -- --ignored --nocapture` on a machine that has the
+/// plugin installed in both formats and copy its two rows into `catalog/linux.json`, in the
+/// same order in both lists.
+#[test]
+#[ignore = "prints what this machine's scan finds"]
+fn print_scanned_plugin_ids() {
+    for plugin in crate::scan_all_plugins() {
+        match &plugin {
+            AnyPluginInfo::Clap(i) => println!("CLAP {:<28} {}", i.plugin_id, i.name),
+            AnyPluginInfo::Vst3(i) => {
+                println!("VST3 {} {}", vst3_class_id_hex(&i.class_id), i.name)
+            }
+            AnyPluginInfo::Ladspa(_) => {}
+        }
+    }
+}
+
+mod dedupe_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::web_catalog::manifest::FormatAliases;
+
+    const SURGE_CLASS: [u8; 16] = [
+        0xab, 0xcd, 0xef, 0x01, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53, 0x67, 0x58,
+        0x54,
+    ];
+    const SURGE_CLAP: &str = "org.surge-synth-team.surge-xt";
+
+    fn aliases() -> FormatAliases {
+        FormatAliases::from_catalog(&Catalog::embedded(&mut LoadWarnings::default()))
+    }
+
+    fn clap(id: &str) -> AnyPluginInfo {
+        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+            plugin_id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }))
+    }
+
+    fn vst3(class_id: [u8; 16], name: &str) -> AnyPluginInfo {
+        AnyPluginInfo::Vst3(Arc::new(crate::vst3_host::Vst3PluginInfo {
+            so_path: PathBuf::from("/x.vst3"),
+            class_id,
+            name: name.into(),
+            is_instrument: true,
+        }))
+    }
+
+    fn names(list: &[AnyPluginInfo]) -> Vec<String> {
+        list.iter().map(|p| p.name().to_string()).collect()
+    }
+
+    #[test]
+    fn the_vst3_row_is_dropped_when_its_clap_sibling_is_scanned() {
+        let list = [vst3(SURGE_CLASS, "v"), clap(SURGE_CLAP)];
+        assert_eq!(names(&dedupe_formats(&list, &aliases())), [SURGE_CLAP]);
+    }
+
+    #[test]
+    fn the_vst3_row_stays_without_a_clap_sibling_or_without_an_alias() {
+        let alone = [vst3(SURGE_CLASS, "v")];
+        assert_eq!(dedupe_formats(&alone, &aliases()).len(), 1);
+        let unknown = [vst3([7; 16], "u"), clap(SURGE_CLAP)];
+        assert_eq!(dedupe_formats(&unknown, &aliases()).len(), 2);
+    }
+
+    #[test]
+    fn clap_is_never_dropped_and_order_is_kept() {
+        let list = [
+            clap("a"),
+            vst3([7; 16], "u"),
+            vst3(SURGE_CLASS, "v"),
+            clap(SURGE_CLAP),
+            clap("b"),
+        ];
+        assert_eq!(
+            names(&dedupe_formats(&list, &aliases())),
+            ["a", "u", SURGE_CLAP, "b"]
+        );
+        assert!(dedupe_formats(&[], &aliases()).is_empty());
+    }
+}

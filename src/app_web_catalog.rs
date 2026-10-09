@@ -18,7 +18,7 @@ use crate::web_catalog::format::Format;
 use crate::web_catalog::install::{
     plan_install_in, InstallError, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
 };
-use crate::web_catalog::manifest::{Catalog, Entry, InstallKind, Validated};
+use crate::web_catalog::manifest::{Catalog, Entry, FormatAliases, InstallKind, Validated};
 use crate::web_catalog::probe::Quarantine;
 use crate::web_catalog::tools::{self, Tool};
 use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker};
@@ -98,6 +98,8 @@ pub(crate) enum WebEvent {
 
 pub(crate) struct WebCatalog {
     pub(crate) catalog: Validated<Catalog>,
+    /// VST3-to-CLAP ids of `catalog`, built once: the Browser dedupes every frame.
+    aliases: FormatAliases,
     pub(crate) jobs: Vec<InstallJob>,
     /// `settings.web_installed`, kept in step with the file.
     records: Vec<Record>,
@@ -144,6 +146,7 @@ impl WebCatalog {
         plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
     ) -> Self {
         WebCatalog {
+            aliases: FormatAliases::from_catalog(&catalog),
             catalog,
             jobs: Vec::new(),
             records,
@@ -178,6 +181,12 @@ impl WebCatalog {
     }
 
     /// Remembers where each plugin of the latest scan lives.
+    /// `available` as the Browser and the pickers list it: a plugin installed in both
+    /// formats shows as its CLAP.
+    pub(crate) fn displayed_plugins(&self, available: &[AnyPluginInfo]) -> Vec<AnyPluginInfo> {
+        dedupe_formats(available, &self.aliases)
+    }
+
     pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) {
         self.scanned = scanned_paths_by_id(plugins);
     }
@@ -374,6 +383,38 @@ impl WebCatalog {
 }
 
 /// Plugin id to file, over the three formats' scans; only the two the catalogue names.
+/// The plugins to list: a VST3 whose alias names a scanned CLAP is left out (CLAP is the
+/// preferred format). Display only; the scan result itself stays whole.
+pub(crate) fn dedupe_formats(
+    available: &[AnyPluginInfo],
+    aliases: &FormatAliases,
+) -> Vec<AnyPluginInfo> {
+    let clap_ids: std::collections::HashSet<&str> = available
+        .iter()
+        .filter_map(|p| match p {
+            AnyPluginInfo::Clap(info) => Some(info.plugin_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    available
+        .iter()
+        .filter(|p| match p {
+            AnyPluginInfo::Vst3(info) => {
+                let id = vst3_class_id_hex(&info.class_id);
+                !aliases
+                    .clap_id_for(&id)
+                    .is_some_and(|c| clap_ids.contains(c))
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
+fn vst3_class_id_hex(class_id: &[u8; 16]) -> String {
+    class_id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub(crate) fn scanned_paths_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, PathBuf> {
     let mut found = HashMap::new();
     for plugin in plugins {
@@ -384,7 +425,7 @@ pub(crate) fn scanned_paths_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, 
                     .or_insert_with(|| info.path.clone());
             }
             AnyPluginInfo::Vst3(info) => {
-                let id: String = info.class_id.iter().map(|b| format!("{b:02x}")).collect();
+                let id = vst3_class_id_hex(&info.class_id);
                 found.entry(id).or_insert_with(|| info.so_path.clone());
             }
             AnyPluginInfo::Ladspa(_) => {}

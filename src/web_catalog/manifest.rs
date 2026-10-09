@@ -1086,9 +1086,17 @@ mod tests {
     }
 
     #[test]
-    fn format_aliases_from_the_vendored_file_are_empty_until_ids_are_observed() {
+    fn format_aliases_from_the_vendored_file_map_the_observed_surge_pair() {
         let catalog = Catalog::embedded(&mut LoadWarnings::default());
-        assert!(FormatAliases::from_catalog(&catalog).is_empty());
+        let aliases = FormatAliases::from_catalog(&catalog);
+        assert_eq!(
+            aliases.clap_id_for("abcdef019182faeb566d624153675854"),
+            Some("org.surge-synth-team.surge-xt")
+        );
+        assert_eq!(
+            aliases.clap_id_for("abcdef019182faeb566d624153465854"),
+            Some("org.surge-synth-team.surge-xt-fx")
+        );
     }
 
     #[test]

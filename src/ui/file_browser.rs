@@ -1879,8 +1879,8 @@ impl SlimphonicApp {
         // "Native": every bundled "Slim <Name>" plugin ahead of the
         // alphabetical "Discovered" list; the raw descriptor name is
         // exactly the filter needed.
-        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = self
-            .available_plugins
+        let listed = self.web_catalog.displayed_plugins(&self.available_plugins);
+        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
             .iter()
             .filter(|p| p.is_instrument() == instruments)
             .cloned()
@@ -3356,6 +3356,51 @@ mod clip_context_menu_tests {
 mod effects_grouping_tests {
     use super::search_skips_collapsing_header_tests::{frame, lists};
     use super::*;
+
+    fn surge_pair() -> [AnyPluginInfo; 2] {
+        [
+            AnyPluginInfo::Vst3(std::sync::Arc::new(crate::vst3_host::Vst3PluginInfo {
+                so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
+                class_id: [
+                    0xab, 0xcd, 0xef, 0x01, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53,
+                    0x67, 0x58, 0x54,
+                ],
+                name: "Surge XT".into(),
+                is_instrument: true,
+            })),
+            AnyPluginInfo::Clap(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+                plugin_id: "org.surge-synth-team.surge-xt".into(),
+                name: "Surge XT".into(),
+                features: vec!["instrument".into()],
+                ..Default::default()
+            })),
+        ]
+    }
+
+    #[test]
+    fn a_plugin_installed_in_both_formats_is_listed_once_but_kept_in_the_scan() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Instruments;
+        app.available_plugins = surge_pair().to_vec();
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let rows = texts
+            .iter()
+            .filter(|(t, _)| t.ends_with("Surge XT"))
+            .count();
+        assert_eq!(rows, 1, "{texts:?}");
+        assert_eq!(app.available_plugins.len(), 2);
+        // Without its CLAP sibling the VST3 shows.
+        app.available_plugins.truncate(1);
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(t, _)| t.ends_with("Surge XT"))
+                .count(),
+            1
+        );
+    }
 
     fn y_of(texts: &[(String, egui::Rect)], needle: &str) -> f32 {
         texts
