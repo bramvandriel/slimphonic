@@ -1187,7 +1187,7 @@ mod tests {
                 String::new(),
                 String::new(),
                 String::new(),
-                [(control.name.clone(), at(t))].into_iter().collect(),
+                [(control.name().to_string(), at(t))].into_iter().collect(),
             );
             presets::save_preset(&dir.join(format!("{name}.{ext}")), &preset).unwrap();
         }
@@ -1324,7 +1324,7 @@ mod tests {
             String::new(),
             String::new(),
             String::new(),
-            [(control.name.clone(), value)].into_iter().collect(),
+            [(control.name().to_string(), value)].into_iter().collect(),
         );
         let dir = temp_dir("triadic");
         let path = dir.join(format!(

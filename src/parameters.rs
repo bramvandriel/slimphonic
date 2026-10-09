@@ -113,10 +113,10 @@ pub(crate) mod strip {
 fn strip_param(track: &Track, index: usize, ctl: &effects::EffectControl) -> Parameter {
     Parameter {
         id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), index),
-        display_name: format!("{} — {}", track.name, ctl.name),
+        display_name: format!("{} — {}", track.name, ctl.name()),
         element: track.name.clone(),
         plugin: MIXER_STRIP_LABEL.to_string(),
-        name: ctl.name.clone(),
+        name: ctl.name().to_string(),
         min: ctl.min(),
         max: ctl.max(),
         default: ctl.default(),
@@ -175,16 +175,16 @@ fn push_plugin_params(
     for (index, ctl) in controls.iter().enumerate() {
         // Keeps `index` (the parameter's identity) while leaving out what
         // automation can't or shouldn't drive.
-        let flags = ctl.meta.flags;
+        let flags = ctl.flags();
         if flags.hidden() || flags.read_only() || !flags.automatable() {
             continue;
         }
         params.push(Parameter {
             id: ParameterId::PluginParam(owner, index),
-            display_name: format!("{element} — {plugin} — {}", ctl.name),
+            display_name: format!("{element} — {plugin} — {}", ctl.name()),
             element: element.to_string(),
             plugin: plugin.to_string(),
-            name: ctl.name.clone(),
+            name: ctl.name().to_string(),
             min: ctl.min(),
             max: ctl.max(),
             default: ctl.default(),
@@ -301,7 +301,7 @@ pub(crate) fn record_control_touch(control: &effects::EffectControl) {
     PENDING_TOUCH.with(|cell| {
         *cell.borrow_mut() = Some(PendingTouch::Control(
             Arc::downgrade(&control.value),
-            control.name.clone(),
+            control.name().to_string(),
         ))
     });
 }
@@ -344,7 +344,7 @@ pub(crate) fn resolve_control_touch(
                         ParameterOwner::Instrument(track.id),
                         index,
                     )),
-                    format!("{} — {}", track.name, ctl.name),
+                    format!("{} — {}", track.name, ctl.name()),
                 );
             }
         }
@@ -362,7 +362,7 @@ pub(crate) fn resolve_control_touch(
                             ParameterOwner::TrackEffect(track.id, slot.id),
                             index,
                         )),
-                        format!("{} — {} — {}", track.name, slot.display_name, ctl.name),
+                        format!("{} — {} — {}", track.name, slot.display_name, ctl.name()),
                     );
                 }
             }
@@ -382,7 +382,7 @@ pub(crate) fn resolve_control_touch(
                         ParameterOwner::MasterEffect(slot.id),
                         index,
                     )),
-                    format!("Master — {} — {}", slot.display_name, ctl.name),
+                    format!("Master — {} — {}", slot.display_name, ctl.name()),
                 );
             }
         }
@@ -400,9 +400,12 @@ mod target_filter_tests {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_test_probe/test_probe.clap");
         let info = plugins_in_file(&path).into_iter().next().unwrap();
-        let (_effect, mut controls) = instantiate(&info, 48_000, 512).expect("loads");
+        let (_effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
         // A control with none of the flags at all.
-        controls[5].meta.flags = effects::ControlFlags::from_clap(0);
+        controls[5].set_meta(effects::ControlMeta {
+            flags: effects::ControlFlags::from_clap(0),
+            ..controls[5].meta()
+        });
         let mut params = Vec::new();
         push_plugin_params(
             &mut params,

@@ -1246,7 +1246,7 @@ mod measure_panel_size_regression {
         std::fs::create_dir_all(&dir).unwrap();
         for (name, t) in [("A", 0.25_f32), ("B", 0.75)] {
             let value = control.min() + t * (control.max() - control.min());
-            let params = [(control.name.clone(), value)].into_iter().collect();
+            let params = [(control.name().to_string(), value)].into_iter().collect();
             let preset = crate::presets::PresetFile::new(
                 handle.plugin_id.clone(),
                 String::new(),

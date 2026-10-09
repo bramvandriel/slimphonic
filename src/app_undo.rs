@@ -211,7 +211,7 @@ impl SlimphonicApp {
                             params: handle
                                 .controls
                                 .iter()
-                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
                         },
@@ -222,7 +222,7 @@ impl SlimphonicApp {
                             params: handle
                                 .controls
                                 .iter()
-                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                         },
                     },
@@ -673,7 +673,7 @@ impl SlimphonicApp {
                             params: handle
                                 .controls
                                 .iter()
-                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                             sample_path: handle
                                 .sample_path
@@ -686,7 +686,7 @@ impl SlimphonicApp {
                             params: handle
                                 .controls
                                 .iter()
-                                .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                         },
                     },

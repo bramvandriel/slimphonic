@@ -283,7 +283,7 @@ fn is_offset_row(control: &effects::EffectControl) -> bool {
     let rows = lp::slot_param(lp::STRING_0, 1)..lp::slot_param(lp::STRING_0, MAX_EXCITED + 1);
     lp::PARAMS
         .iter()
-        .find(|p| p.name == control.name)
+        .find(|p| *p.name == *control.name())
         .is_some_and(|p| rows.contains(&p.id))
 }
 
@@ -1315,7 +1315,7 @@ fn knob_column(
     cx: Ctx<'_>,
 ) {
     super::widgets::knob_column(ui, knob.label, width, |ui| {
-        let id = egui::Id::new((cx.salt, control.name.as_str()));
+        let id = egui::Id::new((cx.salt, &*control.name()));
         if let Some(y) = knob.pad {
             if let Some(y) = find(cx.controls, y) {
                 material_pad(ui, id, control, y);

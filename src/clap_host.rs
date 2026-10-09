@@ -938,7 +938,7 @@ mod save_flush_tests {
         let (effect, controls) = instantiate(&info, 48_000, 256).expect("Gate loads");
         let threshold = controls
             .iter()
-            .position(|c| c.name == "Threshold")
+            .position(|c| c.has_name("Threshold"))
             .expect("a Threshold param");
         let source = EffectSource::Clap {
             path: info.path.clone(),
@@ -1133,7 +1133,7 @@ mod latency_refresh_tests {
         let (mut effect, controls) = instantiate(&info, 48_000, 256).expect("loads");
         let oversampling = controls
             .iter()
-            .position(|c| c.name == "Oversampling")
+            .position(|c| c.has_name("Oversampling"))
             .expect("an Oversampling param");
         let heavy = |effect: &mut Box<dyn Effect>, value: f32| {
             controls[oversampling].value.set(value);

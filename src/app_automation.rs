@@ -838,7 +838,7 @@ mod automation_persistence_tests {
                 !handle.controls.is_empty(),
                 "TriadicSynth should expose at least one real CLAP param to target"
             );
-            let param_name = handle.controls[0].name.clone();
+            let param_name = handle.controls[0].name().to_string();
 
             let auto_idx = app.add_automation_track();
             app.tracks[auto_idx].automation_targets = vec![parameters::ParameterId::PluginParam(
@@ -869,7 +869,8 @@ mod automation_persistence_tests {
                 panic!("TriadicSynth should reload as a CLAP instrument")
             };
             assert_eq!(
-                reloaded_handle.controls[0].name, param_name,
+                &*reloaded_handle.controls[0].name(),
+                param_name,
                 "reloading should rebuild the exact same param list, same order"
             );
             assert_eq!(
@@ -985,7 +986,7 @@ mod automation_persistence_tests {
                 handle
                     .controls
                     .iter()
-                    .find(|c| c.name == "Attack")
+                    .find(|c| c.has_name("Attack"))
                     .expect("Attack param")
                     .value
                     .set(0.123);
@@ -1045,7 +1046,7 @@ mod automation_persistence_tests {
                 let slot = slots.first().expect("EQ should have loaded into a slot");
                 slot.controls
                     .iter()
-                    .find(|c| c.name == "Output Gain")
+                    .find(|c| c.has_name("Output Gain"))
                     .expect("Output Gain param")
                     .value
                     .set(3.0);
@@ -1180,7 +1181,7 @@ mod automation_persistence_tests {
                 let attack = handle
                     .controls
                     .iter()
-                    .find(|c| c.name == "Attack")
+                    .find(|c| c.has_name("Attack"))
                     .expect("Attack param should exist after reload");
                 assert!(
                     (attack.value.get() - 0.123).abs() < 1e-4,
@@ -1246,7 +1247,7 @@ mod automation_persistence_tests {
                 let gain = slot
                     .controls
                     .iter()
-                    .find(|c| c.name == "Output Gain")
+                    .find(|c| c.has_name("Output Gain"))
                     .expect("Output Gain param should exist after reload");
                 assert!(
                     (gain.value.get() - 3.0).abs() < 1e-4,

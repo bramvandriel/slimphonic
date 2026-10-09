@@ -1690,7 +1690,7 @@ pub(crate) const ADSR_PARAM_NAMES: [&str; 8] = [
 pub(crate) fn adsr_indices(controls: &[effects::EffectControl]) -> Option<Vec<usize>> {
     ADSR_PARAM_NAMES
         .iter()
-        .map(|want| controls.iter().position(|c| c.name == *want))
+        .map(|want| controls.iter().position(|c| c.has_name(want)))
         .collect()
 }
 

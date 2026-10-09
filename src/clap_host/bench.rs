@@ -196,7 +196,7 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
     for &(name, value) in preset {
         let c = controls
             .iter()
-            .find(|c| c.name == name)
+            .find(|c| c.has_name(name))
             .expect("preset control exists");
         c.value.set(value);
     }
@@ -230,7 +230,7 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
 fn set_control(controls: &[EffectControl], name: &str, value: f32) {
     controls
         .iter()
-        .find(|c| c.name == name)
+        .find(|c| c.has_name(name))
         .unwrap_or_else(|| panic!("no control {name}"))
         .value
         .set(value);
@@ -301,7 +301,7 @@ fn sampler_subject(path: &Path) -> Subject<'static> {
     // dozens of overlapping voices.
     controls
         .iter()
-        .find(|c| c.name == "Envelope")
+        .find(|c| c.has_name("Envelope"))
         .expect("an Envelope switch")
         .value
         .set(1.0);
@@ -472,7 +472,7 @@ fn vital_subject(
             .map(|name| {
                 controls
                     .iter()
-                    .find(|c| c.name == *name)
+                    .find(|c| c.has_name(name))
                     .unwrap_or_else(|| panic!("Vital has no {name}"))
                     .clone()
             })
@@ -483,7 +483,7 @@ fn vital_subject(
     // The default patch allows 8 voices; Polyphony's 0..1 maps to 1..32.
     controls
         .iter()
-        .find(|c| c.name == "Polyphony")
+        .find(|c| c.has_name("Polyphony"))
         .expect("Vital has Polyphony")
         .value
         .set((voices.max(8) - 1) as f32 / 31.0);
@@ -865,7 +865,7 @@ fn plucks_mic_walking(
     controls: &[EffectControl],
 ) {
     plucks(block, synth, controls);
-    if let Some(c) = controls.iter().find(|c| c.name == "Mic 1 angle") {
+    if let Some(c) = controls.iter().find(|c| c.has_name("Mic 1 angle")) {
         c.value.set(-180.0 + (block % 360) as f32);
     }
 }

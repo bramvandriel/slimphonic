@@ -278,11 +278,11 @@ fn generic_control_row(
         text
     };
     let row = ui.horizontal(|ui| {
-        let label = ui.add(egui::Label::new(&control.name).truncate());
+        let label = ui.add(egui::Label::new(&*control.name()).truncate());
         let before = control.value.get();
         let mut value = before;
         let (min, max) = (control.min(), control.max());
-        let widget = match row_kind(control.meta.flags) {
+        let widget = match row_kind(control.flags()) {
             RowKind::Slider => {
                 let slider = ui.add(egui::Slider::new(&mut value, min..=max));
                 commit_control_edit(control, &slider, before, value);
@@ -350,7 +350,7 @@ fn generic_control_list(
 ) -> DrawnRows {
     let mut drawn = DrawnRows::default();
     let visible: Vec<usize> = (0..controls.len())
-        .filter(|&i| !controls[i].meta.flags.hidden() && !skip(i))
+        .filter(|&i| !controls[i].flags().hidden() && !skip(i))
         .collect();
     let row = |ui: &mut egui::Ui, drawn: &mut DrawnRows, i: usize| {
         let clap = call_main.map(|call_main| ClapRow {
@@ -359,17 +359,17 @@ fn generic_control_list(
             context_menu,
         });
         generic_control_row(ui, &controls[i], clap);
-        drawn.rows.push((i, row_kind(controls[i].meta.flags)));
+        drawn.rows.push((i, row_kind(controls[i].flags())));
     };
     for &i in visible
         .iter()
-        .filter(|&&i| controls[i].meta.module.is_empty())
+        .filter(|&&i| controls[i].meta().module.is_empty())
     {
         row(ui, &mut drawn, i);
     }
-    let mut modules: Vec<&str> = Vec::new();
+    let mut modules: Vec<Arc<str>> = Vec::new();
     for &i in &visible {
-        let module = &*controls[i].meta.module;
+        let module = controls[i].meta().module;
         if !module.is_empty() && !modules.contains(&module) {
             modules.push(module);
         }
@@ -378,12 +378,12 @@ fn generic_control_list(
     ui.push_id(controls.as_ptr(), |ui| {
         for module in modules {
             drawn.headers.push(module.to_string());
-            egui::CollapsingHeader::new(module)
+            egui::CollapsingHeader::new(&*module)
                 .default_open(visible.len() <= MODULES_OPEN_UP_TO)
                 .show(ui, |ui| {
                     for &i in visible
                         .iter()
-                        .filter(|&&i| &*controls[i].meta.module == module)
+                        .filter(|&&i| controls[i].meta().module == module)
                     {
                         row(ui, &mut drawn, i);
                     }
@@ -889,7 +889,8 @@ pub(crate) fn panel_knob_formats(
         }
     }
     for (index, (format, control)) in formats.iter_mut().zip(controls).enumerate() {
-        let name = control.name.as_str();
+        let name_cell = control.name();
+        let name: &str = &name_cell;
         let declared = match (instrument, effect) {
             (Some(BundledInstrumentKind::TriadicSynth), _) => {
                 super::triadic_synth_ui::tapered_knob_format(name)
@@ -1075,11 +1076,11 @@ fn draw_generic_instrument_panel(
             let wf = handle
                 .controls
                 .iter()
-                .position(|c| c.name == format!("Osc {n} Waveform"))?;
+                .position(|c| c.has_name(&format!("Osc {n} Waveform")))?;
             let lvl = handle
                 .controls
                 .iter()
-                .position(|c| c.name == format!("Osc {n} Level"))?;
+                .position(|c| c.has_name(&format!("Osc {n} Level")))?;
             Some((wf, lvl))
         })
         .collect();
@@ -2034,7 +2035,7 @@ fn draw_effect_chain_ui(
                                             {
                                                 right_aligned_knob(
                                                     ui,
-                                                    &control.name,
+                                                    &control.name(),
                                                     (
                                                         chain as *const effects::EffectChain
                                                             as usize,
@@ -3590,7 +3591,7 @@ pub(crate) fn assert_drawn_tapers_match_panel_formats(
         assert_eq!(
             declared, drawn,
             "{plugin_id} '{}': the panel draws a {drawn:?} knob, panel_knob_formats says {declared:?}",
-            control.name
+            control.name()
         );
         if drawn != crate::taper::Taper::Linear {
             tapered += 1;
@@ -3759,7 +3760,7 @@ mod knob_taper_tests {
                         .iter()
                         .map(|c| {
                             (
-                                format!("{}: {}", slot.display_name, c.name),
+                                format!("{}: {}", slot.display_name, c.name()),
                                 c.range.taper(),
                             )
                         })
@@ -3813,7 +3814,7 @@ mod knob_taper_tests {
         let freq = slot
             .controls
             .iter()
-            .find(|c| c.name == "Band 1 Freq")
+            .find(|c| c.has_name("Band 1 Freq"))
             .expect("Band 1 Freq")
             .clone();
         let at_20_percent = Taper::Log.value_at(0.2, freq.min(), freq.max());
@@ -4044,8 +4045,8 @@ mod generic_control_list_tests {
             "index 1 (Hidden) is absent, every other row keeps its index"
         );
         assert_eq!(controls.len(), 8);
-        assert_eq!(controls[1].name, "Hidden");
-        assert_eq!(controls[6].name, "Shape");
+        assert_eq!(&*controls[1].name(), "Hidden");
+        assert_eq!(&*controls[6].name(), "Shape");
     }
 
     #[test]
@@ -4109,9 +4110,9 @@ mod generic_control_list_tests {
         .expect("loads");
         let index = controls
             .iter()
-            .position(|c| c.name == "Band 1 Type")
+            .position(|c| c.has_name("Band 1 Type"))
             .expect("Band 1 Type");
-        assert!(row_kind(controls[index].meta.flags) == RowKind::Stepped);
+        assert!(row_kind(controls[index].flags()) == RowKind::Stepped);
         let main = effect
             .as_any_mut()
             .downcast_mut::<ClapEffect>()

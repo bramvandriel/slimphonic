@@ -1622,7 +1622,7 @@ mod taper_tests {
             assert!(
                 control.range.declared_taper().is_some(),
                 "'{}': every control is a knob, and every knob declares its taper",
-                control.name
+                control.name()
             );
         }
     }

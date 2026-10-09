@@ -524,7 +524,7 @@ pub fn instantiate_instrument(
         let plugin = &*plugin_ptr;
 
         let (params, controls) = enumerate_params(&mut core);
-        let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
+        let param_names: Vec<String> = controls.iter().map(|c| c.name().to_string()).collect();
         let param_cells: Vec<crate::effects::ParamCell> =
             controls.iter().map(|c| c.cell()).collect();
 

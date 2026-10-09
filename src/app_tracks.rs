@@ -318,7 +318,7 @@ impl SlimphonicApp {
                 });
                 if !restored {
                     for (name, value) in params {
-                        if let Some(control) = controls.iter().find(|c| &c.name == name) {
+                        if let Some(control) = controls.iter().find(|c| c.has_name(name)) {
                             control.value.set(*value);
                         }
                     }
@@ -393,7 +393,7 @@ impl SlimphonicApp {
             Ok((instrument, controls)) => {
                 crate::ui::seed_control_tapers(None, true, &controls);
                 for (name, value) in params {
-                    if let Some(control) = controls.iter().find(|c| &c.name == name) {
+                    if let Some(control) = controls.iter().find(|c| c.has_name(name)) {
                         control.value.set(*value);
                     }
                 }
@@ -650,7 +650,7 @@ impl SlimphonicApp {
             });
             if !restored {
                 for (name, value) in params {
-                    if let Some(control) = slot.controls.iter().find(|c| &c.name == name) {
+                    if let Some(control) = slot.controls.iter().find(|c| c.has_name(name)) {
                         control.value.set(*value);
                     }
                 }
@@ -1403,7 +1403,7 @@ impl SlimphonicApp {
                     InstrumentSlot::Vst3(handle) => &handle.controls[index],
                     InstrumentSlot::Empty => return,
                 };
-                let control_name = &control.name;
+                let control_name = &control.name();
                 (
                     parameters::ParameterId::PluginParam(
                         parameters::ParameterOwner::Instrument(track.id),
@@ -1421,7 +1421,9 @@ impl SlimphonicApp {
                     ),
                     format!(
                         "{} — {} — {}",
-                        track.name, slot.display_name, slot.controls[index].name
+                        track.name,
+                        slot.display_name,
+                        slot.controls[index].name()
                     ),
                 )
             }
@@ -1432,7 +1434,8 @@ impl SlimphonicApp {
                 ),
                 format!(
                     "Master — {} — {}",
-                    slot.display_name, slot.controls[index].name
+                    slot.display_name,
+                    slot.controls[index].name()
                 ),
             ),
         };
@@ -1598,7 +1601,7 @@ mod app_instrument_flow_tests {
             handle
                 .controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -1645,7 +1648,7 @@ mod app_instrument_flow_tests {
             handle
                 .controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v);
@@ -1715,7 +1718,7 @@ mod app_instrument_flow_tests {
                     handle
                         .controls
                         .iter()
-                        .find(|c| c.name == name)
+                        .find(|c| c.has_name(name))
                         .unwrap_or_else(|| panic!("no control {name}"))
                         .value
                         .set(v);
@@ -1776,7 +1779,7 @@ mod app_instrument_flow_tests {
                     handle
                         .controls
                         .iter()
-                        .find(|c| c.name == name)
+                        .find(|c| c.has_name(name))
                         .unwrap_or_else(|| panic!("no control {name}"))
                         .value
                         .set(v);
@@ -1828,19 +1831,19 @@ mod app_instrument_flow_tests {
             let attack = handle
                 .controls
                 .iter()
-                .find(|c| c.name == "Attack")
+                .find(|c| c.has_name("Attack"))
                 .expect("Attack param");
             attack.value.set(0.0);
             let decay = handle
                 .controls
                 .iter()
-                .find(|c| c.name == "Decay")
+                .find(|c| c.has_name("Decay"))
                 .expect("Decay param");
             decay.value.set(0.0);
             let sustain = handle
                 .controls
                 .iter()
-                .find(|c| c.name == "Sustain")
+                .find(|c| c.has_name("Sustain"))
                 .expect("Sustain param");
             sustain.value.set(1.0);
         } else {
@@ -2259,7 +2262,7 @@ mod track_kind_tests {
             InstrumentSlot::Clap(handle) => handle
                 .controls
                 .iter()
-                .find(|c| c.name == "Envelope")
+                .find(|c| c.has_name("Envelope"))
                 .expect("an Envelope param")
                 .value
                 .get(),
@@ -2493,7 +2496,7 @@ mod track_kind_tests {
             .controls
             .iter()
             .enumerate()
-            .find(|(_, c)| c.name == "Osc 1 Unison Voices")
+            .find(|(_, c)| c.has_name("Osc 1 Unison Voices"))
             .expect("the synth exposes its unison voice count");
         let target = if ctl.value.get() > 2.5 { 1.0 } else { 4.0 };
         track.with_clap_instrument_mut(|i| i.inject_param_value_for_test(index, target));

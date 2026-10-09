@@ -125,11 +125,11 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         assert!(!info.is_instrument, "{} is an effect", info.name);
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<&String> = controls.iter().map(|c| &c.name).collect();
+        let names: Vec<Arc<str>> = controls.iter().map(|c| c.name()).collect();
         assert_eq!(controls.len(), count, "{}: {names:?}", info.name);
         for name in &expected {
             assert!(
-                names.contains(&name),
+                names.iter().any(|n| **n == **name),
                 "{}: no {name:?} among {names:?}",
                 info.name
             );
@@ -155,7 +155,7 @@ mod parametric_eq_hosting_tests {
         for band in 0..7 {
             let expect = |slot: usize, suffix: &str| {
                 assert_eq!(
-                    controls[band * 5 + slot].name,
+                    &*controls[band * 5 + slot].name(),
                     format!("Band {} {suffix}", band + 1),
                     "controls[{}] (band {}, slot {slot})",
                     band * 5 + slot,
@@ -168,7 +168,7 @@ mod parametric_eq_hosting_tests {
             expect(3, "Q");
             expect(4, "Slope");
         }
-        assert_eq!(controls[35].name, "Output Gain");
+        assert_eq!(&*controls[35].name(), "Output Gain");
     }
 
     /// A fresh instance's template: High Pass / Peaking x4 / High Shelf /
@@ -183,7 +183,7 @@ mod parametric_eq_hosting_tests {
         let expected_type_param_value = [2.0, 5.0, 5.0, 5.0, 5.0, 7.0, 1.0];
         for (band, &expected) in expected_type_param_value.iter().enumerate() {
             let type_control = &controls[band * 5];
-            assert_eq!(type_control.name, format!("Band {} Type", band + 1));
+            assert_eq!(&*type_control.name(), format!("Band {} Type", band + 1));
             assert_eq!(
                 type_control.default(),
                 expected,
@@ -208,16 +208,16 @@ mod parametric_eq_hosting_tests {
 
         // Band 1 defaults to a 40Hz High Pass; retarget it to a 1kHz Low
         // Shelf so a 100Hz tone sits in the boosted region.
-        if let Some(type_control) = controls.iter().find(|c| c.name == "Band 1 Type") {
+        if let Some(type_control) = controls.iter().find(|c| c.has_name("Band 1 Type")) {
             // LowShelf — see FILTER_KIND_ORDER above.
             type_control.value.set(6.0);
         }
-        if let Some(freq_control) = controls.iter().find(|c| c.name == "Band 1 Freq") {
+        if let Some(freq_control) = controls.iter().find(|c| c.has_name("Band 1 Freq")) {
             freq_control.value.set(1000.0);
         }
         let gain_control = controls
             .iter()
-            .find(|c| c.name == "Band 1 Gain")
+            .find(|c| c.has_name("Band 1 Gain"))
             .expect("Band 1 Gain must exist");
 
         // 4096 frames clears the ~10ms parameter smoothing before measuring.
@@ -267,15 +267,15 @@ mod parametric_eq_hosting_tests {
 
         // Band 7 defaults to a 10kHz Low Pass; a 15kHz High Shelf engages
         // oversampling.
-        if let Some(c) = controls.iter().find(|c| c.name == "Band 7 Type") {
+        if let Some(c) = controls.iter().find(|c| c.has_name("Band 7 Type")) {
             c.value.set(7.0); // HighShelf — see FILTER_KIND_ORDER in the other test above
         }
-        if let Some(c) = controls.iter().find(|c| c.name == "Band 7 Freq") {
+        if let Some(c) = controls.iter().find(|c| c.has_name("Band 7 Freq")) {
             c.value.set(15_000.0);
         }
         let gain_control = controls
             .iter()
-            .find(|c| c.name == "Band 7 Gain")
+            .find(|c| c.has_name("Band 7 Gain"))
             .expect("Band 7 Gain must exist");
 
         let frames = 2048;
@@ -339,7 +339,7 @@ mod gate_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -404,7 +404,7 @@ mod gate_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -462,7 +462,7 @@ mod compressor_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -503,7 +503,7 @@ mod compressor_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -541,7 +541,7 @@ mod limiter_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -576,7 +576,7 @@ mod limiter_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -637,12 +637,12 @@ mod drumkit_hosting_tests {
             82,
             "expected 82 total parameters, got {}: {:?}",
             controls.len(),
-            controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+            controls.iter().map(|c| c.name()).collect::<Vec<_>>()
         );
-        assert!(controls.iter().any(|c| c.name == "Pad 1 Volume"));
-        assert!(controls.iter().any(|c| c.name == "Pad 16 Choke Group"));
-        assert!(controls.iter().any(|c| c.name == "Glue"));
-        assert!(controls.iter().any(|c| c.name == "Warmth"));
+        assert!(controls.iter().any(|c| c.has_name("Pad 1 Volume")));
+        assert!(controls.iter().any(|c| c.has_name("Pad 16 Choke Group")));
+        assert!(controls.iter().any(|c| c.has_name("Glue")));
+        assert!(controls.iter().any(|c| c.has_name("Warmth")));
     }
 
     #[test]
@@ -722,13 +722,13 @@ mod drumkit_hosting_tests {
         }
         controls
             .iter()
-            .find(|c| c.name == "Pad 1 Choke Group")
+            .find(|c| c.has_name("Pad 1 Choke Group"))
             .expect("Pad 1 Choke Group control")
             .value
             .set(1.0);
         controls
             .iter()
-            .find(|c| c.name == "Pad 2 Choke Group")
+            .find(|c| c.has_name("Pad 2 Choke Group"))
             .expect("Pad 2 Choke Group control")
             .value
             .set(1.0);
@@ -799,7 +799,7 @@ mod drumkit_hosting_tests {
         // Turn the setting on, then confirm note-off now stops it.
         controls
             .iter()
-            .find(|c| c.name == "Pad 1 Note-Off Stops Sample")
+            .find(|c| c.has_name("Pad 1 Note-Off Stops Sample"))
             .expect("Pad 1 Note-Off Stops Sample control")
             .value
             .set(1.0);
@@ -922,13 +922,13 @@ mod drumkit_hosting_tests {
         }
         controls
             .iter()
-            .find(|c| c.name == "Glue")
+            .find(|c| c.has_name("Glue"))
             .unwrap()
             .value
             .set(100.0);
         controls
             .iter()
-            .find(|c| c.name == "Warmth")
+            .find(|c| c.has_name("Warmth"))
             .unwrap()
             .value
             .set(100.0);
@@ -972,12 +972,12 @@ mod wummsgeber_hosting_tests {
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         for gone in ["Depth", "Output Gain"] {
-            assert!(!controls.iter().any(|c| c.name == gone), "{gone} is gone");
+            assert!(!controls.iter().any(|c| c.has_name(gone)), "{gone} is gone");
         }
         let value = |name: &str| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .map(|c| c.value.get())
         };
         for (slot, &(time, level, tension)) in wummsgeber_core::DEFAULT_SHAPE.iter().enumerate() {
@@ -1006,7 +1006,7 @@ mod wummsgeber_hosting_tests {
     fn set(controls: &[crate::effects::EffectControl], name: &str, v: f32) {
         controls
             .iter()
-            .find(|c| c.name == name)
+            .find(|c| c.has_name(name))
             .unwrap_or_else(|| panic!("no control {name}"))
             .value
             .set(v)
@@ -1329,7 +1329,7 @@ mod saturation_hosting_tests {
         let set = |name: &str, v: f32| {
             controls
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.has_name(name))
                 .unwrap_or_else(|| panic!("no control {name}"))
                 .value
                 .set(v)
@@ -1366,7 +1366,7 @@ mod saturation_hosting_tests {
                 .expect("hosting our own plugin through our own host must succeed");
             controls
                 .iter()
-                .find(|c| c.name == "Oversampling")
+                .find(|c| c.has_name("Oversampling"))
                 .unwrap()
                 .value
                 .set(oversampling_value);

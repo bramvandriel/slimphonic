@@ -151,8 +151,8 @@ pub(crate) fn assert_probe_matches_bundled_plugin(
     let close = |a: f32, b: f32| (a - b).abs() <= 1e-4 * a.abs().max(b.abs()).max(1.0);
     let mut mismatches = Vec::new();
     for p in probe {
-        let Some(r) = real.iter().find(|r| r.name == p.name) else {
-            mismatches.push(format!("{}: no such param on the plugin", p.name));
+        let Some(r) = real.iter().find(|r| r.name() == p.name()) else {
+            mismatches.push(format!("{}: no such param on the plugin", p.name()));
             continue;
         };
         for (what, probe_value, real_value) in [
@@ -163,7 +163,7 @@ pub(crate) fn assert_probe_matches_bundled_plugin(
             if !close(probe_value, real_value) {
                 mismatches.push(format!(
                     "{}: {what} is {probe_value} in the probe, {real_value} on the plugin",
-                    p.name
+                    p.name()
                 ));
             }
         }

@@ -249,7 +249,7 @@ pub(crate) fn find_control<'a>(
     controls: &'a [EffectControl],
     name: &str,
 ) -> Option<&'a EffectControl> {
-    controls.iter().find(|c| c.name == name)
+    controls.iter().find(|c| c.has_name(name))
 }
 
 /// What a plugin declares about a parameter beyond its range, as a small
@@ -335,9 +335,9 @@ impl ControlFlags {
     }
 }
 
-/// A control's declared metadata. The name stays a field on
-/// `EffectControl`; a control's position in its list is its identity
-/// whatever these say (hiding or grouping never renumbers).
+/// A control's declared metadata. A control's position in its list is its
+/// identity whatever these say (hiding, grouping or renaming never
+/// renumbers).
 #[derive(Clone, Debug)]
 pub struct ControlMeta {
     /// The plugin's `module` path ("Osc/Filter"); empty when it has none.
@@ -354,12 +354,30 @@ impl Default for ControlMeta {
     }
 }
 
+/// A control's name and metadata, shared by every clone of the control
+/// like `ControlRange`, so a plugin's `RESCAN_INFO` rename reaches every
+/// panel and target list. GUI-thread data: the audio thread never reads
+/// it, so plain locks are fine.
+pub struct ControlInfo {
+    name: Mutex<Arc<str>>,
+    meta: Mutex<ControlMeta>,
+}
+
+impl ControlInfo {
+    fn new(name: &str) -> Self {
+        Self {
+            name: Mutex::new(Arc::from(name)),
+            meta: Mutex::new(ControlMeta::default()),
+        }
+    }
+}
+
 /// One editable parameter, shared lock-free between the GUI and the
 /// plugin's processor. `Clone` shares the same live cells.
 #[derive(Clone)]
 pub struct EffectControl {
-    pub name: String,
-    pub meta: ControlMeta,
+    /// Name and metadata; see `name()`, `meta()`.
+    pub info: Arc<ControlInfo>,
     pub value: Arc<AtomicF32>,
     /// Range and declared default (double-click reset); see `min`,
     /// `max`, `default`.
@@ -383,8 +401,7 @@ pub struct EffectControl {
 impl EffectControl {
     pub fn new(name: String, value: Arc<AtomicF32>, min: f32, max: f32, default: f32) -> Self {
         Self {
-            name,
-            meta: ControlMeta::default(),
+            info: Arc::new(ControlInfo::new(&name)),
             value,
             range: Arc::new(ControlRange::new(min, max, default)),
             user_controlled: Arc::new(AtomicBool::new(false)),
@@ -393,9 +410,31 @@ impl EffectControl {
         }
     }
 
-    pub fn with_meta(mut self, meta: ControlMeta) -> Self {
-        self.meta = meta;
+    pub fn with_meta(self, meta: ControlMeta) -> Self {
+        self.set_meta(meta);
         self
+    }
+
+    /// Main thread; every clone sees it.
+    pub fn set_meta(&self, meta: ControlMeta) {
+        *self.info.meta.lock_ignore_poison() = meta;
+    }
+
+    /// A cheap clone of the current name (a rename reaches every clone).
+    pub fn name(&self) -> Arc<str> {
+        self.info.name.lock_ignore_poison().clone()
+    }
+
+    pub fn has_name(&self, name: &str) -> bool {
+        **self.info.name.lock_ignore_poison() == *name
+    }
+
+    pub fn meta(&self) -> ControlMeta {
+        self.info.meta.lock_ignore_poison().clone()
+    }
+
+    pub fn flags(&self) -> ControlFlags {
+        self.info.meta.lock_ignore_poison().flags
     }
 
     pub fn min(&self) -> f32 {
@@ -2061,6 +2100,6 @@ mod control_flags_tests {
             1.0,
             0.0,
         );
-        assert!(control.meta.flags.automatable());
+        assert!(control.flags().automatable());
     }
 }

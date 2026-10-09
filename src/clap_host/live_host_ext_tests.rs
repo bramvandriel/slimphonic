@@ -130,10 +130,11 @@ fn live_host_ext_surge_xt_params_carry_modules_flags_and_text() {
         return;
     };
     let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("loads");
-    let modules: std::collections::BTreeSet<&str> =
-        controls.iter().map(|c| &*c.meta.module).collect();
-    let hidden = controls.iter().filter(|c| c.meta.flags.hidden()).count();
-    let stepped = controls.iter().position(|c| c.meta.flags.stepped());
+    let modules: std::collections::BTreeSet<std::sync::Arc<str>> =
+        controls.iter().map(|c| c.meta().module).collect();
+
+    let hidden = controls.iter().filter(|c| c.flags().hidden()).count();
+    let stepped = controls.iter().position(|c| c.flags().stepped());
     eprintln!(
         "Surge XT: {} params, {} modules, {hidden} hidden, first stepped {stepped:?}",
         controls.len(),
@@ -143,7 +144,7 @@ fn live_host_ext_surge_xt_params_carry_modules_flags_and_text() {
     let main = main_half(&mut instrument);
     if let Some(i) = stepped {
         let text = main.param_text(i, controls[i].value.get());
-        eprintln!("{}: {text:?}", controls[i].name);
+        eprintln!("{}: {text:?}", controls[i].name());
         assert!(text.is_some(), "a stepped param answers value_to_text");
     }
 }

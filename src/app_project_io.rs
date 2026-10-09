@@ -1000,7 +1000,7 @@ impl SlimphonicApp {
                     let params: Vec<(String, f32)> = slot
                         .controls
                         .iter()
-                        .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                        .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                         .collect();
                     let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
                     let sidechain_source_track_id =
@@ -1092,7 +1092,7 @@ impl SlimphonicApp {
                     params: handle
                         .controls
                         .iter()
-                        .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                        .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                         .collect(),
                     sample_path: handle
                         .sample_path
@@ -1118,7 +1118,7 @@ impl SlimphonicApp {
                         params: handle
                             .controls
                             .iter()
-                            .map(|ctl| (ctl.name.clone(), ctl.value.get()))
+                            .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                             .collect(),
                         state_path,
                     }
@@ -1728,7 +1728,7 @@ mod clap_state_project_tests {
         handle
             .controls
             .iter()
-            .find(|c| c.name == name)
+            .find(|c| c.has_name(name))
             .unwrap_or_else(|| panic!("no control {name}"))
             .value
             .get()
@@ -1758,7 +1758,11 @@ mod clap_state_project_tests {
             let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
                 unreachable!()
             };
-            let volume = handle.controls.iter().find(|c| c.name == "Volume").unwrap();
+            let volume = handle
+                .controls
+                .iter()
+                .find(|c| c.has_name("Volume"))
+                .unwrap();
             volume.value.set(0.5);
             // Let a block deliver the change to the plugin before saving.
             note_energy(&app, idx);

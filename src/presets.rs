@@ -251,7 +251,7 @@ pub(crate) fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), String
 /// don't crash on it" stance `project.rs` already takes.
 pub(crate) fn apply_preset(preset: &PresetFile, controls: &[effects::EffectControl]) {
     for control in controls {
-        if let Some(&value) = preset.params.get(&control.name) {
+        if let Some(&value) = preset.params.get(&*control.name()) {
             // A user edit: automation leaves the loaded values alone for
             // this pass, and the editor's undo sees them (`param_undo`).
             control.latch_automation_override();
@@ -265,7 +265,7 @@ pub(crate) fn apply_preset(preset: &PresetFile, controls: &[effects::EffectContr
 pub(crate) fn capture_params(controls: &[effects::EffectControl]) -> HashMap<String, f32> {
     controls
         .iter()
-        .map(|c| (c.name.clone(), c.value.get()))
+        .map(|c| (c.name().to_string(), c.value.get()))
         .collect()
 }
 

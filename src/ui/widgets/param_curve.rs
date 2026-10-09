@@ -35,7 +35,7 @@ impl<'a, const N: usize> ParamCurve<'a, N> {
         min_points: usize,
         sanitize: Sanitize<N>,
     ) -> Option<Self> {
-        let find = |name: &str| controls.iter().find(|c| c.name == name);
+        let find = |name: &str| controls.iter().find(|c| c.has_name(name));
         let count = find(count_name)?;
         let slots = (1..=N)
             .map(|n| {
@@ -138,14 +138,17 @@ pub(crate) fn edit_param_curve<const N: usize>(
     let mut held: Vec<String> = ui.memory(|m| m.data.get_temp(held_key)).unwrap_or_default();
     let dragging = result.response.dragged_by(egui::PointerButton::Primary);
     curve.write_changes(&before, &points, &mut |ctrl, value| {
-        if dragging && !held.contains(&ctrl.name) {
+        if dragging && !held.iter().any(|h| **h == *ctrl.name()) {
             ctrl.set_user_controlled(true);
-            held.push(ctrl.name.clone());
+            held.push(ctrl.name().to_string());
         }
         parameters::apply_user_edit(ctrl, value);
     });
     if !ui.input(|i| i.pointer.primary_down()) {
-        for ctrl in curve.all().filter(|c| held.contains(&c.name)) {
+        for ctrl in curve
+            .all()
+            .filter(|c| held.iter().any(|h| **h == *c.name()))
+        {
             ctrl.set_user_controlled(false);
         }
         held.clear();
@@ -202,7 +205,9 @@ mod tests {
         after: &[AutomationPoint],
     ) -> Vec<String> {
         let mut names = Vec::new();
-        curve.write_changes(before, after, &mut |ctrl, _| names.push(ctrl.name.clone()));
+        curve.write_changes(before, after, &mut |ctrl, _| {
+            names.push(ctrl.name().to_string())
+        });
         names
     }
 

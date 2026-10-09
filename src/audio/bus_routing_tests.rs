@@ -2352,7 +2352,7 @@ fn the_samplers_defaults_match_the_host_side_trigger_notes() {
     let default_of = |name: &str| {
         controls
             .iter()
-            .find(|c| c.name == name)
+            .find(|c| c.has_name(name))
             .unwrap_or_else(|| panic!("a {name} param"))
             .default()
     };
@@ -3021,7 +3021,7 @@ fn automating_the_real_parametric_eq_freq_turns_its_knob() {
     let freq_index = slot
         .controls
         .iter()
-        .position(|c| c.name == "Band 1 Freq")
+        .position(|c| c.has_name("Band 1 Freq"))
         .expect("Band 1 Freq");
     let freq = slot.controls[freq_index].clone();
 
@@ -3085,7 +3085,7 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
     let index_of = |name: &str| {
         controls
             .iter()
-            .position(|c| c.name == name)
+            .position(|c| c.has_name(name))
             .unwrap_or_else(|| panic!("{name}"))
     };
     let targets = [
@@ -3123,7 +3123,7 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
         assert!(
             (got - want).abs() <= want.abs() * 1e-4,
             "'{}': 30 % of the knob is {want}, got {got} (linear would be {linear})",
-            control.name
+            control.name()
         );
     }
 }
