@@ -152,11 +152,25 @@ impl Instrument for Vst3Instrument {
         self.queue_note(0, note, 0, false);
     }
 
-    fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
+    fn note_on_at(
+        &mut self,
+        note: u8,
+        velocity: u8,
+        _channel: u8,
+        offset_frames: u32,
+        _live: bool,
+    ) {
         self.queue_note(offset_frames, note, velocity, true);
     }
 
-    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
+    fn note_off_at(
+        &mut self,
+        note: u8,
+        _velocity: u8,
+        _channel: u8,
+        offset_frames: u32,
+        _live: bool,
+    ) {
         self.queue_note(offset_frames, note, 0, false);
     }
 

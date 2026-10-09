@@ -595,19 +595,19 @@ impl TrackHandle {
             let offset = timing.offset(t_ns);
             match event {
                 LiveEvent::NoteOn { note, velocity } => {
-                    instrument.note_on_at(note, velocity, offset)
+                    instrument.note_on_at(note, velocity, 0, offset, true)
                 }
-                LiveEvent::NoteOff { note } => instrument.note_off_at(note, offset),
+                LiveEvent::NoteOff { note } => instrument.note_off_at(note, 0, 0, offset, true),
                 // The producer already latched `controller_override`, so the
                 // clip-bound lane stays quiet for the rest of the pass;
                 // forgetting its last send makes it re-assert once that ends.
                 LiveEvent::PitchBend(value) => {
-                    instrument.pitch_bend_at(value, offset);
+                    instrument.pitch_bend_at(value, 0, offset, true);
                     self.sent_controllers[CONTROLLER_SLOTS - 1]
                         .store(CONTROLLER_UNSENT, Ordering::Relaxed);
                 }
                 LiveEvent::ControlChange { cc, value } => {
-                    instrument.control_change_at(cc, value, offset);
+                    instrument.control_change_at(cc, value, 0, offset, true);
                     self.sent_controllers[(cc & 0x7f) as usize]
                         .store(CONTROLLER_UNSENT, Ordering::Relaxed);
                 }

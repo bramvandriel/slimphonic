@@ -456,7 +456,7 @@ fn vital_audio_thread_allocations() {
                             if b % 64 == 0 {
                                 for n in [48, 55, 60, 64] {
                                     instrument.note_off(n);
-                                    instrument.note_on_at(n, 100, 0);
+                                    instrument.note_on_at(n, 100, 0, 0, false);
                                 }
                             }
                             out.fill(0.0);

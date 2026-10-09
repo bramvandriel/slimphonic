@@ -1203,7 +1203,7 @@ mod first_block_alloc_tests {
             c.value.set(c.min() + (c.max() - c.min()) * 0.37);
         }
         for note in [48, 55, 60, 64, 67, 72] {
-            synth.note_on_at(note, 100, 3);
+            synth.note_on_at(note, 100, 0, 3, false);
         }
         let transport = crate::instrument::TransportInfo {
             tempo_bpm: 120.0,

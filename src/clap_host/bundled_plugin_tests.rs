@@ -888,7 +888,7 @@ mod drumkit_hosting_tests {
             .main_thread_mut()
             .unwrap()
             .load_drum_pad(0, &wav.display().to_string()));
-        instrument.note_on_at(36, 127, 200);
+        instrument.note_on_at(36, 127, 0, 200, false);
         let mut buf = vec![0.0f32; 512 * 2];
         instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
         let before = buf[..200 * 2].iter().fold(0.0f32, |m, &s| m.max(s.abs()));

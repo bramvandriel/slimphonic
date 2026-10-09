@@ -193,7 +193,7 @@ pub(super) fn schedule_block(
     }
     for pitch in 0u8..128 {
         if track.scheduled_note_off_sample(pitch) < i64::MAX {
-            instrument.note_off_at(pitch, w);
+            instrument.note_off_at(pitch, 0, 0, w, false);
             track.mark_note_off(pitch);
             track.clear_scheduled_note_off(pitch);
         }
@@ -331,10 +331,10 @@ pub(super) fn schedule_segment(
         }
     }
     for &(pitch, offset) in note_offs.iter() {
-        instrument.note_off_at(pitch, offset);
+        instrument.note_off_at(pitch, 0, 0, offset, false);
     }
     for &(pitch, velocity, offset) in note_ons.iter() {
-        instrument.note_on_at(pitch, velocity, offset);
+        instrument.note_on_at(pitch, velocity, 0, offset, false);
     }
 }
 
@@ -361,7 +361,7 @@ pub(super) fn sweep_note_offs(
         if due_at < i64::MAX && due_at < seg_end {
             track.mark_note_off(pitch);
             track.clear_scheduled_note_off(pitch);
-            instrument.note_off_at(pitch, segment.offset_of(due_at));
+            instrument.note_off_at(pitch, 0, 0, segment.offset_of(due_at), false);
         }
     }
 }

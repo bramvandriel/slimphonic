@@ -57,11 +57,19 @@ pub struct ClapInstrument {
 struct QueuedEvent {
     offset: u32,
     seq: u32,
+    /// Played by a person just now, not read from a clip: sent with
+    /// `CLAP_EVENT_IS_LIVE`.
+    live: bool,
     kind: QueuedKind,
 }
 
 enum QueuedKind {
-    Note { key: u8, velocity: u8, on: bool },
+    Note {
+        key: u8,
+        velocity: u8,
+        channel: u8,
+        on: bool,
+    },
     Midi([u8; 3]),
 }
 
@@ -75,9 +83,14 @@ impl ClapInstrument {
         &self.ports
     }
 
-    fn queue(&mut self, offset: u32, kind: QueuedKind) {
+    fn queue(&mut self, offset: u32, live: bool, kind: QueuedKind) {
         let seq = self.pending.len() as u32;
-        self.pending.push(QueuedEvent { offset, seq, kind });
+        self.pending.push(QueuedEvent {
+            offset,
+            seq,
+            live,
+            kind,
+        });
     }
 }
 
@@ -93,72 +106,75 @@ impl Drop for ClapInstrument {
 
 impl crate::instrument::Instrument for ClapInstrument {
     fn note_on(&mut self, note: u8, velocity: u8) {
-        self.queue(
-            0,
-            QueuedKind::Note {
-                key: note,
-                velocity,
-                on: true,
-            },
-        );
+        self.note_on_at(note, velocity, 0, 0, false);
     }
 
     fn note_off(&mut self, note: u8) {
-        self.queue(
-            0,
-            QueuedKind::Note {
-                key: note,
-                velocity: 0,
-                on: false,
-            },
-        );
+        self.note_off_at(note, 0, 0, 0, false);
     }
 
-    fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
+    fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
         self.queue(
             offset_frames,
+            live,
             QueuedKind::Note {
                 key: note,
                 velocity,
+                channel: channel & 0x0F,
                 on: true,
             },
         );
     }
 
-    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
+    fn note_off_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
         self.queue(
             offset_frames,
+            live,
             QueuedKind::Note {
                 key: note,
-                velocity: 0,
+                velocity,
+                channel: channel & 0x0F,
                 on: false,
             },
         );
     }
 
     fn control_change(&mut self, cc: u8, value: u8) {
-        self.control_change_at(cc, value, 0);
+        self.control_change_at(cc, value, 0, 0, false);
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
-        self.pitch_bend_at(value_14bit, 0);
+        self.pitch_bend_at(value_14bit, 0, 0, false);
     }
 
-    fn control_change_at(&mut self, cc: u8, value: u8, offset_frames: u32) {
-        // 0xB0 = Control Change, channel 0.
+    fn control_change_at(
+        &mut self,
+        cc: u8,
+        value: u8,
+        channel: u8,
+        offset_frames: u32,
+        live: bool,
+    ) {
+        // 0xB0 = Control Change.
         self.queue(
             offset_frames,
-            QueuedKind::Midi([0xB0, cc & 0x7F, value & 0x7F]),
+            live,
+            QueuedKind::Midi([0xB0 | (channel & 0x0F), cc & 0x7F, value & 0x7F]),
         );
     }
 
-    fn pitch_bend_at(&mut self, value_14bit: u16, offset_frames: u32) {
-        // 0xE0 = Pitch Bend, channel 0 — 14-bit value split LSB-first
-        // per the MIDI spec.
+    fn pitch_bend_at(&mut self, value_14bit: u16, channel: u8, offset_frames: u32, live: bool) {
+        // 0xE0 = Pitch Bend; the 14-bit value is split LSB-first per the
+        // MIDI spec.
         let v = value_14bit.min(0x3FFF);
         self.queue(
             offset_frames,
-            QueuedKind::Midi([0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]),
+            live,
+            QueuedKind::Midi([
+                0xE0 | (channel & 0x0F),
+                (v & 0x7F) as u8,
+                ((v >> 7) & 0x7F) as u8,
+            ]),
         );
     }
 
@@ -240,17 +256,23 @@ impl crate::instrument::Instrument for ClapInstrument {
             .sort_unstable_by_key(|e| (e.offset.min(last_frame), e.seq));
         for event in self.pending.drain(..) {
             let time = event.offset.min(last_frame);
+            let flags = if event.live { CLAP_EVENT_IS_LIVE } else { 0 };
             match event.kind {
-                QueuedKind::Note { key, velocity, on } => {
+                QueuedKind::Note {
+                    key,
+                    velocity,
+                    channel,
+                    on,
+                } => {
                     if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
-                        let status = if on { 0x90 } else { 0x80 };
+                        let status = (if on { 0x90 } else { 0x80 }) | channel;
                         self.pending_events.push(ClapEventMidi {
                             header: ClapEventHeader {
                                 size: std::mem::size_of::<ClapEventMidi>() as u32,
                                 time,
                                 space_id: CLAP_CORE_EVENT_SPACE_ID,
                                 event_type: CLAP_EVENT_MIDI,
-                                flags: 0,
+                                flags,
                             },
                             port_index: NOTE_PORT_INDEX as u16,
                             data: [status, key, velocity],
@@ -266,11 +288,11 @@ impl crate::instrument::Instrument for ClapInstrument {
                                 } else {
                                     CLAP_EVENT_NOTE_OFF
                                 },
-                                flags: 0,
+                                flags,
                             },
                             note_id: -1,
                             port_index: NOTE_PORT_INDEX,
-                            channel: 0,
+                            channel: channel as i16,
                             key: key as i16,
                             velocity: velocity as f64 / 127.0,
                         });
@@ -283,7 +305,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                             time,
                             space_id: CLAP_CORE_EVENT_SPACE_ID,
                             event_type: CLAP_EVENT_MIDI,
-                            flags: 0,
+                            flags,
                         },
                         port_index: 0,
                         data,

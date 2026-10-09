@@ -24,16 +24,21 @@ pub trait Instrument: Send {
     /// *next* rendered block the event lands (`0..frame_count`, clamped
     /// by the implementor). `audio::mix_callback` uses these for
     /// piano-roll/sample-clip scheduling so an onset isn't quantized to
-    /// the buffer size; live MIDI input goes through the plain versions
-    /// (offset `0`). The defaults forward to the plain versions, so a
-    /// test mock or an instrument without sub-block timing needs
-    /// nothing extra.
-    fn note_on_at(&mut self, note: u8, velocity: u8, offset_frames: u32) {
-        let _ = offset_frames;
+    /// the buffer size, and live MIDI input arrives through them too.
+    /// `live` is true only for an event a person just played (hardware
+    /// controller, on-screen keys), false for one the scheduler read from
+    /// a clip; a format that can tell the plugin (CLAP's `IS_LIVE`) does,
+    /// the others ignore it. `channel` is the MIDI channel 0..16 and a
+    /// note-off's `velocity` its release velocity; the session model
+    /// carries neither yet, so every caller passes 0. The defaults forward
+    /// to the plain versions, so a test mock or an instrument without
+    /// sub-block timing needs nothing extra.
+    fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
+        let _ = (channel, offset_frames, live);
         self.note_on(note, velocity);
     }
-    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
-        let _ = offset_frames;
+    fn note_off_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
+        let _ = (velocity, channel, offset_frames, live);
         self.note_off(note);
     }
     /// A MIDI CC (clip-bound automation and hardware controllers).
@@ -41,14 +46,24 @@ pub trait Instrument: Send {
     fn control_change(&mut self, _cc: u8, _value: u8) {}
     /// A 14-bit pitch bend (8192 = center). Default no-op.
     fn pitch_bend(&mut self, _value_14bit: u16) {}
-    /// `control_change` at a frame offset into the next block. The
-    /// default ignores the offset.
-    fn control_change_at(&mut self, cc: u8, value: u8, _offset_frames: u32) {
+    /// `control_change` at a frame offset into the next block; see
+    /// `note_on_at` for `channel` and `live`. The default ignores all
+    /// three.
+    fn control_change_at(
+        &mut self,
+        cc: u8,
+        value: u8,
+        channel: u8,
+        offset_frames: u32,
+        live: bool,
+    ) {
+        let _ = (channel, offset_frames, live);
         self.control_change(cc, value);
     }
-    /// `pitch_bend` at a frame offset into the next block. The default
-    /// ignores the offset.
-    fn pitch_bend_at(&mut self, value_14bit: u16, _offset_frames: u32) {
+    /// `pitch_bend` at a frame offset into the next block; see
+    /// `note_on_at`. The default ignores `channel`, the offset and `live`.
+    fn pitch_bend_at(&mut self, value_14bit: u16, channel: u8, offset_frames: u32, live: bool) {
+        let _ = (channel, offset_frames, live);
         self.pitch_bend(value_14bit);
     }
     /// Renders `output.len() / out_channels` frames, *adding* into

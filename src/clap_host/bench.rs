@@ -277,7 +277,7 @@ fn synth_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'
         if block % 64 == 0 {
             for n in [48, 55, 60, 64] {
                 synth.note_off(n);
-                synth.note_on_at(n, 100, 0);
+                synth.note_on_at(n, 100, 0, 0, false);
             }
         }
         if moving {
@@ -323,7 +323,7 @@ fn sampler_subject(path: &Path) -> Subject<'static> {
                 sampler.note_off(key);
             }
             let key = 60 + ((block / 4) % 37) as u8;
-            sampler.note_on_at(key, 100, 0);
+            sampler.note_on_at(key, 100, 0, 0, false);
             last_key = Some(key);
         }
         out.fill(0.0);
@@ -383,11 +383,11 @@ fn drumkit_subject(path: &Path, preset: &[(&str, f32)]) -> Subject<'static> {
         // 2 and 4, a hat on every sixteenth.
         if block % 23 == 0 {
             let step = block / 23;
-            kit.note_on_at(38, 100, 0);
+            kit.note_on_at(38, 100, 0, 0, false);
             if step % 8 == 0 {
-                kit.note_on_at(36, 110, 0);
+                kit.note_on_at(36, 110, 0, 0, false);
             } else if step % 8 == 4 {
-                kit.note_on_at(37, 100, 0);
+                kit.note_on_at(37, 100, 0, 0, false);
             }
         }
         out.fill(0.0);
@@ -495,7 +495,7 @@ fn vital_subject(
         if block % restrike == 0 {
             for &k in &keys {
                 vital.note_off(k);
-                vital.note_on_at(k, 100, 0);
+                vital.note_on_at(k, 100, 0, 0, false);
             }
         }
         for (i, c) in moving.iter().enumerate() {
@@ -623,12 +623,12 @@ fn chords(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[Effe
     if block.is_multiple_of(24) {
         for (i, &k) in keys.iter().enumerate() {
             let velocity = 20 + ((block / 24 * 37 + i * 29) % 108) as u8;
-            synth.note_on_at(k, velocity, (i * 17) as u32);
+            synth.note_on_at(k, velocity, 0, (i * 17) as u32, false);
         }
     }
     if block % 24 == 16 {
         for (i, &k) in keys.iter().enumerate() {
-            synth.note_off_at(k, (i * 31) as u32);
+            synth.note_off_at(k, 0, 0, (i * 31) as u32, false);
         }
     }
 }
@@ -846,12 +846,12 @@ fn plucks(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[Effe
     let keys = [45u8, 52, 57, 61];
     if block.is_multiple_of(64) {
         for &k in &keys {
-            synth.note_on_at(k, 100, 0);
+            synth.note_on_at(k, 100, 0, 0, false);
         }
     }
     if block % 64 == 20 {
         for &k in &keys {
-            synth.note_off_at(k, 0);
+            synth.note_off_at(k, 0, 0, 0, false);
         }
     }
 }
@@ -875,10 +875,10 @@ fn plucks_mic_walking(
 fn arpeggio(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
     let key = |b: usize| 40 + ((b / 320) % 24) as u8 * 2;
     if block.is_multiple_of(320) {
-        synth.note_on_at(key(block), 90, 0);
+        synth.note_on_at(key(block), 90, 0, 0, false);
     }
     if block % 320 == 8 {
-        synth.note_off_at(key(block), 0);
+        synth.note_off_at(key(block), 0, 0, 0, false);
     }
 }
 
@@ -894,7 +894,7 @@ fn one_pluck(block: usize, synth: &mut dyn crate::instrument::Instrument, c: &[E
 fn chord16(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
     if block == 0 {
         for i in 0..16u8 {
-            synth.note_on_at(40 + 3 * i, 100, 0);
+            synth.note_on_at(40 + 3 * i, 100, 0, 0, false);
         }
     }
 }
@@ -903,7 +903,7 @@ fn chord16(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[Eff
 fn chord8(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
     if block == 0 {
         for i in 0..8u8 {
-            synth.note_on_at(40 + 3 * i, 100, 0);
+            synth.note_on_at(40 + 3 * i, 100, 0, 0, false);
         }
     }
 }
@@ -929,7 +929,7 @@ fn plucks_root(block: usize, synth: &mut dyn crate::instrument::Instrument, c: &
 fn bows(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
     if block == 0 {
         for k in [48u8, 52, 55, 60] {
-            synth.note_on_at(k, 100, 0);
+            synth.note_on_at(k, 100, 0, 0, false);
         }
     }
 }

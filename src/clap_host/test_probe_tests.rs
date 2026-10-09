@@ -133,8 +133,8 @@ fn a_note_on_and_off_reach_the_probe_and_a_state_save_reads_them_back_in_order()
         song_pos_beats: 0.0,
         ..Default::default()
     };
-    instrument.note_on_at(60, 100, 17);
-    instrument.note_off_at(60, 90);
+    instrument.note_on_at(60, 100, 0, 17, false);
+    instrument.note_off_at(60, 0, 0, 90, false);
     let mut buffer = vec![0.0f32; 128 * 2];
     instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
 
@@ -234,7 +234,7 @@ fn an_effect_is_handed_every_declared_port_and_the_sidechain_stays_on_port_one()
 #[test]
 fn an_instrument_is_handed_its_input_and_output_ports_as_scratch() {
     let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
-    instrument.note_on_at(60, 100, 0);
+    instrument.note_on_at(60, 100, 0, 0, false);
     let mut buffer = vec![0.0f32; 128 * 2];
     instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
     let concrete = instrument
@@ -274,7 +274,7 @@ fn the_probe_processed_through_the_host_never_allocates_after_the_first_block() 
     assert_eq!(counts(), before, "(allocations, frees) per block");
 
     let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
-    instrument.note_on_at(60, 100, 3);
+    instrument.note_on_at(60, 100, 0, 3, false);
     let before = counts();
     instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
     assert_eq!(
@@ -316,7 +316,7 @@ fn the_main_port_is_the_flagged_one_and_the_first_other_input_is_the_sidechain()
 /// `transport` (a note makes the probe log the block).
 fn transport_record(transport: crate::instrument::TransportInfo) -> Logged {
     let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
-    instrument.note_on_at(60, 100, 0);
+    instrument.note_on_at(60, 100, 0, 0, false);
     let mut buffer = vec![0.0f32; 128 * 2];
     instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
     let state = instrument
@@ -436,8 +436,8 @@ fn notes_carry_the_note_port_s_index_not_its_id() {
     drop(core);
 
     let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512).expect("loads");
-    instrument.note_on_at(60, 100, 4);
-    instrument.note_off_at(60, 40);
+    instrument.note_on_at(60, 100, 0, 4, false);
+    instrument.note_off_at(60, 0, 0, 40, false);
     let mut buffer = vec![0.0f32; 128 * 2];
     instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
     let state = instrument
@@ -522,5 +522,39 @@ fn a_gesture_opened_and_closed_between_two_blocks_still_brackets_its_value() {
             CLAP_EVENT_PARAM_GESTURE_END
         ],
         "all in the one block, nothing repeated in the next"
+    );
+}
+
+#[test]
+fn a_live_note_reaches_the_probe_flagged_is_live_and_a_scheduled_one_does_not() {
+    let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
+    instrument.note_on_at(60, 100, 0, 5, true);
+    instrument.note_off_at(60, 0, 0, 20, true);
+    instrument.note_on_at(62, 100, 0, 30, false);
+    instrument.note_off_at(62, 0, 0, 40, false);
+    instrument.control_change_at(1, 64, 0, 50, true);
+    let mut buffer = vec![0.0f32; 128 * 2];
+    instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
+    let state = instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|i| i.main_thread_mut())
+        .expect("main-thread half")
+        .save_state()
+        .expect("clap.state");
+    let events = host_events(&decode_probe_log(&state).1);
+    let live: Vec<(u16, u32, bool)> = events
+        .iter()
+        .map(|e| (e.event_type, e.time, e.flags & CLAP_EVENT_IS_LIVE != 0))
+        .collect();
+    assert_eq!(
+        live,
+        [
+            (CLAP_EVENT_NOTE_ON, 5, true),
+            (CLAP_EVENT_NOTE_OFF, 20, true),
+            (CLAP_EVENT_NOTE_ON, 30, false),
+            (CLAP_EVENT_NOTE_OFF, 40, false),
+            (CLAP_EVENT_MIDI, 50, true),
+        ]
     );
 }

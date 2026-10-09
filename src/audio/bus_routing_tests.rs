@@ -160,17 +160,31 @@ struct OffsetTrackingInstrument {
 }
 impl Instrument for OffsetTrackingInstrument {
     fn note_on(&mut self, note: u8, velocity: u8) {
-        self.note_on_at(note, velocity, 0);
+        self.note_on_at(note, velocity, 0, 0, false);
     }
     fn note_off(&mut self, note: u8) {
-        self.note_off_at(note, 0);
+        self.note_off_at(note, 0, 0, 0, false);
     }
-    fn note_on_at(&mut self, note: u8, _velocity: u8, offset_frames: u32) {
+    fn note_on_at(
+        &mut self,
+        note: u8,
+        _velocity: u8,
+        _channel: u8,
+        offset_frames: u32,
+        _live: bool,
+    ) {
         self.events
             .lock_ignore_poison()
             .push((note, true, offset_frames));
     }
-    fn note_off_at(&mut self, note: u8, offset_frames: u32) {
+    fn note_off_at(
+        &mut self,
+        note: u8,
+        _velocity: u8,
+        _channel: u8,
+        offset_frames: u32,
+        _live: bool,
+    ) {
         self.events
             .lock_ignore_poison()
             .push((note, false, offset_frames));
@@ -3521,4 +3535,60 @@ fn a_block_s_transport_carries_the_loop_length_and_the_recording_flag() {
     let second = begin_block(&shared, &mut routing, 48_000, 256).transport;
     assert_eq!(second.loop_length_beats, 64.0);
     assert!(second.recording);
+}
+
+/// The audio thread's live drain flags its events, a scheduled one doesn't.
+#[test]
+fn the_live_event_drain_marks_events_live() {
+    #[derive(Default)]
+    struct Seen(Vec<(&'static str, bool)>);
+    impl crate::instrument::Instrument for Seen {
+        fn note_on(&mut self, _: u8, _: u8) {}
+        fn note_off(&mut self, _: u8) {}
+        fn note_on_at(&mut self, _: u8, _: u8, _: u8, _: u32, live: bool) {
+            self.0.push(("on", live));
+        }
+        fn note_off_at(&mut self, _: u8, _: u8, _: u8, _: u32, live: bool) {
+            self.0.push(("off", live));
+        }
+        fn control_change_at(&mut self, _: u8, _: u8, _: u8, _: u32, live: bool) {
+            self.0.push(("cc", live));
+        }
+        fn pitch_bend_at(&mut self, _: u16, _: u8, _: u32, live: bool) {
+            self.0.push(("pb", live));
+        }
+        fn render(
+            &mut self,
+            _: &mut [f32],
+            _: usize,
+            _: u32,
+            _: f32,
+            _: f32,
+            _: &crate::instrument::TransportInfo,
+        ) {
+        }
+        fn reset(&mut self) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+    use crate::live_events::LiveEvent;
+    let handle = TrackHandle::new(1);
+    for event in [
+        LiveEvent::NoteOn {
+            note: 60,
+            velocity: 100,
+        },
+        LiveEvent::NoteOff { note: 60 },
+        LiveEvent::PitchBend(9000),
+        LiveEvent::ControlChange { cc: 1, value: 5 },
+    ] {
+        handle.live_events.push_at(event, 1);
+    }
+    let mut seen = Seen::default();
+    handle.drain_live_events(&mut seen, &crate::live_events::LiveTiming::IMMEDIATE);
+    assert_eq!(
+        seen.0,
+        [("on", true), ("off", true), ("pb", true), ("cc", true)]
+    );
 }
