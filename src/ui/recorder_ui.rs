@@ -10,6 +10,7 @@
 //! since this panel has no `&mut SlimphonicApp`.
 
 use crate::lock::LockIgnorePoison;
+use crate::ui::icons;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -566,8 +567,9 @@ fn draw_arm_row(
             );
         }
         let state = status.map(|s| s.state).unwrap_or(0);
+        let recording_label = format!("{} Recording", icons::RECORD);
         let (label, color) = match state {
-            2 => ("⏺ Recording", colors.status_error),
+            2 => (recording_label.as_str(), colors.status_error),
             1 => ("Armed — waiting for playback", colors.playhead),
             _ => ("Idle", ui.visuals().weak_text_color()),
         };
@@ -700,7 +702,7 @@ fn draw_capture_button(
     // "Capture": the plugin keeps a rolling pre-roll regardless of arm
     // state, so this grabs audio retroactively.
     let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
-    if ui.button(format!("⏺ Capture last {pre_roll_seconds:.0}s")).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
+    if ui.button(format!("{} Capture last {pre_roll_seconds:.0}s", icons::RECORD)).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
         let ok = slot.with_clap_main_thread(|main| main.capture_now()).unwrap_or(false);
         if !ok {
             *action = Some(crate::RecorderPanelAction::ShowError("Can't capture right now — a normal take is already recording.".to_string()));

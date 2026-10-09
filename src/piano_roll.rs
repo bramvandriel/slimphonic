@@ -1,3 +1,4 @@
+use crate::ui::icons;
 use std::collections::HashSet;
 
 mod edit_ops;
@@ -408,7 +409,7 @@ fn draw_toolbar(
         }
         ui.separator();
         if ui
-            .button("⌨")
+            .button(icons::KEYBOARD)
             .on_hover_text("Keyboard shortcuts (F1)")
             .clicked()
         {
@@ -432,10 +433,11 @@ fn draw_toolbar(
             }
         }
         ui.separator();
-        ui.toggle_value(show_ghost_notes, "👻 Ghost notes")
-            .on_hover_text(
-                "Show other tracks' MIDI clips that play at the same time, for reference",
-            );
+        ui.toggle_value(
+            show_ghost_notes,
+            format!("{} Ghost notes", icons::GHOST_NOTES),
+        )
+        .on_hover_text("Show other tracks' MIDI clips that play at the same time, for reference");
     });
     ui.separator();
 

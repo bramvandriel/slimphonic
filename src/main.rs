@@ -76,6 +76,7 @@ mod waveform_overview;
 mod web_catalog;
 
 use crate::clip_placement::{PlacedClip, Placement};
+use crate::ui::icons;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -1916,7 +1917,8 @@ impl eframe::App for SlimphonicApp {
         if let Some(payload) = &self.dragging {
             let text = match payload {
                 DragPayload::Wav(wav) => format!(
-                    "🎵 {}",
+                    "{} {}",
+                    icons::SAMPLE,
                     wav.file_name().unwrap_or_default().to_string_lossy()
                 ),
                 DragPayload::Instance {
@@ -1924,7 +1926,7 @@ impl eframe::App for SlimphonicApp {
                     ..
                 }
                 | DragPayload::MidiFromLibrary(_) => {
-                    format!("🎹 {}", self.dragged_midi_name(payload))
+                    format!("{} {}", icons::INSTRUMENT, self.dragged_midi_name(payload))
                 }
                 DragPayload::Instance {
                     kind: ClipKind::Sample,
@@ -1932,7 +1934,8 @@ impl eframe::App for SlimphonicApp {
                     instance_id,
                     ..
                 } => format!(
-                    "🎵 {}",
+                    "{} {}",
+                    icons::SAMPLE,
                     self.dragged_sample_name(*source_track_idx, *instance_id)
                 ),
                 DragPayload::Instance {
@@ -1943,9 +1946,9 @@ impl eframe::App for SlimphonicApp {
                     format!("🔗 {}", self.dragged_automation_name(payload))
                 }
                 DragPayload::Plugin(plugin) if plugin.is_instrument() => {
-                    format!("🎛 {}", plugin.name())
+                    format!("{} {}", icons::INSTRUMENT, plugin.name())
                 }
-                DragPayload::Plugin(plugin) => format!("🔌 {}", plugin.name()),
+                DragPayload::Plugin(plugin) => format!("{} {}", icons::EFFECT, plugin.name()),
                 DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
                 DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
             };

@@ -1,6 +1,7 @@
 //! The left navigation panel — Samples/Insts/Effects/Clips tabs — plus the
 //! directory-browsing state and plugin-discovery helpers it's built on.
 
+use crate::ui::icons;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -808,7 +809,7 @@ pub(crate) fn draw_sample_picker(
         id_salt,
         &libraries,
         is_supported_audio_file,
-        "🎵",
+        icons::SAMPLE,
         "No supported audio files here.",
         false,
         false,
@@ -820,7 +821,11 @@ pub(crate) fn draw_sample_picker(
 /// folder's name (its full path on hover).
 fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
     ui.horizontal(|ui| {
-        if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+        if ui
+            .button(icons::UP_DIR)
+            .on_hover_text("Up one directory")
+            .clicked()
+        {
             if let Some(parent) = dir.parent() {
                 *dir = parent.to_path_buf();
             }
@@ -1079,7 +1084,11 @@ pub(crate) fn draw_folder_browser(
 ) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
-        if ui.button("⬆").on_hover_text("Up one directory").clicked() {
+        if ui
+            .button(icons::UP_DIR)
+            .on_hover_text("Up one directory")
+            .clicked()
+        {
             if let Some(parent) = dir.parent() {
                 result = FolderPick::BrowseInto(parent.to_path_buf());
             }
@@ -1350,9 +1359,9 @@ fn plugin_row_ui(
     status: &mut Option<String>,
 ) -> egui::Response {
     let icon = if plugin.is_instrument() {
-        "🎛"
+        icons::INSTRUMENT
     } else {
-        "🔌"
+        icons::EFFECT
     };
     let response = selectable_row(ui, selected, active, |ui| {
         truncating_label(
@@ -1666,7 +1675,7 @@ impl SlimphonicApp {
             }
             let row = ui.horizontal(|ui| {
                 ui.add_space(indent);
-                let arrow = if is_expanded { "▼" } else { "▶" };
+                let arrow = if is_expanded { icons::FOLD_OPEN } else { icons::FOLD_CLOSED };
                 let label = format!("{arrow} 📁 {name}");
                 let response = selectable_row(ui, is_selected, active, |ui| {
                     truncating_label(ui, label, egui::Sense::click()).on_hover_text(format!(
@@ -1760,7 +1769,7 @@ impl SlimphonicApp {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let label = format!("🎵 {display}");
+            let label = format!("{} {display}", icons::SAMPLE);
             let is_selected = self.browser_selection.sample.as_deref() == Some(wav);
             let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                 truncating_label(ui, &label, egui::Sense::click_and_drag())

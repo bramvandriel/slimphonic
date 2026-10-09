@@ -11,6 +11,7 @@
 //! (`AutomationTargetsAction`); `ui/tracks.rs` applies it to the track.
 
 use super::widgets::popup_title;
+use crate::ui::icons;
 use std::collections::HashSet;
 
 use eframe::egui;
@@ -372,8 +373,16 @@ fn tree_row(
     selected: bool,
 ) -> egui::Response {
     let label = match open {
-        Some(true) => format!("▼ {}", truncate_label(text, ROW_MAX_CHARS)),
-        Some(false) => format!("▶ {}", truncate_label(text, ROW_MAX_CHARS)),
+        Some(true) => format!(
+            "{} {}",
+            icons::FOLD_OPEN,
+            truncate_label(text, ROW_MAX_CHARS)
+        ),
+        Some(false) => format!(
+            "{} {}",
+            icons::FOLD_CLOSED,
+            truncate_label(text, ROW_MAX_CHARS)
+        ),
         None => truncate_label(text, ROW_MAX_CHARS),
     };
     ui.horizontal(|ui| {

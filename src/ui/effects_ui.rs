@@ -4,6 +4,7 @@
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
 use crate::lock::LockIgnorePoison;
+use crate::ui::icons;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -305,7 +306,11 @@ fn generic_control_row(
             RowKind::Bypass => {
                 let bypassed = before > min;
                 let button = ui
-                    .small_button(if bypassed { "🔇" } else { "🔊" })
+                    .small_button(if bypassed {
+                        icons::BYPASSED
+                    } else {
+                        icons::ACTIVE
+                    })
                     .on_hover_text("Bypass");
                 if button.clicked() {
                     parameters::apply_user_edit(control, if bypassed { min } else { max });
@@ -1721,7 +1726,7 @@ fn draw_sidechain_picker(
             slot.sidechain_source_cleared
                 .store(false, Ordering::Relaxed);
         } else {
-            ui.colored_label(warn, "⚠")
+            ui.colored_label(warn, icons::WARNING)
                 .on_hover_text("The sidechain source track was deleted.");
         }
     }
@@ -2055,9 +2060,9 @@ fn draw_effect_chain_ui(
                                             |ui| {
                                                 if ui
                                                     .small_button(if bypassed {
-                                                        "🔇"
+                                                        icons::BYPASSED
                                                     } else {
-                                                        "🔊"
+                                                        icons::ACTIVE
                                                     })
                                                     .on_hover_text("Bypass")
                                                     .clicked()
@@ -3086,7 +3091,8 @@ fn draw_instrument_window(
                 this_local_pos.is_some_and(|p| ctx.input(|i| i.screen_rect()).contains(p));
             if let Some(path) = generic_drag_path.filter(|_| arrived) {
                 let text = format!(
-                    "🎵 {}",
+                    "{} {}",
+                    icons::SAMPLE,
                     path.file_name().unwrap_or_default().to_string_lossy()
                 );
                 super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
@@ -3154,14 +3160,15 @@ fn draw_instrument_window(
                     // there would be a control with nothing to do.
                     if gui_supported {
                         ui.add_space(6.0);
-                        ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
-                            "On: alphanumeric keys play this track from the \
+                        ui.toggle_value(wrapper_keys_to_daw, format!("{} DAW", icons::KEYBOARD))
+                            .on_hover_text(
+                                "On: alphanumeric keys play this track from the \
                                  computer keyboard, even while this window's own \
                                  native GUI has focus.\n\
                                  Off: alphanumeric keys go to the plugin's own GUI \
                                  (e.g. to type into it).\n\
                                  Space always goes to the DAW either way.",
-                        );
+                            );
                     }
                 } else {
                     // No preferred view at all (a third-party

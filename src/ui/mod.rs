@@ -18,6 +18,7 @@ mod drumkit_ui;
 mod effects_ui;
 mod file_browser;
 mod gate_ui;
+pub(crate) mod icons;
 mod limiter_ui;
 mod list_click;
 mod luthier_ui;

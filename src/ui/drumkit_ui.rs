@@ -7,6 +7,7 @@
 //! (`RawInput::hovered_files`/`dropped_files`, which reaches a plugin
 //! editor's separate viewport unlike the app's own `DragPayload`).
 
+use crate::ui::icons;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -437,7 +438,8 @@ pub(crate) fn draw_panel(
         })
         .map(|d| {
             format!(
-                "🎵 {}",
+                "{} {}",
+                icons::SAMPLE,
                 d.path.file_name().unwrap_or_default().to_string_lossy()
             )
         });
@@ -793,7 +795,7 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
             "drumkit_browse_scroll",
             &[],
             is_kit_file,
-            "🥁",
+            icons::DRUM_KIT,
             "Nothing here.",
             false,
             false,

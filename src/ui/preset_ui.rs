@@ -14,6 +14,7 @@
 //! state it replaced goes to the window's undo (`PresetHost::state_
 //! replaced`), so one load stays one undo step.
 
+use crate::ui::icons;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -469,7 +470,7 @@ pub(crate) fn draw_load_popup(
                                         open_id.with("scroll"),
                                         &libraries,
                                         |path| presets::is_listed_preset(plugin_id, path),
-                                        "🎛",
+                                        icons::INSTRUMENT,
                                         "No presets here.",
                                         true,
                                         true,

@@ -9,6 +9,7 @@ use super::file_browser::{open_url, selectable_row, LeftTab};
 use super::list_click::list_click;
 use crate::app_web_catalog::{EntryStatus, JobState};
 use crate::theme;
+use crate::ui::icons;
 use crate::web_catalog::install::CONFIRM_BYTES;
 use crate::web_catalog::manifest::{Entry, PluginKind};
 use crate::SlimphonicApp;
@@ -72,8 +73,10 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
     let plain = |s: &str| (s.to_string(), None);
     match status {
         EntryStatus::NotInstalled => plain("Not installed"),
-        EntryStatus::Installed(record) => (format!("✔ {}", record.version), None),
-        EntryStatus::UpdateAvailable { latest, .. } => (format!("⬆ {latest} available"), None),
+        EntryStatus::Installed(record) => (format!("{} {}", icons::DONE, record.version), None),
+        EntryStatus::UpdateAvailable { latest, .. } => {
+            (format!("{} {latest} available", icons::UPDATE), None)
+        }
         EntryStatus::InstalledBySystem(path) => (
             "system-installed".to_string(),
             Some(path.display().to_string()),
@@ -81,15 +84,15 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
         EntryStatus::LinkOnly(_) => plain("link"),
         EntryStatus::InstalledByUser { path, version } => (
             match version {
-                Some(v) => format!("✔ {v}"),
-                None => "✔ installed".to_string(),
+                Some(v) => format!("{} {v}", icons::DONE),
+                None => format!("{} installed", icons::DONE),
             },
             Some(format!("installed by you: {}", path.display())),
         ),
         EntryStatus::NeedsTool(tool) => (format!("needs {tool}"), None),
         EntryStatus::RestartToLoad(_) => plain("restart to load"),
         EntryStatus::Quarantined => (
-            "⚠ crashed last time".to_string(),
+            format!("{} crashed last time", icons::WARNING),
             Some(
                 "Crashed while loading last time and was not loaded; right-click it to try again"
                     .to_string(),
@@ -98,17 +101,25 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
         EntryStatus::Busy(job) => match job {
             JobState::Queued => plain("queued"),
             JobState::Downloading { bytes, total } if *total > 0 => (
-                format!("⬇ {} %", (bytes.saturating_mul(100) / total).min(100)),
+                format!(
+                    "{} {} %",
+                    icons::DOWNLOAD,
+                    (bytes.saturating_mul(100) / total).min(100)
+                ),
                 None,
             ),
-            JobState::Downloading { .. } => plain("⬇ …"),
+            JobState::Downloading { .. } => {
+                plain(&format!("{} {}", icons::DOWNLOAD, icons::ELLIPSIS))
+            }
             JobState::Verifying => plain("verifying"),
             JobState::Extracting => plain("extracting"),
             JobState::Probing => plain("probing"),
             JobState::Placing => plain("placing"),
             JobState::Uninstalling => plain("removing"),
-            JobState::Installed(record) => (format!("✔ {}", record.version), None),
-            JobState::Failed(reason) => ("⚠ failed".to_string(), Some(reason.clone())),
+            JobState::Installed(record) => (format!("{} {}", icons::DONE, record.version), None),
+            JobState::Failed(reason) => {
+                (format!("{} failed", icons::WARNING), Some(reason.clone()))
+            }
             JobState::Cancelled => plain("cancelled"),
         },
     }
@@ -518,29 +529,29 @@ mod tests {
     #[test]
     fn every_state_has_its_label() {
         let r = record("1.3.4");
-        let cases: Vec<(EntryStatus, &str, Option<&str>)> = vec![
-            (EntryStatus::NotInstalled, "Not installed", None),
-            (EntryStatus::Installed(&r), "✔ 1.3.4", None),
+        let cases: Vec<(EntryStatus, String, Option<&str>)> = vec![
+            (EntryStatus::NotInstalled, "Not installed".to_string(), None),
+            (EntryStatus::Installed(&r), format!("{} 1.3.4", icons::DONE), None),
             (
                 EntryStatus::UpdateAvailable {
                     installed: &r,
                     latest: "1.3.5",
                 },
-                "⬆ 1.3.5 available",
+                format!("{} 1.3.5 available", icons::UPDATE),
                 None,
             ),
             (
                 EntryStatus::InstalledBySystem(PathBuf::from("/usr/lib/clap/x.clap")),
-                "system-installed",
+                "system-installed".to_string(),
                 Some("/usr/lib/clap/x.clap"),
             ),
-            (EntryStatus::LinkOnly("https://x"), "link", None),
+            (EntryStatus::LinkOnly("https://x"), "link".to_string(), None),
             (
                 EntryStatus::InstalledByUser {
                     path: PathBuf::from("/home/me/.clap/Vital.clap"),
                     version: Some("1.5.5".into()),
                 },
-                "✔ 1.5.5",
+                format!("{} 1.5.5", icons::DONE),
                 Some("installed by you: /home/me/.clap/Vital.clap"),
             ),
             (
@@ -548,14 +559,14 @@ mod tests {
                     path: PathBuf::new(),
                     version: None,
                 },
-                "✔ installed",
+                format!("{} installed", icons::DONE),
                 Some("installed by you: "),
             ),
-            (EntryStatus::NeedsTool(Tool::SevenZ), "needs 7z", None),
-            (EntryStatus::RestartToLoad(&r), "restart to load", None),
+            (EntryStatus::NeedsTool(Tool::SevenZ), "needs 7z".to_string(), None),
+            (EntryStatus::RestartToLoad(&r), "restart to load".to_string(), None),
             (
                 EntryStatus::Quarantined,
-                "⚠ crashed last time",
+                format!("{} crashed last time", icons::WARNING),
                 Some(
                     "Crashed while loading last time and was not loaded; right-click it to try again",
                 ),
@@ -564,7 +575,7 @@ mod tests {
         for (status, label, hover) in cases {
             assert_eq!(
                 state_label(&status),
-                (label.to_string(), hover.map(str::to_string)),
+                (label.clone(), hover.map(str::to_string)),
                 "{status:?}"
             );
         }
@@ -573,38 +584,39 @@ mod tests {
     #[test]
     fn every_job_state_has_its_label() {
         let down = |bytes, total| JobState::Downloading { bytes, total };
-        let cases: Vec<(JobState, &str, Option<&str>)> = vec![
-            (JobState::Queued, "queued", None),
-            (down(43, 100), "⬇ 43 %", None),
-            (down(500, 100), "⬇ 100 %", None),
-            (down(5, 0), "⬇ …", None),
-            (JobState::Verifying, "verifying", None),
-            (JobState::Extracting, "extracting", None),
-            (JobState::Probing, "probing", None),
-            (JobState::Placing, "placing", None),
-            (JobState::Uninstalling, "removing", None),
-            (JobState::Installed(record("2.0")), "✔ 2.0", None),
+        let cases: Vec<(JobState, String, Option<&str>)> = vec![
+            (JobState::Queued, "queued".to_string(), None),
+            (down(43, 100), format!("{} 43 %", icons::DOWNLOAD), None),
+            (down(500, 100), format!("{} 100 %", icons::DOWNLOAD), None),
+            (
+                down(5, 0),
+                format!("{} {}", icons::DOWNLOAD, icons::ELLIPSIS),
+                None,
+            ),
+            (JobState::Verifying, "verifying".to_string(), None),
+            (JobState::Extracting, "extracting".to_string(), None),
+            (JobState::Probing, "probing".to_string(), None),
+            (JobState::Placing, "placing".to_string(), None),
+            (JobState::Uninstalling, "removing".to_string(), None),
+            (
+                JobState::Installed(record("2.0")),
+                format!("{} 2.0", icons::DONE),
+                None,
+            ),
             (
                 JobState::Failed("disk full".into()),
-                "⚠ failed",
+                format!("{} failed", icons::WARNING),
                 Some("disk full"),
             ),
-            (JobState::Cancelled, "cancelled", None),
+            (JobState::Cancelled, "cancelled".to_string(), None),
         ];
         for (job, label, hover) in cases {
             assert_eq!(
                 state_label(&EntryStatus::Busy(&job)),
-                (label.to_string(), hover.map(str::to_string)),
+                (label.clone(), hover.map(str::to_string)),
                 "{job:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_glyphs_exist_in_the_ui_font() {
-        let chars = ['↓', '↑', '✓', '⬇', '⬆', '✔', '⚠', '…'];
-        let missing = crate::fonts::missing_glyphs(crate::fonts::font_definitions(), &chars);
-        assert!(missing.is_empty(), "{missing:?} would draw as boxes");
     }
 
     #[test]

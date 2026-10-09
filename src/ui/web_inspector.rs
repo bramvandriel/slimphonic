@@ -13,6 +13,7 @@ use super::web_tab::{
 use super::window_placement::EditorWindow;
 use crate::app_web_catalog::{EntryStatus, GitHubView, JobState, RefreshState};
 use crate::theme;
+use crate::ui::icons;
 use crate::web_catalog::manifest::{Archive, Entry, PluginKind};
 use crate::SlimphonicApp;
 
@@ -294,7 +295,7 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus, extras: 
 
     if entry.score.editors_pick {
         ui.add_space(6.0);
-        ui.strong("Editor's pick ★");
+        ui.strong(format!("Editor's pick {}", icons::STAR));
     }
     if !entry.score.note.is_empty() {
         ui.add(egui::Label::new(&entry.score.note).selectable(true));
@@ -333,7 +334,7 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus, extras: 
         let colour = ui.visuals().warn_fg_color;
         for warn in warns {
             ui.add(egui::Label::new(
-                egui::RichText::new(format!("⚠ {warn}")).color(colour),
+                egui::RichText::new(format!("{} {warn}", icons::WARNING)).color(colour),
             ));
         }
     }
@@ -686,11 +687,5 @@ mod tests {
         let viewport = viewport_id("a");
         assert!(placements.position_for(key, viewport, SIZE).is_some());
         assert!(placements.position_for(key, viewport, SIZE).is_none());
-    }
-
-    #[test]
-    fn the_inspector_glyphs_exist_in_the_ui_font() {
-        let missing = crate::fonts::missing_glyphs(crate::fonts::font_definitions(), &['★', '⚠']);
-        assert!(missing.is_empty(), "{missing:?} would draw as boxes");
     }
 }

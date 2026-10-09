@@ -10,6 +10,7 @@ use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::track_selection::{ClickMods, RowVisual};
+use crate::ui::icons;
 use crate::ui::widgets::round_step_button;
 use std::collections::HashMap;
 
@@ -655,7 +656,7 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
-        "⚠",
+        icons::WARNING,
         egui::FontId::proportional(size * 0.8),
         theme::palette().status_error,
     );
@@ -1979,7 +1980,7 @@ fn draw_lane_contents(
         painter.text(
             rect.left_top() + egui::vec2(3.0, 1.0),
             egui::Align2::LEFT_TOP,
-            "⏺ REC",
+            format!("{} REC", icons::RECORD),
             egui::FontId::proportional(10.0),
             egui::Color32::WHITE,
         );

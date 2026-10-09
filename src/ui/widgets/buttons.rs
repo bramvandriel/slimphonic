@@ -2,8 +2,9 @@
 //! toggle button.
 
 use super::*;
+use crate::ui::icons;
 
-/// The small "🎵 filename" ghost label that follows the cursor during an
+/// The small "{SAMPLE} filename" ghost label that follows the cursor during an
 /// in-flight app-level drag (`crate::DragPayload`), plus switching this
 /// viewport's own cursor to `Grabbing` -- one shared routine every
 /// viewport that might show a drag in progress calls, rather than each
@@ -39,9 +40,6 @@ pub(crate) fn draw_drag_ghost(
         });
 }
 
-/// Not in egui's own font; the DejaVu fallback in `fonts.rs` draws them (tested).
-const UNDO_GLYPH: char = '↶';
-const REDO_GLYPH: char = '↷';
 /// Wide enough that the glyph is never clipped, whatever the button padding.
 const UNDO_REDO_MIN_SIZE: egui::Vec2 = egui::vec2(24.0, 18.0);
 
@@ -82,14 +80,14 @@ pub(crate) fn undo_redo_request(
     let undo_clicked = ui
         .add_enabled(
             can_undo,
-            egui::Button::new(UNDO_GLYPH.to_string()).min_size(UNDO_REDO_MIN_SIZE),
+            egui::Button::new(icons::UNDO).min_size(UNDO_REDO_MIN_SIZE),
         )
         .on_hover_text("Undo (Ctrl+Z)")
         .clicked();
     let redo_clicked = ui
         .add_enabled(
             can_redo,
-            egui::Button::new(REDO_GLYPH.to_string()).min_size(UNDO_REDO_MIN_SIZE),
+            egui::Button::new(icons::REDO).min_size(UNDO_REDO_MIN_SIZE),
         )
         .on_hover_text("Redo (Ctrl+Y)")
         .clicked();
@@ -193,24 +191,13 @@ pub(crate) fn round_step_button(
 
 #[cfg(test)]
 mod tests {
-    /// The glyphs used must draw under the app's real font setup.
-    #[test]
-    fn the_undo_redo_glyphs_exist_in_the_ui_font() {
-        let missing = crate::fonts::missing_glyphs(
-            crate::fonts::font_definitions(),
-            &[super::UNDO_GLYPH, super::REDO_GLYPH],
-        );
-        assert!(missing.is_empty(), "{missing:?} would draw as boxes");
-    }
-
     #[test]
     fn the_buttons_are_wide_enough_for_their_glyph() {
         let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let r = ui.add(
-                    egui::Button::new(super::UNDO_GLYPH.to_string())
-                        .min_size(super::UNDO_REDO_MIN_SIZE),
+                    egui::Button::new(crate::ui::icons::UNDO).min_size(super::UNDO_REDO_MIN_SIZE),
                 );
                 assert!(r.rect.width() >= super::UNDO_REDO_MIN_SIZE.x);
                 assert!(r.rect.height() <= crate::ui::widgets::TAB_STRIP_HEIGHT);

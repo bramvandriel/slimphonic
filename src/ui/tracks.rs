@@ -6060,13 +6060,31 @@ mod central_panel_smoke_tests {
         assert!(has(&texts, "Automation targets:"), "the dialog is open");
         assert!(has(&texts, "Linked automation"), "{texts:?}");
         assert!(!has(&texts, "Add last tweaked"));
-        assert!(has(&texts, "▶ (empty)"), "its parent: {texts:?}");
-        assert!(!has(&texts, "▶ Other bus"), "no other track");
+        assert!(
+            has(
+                &texts,
+                &format!("{} (empty)", crate::ui::icons::FOLD_CLOSED)
+            ),
+            "its parent: {texts:?}"
+        );
+        assert!(
+            !has(
+                &texts,
+                &format!("{} Other bus", crate::ui::icons::FOLD_CLOSED)
+            ),
+            "no other track"
+        );
 
         let texts = dialog_texts(&mut app, free);
         assert!(has(&texts, "Add last tweaked"), "{texts:?}");
-        assert!(has(&texts, "▶ Other bus"));
-        assert!(has(&texts, "▶ (empty)"));
+        assert!(has(
+            &texts,
+            &format!("{} Other bus", crate::ui::icons::FOLD_CLOSED)
+        ));
+        assert!(has(
+            &texts,
+            &format!("{} (empty)", crate::ui::icons::FOLD_CLOSED)
+        ));
     }
 
     /// One frame of the Tracks pane at the test screen size, its shapes.

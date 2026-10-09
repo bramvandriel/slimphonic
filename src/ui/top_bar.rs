@@ -3,6 +3,7 @@
 //! window those buttons launch.
 
 use super::widgets::popup_title;
+use crate::ui::icons;
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -94,7 +95,7 @@ impl SlimphonicApp {
                     let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
                     ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
                         if ui
-                            .add_sized(undo_redo_button_size, egui::Button::new("Undo"))
+                            .add_sized(undo_redo_button_size, egui::Button::new(icons::UNDO))
                             .on_hover_text("Undo (Ctrl+Z)")
                             .clicked()
                         {
@@ -103,7 +104,7 @@ impl SlimphonicApp {
                     });
                     ui.add_enabled_ui(!self.app_redo_stack.is_empty(), |ui| {
                         if ui
-                            .add_sized(undo_redo_button_size, egui::Button::new("Redo"))
+                            .add_sized(undo_redo_button_size, egui::Button::new(icons::REDO))
                             .on_hover_text("Redo (Ctrl+Y)")
                             .clicked()
                         {
@@ -119,7 +120,11 @@ impl SlimphonicApp {
                     // sometimes doesn't control playback".
                     let space_toggled = !ctx.wants_keyboard_input()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
-                    let icon = if self.playing { "⏹" } else { "▶" };
+                    let icon = if self.playing {
+                        icons::STOP
+                    } else {
+                        icons::PLAY
+                    };
                     let hover = if self.playing {
                         "Stop (Space)"
                     } else {
@@ -144,7 +149,7 @@ impl SlimphonicApp {
                         ui,
                         transport_button_size,
                         self.recording,
-                        "⏺",
+                        icons::RECORD,
                         None,
                         theme::palette().record_active,
                     )
@@ -170,7 +175,7 @@ impl SlimphonicApp {
                         ui,
                         transport_button_size,
                         self.metronome_enabled,
-                        "♩",
+                        icons::METRONOME,
                         None,
                         theme::palette().daw_accent,
                     )
@@ -261,7 +266,7 @@ impl SlimphonicApp {
                     // `SlimphonicApp::update()`, next to the app-level
                     // undo/redo block -- this is only the toggle and
                     // the root/scale picker.
-                    ui.toggle_value(&mut self.keyboard_as_midi_enabled, "🎹")
+                    ui.toggle_value(&mut self.keyboard_as_midi_enabled, icons::INSTRUMENT)
                         .on_hover_text(
                             "Play the selected track from the computer keyboard \
                              (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
@@ -281,8 +286,11 @@ impl SlimphonicApp {
 
                     if let Some(err) = &self.audio_error {
                         ui.separator();
-                        ui.colored_label(theme::palette().status_error, "⚠ no audio device")
-                            .on_hover_text(err.as_str());
+                        ui.colored_label(
+                            theme::palette().status_error,
+                            format!("{} no audio device", icons::WARNING),
+                        )
+                        .on_hover_text(err.as_str());
                     }
                 });
             });
@@ -1005,14 +1013,23 @@ mod transport_button_glyph_tests {
     fn every_transport_glyph_has_real_font_coverage() {
         let ctx = crate::fonts::context();
         // ⚠ marks a missing audio device.
-        let glyphs = ['⏹', '▶', '⏺', '♩', '⚠'];
+        let glyphs: Vec<char> = [
+            crate::ui::icons::STOP,
+            crate::ui::icons::PLAY,
+            crate::ui::icons::RECORD,
+            crate::ui::icons::METRONOME,
+            crate::ui::icons::WARNING,
+        ]
+        .iter()
+        .flat_map(|s| s.chars())
+        .collect();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |_ui| {
-                for c in glyphs {
+                for c in &glyphs {
                     assert!(
-                        ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                        ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), *c)),
                         "glyph {c:?} (U+{:04X}) has no covering font -- it will render as a tofu box",
-                        c as u32
+                        *c as u32
                     );
                 }
             });
