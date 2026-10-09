@@ -5,10 +5,18 @@
 // Nothing consumes the manifest until the install and UI units land.
 #![allow(dead_code)]
 
+pub(crate) mod archive;
+pub(crate) mod download;
+pub(crate) mod format;
+pub(crate) mod install;
 pub(crate) mod manifest;
 pub(crate) mod probe;
 pub(crate) mod tools;
 
+#[cfg(test)]
+mod archive_tests;
+#[cfg(test)]
+mod install_tests;
 #[cfg(test)]
 mod probe_tests;
 #[cfg(test)]

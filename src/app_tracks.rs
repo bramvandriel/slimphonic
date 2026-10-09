@@ -83,6 +83,36 @@ impl SlimphonicApp {
         self.available_plugins = crate::scan_all_plugins();
     }
 
+    /// The library path of every plugin a track or an effect chain (Master's too) has loaded,
+    /// so the Web tab can refuse to remove a file that is in use.
+    #[allow(dead_code)] // the Web tab calls it before an uninstall
+    pub(crate) fn plugin_paths_in_use(&self) -> Vec<PathBuf> {
+        let chain_paths = |chain: &effects::EffectChain| -> Vec<PathBuf> {
+            chain
+                .snapshot()
+                .iter()
+                .filter_map(|slot| match &slot.source {
+                    effects::EffectSource::Clap { path, .. } => Some(path.clone()),
+                    effects::EffectSource::Vst3 { so_path, .. } => Some(so_path.clone()),
+                    effects::EffectSource::Ladspa { .. } => None,
+                })
+                .collect()
+        };
+        let mut paths = Vec::new();
+        for track in &self.tracks {
+            match &track.slot {
+                InstrumentSlot::Empty => {}
+                InstrumentSlot::Clap(handle) => paths.push(handle.plugin_path.clone()),
+                InstrumentSlot::Vst3(handle) => paths.push(handle.so_path.clone()),
+            }
+            paths.extend(chain_paths(&track.track.effects));
+        }
+        if let Some(audio) = &self.audio {
+            paths.extend(chain_paths(&audio.master_effects));
+        }
+        paths
+    }
+
     /// Selects just this track, deselecting Master and every other track.
     pub(crate) fn select_track(&mut self, idx: usize) {
         if let Some(track) = self.tracks.get(idx) {

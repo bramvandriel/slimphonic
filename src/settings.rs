@@ -61,6 +61,20 @@ struct SettingsFile {
     /// missing, so they can be edited by hand (no UI).
     #[serde(default)]
     track_layout: Option<TrackLayoutConfig>,
+    /// What the Web tab installed, so an uninstall removes exactly those files.
+    #[serde(default)]
+    web_installed: Vec<Record>,
+}
+
+/// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
+/// directory, and its companions), by format. Written by the app side only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub(crate) catalog_id: String,
+    pub(crate) version: String,
+    pub(crate) files: Vec<(crate::web_catalog::format::Format, PathBuf)>,
+    /// Seconds since the Unix epoch.
+    pub(crate) installed_at: u64,
 }
 
 /// The Tracks pane's and Mixer's row sizes (plan

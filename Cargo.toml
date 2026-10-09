@@ -21,6 +21,9 @@ palette = "0.7"
 # with no clear Windows/Mac equivalent even before those platforms are
 # actually built for (plans/20260922.PresetManagement.md section 7).
 dirs = "5"
+# SHA-256 of a downloaded plugin archive (web_catalog/download.rs), the one hash the
+# catalogue needs.
+sha2 = "0.10"
 
 # Shared DSP/ABI crates under crates/. Each is a standalone Cargo project
 # referenced by path, so the bundled plugins (separate projects) can build

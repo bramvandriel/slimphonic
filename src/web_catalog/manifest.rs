@@ -23,7 +23,7 @@ const MAX_PATH: usize = 256;
 const MAX_TEXT: usize = 300;
 const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// The only hosts an installable asset may come from; anything else is `manual-link`.
-const ASSET_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
+pub(crate) const ASSET_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
 
 const EMBEDDED: &str = include_str!("../../catalog/linux.json");
 

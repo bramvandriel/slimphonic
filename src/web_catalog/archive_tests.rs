@@ -1,0 +1,302 @@
+//! Tests for `archive.rs`: the pure member filter on hand-written listings, the after-extraction
+//! check on real directories, and `extract_members` against a fake `tar` that misbehaves.
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use super::archive::*;
+use super::manifest::Archive;
+use super::tools::{Member, MemberKind, Tool, ToolCtx};
+use super::tools_tests::{FakeTools, TempDir};
+
+fn file(path: &str, size: u64) -> Member {
+    Member {
+        path: path.into(),
+        size,
+        kind: MemberKind::File,
+    }
+}
+
+fn of_kind(path: &str, kind: MemberKind) -> Member {
+    Member {
+        path: path.into(),
+        size: 0,
+        kind,
+    }
+}
+
+fn globs(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn wanted<'a>(plugins: &'a [String], companions: &'a [String]) -> Wanted<'a> {
+    Wanted {
+        plugins,
+        companions,
+        archive_size: 1000,
+    }
+}
+
+#[test]
+fn a_matching_regular_file_is_kept_and_other_members_are_not() {
+    let members = [
+        file("pre/Fake.clap", 100),
+        file("pre/readme.txt", 10),
+        file("other/Fake.clap", 100),
+    ];
+    let plugins = globs(&["pre/Fake.clap"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].path, "pre/Fake.clap");
+    assert_eq!(kept[0].role, Role::Plugin);
+}
+
+#[test]
+fn a_leading_dot_slash_in_the_listing_still_matches() {
+    let members = [file("./pre/Fake.clap", 5)];
+    let plugins = globs(&["pre/Fake.clap"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    assert_eq!(kept[0].path, "./pre/Fake.clap");
+}
+
+#[test]
+fn a_bundle_directory_brings_every_file_below_it() {
+    let members = [
+        of_kind("B.vst3", MemberKind::Dir),
+        file("B.vst3/Contents/x86_64-linux/b.so", 50),
+        file("B.vst3/Contents/Resources/img.png", 5),
+        file("C.vst3/Contents/x86_64-linux/c.so", 50),
+    ];
+    let plugins = globs(&["B.vst3"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|m| m.root == "B.vst3"));
+    let found = hits(&kept);
+    assert_eq!(
+        found,
+        [Hit {
+            root: "B.vst3".into(),
+            is_dir: true
+        }]
+    );
+}
+
+#[test]
+fn a_single_file_hit_is_not_a_directory() {
+    let members = [file("a/F.clap", 5)];
+    let plugins = globs(&["a/F.clap"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    assert!(!hits(&kept)[0].is_dir);
+}
+
+#[test]
+fn a_glob_that_matches_nothing_is_an_error_naming_it() {
+    let members = [file("pre/Fake.clap", 5)];
+    let plugins = globs(&["pre/Missing.clap"]);
+    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+    assert!(why.contains("pre/Missing.clap"), "{why}");
+    let plugins = globs(&["pre/Fake.clap"]);
+    let companions = globs(&["pre/lib*.so"]);
+    let why = safe_members(&members, &wanted(&plugins, &companions)).unwrap_err();
+    assert!(why.contains("pre/lib*.so"), "{why}");
+}
+
+#[test]
+fn companions_are_kept_with_their_own_role() {
+    let members = [file("pre/Fake.clap", 5), file("pre/libx.so.1", 5)];
+    let plugins = globs(&["pre/Fake.clap"]);
+    let companions = globs(&["pre/libx.so.*"]);
+    let kept = safe_members(&members, &wanted(&plugins, &companions)).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].role, Role::Companion);
+    assert_eq!(hits(&kept).len(), 1, "a companion is not a plugin hit");
+}
+
+#[test]
+fn a_symlink_the_glob_reaches_is_refused() {
+    for kind in [MemberKind::Symlink, MemberKind::Other] {
+        let members = [of_kind("pre/Fake.clap", kind)];
+        let plugins = globs(&["pre/Fake.clap"]);
+        let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+        assert!(why.contains("link or device"), "{why}");
+    }
+}
+
+#[test]
+fn a_symlink_inside_a_matched_bundle_is_refused() {
+    let members = [
+        file("B.vst3/Contents/x86_64-linux/b.so", 5),
+        of_kind("B.vst3/Contents/evil", MemberKind::Symlink),
+    ];
+    let plugins = globs(&["B.vst3"]);
+    assert!(safe_members(&members, &wanted(&plugins, &[])).is_err());
+}
+
+#[test]
+fn parent_directory_and_absolute_names_refuse_the_whole_archive() {
+    let plugins = globs(&["pre/Fake.clap"]);
+    for bad in ["pre/../../evil.clap", "/etc/evil.clap", "../x"] {
+        let members = [file("pre/Fake.clap", 5), file(bad, 1)];
+        let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+        assert!(why.contains("unsafe member name"), "{bad}: {why}");
+    }
+}
+
+#[test]
+fn a_member_named_like_a_tool_option_is_refused() {
+    let members = [file("-evil/Fake.clap", 5)];
+    let plugins = globs(&["*/Fake.clap"]);
+    assert!(safe_members(&members, &wanted(&plugins, &[])).is_err());
+}
+
+#[test]
+fn a_hit_not_named_like_a_plugin_is_refused() {
+    let members = [file("pre/notes.txt", 5)];
+    let plugins = globs(&["pre/notes.txt"]);
+    assert!(safe_members(&members, &wanted(&plugins, &[])).is_err());
+}
+
+#[test]
+fn the_declared_total_is_capped_at_four_times_the_archive() {
+    assert_eq!(MAX_EXPANSION_RATIO, 4);
+    let plugins = globs(&["F.clap"]);
+    let ok = [file("F.clap", 2000), file("pad", 2000)];
+    safe_members(&ok, &wanted(&plugins, &[])).unwrap();
+    let too_big = [file("F.clap", 2000), file("pad", 2001)];
+    let why = safe_members(&too_big, &wanted(&plugins, &[])).unwrap_err();
+    assert!(why.contains("expand"), "{why}");
+}
+
+#[test]
+fn the_absolute_total_cap_is_four_gib() {
+    assert_eq!(MAX_TOTAL_BYTES, 4 * 1024 * 1024 * 1024);
+    let plugins = globs(&["F.clap"]);
+    let huge = [file("F.clap", MAX_TOTAL_BYTES + 1)];
+    let want = Wanted {
+        plugins: &plugins,
+        companions: &[],
+        archive_size: u64::MAX / 8,
+    };
+    assert!(safe_members(&huge, &want).is_err());
+}
+
+#[test]
+fn ten_thousand_members_are_too_many() {
+    assert_eq!(MAX_MEMBERS, 10_000);
+    let plugins = globs(&["F.clap"]);
+    let mut members = vec![file("F.clap", 1)];
+    members.extend((0..MAX_MEMBERS - 2).map(|i| file(&format!("f{i}"), 0)));
+    assert_eq!(members.len(), MAX_MEMBERS - 1);
+    safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    members.push(file("one-more", 0));
+    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+    assert!(why.contains("more than"), "{why}");
+}
+
+// ---- verify_extracted -----------------------------------------------------------------
+
+fn safe(path: &str) -> SafeMember {
+    SafeMember {
+        path: path.into(),
+        size: 1,
+        root: path.into(),
+        role: Role::Plugin,
+    }
+}
+
+#[test]
+fn a_clean_extraction_verifies() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.path().join("pre")).unwrap();
+    std::fs::write(dir.path().join("pre/F.clap"), b"x").unwrap();
+    verify_extracted(dir.path(), &[safe("./pre/F.clap")]).unwrap();
+}
+
+#[test]
+fn a_missing_file_fails_verification() {
+    let dir = TempDir::new();
+    let why = verify_extracted(dir.path(), &[safe("pre/F.clap")]).unwrap_err();
+    assert!(why.contains("was not extracted"), "{why}");
+}
+
+#[test]
+fn a_symlink_in_place_of_a_file_fails_verification() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.path().join("pre")).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", dir.path().join("pre/F.clap")).unwrap();
+    assert!(verify_extracted(dir.path(), &[safe("pre/F.clap")]).is_err());
+}
+
+#[test]
+fn a_symlinked_directory_on_the_way_fails_verification() {
+    let dir = TempDir::new();
+    let outside = TempDir::new();
+    std::fs::write(outside.path().join("F.clap"), b"x").unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("pre")).unwrap();
+    assert!(verify_extracted(dir.path(), &[safe("pre/F.clap")]).is_err());
+}
+
+#[test]
+fn an_unexpected_file_or_link_fails_verification() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("F.clap"), b"x").unwrap();
+    std::fs::write(dir.path().join("stray"), b"x").unwrap();
+    let why = verify_extracted(dir.path(), &[safe("F.clap")]).unwrap_err();
+    assert!(why.contains("unexpected"), "{why}");
+    std::fs::remove_file(dir.path().join("stray")).unwrap();
+    std::os::unix::fs::symlink("F.clap", dir.path().join("alias")).unwrap();
+    assert!(verify_extracted(dir.path(), &[safe("F.clap")]).is_err());
+}
+
+// ---- through the tools ----------------------------------------------------------------
+
+#[test]
+fn an_extraction_that_yields_a_symlink_is_rejected_afterwards() {
+    // The listing says "regular file"; the extraction makes a symlink anyway.
+    let fakes = FakeTools::new().script(
+        Tool::Tar,
+        r#"case "$1" in
+  -tvf) echo "-rw-r--r-- u/g 5 2026-01-01 00:00 pre/Fake.clap";;
+  -xf) mkdir -p "$4/pre"; ln -s /etc/hostname "$4/pre/Fake.clap";;
+esac"#,
+    );
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let work = TempDir::new();
+    let archive = ArchiveRef {
+        path: Path::new("/nonexistent/a.tar.gz"),
+        kind: Archive::TarGz,
+        scratch: work.path(),
+    };
+    let members = list_members(&ctx, &archive).unwrap();
+    let plugins = globs(&["pre/Fake.clap"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    let dest = work.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let why = extract_members(&ctx, &archive, &kept, &dest).unwrap_err();
+    assert!(why.contains("other than a plain file"), "{why}");
+}
+
+#[test]
+fn a_none_archive_cannot_be_read() {
+    let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
+    let work = TempDir::new();
+    let archive = ArchiveRef {
+        path: Path::new("x"),
+        kind: Archive::None,
+        scratch: work.path(),
+    };
+    assert!(list_members(&ctx, &archive).is_err());
+}
+
+#[test]
+fn tools_needed_per_archive_kind() {
+    assert_eq!(tools_needed(Archive::TarXz), [Tool::Tar]);
+    assert_eq!(tools_needed(Archive::Zip), [Tool::Unzip]);
+    assert_eq!(tools_needed(Archive::SevenZ), [Tool::SevenZ]);
+    assert_eq!(tools_needed(Archive::Deb), [Tool::Ar, Tool::Tar]);
+    assert!(tools_needed(Archive::None).is_empty());
+}

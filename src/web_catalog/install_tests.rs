@@ -1,0 +1,868 @@
+//! Tests for `download.rs` and `install.rs`, all offline: `curl` is a shell script on a private
+//! `PATH` that copies a local fixture to the `-o` file. The archives are real tarballs built
+//! with the real `tar`; the plugin inside is a copy of a bundled `.clap`, probed in a child
+//! process like a downloaded one.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::download::{self, Download};
+use super::format::Format;
+use super::install::*;
+use super::manifest::{self, Catalog, Validated};
+use super::tools::{self, Invocation, Tool, ToolCtx};
+use super::tools_tests::{FakeTools, TempDir};
+
+const URL: &str = "https://github.com/a/b/releases/download/1/fake.tar.gz";
+
+fn bundled_clap() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap")
+}
+
+fn sha_of(path: &Path) -> String {
+    Sha256::digest(std::fs::read(path).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn make_tar(archive: &Path, staging: &Path) {
+    let args: Vec<OsString> = vec![
+        "-czf".into(),
+        archive.into(),
+        "-C".into(),
+        staging.into(),
+        "pre".into(),
+    ];
+    tools::run(Invocation::new(Tool::Tar, args)).unwrap();
+}
+
+/// A catalogue holding one entry, built from the same shape the manifest tests use.
+fn catalog_with(edit: impl FnOnce(&mut Value)) -> Validated<Catalog> {
+    let mut e = json!({
+        "catalog_id": "fake", "name": "Fake", "vendor": "Someone", "kind": "effect",
+        "experimental": false,
+        "license": {"spdx": "MIT", "url": "https://github.com/a/b"},
+        "description": "A plugin.",
+        "image": {"url": "https://open-audio-stack.github.io/x.jpg", "sha256": ""},
+        "homepage": "https://example.org/", "source": "https://github.com/a/b",
+        "github": {"owner": "a", "repo": "b", "snapshot": {
+            "stars": 10, "pushed_at": null, "latest_release": "1", "at": "2026-10-09"}},
+        "score": {"editors_pick": true, "note": "", "tested_with": null},
+        "formats": {
+            "clap": {"plugin_ids": ["com.slimphonic.delay"], "features": ["audio-effect"],
+                "paths": ["pre/Fake.clap"]},
+            "vst3": null},
+        "content": null,
+        "rolling_tag": false,
+        "install": {"linux-x86_64": {
+            "kind": "github-release-asset", "version": "1.0",
+            "url": URL, "sha256": "a".repeat(64), "size_bytes": 1000, "archive": "tar.gz",
+            "companions": [], "min_glibc": null, "distro_hint": null,
+            "post_install_notes": null, "link_url": null, "link_label": null}}
+    });
+    edit(&mut e);
+    let doc = json!({"schema_version": 1, "generated_at": "2026-10-09",
+                     "min_app_version": "0.7.0", "plugins": [e]});
+    manifest::validate(&doc.to_string()).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+fn set_install(e: &mut Value, key: &str, value: Value) {
+    e["install"]["linux-x86_64"][key] = value;
+}
+
+/// A scratch machine: a fixture tarball, a fake curl serving it, a target and a cache dir.
+struct Rig {
+    _tmp: TempDir,
+    fakes: FakeTools,
+    target: PathBuf,
+    cache: PathBuf,
+    archive: PathBuf,
+    sha: String,
+    size: u64,
+}
+
+impl Rig {
+    /// `layout` fills the staging dir's `pre/` before it is tarred.
+    fn new(layout: impl FnOnce(&Path)) -> Self {
+        Self::with_curl(layout, |archive| {
+            format!("cp '{}' \"$out\"", archive.display())
+        })
+    }
+
+    /// `curl_body` is the script after the `-o` argument has been read into `$out`.
+    fn with_curl(layout: impl FnOnce(&Path), curl_body: impl FnOnce(&Path) -> String) -> Self {
+        let tmp = TempDir::new();
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(staging.join("pre")).unwrap();
+        layout(&staging.join("pre"));
+        let archive = tmp.path().join("fixture.tar.gz");
+        make_tar(&archive, &staging);
+        let script = format!(
+            "out=\"\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n{}\n\
+             echo \"200 https://github.com/a/b\"",
+            curl_body(&archive)
+        );
+        let fakes = FakeTools::new().script(Tool::Curl, &script);
+        let target = tmp.path().join("target");
+        let cache = tmp.path().join("cache");
+        Rig {
+            sha: sha_of(&archive),
+            size: std::fs::metadata(&archive).unwrap().len(),
+            _tmp: tmp,
+            fakes,
+            target,
+            cache,
+            archive,
+        }
+    }
+
+    fn with_plugin() -> Self {
+        Self::new(|pre| {
+            std::fs::copy(bundled_clap(), pre.join("Fake.clap")).unwrap();
+        })
+    }
+
+    fn env(&self) -> PlanEnv {
+        PlanEnv {
+            clap_dir: Ok(self.target.clone()),
+            vst3_dir: Ok(self.target.clone()),
+            cache_dir: self.cache.clone(),
+            glibc: "2.39".into(),
+            missing_tools: Vec::new(),
+            free_bytes: |_| u64::MAX,
+            tool_path: Some(self.fakes.path_env()),
+        }
+    }
+
+    fn catalog(&self, edit: impl FnOnce(&mut Value)) -> Validated<Catalog> {
+        catalog_with(|e| {
+            set_install(e, "sha256", json!(self.sha));
+            set_install(e, "size_bytes", json!(self.size));
+            edit(e);
+        })
+    }
+
+    fn plan(&self, catalog: &Validated<Catalog>, installed: &[Record]) -> PlannedInstall {
+        plan_install_in(&self.env(), catalog, "fake", installed, &HashMap::new()).unwrap()
+    }
+
+    fn run(&self, plan: &PlannedInstall) -> Result<Record, InstallError> {
+        install(plan, &Arc::new(AtomicBool::new(false)), &|_| {})
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+// ---- end to end -----------------------------------------------------------------------
+
+#[test]
+fn installs_a_clap_and_its_companion_and_the_scan_finds_it() {
+    let rig = Rig::new(|pre| {
+        std::fs::copy(bundled_clap(), pre.join("Fake.clap")).unwrap();
+        std::fs::write(pre.join("libcompanion.so"), b"companion bytes").unwrap();
+        std::fs::write(pre.join("README"), b"not extracted").unwrap();
+    });
+    let catalog = rig.catalog(|e| set_install(e, "companions", json!(["pre/libcompanion.so"])));
+    let plan = rig.plan(&catalog, &[]);
+    let steps = Mutex::new(Vec::new());
+    let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|s| {
+        steps.lock().unwrap().push(s)
+    })
+    .unwrap();
+
+    assert_eq!(record.catalog_id, "fake");
+    assert_eq!(record.version, "1.0");
+    assert_eq!(
+        record.files,
+        [
+            (Format::Clap, rig.target.join("Fake.clap")),
+            (Format::Clap, rig.target.join("libcompanion.so")),
+        ]
+    );
+    assert_eq!(names_in(&rig.target), ["Fake.clap", "libcompanion.so"]);
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target));
+    assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
+
+    let steps = steps.into_inner().unwrap();
+    let mut order: Vec<&str> = steps
+        .iter()
+        .map(|s| match s {
+            Step::Downloading { .. } => "download",
+            Step::Verifying => "verify",
+            Step::Listing => "list",
+            Step::Extracting => "extract",
+            Step::Probing => "probe",
+            Step::Placing => "place",
+            Step::Skipped(_) => "skip",
+        })
+        .collect();
+    order.dedup();
+    assert_eq!(
+        order,
+        ["download", "verify", "list", "extract", "probe", "place"]
+    );
+
+    // Clean afterwards: no scratch, no lock, the verified archive kept for an offline re-install.
+    let work = rig.cache.join("fake");
+    assert_eq!(names_in(&work), ["fake.tar.gz"]);
+}
+
+#[test]
+fn a_second_install_reuses_the_verified_archive_without_curl() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let first = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    // Curl is now missing: only the cached, verified archive can satisfy this.
+    let broken = FakeTools::new().script(Tool::Curl, "exit 22");
+    let mut plan = rig.plan(&catalog, std::slice::from_ref(&first));
+    plan.tool_path = Some(broken.path_env());
+    let again = rig.run(&plan).unwrap();
+    assert_eq!(again.files, first.files);
+}
+
+#[test]
+fn an_update_replaces_only_what_the_record_lists() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let first = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    let second = rig
+        .run(&rig.plan(&catalog, std::slice::from_ref(&first)))
+        .unwrap();
+    assert_eq!(second.files, first.files);
+    assert_eq!(names_in(&rig.target), ["Fake.clap"], "no .tmp left behind");
+}
+
+#[test]
+fn an_unrecorded_file_with_the_same_name_is_never_replaced() {
+    let rig = Rig::with_plugin();
+    std::fs::create_dir_all(&rig.target).unwrap();
+    std::fs::write(rig.target.join("Fake.clap"), b"the user's own build").unwrap();
+    let catalog = rig.catalog(|_| {});
+    let why = rig.run(&rig.plan(&catalog, &[])).unwrap_err().to_string();
+    assert!(why.contains("already in"), "{why}");
+    assert!(why.contains("remove it first"), "{why}");
+    assert_eq!(
+        std::fs::read(rig.target.join("Fake.clap")).unwrap(),
+        b"the user's own build"
+    );
+}
+
+#[test]
+fn another_entrys_record_does_not_license_a_replacement_either() {
+    let rig = Rig::with_plugin();
+    std::fs::create_dir_all(&rig.target).unwrap();
+    std::fs::write(rig.target.join("Fake.clap"), b"other entry's file").unwrap();
+    let other = Record {
+        catalog_id: "other".into(),
+        version: "1".into(),
+        files: vec![(Format::Clap, rig.target.join("Fake.clap"))],
+        installed_at: 0,
+    };
+    let catalog = rig.catalog(|_| {});
+    let why = rig.run(&rig.plan(&catalog, &[other])).unwrap_err();
+    assert!(why.to_string().contains("remove it first"), "{why}");
+}
+
+#[test]
+fn a_symlink_member_the_glob_matches_is_rejected_before_extraction() {
+    let rig = Rig::new(|pre| {
+        std::os::unix::fs::symlink("/etc/hostname", pre.join("Fake.clap")).unwrap();
+    });
+    let catalog = rig.catalog(|_| {});
+    let why = rig.run(&rig.plan(&catalog, &[])).unwrap_err().to_string();
+    assert!(why.contains("link or device"), "{why}");
+    assert!(names_in(&rig.target).is_empty());
+    let work = rig.cache.join("fake");
+    assert!(
+        !names_in(&work).iter().any(|n| n.starts_with("extract")),
+        "nothing was extracted"
+    );
+}
+
+#[test]
+fn an_archive_that_expands_past_four_times_its_size_is_rejected() {
+    let rig = Rig::new(|pre| {
+        std::fs::copy(bundled_clap(), pre.join("Fake.clap")).unwrap();
+    });
+    // Declare the archive far smaller than it is, so the listing's total exceeds 4 x.
+    let catalog = rig.catalog(|e| set_install(e, "size_bytes", json!(rig.size / 20)));
+    let mut plan = rig.plan(&catalog, &[]);
+    // The kill-switch would stop the (larger than declared) download first; serve the cache.
+    std::fs::create_dir_all(&plan.work_dir).unwrap();
+    std::fs::copy(&rig.archive, plan.work_dir.join("fake.tar.gz")).unwrap();
+    plan.entry.rolling_tag = false;
+    let why = rig.run(&plan).unwrap_err().to_string();
+    assert!(why.contains("expand"), "{why}");
+}
+
+#[test]
+fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files() {
+    let rig = Rig::new(|pre| {
+        std::fs::create_dir_all(pre.join("Fake.clap")).unwrap();
+        std::fs::copy(bundled_clap(), pre.join("Fake.clap/Fake.clap")).unwrap();
+        std::fs::write(pre.join("Fake.clap/new.txt"), b"new").unwrap();
+    });
+    let old_bundle = rig.target.join("Fake.clap");
+    std::fs::create_dir_all(&old_bundle).unwrap();
+    std::fs::write(old_bundle.join("old.txt"), b"old").unwrap();
+    let previous = Record {
+        catalog_id: "fake".into(),
+        version: "0".into(),
+        files: vec![(Format::Clap, old_bundle.clone())],
+        installed_at: 0,
+    };
+    let catalog = rig.catalog(|_| {});
+    let record = rig.run(&rig.plan(&catalog, &[previous])).unwrap();
+
+    assert_eq!(record.files, [(Format::Clap, old_bundle.clone())]);
+    assert_eq!(names_in(&old_bundle), ["Fake.clap", "new.txt"]);
+    assert_eq!(
+        names_in(&rig.target),
+        ["Fake.clap"],
+        "the old tree and temp are gone"
+    );
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target));
+    assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
+}
+
+#[test]
+fn a_new_bundle_directory_is_renamed_into_place() {
+    let rig = Rig::new(|pre| {
+        std::fs::create_dir_all(pre.join("Fake.clap")).unwrap();
+        std::fs::copy(bundled_clap(), pre.join("Fake.clap/Fake.clap")).unwrap();
+    });
+    let catalog = rig.catalog(|_| {});
+    let record = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    assert!(rig.target.join("Fake.clap/Fake.clap").is_file());
+    assert_eq!(record.files.len(), 1);
+}
+
+#[test]
+fn a_plugin_that_cannot_load_is_dropped_and_nothing_is_installed() {
+    let rig = Rig::new(|pre| {
+        std::fs::write(pre.join("Fake.clap"), b"not an ELF file").unwrap();
+    });
+    let catalog = rig.catalog(|_| {});
+    let skipped = Mutex::new(Vec::new());
+    let plan = rig.plan(&catalog, &[]);
+    let why = install(&plan, &Arc::new(AtomicBool::new(false)), &|s| {
+        if let Step::Skipped(note) = s {
+            skipped.lock().unwrap().push(note);
+        }
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("no usable plugin"), "{why}");
+    assert!(why.contains("Fake.clap"), "{why}");
+    assert_eq!(skipped.lock().unwrap().len(), 1);
+    assert!(names_in(&rig.target).is_empty());
+}
+
+#[test]
+fn a_live_lock_refuses_a_second_install_and_a_dead_one_is_taken_over() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let plan = rig.plan(&catalog, &[]);
+    std::fs::create_dir_all(&plan.work_dir).unwrap();
+    let lock = plan.work_dir.join("install.lock");
+    std::fs::write(&lock, std::process::id().to_string()).unwrap();
+    let why = rig.run(&plan).unwrap_err().to_string();
+    assert!(why.contains("already being installed"), "{why}");
+    assert!(lock.exists(), "the other install's lock is left alone");
+    std::fs::write(&lock, "4000000000").unwrap();
+    rig.run(&plan).unwrap();
+    assert!(!lock.exists(), "released at the end");
+}
+
+// ---- download and checksum ------------------------------------------------------------
+
+#[test]
+fn a_checksum_mismatch_deletes_the_file_and_names_the_cause() {
+    let rig = Rig::with_plugin();
+    let wrong = "0".repeat(64);
+    let catalog = rig.catalog(|e| set_install(e, "sha256", json!(wrong)));
+    let plan = rig.plan(&catalog, &[]);
+    let why = rig.run(&plan).unwrap_err().to_string();
+    assert_eq!(why, "the download was corrupted");
+    assert!(!plan.work_dir.join("fake.tar.gz").exists());
+
+    let rolling = rig.catalog(|e| {
+        set_install(e, "sha256", json!(wrong));
+        e["rolling_tag"] = json!(true);
+    });
+    let why = rig.run(&rig.plan(&rolling, &[])).unwrap_err().to_string();
+    assert_eq!(why, "checksum mismatch: the catalogue may be out of date");
+}
+
+#[test]
+fn verify_sha256_accepts_the_right_hash_and_keeps_the_file() {
+    let dir = TempDir::new();
+    let file = dir.path().join("a");
+    std::fs::write(&file, b"hello").unwrap();
+    let expected = sha_of(&file);
+    download::verify_sha256(&file, &expected, false).unwrap();
+    assert!(file.exists());
+}
+
+#[test]
+fn cancelling_mid_download_ends_cancelled_and_places_nothing() {
+    let rig = Rig::with_curl(
+        |pre| std::fs::write(pre.join("Fake.clap"), b"x").unwrap(),
+        |_| "printf 'partial' > \"$out\"; sleep 20".to_string(),
+    );
+    let catalog = rig.catalog(|_| {});
+    let plan = rig.plan(&catalog, &[]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let result = install(&plan, &cancel, &|_| {});
+    canceller.join().unwrap();
+    assert_eq!(result, Err(InstallError::Cancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "curl was killed"
+    );
+    assert!(names_in(&rig.target).is_empty());
+    assert!(
+        names_in(&plan.work_dir).contains(&"fake.tar.gz.part".to_string()),
+        "the partial stays for a resume"
+    );
+}
+
+#[test]
+fn a_download_past_the_size_limit_is_killed_and_removed() {
+    let dir = TempDir::new();
+    let fakes = FakeTools::new().script(
+        Tool::Curl,
+        "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
+         head -c 3000000 /dev/zero > \"$out\"; sleep 20",
+    );
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let dest = dir.path().join("big.bin");
+    let started = Instant::now();
+    let err = download::download(
+        &ctx,
+        &Download {
+            url: URL,
+            dest: &dest,
+            size_bytes: 1000,
+        },
+        &|_| {},
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("larger than"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!dest.exists());
+    assert!(
+        names_in(dir.path()).is_empty(),
+        "the oversized partial is deleted"
+    );
+}
+
+#[test]
+fn progress_reports_the_growing_file() {
+    let dir = TempDir::new();
+    let fakes = FakeTools::new().script(
+        Tool::Curl,
+        "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
+         printf 'abcde' > \"$out\"; sleep 1\necho '200 https://github.com/a/b'",
+    );
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let dest = dir.path().join("a.bin");
+    let seen = AtomicU64::new(0);
+    download::download(
+        &ctx,
+        &Download {
+            url: URL,
+            dest: &dest,
+            size_bytes: 100,
+        },
+        &|bytes| {
+            seen.fetch_max(bytes, Ordering::Relaxed);
+        },
+    )
+    .unwrap();
+    assert_eq!(seen.load(Ordering::Relaxed), 5);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"abcde");
+}
+
+#[test]
+fn a_redirect_to_another_host_is_refused() {
+    let dir = TempDir::new();
+    let fakes = FakeTools::new().script(
+        Tool::Curl,
+        "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
+         printf 'x' > \"$out\"\necho '200 https://evil.example/x'",
+    );
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let dest = dir.path().join("a.bin");
+    let req = Download {
+        url: URL,
+        dest: &dest,
+        size_bytes: 100,
+    };
+    let err = download::download(&ctx, &req, &|_| {}).unwrap_err();
+    assert!(err.to_string().contains("redirected"), "{err}");
+    assert!(!dest.exists());
+}
+
+#[test]
+fn the_download_constants() {
+    assert_eq!(download::POLL, Duration::from_millis(250));
+    assert_eq!(download::STALL_SECS, 60);
+    assert_eq!(download::max_download_bytes(100_000_000), 106_048_576);
+    let req = tools::curl_download(&tools::CurlDownload {
+        url: URL,
+        dest: Path::new("/tmp/x"),
+        max_bytes: 1,
+        resume: false,
+    })
+    .unwrap();
+    let args = req.argv();
+    let at = args.iter().position(|a| a == "--speed-time").unwrap();
+    assert_eq!(args[at + 1], download::STALL_SECS.to_string());
+}
+
+#[test]
+fn the_install_constants() {
+    assert_eq!(CONFIRM_BYTES, 200 * 1024 * 1024);
+    assert_eq!(ARCHIVE_CACHE_BYTES, 2 * 1024 * 1024 * 1024);
+    assert_eq!(FREE_SPACE_FACTOR, 2);
+}
+
+// ---- refusals -------------------------------------------------------------------------
+
+#[test]
+fn a_manual_link_entry_is_link_only() {
+    let rig = Rig::with_plugin();
+    let catalog = catalog_with(|e| {
+        e["formats"]["clap"]["paths"] = json!([]);
+        e["install"]["linux-x86_64"] = json!({
+            "kind": "manual-link", "version": null, "url": null, "sha256": null,
+            "size_bytes": null, "archive": "none", "companions": [], "min_glibc": null,
+            "distro_hint": null, "post_install_notes": null,
+            "link_url": "https://vital.audio", "link_label": "Open"});
+    });
+    let err = plan_install_in(&rig.env(), &catalog, "fake", &[], &HashMap::new()).unwrap_err();
+    assert_eq!(err, Refusal::LinkOnly("https://vital.audio".into()));
+}
+
+#[test]
+fn a_system_copy_of_the_plugin_refuses_the_install() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let mut scanned = HashMap::new();
+    scanned.insert(
+        "com.slimphonic.delay".to_string(),
+        PathBuf::from("/usr/lib/clap/delay.clap"),
+    );
+    let err = plan_install_in(&rig.env(), &catalog, "fake", &[], &scanned).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "installed by your system at /usr/lib/clap/delay.clap"
+    );
+    // A copy in our own folder is just an earlier install.
+    scanned.insert(
+        "com.slimphonic.delay".to_string(),
+        rig.target.join("delay.clap"),
+    );
+    plan_install_in(&rig.env(), &catalog, "fake", &[], &scanned).unwrap();
+}
+
+#[test]
+fn a_missing_tool_refuses_the_install() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let mut env = rig.env();
+    env.missing_tools = vec![Tool::Tar];
+    let err = plan_install_in(&env, &catalog, "fake", &[], &HashMap::new()).unwrap_err();
+    assert_eq!(err, Refusal::MissingTool(Tool::Tar));
+    // An unrelated missing tool does not matter for a tarball.
+    env.missing_tools = vec![Tool::SevenZ, Tool::Unzip];
+    plan_install_in(&env, &catalog, "fake", &[], &HashMap::new()).unwrap();
+    // But curl is always needed.
+    env.missing_tools = vec![Tool::Curl];
+    assert_eq!(
+        plan_install_in(&env, &catalog, "fake", &[], &HashMap::new()).unwrap_err(),
+        Refusal::MissingTool(Tool::Curl)
+    );
+}
+
+#[test]
+fn a_build_needing_a_newer_glibc_is_refused() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|e| set_install(e, "min_glibc", json!("2.40")));
+    let err = plan_install_in(&rig.env(), &catalog, "fake", &[], &HashMap::new()).unwrap_err();
+    assert_eq!(
+        err,
+        Refusal::GlibcTooOld {
+            needs: "2.40".into(),
+            have: "2.39".into()
+        }
+    );
+    let ok = rig.catalog(|e| set_install(e, "min_glibc", json!("2.39")));
+    plan_install_in(&rig.env(), &ok, "fake", &[], &HashMap::new()).unwrap();
+    assert!(glibc_older("2.9", "2.31"), "compared as numbers, not text");
+    assert!(!glibc_older("2.31", "2.9"));
+}
+
+#[test]
+fn less_than_twice_the_archive_in_free_space_is_refused() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|e| set_install(e, "size_bytes", json!(1_000_000)));
+    let mut env = rig.env();
+    env.free_bytes = |_| 1_999_999;
+    let err = plan_install_in(&env, &catalog, "fake", &[], &HashMap::new()).unwrap_err();
+    assert_eq!(
+        err,
+        Refusal::NoSpace {
+            needs: 2_000_000,
+            have: 1_999_999
+        }
+    );
+    env.free_bytes = |_| 2_000_000;
+    plan_install_in(&env, &catalog, "fake", &[], &HashMap::new()).unwrap();
+}
+
+#[test]
+fn clap_is_chosen_when_both_formats_exist_and_vst3_only_for_vst3_only_entries() {
+    let rig = Rig::with_plugin();
+    let both = rig.catalog(|e| {
+        e["formats"]["vst3"] = json!({"class_ids": [], "bundles": ["pre/Fake.vst3"]});
+    });
+    let plan = rig.plan(&both, &[]);
+    assert_eq!(plan.format, Format::Clap);
+    assert_eq!(plan.target_dir, rig.target);
+
+    let mut env = rig.env();
+    env.vst3_dir = Ok(rig.target.join("vst3"));
+    let vst3_only = rig.catalog(|e| {
+        e["formats"]["clap"] = Value::Null;
+        e["formats"]["vst3"] = json!({"class_ids": [], "bundles": ["pre/Fake.vst3"]});
+    });
+    let plan = plan_install_in(&env, &vst3_only, "fake", &[], &HashMap::new()).unwrap();
+    assert_eq!(plan.format, Format::Vst3);
+    assert_eq!(plan.target_dir, rig.target.join("vst3"));
+}
+
+#[test]
+fn an_unusable_clap_path_refuses_with_the_reason() {
+    let rig = Rig::with_plugin();
+    let mut env = rig.env();
+    env.clap_dir = Err("$CLAP_PATH leaves no folder".into());
+    let err = plan_install_in(&env, &rig.catalog(|_| {}), "fake", &[], &HashMap::new());
+    assert_eq!(
+        err.unwrap_err(),
+        Refusal::NoTargetDir("$CLAP_PATH leaves no folder".into())
+    );
+}
+
+#[test]
+fn an_unknown_id_is_refused() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let err = plan_install_in(&rig.env(), &catalog, "nope", &[], &HashMap::new());
+    assert_eq!(err.unwrap_err(), Refusal::UnknownEntry);
+}
+
+#[test]
+fn the_real_free_space_query_answers() {
+    assert!(free_bytes(&std::env::temp_dir()) > 0);
+    assert!(free_bytes(&std::env::temp_dir().join("not/yet/there")) > 0);
+}
+
+// ---- uninstall, sweep, cache ----------------------------------------------------------
+
+fn record_in(dir: &Path, names: &[&str]) -> Record {
+    Record {
+        catalog_id: "fake".into(),
+        version: "1".into(),
+        files: names.iter().map(|n| (Format::Clap, dir.join(n))).collect(),
+        installed_at: 0,
+    }
+}
+
+fn dirs_for(dir: &Path) -> Vec<(Format, Option<PathBuf>)> {
+    vec![
+        (Format::Clap, Some(dir.to_path_buf())),
+        (Format::Vst3, None),
+    ]
+}
+
+#[test]
+fn uninstall_removes_exactly_the_recorded_files() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("A.clap"), b"a").unwrap();
+    std::fs::write(dir.path().join("libA.so"), b"l").unwrap();
+    std::fs::write(dir.path().join("Other.clap"), b"o").unwrap();
+    std::fs::create_dir_all(dir.path().join("B.clap")).unwrap();
+    std::fs::write(dir.path().join("B.clap/B.clap"), b"b").unwrap();
+    let record = record_in(dir.path(), &["A.clap", "libA.so", "B.clap", "Gone.clap"]);
+    let outcome = uninstall_in(&record, &[], |_, _| false, &dirs_for(dir.path())).unwrap();
+    assert_eq!(outcome.removed.len(), 4);
+    assert!(!outcome.unloads_at_restart);
+    assert_eq!(names_in(dir.path()), ["Other.clap"]);
+}
+
+#[test]
+fn uninstall_refuses_while_a_recorded_file_is_in_use() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("A.clap"), b"a").unwrap();
+    std::fs::write(dir.path().join("libA.so"), b"l").unwrap();
+    let record = record_in(dir.path(), &["libA.so", "A.clap"]);
+    let in_use = [dir.path().join("A.clap")];
+    let why = uninstall_in(&record, &in_use, |_, _| false, &dirs_for(dir.path())).unwrap_err();
+    assert!(why.contains("A.clap"), "{why}");
+    assert_eq!(
+        names_in(dir.path()),
+        ["A.clap", "libA.so"],
+        "nothing was removed"
+    );
+}
+
+#[test]
+fn uninstall_reports_that_a_loaded_library_unloads_at_restart() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("A.clap"), b"a").unwrap();
+    let record = record_in(dir.path(), &["A.clap"]);
+    let outcome = uninstall_in(&record, &[], |_, _| true, &dirs_for(dir.path())).unwrap();
+    assert!(outcome.unloads_at_restart);
+}
+
+#[test]
+fn uninstall_never_touches_a_path_outside_the_install_folder() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    std::fs::write(other.path().join("precious"), b"p").unwrap();
+    let record = record_in(other.path(), &["precious"]);
+    let why = uninstall_in(&record, &[], |_, _| false, &dirs_for(dir.path())).unwrap_err();
+    assert!(why.contains("not in an install folder"), "{why}");
+    assert!(other.path().join("precious").exists());
+}
+
+#[test]
+fn leftover_names_are_recognised_strictly() {
+    assert_eq!(leftover_pid("Fake.clap.123.tmp"), Some(123));
+    assert_eq!(leftover_pid("a.b.4567.tmp"), Some(4567));
+    assert_eq!(leftover_pid("Fake.clap.tmp"), None);
+    assert_eq!(leftover_pid("Fake.clap.12x.tmp"), None);
+    assert_eq!(leftover_pid("Fake.clap"), None);
+    assert_eq!(leftover_pid(".123.tmp"), None);
+}
+
+#[test]
+fn sweep_removes_our_dead_leftovers_and_nothing_else() {
+    let dir = TempDir::new();
+    let dead = "Fake.clap.4000000000.tmp";
+    std::fs::write(dir.path().join(dead), b"x").unwrap();
+    std::fs::create_dir_all(dir.path().join("B.vst3.4000000000.tmp/inner")).unwrap();
+    std::fs::write(dir.path().join("keep.tmp"), b"x").unwrap();
+    std::fs::write(dir.path().join("Real.clap"), b"x").unwrap();
+    let alive = format!("Live.clap.{}.tmp", std::process::id());
+    std::fs::write(dir.path().join(&alive), b"x").unwrap();
+    sweep_leftovers(&[dir.path().to_path_buf(), PathBuf::from("/nonexistent")]);
+    assert_eq!(names_in(dir.path()), ["Real.clap", "keep.tmp"]);
+}
+
+#[test]
+fn the_archive_cache_evicts_oldest_first_and_never_the_current_one() {
+    let cache = TempDir::new();
+    let make = |id: &str, name: &str, len: usize, age_secs: u64| {
+        let dir = cache.path().join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, vec![0u8; len]).unwrap();
+        let mtime = std::time::SystemTime::now() - Duration::from_secs(age_secs);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        path
+    };
+    let oldest = make("a", "a.tgz", 400, 300);
+    let middle = make("b", "b.tgz", 400, 200);
+    let current = make("c", "c.tgz", 400, 500);
+    let part = make("d", "d.tgz.part", 400, 900);
+    evict_cache(cache.path(), &current, 900);
+    assert!(!oldest.exists(), "the oldest other archive goes first");
+    assert!(middle.exists());
+    assert!(current.exists(), "the archive just used stays however old");
+    assert!(part.exists(), "partials are not cache");
+    evict_cache(cache.path(), &current, 0);
+    assert!(!middle.exists());
+    assert!(current.exists());
+}
+
+#[test]
+fn asset_names_are_filesystem_safe() {
+    assert_eq!(
+        asset_name("https://github.com/a/b/c/Fake-1.2.tar.gz"),
+        "Fake-1.2.tar.gz"
+    );
+    assert_eq!(
+        asset_name("https://github.com/a/b/x%20y.zip?raw=1"),
+        "x_20y.zip"
+    );
+    assert_eq!(asset_name("https://github.com/a/b/"), "download");
+    assert_eq!(asset_name("https://github.com/a/..hidden"), "hidden");
+}
+
+// ---- live -----------------------------------------------------------------------------
+
+/// Downloads the real Dragonfly Reverb release from GitHub into a temp folder, probes it and
+/// installs it. Needs network access and the real `curl` and `tar`:
+/// `cargo test live_dragonfly -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let catalog = Catalog::embedded(&mut warnings);
+    let tmp = TempDir::new();
+    let mut env = PlanEnv::real().unwrap();
+    env.clap_dir = Ok(tmp.path().join("clap"));
+    env.cache_dir = tmp.path().join("cache");
+    let plan = plan_install_in(&env, &catalog, "dragonfly-reverb", &[], &HashMap::new()).unwrap();
+    let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
+        if !matches!(step, Step::Downloading { .. }) {
+            eprintln!("{step:?}");
+        }
+    })
+    .unwrap();
+    eprintln!("{record:?}");
+    assert_eq!(record.files.len(), 4);
+    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")]);
+    assert!(found.len() >= 4, "{} plugins", found.len());
+}

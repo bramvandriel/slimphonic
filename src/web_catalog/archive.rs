@@ -1,0 +1,317 @@
+//! Reading a downloaded archive without trusting it. The order is fixed: **list** the members
+//! (`list_members`), decide which of them we would extract and refuse anything odd
+//! (`safe_members`, pure), extract just those (`extract_members`) and **check what landed on
+//! disk** (`verify_extracted`): tar and unzip both extract symlinks that may point anywhere, so
+//! the listing alone is not enough.
+
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+
+use super::manifest::{glob_match, Archive};
+use super::tools::{self, Member, MemberKind, Tool, ToolCtx};
+
+/// More listed members than this is not a plugin archive. The parsers stop at the same count,
+/// so a listing that reaches it may have been cut short and is refused too.
+pub(crate) const MAX_MEMBERS: usize = tools::MAX_LIST_ENTRIES;
+/// The declared uncompressed total may be at most this many times the archive's size.
+pub(crate) const MAX_EXPANSION_RATIO: u64 = 4;
+/// Whatever the archive's own size, never expand past this.
+pub(crate) const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// An archive on disk and where its helper files may go (a deb's inner `data.tar.*`).
+pub(crate) struct ArchiveRef<'a> {
+    pub path: &'a Path,
+    pub kind: Archive,
+    pub scratch: &'a Path,
+}
+
+/// Lists every member through the tool that matches `archive.kind`.
+pub(crate) fn list_members(ctx: &ToolCtx, archive: &ArchiveRef) -> Result<Vec<Member>, String> {
+    let (inv, parse): (_, fn(&str) -> Vec<Member>) = match archive.kind {
+        Archive::TarGz | Archive::TarXz | Archive::Tgz => {
+            (tools::tar_list(archive.path), tools::parse_tar_list)
+        }
+        Archive::Zip => (tools::unzip_list(archive.path), tools::parse_unzip_list),
+        Archive::SevenZ => (tools::sevenz_list(archive.path), tools::parse_sevenz_list),
+        Archive::Deb => {
+            let inner = deb_data_archive(ctx, archive)?;
+            (tools::tar_list(&inner), tools::parse_tar_list)
+        }
+        Archive::None => return Err("this entry has no archive to read".into()),
+    };
+    let out = ctx.run(inv).map_err(|e| e.to_string())?;
+    if out.stdout_truncated {
+        return Err("the archive has too many entries".into());
+    }
+    Ok(parse(&out.stdout))
+}
+
+/// A `.deb` is an `ar` archive whose payload is `data.tar.*`; that member is pulled out into
+/// `scratch` once and read like any tarball.
+fn deb_data_archive(ctx: &ToolCtx, archive: &ArchiveRef) -> Result<PathBuf, String> {
+    let listing = ctx
+        .run(tools::ar_list(archive.path))
+        .map_err(|e| e.to_string())?;
+    let name = tools::parse_ar_list(&listing.stdout)
+        .into_iter()
+        .map(|m| m.path)
+        .find(|n| n.starts_with("data.tar"))
+        .ok_or("the .deb has no data.tar member")?;
+    let inner = archive.scratch.join(&name);
+    if !inner.is_file() {
+        std::fs::create_dir_all(archive.scratch).map_err(|e| e.to_string())?;
+        let inv =
+            tools::ar_extract(archive.path, &name, archive.scratch).map_err(|e| e.to_string())?;
+        ctx.run(inv).map_err(|e| e.to_string())?;
+    }
+    Ok(inner)
+}
+
+/// What a kept member is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Plugin,
+    Companion,
+}
+
+/// A member `safe_members` accepted: a regular file, extractable by exactly this name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SafeMember {
+    pub path: String,
+    pub size: u64,
+    /// The glob hit this file belongs to: itself, or the bundle directory holding it.
+    pub root: String,
+    pub role: Role,
+}
+
+/// What the manifest asks for, and the size the declared total is measured against.
+pub(crate) struct Wanted<'a> {
+    pub plugins: &'a [String],
+    pub companions: &'a [String],
+    pub archive_size: u64,
+}
+
+/// A plugin file or bundle directory the globs hit, `root` being its name in the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hit {
+    pub root: String,
+    pub is_dir: bool,
+}
+
+pub(crate) fn hits(members: &[SafeMember]) -> Vec<Hit> {
+    let mut found: Vec<Hit> = Vec::new();
+    for m in members.iter().filter(|m| m.role == Role::Plugin) {
+        let is_dir = m.path != m.root;
+        match found.iter_mut().find(|h| h.root == m.root) {
+            Some(hit) => hit.is_dir |= is_dir,
+            None => found.push(Hit {
+                root: m.root.clone(),
+                is_dir,
+            }),
+        }
+    }
+    found
+}
+
+/// `a`, `a/b`, `a/b/c` for `a/b/c`.
+fn prefixes(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(|(at, _)| &path[..at])
+        .chain(std::iter::once(path))
+        .filter(|p| !p.is_empty())
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// `[^/]+\.(clap|vst3|so)`
+fn is_plugin_name(name: &str) -> bool {
+    [".clap", ".vst3", ".so"]
+        .iter()
+        .any(|ext| name.len() > ext.len() && name.ends_with(ext))
+}
+
+/// Which listed members to extract, or why the archive is refused. A plugin glob hits a regular
+/// file, or a directory (a bundle), whose regular files at any depth all come along (a `.vst3`
+/// holds `Contents/x86_64-linux/x.so` and resources). Any link or device the globs reach, a
+/// `..` or absolute name anywhere, too many members or an implausible declared size refuses
+/// the whole archive; so does a glob that matches nothing.
+pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<SafeMember>, String> {
+    if members.len() >= MAX_MEMBERS {
+        return Err(format!("the archive has more than {MAX_MEMBERS} entries"));
+    }
+    if let Some(m) = members
+        .iter()
+        .find(|m| m.path.starts_with('/') || m.path.split('/').any(|c| c == ".."))
+    {
+        return Err(format!(
+            "the archive has an unsafe member name {:?}",
+            m.path
+        ));
+    }
+    let total = members.iter().fold(0u64, |a, m| a.saturating_add(m.size));
+    let cap = wanted
+        .archive_size
+        .saturating_mul(MAX_EXPANSION_RATIO)
+        .min(MAX_TOTAL_BYTES);
+    if total > cap {
+        return Err(format!(
+            "the archive would expand to {} MB, more than the {} MB its size allows",
+            total / 1_000_000,
+            cap / 1_000_000
+        ));
+    }
+
+    let mut kept: Vec<SafeMember> = Vec::new();
+    for glob in wanted.plugins {
+        let mut matched = false;
+        for m in members {
+            let Some(root) = prefixes(&m.path).find(|p| glob_match(glob, p)) else {
+                continue;
+            };
+            match m.kind {
+                MemberKind::File => {}
+                MemberKind::Dir => continue,
+                MemberKind::Symlink | MemberKind::Other => {
+                    return Err(format!("{:?} is a link or device file", m.path));
+                }
+            }
+            if !is_plugin_name(basename(root)) {
+                return Err(format!("{root:?} is not named like a plugin"));
+            }
+            matched = true;
+            kept.push(SafeMember {
+                path: m.path.clone(),
+                size: m.size,
+                root: root.to_string(),
+                role: Role::Plugin,
+            });
+        }
+        if !matched {
+            return Err(format!("nothing in the archive matches {glob}"));
+        }
+    }
+    for glob in wanted.companions {
+        let mut matched = false;
+        for m in members.iter().filter(|m| glob_match(glob, &m.path)) {
+            match m.kind {
+                MemberKind::File => {}
+                MemberKind::Dir => continue,
+                MemberKind::Symlink | MemberKind::Other => {
+                    return Err(format!("{:?} is a link or device file", m.path));
+                }
+            }
+            matched = true;
+            kept.push(SafeMember {
+                path: m.path.clone(),
+                size: m.size,
+                root: m.path.clone(),
+                role: Role::Companion,
+            });
+        }
+        if !matched {
+            return Err(format!("nothing in the archive matches {glob}"));
+        }
+    }
+
+    let mut seen = HashSet::new();
+    kept.retain(|m| seen.insert(m.path.clone()));
+    for m in &kept {
+        tools::check_member_name(&m.path).map_err(|e| e.to_string())?;
+    }
+    Ok(kept)
+}
+
+/// Extracts exactly `members` into the existing, empty directory `dest`, then checks the
+/// result with `verify_extracted`.
+pub(crate) fn extract_members(
+    ctx: &ToolCtx,
+    archive: &ArchiveRef,
+    members: &[SafeMember],
+    dest: &Path,
+) -> Result<(), String> {
+    let names: Vec<String> = members.iter().map(|m| m.path.clone()).collect();
+    let inv = match archive.kind {
+        Archive::TarGz | Archive::TarXz | Archive::Tgz => {
+            tools::tar_extract(archive.path, &names, dest)
+        }
+        Archive::Zip => tools::unzip_extract(archive.path, &names, dest),
+        Archive::SevenZ => tools::sevenz_extract(archive.path, &names, dest),
+        Archive::Deb => tools::tar_extract(&deb_data_archive(ctx, archive)?, &names, dest),
+        Archive::None => return Err("this entry has no archive to read".into()),
+    }
+    .map_err(|e| e.to_string())?;
+    ctx.run(inv).map_err(|e| e.to_string())?;
+    verify_extracted(dest, members)
+}
+
+/// `./a/b` and `a/b` are the same file.
+fn relative(path: &str) -> PathBuf {
+    Path::new(path)
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect()
+}
+
+/// After extraction: every expected file is there as a regular file reached through real
+/// directories only, and nothing else is on disk: no symlink anywhere, no stray file.
+pub(crate) fn verify_extracted(dest: &Path, members: &[SafeMember]) -> Result<(), String> {
+    let expected: HashSet<PathBuf> = members
+        .iter()
+        .map(|m| dest.join(relative(&m.path)))
+        .collect();
+    for path in &expected {
+        let mut at = dest.to_path_buf();
+        let tail = path.strip_prefix(dest).map_err(|e| e.to_string())?;
+        let parts: Vec<_> = tail.components().collect();
+        for (i, part) in parts.iter().enumerate() {
+            at.push(part);
+            let meta = std::fs::symlink_metadata(&at)
+                .map_err(|_| format!("{} was not extracted", tail.display()))?;
+            let last = i + 1 == parts.len();
+            let good = if last { meta.is_file() } else { meta.is_dir() };
+            if !good {
+                return Err(format!(
+                    "{} was extracted as something other than a plain file",
+                    tail.display()
+                ));
+            }
+        }
+    }
+    let mut pending = vec![dest.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.is_dir() {
+                pending.push(path);
+            } else if !meta.is_file() {
+                return Err(format!(
+                    "extraction left a link or special file: {}",
+                    path.display()
+                ));
+            } else if !expected.contains(&path) {
+                return Err(format!(
+                    "extraction left an unexpected file: {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Which tools reading `kind` needs.
+pub(crate) fn tools_needed(kind: Archive) -> Vec<Tool> {
+    match kind {
+        Archive::TarGz | Archive::TarXz | Archive::Tgz => vec![Tool::Tar],
+        Archive::Zip => vec![Tool::Unzip],
+        Archive::SevenZ => vec![Tool::SevenZ],
+        Archive::Deb => vec![Tool::Ar, Tool::Tar],
+        Archive::None => Vec::new(),
+    }
+}

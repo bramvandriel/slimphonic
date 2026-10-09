@@ -875,3 +875,31 @@ pub(crate) fn parse_sevenz_list(text: &str) -> Vec<Member> {
     members.truncate(MAX_LIST_ENTRIES);
     members
 }
+
+// ---- shared run context ---------------------------------------------------------------
+
+/// What every tool call of one install shares: the cancel flag and, for tests, a `$PATH`
+/// holding fake tools. Keeps the archive and download code from threading both separately.
+#[derive(Debug, Clone)]
+pub(crate) struct ToolCtx {
+    pub path: Option<OsString>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl ToolCtx {
+    pub(crate) fn new(cancel: Arc<AtomicBool>) -> Self {
+        ToolCtx { path: None, cancel }
+    }
+
+    pub(crate) fn apply(&self, mut inv: Invocation) -> Invocation {
+        inv.cancel = Some(self.cancel.clone());
+        if let Some(path) = &self.path {
+            inv.path = Some(path.clone());
+        }
+        inv
+    }
+
+    pub(crate) fn run(&self, inv: Invocation) -> Result<Output, ToolError> {
+        run(self.apply(inv))
+    }
+}
