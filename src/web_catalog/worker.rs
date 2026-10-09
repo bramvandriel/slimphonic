@@ -16,6 +16,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::install::{self, InstallError, PlannedInstall, Record, Step, UninstallOutcome};
+use super::manifest::Snapshot;
+use super::tools::ToolCtx;
+use super::{github, images};
 
 /// How long `Drop` waits for a cancelled job to wind down before it lets the thread go.
 const DROP_JOIN_LIMIT: Duration = Duration::from_millis(1500);
@@ -29,21 +32,45 @@ pub(crate) enum Request {
         record: Record,
         paths_in_use: Vec<PathBuf>,
     },
+    /// A picture for the inspector: from the cache or downloaded, decoded to RGBA.
+    FetchImage {
+        catalog_id: String,
+        url: String,
+        /// Empty or `None`: the catalogue pins no hash yet, and the file is accepted as it is.
+        expected_sha256: Option<String>,
+    },
+    /// The inspector's Refresh: two unauthenticated GitHub API calls.
+    GitHubRefresh {
+        catalog_id: String,
+        owner: String,
+        repo: String,
+    },
     Shutdown,
     /// Kills the thread (a panic outside the per-job guard) to test the respawn.
     #[cfg(test)]
     PanicOutsideGuard,
 }
 
+/// Jobs of different lanes about one entry run side by side in the bookkeeping: a picture
+/// arriving must not end that entry's install, nor a cancel of the install stop the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Lane {
+    Package,
+    Image,
+    GitHub,
+}
+
 impl Request {
-    /// The catalogue entry a job is about; `None` for a request that is no job.
-    fn catalog_id(&self) -> Option<&str> {
+    /// The catalogue entry a job is about, and its lane; `None` for a request that is no job.
+    fn job(&self) -> Option<(Lane, &str)> {
         match self {
-            Request::Install(plan) => Some(&plan.entry.catalog_id),
-            Request::Uninstall { record, .. } => Some(&record.catalog_id),
+            Request::Install(plan) => Some((Lane::Package, &plan.entry.catalog_id)),
+            Request::Uninstall { record, .. } => Some((Lane::Package, &record.catalog_id)),
+            Request::FetchImage { catalog_id, .. } => Some((Lane::Image, catalog_id)),
+            Request::GitHubRefresh { catalog_id, .. } => Some((Lane::GitHub, catalog_id)),
             Request::Shutdown => None,
             #[cfg(test)]
-            Request::PanicOutsideGuard => Some("panic-outside-guard"),
+            Request::PanicOutsideGuard => Some((Lane::Package, "panic-outside-guard")),
         }
     }
 
@@ -72,18 +99,44 @@ pub(crate) enum Reply {
         catalog_id: String,
         reason: String,
     },
+    /// The picture, at most `images::MAX_SIDE` on its long side, as RGBA8.
+    Image {
+        catalog_id: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    ImageFailed {
+        catalog_id: String,
+        reason: String,
+    },
+    GitHub {
+        catalog_id: String,
+        snapshot: Snapshot,
+    },
+    /// `reason` is the sentence to show (the rate-limit one included).
+    GitHubFailed {
+        catalog_id: String,
+        reason: String,
+    },
     /// The thread ended without being asked to; the jobs it held follow as failures.
     Died,
 }
 
 impl Reply {
     /// The entry whose job this reply ends.
-    fn terminal_id(&self) -> Option<&str> {
+    fn terminal(&self) -> Option<(Lane, &str)> {
         match self {
-            Reply::Installed(record) => Some(&record.catalog_id),
+            Reply::Installed(record) => Some((Lane::Package, &record.catalog_id)),
             Reply::InstallFailed { catalog_id, .. }
             | Reply::Uninstalled { catalog_id, .. }
-            | Reply::UninstallFailed { catalog_id, .. } => Some(catalog_id),
+            | Reply::UninstallFailed { catalog_id, .. } => Some((Lane::Package, catalog_id)),
+            Reply::Image { catalog_id, .. } | Reply::ImageFailed { catalog_id, .. } => {
+                Some((Lane::Image, catalog_id))
+            }
+            Reply::GitHub { catalog_id, .. } | Reply::GitHubFailed { catalog_id, .. } => {
+                Some((Lane::GitHub, catalog_id))
+            }
             Reply::Progress { .. } | Reply::Died => None,
         }
     }
@@ -101,13 +154,16 @@ struct Live {
 }
 
 struct Pending {
+    lane: Lane,
     catalog_id: String,
     uninstall: bool,
 }
 
+type Cancels = HashMap<(Lane, String), Arc<AtomicBool>>;
+
 pub(crate) struct WebCatalogWorker {
     live: Option<Live>,
-    cancels: HashMap<String, Arc<AtomicBool>>,
+    cancels: Cancels,
     /// Jobs sent whose final reply has not been read yet: what a dead thread leaves unanswered.
     pending: Vec<Pending>,
     /// Replies already read off a thread that is gone, handed out by the next `try_recv_all`.
@@ -132,9 +188,10 @@ impl WebCatalogWorker {
     pub(crate) fn send(&mut self, request: Request) {
         self.reap_if_dead();
         let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(id) = request.catalog_id() {
-            self.cancels.insert(id.to_string(), cancel.clone());
+        if let Some((lane, id)) = request.job() {
+            self.cancels.insert((lane, id.to_string()), cancel.clone());
             self.pending.push(Pending {
+                lane,
                 catalog_id: id.to_string(),
                 uninstall: request.is_uninstall(),
             });
@@ -157,7 +214,7 @@ impl WebCatalogWorker {
 
     /// Asks the job for `catalog_id` to stop; the tools kill their child when they see it.
     pub(crate) fn cancel(&self, catalog_id: &str) {
-        if let Some(flag) = self.cancels.get(catalog_id) {
+        if let Some(flag) = self.cancels.get(&(Lane::Package, catalog_id.to_string())) {
             flag.store(true, Ordering::Relaxed);
         }
     }
@@ -186,33 +243,29 @@ impl WebCatalogWorker {
         }
         self.backlog.push(Reply::Died);
         for job in std::mem::take(&mut self.pending) {
-            self.cancels.remove(&job.catalog_id);
+            self.cancels.remove(&(job.lane, job.catalog_id.clone()));
             let catalog_id = job.catalog_id;
-            self.backlog.push(if job.uninstall {
-                Reply::UninstallFailed {
+            let reason = STOPPED_UNEXPECTEDLY.to_string();
+            self.backlog.push(match job.lane {
+                Lane::Image => Reply::ImageFailed { catalog_id, reason },
+                Lane::GitHub => Reply::GitHubFailed { catalog_id, reason },
+                Lane::Package if job.uninstall => Reply::UninstallFailed { catalog_id, reason },
+                Lane::Package => Reply::InstallFailed {
                     catalog_id,
-                    reason: STOPPED_UNEXPECTEDLY.into(),
-                }
-            } else {
-                Reply::InstallFailed {
-                    catalog_id,
-                    error: InstallError::Failed(STOPPED_UNEXPECTEDLY.into()),
-                }
+                    error: InstallError::Failed(reason),
+                },
             });
         }
     }
 
-    fn note(
-        pending: &mut Vec<Pending>,
-        cancels: &mut HashMap<String, Arc<AtomicBool>>,
-        reply: &Reply,
-    ) {
-        if let Some(id) = reply.terminal_id() {
-            if let Some(at) = pending.iter().position(|p| p.catalog_id == id) {
+    fn note(pending: &mut Vec<Pending>, cancels: &mut Cancels, reply: &Reply) {
+        if let Some((lane, id)) = reply.terminal() {
+            let same = |p: &Pending| p.lane == lane && p.catalog_id == id;
+            if let Some(at) = pending.iter().position(same) {
                 pending.remove(at);
             }
-            if !pending.iter().any(|p| p.catalog_id == id) {
-                cancels.remove(id);
+            if !pending.iter().any(same) {
+                cancels.remove(&(lane, id.to_string()));
             }
         }
     }
@@ -260,6 +313,55 @@ fn run(jobs: Receiver<Job>, replies: Sender<Reply>) {
             Request::Shutdown => break,
             #[cfg(test)]
             Request::PanicOutsideGuard => panic!("test: the worker thread dies"),
+            Request::FetchImage {
+                catalog_id,
+                url,
+                expected_sha256,
+            } => {
+                let ctx = ToolCtx::new(cancel);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    let dir = images::cache_dir().ok_or("there is no cache folder")?;
+                    images::fetch(&ctx, &dir, &url, expected_sha256.as_deref())
+                }));
+                let _ = replies.send(match result {
+                    Ok(Ok(image)) => Reply::Image {
+                        catalog_id,
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    },
+                    Ok(Err(reason)) => Reply::ImageFailed { catalog_id, reason },
+                    Err(_) => Reply::ImageFailed {
+                        catalog_id,
+                        reason: "the picture loader crashed".into(),
+                    },
+                });
+            }
+            Request::GitHubRefresh {
+                catalog_id,
+                owner,
+                repo,
+            } => {
+                let ctx = ToolCtx::new(cancel);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    let work = images::cache_dir()
+                        .and_then(|d| d.parent().map(|p| p.join("github")))
+                        .ok_or("there is no cache folder")?;
+                    let today = crate::take_writer::format_date(unix_now());
+                    github::fetch_snapshot(&ctx, &work, &owner, &repo, &today)
+                }));
+                let _ = replies.send(match result {
+                    Ok(Ok(snapshot)) => Reply::GitHub {
+                        catalog_id,
+                        snapshot,
+                    },
+                    Ok(Err(reason)) => Reply::GitHubFailed { catalog_id, reason },
+                    Err(_) => Reply::GitHubFailed {
+                        catalog_id,
+                        reason: "the GitHub lookup crashed".into(),
+                    },
+                });
+            }
             Request::Install(plan) => {
                 let plan = *plan;
                 let id = plan.entry.catalog_id.clone();
@@ -309,4 +411,10 @@ fn run(jobs: Receiver<Job>, replies: Sender<Reply>) {
             }
         }
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }

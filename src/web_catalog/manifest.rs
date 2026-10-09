@@ -99,7 +99,7 @@ pub(crate) struct GitHub {
 }
 
 /// What GitHub said on `at`; shown as "as of <date>", never refreshed implicitly.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
     pub stars: Option<u32>,

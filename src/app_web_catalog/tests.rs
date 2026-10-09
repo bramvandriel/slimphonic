@@ -231,6 +231,46 @@ fn inputs<'a>(
 }
 
 #[test]
+fn a_decoded_picture_becomes_a_texture_and_a_failed_one_keeps_its_reason() {
+    let rig = Rig::with_plugin();
+    let mut app = app_for(rig.catalog(|_| {}), rig.env());
+    let wc = &mut app.web_catalog;
+    let ctx = egui::Context::default();
+    // An entry the worker has not answered for: nothing yet.
+    wc.images.insert("fake".into(), ImageSlot::Loading);
+    assert!(wc.image_loading("fake"));
+    assert_eq!(wc.image_for(&ctx, "fake").0.map(|t| t.size()), None);
+    let color = egui::ColorImage::new([4, 2], egui::Color32::RED);
+    wc.images.insert("fake".into(), ImageSlot::Decoded(color));
+    let (texture, why) = wc.image_for(&ctx, "fake");
+    assert_eq!(texture.map(|t| t.size()), Some([4, 2]));
+    assert_eq!(why, None);
+    wc.images
+        .insert("fake".into(), ImageSlot::Failed("bad".into()));
+    let (texture, why) = wc.image_for(&ctx, "fake");
+    assert!(texture.is_none());
+    assert_eq!(why.as_deref(), Some("bad"));
+}
+
+#[test]
+fn a_refresh_within_a_day_of_the_last_does_nothing() {
+    let rig = Rig::with_plugin();
+    let mut app = app_for(rig.catalog(|_| {}), rig.env());
+    let wc = &mut app.web_catalog;
+    assert_eq!(wc.github_view("fake").refresh, RefreshState::Ready);
+    wc.github_refreshed.insert("fake".into(), Instant::now());
+    wc.refresh_github("fake");
+    assert!(wc.github_fetching.is_empty(), "no request went out");
+    assert!(matches!(
+        wc.github_view("fake").refresh,
+        RefreshState::Refreshed(_)
+    ));
+    // Not a repository the catalogue knows: ignored.
+    wc.refresh_github("nope");
+    assert!(wc.github_fetching.is_empty());
+}
+
+#[test]
 fn a_recorded_version_that_differs_from_the_catalogue_is_an_update() {
     let catalog = Rig::with_plugin().catalog(|_| {});
     let entry = catalog.entry("fake").unwrap();

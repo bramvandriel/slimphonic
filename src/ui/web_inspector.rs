@@ -11,7 +11,7 @@ use super::web_tab::{
     row_status, state_label, RowAction,
 };
 use super::window_placement::EditorWindow;
-use crate::app_web_catalog::{EntryStatus, JobState};
+use crate::app_web_catalog::{EntryStatus, GitHubView, JobState, RefreshState};
 use crate::theme;
 use crate::web_catalog::manifest::{Archive, Entry, PluginKind};
 use crate::SlimphonicApp;
@@ -174,9 +174,43 @@ fn chip(ui: &mut egui::Ui, text: &str) {
         .show(ui, |ui| ui.label(egui::RichText::new(text).small().weak()));
 }
 
-/// The accent square with the name's initial, until images are fetched.
-fn placeholder_image(ui: &mut egui::Ui, name: &str) {
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(IMAGE_SIDE), egui::Sense::hover());
+/// What the inspector shows beyond the manifest: the fetched picture and the live numbers.
+struct Extras {
+    texture: Option<egui::TextureHandle>,
+    /// Why there is no picture, when the fetch failed.
+    image_failure: Option<String>,
+    github: GitHubView,
+}
+
+/// What a click in the content asked for.
+#[derive(Default)]
+struct Clicks {
+    open_license: bool,
+    refresh_github: bool,
+}
+
+/// The entry's picture, fitted into the square; the accent square with the name's initial
+/// while it loads or when there is none.
+fn entry_image(ui: &mut egui::Ui, name: &str, extras: &Extras) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(IMAGE_SIDE), egui::Sense::hover());
+    if let Some(texture) = &extras.texture {
+        let size = texture.size_vec2();
+        let fitted = size * (IMAGE_SIDE / size.max_elem().max(1.0));
+        let target = egui::Rect::from_center_size(rect.center(), fitted);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter()
+            .image(texture.id(), target, uv, egui::Color32::WHITE);
+        return;
+    }
+    if let Some(why) = &extras.image_failure {
+        response.on_hover_text(why);
+    }
+    placeholder_image(ui, rect, name);
+}
+
+/// The accent square with the name's initial.
+fn placeholder_image(ui: &mut egui::Ui, rect: egui::Rect, name: &str) {
     let accent = theme::palette().daw_accent;
     ui.painter()
         .rect_filled(rect, 8.0, accent.gamma_multiply(0.35));
@@ -200,11 +234,11 @@ fn field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
     });
 }
 
-/// Draws the scrolling content; true when the licence link was clicked.
-fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus) -> bool {
-    let mut open_license = false;
+/// Draws the scrolling content; what was clicked.
+fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus, extras: &Extras) -> Clicks {
+    let mut clicks = Clicks::default();
     ui.horizontal(|ui| {
-        placeholder_image(ui, &entry.name);
+        entry_image(ui, &entry.name, extras);
         ui.vertical(|ui| {
             ui.heading(&entry.name);
             ui.weak(&entry.vendor);
@@ -237,7 +271,7 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus) -> bool 
             .on_hover_text(&entry.license.url)
             .clicked()
         {
-            open_license = true;
+            clicks.open_license = true;
         }
     });
     field(ui, "Formats", formats_line(entry));
@@ -266,7 +300,7 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus) -> bool 
     }
     if let Some(github) = &entry.github {
         ui.add_space(6.0);
-        let snap = &github.snapshot;
+        let snap = extras.github.live.as_ref().unwrap_or(&github.snapshot);
         let mut parts = Vec::new();
         if let Some(stars) = snap.stars {
             parts.push(format!("{stars} stars"));
@@ -276,7 +310,14 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus) -> bool 
             parts.push(format!("last push {pushed}"));
         }
         field(ui, "GitHub", parts.join(" · "));
-        ui.weak(format!("as of {}", snap.at));
+        ui.horizontal(|ui| {
+            ui.weak(format!("as of {}", snap.at));
+            clicks.refresh_github = refresh_button(ui, extras.github.refresh);
+        });
+        if let Some(error) = &extras.github.error {
+            let colour = ui.visuals().warn_fg_color;
+            ui.add(egui::Label::new(egui::RichText::new(error).color(colour)));
+        }
     }
     if matches!(status, EntryStatus::LinkOnly(_)) {
         ui.add_space(6.0);
@@ -292,7 +333,40 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus) -> bool 
             ));
         }
     }
-    open_license
+    clicks
+}
+
+/// "refreshed 3 h ago" for the disabled button's hover text.
+pub(super) fn ago_text(ago: std::time::Duration) -> String {
+    let minutes = ago.as_secs() / 60;
+    match minutes {
+        0 => "refreshed just now".into(),
+        1..=59 => format!("refreshed {minutes} min ago"),
+        _ => format!("refreshed {} h ago", minutes / 60),
+    }
+}
+
+/// The Refresh button; true when it was clicked (it is disabled while fetching and for a day
+/// after a fetch).
+fn refresh_button(ui: &mut egui::Ui, state: RefreshState) -> bool {
+    let disabled_hover = match state {
+        RefreshState::Ready => None,
+        RefreshState::Fetching => Some("Asking GitHub...".to_string()),
+        RefreshState::Refreshed(ago) => Some(ago_text(ago)),
+    };
+    let response = ui.add_enabled(
+        disabled_hover.is_none(),
+        egui::Button::new("Refresh").small(),
+    );
+    match disabled_hover {
+        None => response
+            .on_hover_text("Ask GitHub for the current numbers")
+            .clicked(),
+        Some(text) => {
+            response.on_disabled_hover_text(text);
+            false
+        }
+    }
 }
 
 /// The bottom row; the clicked button, if any.
@@ -358,16 +432,25 @@ impl SlimphonicApp {
             .with_active(true);
         let builder = self.window_placements.place(builder, key, viewport, SIZE);
 
+        let (texture, image_failure) = self.web_catalog.image_for(ctx, &id);
+        let github = self.web_catalog.github_view(&id);
+        let waiting =
+            self.web_catalog.image_loading(&id) || github.refresh == RefreshState::Fetching;
+        let extras = Extras {
+            texture,
+            image_failure,
+            github,
+        };
         let status = row_status(&self.web_catalog, &id);
         let buttons = inspector_buttons(&status);
         let running = matches!(&status, EntryStatus::Busy(job) if job.is_active());
         let mut clicked = None;
         let mut close = false;
-        let mut open_license = false;
+        let mut clicks = Clicks::default();
         let placements = &mut self.window_placements;
         ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
-            if running {
+            if running || waiting {
                 // The job's progress is read from the catalogue each frame.
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
@@ -379,13 +462,16 @@ impl SlimphonicApp {
             egui::CentralPanel::default().show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| open_license = draw_content(ui, &entry, &status));
+                    .show(ui, |ui| clicks = draw_content(ui, &entry, &status, &extras));
             });
             close =
                 ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
         });
 
-        if open_license {
+        if clicks.refresh_github {
+            self.web_catalog.refresh_github(&id);
+        }
+        if clicks.open_license {
             if let Err(message) = open_url(ctx, &entry.license.url) {
                 self.status_message = Some(message);
             }

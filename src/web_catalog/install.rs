@@ -701,23 +701,30 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
 /// Deletes the oldest cached archives (`<cache>/<id>/<file>`, never `keep`, never a partial
 /// download or a lock) until the rest fit in `limit` bytes.
 pub(crate) fn evict_cache(cache_dir: &Path, keep: &Path, limit: u64) {
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut files = Vec::new();
     for dir in std::fs::read_dir(cache_dir).into_iter().flatten().flatten() {
-        for file in std::fs::read_dir(dir.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = file.path();
-            let name = file.file_name().to_string_lossy().into_owned();
-            let Ok(meta) = file.metadata() else { continue };
-            let archive = meta.is_file() && !name.ends_with(".part") && !name.ends_with(".lock");
-            if archive {
-                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                files.push((modified, meta.len(), path));
-            }
+        collect_cached_files(&dir.path(), &mut files);
+    }
+    evict_oldest_first(files, keep, limit);
+}
+
+/// A cached file: when it was written, its size, where it is.
+pub(crate) type CachedFile = (std::time::SystemTime, u64, PathBuf);
+
+/// The finished files directly in `dir`: not a partial download, not a lock.
+pub(crate) fn collect_cached_files(dir: &Path, out: &mut Vec<CachedFile>) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = file.metadata() else { continue };
+        if meta.is_file() && !name.ends_with(".part") && !name.ends_with(".lock") {
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            out.push((modified, meta.len(), file.path()));
         }
     }
+}
+
+/// Removes the oldest of `files` (never `keep`) until the rest fit in `limit` bytes.
+pub(crate) fn evict_oldest_first(mut files: Vec<CachedFile>, keep: &Path, limit: u64) {
     files.sort();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     for (_, len, path) in files {

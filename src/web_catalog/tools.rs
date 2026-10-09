@@ -39,6 +39,8 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(600);
 /// curl has no `--max-time` (a slow link must not be cut off); its own stall detection and the
 /// caller's cancel end a bad transfer. This is only the backstop against a hung process.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+/// The backstop for a JSON GET (curl's own `--max-time` is 30 s).
+const API_TIMEOUT: Duration = Duration::from_secs(45);
 /// Environment a child may inherit besides `PATH`/`HOME`: curl's proxy and trust-store knobs.
 const PASSED_ENV: [&str; 11] = [
     "http_proxy",
@@ -595,6 +597,53 @@ pub(crate) fn curl_download(req: &CurlDownload) -> Result<Invocation, ToolError>
     args.extend(["-o".into(), path_arg(req.dest)]);
     args.push(req.url.into());
     Ok(Invocation::new(Tool::Curl, args).with_timeout(DOWNLOAD_TIMEOUT))
+}
+
+pub(crate) struct CurlApiGet<'a> {
+    pub url: &'a str,
+    /// The body, written even for an error status (the API explains a refusal there).
+    pub body: &'a Path,
+    /// The response headers, to read the rate-limit counters from.
+    pub headers: &'a Path,
+    pub max_bytes: u64,
+}
+
+/// One small JSON GET. No `-f`: a 403 must still deliver its body and headers, so the caller
+/// reads the status from stdout (`-w '%{http_code}'`). Unlike a download it has a wall-clock
+/// limit, since a reply this small should never take long.
+pub(crate) fn curl_api_get(req: &CurlApiGet) -> Result<Invocation, ToolError> {
+    if !req.url.starts_with("https://") || req.url.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(ToolError::BadArgument(format!(
+            "not an https URL: {:?}",
+            req.url
+        )));
+    }
+    let mut args: Vec<OsString> = [
+        "-sS",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "30",
+        "-H",
+        "Accept: application/vnd.github+json",
+    ]
+    .map(OsString::from)
+    .into();
+    args.extend(["--max-filesize".into(), req.max_bytes.to_string().into()]);
+    args.extend([
+        "-A".into(),
+        concat!("Slimphonic/", env!("CARGO_PKG_VERSION")).into(),
+    ]);
+    args.extend(["-w".into(), "%{http_code}".into()]);
+    args.extend(["-D".into(), path_arg(req.headers)]);
+    args.extend(["-o".into(), path_arg(req.body)]);
+    args.push(req.url.into());
+    Ok(Invocation::new(Tool::Curl, args).with_timeout(API_TIMEOUT))
 }
 
 fn listing(tool: Tool, args: Vec<OsString>) -> Invocation {

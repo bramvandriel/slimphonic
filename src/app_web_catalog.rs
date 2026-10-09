@@ -10,15 +10,19 @@
 // The Web tab (C7) is the caller of most of this.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::load_safety::LoadWarnings;
 use crate::web_catalog::format::Format;
+use crate::web_catalog::github::refresh_allowed;
 use crate::web_catalog::install::{
     plan_install_in, InstallError, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
 };
-use crate::web_catalog::manifest::{Catalog, Entry, FormatAliases, InstallKind, Validated};
+use crate::web_catalog::manifest::{
+    Catalog, Entry, FormatAliases, InstallKind, Snapshot, Validated,
+};
 use crate::web_catalog::probe::Quarantine;
 use crate::web_catalog::tools::{self, Tool};
 use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker};
@@ -77,6 +81,32 @@ pub(crate) enum EntryStatus<'a> {
     Quarantined,
 }
 
+/// One entry's picture on its way to a texture.
+enum ImageSlot {
+    Loading,
+    Failed(String),
+    /// Decoded on the worker; a texture needs the egui context, which `poll` does not have.
+    Decoded(egui::ColorImage),
+    Ready(egui::TextureHandle),
+}
+
+/// What the inspector shows of an entry's live GitHub numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitHubView {
+    pub(crate) live: Option<Snapshot>,
+    pub(crate) refresh: RefreshState,
+    /// The last Refresh failed: the sentence to show.
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefreshState {
+    Ready,
+    Fetching,
+    /// Refreshed this long ago; the button waits for a day to pass.
+    Refreshed(Duration),
+}
+
 /// What `poll` tells the app, which owns the status bar and the plugin scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WebEvent {
@@ -110,6 +140,13 @@ pub(crate) struct WebCatalog {
     /// Events from refusals, handed out by the next `poll`.
     pending_events: Vec<WebEvent>,
     worker: WebCatalogWorker,
+    /// Entry id to its picture; an entry is asked for once, when its inspector first shows it.
+    images: HashMap<String, ImageSlot>,
+    /// The numbers a Refresh fetched, kept for the session only.
+    live_snapshots: HashMap<String, Snapshot>,
+    github_refreshed: HashMap<String, Instant>,
+    github_fetching: HashSet<String>,
+    github_errors: HashMap<String, String>,
     /// The machine's answers for `plan_install`; tests replace it.
     plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
 }
@@ -155,6 +192,11 @@ impl WebCatalog {
             quarantined,
             pending_events: Vec::new(),
             worker: WebCatalogWorker::new(),
+            images: HashMap::new(),
+            live_snapshots: HashMap::new(),
+            github_refreshed: HashMap::new(),
+            github_fetching: HashSet::new(),
+            github_errors: HashMap::new(),
             plan_env,
         }
     }
@@ -273,6 +315,96 @@ impl WebCatalog {
         self.worker.send(request);
     }
 
+    /// The entry's picture as a texture, and why there is none if the fetch failed. The first
+    /// call asks the worker for it; until it arrives (or when the entry has none) both are
+    /// `None` and the caller draws its placeholder.
+    pub(crate) fn image_for(
+        &mut self,
+        ctx: &egui::Context,
+        catalog_id: &str,
+    ) -> (Option<egui::TextureHandle>, Option<String>) {
+        if !self.images.contains_key(catalog_id) {
+            let Some(image) = self
+                .catalog
+                .entry(catalog_id)
+                .and_then(|e| e.image.as_ref())
+            else {
+                return (None, None);
+            };
+            let request = Request::FetchImage {
+                catalog_id: catalog_id.to_string(),
+                url: image.url.clone(),
+                expected_sha256: Some(image.sha256.clone()).filter(|s| !s.is_empty()),
+            };
+            self.images
+                .insert(catalog_id.to_string(), ImageSlot::Loading);
+            self.worker.send(request);
+        }
+        if let Some(ImageSlot::Decoded(_)) = self.images.get(catalog_id) {
+            if let Some(ImageSlot::Decoded(color)) = self.images.remove(catalog_id) {
+                let texture = ctx.load_texture(
+                    format!("web-catalog-{catalog_id}"),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.images
+                    .insert(catalog_id.to_string(), ImageSlot::Ready(texture));
+            }
+        }
+        match self.images.get(catalog_id) {
+            Some(ImageSlot::Ready(texture)) => (Some(texture.clone()), None),
+            Some(ImageSlot::Failed(reason)) => (None, Some(reason.clone())),
+            _ => (None, None),
+        }
+    }
+
+    /// Whether a picture is on its way (the inspector keeps repainting until it lands).
+    pub(crate) fn image_loading(&self, catalog_id: &str) -> bool {
+        matches!(self.images.get(catalog_id), Some(ImageSlot::Loading))
+    }
+
+    /// The Refresh button's click: two GitHub calls, unless one ran in the last 24 hours.
+    pub(crate) fn refresh_github(&mut self, catalog_id: &str) {
+        let Some(github) = self
+            .catalog
+            .entry(catalog_id)
+            .and_then(|e| e.github.as_ref())
+        else {
+            return;
+        };
+        let last = self.github_refreshed.get(catalog_id).copied();
+        if self.github_fetching.contains(catalog_id) || !refresh_allowed(last, Instant::now()) {
+            return;
+        }
+        let request = Request::GitHubRefresh {
+            catalog_id: catalog_id.to_string(),
+            owner: github.owner.clone(),
+            repo: github.repo.clone(),
+        };
+        self.github_errors.remove(catalog_id);
+        self.github_fetching.insert(catalog_id.to_string());
+        self.worker.send(request);
+    }
+
+    pub(crate) fn github_view(&self, catalog_id: &str) -> GitHubView {
+        let refresh = if self.github_fetching.contains(catalog_id) {
+            RefreshState::Fetching
+        } else {
+            let now = Instant::now();
+            match self.github_refreshed.get(catalog_id) {
+                Some(&at) if !refresh_allowed(Some(at), now) => {
+                    RefreshState::Refreshed(now.saturating_duration_since(at))
+                }
+                _ => RefreshState::Ready,
+            }
+        };
+        GitHubView {
+            live: self.live_snapshots.get(catalog_id).cloned(),
+            refresh,
+            error: self.github_errors.get(catalog_id).cloned(),
+        }
+    }
+
     /// Clears a finished job (its failure was read, or the user closed the row's message).
     pub(crate) fn dismiss(&mut self, catalog_id: &str) {
         self.jobs
@@ -320,6 +452,36 @@ impl WebCatalog {
                         unloads_at_restart: outcome.unloads_at_restart,
                     });
                     events.extend(self.save_records());
+                }
+                Reply::Image {
+                    catalog_id,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    let slot = if rgba.len() == width as usize * height as usize * 4 {
+                        let size = [width as usize, height as usize];
+                        ImageSlot::Decoded(egui::ColorImage::from_rgba_unmultiplied(size, &rgba))
+                    } else {
+                        ImageSlot::Failed("the picture came back damaged".into())
+                    };
+                    self.images.insert(catalog_id, slot);
+                }
+                Reply::ImageFailed { catalog_id, reason } => {
+                    self.images.insert(catalog_id, ImageSlot::Failed(reason));
+                }
+                Reply::GitHub {
+                    catalog_id,
+                    snapshot,
+                } => {
+                    self.github_fetching.remove(&catalog_id);
+                    self.github_refreshed
+                        .insert(catalog_id.clone(), Instant::now());
+                    self.live_snapshots.insert(catalog_id, snapshot);
+                }
+                Reply::GitHubFailed { catalog_id, reason } => {
+                    self.github_fetching.remove(&catalog_id);
+                    self.github_errors.insert(catalog_id, reason);
                 }
                 Reply::Died => {}
             }

@@ -24,6 +24,8 @@ dirs = "5"
 # SHA-256 of a downloaded plugin archive (web_catalog/download.rs), the one hash the
 # catalogue needs.
 sha2 = "0.10"
+# Decodes the catalogue plugin images (web_catalog/images.rs); png + jpeg only.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Shared DSP/ABI crates under crates/. Each is a standalone Cargo project
 # referenced by path, so the bundled plugins (separate projects) can build
