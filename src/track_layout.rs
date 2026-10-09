@@ -617,7 +617,7 @@ pub(crate) mod tests {
         let layout = compute(&rows, &config());
         let heights: Vec<f32> = layout.rows().iter().map(|r| r.height).collect();
         // The linked track follows its parent, Expanded included.
-        assert_eq!(heights, vec![38.0, 76.0, 76.0, 2.0, 38.0, 0.0]);
+        assert_eq!(heights, vec![38.0, 76.0, 76.0, 3.0, 38.0, 0.0]);
         assert_eq!(
             states(&layout),
             vec![Standard, Expanded, Expanded, Collapsed, Standard, Hidden]
@@ -692,6 +692,15 @@ pub(crate) mod tests {
             ..row(1, TrackKind::Automation, None)
         }];
         assert_eq!(compute(&free, &config()).rows()[0].height, 3.0 * 38.0);
+    }
+
+    #[test]
+    fn a_collapsed_row_is_three_pixels_high() {
+        let mut rows = six();
+        set(&mut rows, 20, Collapsed);
+        let layout = compute(&rows, &config());
+        assert_eq!(layout.rows()[4].height, 3.0);
+        assert_eq!(config().collapsed_height, 3.0);
     }
 
     #[test]

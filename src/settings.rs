@@ -109,7 +109,7 @@ pub(crate) struct TrackLayoutConfig {
 impl TrackLayoutConfig {
     /// Today's sizes: rows 38 px high, 1.5 px apart.
     pub(crate) const DEFAULT: Self = Self {
-        collapsed_height: 2.0,
+        collapsed_height: 3.0,
         standard_height: 38.0,
         expanded_multiple: 2.0,
         expanded_multiple_min: 1.0,

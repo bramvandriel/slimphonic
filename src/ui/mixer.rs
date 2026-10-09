@@ -348,13 +348,6 @@ struct MixerFrame {
     pointer_pos: Option<egui::Pos2>,
     /// Every endpoint's screen position, for the ropes.
     track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2>,
-    /// Where a drawn strip's endpoint sits from its row's left edge: the
-    /// same on every strip, so a Collapsed track's rope end (on its row's
-    /// centre line) lines up with the drawn ones.
-    endpoint_offset_x: Option<f32>,
-    /// Collapsed tracks' rows, given their rope end once the strips are
-    /// drawn.
-    collapsed_rows: Vec<(u64, egui::Rect)>,
     master_endpoint_pos: Option<egui::Pos2>,
     /// The track a cable is being pulled from, if any.
     dragging_source_id: Option<u64>,
@@ -444,8 +437,6 @@ impl SlimphonicApp {
             pointer_released,
             pointer_pos,
             track_endpoint_positions,
-            endpoint_offset_x: None,
-            collapsed_rows: Vec::new(),
             master_endpoint_pos,
             dragging_source_id,
             selected_source_id,
@@ -545,18 +536,6 @@ impl SlimphonicApp {
                                         .inner;
                                     #[cfg(test)]
                                     rows_probe.push((track.id, _row_rect));
-                                }
-                                // A Collapsed track's ropes end on its line,
-                                // under where its endpoint would be.
-                                for (id, rect) in std::mem::take(&mut frame.collapsed_rows) {
-                                    let x = frame
-                                        .endpoint_offset_x
-                                        .map_or(rect.right() - COLLAPSED_ROPE_END_INSET, |dx| {
-                                            rect.left() + dx
-                                        });
-                                    frame
-                                        .track_endpoint_positions
-                                        .insert(id, egui::pos2(x, rect.center().y));
                                 }
                                 let rows_end = rows_origin.y + self.track_layout.content_height();
                                 ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
@@ -923,16 +902,13 @@ impl SlimphonicApp {
     }
 }
 
-/// Where a Collapsed track's rope ends, in from its row's right edge,
-/// when no strip is drawn to take the endpoint's place from.
-const COLLAPSED_ROPE_END_INSET: f32 = 12.0;
-
 /// One track's Mixer row: Pan and Volume with stereo VU (and the
 /// automation ring), the routing endpoint, the row as a click target and
 /// a cable drop target, and the endpoint's Route/Sidechain menu. An
 /// Automation track gets an empty row, so the rows stay aligned with the
-/// Tracks pane; so does a Collapsed track (plan 2.4: no mixer elements),
-/// its ropes ending on its row's centre line. `rect` and `state` are the
+/// Tracks pane; so does a Collapsed track (no mixer elements), which has no
+/// endpoint either, so no rope runs from or to it (`draw_ropes` skips an
+/// endpoint it has no position for). `rect` and `state` are the
 /// track's row from the layout pass: an Expanded row keeps its strip at
 /// its Standard place, top-aligned, so nothing moves between the two.
 /// Returns the row's rect.
@@ -946,7 +922,6 @@ fn draw_mixer_row(
     frame: &mut MixerFrame,
 ) -> egui::Rect {
     if state == HeightState::Collapsed {
-        frame.collapsed_rows.push((track.id, rect));
         return rect;
     }
     // An Automation track has no strip, but still an
@@ -1048,7 +1023,6 @@ fn draw_mixer_row(
             .track_endpoint_positions
             .insert(track.id, endpoint_rect.center());
     });
-    frame.endpoint_offset_x = Some(endpoint_rect.center().x - rect.left());
     // The whole row, however tall, is the strip's click and drop target.
     let row_rect = rect;
     if editable {
@@ -1464,5 +1438,65 @@ mod endpoint_click_tests {
         assert_eq!(selected(&app), vec![c, d], "a range from the anchor");
         modified_click(&mut app, a, egui::Modifiers::NONE);
         assert_eq!(selected(&app), vec![a]);
+    }
+
+    /// The plug nubs (`draw_rope`'s white dot at the receiving end) painted
+    /// in one frame: one per cable.
+    fn rope_plugs(app: &mut SlimphonicApp, ctx: &egui::Context) -> usize {
+        fn count(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+                egui::Shape::Circle(c)
+                    if c.fill == egui::Color32::WHITE && c.radius == KNOB_SIZE * 0.12 =>
+                {
+                    1
+                }
+                _ => 0,
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        output.shapes.iter().map(|s| count(&s.shape)).sum()
+    }
+
+    /// A Collapsed track has no endpoint to depart from or arrive at, so
+    /// a cable to or from it is not drawn.
+    #[test]
+    fn no_cable_runs_from_or_to_a_collapsed_track() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let b_id = app.tracks[b].id;
+        app.tracks[a].route_targets.push(RouteEdge {
+            target: RouteTarget::Track(b_id),
+            gain: 100.0,
+        });
+        app.select_track(a);
+        rope_plugs(&mut app, &ctx);
+        // Every track also routes to Master, so that cable stays.
+        let both = rope_plugs(&mut app, &ctx);
+        assert_eq!(both, 2, "the control: the cable to b and the one to Master");
+
+        app.tracks[b].height.state = HeightState::Collapsed;
+        app.refresh_track_layout();
+        rope_plugs(&mut app, &ctx);
+        assert_eq!(
+            rope_plugs(&mut app, &ctx),
+            1,
+            "collapsed target: Master's only"
+        );
+
+        app.tracks[b].height.state = HeightState::Standard;
+        app.tracks[a].height.state = HeightState::Collapsed;
+        app.refresh_track_layout();
+        rope_plugs(&mut app, &ctx);
+        assert_eq!(rope_plugs(&mut app, &ctx), 0, "collapsed source");
     }
 }

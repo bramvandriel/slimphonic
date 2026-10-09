@@ -231,13 +231,6 @@ fn fold_triangle(centre: egui::Pos2, folded: bool) -> Vec<egui::Pos2> {
     }
 }
 
-/// A Collapsed track's line: the track's colour darkened by this much
-/// toward black; its clips are marked on it at full strength.
-const COLLAPSED_LINE_DARKEN: f32 = 0.45;
-/// A selected Collapsed line shows its track's colour at this strength in
-/// the gaps either side of it (the row tint would be all but invisible).
-const COLLAPSED_SELECTED_ALPHA: f32 = 0.5;
-
 /// Bars the Tracks pane always lets you scroll past the song's last
 /// content, so there is room to place the next clip.
 const SCROLL_PAST_SONG_BARS: f32 = 9.0;
@@ -1237,6 +1230,24 @@ impl AutomationLaneMap {
     }
 }
 
+/// A placed clip's box on a lane spanning `x0..x1`: inset from the lane's
+/// top and bottom edges, except on a lane too short to spare them (a
+/// Collapsed row, 3 px), where the box fills it.
+pub(crate) fn clip_box(lane: egui::Rect, x0: f32, x1: f32) -> egui::Rect {
+    let (top, bottom) = if lane.height() < CLIP_INSET_MIN_LANE_HEIGHT {
+        (0.0, 0.0)
+    } else {
+        (2.0, 1.0)
+    };
+    egui::Rect::from_min_max(
+        egui::pos2(x0, lane.top() + top),
+        egui::pos2(x1, lane.bottom() - bottom),
+    )
+}
+
+/// Below this lane height a clip box is not inset (see [`clip_box`]).
+const CLIP_INSET_MIN_LANE_HEIGHT: f32 = 12.0;
+
 /// A placed automation instance's on-screen box within `lane_rect`, or
 /// `None` if it's scrolled entirely out of view -- shared by `draw_lane`'s
 /// own drawing and every automation gesture below so all of them agree on
@@ -1255,10 +1266,7 @@ pub(crate) fn automation_instance_rect(
     if x1 <= lane_rect.left() || x0 >= lane_rect.right() {
         return None;
     }
-    Some(egui::Rect::from_min_max(
-        egui::pos2(x0, lane_rect.top() + 2.0),
-        egui::pos2(x1, lane_rect.bottom() - 1.0),
-    ))
+    Some(clip_box(lane_rect, x0, x1))
 }
 
 /// The topmost automation instance (last-drawn-wins, like every other
@@ -1554,7 +1562,7 @@ pub(crate) fn draw_automation_instances(
                 clipped.circle_filled(center, radius, preview_color);
             }
         }
-        if clip_rect.width() > 24.0 {
+        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
@@ -1663,10 +1671,7 @@ fn draw_lane(
         let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
         let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
         let fill = track_bg_color;
-        let clip_rect = egui::Rect::from_min_max(
-            egui::pos2(x0, rect.top() + 2.0),
-            egui::pos2(x1, rect.bottom() - 1.0),
-        );
+        let clip_rect = clip_box(rect, x0, x1);
         painter.rect_filled(clip_rect, 2.0, fill);
         // The loop markers where this window actually reaches them
         // (`midi_clip::loop_marker_offsets`, the mapping playback uses),
@@ -1731,7 +1736,7 @@ fn draw_lane(
             }
         }
 
-        if clip_rect.width() > 24.0 {
+        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
@@ -1755,10 +1760,7 @@ fn draw_lane(
         let border = lib_clip
             .map(|c| c.color())
             .unwrap_or_else(|| name_color::color_for_name(name));
-        let clip_rect = egui::Rect::from_min_max(
-            egui::pos2(x0, rect.top() + 2.0),
-            egui::pos2(x1, rect.bottom() - 1.0),
-        );
+        let clip_rect = clip_box(rect, x0, x1);
         painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
 
         // The portion of the overview this instance's trim window plays,
@@ -1804,7 +1806,7 @@ fn draw_lane(
         }
 
         painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
-        if clip_rect.width() > 24.0 {
+        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
@@ -1843,9 +1845,10 @@ fn draw_lane(
             .map(|c| (c.start_beat, c.effective_length(automation_library))),
     });
     if let Some((start, len)) = selected_span {
-        let sel_rect = egui::Rect::from_min_max(
-            egui::pos2(view.beat_to_x(rect, start), rect.top() + 2.0),
-            egui::pos2(view.beat_to_x(rect, start + len), rect.bottom() - 1.0),
+        let sel_rect = clip_box(
+            rect,
+            view.beat_to_x(rect, start),
+            view.beat_to_x(rect, start + len),
         );
         painter.rect_stroke(
             sel_rect,
@@ -2661,9 +2664,12 @@ impl SlimphonicApp {
                             ui.allocate_new_ui(builder, |ui| {
                                 let click = layout.click_rect(rows_origin, rows_width);
                                 if layout.state == HeightState::Collapsed {
-                                    // A thin line, only its clips marked; a
-                                    // click selects, a second one expands.
-                                    let _lane_rect = row::draw_collapsed_row(ui, track, rect, &row);
+                                    // The ordinary row at 3 px: no header, and
+                                    // a lane that only paints. A click on it
+                                    // selects, a second one expands.
+                                    row::draw_row_background(ui, i, track, rect, rect, &mut row);
+                                    let _lane_rect =
+                                        row::draw_collapsed_lane(ui, track, rect, &mut row);
                                     collapsed_bands.push((i, click));
                                     #[cfg(test)]
                                     layout_probe.rows.push((rect, _lane_rect));
@@ -6128,91 +6134,87 @@ mod central_panel_smoke_tests {
         flat_shapes(&output.shapes)
     }
 
-    /// Plan 2.1 state 1 on a real frame: a Collapsed track is one line in
-    /// its darkened colour across the whole row and one mark per placed
-    /// clip, over that clip's span, for every clip kind; no name, no knobs.
+    /// The filled rects painted exactly on `row`'s height, `(rect, fill)`.
+    fn rects_on_row(shapes: &[egui::Shape], row: egui::Rect) -> Vec<(egui::Rect, egui::Color32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.y_range() == row.y_range() => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A Collapsed Instrument row is the ordinary row at 3 px: the lane's
+    /// dark background, and its MIDI clip a 3 px box in the track's
+    /// colour, over the clip's span; no name, no knobs, no buttons.
     #[test]
-    fn a_collapsed_track_is_a_line_with_one_mark_per_clip() {
+    fn a_collapsed_instrument_row_is_its_lane_at_three_pixels() {
         let (mut app, path) = populated_app();
         app.selection = crate::Selection::None;
-        // Instrument (MIDI), Samples (sample), Automation (automation).
-        let collapsed = [0, 2, 4];
-        for i in collapsed {
-            app.tracks[i].height.state = HeightState::Collapsed;
-        }
+        app.tracks[0].height.state = HeightState::Collapsed;
         app.refresh_track_layout();
         let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let shapes = shapes_of(&mut app, &ctx);
+        let track = &app.tracks[0];
+        let (row, lane) = probe.rows[0];
+        assert_eq!(row.height(), 3.0);
+        let on_row = rects_on_row(&shapes, row);
+        assert!(
+            on_row.contains(&(lane, ctx.style().visuals.extreme_bg_color)),
+            "the lane's dark background, 3 px high"
+        );
+        let clip = &track.midi_instances[0];
+        let len = clip.effective_length(&app.midi_library, app.time_sig_num as f32);
         let view = view_of(&app);
-        let libs = app.clip_libraries();
-        for i in collapsed {
-            let track = &app.tracks[i];
-            let (row, lane) = probe.rows[i];
-            assert_eq!(row.height(), 2.0, "track {i} is a 2 px line");
-            let on_line: Vec<(egui::Rect, egui::Color32)> = shapes
+        let (x0, x1) = (
+            view.beat_to_x(lane, clip.start_beat),
+            view.beat_to_x(lane, clip.start_beat + len),
+        );
+        let boxes: Vec<_> = on_row
+            .iter()
+            .filter(|(r, fill)| *fill == track_color(track) && r.height() == 3.0)
+            .collect();
+        assert_eq!(boxes.len(), 1, "one 3 px box in the clip colour");
+        assert!((boxes[0].0.left() - x0).abs() < 0.01 && (boxes[0].0.right() - x1).abs() < 0.01);
+        let band = row.expand2(egui::vec2(0.0, 3.0));
+        assert!(
+            !shapes
                 .iter()
-                .filter_map(|s| match s {
-                    egui::Shape::Rect(r) if r.rect.y_range() == row.y_range() => {
-                        Some((r.rect, r.fill))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let line = blend_color(
-                track_color(track),
-                egui::Color32::BLACK,
-                COLLAPSED_LINE_DARKEN,
-            );
-            assert!(
-                on_line.contains(&(row, line)),
-                "track {i}: the line spans the whole row, gutter included"
-            );
-            let marks: Vec<_> = on_line.iter().filter(|(r, _)| *r != row).collect();
-            assert_eq!(marks.len(), 1, "track {i}: one mark for its one clip");
-            let (kind, id) = if let Some(c) = track.midi_instances.first() {
-                (ClipKind::Midi, c.id)
-            } else if let Some(c) = track.sample_instances.first() {
-                (ClipKind::Sample, c.id)
-            } else {
-                (ClipKind::Automation, track.automation_instances[0].id)
-            };
-            let (start, len) = libs.span(track, kind, id).unwrap();
-            let mark = marks[0].0;
-            assert!((mark.left() - view.beat_to_x(lane, start).max(lane.left())).abs() < 0.01);
-            assert!(
-                (mark.right() - view.beat_to_x(lane, start + len).min(lane.right())).abs() < 0.01
-            );
-            if kind == ClipKind::Midi {
-                assert_eq!(
-                    marks[0].1,
-                    track_color(track),
-                    "a MIDI clip in its track's colour"
-                );
-            }
-            // Nothing else is drawn on the row: no name, no knob.
-            let band = row.expand2(egui::vec2(0.0, 3.0));
-            assert!(
-                !shapes
-                    .iter()
-                    .any(|s| matches!(s, egui::Shape::Text(t) if band.contains(t.pos))),
-                "track {i} draws no text"
-            );
-            assert!(
-                !shapes
-                    .iter()
-                    .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == track.name)),
-                "track {i}'s name isn't drawn"
-            );
-            let knobs: Option<(egui::Rect, egui::Rect)> =
-                ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", track.id))));
-            assert!(knobs.is_none(), "track {i} draws no input knobs");
-        }
+                .any(|s| matches!(s, egui::Shape::Text(t) if band.contains(t.pos))),
+            "no name, mute/solo or height buttons"
+        );
+        let knobs: Option<(egui::Rect, egui::Rect)> =
+            ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", track.id))));
+        assert!(knobs.is_none(), "no input knobs");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A Collapsed Bus has no lane: only its row's tint is painted.
+    #[test]
+    fn a_collapsed_bus_paints_only_its_tint() {
+        let (mut app, path) = populated_app();
+        let bus = app.tracks.len() - 1;
+        app.tracks[bus].height.state = HeightState::Collapsed;
+        app.click_track(bus, crate::track_selection::ClickMods::Plain);
+        app.refresh_track_layout();
+        let ctx = crate::fonts::context();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let shapes = shapes_of(&mut app, &ctx);
+        let (row, _) = probe.rows[bus];
+        assert_eq!(row.height(), 3.0);
+        let tint = blend_color(
+            ctx.style().visuals.panel_fill,
+            track_color(&app.tracks[bus]),
+            0.15,
+        );
+        assert_eq!(rects_on_row(&shapes, row), vec![(row, tint)]);
         let _ = std::fs::remove_file(path);
     }
 
     /// Plan 2.5: a click anywhere on a Collapsed track's band (here on its
-    /// clip, off the 2 px line) selects it and nothing else; a second
+    /// clip, off the 3 px row) selects it and nothing else; a second
     /// click sets it back to Standard as one undo step.
     #[test]
     fn a_collapsed_line_selects_on_a_click_and_expands_on_the_second() {

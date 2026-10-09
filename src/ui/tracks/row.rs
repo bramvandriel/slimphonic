@@ -388,84 +388,21 @@ pub(super) fn draw_row_content(
     .inner
 }
 
-/// Every placement on `track` as `(start beat, length, colour)`: the
-/// marks on its Collapsed line. A MIDI clip in its track's colour, as on
-/// the lane; a sample or automation clip in its own.
-fn collapsed_clip_marks(
-    track: &Track,
-    libs: &ClipLibraries<'_>,
-    has_midi_lane: bool,
-) -> Vec<(f32, f32, egui::Color32)> {
-    let track_colour = track_color(track);
-    let own = |clip: ClipRef| libs.own_color(clip).map_or(track_colour, |(c, _)| c);
-    // A Group's clips are kept while no instrument is below it, but not shown.
-    let midi = track
-        .midi_instances
-        .iter()
-        .filter(|_| has_midi_lane)
-        .map(|c| {
-            (
-                c.start_beat,
-                c.effective_length(libs.midi, libs.beats_per_bar),
-                track_colour,
-            )
-        });
-    let samples = track.sample_instances.iter().map(|c| {
-        (
-            c.start_beat,
-            c.length_beats(libs.sample),
-            own(ClipRef::Sample(c.sample_id)),
-        )
-    });
-    let automation = track.automation_instances.iter().map(|c| {
-        (
-            c.start_beat,
-            c.effective_length(libs.automation),
-            own(ClipRef::Automation(c.clip_id)),
-        )
-    });
-    midi.chain(samples).chain(automation).collect()
-}
-
-/// A Collapsed row (plan 2.1 state 1): a thin line in the track's
-/// darkened colour across the whole row, gutter included, each placement
-/// a mark on it in its own colour over its time span, nothing else. A
-/// selected line shows the track's colour in the gaps either side. Its
-/// click band is [`collapsed_row_clicks`]. Returns the lane's span on the
-/// line.
-pub(super) fn draw_collapsed_row(
+/// A Collapsed row's lane (the row itself is 3 px): painted exactly as a
+/// lane is, its dark background, grid and clip boxes, but with no
+/// gestures (its click band, [`collapsed_row_clicks`], takes every press)
+/// and no header. A Bus or Group with no lane paints nothing. Returns the
+/// lane's rect.
+pub(super) fn draw_collapsed_lane(
     ui: &mut egui::Ui,
     track: &Track,
     rect: egui::Rect,
-    row: &RowCtx<'_>,
+    row: &mut RowCtx<'_>,
 ) -> egui::Rect {
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
-    let colour = track_color(track);
-    let painter = ui.painter();
-    if row.visual(track.id).tinted() {
-        let band = rect.expand2(egui::vec2(0.0, row.layout_config.track_spacing));
-        painter.rect_filled(band, 0.0, colour.gamma_multiply(COLLAPSED_SELECTED_ALPHA));
-    }
-    painter.rect_filled(
-        rect,
-        0.0,
-        blend_color(colour, egui::Color32::BLACK, COLLAPSED_LINE_DARKEN),
-    );
-    for (start, length, mark) in
-        collapsed_clip_marks(track, row.libs, row.midi_lanes.contains(&track.id))
-    {
-        let x0 = row.view.beat_to_x(lane_rect, start).max(lane_rect.left());
-        let x1 = row
-            .view
-            .beat_to_x(lane_rect, start + length)
-            .min(lane_rect.right());
-        if x1 > x0 {
-            painter.rect_filled(
-                egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range()),
-                0.0,
-                mark,
-            );
-        }
+    let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
+    if has_lane {
+        draw_lane_contents(ui, 0, track, lane_rect, row);
     }
     lane_rect
 }
