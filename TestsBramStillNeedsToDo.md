@@ -810,3 +810,16 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   Automation track like it does for a removed plugin.
 - [ ] Load a third-party plugin that reports a huge latency (or trust the
   test): a status-bar warning says it was clamped.
+
+## CLAP completeness U3: parameter metadata in the generic panel (2026-10-09)
+
+- [ ] Open Surge XT (or Surge XT Effects) on a track and switch its editor to
+  Generic: the parameters are now grouped under collapsing module headers
+  (Surge has 15 modules, ~775 params; headers start closed), not one long
+  flat list. Vital: same check.
+- [ ] Parametric EQ (bundled, Generic tab): the band Type rows show the
+  plugin's own names (Off, Peaking, ...) instead of a raw number.
+- [ ] Automation target dialog on a track with Surge XT: no hidden or
+  read-only parameters are offered; the offered ones are unchanged.
+- [ ] A plugin's bypass parameter (if it has one) draws as a toggle, a
+  read-only one as plain text.
