@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// The bundled plugins' directories (their `.clap` binaries are committed
+/// there, not installed in a system CLAP dir). `slimphonic_portable_gain`
+/// and the test probe are deliberately not scanned.
+fn bundled_plugin_dirs() -> Vec<PathBuf> {
+    [
+        "slimphonic_sampler",
+        "slimphonic_triadic_synth",
+        "slimphonic_luthier",
+        "slimphonic_parametric_eq",
+        "slimphonic_recorder",
+        "slimphonic_delay",
+        "slimphonic_reverb",
+        "slimphonic_drumkit",
+        "slimphonic_gate",
+        "slimphonic_compressor",
+        "slimphonic_limiter",
+        "slimphonic_wummsgeber",
+        "slimphonic_saturation",
+    ]
+    .iter()
+    .map(|name| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(name)
+    })
+    .collect()
+}
+
 /// Where installed CLAP plugins usually live — `$CLAP_PATH` if set
 /// (colon-separated, same convention as LADSPA_PATH), else `~/.clap` and
 /// `/usr/lib/clap`, the standard Linux locations from the CLAP spec.
@@ -14,60 +42,8 @@ fn default_search_paths() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr/lib/clap"),
         PathBuf::from("/usr/local/lib/clap"),
-        // The bundled plugins live here, not in a system CLAP dir.
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_sampler"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_triadic_synth"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_luthier"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_parametric_eq"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_recorder"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_delay"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_reverb"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_drumkit"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_gate"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_compressor"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_limiter"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_wummsgeber"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_saturation"
-        )),
     ];
+    paths.extend(bundled_plugin_dirs());
     if let Some(home) = std::env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".clap"));
     }
@@ -217,5 +193,21 @@ mod test_probe_hidden_tests {
             !include_str!("../../tools/install_clap_plugins.sh").contains("test_probe"),
             "the install script would link the test probe into ~/.clap"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_bundled_plugin_search_path_exists_and_holds_a_clap_file() {
+        for dir in bundled_plugin_dirs() {
+            let has_clap = std::fs::read_dir(&dir)
+                .unwrap_or_else(|e| panic!("{} must exist: {e}", dir.display()))
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "clap"));
+            assert!(has_clap, "{} holds no .clap file", dir.display());
+        }
     }
 }
