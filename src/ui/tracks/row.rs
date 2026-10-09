@@ -1327,10 +1327,12 @@ fn lane_clicks(
     // has one to start. Single click and right-click
     // below are the same for every kind.
     let lane_kind = track.lane_clip_kind();
-    // A MIDI clip on a track with no instrument could
-    // never sound, so nothing is placed there.
-    let can_place_here =
-        lane_kind != ClipKind::Midi || !matches!(track.slot, InstrumentSlot::Empty);
+    // A MIDI clip on a track with no instrument could never sound, so
+    // nothing is placed there. A Group's lane only exists while it holds
+    // an instrument (`midi_lanes`), and its own slot is always empty.
+    let can_place_here = lane_kind != ClipKind::Midi
+        || row.midi_lanes.contains(&track.id) && track.kind.is_bus_like()
+        || !matches!(track.slot, InstrumentSlot::Empty);
     let click = lane_click(
         ui,
         ("tracks_lane", track.id),

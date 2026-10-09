@@ -6623,6 +6623,170 @@ mod central_panel_smoke_tests {
         assert_eq!(reopened.rows, open.rows);
         assert!(texts_in(&mut app, &ctx, area).is_empty());
     }
+
+    /// An Instrument track holding a synth (row 0) above a Group of two
+    /// instrument tracks (row 1); `(app, ctx, probe)`.
+    fn instrument_above_group() -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.add_track(InstrumentKind::TriadicSynth);
+        let a = app.add_empty_instrument_track();
+        let b = app.add_empty_instrument_track();
+        let ids = [app.tracks[a].id, app.tracks[b].id];
+        app.group_tracks(&ids).expect("grouped");
+        app.selection = crate::Selection::None;
+        let ctx = crate::fonts::context();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        (app, ctx, probe)
+    }
+
+    /// A point on row `row`'s lane at `beat`.
+    fn lane_point(
+        view: &TimelineView,
+        probe: &TracksLayoutProbe,
+        row: usize,
+        beat: f32,
+    ) -> egui::Pos2 {
+        let lane = probe.rows[row].1;
+        egui::pos2(view.beat_to_x(lane, beat), lane.center().y)
+    }
+
+    fn double_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+        click(app, ctx, pos);
+        click(app, ctx, pos);
+    }
+
+    fn open_piano_rolls(app: &SlimphonicApp) -> Vec<u64> {
+        app.midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// A clip with a note, placed at beat 0 on track `idx`, its piano roll
+    /// closed and nothing loaded on the cursor.
+    fn place_closed_clip(app: &mut SlimphonicApp, idx: usize) -> u64 {
+        let clip = app.create_midi_clip(Some(idx));
+        let entry = app.midi_library.iter_mut().find(|c| c.id == clip).unwrap();
+        entry.show_piano_roll = false;
+        entry.discard_if_closed_empty = false;
+        app.create_midi_instance(idx, clip, 0.0);
+        app.loaded_clip = None;
+        clip
+    }
+
+    /// Rows 0 (a synth Instrument track) and 1 (a Group holding an
+    /// instrument) take the same lane gestures: a double-click on empty
+    /// lane makes a clip and opens its piano roll, one on the clip opens
+    /// it again.
+    #[test]
+    fn double_clicks_on_an_instrument_lane_and_a_groups_lane_behave_alike() {
+        for row in [0, 1] {
+            let (mut app, ctx, probe) = instrument_above_group();
+            let empty = lane_point(&view_of(&app), &probe, row, 9.0);
+            double_click(&mut app, &ctx, empty);
+            assert_eq!(app.tracks[row].midi_instances.len(), 1, "row {row}");
+            let clip = app.tracks[row].midi_instances[0].midi_id;
+            assert_eq!(open_piano_rolls(&app), vec![clip], "row {row}");
+
+            let entry = app.midi_library.iter_mut().find(|c| c.id == clip).unwrap();
+            entry.show_piano_roll = false;
+            entry.discard_if_closed_empty = false;
+            let on_clip = placement_centres(&mut app, &ctx)[0];
+            double_click(&mut app, &ctx, on_clip);
+            assert_eq!(open_piano_rolls(&app), vec![clip], "row {row}");
+            assert_eq!(app.tracks[row].midi_instances.len(), 1, "no second clip");
+        }
+    }
+
+    #[test]
+    fn delete_removes_a_groups_selected_clip() {
+        let (mut app, ctx, _) = instrument_above_group();
+        let group_id = app.tracks[1].id;
+        let clip = place_closed_clip(&mut app, 1);
+        let centre = placement_centres(&mut app, &ctx)[0];
+        click(&mut app, &ctx, centre);
+        let (idx, _) = app.selected_clip_instance().expect("the click selected it");
+        assert_eq!(app.tracks[idx].id, group_id);
+        frame(&mut app, &ctx, key(egui::Key::Delete));
+        assert!(app.tracks[1].midi_instances.is_empty());
+        assert!(
+            app.midi_library.iter().any(|c| c.id == clip),
+            "the library clip stays"
+        );
+    }
+
+    /// A drag from an Instrument lane to the Group's lane moves the
+    /// placement, and back again.
+    #[test]
+    fn a_clip_drags_between_an_instrument_lane_and_a_groups_lane() {
+        let (mut app, ctx, probe) = instrument_above_group();
+        place_closed_clip(&mut app, 0);
+        let instance = app.tracks[0].midi_instances[0].id;
+        let (top, group) = (
+            lane_point(&view_of(&app), &probe, 0, 1.0),
+            lane_point(&view_of(&app), &probe, 1, 1.0),
+        );
+        drag(&mut app, &ctx, top, group, 0.2);
+        assert!(app.tracks[0].midi_instances.is_empty());
+        assert_eq!(app.tracks[1].midi_instances.len(), 1);
+        assert_eq!(app.tracks[1].midi_instances[0].id, instance);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let (group, top) = (
+            lane_point(&view_of(&app), &probe, 1, 1.0),
+            lane_point(&view_of(&app), &probe, 0, 1.0),
+        );
+        drag(&mut app, &ctx, group, top, 0.2);
+        assert_eq!(app.tracks[0].midi_instances.len(), 1);
+        assert!(app.tracks[1].midi_instances.is_empty());
+    }
+
+    /// The Group's name button keeps the Group's own behaviour: a click
+    /// selects it and a right-click opens no instrument picker, and no
+    /// editor opens or closes.
+    #[test]
+    fn a_groups_name_button_opens_no_instrument_picker() {
+        let (mut app, ctx, probe) = instrument_above_group();
+        let name = name_pos(&probe, 1);
+        let picker = egui::Id::new(("pick_instrument_popup", app.tracks[1].id));
+        let editors: Vec<bool> = app.tracks.iter().map(|t| t.show_editor).collect();
+        click(&mut app, &ctx, name);
+        assert!(!ctx.memory(|m| m.is_popup_open(picker)));
+        let after: Vec<bool> = app.tracks.iter().map(|t| t.show_editor).collect();
+        assert_eq!(after, editors, "no editor opened or closed");
+        click_with(
+            &mut app,
+            &ctx,
+            name,
+            egui::PointerButton::Secondary,
+            egui::Modifiers::NONE,
+        );
+        assert!(!ctx.memory(|m| m.is_popup_open(picker)));
+    }
+
+    /// A Group with no instrument below has no timeline: the placeholder
+    /// lane takes none of the gestures.
+    #[test]
+    fn a_group_without_an_instrument_has_no_lane_gestures() {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let ids = [app.tracks[a].id, app.tracks[b].id];
+        app.group_tracks(&ids).expect("grouped");
+        app.selection = crate::Selection::None;
+        let ctx = crate::fonts::context();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let group = app
+            .tracks
+            .iter()
+            .position(|t| t.kind == crate::TrackKind::Group)
+            .unwrap();
+        let empty = lane_point(&view_of(&app), &probe, group, 9.0);
+        double_click(&mut app, &ctx, empty);
+        assert!(app.tracks[group].midi_instances.is_empty());
+        assert!(app.midi_library.is_empty());
+        assert!(open_piano_rolls(&app).is_empty());
+    }
 }
 
 #[cfg(test)]
