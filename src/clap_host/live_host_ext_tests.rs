@@ -195,3 +195,19 @@ fn live_host_ext_surge_xt_effects_rename_params_on_a_type_switch() {
     }
     assert!(changed > 0, "a type switch renames parameters");
 }
+
+/// Surge XT's `clap.context-menu` answers the GLOBAL target with entries
+/// (the patch and zoom menu the wrapper bar's right-click shows).
+#[test]
+#[ignore]
+fn live_host_ext_surge_xt_global_menu_has_entries() {
+    let Some(info) = installed_surge("Surge XT.clap") else {
+        return;
+    };
+    let mut instrument = load(&info);
+    let main = main_half(&mut instrument);
+    assert!(main.context_menu_supported());
+    let items = main.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL, 0);
+    eprintln!("Surge XT global menu: {} items", items.len());
+    assert!(!items.is_empty());
+}

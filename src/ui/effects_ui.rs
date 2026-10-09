@@ -409,6 +409,38 @@ fn clap_param_menu(ui: &mut egui::Ui, index: usize, call_main: MainThreadCall) {
         });
     });
 }
+/// The plugin's `clap.context-menu` for the plugin as a whole (Surge XT's
+/// patch and zoom entries).
+fn clap_global_menu(ui: &mut egui::Ui, call_main: MainThreadCall) {
+    let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL;
+    let mut items = Vec::new();
+    call_main(&mut |m| items = m.context_menu_populate(kind, 0));
+    if items.is_empty() {
+        ui.weak("No plugin menu entries.");
+    }
+    draw_clap_menu_items(ui, &items, |action_id| {
+        call_main(&mut |m| {
+            m.context_menu_perform(kind, 0, action_id);
+        });
+    });
+}
+
+/// Right-click anywhere on a wrapper bar's free space opens the plugin's
+/// global menu, when it has the extension. Call before the bar's widgets
+/// so they stay on top and keep their own clicks.
+fn wrapper_bar_global_menu(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    supported: bool,
+    call_main: MainThreadCall,
+) {
+    if !supported {
+        return;
+    }
+    let bar = ui.interact(ui.max_rect(), ui.id().with(id_salt), egui::Sense::click());
+    bar.context_menu(|ui| clap_global_menu(ui, call_main));
+}
+
 /// Every effect-chain slot box is this size regardless of content: a
 /// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;
@@ -1389,6 +1421,15 @@ fn draw_effect_editor_window(
         egui::TopBottomPanel::top("effect_wrapper_bar")
             .exact_height(WRAPPER_BAR_HEIGHT)
             .show(ctx, |ui| {
+                let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                    slot.with_clap_main_thread(|m| f(m));
+                };
+                wrapper_bar_global_menu(
+                    ui,
+                    "effect_global_menu",
+                    slot.context_menu_supported,
+                    &call_main,
+                );
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     if let Some(tab) =
@@ -3044,6 +3085,14 @@ fn draw_instrument_window(
         egui::TopBottomPanel::top("instrument_wrapper_bar")
             .exact_height(WRAPPER_BAR_HEIGHT)
             .show(ctx, |ui| {
+                let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                    track.track.with_clap_main_thread(|m| f(m));
+                };
+                let menu_supported = track
+                    .track
+                    .with_clap_main_thread(|m| m.context_menu_supported())
+                    .unwrap_or(false);
+                wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     if has_preferred_view {
