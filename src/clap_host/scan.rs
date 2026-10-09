@@ -260,6 +260,39 @@ pub fn invalidate_scan_cache() {
     *SCAN_CACHE.lock_ignore_poison() = None;
 }
 
+fn is_clap_name(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("clap")
+}
+
+/// The `.clap` files directly in `dir`, plus those one level inside a
+/// `*.clap` directory (a bundle such as Cardinal's `Cardinal.clap/`,
+/// which holds one `.clap` per plugin). Never deeper.
+fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_clap_name(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                files.extend(
+                    inner
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| is_clap_name(p) && p.is_file()),
+                );
+            }
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
 /// Walks exactly `roots` (no cache, no environment), one directory level.
 /// An unloadable file is skipped with one logged line. Deduped on the
 /// spec-unique plugin id, first root wins (a bundled directory and
@@ -268,14 +301,7 @@ pub fn invalidate_scan_cache() {
 pub fn scan_dirs(roots: &[PathBuf]) -> Vec<ClapPluginInfo> {
     let mut found = Vec::new();
     for dir in roots {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("clap") {
-                continue;
-            }
+        for path in clap_files_in(dir) {
             match plugins_in_file(&path) {
                 Ok(plugins) => found.extend(plugins),
                 Err(reason) => eprintln!("CLAP scan: skipping {}: {reason}", path.display()),
@@ -593,6 +619,36 @@ mod scan_dirs_tests {
         let reason = plugins_in_file(&bad).err().expect("must fail");
         assert!(!reason.is_empty());
         assert!(plugins_in_file(&root.join("missing.txt")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_clap_directory_is_a_bundle_scanned_one_level_deep() {
+        let root = temp_root("bundle");
+        let bundle = root.join("Fake.clap");
+        std::fs::create_dir_all(bundle.join("deeper.clap")).unwrap();
+        copy_to(
+            &bundled_clap("slimphonic_gate", "gate.clap"),
+            &bundle.join("Gate.clap"),
+        );
+        copy_to(
+            &bundled_clap("slimphonic_delay", "delay.clap"),
+            &bundle.join("Delay.clap"),
+        );
+        // Too deep to be found.
+        copy_to(
+            &bundled_clap("slimphonic_limiter", "limiter.clap"),
+            &bundle.join("deeper.clap").join("Limiter.clap"),
+        );
+        copy_to(
+            &bundled_clap("slimphonic_reverb", "reverb.clap"),
+            &root.join("X.clap"),
+        );
+        let found = scan_dirs(std::slice::from_ref(&root));
+        assert_eq!(found.len(), 3, "{:?}", ids(&found));
+        let in_bundle = found.iter().filter(|p| p.path.starts_with(&bundle)).count();
+        assert_eq!(in_bundle, 2);
+        assert!(found.iter().any(|p| p.path == root.join("X.clap")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
