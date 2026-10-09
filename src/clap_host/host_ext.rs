@@ -56,6 +56,9 @@ pub(super) struct ClapGuiHostState {
     /// `clap.voice-info`'s `changed`: `ClapMainThread::voice_info`
     /// re-reads.
     pub(super) voice_info_changed: bool,
+    /// Param ids the plugin passed to `clap_host_params.clear` (with
+    /// automation in the flags), for the next poll to act on.
+    pub(super) cleared_params: Vec<u32>,
 }
 
 impl ClapGuiHostState {
@@ -69,6 +72,7 @@ impl ClapGuiHostState {
             note_names_changed: false,
             track_info: None,
             voice_info_changed: false,
+            cleared_params: Vec::new(),
         }
     }
 }
@@ -99,6 +103,11 @@ pub(super) struct ClapHostData {
     /// (`SlimphonicApp::drain_plugin_log`).
     pub(super) log_queue: &'static crate::plugin_log::LogQueue,
     pub(super) log_name: crate::plugin_log::LogName,
+    /// `clap_host_params.request_flush` (`[thread-safe, !audio-thread]`):
+    /// the audio half calls the plugin's `flush` (or `process`, which
+    /// serves the same purpose) once, even with nothing to send, so the
+    /// plugin can emit output events.
+    pub(super) flush_forced: AtomicBool,
 }
 
 impl ClapHostData {
@@ -112,6 +121,7 @@ impl ClapHostData {
             gui_closed: AtomicBool::new(false),
             log_queue: &crate::plugin_log::GLOBAL_LOG,
             log_name: crate::plugin_log::LogName::new(""),
+            flush_forced: AtomicBool::new(false),
         }
     }
 
@@ -238,6 +248,50 @@ unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
 static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
     is_main_thread: host_is_main_thread,
     is_audio_thread: host_is_audio_thread,
+};
+
+// clap.params: `rescan` and `clear` are `[main-thread]`; they only record
+// what was asked, and the GUI's next poll acts on it
+// (`ClapMainThread::apply_param_rescan`). A call from another thread is
+// logged as the plugin's bug and still handled, since it touches atomics
+// (and, for `clear`, nothing but the flag) only.
+
+unsafe fn warn_if_not_main_thread(host: *const ClapHost, what: &str) {
+    let data = ClapHostData::of(host);
+    if std::thread::current().id() != data.thread_check.main_thread_id {
+        let msg = format!("clap_host_params.{what} is [main-thread] but was called elsewhere");
+        data.log_queue
+            .push(CLAP_LOG_WARNING, &data.log_name, msg.as_bytes());
+    }
+}
+
+unsafe extern "C" fn host_params_rescan(host: *const ClapHost, flags: u32) {
+    warn_if_not_main_thread(host, "rescan");
+    ClapHostData::of(host)
+        .readouts
+        .request_param_rescan(flags & !crate::plugin_readouts::RESCAN_CLEAR_PENDING);
+}
+unsafe extern "C" fn host_params_clear(host: *const ClapHost, param_id: u32, flags: u32) {
+    warn_if_not_main_thread(host, "clear");
+    // Modulation isn't something this host holds, so only automation
+    // clears matter.
+    if flags & (CLAP_PARAM_CLEAR_ALL | CLAP_PARAM_CLEAR_AUTOMATIONS) == 0 {
+        return;
+    }
+    (*gui_state_ptr(host)).cleared_params.push(param_id);
+    ClapHostData::of(host)
+        .readouts
+        .request_param_rescan(crate::plugin_readouts::RESCAN_CLEAR_PENDING);
+}
+unsafe extern "C" fn host_params_request_flush(host: *const ClapHost) {
+    ClapHostData::of(host)
+        .flush_forced
+        .store(true, Ordering::Release);
+}
+static HOST_PARAMS: ClapHostParams = ClapHostParams {
+    rescan: host_params_rescan,
+    clear: host_params_clear,
+    request_flush: host_params_request_flush,
 };
 
 // clap.latency / clap.tail. `latency.get()` is `[main-thread]`, and the
@@ -583,6 +637,7 @@ pub(super) unsafe extern "C" fn clap_host_get_extension(
             &HOST_TIMER_SUPPORT as *const ClapHostTimerSupport as *const c_void
         }
         b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
+        b"clap.params" => &HOST_PARAMS as *const ClapHostParams as *const c_void,
         b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
         b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
         b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,

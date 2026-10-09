@@ -13,6 +13,8 @@ use crate::{
     TrackKind, Vst3InstrumentHandle,
 };
 #[cfg(test)]
+mod param_rescan_tests;
+#[cfg(test)]
 use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
 #[cfg(test)]
 use eframe::egui;
@@ -1037,7 +1039,7 @@ impl SlimphonicApp {
         }
         // Automation bound to this track's parameters goes back to unbound
         // (and marks what was lost); placements are kept.
-        self.drop_targets_matching(|owner| owner.track_id() == Some(track.id));
+        self.drop_targets_matching(|owner, _| owner.track_id() == Some(track.id));
         self.selection.retain(|id| id != removed_id);
         self.debug_check_hierarchy();
     }
@@ -1227,6 +1229,7 @@ impl SlimphonicApp {
     /// how many parameters were read.
     pub(crate) fn poll_plugin_params(&mut self) -> usize {
         let targets = self.param_poll_targets();
+        self.drain_param_rescans(&targets);
         let mut polled = 0;
         let mut dirty_budget = PARAM_POLL_DIRTY_BUDGET;
         for target in &targets {
@@ -1283,6 +1286,52 @@ impl SlimphonicApp {
             self.param_poll_cursor = (cursor + 1) % total;
         }
         polled
+    }
+
+    /// Acts on each CLAP instance's `clap_host_params` requests
+    /// (`ClapMainThread::apply_param_rescan`); a plugin that cleared a
+    /// param's automation loses the Automation-track targets on it.
+    /// Checked lock-free per instance, so an idle frame takes no lock.
+    fn drain_param_rescans(&mut self, targets: &[ParamPollTarget]) {
+        let mut cleared: Vec<(parameters::ParameterOwner, usize)> = Vec::new();
+        for target in targets {
+            let (owner, readouts, controls) = match &target.owner {
+                ParamPollOwner::Instrument { track_index } => {
+                    let track = &self.tracks[*track_index];
+                    let InstrumentSlot::Clap(handle) = &track.slot else {
+                        continue;
+                    };
+                    (
+                        parameters::ParameterOwner::Instrument(track.id),
+                        track.track.instrument_readouts(),
+                        &handle.controls,
+                    )
+                }
+                ParamPollOwner::TrackEffect { track_index, slot } => (
+                    parameters::ParameterOwner::TrackEffect(self.tracks[*track_index].id, slot.id),
+                    slot.readouts.clone(),
+                    &slot.controls,
+                ),
+                ParamPollOwner::MasterEffect { slot } => (
+                    parameters::ParameterOwner::MasterEffect(slot.id),
+                    slot.readouts.clone(),
+                    &slot.controls,
+                ),
+            };
+            if !readouts.param_rescan_pending() {
+                continue;
+            }
+            let indices = self
+                .with_poll_target_clap_main(target, |main| main.apply_param_rescan(controls))
+                .unwrap_or_default();
+            for index in indices {
+                controls[index].clear_automation_override();
+                cleared.push((owner, index));
+            }
+        }
+        if !cleared.is_empty() {
+            self.drop_targets_matching(|o, i| cleared.contains(&(o, i)));
+        }
     }
 
     /// Every hosted CLAP or VST3 instance, in a stable order. LADSPA is

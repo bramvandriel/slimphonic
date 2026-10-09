@@ -14,7 +14,7 @@ const RECORD_TRANSPORT: u16 = 0xF003;
 /// The f64-per-parameter state header: magic, version, 8 parameters.
 const STATE_HEADER_BYTES: usize = 8 + 8 * 8;
 
-pub(super) fn probe_info() -> ClapPluginInfo {
+pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("plugins/slimphonic_test_probe/test_probe.clap");
     plugins_in_file(&path)
@@ -25,7 +25,7 @@ pub(super) fn probe_info() -> ClapPluginInfo {
 
 /// One logged input event, the fields a test compares.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Logged {
+pub(crate) struct Logged {
     pub event_type: u16,
     pub port_index: i16,
     pub channel: i16,
@@ -41,7 +41,7 @@ pub(super) struct Logged {
 
 /// The records of a probe `clap.state` blob (block and flush marks
 /// included, `event_type` 0xF001/0xF002), and how many it dropped.
-pub(super) fn decode_probe_log(state: &[u8]) -> (u32, Vec<Logged>) {
+pub(crate) fn decode_probe_log(state: &[u8]) -> (u32, Vec<Logged>) {
     let tail = &state[STATE_HEADER_BYTES..];
     let dropped = u32::from_le_bytes(tail[0..4].try_into().unwrap());
     let count = u32::from_le_bytes(tail[4..8].try_into().unwrap()) as usize;

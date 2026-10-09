@@ -32,6 +32,8 @@ mod host_ext;
 mod instrument;
 mod library;
 mod main_thread;
+#[cfg(test)]
+pub(crate) use main_thread::ALL_RESCANS_LOGGED;
 mod params;
 mod plugin_core;
 mod scan;
@@ -54,7 +56,7 @@ mod contract_tests;
 #[cfg(test)]
 mod live_host_ext_tests;
 #[cfg(test)]
-mod test_probe_tests;
+pub(crate) mod test_probe_tests;
 #[cfg(test)]
 mod vital_tests;
 

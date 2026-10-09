@@ -148,3 +148,50 @@ fn live_host_ext_surge_xt_params_carry_modules_flags_and_text() {
         assert!(text.is_some(), "a stepped param answers value_to_text");
     }
 }
+
+/// Surge XT Effects renames its parameters per effect type and says so
+/// through `clap_host_params.rescan(INFO)`: switching the type changes
+/// the controls' names, in every clone.
+#[test]
+#[ignore]
+fn live_host_ext_surge_xt_effects_rename_params_on_a_type_switch() {
+    let Some(info) = installed_surge("Surge XT Effects.clap") else {
+        return;
+    };
+    let (mut effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
+    let names = |controls: &[EffectControl]| -> Vec<String> {
+        controls.iter().map(|c| c.name().to_string()).collect()
+    };
+    let before = names(&controls);
+    let type_index = controls
+        .iter()
+        .position(|c| c.has_name("FX Type"))
+        .expect("an effect-type parameter");
+    eprintln!(
+        "FX Type {}..{}",
+        controls[type_index].min(),
+        controls[type_index].max()
+    );
+    let clap = effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap();
+    let mut changed = 0;
+    for value in 1..6 {
+        controls[type_index]
+            .value
+            .set(controls[type_index].min() + value as f32);
+        let mut block = vec![0.0f32; 512 * 2];
+        crate::effects::Effect::process(clap, &mut block, 2, 48_000);
+        let main = clap.main_thread_mut().unwrap();
+        main.run_requested_main_thread_callback();
+        main.apply_param_rescan(&controls);
+        changed = names(&controls)
+            .iter()
+            .zip(&before)
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!("type {value}: {changed} names differ from type 0");
+        if changed > 0 {
+            break;
+        }
+    }
+    assert!(changed > 0, "a type switch renames parameters");
+}

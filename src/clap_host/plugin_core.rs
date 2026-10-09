@@ -267,7 +267,12 @@ impl ClapPluginCore {
 
     /// Latest-wins `flush_ack` from the audio half; `request` is what it
     /// read from `flush_request` before building that block's events.
+    /// Also ends a plugin's `request_flush`: a `process` or `flush` call
+    /// just served it.
     pub(super) fn acknowledge_flush(&self, request: u64) {
+        if self.host_data.flush_forced.load(Ordering::Relaxed) {
+            self.host_data.flush_forced.store(false, Ordering::Release);
+        }
         if self.flush_ack.load(Ordering::Relaxed) != request {
             self.flush_ack.store(request, Ordering::Release);
         }

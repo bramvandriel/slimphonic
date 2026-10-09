@@ -420,6 +420,23 @@ impl EffectControl {
         *self.info.meta.lock_ignore_poison() = meta;
     }
 
+    /// A plugin's `RESCAN_INFO`: the name, metadata and range as it now
+    /// declares them. Main thread; every clone sees it.
+    pub fn set_info(&self, name: &str, meta: ControlMeta, min: f32, max: f32, default: f32) {
+        *self.info.name.lock_ignore_poison() = Arc::from(name);
+        self.set_meta(meta);
+        self.range.set(min, max, default);
+    }
+
+    /// The plugin cleared this parameter's automation: the user's claim on
+    /// it for this pass ends too.
+    pub fn clear_automation_override(&self) {
+        self.override_epoch.store(
+            crate::automation_override::NOT_OVERRIDDEN,
+            Ordering::Relaxed,
+        );
+    }
+
     /// A cheap clone of the current name (a rename reaches every clone).
     pub fn name(&self) -> Arc<str> {
         self.info.name.lock_ignore_poison().clone()

@@ -573,7 +573,7 @@ impl SlimphonicApp {
     /// are: free and linked tracks alike, their clips kept. Says how many
     /// went in the status bar; returns that count.
     pub(crate) fn plugin_removed(&mut self, owner: crate::parameters::ParameterOwner) -> usize {
-        let dropped = self.drop_targets_matching(|o| o == owner);
+        let dropped = self.drop_targets_matching(|o, _| o == owner);
         if dropped > 0 {
             self.status_message = Some(if dropped == 1 {
                 "An automation target on the removed plugin was disconnected.".to_string()
@@ -586,11 +586,12 @@ impl SlimphonicApp {
 
     /// Drops every Automation track's targets whose owner matches, naming
     /// each in that track's `lost_targets` (the warning glyph) until a new
-    /// target is picked: the one rule for a removed plugin and a deleted
-    /// track. Returns how many went.
+    /// target is picked: the one rule for a removed plugin, a deleted
+    /// track and a plugin clearing one param's automation (`matches` gets
+    /// the owner and the param index). Returns how many went.
     pub(crate) fn drop_targets_matching(
         &mut self,
-        matches: impl Fn(crate::parameters::ParameterOwner) -> bool,
+        matches: impl Fn(crate::parameters::ParameterOwner, usize) -> bool,
     ) -> usize {
         let mut dropped = 0;
         let names = &self.automation_target_names;
@@ -602,7 +603,7 @@ impl SlimphonicApp {
             let (gone, kept): (Vec<crate::parameters::ParameterId>, Vec<_>) =
                 std::mem::take(&mut track.automation_targets)
                     .into_iter()
-                    .partition(|&crate::parameters::ParameterId::PluginParam(o, _)| matches(o));
+                    .partition(|&crate::parameters::ParameterId::PluginParam(o, i)| matches(o, i));
             dropped += gone.len();
             for id in gone {
                 let name = names

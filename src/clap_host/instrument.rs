@@ -180,8 +180,9 @@ impl crate::instrument::Instrument for ClapInstrument {
 
     fn deliver_requested_params(&mut self) {
         let request = self.core.flush_request.load(Ordering::Acquire);
-        if request != self.core.flush_ack.load(Ordering::Relaxed) {
-            self.flush_pending_params();
+        let forced = self.core.host_data.flush_forced.load(Ordering::Acquire);
+        if request != self.core.flush_ack.load(Ordering::Relaxed) || forced {
+            self.flush_pending_params(forced);
             self.core.acknowledge_flush(request);
         }
     }
@@ -462,11 +463,11 @@ impl ClapInstrument {
 
     /// See `ClapEffect::flush_pending_params_offline`.
     pub fn flush_pending_params_offline(&mut self) {
-        self.flush_pending_params();
+        self.flush_pending_params(false);
     }
 
     /// See `flush_pending_param_changes`.
-    fn flush_pending_params(&mut self) {
+    fn flush_pending_params(&mut self, force: bool) {
         unsafe {
             flush_pending_param_changes(
                 &self.core,
@@ -474,6 +475,7 @@ impl ClapInstrument {
                 &mut self.in_flight,
                 &mut self.pending_events,
                 &self.readouts,
+                force,
             )
         }
     }

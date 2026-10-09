@@ -60,6 +60,12 @@ impl Drop for ClapMainThread {
     }
 }
 
+/// `RESCAN_ALL` log lines written, for the test (the log queue is shared
+/// with every other test's drain).
+#[cfg(test)]
+pub(crate) static ALL_RESCANS_LOGGED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// How long a save waits for the audio thread to deliver pending param
 /// changes (`ClapMainThread::await_param_delivery`): a few blocks even at
 /// the largest buffer size.
@@ -290,6 +296,104 @@ impl ClapMainThread {
             index,
             epsilon,
         )
+    }
+
+    /// Acts on what the plugin asked through `clap_host_params` since the
+    /// last call (the GUI's per-frame poll, `controls` being this
+    /// instance's): `RESCAN_INFO` re-reads each control's name, range,
+    /// default and metadata by param id (the id set is fixed while
+    /// activated, and an instance is activated for its whole life, so
+    /// `RESCAN_ALL` is INFO + VALUES, not a re-enumeration); `RESCAN_VALUES`
+    /// adopts what the plugin now holds, through the `delivered` rule and
+    /// without an override latch; `RESCAN_TEXT` (and INFO) drops the cached
+    /// `value_to_text` answers. Returns the controls whose automation the
+    /// plugin cleared (`clap_host_params.clear`), by index.
+    pub fn apply_param_rescan(&mut self, controls: &[EffectControl]) -> Vec<usize> {
+        let readouts = self.core.host_data.readouts.clone();
+        let mut flags = readouts.take_param_rescan();
+        if flags == 0 {
+            return Vec::new();
+        }
+        if flags & CLAP_PARAM_RESCAN_ALL != 0 {
+            let msg = b"clap_host_params.rescan(ALL): treated as INFO + VALUES";
+            let data = &self.core.host_data;
+            data.log_queue.push(CLAP_LOG_INFO, &data.log_name, msg);
+            #[cfg(test)]
+            ALL_RESCANS_LOGGED.fetch_add(1, Ordering::Relaxed);
+            flags |= CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES;
+        }
+        if flags & (CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT) != 0 {
+            self.param_text.clear();
+        }
+        if flags & CLAP_PARAM_RESCAN_INFO != 0 {
+            self.reread_param_info(controls);
+        }
+        if flags & CLAP_PARAM_RESCAN_VALUES != 0 {
+            for (index, control) in controls.iter().enumerate() {
+                let epsilon = ((control.max() - control.min()).abs() * 1e-4).max(1e-6);
+                adopt_rescanned_param_value(
+                    || self.live_param_value(index),
+                    control,
+                    &self.params,
+                    index,
+                    epsilon,
+                );
+            }
+        }
+        if flags & crate::plugin_readouts::RESCAN_CLEAR_PENDING == 0 {
+            return Vec::new();
+        }
+        // SAFETY: main thread.
+        let ids = std::mem::take(&mut unsafe { self.core.gui_host() }.cleared_params);
+        ids.iter()
+            .filter_map(|id| self.param_index_by_id.get(id).copied())
+            .collect()
+    }
+
+    /// The plugin's side of `clap_host_params`, called through the real
+    /// host extension table, as the plugin would.
+    #[cfg(test)]
+    pub(crate) fn host_params_for_test(&self) -> (&'static ClapHostParams, *const ClapHost) {
+        let host: *const ClapHost = &*self.core._host;
+        // SAFETY: the table is a static; `host` outlives the borrow.
+        let ext = unsafe {
+            super::host_ext::clap_host_get_extension(host, CLAP_EXT_PARAMS.as_ptr() as *const _)
+        };
+        assert!(!ext.is_null(), "the host offers clap.params");
+        (unsafe { &*(ext as *const ClapHostParams) }, host)
+    }
+
+    /// `RESCAN_INFO`: `get_info` for every param the plugin lists, applied
+    /// to the control with that id.
+    fn reread_param_info(&self, controls: &[EffectControl]) {
+        if self.core.params_ext.is_null() {
+            return;
+        }
+        // SAFETY: main thread; `params_ext` is non-null and fixed at load.
+        unsafe {
+            let params = &*self.core.params_ext;
+            for i in 0..(params.count)(self.core.plugin_ptr) {
+                let mut info: ClapParamInfo = std::mem::zeroed();
+                if !(params.get_info)(self.core.plugin_ptr, i, &mut info) {
+                    continue;
+                }
+                let Some(&index) = self.param_index_by_id.get(&info.id) else {
+                    continue;
+                };
+                if let Some(control) = controls.get(index) {
+                    control.set_info(
+                        &c_char_array_to_string(&info.name),
+                        crate::effects::ControlMeta {
+                            module: c_char_array_to_string(&info.module).into(),
+                            flags: crate::effects::ControlFlags::from_clap(info.flags),
+                        },
+                        info.min_value as f32,
+                        info.max_value as f32,
+                        info.default_value as f32,
+                    );
+                }
+            }
+        }
     }
 
     /// The next param to read back for a plugin that reported its own

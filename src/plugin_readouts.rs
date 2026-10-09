@@ -69,11 +69,19 @@ pub struct PluginReadouts {
     /// service_plugin_callbacks`) then calls the plugin's
     /// `on_main_thread` and clears it.
     callback_requested: AtomicBool,
+    /// `clap_host_params.rescan` flags (and `RESCAN_CLEAR_PENDING` after a
+    /// `clear`) since the poll last looked; see `request_param_rescan`.
+    rescan_flags: AtomicU32,
     /// The plugin's last `process` returned `CLAP_PROCESS_ERROR` (a
     /// bundled plugin does so for good once it panicked), for the panel's
     /// "plugin error" line.
     process_failed: AtomicBool,
 }
+
+/// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
+/// plugin called `clap_host_params.clear` (the ids wait in the main-thread
+/// host state); the spec's flags use bits 0-3.
+pub const RESCAN_CLEAR_PENDING: u32 = 1 << 31;
 
 /// Room for this many parameter ids between two GUI frames; a plugin
 /// moving more at once gets a full pass instead.
@@ -233,6 +241,22 @@ impl PluginReadouts {
     /// The next param id `param_changed` queued, oldest first.
     pub fn take_changed_param(&self) -> Option<u32> {
         self.changed_params.pop()
+    }
+
+    /// `clap_host_params.rescan` / `clear` (main thread): ORs `flags` in
+    /// for the next frame's poll (`SlimphonicApp::poll_plugin_params`).
+    pub fn request_param_rescan(&self, flags: u32) {
+        self.rescan_flags.fetch_or(flags, Ordering::AcqRel);
+    }
+
+    /// Whether a rescan is owed, without clearing it.
+    pub fn param_rescan_pending(&self) -> bool {
+        self.rescan_flags.load(Ordering::Acquire) != 0
+    }
+
+    /// Reads and clears the accumulated rescan flags.
+    pub fn take_param_rescan(&self) -> u32 {
+        self.rescan_flags.swap(0, Ordering::AcqRel)
     }
 
     pub fn request_main_thread_callback(&self) {

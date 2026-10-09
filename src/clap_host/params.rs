@@ -57,19 +57,22 @@ pub(super) fn push_param_changes(
 /// bypassed slot, or no stream at all. `[audio-thread]` while active, so
 /// the caller is the audio half on the audio thread, or runs this through
 /// `run_as_audio_role` while nothing processes the plugin. `events` is
-/// the audio half's reused list, so nothing allocates.
+/// the audio half's reused list, so nothing allocates. `force` calls
+/// `flush` even with nothing queued (the plugin asked for one through
+/// `request_flush`, to emit output events).
 pub(super) unsafe fn flush_pending_param_changes(
     core: &ClapPluginCore,
     params: &ParamMirror,
     in_flight: &mut InFlight,
     events: &mut EventList,
     readouts: &Arc<crate::plugin_readouts::PluginReadouts>,
+    force: bool,
 ) {
     if core.params_ext.is_null() {
         return;
     }
     events.clear();
-    if !push_param_changes(events, &core.param_ids, params, in_flight) {
+    if !push_param_changes(events, &core.param_ids, params, in_flight) && !force {
         return;
     }
     let in_events = ClapInputEvents {
@@ -120,13 +123,42 @@ pub(super) fn adopt_plugin_param_value(
     index: usize,
     epsilon: f32,
 ) -> Option<f32> {
+    adopt_value(read_live, control, params, index, epsilon, true)
+}
+
+/// `adopt_plugin_param_value` without the override latch: for a
+/// `RESCAN_VALUES`, where the plugin re-reports values after a patch load
+/// rather than the user touching a control.
+pub(super) fn adopt_rescanned_param_value(
+    read_live: impl FnOnce() -> Option<f32>,
+    control: &EffectControl,
+    params: &ParamMirror,
+    index: usize,
+    epsilon: f32,
+) -> Option<f32> {
+    adopt_value(read_live, control, params, index, epsilon, false)
+}
+
+fn adopt_value(
+    read_live: impl FnOnce() -> Option<f32>,
+    control: &EffectControl,
+    params: &ParamMirror,
+    index: usize,
+    epsilon: f32,
+    latch: bool,
+) -> Option<f32> {
     let sent = params.delivered(index)?;
     let current = control.value.get();
     let live = read_live()?;
     if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }
-    control.latched_for(|| control.value.compare_exchange(current, live).ok())?;
+    let exchange = || control.value.compare_exchange(current, live).ok();
+    if latch {
+        control.latched_for(exchange)?;
+    } else {
+        exchange()?;
+    }
     params.set_delivered(index, live);
     Some(live)
 }
