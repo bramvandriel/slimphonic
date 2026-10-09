@@ -156,6 +156,18 @@ pub const CLAP_EVENT_TRANSPORT: u16 = 9;
 // clip-bound CC/pitch-bend automation.
 pub const CLAP_EVENT_MIDI: u16 = 10;
 pub const CLAP_EVENT_PARAM_VALUE: u16 = 5;
+pub const CLAP_EVENT_PARAM_MOD: u16 = 6;
+/// The user started / finished adjusting a knob (`ClapEventParamGesture`).
+pub const CLAP_EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
+pub const CLAP_EVENT_PARAM_GESTURE_END: u16 = 8;
+
+// `clap_event_header.flags`
+/// The event comes from the user's real-time actions (a physical key, a
+/// knob), not from a recorded sequence.
+pub const CLAP_EVENT_IS_LIVE: u32 = 1 << 0;
+/// The event should not be recorded (a param changed by a MIDI CC the host
+/// records itself).
+pub const CLAP_EVENT_DONT_RECORD: u32 = 1 << 1;
 
 #[repr(C)]
 pub struct ClapEventNote {
@@ -172,6 +184,13 @@ pub struct ClapEventMidi {
     pub header: ClapEventHeader,
     pub port_index: u16,
     pub data: [u8; 3],
+}
+
+/// `clap_event_param_gesture`: `CLAP_EVENT_PARAM_GESTURE_BEGIN`/`_END`.
+#[repr(C)]
+pub struct ClapEventParamGesture {
+    pub header: ClapEventHeader,
+    pub param_id: u32,
 }
 
 #[repr(C)]
@@ -296,8 +315,51 @@ pub struct ClapHostVoiceInfo {
 // clap.params
 
 pub const CLAP_EXT_PARAMS: &[u8] = b"clap.params\0";
+
+// `clap_param_info_flags`, from `ext/params.h`.
 pub const CLAP_PARAM_IS_STEPPED: u32 = 1 << 0;
+/// A cyclic value (a phase): 1.0 wraps to 0.0.
+pub const CLAP_PARAM_IS_PERIODIC: u32 = 1 << 1;
+/// Not to be shown to the user or offered for automation.
+pub const CLAP_PARAM_IS_HIDDEN: u32 = 1 << 2;
+pub const CLAP_PARAM_IS_READONLY: u32 = 1 << 3;
+/// The host may use this param as the plugin's bypass switch.
+pub const CLAP_PARAM_IS_BYPASS: u32 = 1 << 4;
 pub const CLAP_PARAM_IS_AUTOMATABLE: u32 = 1 << 5;
+pub const CLAP_PARAM_IS_AUTOMATABLE_PER_NOTE_ID: u32 = 1 << 6;
+pub const CLAP_PARAM_IS_AUTOMATABLE_PER_KEY: u32 = 1 << 7;
+pub const CLAP_PARAM_IS_AUTOMATABLE_PER_CHANNEL: u32 = 1 << 8;
+pub const CLAP_PARAM_IS_AUTOMATABLE_PER_PORT: u32 = 1 << 9;
+pub const CLAP_PARAM_IS_MODULATABLE: u32 = 1 << 10;
+pub const CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID: u32 = 1 << 11;
+pub const CLAP_PARAM_IS_MODULATABLE_PER_KEY: u32 = 1 << 12;
+pub const CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL: u32 = 1 << 13;
+pub const CLAP_PARAM_IS_MODULATABLE_PER_PORT: u32 = 1 << 14;
+pub const CLAP_PARAM_REQUIRES_PROCESS: u32 = 1 << 15;
+/// Always together with `CLAP_PARAM_IS_STEPPED`: the values name entries.
+pub const CLAP_PARAM_IS_ENUM: u32 = 1 << 16;
+
+// `clap_param_rescan_flags`
+pub const CLAP_PARAM_RESCAN_VALUES: u32 = 1 << 0;
+pub const CLAP_PARAM_RESCAN_TEXT: u32 = 1 << 1;
+pub const CLAP_PARAM_RESCAN_INFO: u32 = 1 << 2;
+pub const CLAP_PARAM_RESCAN_ALL: u32 = 1 << 3;
+// `clap_param_clear_flags`
+pub const CLAP_PARAM_CLEAR_ALL: u32 = 1 << 0;
+pub const CLAP_PARAM_CLEAR_AUTOMATIONS: u32 = 1 << 1;
+pub const CLAP_PARAM_CLEAR_MODULATIONS: u32 = 1 << 2;
+
+/// `clap_host_params`: the host side of `clap.params`, answered by
+/// `clap_host.get_extension(CLAP_EXT_PARAMS)`.
+#[repr(C)]
+pub struct ClapHostParams {
+    /// `[main-thread]`
+    pub rescan: unsafe extern "C" fn(*const ClapHost, u32),
+    /// `[main-thread]`
+    pub clear: unsafe extern "C" fn(*const ClapHost, u32, u32),
+    /// `[thread-safe, !audio-thread]`
+    pub request_flush: unsafe extern "C" fn(*const ClapHost),
+}
 
 #[repr(C)]
 pub struct ClapParamInfo {
@@ -1122,6 +1184,67 @@ mod layout_tests {
         assert_eq!(flags, [1, 2, 4, 8, 16, 32]);
         assert_eq!(CLAP_EXT_TRACK_INFO, b"clap.track-info/1\0");
         assert_eq!(CLAP_EXT_TRACK_INFO_COMPAT, b"clap.track-info.draft/1\0");
+    }
+
+    #[test]
+    fn params_and_gesture_events_match_the_headers() {
+        use std::mem::offset_of;
+        let flags: Vec<u32> = (0..=16).map(|b| 1u32 << b).collect();
+        assert_eq!(
+            [
+                CLAP_PARAM_IS_STEPPED,
+                CLAP_PARAM_IS_PERIODIC,
+                CLAP_PARAM_IS_HIDDEN,
+                CLAP_PARAM_IS_READONLY,
+                CLAP_PARAM_IS_BYPASS,
+                CLAP_PARAM_IS_AUTOMATABLE,
+                CLAP_PARAM_IS_AUTOMATABLE_PER_NOTE_ID,
+                CLAP_PARAM_IS_AUTOMATABLE_PER_KEY,
+                CLAP_PARAM_IS_AUTOMATABLE_PER_CHANNEL,
+                CLAP_PARAM_IS_AUTOMATABLE_PER_PORT,
+                CLAP_PARAM_IS_MODULATABLE,
+                CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID,
+                CLAP_PARAM_IS_MODULATABLE_PER_KEY,
+                CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL,
+                CLAP_PARAM_IS_MODULATABLE_PER_PORT,
+                CLAP_PARAM_REQUIRES_PROCESS,
+                CLAP_PARAM_IS_ENUM,
+            ],
+            flags.as_slice()
+        );
+        assert_eq!(
+            [
+                CLAP_PARAM_RESCAN_VALUES,
+                CLAP_PARAM_RESCAN_TEXT,
+                CLAP_PARAM_RESCAN_INFO,
+                CLAP_PARAM_RESCAN_ALL
+            ],
+            [1, 2, 4, 8]
+        );
+        assert_eq!(
+            [
+                CLAP_PARAM_CLEAR_ALL,
+                CLAP_PARAM_CLEAR_AUTOMATIONS,
+                CLAP_PARAM_CLEAR_MODULATIONS
+            ],
+            [1, 2, 4]
+        );
+        assert_eq!(offset_of!(ClapHostParams, rescan), 0);
+        assert_eq!(offset_of!(ClapHostParams, clear), 8);
+        assert_eq!(offset_of!(ClapHostParams, request_flush), 16);
+        assert_eq!(size_of::<ClapHostParams>(), 24);
+        assert_eq!(
+            [
+                CLAP_EVENT_PARAM_VALUE,
+                CLAP_EVENT_PARAM_MOD,
+                CLAP_EVENT_PARAM_GESTURE_BEGIN,
+                CLAP_EVENT_PARAM_GESTURE_END
+            ],
+            [5, 6, 7, 8]
+        );
+        assert_eq!([CLAP_EVENT_IS_LIVE, CLAP_EVENT_DONT_RECORD], [1, 2]);
+        assert_eq!(offset_of!(ClapEventParamGesture, param_id), 16);
+        assert_eq!(size_of::<ClapEventParamGesture>(), 20);
     }
 
     #[test]
