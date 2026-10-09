@@ -135,7 +135,7 @@ pub(crate) fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
 /// Browser has the keyboard). The fill is painted under the row,
 /// through a placeholder shape, since the row's rect is only known once
 /// it's drawn.
-fn selectable_row(
+pub(super) fn selectable_row(
     ui: &mut egui::Ui,
     selected: bool,
     active: bool,
@@ -1175,6 +1175,13 @@ fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
     }
 }
 
+/// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
+pub(crate) const BROWSER_TAB_LABELS: [&str; 5] = ["Samples", "Insts", "Effects", "Clips", "Web"];
+
+/// The Browser's narrowest width: the tab strip's padding squeezed to 30 % at worst (241 pt
+/// measured by `widgets/tabs.rs`; the old four tabs took 204 pt, but the minimum was 120).
+pub(crate) const BROWSER_MIN_WIDTH: f32 = 245.0;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
     Samples,
@@ -1182,6 +1189,8 @@ pub(crate) enum LeftTab {
     Effects,
     /// "Clips": anything droppable on a track, grouped by kind.
     Clips,
+    /// "Web": the catalogue of installable plugins (`web_tab.rs`).
+    Web,
 }
 
 /// One filter/search string per Browser tab — a plain, single-key
@@ -1198,24 +1207,27 @@ pub(crate) struct BrowserFilters {
     instruments: String,
     effects: String,
     clips: String,
+    web: String,
 }
 
 impl BrowserFilters {
-    fn get(&self, tab: LeftTab) -> &str {
+    pub(super) fn get(&self, tab: LeftTab) -> &str {
         match tab {
             LeftTab::Samples => &self.samples,
             LeftTab::Instruments => &self.instruments,
             LeftTab::Effects => &self.effects,
             LeftTab::Clips => &self.clips,
+            LeftTab::Web => &self.web,
         }
     }
 
-    fn get_mut(&mut self, tab: LeftTab) -> &mut String {
+    pub(super) fn get_mut(&mut self, tab: LeftTab) -> &mut String {
         match tab {
             LeftTab::Samples => &mut self.samples,
             LeftTab::Instruments => &mut self.instruments,
             LeftTab::Effects => &mut self.effects,
             LeftTab::Clips => &mut self.clips,
+            LeftTab::Web => &mut self.web,
         }
     }
 }
@@ -1270,7 +1282,7 @@ fn truncating_label(
 /// `open_url` (egui-winit's `webbrowser`, already compiled in), so there
 /// is no process to spawn here. Only http(s): the URL comes from a
 /// foreign descriptor. egui reports a failed launch to the log only.
-fn open_url(ctx: &egui::Context, url: &str) -> Result<(), String> {
+pub(super) fn open_url(ctx: &egui::Context, url: &str) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err(format!("Not opening {url}: only http(s) links are opened."));
     }
@@ -1778,7 +1790,7 @@ impl SlimphonicApp {
                     false
                 }
             }
-            LeftTab::Instruments | LeftTab::Effects => false,
+            LeftTab::Instruments | LeftTab::Effects | LeftTab::Web => false,
         }
     }
 
@@ -2161,7 +2173,7 @@ impl SlimphonicApp {
         let browser_panel_response = egui::SidePanel::left("file_browser")
             .resizable(true)
             .default_width(200.0)
-            .width_range(120.0..=400.0)
+            .width_range(BROWSER_MIN_WIDTH..=400.0)
             .frame(side_panel_frame)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
@@ -2170,17 +2182,11 @@ impl SlimphonicApp {
                     LeftTab::Instruments,
                     LeftTab::Effects,
                     LeftTab::Clips,
+                    LeftTab::Web,
                 ];
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
                 let strip = ui
-                    .horizontal(|ui| {
-                        tab_strip(
-                            ui,
-                            &["Samples", "Insts", "Effects", "Clips"],
-                            selected,
-                            TAB_STRIP_HEIGHT,
-                        )
-                    })
+                    .horizontal(|ui| tab_strip(ui, &BROWSER_TAB_LABELS, selected, TAB_STRIP_HEIGHT))
                     .inner;
                 strip.responses[0].clone().context_menu(|ui| {
                     if ui.button("Manage sample libraries…").clicked() {
@@ -2221,6 +2227,8 @@ impl SlimphonicApp {
                     LeftTab::Effects => self.draw_effects_tab(ui),
 
                     LeftTab::Clips => self.draw_clips_tab(ui),
+
+                    LeftTab::Web => super::web_tab::draw_web_tab(ui, self),
                 }
             });
 

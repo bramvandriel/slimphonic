@@ -1199,6 +1199,8 @@ struct SlimphonicApp {
     left_tab_prev: ui::LeftTab,
     /// The Browser's search text, one per tab (`ui::BrowserFilters`).
     browser_filters: ui::BrowserFilters,
+    /// The Web tab's Show all, selection and pending download confirmation.
+    web_tab: ui::WebTabState,
     /// Whether keypresses act on the Browser: set by clicks inside it,
     /// cleared by clicks elsewhere. Without it, Enter confirming a rename
     /// also fired the still-selected Browser row.
@@ -1466,6 +1468,7 @@ impl SlimphonicApp {
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filters: ui::BrowserFilters::default(),
+            web_tab: Default::default(),
             browser_selection: Default::default(),
             browser_active: true,
             dragging: None,

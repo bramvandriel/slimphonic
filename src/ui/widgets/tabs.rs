@@ -262,4 +262,61 @@ mod tests {
             "tabs overflow the pane: {rects:?} {row:?}"
         );
     }
+
+    /// The strip in a Browser-shaped panel (8 pt frame margin) of `width`: each tab's rect and
+    /// the row it sits in.
+    fn browser_strip(width: f32, labels: &[&str]) -> (Vec<egui::Rect>, egui::Rect) {
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::SidePanel::left("probe")
+                .exact_width(width)
+                .frame(egui::Frame::none().inner_margin(egui::Margin::same(8.0)))
+                .show(ctx, |ui| {
+                    let row = ui.max_rect();
+                    let strip = ui
+                        .horizontal(|ui| tab_strip(ui, labels, 0, TAB_STRIP_HEIGHT))
+                        .inner;
+                    out = Some((strip.responses.iter().map(|r| r.rect).collect(), row));
+                });
+        });
+        out.unwrap()
+    }
+
+    /// The narrowest panel width at which every tab still has half its natural padding
+    /// (a tab is its text plus `2 * TAB_H_PAD` times the squeeze) and nothing overflows.
+    fn width_with_padding(labels: &[&str], keep: f32) -> f32 {
+        let (natural, _) = browser_strip(2000.0, labels);
+        let mut width = 100.0;
+        loop {
+            let (rects, row) = browser_strip(width, labels);
+            let half_padded = rects
+                .iter()
+                .zip(&natural)
+                .all(|(r, full)| r.width() >= full.width() - 2.0 * TAB_H_PAD * (1.0 - keep) - 0.5);
+            if half_padded && rects.last().unwrap().right() <= row.right() + 0.01 {
+                return width;
+            }
+            width += 1.0;
+        }
+    }
+
+    /// The Browser's minimum width keeps all five tabs inside the row with at least 30 % of
+    /// their padding (measured: 241 pt; the old four tabs needed 204 pt for the same).
+    #[test]
+    fn the_fifth_tab_fits_the_browsers_minimum_width() {
+        use crate::ui::file_browser::{BROWSER_MIN_WIDTH, BROWSER_TAB_LABELS};
+        assert_eq!(BROWSER_TAB_LABELS.len(), 5);
+        assert!(
+            width_with_padding(&BROWSER_TAB_LABELS, 0.3) <= BROWSER_MIN_WIDTH,
+            "the tab strip is cramped at the Browser's minimum width"
+        );
+        let (rects, row) = browser_strip(BROWSER_MIN_WIDTH, &BROWSER_TAB_LABELS);
+        assert!(
+            rects.last().unwrap().right() <= row.right() + 0.01,
+            "Web tab overflows: {rects:?} {row:?}"
+        );
+        // Not wasteful either: a little narrower is cramped.
+        assert!(width_with_padding(&BROWSER_TAB_LABELS, 0.3) > BROWSER_MIN_WIDTH - 10.0);
+    }
 }

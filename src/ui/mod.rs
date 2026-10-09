@@ -34,6 +34,7 @@ mod timeline;
 mod top_bar;
 pub(crate) mod tracks;
 mod triadic_synth_ui;
+mod web_tab;
 mod widgets;
 pub(crate) mod window_placement;
 mod wummsgeber_ui;
@@ -48,6 +49,7 @@ pub(crate) use timeline::{
     preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
 };
 pub(crate) use top_bar::FolderPicker;
+pub(crate) use web_tab::WebTabState;
 pub(crate) use widgets::{
     draw_drag_ghost, picker_popup, select_all_text, undo_redo_controls, InlineRename,
 };
