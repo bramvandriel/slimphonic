@@ -257,8 +257,8 @@ const SYNTH_FULL_PATCH: [(&str, f32); 22] = [
     ("Filter Cutoff", 1200.0),
     ("Filter Resonance", 60.0),
     ("Filter Keytrack", 50.0),
-    ("Filter Fade In Amount", 0.8),
-    ("Filter Fade Out Amount", -0.6),
+    ("Filter Fade In Semitones", 12.0),
+    ("Filter Fade Out Semitones", -12.0),
     ("LFO Pitch Depth", 40.0),
     ("LFO Filter Depth", 30.0),
     ("LFO Amp Depth", 50.0),
@@ -759,9 +759,9 @@ fn ab_triadic_synth() {
             ("Filter Cutoff", 2000.0),
             ("Filter Resonance", 40.0),
             ("Filter Fade In Time", 700.0),
-            ("Filter Fade In Amount", fade_in),
+            ("Filter Fade In Semitones", fade_in),
             ("Filter Fade Out Time", 300.0),
-            ("Filter Fade Out Amount", fade_out),
+            ("Filter Fade Out Semitones", fade_out),
             ("Release", 400.0),
         ]
     };
@@ -799,8 +799,8 @@ fn ab_triadic_synth() {
     for (name, kind) in [("LP", 1.0), ("HP", 2.0), ("BP", 3.0)] {
         scenarios.push((format!("filter {name}"), filter(kind), chords));
     }
-    scenarios.push(("fade +in/-out".into(), fade(0.9, -0.8), chords));
-    scenarios.push(("fade -in/+out".into(), fade(-0.7, 0.6), chords));
+    scenarios.push(("fade +in/-out".into(), fade(24.0, -36.0), chords));
+    scenarios.push(("fade -in/+out".into(), fade(-24.0, 12.0), chords));
     scenarios.push(("envelope + LFO".into(), envelope_lfo, chords_bend_wheel));
     scenarios.push(("pitch bend + wheel".into(), Vec::new(), chords_bend_wheel));
     scenarios.push(("voice stealing".into(), steal_patch, steal));

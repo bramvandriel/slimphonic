@@ -28,7 +28,7 @@ use super::widgets::{
     daw_toggle_button, draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui,
     pane_heading, pane_heading_width, percent_of_control, push_to_floor, right_aligned_knob,
     step_fine_knobs, styled_pane, AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING,
-    PANE_LEFT_MARGIN, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
+    PANE_LEFT_MARGIN, PANE_MARGIN, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT,
 };
 use crate::{effects, parameters, ClapInstrumentHandle};
 
@@ -721,11 +721,11 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
 
 /// One cutoff-fade row: the time knob (the amp Attack knob's own 0-32 s
 /// curve via `KnobFormat::SecondsFromMs`, with no tension knob on it)
-/// and the bipolar amount knob, which rests at the top (0%): left of it
-/// the cutoff starts below the set value (-100% = 0 Hz) and rises to
-/// it, right of it starts above (+100% = 22 kHz) and drops. Fade out is
-/// the same, for where the cutoff heads after release. `which` is
-/// "In"/"Out", the param names' own middle word.
+/// and the semitone knob (the oscillators' Step format), which rests at
+/// the top (0 st, no fade): fade in starts that many semitones above or
+/// below the set cutoff and glides to it; fade out is the same, for where
+/// the cutoff heads after release. `which` is "In"/"Out", the param
+/// names' own middle word.
 fn fade_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -734,7 +734,7 @@ fn fade_row(
     which: &str,
 ) {
     let time = find(c, &format!("Filter Fade {which} Time"));
-    let amount = find(c, &format!("Filter Fade {which} Amount"));
+    let amount = find(c, &format!("Filter Fade {which} Semitones"));
     let (Some(time), Some(amount)) = (time, amount) else {
         return;
     };
@@ -754,9 +754,10 @@ fn fade_row(
         RowKnob {
             tag: amount_tag,
             control: amount,
-            format: percent_of_control(amount),
+            format: STEP_FORMAT,
             hover: format!(
-                "{label}: how far below (left) or above (right) the set cutoff it starts"
+                "{label}: how many semitones below (left) or above (right) the set cutoff it {}",
+                if which == "In" { "starts" } else { "ends" }
             ),
             centered: true,
         },
@@ -1011,9 +1012,9 @@ mod output_pane_regression_probe {
             ("LFO Filter Depth", 0.0, 100.0, 0.0),
             ("LFO Amp Depth", 0.0, 100.0, 0.0),
             ("Filter Fade In Time", 0.0, 32000.0, 200.0),
-            ("Filter Fade In Amount", -1.0, 1.0, 0.0),
+            ("Filter Fade In Semitones", -48.0, 48.0, 0.0),
             ("Filter Fade Out Time", 0.0, 32000.0, 200.0),
-            ("Filter Fade Out Amount", -1.0, 1.0, 0.0),
+            ("Filter Fade Out Semitones", -48.0, 48.0, 0.0),
         ]
         .into_iter()
         .map(|(name, min, max, default)| {

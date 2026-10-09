@@ -83,9 +83,9 @@ const PARAM_FILTER_CUTOFF: usize = 39;
 const PARAM_FILTER_RESONANCE: usize = 40;
 const PARAM_FILTER_KEYTRACK: usize = 41;
 const PARAM_FILTER_FADE_IN_TIME: usize = 42;
-const PARAM_FILTER_FADE_IN_AMOUNT: usize = 43;
+const PARAM_FILTER_FADE_IN_SEMITONES: usize = 43;
 const PARAM_FILTER_FADE_OUT_TIME: usize = 44;
-const PARAM_FILTER_FADE_OUT_AMOUNT: usize = 45;
+const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 45;
 const PARAM_LFO_RATE: usize = 46;
 const PARAM_LFO_PITCH_DEPTH: usize = 47;
 const PARAM_LFO_FILTER_DEPTH: usize = 48;
@@ -178,12 +178,12 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Filter Cutoff", 20.0, 20_000.0, 20_000.0),
     ParamSpec::new("Filter Resonance", 0.0, 100.0, 0.0),
     ParamSpec::new("Filter Keytrack", 0.0, 100.0, 0.0),
-    // Fade amounts of 0 are no sweep; the times are nonzero so turning an
-    // amount is audible without also dialing a time.
+    // Fade semitones of 0 are no sweep; the times are nonzero so turning a
+    // distance is audible without also dialing a time.
     ParamSpec::new("Filter Fade In Time", 0.0, MAX_STAGE_MS, 200.0),
-    ParamSpec::new("Filter Fade In Amount", -1.0, 1.0, 0.0),
+    ParamSpec::new("Filter Fade In Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::new("Filter Fade Out Time", 0.0, MAX_STAGE_MS, 200.0),
-    ParamSpec::new("Filter Fade Out Amount", -1.0, 1.0, 0.0),
+    ParamSpec::new("Filter Fade Out Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::new("LFO Rate", 0.05, 20.0, 2.0),
     ParamSpec::new("LFO Pitch Depth", 0.0, 100.0, 0.0),
     ParamSpec::new("LFO Filter Depth", 0.0, 100.0, 0.0),
@@ -262,14 +262,14 @@ impl AudioState {
             cutoff: self.p[PARAM_FILTER_CUTOFF],
             fade_in_ms: self.p[PARAM_FILTER_FADE_IN_TIME],
             fade_out_ms: self.p[PARAM_FILTER_FADE_OUT_TIME],
-            fade_out_amount: self.p[PARAM_FILTER_FADE_OUT_AMOUNT],
+            fade_out_semitones: self.p[PARAM_FILTER_FADE_OUT_SEMITONES],
         }
     }
 
     fn note_on(&mut self, key: i16, velocity: f64) {
         let fade_from = dsp::fade_target_hz(
             self.p[PARAM_FILTER_CUTOFF],
-            self.p[PARAM_FILTER_FADE_IN_AMOUNT],
+            self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
         let idx = self
             .voices

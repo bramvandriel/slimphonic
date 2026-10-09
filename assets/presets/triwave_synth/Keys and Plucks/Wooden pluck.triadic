@@ -7,7 +7,7 @@
   "params": {
     "Sustain": 0.0,
     "Filter Fade In Time": 3.1338153,
-    "Filter Fade Out Amount": 0.0,
+    "Filter Fade Out Semitones": 0.0,
     "Osc 1 Pan": 0.0,
     "Osc 1 Unison Width": 70.0,
     "LFO Filter Depth": 0.0,
@@ -53,7 +53,7 @@
     "Hold": 0.8511615,
     "Osc 3 Fine": 1.6291635,
     "Filter Resonance": 27.743486,
-    "Filter Fade In Amount": -0.20067969,
+    "Filter Fade In Semitones": -4.0,
     "Osc 1 Coarse": 0.0
   }
 }

@@ -177,21 +177,16 @@ impl Svf {
     }
 }
 
-/// The far ends a Fade In/Out Amount reaches: the filter's own 20 Hz
+/// The far ends a Fade In/Out Semitones reaches: the filter's own 20 Hz
 /// floor (a geometric sweep can't start at 0 Hz) and the top of hearing.
 const FADE_RANGE_BOTTOM_HZ: f64 = 20.0;
 const FADE_RANGE_TOP_HZ: f64 = 22_000.0;
 
-/// Where a fade `amount` (-1..+1) points from `cutoff`: that fraction of
-/// the room left below (negative) or above (positive), so ±100 % is
-/// always the range's end and 0 is the cutoff itself.
-pub fn fade_target_hz(cutoff: f64, amount: f64) -> f64 {
-    let hz = if amount < 0.0 {
-        cutoff + amount * cutoff
-    } else {
-        cutoff + amount * (FADE_RANGE_TOP_HZ - cutoff)
-    };
-    hz.clamp(FADE_RANGE_BOTTOM_HZ, FADE_RANGE_TOP_HZ)
+/// Where a fade `semitones` (-48..+48) points from `cutoff`: that many
+/// semitones away, kept inside the filter's own range. 0 is the cutoff
+/// itself (no fade).
+pub fn fade_target_hz(cutoff: f64, semitones: f64) -> f64 {
+    (cutoff * (semitones / 12.0).exp2()).clamp(FADE_RANGE_BOTTOM_HZ, FADE_RANGE_TOP_HZ)
 }
 
 /// The filter settings a voice's cutoff fade follows, read live.
@@ -199,7 +194,7 @@ pub struct FadeSettings {
     pub cutoff: f64,
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
-    pub fade_out_amount: f64,
+    pub fade_out_semitones: f64,
 }
 
 /// A voice's cutoff fade: on note-on from the Fade In start to the set
@@ -235,7 +230,10 @@ impl CutoffFade {
 
     pub fn current_hz(&self, s: &FadeSettings) -> f64 {
         let (to, ms) = if self.releasing {
-            (fade_target_hz(s.cutoff, s.fade_out_amount), s.fade_out_ms)
+            (
+                fade_target_hz(s.cutoff, s.fade_out_semitones),
+                s.fade_out_ms,
+            )
         } else {
             (s.cutoff, s.fade_in_ms)
         };
@@ -288,9 +286,33 @@ mod tests {
     }
 
     #[test]
-    fn fade_targets_reach_the_range_ends() {
+    fn fade_targets_are_semitones_from_the_cutoff_inside_the_range() {
         assert_eq!(fade_target_hz(1000.0, 0.0), 1000.0);
-        assert_eq!(fade_target_hz(1000.0, 1.0), FADE_RANGE_TOP_HZ);
-        assert_eq!(fade_target_hz(1000.0, -1.0), FADE_RANGE_BOTTOM_HZ);
+        assert!((fade_target_hz(1000.0, 12.0) - 2000.0).abs() < 1e-9);
+        assert!((fade_target_hz(1000.0, -12.0) - 500.0).abs() < 1e-9);
+        assert_eq!(fade_target_hz(10_000.0, 48.0), FADE_RANGE_TOP_HZ);
+        assert_eq!(fade_target_hz(100.0, -48.0), FADE_RANGE_BOTTOM_HZ);
+    }
+
+    /// Today's (amount-based) target, kept as the reference for "no fade".
+    fn old_fade_target_hz(cutoff: f64, amount: f64) -> f64 {
+        let hz = if amount < 0.0 {
+            cutoff + amount * cutoff
+        } else {
+            cutoff + amount * (FADE_RANGE_TOP_HZ - cutoff)
+        };
+        hz.clamp(FADE_RANGE_BOTTOM_HZ, FADE_RANGE_TOP_HZ)
+    }
+
+    #[test]
+    fn zero_semitones_is_bit_identical_to_the_old_zero_amount() {
+        let mut cutoff = 20.0;
+        while cutoff <= 20_000.0 {
+            assert_eq!(
+                fade_target_hz(cutoff, 0.0).to_bits(),
+                old_fade_target_hz(cutoff, 0.0).to_bits()
+            );
+            cutoff *= 1.01;
+        }
     }
 }

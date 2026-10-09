@@ -25,8 +25,8 @@ fn busy_patch() -> Vec<Ev> {
         Ev::Param(PARAM_FILTER_CUTOFF, 1200.0),
         Ev::Param(PARAM_FILTER_RESONANCE, 60.0),
         Ev::Param(PARAM_FILTER_KEYTRACK, 50.0),
-        Ev::Param(PARAM_FILTER_FADE_IN_AMOUNT, 0.8),
-        Ev::Param(PARAM_FILTER_FADE_OUT_AMOUNT, -0.6),
+        Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, 7.0),
+        Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, -12.0),
         Ev::Param(PARAM_LFO_PITCH_DEPTH, 40.0),
         Ev::Param(PARAM_LFO_FILTER_DEPTH, 30.0),
         Ev::Param(PARAM_LFO_AMP_DEPTH, 50.0),
@@ -261,4 +261,27 @@ fn reset_returns_to_the_start_up_state() {
     }
     used.plugin().reset();
     assert_eq!(play(&used), fresh);
+}
+
+/// With the fades at 0 semitones a note renders exactly as with fade
+/// times of 0 (no sweep either way).
+#[test]
+fn zero_fade_semitones_render_like_no_fade_at_all() {
+    let run = |fade_ms: f64| {
+        let mut blocks: Vec<EventList> = Vec::new();
+        blocks.push(EventList::new(&[
+            Ev::Param(PARAM_FILTER_TYPE, 1.0),
+            Ev::Param(PARAM_FILTER_CUTOFF, 1500.0),
+            Ev::Param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
+            Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
+            Ev::On(60, 0.8),
+        ]));
+        blocks.extend((0..20).map(|_| EventList::new(&[])));
+        blocks.push(EventList::new(&[Ev::Off(60)]));
+        blocks.extend((0..20).map(|_| EventList::new(&[])));
+        render(&blocks)
+    };
+    let (a, b) = (run(0.0), run(700.0));
+    assert!(a.iter().any(|v| v.abs() > 0.01));
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
 }
