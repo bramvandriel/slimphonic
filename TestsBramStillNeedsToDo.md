@@ -1007,3 +1007,20 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Not built: live MIDI / computer keyboard aimed at a selected Group
   (still only Instrument tracks); the song length still counts a Group's
   hidden clips.
+
+## Visual tweaks V7: wrapper bar polish (2026-10-09)
+
+- [ ] Triadic Synth wrapper: 2 px more above the tabs; no line under the tab
+  row (only the strip's baseline); the selected tab's border unbroken, in
+  front of its neighbour; its label in the plugin's accent colour.
+- [ ] No vertical separator between the tabs and the sidechain / preset /
+  undo groups (a 10 pt gap instead); undo and redo show ↩ ↪ arrows.
+- [ ] Browser tab strip: the selected tab label is in the DAW accent now.
+
+## Web catalogue: install failure fixed (2026-10-09)
+
+- [ ] Cause: the app re-executed itself for the plugin probe via its own
+  path, which read "(deleted)" once a rebuild had replaced the binary under
+  the running app (this is what "could not run the tool: No such file"
+  meant). It now re-executes /proc/self/exe. Pull, restart, double-click
+  Dexed: "⬇ … %", then "✔ 1.0.1", Dexed in the Instruments tab.
