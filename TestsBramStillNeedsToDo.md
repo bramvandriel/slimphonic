@@ -961,3 +961,14 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   like the Mixer; their automation rings don't touch; the name column
   moved only ~2 px right.
 - [ ] Group indentation bars still look right at depth 1 and 2.
+
+## Visual tweaks V3: Bus lane, Group colour, bars, triangle (2026-10-09)
+
+- [ ] Select a Bus: its colour shows across the row's full width, no dark
+  block on the right.
+- [ ] Ctrl+G makes a coloured Group (not grey); renaming it changes the
+  colour; the name button's swatch overrides it. A project saved with a
+  grey Group opens coloured.
+- [ ] Select a Group: its members' indentation bars are the same colour as
+  the Group's row background.
+- [ ] An empty Group has no triangle; add a track and it appears.
