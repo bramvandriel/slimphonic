@@ -71,6 +71,7 @@ mod track_selection;
 mod ui;
 mod vst3_host;
 mod waveform_overview;
+mod web_catalog;
 
 use crate::clip_placement::{PlacedClip, Placement};
 use std::path::PathBuf;
