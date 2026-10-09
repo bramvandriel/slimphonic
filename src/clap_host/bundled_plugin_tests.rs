@@ -1151,10 +1151,15 @@ mod wummsgeber_hosting_tests {
             .as_any_mut()
             .downcast_mut::<ClapEffect>()
             .expect("a hosted CLAP effect must downcast back to ClapEffect");
-        let (phase, cycle_samples) = clap_effect
-            .readouts()
-            .envelope_phase()
+        // Outside a chain nothing stamps it, so the host's pre-stamp copy
+        // is read through the plugin's extension.
+        let ext = clap_effect
+            .core
+            .envelope_phase_ext
             .expect("Slim Wummsgeber must implement com.slimphonic.envelope.phase");
+        let mut reading = ClapEnvelopePhase::default();
+        assert!(unsafe { ((*ext).get)(clap_effect.core.plugin_ptr, &mut reading) });
+        let (phase, cycle_samples) = (reading.phase, reading.cycle_samples);
         assert!(
             (cycle_samples - 24_000.0).abs() < 1.0,
             "cycle length {cycle_samples}"
@@ -1164,6 +1169,62 @@ mod wummsgeber_hosting_tests {
             (phase - block_beats).abs() < 1e-3,
             "phase {phase}, expected ~{block_beats}"
         );
+    }
+
+    /// Through an effect chain with a spectrum tap, each block's phase is
+    /// published with the tap's frame count after that block, so the
+    /// panel can place every tapped frame on the cycle.
+    #[test]
+    fn the_phase_is_stamped_with_the_taps_frame_count() {
+        use crate::effects::{EffectChain, EffectSlot, EffectSource, SpectrumTap};
+        let (effect, controls) = hosted();
+        let tap = SpectrumTap::with_sidechain();
+        let slot = EffectSlot::new(
+            "Wummsgeber".to_string(),
+            EffectSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            controls,
+            effect,
+            Some(tap.clone()),
+        );
+        let chain = EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        let mut scratch = Vec::new();
+        let mut buffer = vec![0.1f32; 512 * 2];
+        let mut no_sidechain = |_: u64, _: &mut Vec<f32>| false;
+        let mut last = 0;
+        for block in 1..=5u64 {
+            let transport = crate::instrument::TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: true,
+                song_pos_beats: block as f64 * 0.5,
+            };
+            chain.process(
+                &mut buffer,
+                2,
+                48_000,
+                &transport,
+                0,
+                &mut scratch,
+                &mut no_sidechain,
+            );
+            let reading = slot.readouts.envelope_phase().expect("published");
+            assert_eq!(reading.frames, block * 512, "block {block}");
+            assert_eq!(reading.frames, tap.frames_pushed());
+            assert!(reading.frames > last);
+            last = reading.frames;
+        }
+        // The panel's mapping: the newest frame sits at the reported phase.
+        let slice = tap.read_since(0, 100_000);
+        assert_eq!(slice.newest_stamp, reading_frames(&slot));
+    }
+
+    fn reading_frames(slot: &crate::effects::EffectSlot) -> u64 {
+        slot.readouts.envelope_phase().unwrap().frames
     }
 
     /// Audio trigger mode must follow the sidechain input, not song

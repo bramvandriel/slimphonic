@@ -12,7 +12,16 @@
 //! shared with the `EffectSlot`/`TrackHandle` that owns it.
 
 use crate::atomic_value::AtomicF32;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+/// `PluginReadouts::envelope_phase`: where the envelope was at the end of
+/// a block, and that block's stamp in the spectrum tap's frame count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnvelopeReading {
+    pub phase: f32,
+    pub cycle_samples: f32,
+    pub frames: u64,
+}
 
 #[derive(Default)]
 pub struct PluginReadouts {
@@ -20,13 +29,20 @@ pub struct PluginReadouts {
     sampler_playhead: AtomicF32Opt,
     /// `None` when the plugin has no meter extension (stored as NaN).
     gain_reduction_db: AtomicF32Opt,
-    /// A cyclic envelope's phase and cycle length in samples; `None`
-    /// without the envelope-phase extension (stored as NaN). Two separate
-    /// atomics, so a read can pair one block's phase with the next
-    /// block's length -- harmless, since the length only changes with
-    /// the rate or tempo.
+    /// A cyclic envelope's phase and cycle length in samples, as the
+    /// plugin last reported them; `None` without the envelope-phase
+    /// extension (stored as NaN). Audio thread only: the GUI reads the
+    /// published copy below, which adds the tap's frame stamp.
     envelope_phase: AtomicF32Opt,
     envelope_cycle_samples: AtomicF32Opt,
+    /// The published triple, behind a seqlock (`envelope_seq`: odd while
+    /// the audio thread writes) so the GUI never pairs one block's phase
+    /// with another's stamp.
+    envelope_seq: AtomicU32,
+    envelope_published_present: AtomicBool,
+    envelope_published_phase: AtomicF32,
+    envelope_published_cycle_samples: AtomicF32,
+    envelope_published_frames: AtomicU64,
     recorder_present: AtomicBool,
     recorder_state: AtomicU32,
     recorder_frames_captured: AtomicU64,
@@ -265,17 +281,59 @@ impl PluginReadouts {
         self.gain_reduction_db.set(v);
     }
 
-    /// `(phase 0..=1, cycle length in samples)`.
-    pub fn envelope_phase(&self) -> Option<(f32, f32)> {
-        Some((
-            self.envelope_phase.get()?,
-            self.envelope_cycle_samples.get()?,
-        ))
+    /// The envelope's phase as of the end of one block, paired with that
+    /// block's stamp (`publish_envelope_stamp`); never a mix of blocks.
+    pub fn envelope_phase(&self) -> Option<EnvelopeReading> {
+        loop {
+            let before = self.envelope_seq.load(Ordering::Acquire);
+            if before % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let present = self.envelope_published_present.load(Ordering::Relaxed);
+            let reading = EnvelopeReading {
+                phase: self.envelope_published_phase.get(),
+                cycle_samples: self.envelope_published_cycle_samples.get(),
+                frames: self.envelope_published_frames.load(Ordering::Relaxed),
+            };
+            fence(Ordering::Acquire);
+            if self.envelope_seq.load(Ordering::Relaxed) == before {
+                return present.then_some(reading);
+            }
+        }
     }
 
+    /// Audio thread, right after the plugin's `process`: its phase and
+    /// cycle length. Reaches the GUI with `publish_envelope_stamp`.
     pub fn set_envelope_phase(&self, v: Option<(f32, f32)>) {
         self.envelope_cycle_samples.set(v.map(|(_, len)| len));
         self.envelope_phase.set(v.map(|(phase, _)| phase));
+    }
+
+    /// Audio thread, once that block's frames are in the spectrum tap:
+    /// publishes the phase `set_envelope_phase` stored together with
+    /// `frames`, the tap's `frames_pushed` after the block, so a panel
+    /// can place every tap frame on the cycle exactly. Only the writer
+    /// thread of this instance may call it (one writer).
+    pub fn publish_envelope_stamp(&self, frames: u64) {
+        let reading = self
+            .envelope_phase
+            .get()
+            .zip(self.envelope_cycle_samples.get());
+        let seq = self.envelope_seq.load(Ordering::Relaxed);
+        self.envelope_seq
+            .store(seq.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.envelope_published_present
+            .store(reading.is_some(), Ordering::Relaxed);
+        if let Some((phase, cycle_samples)) = reading {
+            self.envelope_published_phase.set(phase);
+            self.envelope_published_cycle_samples.set(cycle_samples);
+            self.envelope_published_frames
+                .store(frames, Ordering::Relaxed);
+        }
+        self.envelope_seq
+            .store(seq.wrapping_add(2), Ordering::Release);
     }
 
     pub fn recorder(&self) -> Option<RecorderReadout> {

@@ -652,6 +652,16 @@ pub struct SpectrumRing {
     sidechain: Vec<f32>,
     write_pos: usize,
     filled: usize,
+    /// Frames drained so far, plus the frames the audio thread offered
+    /// but the transfer ring refused before them: the stamp of the newest
+    /// frame (`SpectrumTap::frames_pushed` counts the same way).
+    newest_stamp: u64,
+    /// How many of the newest frames follow one another with no refused
+    /// block in between; older ones sit across a gap and have no exact
+    /// stamp.
+    contiguous: usize,
+    /// Refused frames already folded into `newest_stamp`.
+    dropped_seen: u64,
 }
 
 impl SpectrumRing {
@@ -666,6 +676,9 @@ impl SpectrumRing {
             },
             write_pos: 0,
             filled: 0,
+            newest_stamp: 0,
+            contiguous: 0,
+            dropped_seen: 0,
         }
     }
 
@@ -678,6 +691,20 @@ impl SpectrumRing {
         }
         self.write_pos = (self.write_pos + 1) % SPECTRUM_RING_CAPACITY;
         self.filled = (self.filled + 1).min(SPECTRUM_RING_CAPACITY);
+        self.newest_stamp += 1;
+        self.contiguous = (self.contiguous + 1).min(SPECTRUM_RING_CAPACITY);
+    }
+
+    /// The audio thread refused `dropped` frames in total by now. They
+    /// sat somewhere among the frames drained since the last call, so
+    /// those no longer have an exact stamp: the contiguous run restarts
+    /// and the stamp counts the refused frames too.
+    fn note_dropped(&mut self, dropped: u64) {
+        if dropped != self.dropped_seen {
+            self.newest_stamp += dropped - self.dropped_seen;
+            self.dropped_seen = dropped;
+            self.contiguous = 0;
+        }
     }
 
     /// Copies the latest `n` frames, oldest first, into whichever outputs
@@ -751,8 +778,25 @@ pub struct SpectrumTap {
     frames_scratch: Mutex<Vec<f32>>,
     /// Whether the latest block was handed a sidechain signal.
     sidechain_connected: AtomicBool,
+    /// Frames `push_post` was handed, whether or not the transfer ring
+    /// had room: the audio thread's own running count, which a panel
+    /// pairs with a plugin readout taken in the same block.
+    frames_pushed: AtomicU64,
+    /// Of those, the frames the full transfer ring refused.
+    frames_dropped: AtomicU64,
     /// GUI only: the history the panels read.
     history: Mutex<SpectrumRing>,
+}
+
+/// The newest audio of a tap with the stamp of its last frame: frame `j`
+/// of `len` has stamp `newest_stamp - (len - 1 - j)`, the tap's
+/// `frames_pushed` once that frame was handed over.
+#[derive(Default, Debug)]
+pub struct SpectrumSlice {
+    pub pre: Vec<f32>,
+    pub post: Vec<f32>,
+    pub sidechain: Vec<f32>,
+    pub newest_stamp: u64,
 }
 
 impl SpectrumTap {
@@ -771,6 +815,8 @@ impl SpectrumTap {
             transfer: rt_handoff::SpscRing::new(SPECTRUM_TRANSFER_PAIRS * lanes + 1),
             frames_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES * lanes]),
             sidechain_connected: AtomicBool::new(false),
+            frames_pushed: AtomicU64::new(0),
+            frames_dropped: AtomicU64::new(0),
             history: Mutex::new(SpectrumRing::new(lanes == 3)),
         })
     }
@@ -832,7 +878,21 @@ impl SpectrumTap {
         let Ok(scratch) = self.frames_scratch.try_lock_ignore_poison() else {
             return;
         };
-        self.transfer.push(&scratch[..frames * self.lanes]);
+        let offered = frames * self.lanes;
+        let took = self.transfer.push(&scratch[..offered]);
+        if took < offered {
+            self.frames_dropped
+                .fetch_add(((offered - took) / self.lanes) as u64, Ordering::Release);
+        }
+        self.frames_pushed
+            .fetch_add(frames as u64, Ordering::Release);
+    }
+
+    /// Audio thread, right after `push_post`: the frames handed over so
+    /// far, refused ones included, so it counts the plugin's own frames
+    /// when every block goes through `push_post`.
+    pub fn frames_pushed(&self) -> u64 {
+        self.frames_pushed.load(Ordering::Acquire)
     }
 
     /// GUI: whether the slot was handed a sidechain signal in the latest
@@ -848,14 +908,48 @@ impl SpectrumTap {
         let mut chunk = [0.0f32; 1026];
         let whole = chunk.len() / self.lanes * self.lanes;
         loop {
-            let n = self.transfer.pop(&mut chunk[..whole]);
-            for frame in chunk[..n].chunks_exact(self.lanes) {
-                history.push_frame(frame);
+            let dropped = self.frames_dropped.load(Ordering::Acquire);
+            loop {
+                let n = self.transfer.pop(&mut chunk[..whole]);
+                for frame in chunk[..n].chunks_exact(self.lanes) {
+                    history.push_frame(frame);
+                }
+                if n < whole {
+                    break;
+                }
             }
-            if n < whole {
+            // A block refused during the pass leaves its place among the
+            // drained frames unknown: go again until none was.
+            let after = self.frames_dropped.load(Ordering::Acquire);
+            history.note_dropped(after);
+            if after == dropped {
                 break;
             }
         }
+    }
+
+    /// GUI: the frames after stamp `since` (at most `max`, and only those
+    /// that follow one another exactly), oldest first, with the stamp of
+    /// the newest. Fewer come back when the ring no longer holds them.
+    pub fn read_since(&self, since: u64, max: usize) -> SpectrumSlice {
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        let newest = history.newest_stamp;
+        let wanted = (newest.saturating_sub(since) as usize)
+            .min(max)
+            .min(history.contiguous);
+        let mut slice = SpectrumSlice {
+            pre: vec![0.0; wanted],
+            post: vec![0.0; wanted],
+            sidechain: vec![0.0; wanted],
+            newest_stamp: newest,
+        };
+        history.copy_latest(
+            Some(&mut slice.pre),
+            Some(&mut slice.post),
+            Some(&mut slice.sidechain),
+        );
+        slice
     }
 
     /// GUI: the latest pairs, oldest first, both channels over one and
@@ -868,6 +962,7 @@ impl SpectrumTap {
 
     /// GUI: `copy_latest` plus the sidechain over the same span (zeros on
     /// a tap without a sidechain lane).
+    #[cfg(test)]
     pub fn copy_latest_with_sidechain(
         &self,
         pre_out: &mut [f32],
@@ -912,6 +1007,53 @@ mod spectrum_tap_tests {
         let mut post_only = [0.0f32; 4];
         assert_eq!(tap.copy_latest_post(&mut post_only), 4);
         assert_eq!(post_only, [1020.0, 1021.0, 1022.0, 1023.0]);
+    }
+
+    /// `read_since` stamps the newest frame with the audio side's own
+    /// `frames_pushed`, and returns only the frames after `since`.
+    #[test]
+    fn frames_carry_the_audio_threads_stamp() {
+        let tap = SpectrumTap::with_sidechain();
+        let block: Vec<f32> = (0..64).map(|i| i as f32).collect();
+        tap.capture_pre(&block, 1);
+        tap.push_post(&block, 1);
+        assert_eq!(tap.frames_pushed(), 64);
+        tap.capture_pre(&block, 1);
+        tap.push_post(&block, 1);
+        assert_eq!(tap.frames_pushed(), 128);
+        let all = tap.read_since(0, 1000);
+        assert_eq!((all.pre.len(), all.newest_stamp), (128, 128));
+        let newest = tap.read_since(100, 1000);
+        assert_eq!((newest.post.len(), newest.newest_stamp), (28, 128));
+        assert_eq!(newest.post[0], 36.0, "frame 101 is block 2's 37th");
+        assert!(tap.read_since(128, 1000).pre.is_empty());
+    }
+
+    /// Blocks the full transfer ring refuses still count in the stamp, so
+    /// the frames after the gap keep their true stamps, and the frames
+    /// before it are not offered as one run with them.
+    #[test]
+    fn a_refused_block_shows_as_a_gap_in_the_stamps() {
+        let tap = SpectrumTap::new();
+        let block = vec![1.0f32; 512];
+        let blocks = SPECTRUM_TRANSFER_PAIRS / 512 + 3;
+        for _ in 0..blocks {
+            tap.capture_pre(&block, 1);
+            tap.push_post(&block, 1);
+        }
+        assert_eq!(tap.frames_pushed(), (blocks * 512) as u64);
+        let slice = tap.read_since(0, 100_000);
+        assert_eq!(slice.newest_stamp, (blocks * 512) as u64);
+        assert!(
+            slice.pre.is_empty(),
+            "the run across the gap is not offered"
+        );
+        let after = vec![2.0f32; 100];
+        tap.capture_pre(&after, 1);
+        tap.push_post(&after, 1);
+        let slice = tap.read_since(0, 100_000);
+        assert_eq!(slice.newest_stamp, (blocks * 512 + 100) as u64);
+        assert_eq!(slice.post, after);
     }
 }
 
@@ -1069,7 +1211,9 @@ impl EffectChain {
                 if let Some(tap) = &slot.spectrum_tap {
                     tap.capture_pre(buffer, channels);
                 }
+                let mut processed = false;
                 if let Ok(mut processor) = slot.processor.try_lock_audio() {
+                    processed = true;
                     processor.set_transport(transport, playhead_samples);
                     let has_sidechain = slot
                         .sidechain_source()
@@ -1093,6 +1237,11 @@ impl EffectChain {
                 }
                 if let Some(tap) = &slot.spectrum_tap {
                     tap.push_post(buffer, channels);
+                    // The phase the plugin just reported belongs to this
+                    // block's last frame, which is the tap's newest.
+                    if processed {
+                        slot.readouts.publish_envelope_stamp(tap.frames_pushed());
+                    }
                 }
             }
         } else {

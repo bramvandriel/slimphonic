@@ -10,6 +10,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::effects::find_control as find;
+use crate::plugin_readouts::EnvelopeReading;
 use wummsgeber_core::{ShapePreset, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS, PRESETS};
 
 use super::automation_ui::{
@@ -304,9 +305,10 @@ fn apply_preset(shape: &ShapeControls, preset: &ShapePreset) {
 /// One Rate period of the level curve over that cycle's audio: the
 /// output light grey in front of a dark grey backdrop, which is the
 /// sidechain signal when Audio mode detects off one and the input
-/// otherwise. The audio is drawn statically from the left edge as the
-/// cycle plays and starts over at the next cycle -- a new beat in Sync
-/// mode, a new detected transient in Audio mode. The curve on top is the
+/// otherwise. The audio is drawn like a scope: left to right as the
+/// cycle plays, each column overwritten when the next cycle (a new beat
+/// in Sync mode, a new detected transient in Audio mode) reaches it. The
+/// curve on top is the
 /// shape editor (`draw_shape_editor`).
 fn draw_cycle_view(
     ui: &mut egui::Ui,
@@ -322,36 +324,29 @@ fn draw_cycle_view(
         .rect_filled(rect, 2.0, visuals.extreme_bg_color);
     let plot = rect.shrink(PLOT_INSET);
 
-    if let (Some(tap), Some((phase, cycle_samples))) =
-        (&slot.spectrum_tap, slot.readouts.envelope_phase())
-    {
+    if let (Some(tap), Some(reading)) = (&slot.spectrum_tap, slot.readouts.envelope_phase()) {
+        let phase = reading.phase;
         let id = egui::Id::new((salt, "cycle_waveform"));
         let mut wave: CycleWaveform = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
         let buckets = (plot.width().round() as usize).max(1);
-        wave.advance(buckets, phase, cycle_samples, |pre, post, sidechain| {
-            tap.copy_latest_with_sidechain(pre, post, sidechain)
-        });
-        let filled = wave.filled_buckets();
-        let filled_rect = egui::Rect::from_min_size(
-            plot.min,
-            egui::vec2(plot.width() * filled as f32 / buckets as f32, plot.height()),
-        );
+        let slice = tap.read_since(wave.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
+        wave.advance(buckets, &slice, reading);
         let audio_mode = find(c, "Trigger Mode").is_some_and(|m| m.value.get() >= 0.5);
         let backdrop = if audio_mode && tap.sidechain_connected() {
-            &wave.sidechain[..filled]
+            &wave.sidechain[..]
         } else {
-            &wave.pre[..filled]
+            &wave.pre[..]
         };
         waveform_peaks_ui(
             ui,
-            filled_rect,
+            plot,
             backdrop,
             name_color::lighten_toward_white(visuals.panel_fill, BACKDROP_LIGHTEN),
         );
         waveform_peaks_ui(
             ui,
-            filled_rect,
-            &wave.post[..filled],
+            plot,
+            &wave.post[..],
             visuals.widgets.noninteractive.fg_stroke.color,
         );
         ui.memory_mut(|m| m.data.insert_temp(id, wave));
@@ -426,91 +421,87 @@ fn draw_shape_editor(ui: &mut egui::Ui, rect: egui::Rect, shape: &ShapeControls,
 }
 
 /// One cycle's min/max waveform per pixel column, for input (`pre`),
-/// output (`post`) and the sidechain, filled left to right as the
-/// envelope's phase moves and cleared when it wraps. Kept in
-/// `ui.memory()` between frames.
+/// output (`post`) and the sidechain, drawn like an oscilloscope: every
+/// tap frame lands on the column its place in the cycle names, and a
+/// column is overwritten only when the next cycle's audio reaches it, so
+/// the previous cycle's tail stays up until then. Kept in `ui.memory()`
+/// between frames.
 #[derive(Clone, Default)]
 struct CycleWaveform {
     pre: Vec<(f32, f32)>,
     post: Vec<(f32, f32)>,
     sidechain: Vec<(f32, f32)>,
-    /// The phase the columns are filled up to.
-    filled_to: f32,
-    /// Last frame's phase; `None` before the first frame.
-    last_phase: Option<f32>,
+    /// The tap stamp of the last frame each column took, to tell a
+    /// column's own cycle from the next one's.
+    stamps: Vec<Option<u64>>,
+    /// Every tap frame up to this stamp has been placed.
+    last_stamp: u64,
 }
 
 impl CycleWaveform {
-    /// Fills the columns between last frame's phase and `phase` from the
-    /// newest audio: `read_latest` copies the most recent samples, oldest
-    /// first, into the input, output and sidechain buffers and returns
-    /// how many it wrote.
+    /// The stamp to read the tap's new frames after.
+    fn last_stamp(&self) -> u64 {
+        self.last_stamp
+    }
+
+    /// Places `slice`'s frames on the cycle. The reading gives the phase
+    /// at the end of the block whose last frame has stamp
+    /// `reading.frames`, so frame `s` sits at `phase - (frames - s + 0.5)
+    /// / cycle_samples` (mod 1): exact whichever of the two the GUI read
+    /// first, and a batch spanning a wrap splits across the two cycles.
+    /// Frames newer than the reading wait for the next one. A held phase
+    /// (1.0, Audio mode between hits) places nothing.
     fn advance(
         &mut self,
         buckets: usize,
-        phase: f32,
-        cycle_samples: f32,
-        read_latest: impl FnOnce(&mut [f32], &mut [f32], &mut [f32]) -> usize,
+        slice: &effects::SpectrumSlice,
+        reading: EnvelopeReading,
     ) {
         if self.pre.len() != buckets {
             *self = Self {
                 pre: vec![(0.0, 0.0); buckets],
                 post: vec![(0.0, 0.0); buckets],
                 sidechain: vec![(0.0, 0.0); buckets],
-                filled_to: 0.0,
-                last_phase: self.last_phase,
+                stamps: vec![None; buckets],
+                last_stamp: self.last_stamp,
             };
         }
-        let phase = phase.clamp(0.0, 1.0);
-        let from = match self.last_phase {
-            // The first frame draws what the tap still holds of this cycle.
-            None => 0.0,
-            Some(last) if phase + 1e-4 < last => {
-                self.pre.fill((0.0, 0.0));
-                self.post.fill((0.0, 0.0));
-                self.sidechain.fill((0.0, 0.0));
-                self.filled_to = 0.0;
-                0.0
+        if reading.cycle_samples < 1.0 {
+            return;
+        }
+        let placeable = slice.newest_stamp.min(reading.frames);
+        let held = reading.phase >= 1.0;
+        let count = slice.pre.len();
+        let first = slice.newest_stamp + 1 - count as u64;
+        for j in 0..count {
+            let stamp = first + j as u64;
+            if stamp <= self.last_stamp || stamp > placeable || held {
+                continue;
             }
-            Some(last) => last,
-        };
-        self.last_phase = Some(phase);
-        if phase <= from || cycle_samples < 1.0 {
-            return;
-        }
-        let wanted = ((phase - from) * cycle_samples).round() as usize;
-        let wanted = wanted.min(effects::SPECTRUM_RING_CAPACITY);
-        if wanted == 0 {
-            return;
-        }
-        let mut pre = vec![0.0f32; wanted];
-        let mut post = vec![0.0f32; wanted];
-        let mut sidechain = vec![0.0f32; wanted];
-        let got = read_latest(&mut pre, &mut post, &mut sidechain).min(wanted);
-        if got == 0 {
-            return;
-        }
-        // The newest `got` samples end at `phase`.
-        let start = (phase - got as f32 / cycle_samples).max(from);
-        for j in 0..got {
-            let p = start + (j as f32 + 0.5) / got as f32 * (phase - start);
-            let b = ((p * buckets as f32) as usize).min(buckets - 1);
+            let behind = (reading.frames - stamp) as f32 + 0.5;
+            let phase = (reading.phase - behind / reading.cycle_samples).rem_euclid(1.0);
+            let b = ((phase * buckets as f32) as usize).min(buckets - 1);
+            // A column last written about a cycle ago belongs to the
+            // previous cycle: start it afresh.
+            let same_cycle = self.stamps[b]
+                .is_some_and(|last| (stamp - last) as f32 <= reading.cycle_samples * 0.5);
+            if !same_cycle {
+                self.pre[b] = (0.0, 0.0);
+                self.post[b] = (0.0, 0.0);
+                self.sidechain[b] = (0.0, 0.0);
+            }
+            self.stamps[b] = Some(stamp);
             for (columns, sample) in [
-                (&mut self.pre, pre[j]),
-                (&mut self.post, post[j]),
-                (&mut self.sidechain, sidechain[j]),
+                (&mut self.pre, slice.pre[j]),
+                (&mut self.post, slice.post[j]),
+                (&mut self.sidechain, slice.sidechain[j]),
             ] {
                 let (lo, hi) = &mut columns[b];
                 *lo = lo.min(sample);
                 *hi = hi.max(sample);
             }
         }
-        self.filled_to = phase;
-    }
-
-    /// How many columns, from the left, hold this cycle's audio so far.
-    fn filled_buckets(&self) -> usize {
-        ((self.filled_to * self.pre.len() as f32).ceil() as usize).min(self.pre.len())
+        self.last_stamp = self.last_stamp.max(placeable);
     }
 }
 
@@ -691,61 +682,126 @@ fn probe_controls() -> Vec<effects::EffectControl> {
 mod cycle_waveform_tests {
     use super::*;
 
-    /// Feeds `advance` a constant input of 0.5, output of 0.25 and
-    /// sidechain of 0.75.
-    fn step(wave: &mut CycleWaveform, phase: f32) {
-        wave.advance(100, phase, 1000.0, |pre, post, sidechain| {
-            pre.fill(0.5);
-            post.fill(0.25);
-            sidechain.fill(0.75);
-            pre.len()
-        });
-    }
+    const BUCKETS: usize = 100;
+    const CYCLE: f32 = 1000.0;
+    const BLOCK: u64 = 100;
 
-    /// The sidechain fills the exact same columns as the input and
-    /// output, from the same samples' time.
-    #[test]
-    fn the_sidechain_fills_the_same_columns() {
-        let mut wave = CycleWaveform::default();
-        step(&mut wave, 0.0);
-        step(&mut wave, 0.25);
-        for b in 0..100 {
-            let expected = if b < 25 { (0.0, 0.75) } else { (0.0, 0.0) };
-            assert_eq!(wave.sidechain[b], expected, "column {b}");
-            assert_eq!(wave.sidechain[b] == (0.0, 0.0), wave.pre[b] == (0.0, 0.0));
+    /// The block ending at stamp `end`, its samples all `value` (post), a
+    /// quarter of it in pre and three quarters in the sidechain.
+    fn block(end: u64, value: f32) -> effects::SpectrumSlice {
+        effects::SpectrumSlice {
+            pre: vec![value * 0.5; BLOCK as usize],
+            post: vec![value; BLOCK as usize],
+            sidechain: vec![value * 1.5; BLOCK as usize],
+            newest_stamp: end,
         }
-        step(&mut wave, 0.1);
-        assert_eq!(wave.sidechain[50], (0.0, 0.0), "a wrap clears it too");
     }
 
-    #[test]
-    fn fills_columns_left_to_right_as_the_phase_advances() {
-        let mut wave = CycleWaveform::default();
-        step(&mut wave, 0.0);
-        step(&mut wave, 0.25);
-        assert_eq!(wave.filled_buckets(), 25);
-        assert_eq!(wave.pre[10], (0.0, 0.5));
-        assert_eq!(wave.post[24], (0.0, 0.25));
-        assert_eq!(wave.pre[30], (0.0, 0.0), "not reached yet");
-        step(&mut wave, 0.5);
-        assert_eq!(wave.filled_buckets(), 50);
+    fn reading(phase: f32, frames: u64) -> EnvelopeReading {
+        EnvelopeReading {
+            phase,
+            cycle_samples: CYCLE,
+            frames,
+        }
     }
 
-    /// A new cycle (a beat, or a detected hit) starts drawing from the
-    /// left again, leaving nothing of the previous cycle behind.
+    fn filled(wave: &CycleWaveform) -> Vec<usize> {
+        (0..BUCKETS)
+            .filter(|&b| wave.post[b] != (0.0, 0.0))
+            .collect()
+    }
+
+    /// The sidechain and input fill exactly the columns the output does.
     #[test]
-    fn a_wrapped_phase_clears_and_restarts_from_the_left() {
+    fn all_three_signals_fill_the_same_columns() {
         let mut wave = CycleWaveform::default();
-        step(&mut wave, 0.0);
-        step(&mut wave, 0.9);
-        step(&mut wave, 0.1);
-        assert_eq!(wave.filled_buckets(), 10);
-        assert_eq!(
-            wave.pre[50],
-            (0.0, 0.0),
-            "the previous cycle's audio is gone"
-        );
-        assert_eq!(wave.pre[5], (0.0, 0.5));
+        wave.advance(BUCKETS, &block(BLOCK, 1.0), reading(0.1, BLOCK));
+        assert_eq!(filled(&wave), (0..10).collect::<Vec<_>>());
+        for b in 0..BUCKETS {
+            assert_eq!(wave.post[b] == (0.0, 0.0), wave.sidechain[b] == (0.0, 0.0));
+            assert_eq!(wave.post[b] == (0.0, 0.0), wave.pre[b] == (0.0, 0.0));
+        }
+        assert_eq!(wave.sidechain[5], (0.0, 1.5));
+    }
+
+    /// Blocks straddling a wrap, the phase read before the newest block
+    /// arrived: the old cycle's tail lands in its last columns, the head
+    /// of the new cycle in the first, nothing in between.
+    #[test]
+    fn a_wrap_splits_the_block_between_the_old_and_the_new_cycle() {
+        let mut wave = CycleWaveform::default();
+        // Frames 1..=900 fill phase 0.0..0.9; the block ending at 1000
+        // ends the cycle exactly at 1.0 -> phase 0.0.
+        for end in (BLOCK..=900).step_by(BLOCK as usize) {
+            wave.advance(BUCKETS, &block(end, 1.0), reading(end as f32 / CYCLE, end));
+        }
+        assert_eq!(filled(&wave), (0..90).collect::<Vec<_>>());
+        // The block ending at 1050 straddles the wrap (50 old, 50 new);
+        // its reading is the one for 1050 (phase 0.05) though the slice
+        // handed in is read after the block ending at 1150 arrived.
+        let mut slice = effects::SpectrumSlice {
+            pre: vec![1.0; 250],
+            post: vec![2.0; 250],
+            sidechain: vec![3.0; 250],
+            newest_stamp: 1150,
+        };
+        slice.post[..100].fill(1.0); // frames 901..=1000: the old tail
+        wave.advance(BUCKETS, &slice, reading(0.05, 1050));
+        // Frames 901..=1000 -> columns 90..=99; 1001..=1050 -> 0..=4.
+        assert_eq!(wave.post[95], (0.0, 1.0), "the old cycle's last columns");
+        assert_eq!(wave.post[99], (0.0, 1.0));
+        assert_eq!(wave.post[0], (0.0, 2.0), "the new cycle's first columns");
+        assert_eq!(wave.post[4], (0.0, 2.0));
+        assert_eq!(wave.post[5], (0.0, 1.0), "not reached: the old cycle stays");
+        assert_eq!(wave.last_stamp(), 1050, "newer frames wait for a reading");
+        // Their reading arrives: they fill on from column 5.
+        wave.advance(BUCKETS, &block(1150, 2.0), reading(0.15, 1150));
+        assert_eq!(wave.post[5], (0.0, 2.0));
+        assert_eq!(wave.post[14], (0.0, 2.0));
+        assert_eq!(wave.post[15], (0.0, 1.0));
+        assert_eq!(wave.last_stamp(), 1150);
+    }
+
+    /// A GUI frame three blocks late places every column once.
+    #[test]
+    fn a_late_gui_frame_paints_every_column_once() {
+        let mut wave = CycleWaveform::default();
+        let slice = effects::SpectrumSlice {
+            pre: vec![0.5; 300],
+            post: vec![1.0; 300],
+            sidechain: vec![0.0; 300],
+            newest_stamp: 300,
+        };
+        wave.advance(BUCKETS, &slice, reading(0.3, 300));
+        assert_eq!(filled(&wave), (0..30).collect::<Vec<_>>());
+        // Three more blocks, one call.
+        let slice = effects::SpectrumSlice {
+            pre: vec![0.5; 300],
+            post: vec![1.0; 300],
+            sidechain: vec![0.0; 300],
+            newest_stamp: 600,
+        };
+        wave.advance(BUCKETS, &slice, reading(0.6, 600));
+        assert_eq!(filled(&wave), (0..60).collect::<Vec<_>>());
+        assert_eq!(wave.last_stamp(), 600);
+    }
+
+    /// The previous cycle stays on screen until the new cycle's audio
+    /// overwrites its columns, then the new samples replace it.
+    #[test]
+    fn the_next_cycle_overwrites_left_to_right() {
+        let mut wave = CycleWaveform::default();
+        let first = effects::SpectrumSlice {
+            pre: vec![0.0; 1000],
+            post: vec![1.0; 1000],
+            sidechain: vec![0.0; 1000],
+            newest_stamp: 1000,
+        };
+        wave.advance(BUCKETS, &first, reading(0.0, 1000));
+        assert_eq!(filled(&wave).len(), 100);
+        wave.advance(BUCKETS, &block(1100, 0.5), reading(0.1, 1100));
+        assert_eq!(wave.post[3], (0.0, 0.5), "overwritten, not merged");
+        assert_eq!(wave.post[50], (0.0, 1.0), "the old tail still shows");
     }
 
     /// Audio mode holds the phase at 1.0 until the next hit: the finished
@@ -753,12 +809,11 @@ mod cycle_waveform_tests {
     #[test]
     fn a_held_phase_keeps_the_finished_cycle() {
         let mut wave = CycleWaveform::default();
-        step(&mut wave, 0.0);
-        step(&mut wave, 1.0);
-        let before = wave.pre.clone();
-        step(&mut wave, 1.0);
-        assert_eq!(wave.filled_buckets(), 100);
-        assert_eq!(wave.pre, before);
+        wave.advance(BUCKETS, &block(BLOCK, 1.0), reading(0.1, BLOCK));
+        let before = wave.post.clone();
+        wave.advance(BUCKETS, &block(2 * BLOCK, 1.0), reading(1.0, 2 * BLOCK));
+        assert_eq!(wave.post, before);
+        assert_eq!(wave.last_stamp(), 2 * BLOCK);
     }
 
     #[test]
