@@ -10,7 +10,7 @@ use crate::{
     audio_input, automation, effects, midi_clip, midi_file, name_color, parameters, project,
     ArmState, AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance,
     RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
-    DEFAULT_VOLUME,
+    DEFAULT_PAN, DEFAULT_VOLUME, VOLUME_MAX,
 };
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
@@ -469,7 +469,9 @@ impl SlimphonicApp {
                             .as_deref()
                             .map(|p| (p, &mut sample_warnings)),
                         saved_state.as_deref(),
-                        !TrackKind::from_project_str(&td.kind).supports_sample_clips(),
+                        !TrackKind::from_project_str(&td.kind)
+                            .unwrap_or(TrackKind::Instrument)
+                            .supports_sample_clips(),
                     );
                     if let Some(path) = &sample_path_abs {
                         let prefix = format!("track {}: {}", idx + 1, path.display());
@@ -501,13 +503,44 @@ impl SlimphonicApp {
                 continue;
             };
             track.color_override = color_from_data(td.color, &track.name, &mut warnings);
-            track.track.set_input_gain(td.input_volume);
-            track.track.set_input_pan(td.input_pan);
-            track.track.set_output_gain(td.output_volume);
-            track.track.set_pan(td.pan);
+            let at = idx + 1;
+            track.track.set_input_gain(level_from_data(
+                td.input_volume,
+                DEFAULT_VOLUME,
+                VOLUME_MAX,
+                (at, "input gain"),
+                &mut warnings,
+            ));
+            track.track.set_input_pan(level_from_data(
+                td.input_pan,
+                DEFAULT_PAN,
+                100.0,
+                (at, "input pan"),
+                &mut warnings,
+            ));
+            track.track.set_output_gain(level_from_data(
+                td.output_volume,
+                DEFAULT_VOLUME,
+                VOLUME_MAX,
+                (at, "volume"),
+                &mut warnings,
+            ));
+            track.track.set_pan(level_from_data(
+                td.pan,
+                DEFAULT_PAN,
+                100.0,
+                (at, "pan"),
+                &mut warnings,
+            ));
             track.muted = td.muted;
             track.solo = td.solo;
-            track.kind = TrackKind::from_project_str(&td.kind);
+            track.kind = TrackKind::from_project_str(&td.kind).unwrap_or_else(|| {
+                warnings.push(format!(
+                    "track {at}: unknown kind \"{}\", treated as an instrument",
+                    td.kind
+                ));
+                TrackKind::Instrument
+            });
             // Checked once the hierarchy is settled (`repair_heights`).
             track.height = height_from_data(td.height);
             track.folded = td.folded;
@@ -604,7 +637,13 @@ impl SlimphonicApp {
                     };
                     Some(RouteEdge {
                         target,
-                        gain: edge.gain,
+                        gain: level_from_data(
+                            edge.gain,
+                            DEFAULT_VOLUME,
+                            VOLUME_MAX,
+                            (owner_idx + 1, "route gain"),
+                            &mut warnings,
+                        ),
                     })
                 })
                 .collect();
@@ -718,6 +757,12 @@ impl SlimphonicApp {
             if parent == Some(None) {
                 warnings.push(format!(
                     "track {}: its parent track doesn't exist; moved to the top level",
+                    idx + 1
+                ));
+            }
+            if linked == Some(None) {
+                warnings.push(format!(
+                    "track {}: the track it was linked to doesn't exist; now a free automation track",
                     idx + 1
                 ));
             }
@@ -1354,6 +1399,29 @@ fn height_to_data(height: crate::track_layout::TrackHeight) -> project::TrackHei
         },
         expanded_multiple: height.expanded_multiple,
     }
+}
+
+/// A saved level (a gain or a pan) made usable: a hand-edited `1e999`
+/// parses to infinity and would reach the audio thread as NaN, and a
+/// value past the control's range is cut to it. Either is reported.
+fn level_from_data(
+    value: f32,
+    default: f32,
+    max: f32,
+    (track, what): (usize, &str),
+    warnings: &mut LoadWarnings,
+) -> f32 {
+    let fixed = if value.is_finite() {
+        value.clamp(0.0, max)
+    } else {
+        default
+    };
+    if fixed != value {
+        warnings.push(format!(
+            "track {track}: {what} {value} isn't usable, set to {fixed}"
+        ));
+    }
+    fixed
 }
 
 fn height_from_data(data: project::TrackHeightData) -> crate::track_layout::TrackHeight {
@@ -2050,6 +2118,102 @@ mod track_id_tests {
 
             std::fs::remove_dir_all(&dir).ok();
         });
+    }
+
+    #[test]
+    fn unusable_levels_in_a_hand_edited_project_are_reported_and_clamped() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("bad_levels");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            let mut file = project::read(&dir).expect("read back");
+            let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
+            file.tracks[drums].output_volume = 99_999.0;
+            file.tracks[drums].pan = -5.0;
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            let track = &by_name(&reloaded, "Drums").track;
+            assert_eq!(track.output_gain(), VOLUME_MAX);
+            assert_eq!(track.pan(), 0.0);
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("volume") && msg.contains("99999"), "{msg}");
+            assert!(msg.contains("pan"), "{msg}");
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// `1e999` in a hand-edited file reaches `level_from_data` as
+    /// infinity: it falls back to the default instead of the audio thread.
+    #[test]
+    fn a_non_finite_level_falls_back_to_the_default() {
+        let mut warnings = LoadWarnings::default();
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(
+                level_from_data(bad, 100.0, VOLUME_MAX, (1, "volume"), &mut warnings),
+                100.0
+            );
+        }
+        assert_eq!(
+            level_from_data(50.0, 100.0, VOLUME_MAX, (1, "volume"), &mut warnings),
+            50.0
+        );
+        let message = warnings.into_status_message("x").unwrap();
+        assert_eq!(message.matches("isn't usable").count(), 3, "{message}");
+    }
+
+    #[test]
+    fn an_unknown_track_kind_is_reported_and_loads_as_an_instrument() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("unknown_kind");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            let mut file = project::read(&dir).expect("read back");
+            let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
+            file.tracks[drums].kind = "Group".to_string();
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("unknown kind \"Group\""), "{msg}");
+            assert!(msg.contains("treated as an instrument"), "{msg}");
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_link_to_a_missing_track_is_reported() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_hierarchy();
+            let dir = temp_project_dir("missing_link");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+            let mut file = project::read(&dir).expect("read back");
+            let auto = file
+                .tracks
+                .iter()
+                .position(|t| t.name == "Drums volume")
+                .unwrap();
+            file.tracks[auto].linked_to = Some(424_242);
+            project::write(&dir, &file).expect("write back");
+
+            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            reloaded.open_project(dir.clone()).expect("opens anyway");
+            let msg = reloaded.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("it was linked to doesn't exist"), "{msg}");
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn the_largest_saved_track_id_does_not_overflow_the_allocator() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track_with_id("Huge".to_string(), u64::MAX);
+        assert_eq!(app.next_track_id, u64::MAX);
     }
 
     #[test]

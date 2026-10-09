@@ -115,6 +115,18 @@ impl SlimphonicApp {
     /// any edit that moves tracks into or out of a Group. No undo step of
     /// its own.
     pub(crate) fn sync_fold_heights(&mut self) {
+        // A Group left with no members has nothing to fold: unfold it, or
+        // the next track dropped in would vanish into it.
+        let emptied: Vec<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Group && t.folded)
+            .map(|t| t.id)
+            .filter(|&id| crate::track_layout::fold_member_count(&self.tracks, id) == 0)
+            .collect();
+        for track in self.tracks.iter_mut().filter(|t| emptied.contains(&t.id)) {
+            track.folded = false;
+        }
         for change in crate::track_layout::fold_changes(&self.tracks) {
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == change.id) {
                 track.height = change.height;
@@ -733,7 +745,7 @@ impl SlimphonicApp {
     /// allocator stays above it.
     pub(crate) fn add_track_with_id(&mut self, name: String, id: u64) -> usize {
         let idx = self.tracks.len();
-        self.next_track_id = self.next_track_id.max(id + 1);
+        self.next_track_id = self.next_track_id.max(id.saturating_add(1));
         let track = match &self.audio {
             Some(engine) => engine.add_track(id),
             None => audio::TrackHandle::new(id),
@@ -1023,18 +1035,9 @@ impl SlimphonicApp {
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
             ));
         }
-        // Automation bound to this track's parameters goes back to unbound;
-        // placements are kept.
-        for auto_track in self
-            .tracks
-            .iter_mut()
-            .filter(|t| t.kind == TrackKind::Automation)
-        {
-            auto_track.automation_targets.retain(|target| {
-                let parameters::ParameterId::PluginParam(owner, _) = target;
-                owner.track_id() != Some(track.id)
-            });
-        }
+        // Automation bound to this track's parameters goes back to unbound
+        // (and marks what was lost); placements are kept.
+        self.drop_targets_matching(|owner| owner.track_id() == Some(track.id));
         self.selection.retain(|id| id != removed_id);
         self.debug_check_hierarchy();
     }

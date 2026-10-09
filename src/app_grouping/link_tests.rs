@@ -386,3 +386,19 @@ fn undoing_a_plugin_removal_clears_the_lost_names_and_redo_restores_them() {
     );
     assert!(track(&app, free).automation_targets.is_empty());
 }
+
+#[test]
+fn deleting_a_track_leaves_the_names_of_the_targets_on_it() {
+    let mut app = fresh_app();
+    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
+    let on_bus = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
+    let free = free_automation(&mut app, vec![on_bus]);
+    app.automation_target_names = vec![(on_bus, "Verb — Delay — Time".to_string())];
+    app.delete_tracks(&[bus], false);
+    assert!(app.tracks.iter().all(|t| t.id != bus));
+    assert!(track(&app, free).automation_targets.is_empty());
+    assert_eq!(
+        track(&app, free).lost_targets,
+        vec!["Verb — Delay — Time".to_string()]
+    );
+}

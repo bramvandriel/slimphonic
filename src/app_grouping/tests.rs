@@ -913,3 +913,25 @@ fn ctrl_0_resets_every_height_and_unfolds_as_one_undo_step() {
         Some(Expanded)
     );
 }
+
+#[test]
+fn a_folded_group_that_loses_its_only_member_unfolds() {
+    let (mut app, ids) = app_with(3);
+    let g = group(&mut app, &[ids[1]]);
+    assert!(app.toggle_group_fold(g));
+    assert!(app.tracks.iter().find(|t| t.id == g).unwrap().folded);
+    let slot = DropSlot::At {
+        parent: None,
+        before: None,
+    };
+    assert!(app.drop_tracks(ids[1], slot));
+    assert!(
+        !app.tracks.iter().find(|t| t.id == g).unwrap().folded,
+        "an empty Group has nothing folded away"
+    );
+    // The next track dropped in stays visible.
+    assert!(app.drop_tracks(ids[0], DropSlot::Into(g)));
+    let layout = &app.track_layout;
+    let row = layout.rows().iter().find(|r| r.id == ids[0]).unwrap();
+    assert_eq!(row.state, crate::track_layout::HeightState::Standard);
+}

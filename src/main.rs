@@ -626,15 +626,17 @@ impl TrackKind {
             TrackKind::Group => "group",
         }
     }
-    /// Inverse of `as_project_str`; unknown tags fall back to `Instrument`.
-    fn from_project_str(s: &str) -> Self {
+    /// Inverse of `as_project_str`; `None` for a tag this build doesn't
+    /// know.
+    fn from_project_str(s: &str) -> Option<Self> {
         match s {
-            "bus" => TrackKind::Bus,
-            "sample" => TrackKind::Sample,
-            "recording" => TrackKind::Recording,
-            "automation" => TrackKind::Automation,
-            "group" => TrackKind::Group,
-            _ => TrackKind::Instrument,
+            "instrument" => Some(TrackKind::Instrument),
+            "bus" => Some(TrackKind::Bus),
+            "sample" => Some(TrackKind::Sample),
+            "recording" => Some(TrackKind::Recording),
+            "automation" => Some(TrackKind::Automation),
+            "group" => Some(TrackKind::Group),
+            _ => None,
         }
     }
     /// Whether this kind places/plays sample clips on its lane: true for
