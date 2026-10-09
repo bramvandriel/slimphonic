@@ -449,9 +449,27 @@ const EFFECT_SLOT_HEIGHT: f32 = 130.0;
 /// parameter `ScrollArea`'s `max_height` agrees with them.
 const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
 /// Height of the instrument-editor wrapper's top bar: a tab strip plus the bar frame's
-/// 2 pt vertical margins (so the tabs get the Browser's height) — see
-/// `draw_instrument_windows`.
-const WRAPPER_BAR_HEIGHT: f32 = TAB_STRIP_HEIGHT + 4.0;
+/// vertical margins (`wrapper_bar_frame`: 4 above, 2 below), so the tabs get the Browser's
+/// height — see `draw_instrument_windows`.
+const WRAPPER_BAR_HEIGHT: f32 = TAB_STRIP_HEIGHT + 6.0;
+/// The gap between the bar's groups (strip, sidechain, preset, undo): no separator lines,
+/// the touching tabs and their baseline already read as the bar's edge.
+const WRAPPER_BAR_GAP: f32 = 10.0;
+
+/// The wrapper bar's panel: the default top panel's frame with 2 pt more room above the
+/// tabs, and no separator line under it (the tab strip's own baseline is the only line).
+fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::TopBottomPanel {
+    let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
+        left: 8.0,
+        right: 8.0,
+        top: 4.0,
+        bottom: 2.0,
+    });
+    egui::TopBottomPanel::top(id)
+        .exact_height(WRAPPER_BAR_HEIGHT)
+        .frame(frame)
+        .show_separator_line(false)
+}
 
 /// The wrapper bar's tab strip every editor window draws: `first_label`
 /// (Native, or our own panel's name) beside Generic, or Generic alone
@@ -461,17 +479,26 @@ fn wrapper_tab_strip(
     ui: &mut egui::Ui,
     first_label: Option<&str>,
     effective: crate::WrapperTab,
+    accent: egui::Color32,
 ) -> Option<crate::WrapperTab> {
     match first_label {
         Some(label) => {
             let selected = usize::from(effective == crate::WrapperTab::Generic);
-            match tab_strip(ui, &[label, "Generic"], selected, TAB_STRIP_HEIGHT).clicked {
+            match tab_strip(
+                ui,
+                &[label, "Generic"],
+                selected,
+                TAB_STRIP_HEIGHT,
+                Some(accent),
+            )
+            .clicked
+            {
                 Some(0) => Some(crate::WrapperTab::Native),
                 Some(_) => Some(crate::WrapperTab::Generic),
                 None => None,
             }
         }
-        None => tab_strip(ui, &["Generic"], 0, TAB_STRIP_HEIGHT)
+        None => tab_strip(ui, &["Generic"], 0, TAB_STRIP_HEIGHT, Some(accent))
             .clicked
             .map(|_| crate::WrapperTab::Generic),
     }
@@ -1418,76 +1445,77 @@ fn draw_effect_editor_window(
         );
         // The same wrapper bar every editor gets, Generic permanently
         // active when there's no Native option.
-        egui::TopBottomPanel::top("effect_wrapper_bar")
-            .exact_height(WRAPPER_BAR_HEIGHT)
-            .show(ctx, |ui| {
-                let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                    slot.with_clap_main_thread(|m| f(m));
-                };
-                wrapper_bar_global_menu(
+        wrapper_bar_panel(ctx, "effect_wrapper_bar").show(ctx, |ui| {
+            let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                slot.with_clap_main_thread(|m| f(m));
+            };
+            wrapper_bar_global_menu(
+                ui,
+                "effect_global_menu",
+                slot.context_menu_supported,
+                &call_main,
+            );
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                if let Some(tab) = wrapper_tab_strip(
                     ui,
-                    "effect_global_menu",
-                    slot.context_menu_supported,
-                    &call_main,
-                );
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    if let Some(tab) =
-                        wrapper_tab_strip(ui, gui_supported.then_some("Native"), effective_tab)
-                    {
-                        *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
-                    }
-                    if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
-                        ui.separator();
-                        draw_sidechain_picker(ui, slot, owner, track_picker);
-                    }
+                    gui_supported.then_some("Native"),
+                    effective_tab,
+                    effect_accent(&slot.display_name),
+                ) {
+                    *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
+                }
+                if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    draw_sidechain_picker(ui, slot, owner, track_picker);
+                }
 
-                    // `clap.preset-load`: a path field plus Load button (no
-                    // preset-discovery browser); the outcome shows beside it.
-                    if slot.preset_load_supported {
-                        ui.separator();
-                        let path_id = egui::Id::new(("preset_load_path", slot.id));
-                        let status_id = egui::Id::new(("preset_load_status", slot.id));
-                        let mut path = ui
-                            .memory(|m| m.data.get_temp::<String>(path_id))
-                            .unwrap_or_default();
-                        ui.add(
-                            egui::TextEdit::singleline(&mut path)
-                                .hint_text("preset file path...")
-                                .desired_width(180.0),
-                        );
-                        if ui.button("Load").clicked() {
-                            let trimmed = path.trim().to_string();
-                            if !trimmed.is_empty() {
-                                slot.with_clap_main_thread(|m| m.load_preset(&trimmed));
-                            }
-                        }
-                        ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                        if let Some(result) = slot
-                            .with_clap_main_thread(|m| m.take_preset_result())
-                            .flatten()
-                        {
-                            let text = match result {
-                                Ok(()) => "Preset loaded.".to_string(),
-                                Err(msg) => format!("Preset load failed: {msg}"),
-                            };
-                            ui.memory_mut(|m| m.data.insert_temp(status_id, text));
-                        }
-                        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                            ui.weak(status);
+                // `clap.preset-load`: a path field plus Load button (no
+                // preset-discovery browser); the outcome shows beside it.
+                if slot.preset_load_supported {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    let path_id = egui::Id::new(("preset_load_path", slot.id));
+                    let status_id = egui::Id::new(("preset_load_status", slot.id));
+                    let mut path = ui
+                        .memory(|m| m.data.get_temp::<String>(path_id))
+                        .unwrap_or_default();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut path)
+                            .hint_text("preset file path...")
+                            .desired_width(180.0),
+                    );
+                    if ui.button("Load").clicked() {
+                        let trimmed = path.trim().to_string();
+                        if !trimmed.is_empty() {
+                            slot.with_clap_main_thread(|m| m.load_preset(&trimmed));
                         }
                     }
-                    if host_panel_shown {
-                        ui.separator();
-                        undo_step = super::widgets::undo_redo_request(
-                            ui,
-                            param_undo.can_undo(),
-                            param_undo.can_redo(),
-                            !ctx.wants_keyboard_input(),
-                        );
+                    ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                    if let Some(result) = slot
+                        .with_clap_main_thread(|m| m.take_preset_result())
+                        .flatten()
+                    {
+                        let text = match result {
+                            Ok(()) => "Preset loaded.".to_string(),
+                            Err(msg) => format!("Preset load failed: {msg}"),
+                        };
+                        ui.memory_mut(|m| m.data.insert_temp(status_id, text));
                     }
-                });
+                    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+                        ui.weak(status);
+                    }
+                }
+                if host_panel_shown {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    undo_step = super::widgets::undo_redo_request(
+                        ui,
+                        param_undo.can_undo(),
+                        param_undo.can_redo(),
+                        !ctx.wants_keyboard_input(),
+                    );
+                }
             });
+        });
         if let Some(step) = undo_step {
             param_undo.step(step, &slot.controls, None);
         }
@@ -3083,119 +3111,116 @@ fn draw_instrument_window(
         // third-party plugin with no `clap.gui` at all) does the
         // bar collapse to a single, permanently-active Generic
         // tab.
-        egui::TopBottomPanel::top("instrument_wrapper_bar")
-            .exact_height(WRAPPER_BAR_HEIGHT)
-            .show(ctx, |ui| {
-                let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                    track.track.with_clap_main_thread(|m| f(m));
-                };
-                let menu_supported = track
-                    .track
-                    .with_clap_main_thread(|m| m.context_menu_supported())
-                    .unwrap_or(false);
-                wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    if has_preferred_view {
-                        let first_tab_label = if gui_supported {
-                            "Native"
-                        } else {
-                            "Slimphonic"
-                        };
-                        if let Some(tab) =
-                            wrapper_tab_strip(ui, Some(first_tab_label), effective_tab)
-                        {
-                            *wrapper_tab = Some(tab);
-                        }
-                        // Computer keyboard alphanumeric passthrough
-                        // (`plans/` computer-keyboard work): while the
-                        // plugin's own native GUI has X11 focus, plain
-                        // alphanumeric keys normally never reach egui
-                        // at all (they go straight to the plugin's own
-                        // toolkit). This toggle grabs them at the X11
-                        // level instead, the same technique already
-                        // used for Space (`EmbeddedPluginGui`), so they
-                        // reach the DAW's own computer-keyboard-as-MIDI
-                        // feature on this track instead. Space itself
-                        // is unaffected either way -- it's always
-                        // grabbed for the transport, independent of
-                        // this toggle. Gated on real `gui_supported`
-                        // specifically, not `has_preferred_view`: a
-                        // dedicated panel (TriadicSynth/Sampler/Drum
-                        // Kit) is drawn in-process, so it never steals
-                        // X11 keyboard focus the way a real embedded
-                        // native window can -- showing this toggle
-                        // there would be a control with nothing to do.
-                        if gui_supported {
-                            ui.add_space(6.0);
-                            ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
-                                "On: alphanumeric keys play this track from the \
+        wrapper_bar_panel(ctx, "instrument_wrapper_bar").show(ctx, |ui| {
+            let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                track.track.with_clap_main_thread(|m| f(m));
+            };
+            let menu_supported = track
+                .track
+                .with_clap_main_thread(|m| m.context_menu_supported())
+                .unwrap_or(false);
+            wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                if has_preferred_view {
+                    let first_tab_label = if gui_supported {
+                        "Native"
+                    } else {
+                        "Slimphonic"
+                    };
+                    if let Some(tab) =
+                        wrapper_tab_strip(ui, Some(first_tab_label), effective_tab, accent)
+                    {
+                        *wrapper_tab = Some(tab);
+                    }
+                    // Computer keyboard alphanumeric passthrough
+                    // (`plans/` computer-keyboard work): while the
+                    // plugin's own native GUI has X11 focus, plain
+                    // alphanumeric keys normally never reach egui
+                    // at all (they go straight to the plugin's own
+                    // toolkit). This toggle grabs them at the X11
+                    // level instead, the same technique already
+                    // used for Space (`EmbeddedPluginGui`), so they
+                    // reach the DAW's own computer-keyboard-as-MIDI
+                    // feature on this track instead. Space itself
+                    // is unaffected either way -- it's always
+                    // grabbed for the transport, independent of
+                    // this toggle. Gated on real `gui_supported`
+                    // specifically, not `has_preferred_view`: a
+                    // dedicated panel (TriadicSynth/Sampler/Drum
+                    // Kit) is drawn in-process, so it never steals
+                    // X11 keyboard focus the way a real embedded
+                    // native window can -- showing this toggle
+                    // there would be a control with nothing to do.
+                    if gui_supported {
+                        ui.add_space(6.0);
+                        ui.toggle_value(wrapper_keys_to_daw, "⌨ DAW").on_hover_text(
+                            "On: alphanumeric keys play this track from the \
                                  computer keyboard, even while this window's own \
                                  native GUI has focus.\n\
                                  Off: alphanumeric keys go to the plugin's own GUI \
                                  (e.g. to type into it).\n\
                                  Space always goes to the DAW either way.",
-                            );
-                        }
-                    } else {
-                        // No preferred view at all (a third-party
-                        // plugin with no `clap.gui`): just the
-                        // Generic tab, permanently active. Ordinary
-                        // egui keyboard input already reaches the DAW
-                        // here (this viewport has no X11-grabbing
-                        // companion window to steal it), so the
-                        // passthrough toggle has nothing to do.
-                        let _ = wrapper_tab_strip(ui, None, effective_tab);
-                    }
-                    if host_panel_shown {
-                        ui.separator();
-                        undo_step = super::widgets::undo_redo_request(
-                            ui,
-                            param_undo.can_undo(),
-                            param_undo.can_redo(),
-                            !ctx.wants_keyboard_input(),
                         );
                     }
+                } else {
+                    // No preferred view at all (a third-party
+                    // plugin with no `clap.gui`): just the
+                    // Generic tab, permanently active. Ordinary
+                    // egui keyboard input already reaches the DAW
+                    // here (this viewport has no X11-grabbing
+                    // companion window to steal it), so the
+                    // passthrough toggle has nothing to do.
+                    let _ = wrapper_tab_strip(ui, None, effective_tab, accent);
+                }
+                if host_panel_shown {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    undo_step = super::widgets::undo_redo_request(
+                        ui,
+                        param_undo.can_undo(),
+                        param_undo.can_redo(),
+                        !ctx.wants_keyboard_input(),
+                    );
+                }
 
-                    // `clap.preset-load`, as in the effect wrapper.
-                    if track_handle.instrument_preset_load_supported() {
-                        ui.separator();
-                        let path_id = egui::Id::new(("preset_load_path", track.id));
-                        let status_id = egui::Id::new(("preset_load_status", track.id));
-                        let mut path = ui
-                            .memory(|m| m.data.get_temp::<String>(path_id))
-                            .unwrap_or_default();
-                        ui.add(
-                            egui::TextEdit::singleline(&mut path)
-                                .hint_text("preset file path...")
-                                .desired_width(180.0),
-                        );
-                        if ui.button("Load").clicked() {
-                            let trimmed = path.trim().to_string();
-                            if !trimmed.is_empty() {
-                                track_handle
-                                    .with_clap_main_thread(|main| main.load_preset(&trimmed));
-                            }
-                        }
-                        ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                        if let Some(result) = track_handle
-                            .with_native_gui_mut(|gui| {
-                                gui.as_clap_main_mut().and_then(|g| g.take_preset_result())
-                            })
-                            .flatten()
-                        {
-                            let text = match result {
-                                Ok(()) => "Preset loaded.".to_string(),
-                                Err(msg) => format!("Preset load failed: {msg}"),
-                            };
-                            ui.memory_mut(|m| m.data.insert_temp(status_id, text));
-                        }
-                        if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                            ui.weak(status);
+                // `clap.preset-load`, as in the effect wrapper.
+                if track_handle.instrument_preset_load_supported() {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    let path_id = egui::Id::new(("preset_load_path", track.id));
+                    let status_id = egui::Id::new(("preset_load_status", track.id));
+                    let mut path = ui
+                        .memory(|m| m.data.get_temp::<String>(path_id))
+                        .unwrap_or_default();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut path)
+                            .hint_text("preset file path...")
+                            .desired_width(180.0),
+                    );
+                    if ui.button("Load").clicked() {
+                        let trimmed = path.trim().to_string();
+                        if !trimmed.is_empty() {
+                            track_handle.with_clap_main_thread(|main| main.load_preset(&trimmed));
                         }
                     }
-                });
+                    ui.memory_mut(|m| m.data.insert_temp(path_id, path));
+                    if let Some(result) = track_handle
+                        .with_native_gui_mut(|gui| {
+                            gui.as_clap_main_mut().and_then(|g| g.take_preset_result())
+                        })
+                        .flatten()
+                    {
+                        let text = match result {
+                            Ok(()) => "Preset loaded.".to_string(),
+                            Err(msg) => format!("Preset load failed: {msg}"),
+                        };
+                        ui.memory_mut(|m| m.data.insert_temp(status_id, text));
+                    }
+                    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
+                        ui.weak(status);
+                    }
+                }
             });
+        });
         if let Some(step) = undo_step {
             param_undo.step(step, controls, Some(&preset_host));
         }
@@ -4185,5 +4210,77 @@ mod generic_control_list_tests {
             .unwrap();
         assert_eq!(main.param_text(index, 0.0).as_deref(), Some("Off"));
         assert_eq!(main.param_text(index, 5.0).as_deref(), Some("Peaking"));
+    }
+}
+
+#[cfg(test)]
+mod wrapper_bar_tests {
+    use super::*;
+
+    /// Every line segment one frame of the bar emits, as (from, to), with `extra` run
+    /// after the strip and the undo/redo buttons (a control for the assertions).
+    fn bar_segments(
+        panel: impl Fn(&egui::Context) -> egui::TopBottomPanel,
+        extra: impl Fn(&mut egui::Ui),
+    ) -> Vec<(egui::Pos2, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            panel(ctx).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    let accent = egui::Color32::from_rgb(200, 60, 60);
+                    wrapper_tab_strip(ui, Some("Slimphonic"), crate::WrapperTab::Native, accent);
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    super::super::widgets::undo_redo_request(ui, true, true, false);
+                    extra(ui);
+                });
+            });
+        });
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                // egui still emits the panel's separator with a zero-width stroke.
+                egui::Shape::LineSegment { points, stroke } if stroke.width > 0.0 => {
+                    Some((points[0], points[1]))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn horizontal_below_the_strip(segs: &[(egui::Pos2, egui::Pos2)]) -> usize {
+        // The strip's baseline is at 4 + TAB_STRIP_HEIGHT - 0.75; the bar ends 2 pt lower.
+        let limit = WRAPPER_BAR_HEIGHT - 2.0;
+        segs.iter()
+            .filter(|(a, b)| a.y == b.y && a.y > limit - 1.0 && (b.x - a.x).abs() > 50.0)
+            .count()
+    }
+
+    #[test]
+    fn no_line_under_the_tabs_and_no_separator_beside_them() {
+        let segs = bar_segments(|ctx| wrapper_bar_panel(ctx, "bar"), |_| {});
+        assert!(!segs.is_empty(), "the baseline should be there");
+        assert_eq!(horizontal_below_the_strip(&segs), 0, "{segs:?}");
+        assert!(
+            segs.iter().all(|(a, b)| a.x != b.x),
+            "a vertical separator: {segs:?}"
+        );
+    }
+
+    #[test]
+    fn the_checks_can_fail() {
+        let segs = bar_segments(
+            |ctx| wrapper_bar_panel(ctx, "bar").show_separator_line(true),
+            |ui| {
+                ui.separator();
+            },
+        );
+        assert!(horizontal_below_the_strip(&segs) > 0, "{segs:?}");
+        assert!(segs.iter().any(|(a, b)| a.x == b.x), "{segs:?}");
+    }
+
+    #[test]
+    fn the_bar_is_two_points_taller_than_before() {
+        assert_eq!(WRAPPER_BAR_HEIGHT, TAB_STRIP_HEIGHT + 6.0);
     }
 }

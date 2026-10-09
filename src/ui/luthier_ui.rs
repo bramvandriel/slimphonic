@@ -2306,7 +2306,7 @@ fn inspector_tabs(
         canvas::Inspected::Mic(_) => 2,
         canvas::Inspected::Sym(_) => 3,
     };
-    let strip = super::widgets::tab_strip(ui, &labels, lit, super::widgets::TAB_STRIP_HEIGHT);
+    let strip = super::widgets::tab_strip(ui, &labels, lit, super::widgets::TAB_STRIP_HEIGHT, None);
     if let Some(i) = strip.clicked.filter(|&i| i != lit) {
         selection.inspected = match i {
             0 => canvas::Inspected::Cabinet,

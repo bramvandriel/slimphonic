@@ -1185,7 +1185,15 @@ fn browser_heading_and_tabs(
         ui.spacing_mut().item_spacing.y = 0.0;
         let heading = ui.strong("Browser").rect;
         let strip = ui
-            .horizontal(|ui| tab_strip(ui, &BROWSER_TAB_LABELS, selected, TAB_STRIP_HEIGHT))
+            .horizontal(|ui| {
+                tab_strip(
+                    ui,
+                    &BROWSER_TAB_LABELS,
+                    selected,
+                    TAB_STRIP_HEIGHT,
+                    Some(crate::theme::palette().daw_accent),
+                )
+            })
             .inner;
         (heading, strip)
     })

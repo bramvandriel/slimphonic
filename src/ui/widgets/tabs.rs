@@ -36,12 +36,15 @@ pub(crate) struct TabStrip {
 
 /// Draws `labels` as a row of tabs `height` tall with `selected` open,
 /// inside the current horizontal row. The baseline spans the row's whole
-/// width.
+/// width. The open tab's label takes `accent` (passed explicitly, like the panels'
+/// accent); its border stays the text colour. The open tab is painted last so its
+/// border sits in front of its neighbours'.
 pub(crate) fn tab_strip(
     ui: &mut egui::Ui,
     labels: &[&str],
     selected: usize,
     height: f32,
+    accent: Option<egui::Color32>,
 ) -> TabStrip {
     // What is left of the row: a heading drawn before the strip in the same
     // row has taken its share.
@@ -56,9 +59,13 @@ pub(crate) fn tab_strip(
             } else {
                 ui.visuals().weak_text_color()
             };
+            let text_color = match accent {
+                Some(a) if i == selected => a,
+                _ => color,
+            };
             (
                 ui.painter()
-                    .layout_no_wrap(label.to_string(), font.clone(), color),
+                    .layout_no_wrap(label.to_string(), font.clone(), text_color),
                 color,
             )
         })
@@ -107,7 +114,11 @@ pub(crate) fn tab_strip(
     let baseline_y = painter.round_to_pixel(bottom);
     let line = egui::Stroke::new(STROKE_WIDTH, ui.visuals().weak_text_color());
     let mut gap = egui::Rangef::NOTHING;
-    for (i, (rect, response, galley, color)) in tabs.iter().enumerate() {
+    let order = (0..tabs.len())
+        .filter(|&i| i != selected)
+        .chain((selected < tabs.len()).then_some(selected));
+    for i in order {
+        let (rect, response, galley, color) = &tabs[i];
         let open = i == selected;
         let rounding = egui::Rounding {
             nw: TAB_CORNER_RADIUS,
@@ -189,7 +200,9 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let row = ui.max_rect();
                 let strip = ui
-                    .horizontal(|ui| tab_strip(ui, &["Tab A", "Tab B", "Tab C"], selected, 26.0))
+                    .horizontal(|ui| {
+                        tab_strip(ui, &["Tab A", "Tab B", "Tab C"], selected, 26.0, None)
+                    })
                     .inner;
                 out = Some((strip, row));
             });
@@ -277,6 +290,7 @@ mod tests {
                                 &["Samples", "Insts", "Effects", "Clips"],
                                 1,
                                 TAB_STRIP_HEIGHT,
+                                None,
                             )
                         })
                         .inner;
@@ -310,7 +324,7 @@ mod tests {
                 .show(ctx, |ui| {
                     let row = ui.max_rect();
                     let strip = ui
-                        .horizontal(|ui| tab_strip(ui, labels, 0, TAB_STRIP_HEIGHT))
+                        .horizontal(|ui| tab_strip(ui, labels, 0, TAB_STRIP_HEIGHT, None))
                         .inner;
                     out = Some((strip.responses.iter().map(|r| r.rect).collect(), row));
                 });
@@ -353,5 +367,63 @@ mod tests {
         );
         // Not wasteful either: a little narrower is cramped.
         assert!(width_with_padding(&BROWSER_TAB_LABELS, 0.3) > BROWSER_MIN_WIDTH - 10.0);
+    }
+
+    /// The tab outlines (stroked paths) in paint order, and the label colours.
+    fn paint(
+        selected: usize,
+        accent: Option<egui::Color32>,
+    ) -> (Vec<egui::Rect>, Vec<Vec<egui::Pos2>>, Vec<egui::Color32>) {
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let strip = ui
+                    .horizontal(|ui| {
+                        tab_strip(ui, &["Tab A", "Tab B", "Tab C"], selected, 26.0, accent)
+                    })
+                    .inner;
+                rects = strip.responses.iter().map(|r| r.rect).collect();
+            });
+        });
+        let mut outlines = Vec::new();
+        let mut colors = Vec::new();
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Path(l) if l.points.len() > 4 => outlines.push(l.points.clone()),
+                egui::Shape::Text(t) => {
+                    colors.push(t.galley.job.sections[0].format.color);
+                }
+                _ => {}
+            }
+        }
+        (rects, outlines, colors)
+    }
+
+    #[test]
+    fn the_selected_tab_is_painted_last_so_its_border_is_in_front() {
+        for selected in 0..3 {
+            let (rects, outlines, _) = paint(selected, None);
+            assert_eq!(outlines.len(), 3);
+            let last = outlines.last().unwrap();
+            let mid = last.iter().map(|p| p.x).sum::<f32>() / last.len() as f32;
+            assert!(
+                rects[selected].x_range().contains(mid)
+                    && rects.iter().enumerate().all(|(i, r)| i == selected
+                        || (mid - r.center().x).abs() > (mid - rects[selected].center().x).abs()),
+                "selected {selected}: last outline centred at {mid}, tabs {rects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_selected_label_takes_the_accent() {
+        let accent = egui::Color32::from_rgb(10, 200, 30);
+        let (_, _, colors) = paint(1, Some(accent));
+        assert_eq!(colors.iter().filter(|c| **c == accent).count(), 1);
+        // Paint order: tabs 0 and 2, then the selected one last.
+        assert_eq!(*colors.last().unwrap(), accent);
+        let (_, _, plain) = paint(1, None);
+        assert!(!plain.contains(&accent));
     }
 }

@@ -39,7 +39,13 @@ pub(crate) fn draw_drag_ghost(
         });
 }
 
-/// An editor window's ↶/↷ toolbar buttons plus Ctrl+Z / Ctrl+Y (and
+/// The UI font has no `↶ ↷ ← →` (they drew as boxes); these two it does (tested).
+const UNDO_GLYPH: char = '↩';
+const REDO_GLYPH: char = '↪';
+/// Wide enough that the glyph is never clipped, whatever the button padding.
+const UNDO_REDO_MIN_SIZE: egui::Vec2 = egui::vec2(24.0, 18.0);
+
+/// An editor window's ↩/↪ toolbar buttons plus Ctrl+Z / Ctrl+Y (and
 /// Ctrl+Shift+Z) over its own `EditHistory`. Returns the state to
 /// restore when a step was taken; `current` is only called then, to
 /// snapshot what the step leaves behind. Shared by the piano roll and
@@ -56,7 +62,7 @@ pub(crate) fn undo_redo_controls<T: Clone>(
     }
 }
 
-/// The ↶/↷ buttons plus, when `keys`, Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z)
+/// The ↩/↪ buttons plus, when `keys`, Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z)
 /// from this window's own input; the step asked for, if it can be taken.
 pub(crate) fn undo_redo_request(
     ui: &mut egui::Ui,
@@ -74,11 +80,17 @@ pub(crate) fn undo_redo_request(
         )
     });
     let undo_clicked = ui
-        .add_enabled(can_undo, egui::Button::new("↶"))
+        .add_enabled(
+            can_undo,
+            egui::Button::new(UNDO_GLYPH.to_string()).min_size(UNDO_REDO_MIN_SIZE),
+        )
         .on_hover_text("Undo (Ctrl+Z)")
         .clicked();
     let redo_clicked = ui
-        .add_enabled(can_redo, egui::Button::new("↷"))
+        .add_enabled(
+            can_redo,
+            egui::Button::new(REDO_GLYPH.to_string()).min_size(UNDO_REDO_MIN_SIZE),
+        )
         .on_hover_text("Redo (Ctrl+Y)")
         .clicked();
     if (undo_key || undo_clicked) && can_undo {
@@ -125,4 +137,36 @@ pub(crate) fn daw_toggle_button(
         text = text.size(size);
     }
     ui.add_sized(button_size, egui::Button::new(text).fill(fill))
+}
+
+#[cfg(test)]
+mod tests {
+    /// `↶ ↷ ← →` are not in the UI font (they drew as boxes); the glyphs used must be.
+    #[test]
+    fn the_undo_redo_glyphs_exist_in_the_ui_font() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            for c in [super::UNDO_GLYPH, super::REDO_GLYPH] {
+                assert!(
+                    ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                    "{c} would draw as a box"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn the_buttons_are_wide_enough_for_their_glyph() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.add(
+                    egui::Button::new(super::UNDO_GLYPH.to_string())
+                        .min_size(super::UNDO_REDO_MIN_SIZE),
+                );
+                assert!(r.rect.width() >= super::UNDO_REDO_MIN_SIZE.x);
+                assert!(r.rect.height() <= crate::ui::widgets::TAB_STRIP_HEIGHT);
+            });
+        });
+    }
 }

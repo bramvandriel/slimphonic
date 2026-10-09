@@ -737,8 +737,14 @@ fn draw_take_view(
                 ViewMode::Waveform => 0,
                 ViewMode::Spectrogram => 1,
             };
-            if let Some(i) =
-                tab_strip(ui, &["Waveform", "Spectrogram"], selected, TAB_STRIP_HEIGHT).clicked
+            if let Some(i) = tab_strip(
+                ui,
+                &["Waveform", "Spectrogram"],
+                selected,
+                TAB_STRIP_HEIGHT,
+                None,
+            )
+            .clicked
             {
                 tv.view_mode = [ViewMode::Waveform, ViewMode::Spectrogram][i];
             }
