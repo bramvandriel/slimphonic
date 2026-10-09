@@ -1065,3 +1065,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   folder by its name alone). 15 plugins appear under Effects / Instruments;
   only one of 3BandEQ / 3BandSplitter / PingPongPan / MVerb shows (they
   share one id upstream).
+
+## Visual tweaks W10: breathing room (2026-10-09)
+
+- [ ] Browser tabs: two spaces of extra air either side of each label on
+  top of what they had (22 px at the tab font); at the narrowest pane
+  width they squeeze to one space (227 pt minimum, unchanged).
+- [ ] Pills, choice buttons, track name pills and every egui button: a bit
+  roomier (8 px more each side), nothing clipped. The Luthier panel grew
+  ~25 pt wider from its pills (budget raised to 1040).
