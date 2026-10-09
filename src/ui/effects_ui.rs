@@ -446,6 +446,85 @@ fn wrapper_bar_global_menu(
     bar.context_menu(|ui| clap_global_menu(ui, call_main));
 }
 
+/// The control an effect's header promotes to a knob: "Mix", else "Output" (so Mix wins when
+/// both exist; the other stays in the body), compared case-insensitively. Read-only and
+/// hidden controls never qualify.
+pub(crate) fn header_knob_index(controls: &[effects::EffectControl]) -> Option<usize> {
+    ["mix", "output"].iter().find_map(|wanted| {
+        controls.iter().position(|c| {
+            let flags = c.flags();
+            !flags.read_only() && !flags.hidden() && c.name().eq_ignore_ascii_case(wanted)
+        })
+    })
+}
+
+/// Where `draw_header_controls` put its widgets (only the tests read them).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct HeaderRects {
+    pub knob: Option<egui::Rect>,
+    pub bypass: egui::Rect,
+}
+
+/// The right end of an effect's header, for a right-to-left layout: the promoted knob
+/// (`header_knob_index`, no label, name and value on hover) flush right and the Bypass button
+/// directly left of it. `accent` themes the knob when the caller is outside a plugin-visuals
+/// scope (the editor window's bar).
+fn draw_header_controls(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    accent: Option<egui::Color32>,
+) -> HeaderRects {
+    let knob = header_knob_index(&slot.controls).map(|index| {
+        let control = &slot.controls[index];
+        let format = panel_knob_formats(slot.source.plugin_id(), false, &slot.controls)[index]
+            .unwrap_or(KnobFormat::Raw {
+                decimals: 2,
+                suffix: "",
+            });
+        let draw = |ui: &mut egui::Ui| {
+            // A salt of its own: a bundled panel may draw this control too, in the same window.
+            let response = knob_control_ui(
+                ui,
+                egui::Id::new(("header_knob", slot.id)),
+                control,
+                KnobSize::S,
+                format,
+            );
+            let text = format!(
+                "{}: {}",
+                control.name(),
+                format.display(control.value.get())
+            );
+            response.on_hover_text(text).rect
+        };
+        match accent {
+            Some(accent) => {
+                ui.scope(|ui| {
+                    *ui.visuals_mut() = theme::plugin_visuals(accent);
+                    draw(ui)
+                })
+                .inner
+            }
+            None => draw(ui),
+        }
+    });
+    let bypassed = slot.bypassed.load(Ordering::Relaxed);
+    let bypass = ui
+        .small_button(if bypassed {
+            icons::BYPASSED
+        } else {
+            icons::ACTIVE
+        })
+        .on_hover_text("Bypass");
+    if bypass.clicked() {
+        slot.bypassed.store(!bypassed, Ordering::Relaxed);
+    }
+    HeaderRects {
+        knob,
+        bypass: bypass.rect,
+    }
+}
+
 /// Every effect-chain slot box is this size regardless of content: a
 /// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;
@@ -1550,6 +1629,10 @@ fn draw_effect_editor_window(
                         !ctx.wants_keyboard_input(),
                     );
                 }
+                // Flush right, level with the tabs; the strip above sets the row's height.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    draw_header_controls(ui, slot, Some(effect_accent(&slot.display_name)));
+                });
             });
         });
         if let Some(step) = undo_step {
@@ -1623,6 +1706,7 @@ fn draw_effect_editor_window(
                         } else if slot.controls.is_empty() {
                             ui.weak("No adjustable parameters.");
                         } else {
+                            let promoted = header_knob_index(&slot.controls);
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 let call_main =
                                     |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
@@ -1631,7 +1715,7 @@ fn draw_effect_editor_window(
                                 generic_control_list(
                                     ui,
                                     &slot.controls,
-                                    &|_| false,
+                                    &|i| promoted == Some(i),
                                     Some(&call_main),
                                     slot.context_menu_supported,
                                 );
@@ -2088,22 +2172,11 @@ fn draw_effect_chain_ui(
                                             SelectOpen::Select => *selected_slot = Some(slot.id),
                                             SelectOpen::None => {}
                                         }
-                                        // Bypass top-right, level with the name.
+                                        // Mix/Output knob top-right with Bypass left of it.
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui
-                                                    .small_button(if bypassed {
-                                                        icons::BYPASSED
-                                                    } else {
-                                                        icons::ACTIVE
-                                                    })
-                                                    .on_hover_text("Bypass")
-                                                    .clicked()
-                                                {
-                                                    slot.bypassed
-                                                        .store(!bypassed, Ordering::Relaxed);
-                                                }
+                                                draw_header_controls(ui, slot, None);
                                             },
                                         );
                                     });
@@ -2140,9 +2213,13 @@ fn draw_effect_chain_ui(
                                                 false,
                                                 &slot.controls,
                                             );
+                                            let promoted = header_knob_index(&slot.controls);
                                             for (p, (control, format)) in
                                                 slot.controls.iter().zip(formats).enumerate()
                                             {
+                                                if promoted == Some(p) {
+                                                    continue;
+                                                }
                                                 right_aligned_knob(
                                                     ui,
                                                     &control.name(),
@@ -4463,5 +4540,131 @@ mod wrapper_bar_tests {
     #[test]
     fn the_bar_is_two_points_taller_than_before() {
         assert_eq!(WRAPPER_BAR_HEIGHT, TAB_STRIP_HEIGHT + 6.0);
+    }
+}
+
+#[cfg(test)]
+mod header_knob_tests {
+    use super::*;
+    use crate::ui::panel_probe::{probe_controls_from, probe_effect_slot};
+
+    fn controls(names: &[&str]) -> Vec<effects::EffectControl> {
+        probe_controls_from(names.iter().map(|n| (*n, 0.0, 100.0, 50.0)))
+    }
+
+    #[test]
+    fn mix_beats_output_and_case_does_not_matter() {
+        assert_eq!(
+            header_knob_index(&controls(&["Drive", "Output", "Mix"])),
+            Some(2)
+        );
+        assert_eq!(header_knob_index(&controls(&["Drive", "output"])), Some(1));
+        assert_eq!(header_knob_index(&controls(&["mIX", "Output"])), Some(0));
+    }
+
+    #[test]
+    fn only_an_exact_name_counts() {
+        assert_eq!(
+            header_knob_index(&controls(&["Drive", "Output Gain", "Dry/Wet"])),
+            None
+        );
+        assert_eq!(header_knob_index(&[]), None);
+    }
+
+    #[test]
+    fn a_read_only_or_hidden_control_is_ignored() {
+        let list = controls(&["Mix", "Output", "Mix"]);
+        let flagged = |clap_flags| effects::ControlMeta {
+            module: Arc::from(""),
+            flags: effects::ControlFlags::from_clap(clap_flags),
+        };
+        list[0].set_meta(flagged(clap_abi::CLAP_PARAM_IS_READONLY));
+        assert_eq!(header_knob_index(&list), Some(2), "the next Mix");
+        list[2].set_meta(flagged(clap_abi::CLAP_PARAM_IS_HIDDEN));
+        assert_eq!(header_knob_index(&list), Some(1), "falls back to Output");
+    }
+
+    /// One header row as the pane draws it, `width` wide: the right-aligned controls, the
+    /// row's height and the container's right edge.
+    fn header(slot: &effects::EffectSlot, width: f32) -> (HeaderRects, f32, f32) {
+        let ctx = crate::fonts::context();
+        let mut out = None;
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(width);
+                    let right = ui.max_rect().right();
+                    let row = ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            draw_header_controls(ui, slot, None)
+                        })
+                        .inner
+                    });
+                    out = Some((row.inner, row.response.rect.height(), right));
+                });
+            });
+        }
+        out.unwrap()
+    }
+
+    fn assert_knob_at_the_right_edge(names: &[&str]) {
+        let with = probe_effect_slot("Fx", controls(names));
+        let (rects, height, right) = header(&with, 150.0);
+        let knob = rects.knob.expect("promoted");
+        assert!((knob.right() - right).abs() <= 1.0, "{knob:?} vs {right}");
+        assert!(
+            rects.bypass.right() <= knob.left(),
+            "{:?} {knob:?}",
+            rects.bypass
+        );
+        assert!(knob.left() - rects.bypass.right() <= 8.0, "directly left");
+        assert_eq!(knob.height(), KnobSize::S.px());
+        let without = probe_effect_slot("Fx", controls(&["Drive"]));
+        let (plain, plain_height, _) = header(&without, 150.0);
+        assert!(plain.knob.is_none());
+        assert_eq!(height, plain_height, "the header's height is unchanged");
+        assert!(
+            (plain.bypass.right() - right).abs() <= 1.0,
+            "bypass alone sits flush right"
+        );
+    }
+
+    #[test]
+    fn mix_sits_at_the_right_edge_with_bypass_left_of_it() {
+        assert_knob_at_the_right_edge(&["Drive", "Mix"]);
+    }
+
+    #[test]
+    fn output_alone_is_promoted_too() {
+        assert_knob_at_the_right_edge(&["Drive", "Output"]);
+    }
+
+    #[test]
+    fn the_generic_list_drops_the_promoted_control() {
+        let list = controls(&["Drive", "Mix", "Output"]);
+        let promoted = header_knob_index(&list);
+        let ctx = crate::fonts::context();
+        let mut drawn = DrawnRows::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                drawn = generic_control_list(ui, &list, &|i| promoted == Some(i), None, false);
+            });
+        });
+        let indices: Vec<usize> = drawn.rows.iter().map(|(i, _)| *i).collect();
+        assert_eq!(indices, [0, 2], "Mix is in the header, Output stays");
+    }
+
+    #[test]
+    fn a_bundled_panel_still_finds_the_promoted_control_by_name() {
+        // Compressor, Delay, Reverb, Saturation and Wummsgeber draw their own Mix through
+        // `find_control`; the header takes no control away from them.
+        let slot = probe_effect_slot("Compressor", controls(&["Mix"]));
+        assert_eq!(header_knob_index(&slot.controls), Some(0));
+        assert!(effects::find_control(&slot.controls, "Mix").is_some());
     }
 }
