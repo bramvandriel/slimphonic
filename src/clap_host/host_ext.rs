@@ -696,7 +696,7 @@ impl ClapHostStrings {
             name: CString::new("Slimphonic").unwrap(),
             vendor: CString::new("Slimphonic").unwrap(),
             url: CString::new("").unwrap(),
-            version: CString::new("0.1.0").unwrap(),
+            version: CString::new(env!("CARGO_PKG_VERSION")).unwrap(),
         }
     }
 }
@@ -724,5 +724,17 @@ pub(crate) mod plugin_calls {
             GET_VALUE.with(|c| c.get()),
             TRACK_INFO_CHANGED.with(|c| c.get()),
         )
+    }
+}
+
+#[cfg(test)]
+mod host_strings_tests {
+    use super::*;
+
+    /// A plugin's log or bug report names the host build it ran under.
+    #[test]
+    fn the_host_reports_the_crate_version() {
+        let strings = ClapHostStrings::new();
+        assert_eq!(strings.version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
     }
 }
