@@ -742,11 +742,14 @@ impl SlimphonicApp {
                     });
                 }
                 WebEvent::Failed { catalog_id, reason } => {
-                    message = Some(if catalog_id.is_empty() {
+                    let text = if catalog_id.is_empty() {
                         reason.clone()
                     } else {
                         format!("{}: {reason}", name_of(self, catalog_id))
-                    });
+                    };
+                    // The status bar is transient; the terminal keeps the reason.
+                    eprintln!("Web catalogue: {text}");
+                    message = Some(text);
                 }
                 WebEvent::Cancelled { .. } => {}
             }
