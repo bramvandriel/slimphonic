@@ -1417,15 +1417,16 @@ fn plugins_by_group(plugins: &[AnyPluginInfo]) -> Vec<(&'static str, Vec<AnyPlug
         .collect()
 }
 
-/// "Discovered" with one collapsible section per category group, in one
-/// scroll area. A header's open/closed state is egui's persistent
-/// `CollapsingState` under its own id, like a sample library's; a
-/// collapsed group draws no rows, so keyboard navigation skips them.
+/// The Effects tab's "Native" and "Discovered" sections, each split into
+/// collapsible category groups, in one scroll area. A header's open/closed
+/// state is egui's persistent `CollapsingState` under its own id (salted
+/// per section), like a sample library's; a collapsed group draws no
+/// rows, so keyboard navigation skips them.
 #[allow(clippy::too_many_arguments)]
-fn draw_grouped_plugin_section(
+fn draw_grouped_plugin_sections(
     ui: &mut egui::Ui,
     id_salt: &str,
-    plugins: &[AnyPluginInfo],
+    sections: &[(&str, &[AnyPluginInfo])],
     selected: Option<&AnyPluginInfo>,
     active: bool,
     dragging: &mut Option<DragPayload>,
@@ -1434,21 +1435,26 @@ fn draw_grouped_plugin_section(
     activate: &mut Option<AnyPluginInfo>,
     status: &mut Option<String>,
 ) {
-    ui.label(egui::RichText::new("Discovered").weak());
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            for (group, members) in plugins_by_group(plugins) {
-                egui::CollapsingHeader::new(group)
-                    .id_salt(("effects_category", group))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        draw_plugin_rows(
-                            ui, members, selected, active, dragging, order, select, activate,
-                            status,
-                        );
-                    });
+            for (section, plugins) in sections {
+                if plugins.is_empty() {
+                    continue;
+                }
+                ui.label(egui::RichText::new(*section).weak());
+                for (group, members) in plugins_by_group(plugins) {
+                    egui::CollapsingHeader::new(group)
+                        .id_salt(("effects_category", *section, group))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            draw_plugin_rows(
+                                ui, members, selected, active, dragging, order, select, activate,
+                                status,
+                            );
+                        });
+                }
             }
         });
 }
@@ -1868,28 +1874,16 @@ impl SlimphonicApp {
             .partition(|p| p.name().starts_with("Slim "));
         let filter = self.browser_filters.get(self.left_tab).to_string();
         let salt = if instruments { "insts" } else { "effects" };
-        draw_plugin_list_section(
-            ui,
-            &format!("{salt}_native_scroll"),
-            "Native",
-            &native,
-            &filter,
-            |_ui| {},
-            selected_item.as_ref(),
-            self.browser_active,
-            &mut self.dragging,
-            &mut order,
-            &mut select,
-            &mut activate,
-            &mut self.status_message,
-        );
         // Effects group by category; a query flattens them (a collapsed
         // group would hide matches), as the Samples tab does.
-        if !instruments && !discovered.is_empty() && !search_active(&filter) {
-            draw_grouped_plugin_section(
+        let grouped = !instruments
+            && !search_active(&filter)
+            && !(native.is_empty() && discovered.is_empty());
+        if grouped {
+            draw_grouped_plugin_sections(
                 ui,
-                &format!("{salt}_discovered_scroll"),
-                &discovered,
+                &format!("{salt}_scroll"),
+                &[("Native", &native), ("Discovered", &discovered)],
                 selected_item.as_ref(),
                 self.browser_active,
                 &mut self.dragging,
@@ -1899,6 +1893,21 @@ impl SlimphonicApp {
                 &mut self.status_message,
             );
         } else {
+            draw_plugin_list_section(
+                ui,
+                &format!("{salt}_native_scroll"),
+                "Native",
+                &native,
+                &filter,
+                |_ui| {},
+                selected_item.as_ref(),
+                self.browser_active,
+                &mut self.dragging,
+                &mut order,
+                &mut select,
+                &mut activate,
+                &mut self.status_message,
+            );
             draw_plugin_list_section(
                 ui,
                 &format!("{salt}_discovered_scroll"),
@@ -3354,35 +3363,48 @@ mod effects_grouping_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Effects;
-        // The bundled effects are the Native list; groups hold the rest.
-        // Put a copy of the Reverb and the Compressor among the discovered ones.
-        let copy = |name: &str| {
-            let clap = crate::clap_host::scan_plugins()
-                .into_iter()
-                .find(|p| p.name == name)
-                .expect("bundled plugin");
-            let mut renamed = clap;
-            renamed.name = format!("Found {}", name.trim_start_matches("Slim "));
-            AnyPluginInfo::Clap(std::sync::Arc::new(renamed))
-        };
-        app.available_plugins = vec![
-            copy("Slim Reverb"),
-            copy("Slim Compressor"),
-            copy("Slim Gate"),
-        ];
+        // Only the bundled plugins, so the Native section is the whole list.
+        app.available_plugins
+            .retain(|p| p.name().starts_with("Slim ") && !p.is_instrument());
         let texts = frame(&mut app, &ctx, Vec::new());
-        let reverb_group = y_of(&texts, "Reverb");
-        let dynamics_group = y_of(&texts, "Dynamics");
-        assert!(reverb_group < y_of(&texts, "Found Reverb"));
-        assert!(y_of(&texts, "Found Reverb") < dynamics_group, "{texts:?}");
-        assert!(dynamics_group < y_of(&texts, "Found Compressor"));
-        assert!(dynamics_group < y_of(&texts, "Found Gate"));
+        let header_y = |label: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("no {label} header: {texts:?}"))
+                .1
+                .min
+                .y
+        };
+        // (group, its bundled effects), in the order the groups are listed.
+        let expected: [(&str, &[&str]); 6] = [
+            ("Reverb", &["Slim Reverb"]),
+            ("Delay", &["Slim Delay"]),
+            ("EQ and filters", &["Slim Parametric EQ"]),
+            (
+                "Dynamics",
+                &["Slim Compressor", "Slim Gate", "Slim Limiter"],
+            ),
+            ("Distortion", &["Slim Saturation"]),
+            ("Utility and mixing", &["Slim Recorder", "Slim Wummsgeber"]),
+        ];
+        for (i, (group, names)) in expected.iter().enumerate() {
+            let top = header_y(group);
+            let bottom = expected.get(i + 1).map_or(f32::MAX, |(g, _)| header_y(g));
+            for name in *names {
+                let y = y_of(&texts, name);
+                assert!(
+                    top < y && y < bottom,
+                    "{name} is not under {group}: {texts:?}"
+                );
+            }
+        }
 
         app.browser_filters
             .get_mut(LeftTab::Effects)
-            .push_str("found");
+            .push_str("slim");
         let texts = frame(&mut app, &ctx, Vec::new());
-        assert!(lists(&texts, "Found Reverb") && lists(&texts, "Found Gate"));
+        assert!(lists(&texts, "Slim Reverb") && lists(&texts, "Slim Gate"));
         assert!(!lists(&texts, "Dynamics"), "flat under a query: {texts:?}");
     }
 
