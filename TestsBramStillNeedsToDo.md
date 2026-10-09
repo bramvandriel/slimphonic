@@ -982,3 +982,15 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   members: both bright, the Group dim-unlit. The Mixer rows follow.
 - [ ] A highlighted Group never acts as selected: Delete, +/- height,
   Ctrl+G and drags act on the real selection only.
+
+## Visual tweaks V5: Triadic Synth fade in semitones (2026-10-09)
+
+- [ ] Triadic Synth: both fade rows show a stepped "st" knob, 0 at the top,
+  -48..+48. Hover text says where the fade starts/ends.
+- [ ] Fade In at -12 st with 700 ms: the cutoff sweeps up an octave into the
+  set value; +12 st sweeps down from an octave above. 0 st: no fade at all.
+- [ ] Factory presets (Acid, Reese, Classic House, …) were converted from
+  the old fraction to semitones using each preset's cutoff: they should
+  sound as before. Say so if one changed audibly.
+- [ ] A project saved with the old knob reads its ±1.0 as ±1 semitone
+  (pre-1.0, no migration): re-set the knob where it matters.
