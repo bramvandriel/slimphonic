@@ -1265,6 +1265,18 @@ fn truncating_label(
     response
 }
 
+/// Opens a plugin's web page in the system browser through egui's own
+/// `open_url` (egui-winit's `webbrowser`, already compiled in), so there
+/// is no process to spawn here. Only http(s): the URL comes from a
+/// foreign descriptor. egui reports a failed launch to the log only.
+fn open_url(ctx: &egui::Context, url: &str) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(format!("Not opening {url}: only http(s) links are opened."));
+    }
+    ctx.open_url(egui::OpenUrl::new_tab(url));
+    Ok(())
+}
+
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller classifies the click with `list_click` for the tab's own
@@ -1275,6 +1287,7 @@ fn plugin_row_ui(
     selected: bool,
     active: bool,
     dragging: &mut Option<DragPayload>,
+    status: &mut Option<String>,
 ) -> egui::Response {
     let icon = if plugin.is_instrument() {
         "🎛"
@@ -1291,6 +1304,19 @@ fn plugin_row_ui(
     });
     if response.drag_started() {
         *dragging = Some(DragPayload::Plugin(plugin.clone()));
+    }
+    let links = plugin.links();
+    if !links.is_empty() {
+        response.context_menu(|ui| {
+            for (label, url) in links {
+                if ui.button(label).on_hover_text(url).clicked() {
+                    if let Err(e) = open_url(ui.ctx(), url) {
+                        *status = Some(e);
+                    }
+                    ui.close_menu();
+                }
+            }
+        });
     }
     response
 }
@@ -1312,6 +1338,7 @@ fn draw_plugin_list_section(
     order: &mut Vec<NavItem<AnyPluginInfo>>,
     select: &mut Option<AnyPluginInfo>,
     activate: &mut Option<AnyPluginInfo>,
+    status: &mut Option<String>,
 ) {
     let filtered: Vec<AnyPluginInfo> = filter_and_rank(plugins, filter, |p| p.name())
         .into_iter()
@@ -1339,7 +1366,7 @@ fn draw_plugin_list_section(
             for plugin in filtered {
                 order.push(NavItem::Item(plugin.clone()));
                 let is_selected = selected == Some(&plugin);
-                let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging);
+                let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging, status);
                 match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
                     ListClick::Double => *activate = Some(plugin),
                     ListClick::Single => *select = Some(plugin),
@@ -1777,6 +1804,7 @@ impl SlimphonicApp {
             &mut order,
             &mut select,
             &mut activate,
+            &mut self.status_message,
         );
         draw_plugin_list_section(
             ui,
@@ -1801,6 +1829,7 @@ impl SlimphonicApp {
             &mut order,
             &mut select,
             &mut activate,
+            &mut self.status_message,
         );
 
         ui.separator();
@@ -1940,6 +1969,7 @@ impl SlimphonicApp {
                         is_selected,
                         self.browser_active,
                         &mut self.dragging,
+                        &mut self.status_message,
                     );
                     match list_click(ui, egui::Id::new(("plugin_folder_row", &plugin)), &response) {
                         ListClick::Double => *activate = Some(plugin),
@@ -3239,6 +3269,15 @@ mod plugin_tab_tests {
             .iter()
             .find(|p| p.name() == name)
             .cloned()
+    }
+
+    #[test]
+    fn a_plugin_link_opens_only_as_http_or_https() {
+        let ctx = egui::Context::default();
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "xdg-open", ""] {
+            assert!(open_url(&ctx, bad).is_err(), "{bad}");
+        }
+        assert!(open_url(&ctx, "https://example.org/manual").is_ok());
     }
 
     #[test]

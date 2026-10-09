@@ -75,6 +75,56 @@ impl ClapPluginInfo {
         self.features.iter().any(|f| f == "instrument")
     }
 
+    /// Browser hover: name, vendor and version, what it does (the category
+    /// features as words), the descriptor's description, then the drag hint.
+    pub fn hover_text(&self) -> String {
+        let mut text = self.name.clone();
+        let who: Vec<&str> = [self.vendor.as_str(), self.version.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !who.is_empty() {
+            text.push_str(&format!("\n{}", who.join(" ")));
+        }
+        let kind = if self.is_instrument() {
+            "CLAP instrument"
+        } else {
+            "CLAP"
+        };
+        let categories: Vec<String> = self
+            .features
+            .iter()
+            .filter(|f| CATEGORY_FEATURES.contains(&f.as_str()))
+            .map(|f| f.replace('-', " "))
+            .collect();
+        if categories.is_empty() {
+            text.push_str(&format!("\n{kind}"));
+        } else {
+            text.push_str(&format!("\n{kind}: {}", categories.join(", ")));
+        }
+        if !self.description.is_empty() {
+            text.push_str(&format!("\n{}", self.description));
+        }
+        text.push_str(if self.is_instrument() {
+            "\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track."
+        } else {
+            "\nDrag onto a track or Master's chain."
+        });
+        text
+    }
+
+    /// The links the descriptor gives, as (menu label, url); empty URLs are left out.
+    pub fn links(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("Manual…", self.manual_url.as_str()),
+            ("Website…", self.url.as_str()),
+            ("Support…", self.support_url.as_str()),
+        ]
+        .into_iter()
+        .filter(|(_, url)| !url.is_empty())
+        .collect()
+    }
+
     /// The first feature that is a CLAP category (`CATEGORY_FEATURES`), if
     /// the plugin names one.
     pub fn category(&self) -> Option<&str> {
@@ -360,6 +410,54 @@ mod tests {
         );
         assert_eq!(info(&["instrument", "stereo"]).category(), None);
         assert_eq!(info(&[]).category(), None);
+    }
+
+    #[test]
+    fn hover_names_vendor_version_category_and_the_drag_hint() {
+        let reverb = bundled("Slim Reverb");
+        let hover = reverb.hover_text();
+        assert!(
+            hover.contains(&reverb.vendor) && !reverb.vendor.is_empty(),
+            "{hover}"
+        );
+        assert!(
+            hover.contains(&reverb.version) && !reverb.version.is_empty(),
+            "{hover}"
+        );
+        assert!(hover.contains("reverb"), "{hover}");
+        assert!(hover.contains("Drag onto a track"), "{hover}");
+        let synth = bundled("Slim Drum Kit").hover_text();
+        assert!(synth.contains("CLAP instrument: drum machine"), "{synth}");
+        assert!(synth.contains("Click: add as a new track"), "{synth}");
+    }
+
+    #[test]
+    fn hover_leaves_out_what_the_descriptor_left_empty() {
+        let info = ClapPluginInfo {
+            name: "X".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            info.hover_text(),
+            "X\nCLAP\nDrag onto a track or Master's chain."
+        );
+    }
+
+    #[test]
+    fn links_offer_only_the_non_empty_urls() {
+        let mut info = ClapPluginInfo::default();
+        assert!(info.links().is_empty());
+        info.manual_url = "https://example.org/manual".into();
+        info.support_url = "https://example.org/help".into();
+        assert_eq!(
+            info.links(),
+            vec![
+                ("Manual…", "https://example.org/manual"),
+                ("Support…", "https://example.org/help")
+            ]
+        );
+        info.url = "https://example.org".into();
+        assert_eq!(info.links().len(), 3);
     }
 
     #[test]

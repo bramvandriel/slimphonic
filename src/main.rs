@@ -362,6 +362,14 @@ impl AnyPluginInfo {
             AnyPluginInfo::Vst3(p) => p.is_instrument,
         }
     }
+    /// The links its descriptor gives (CLAP only), as (menu label, url),
+    /// empty ones left out.
+    fn links(&self) -> Vec<(&'static str, &str)> {
+        match self {
+            AnyPluginInfo::Clap(p) => p.links(),
+            AnyPluginInfo::Ladspa(_) | AnyPluginInfo::Vst3(_) => Vec::new(),
+        }
+    }
     fn hover_text(&self) -> String {
         match self {
             AnyPluginInfo::Ladspa(p) => format!(
@@ -372,12 +380,7 @@ impl AnyPluginInfo {
                 p.control_count,
                 if p.control_count == 1 { "" } else { "s" }
             ),
-            AnyPluginInfo::Clap(p) if p.is_instrument() => {
-                format!("{} (CLAP instrument)\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.", p.vendor)
-            }
-            AnyPluginInfo::Clap(p) => {
-                format!("{} (CLAP)\nDrag onto a track or Master's chain.", p.vendor)
-            }
+            AnyPluginInfo::Clap(p) => p.hover_text(),
             AnyPluginInfo::Vst3(_) => {
                 "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string()
             }
