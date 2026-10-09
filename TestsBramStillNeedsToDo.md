@@ -951,3 +951,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   aligned beside them.
 - [ ] Recorder (Waveform/Spectrogram) and Luthier tab strips look the same
   as before apart from the touching tabs.
+
+## Visual tweaks V2: pan readout, side-by-side track knobs (2026-10-09)
+
+- [ ] Hover/drag a Mixer pan, the Master pan, a track's Input pan, a
+  Triadic Synth Osc pan and a Drum Kit pad pan: each reads -100 % .. +100 %
+  with 0 % at centre. Double-click one and type "L30": it shows -30 %.
+- [ ] Track row: the two small knobs run Pan then Gain, left to right,
+  like the Mixer; their automation rings don't touch; the name column
+  moved only ~2 px right.
+- [ ] Group indentation bars still look right at depth 1 and 2.
