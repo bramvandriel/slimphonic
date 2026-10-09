@@ -1159,3 +1159,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   the same; module headers fold; right-click on a CLAP row opens the
   plugin's menu. (Enums are stepped sliders with the plugin's value text,
   not pills.)
+
+## Visual tweaks W9: plugin facts in the wrapper (2026-10-10)
+
+- [ ] An instrument's Generic tab: a weak "CLAP · version · licence" line
+  level with Test Note; hover shows vendor and file path. Bundled plugins
+  say MIT; Dexed says GPL-3.0; a VST3 shows no version (its descriptor
+  has none).
+- [ ] An effect editor (incl. one with a preset field): the line sits left
+  of Bypass and the Mix knob, truncating rather than overlapping.
