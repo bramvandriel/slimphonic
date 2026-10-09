@@ -57,7 +57,14 @@ instead of SDK crates) exist specifically to keep that true.
 - **MIDI I/O:** `midir` for device I/O; MIDI clips round-trip through
   real Standard MIDI Files on disk (`midi_file.rs`), not a custom format
 - **GUI:** `egui` + `eframe` — immediate-mode, self-contained (X11/
-  Wayland + OpenGL only, no system GTK/Qt)
+  Wayland + OpenGL only, no system GTK/Qt). The face is DejaVu Sans
+  Condensed (`assets/fonts/`, tracked, with its licence; DejaVu Sans Mono
+  for monospace), set up by `fonts::font_definitions()` with egui's emoji
+  fonts as fallbacks. Tight on purpose: `fonts::text_breathing_room` (two
+  measured spaces) is added on top of tabs', pills' and buttons' own
+  padding. Anything that measures text headlessly (panel probes, width
+  tests) uses `fonts::context()`, a context with these fonts at the
+  window's scale, never `Context::default()`.
 - **Plugin hosting:** hand-rolled hosts for both formats actually
   supported today, **not** the `clack`/`vst3-host` SDK crates the
   project originally planned to use (see `plans/CLAUDE-scaffolding-era.md`
@@ -570,14 +577,17 @@ conversation, not ad hoc descriptions like "the left panel":
   menu — that's a separate, unrelated concept (context menus on tracks/
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
-  file_browser.rs`) — fixed width, always visible. Five tabs on
-  `widgets::tab_strip`: Samples, Instruments, Effects (grouped by CLAP
+  file_browser.rs`) — fixed width, always visible. A "Browser" heading
+  (no separator) over five tabs on `widgets::tab_strip` (touching, one
+  shared border between neighbours; the top of the strip level with the
+  Tracks pane's separator line): Samples, Instruments, Effects (grouped by CLAP
   category; a filter flattens it), Clips (every droppable library
   clip, grouped by kind) and Web (`ui/web_tab.rs`: the plugin
   catalogue, editor's picks first, "Show all" for the rest, a state
-  label per row). `BROWSER_MIN_WIDTH` is 245 because five tab labels
-  overflowed the old 120 px floor (`tabs.rs` tests that the last tab's
-  right edge fits). A row's "Details…", or a double-click on an installed
+  label per row). `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
+  (`tabs.rs`) checks the last tab's right edge fits at that width.
+  Web rows whose plugin is installed drag onto a track like Instruments/
+  Effects rows do (`web_tab.rs`). A row's "Details…", or a double-click on an installed
   entry, opens the inspector (`ui/web_inspector.rs`) as its own OS
   viewport, placed through `WindowPlacements` under a per-entry key
   (`web_inspector::placement_key`).
@@ -586,16 +596,37 @@ conversation, not ad hoc descriptions like "the left panel":
   data-model patterns" above). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark
   bar per level of `track_hierarchy::depth`, `INDENT_BAR_WIDTH` wide,
-  lit in a selected parent's dimmed colour; nothing else in the row
+  lit in the parent's selected-row colour; nothing else in the row
   moves, and the drag's insertion line starts where the landing depth's
   bars end; there is no reorder handle, a track drags by its background,
   name or an empty lane spot), two small
-  stacked knobs, Input gain over Input pan (Instrument, and a Recording
-  track with an input; the input stage, `audio::input_stage_gains`, the
+  knobs side by side, Pan then Input gain (Instrument, and a Recording
+  track with an input; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
   then the timeline lane. Deliberately not called "Sequencer."
+  A row has one of three visuals, `track_selection::row_visual`:
+  Default, Highlighted (dimmed background, name pill unlit) and Selected
+  (dimmed background, pill in the bright accent). A Group is Highlighted
+  when a member is selected and it is not itself; the Mixer no longer
+  tints rows by selection. A Group is coloured by its name like every
+  other kind (swatches override), and its disclosure triangle shows only
+  while it holds tracks. A selected row shows two small round buttons
+  (`widgets::round_step_button`), + above -, that step the selection's
+  height; Collapsed is the ordinary row drawn 3 px high (background,
+  bars, lane with its scale, clips as slivers; no knobs, pill or
+  buttons) with no Mixer cable to or from it. A Bus or Group without
+  its own lane has a transparent lane area, so the row tint shows. A
+  Group holding an Instrument track at any depth
+  (`track_hierarchy::accepts_midi_clips`, the one predicate every MIDI-clip
+  site asks, never `TrackKind::Instrument`) has a MIDI lane behaving as
+  an Instrument lane (double-click creates and opens the piano roll,
+  Del, Ctrl+drag, trims, Browser drop); `publish_midi_notes` expands its
+  clips onto every instrument below, so the engine is unchanged, and the
+  clip audition (`app_clip_preview.rs`) and the piano roll's keys play
+  all of them (the track dropdown lists "Group X (n instruments)").
+  Removing the last instrument hides the lane but keeps the clips.
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
   Tracks region's rows: both panes place every row from the one layout
@@ -612,7 +643,29 @@ conversation, not ad hoc descriptions like "the left panel":
   selected, shows its effect chain (LADSPA/CLAP slots, either format
   through the same `EffectChain`) plus a read-only summary of its
   current routing. Routing *management* (pulling/dropping cables) lives
-  entirely in the Mixer pane; this pane only displays the result.
+  entirely in the Mixer pane; this pane only displays the result. A
+  slot's header promotes a control named "Mix" (else "Output") to a
+  small unlabelled knob at its top right with Bypass left of it
+  (`header_knob_index`, `draw_header_controls`; the same `EffectControl`
+  as the body's copy, so both move together; the generic list drops
+  its copy). A middle-drag pans the row; it reads the scroll area's
+  real persisted id (StyleGuideAndTips section 20).
+- **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
+  editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (accent-coloured
+  label on the selected tab, drawn in front of its neighbours, no line
+  below and no separator before the buttons, glyphs from `icons`), then
+  the panel. Every Generic tab is one `draw_generic_panel` (test note for
+  instruments, then each parameter as a row grouped under its module
+  header, driven by the parameter's flags, nothing matched by name), so
+  the wrapper looks the same whatever it wraps. A weak facts line beside
+  Test Note / Bypass (`ui/plugin_facts.rs`: format, version, licence;
+  vendor and path on hover; bundled ids are MIT, the rest from the
+  catalogue entry whose ids include the plugin). Sizing:
+  `wrapper_window_size(content)` (content + bar + 2x `CENTRAL_PANEL_MARGIN`)
+  for both the first open and a plugin's own later resize
+  (`wrapper_size_for_native`), capped at `MAX_WRAPPER_SCREEN_SHARE` (90 %)
+  of the monitor; a resizable plugin is asked for the capped size
+  through `set_size`.
 
 Knobs have no native widget — hand-drawn with `egui::Painter`
 (`ui/widgets/`), driven by drag or scroll-to-adjust; double-click
@@ -771,7 +824,12 @@ screen, or where the user last moved it this session; one
 effect slot, piano roll and automation clip), `widgets/` (the shared
 widgets, by kind: `knob`, `panes`, `popups`, `buttons`, `waveform`,
 `dynamics`, and `inline_rename`, the one in-place rename field every
-renamable thing uses), and `panel_probe.rs` (what a plugin panel
+renamable thing uses), `icons.rs` (every glyph the UI draws as a named
+`&str` constant; two tests: each renders under `fonts::font_definitions()`,
+and no other file in `src/ui` spells one as a literal; plus
+`paint_metronome`, the top bar's painted click toggle, pendulum in the
+accent when on), `plugin_facts.rs` (the wrapper's facts line), `src/fonts.rs`
+(font definitions, `context()`, the breathing-room values), and `panel_probe.rs` (what a plugin panel
 measures itself with: its `probe_controls`, a probe `EffectSlot`,
 `measure_once`; each effect panel's `probe_controls` is tested against
 the real bundled plugin).
@@ -1517,6 +1575,23 @@ Letters are chronological. **Done** (`plans/done/`):
   to build it as an optional, Link-enabled build (Link is GPLv2+ or a
   commercial licence; Slimphonic stays MIT, only a Link build becomes
   GPL), then put on hold by Bram pending that licence question.
+- **20261009. Visual tweaks** — Bram's eye checks of 2026-10-09/10 as
+  units V1-V10 and W1-W16 (all merged; each unit's eye checks are in
+  `TestsBramStillNeedsToDo.md`). Decisions: the face stays DejaVu Sans
+  Condensed (he first asked for more glyphs, which made DejaVu a
+  fallback; then he liked the tight look and asked for room around it
+  instead, the two-space rule); icon picks are `ui/icons.rs` (∿ sample,
+  ⚙ effect, ⟲/⟳ undo/redo also in the top bar, ◌/◉ bypass, ▣ drum kit,
+  ▾/▸ folds; 🥁 and 🎛 were missing from the fonts); the metronome is
+  painted, not a glyph; Vital is a generic `manual-link` entry, not a
+  special case; a Group with an instrument gets a lane and plays on
+  every instrument below, and behaves as an Instrument lane there;
+  a collapsed track is its ordinary row at 3 px, not a coloured line;
+  the Triadic Synth's filter fades are in semitones (-48..+48). Still
+  open, both about a Group with a lane: live MIDI and the computer
+  keyboard aimed at a Group reach no instrument (only the piano roll's
+  keys and the audition expand), and the song length ignores clips
+  hidden by a Group whose last instrument left.
 - **20260922. Preset management** — built for the Triadic Synth, Luthier
   and Drum Kit (`presets.rs`, one JSON file per preset, the Load dialog
   that loads on selection, the Init / Load / arrows / Save bar in
@@ -1624,7 +1699,23 @@ Letters are chronological. **Done** (`plans/done/`):
   three plugins share MVerb's id; Six Sines' and Shortcircuit XT's VST3
   crash in the probe, so only their CLAP is listed; the "installed by
   your system" refusal depends on the ids the probe recorded (present
-  for all 32 entries now).
+  for all 32 entries now). Added the same evening: a `manual-link` entry
+  whose ids are scanned is `EntryStatus::InstalledByUser` (shows the
+  version, no Open button; Vital), and the label for a plugin from the
+  system's folders reads "system-installed". Any installed entry drags
+  from its Web row (`begin_plugin_drag`, CLAP preferred; the row drags
+  the first scanned plugin); an entry with several plugins (Surge XT,
+  Dragonfly, DPF, LSP) shows one draggable chip per plugin under its
+  selected row, not in the inspector, because a drag cannot start in a
+  secondary OS viewport (X11 grab). A glob hit that is a bundle
+  directory (`ProM.clap/`) is extracted by its directory member alone
+  (`archive::extract_members`; its thousands of inner files, some with
+  `[ ]` in their names, are still inspected by `safe_members` and
+  checked after extraction) instead of by file names the tool would
+  refuse as wildcards. The probe re-executes `/proc/self/exe`
+  (`web_catalog/probe.rs`), not `current_exe()`, which reads "(deleted)"
+  once a rebuild replaces the running binary and made a live install
+  fail.
 
 ## Established conventions
 

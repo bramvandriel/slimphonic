@@ -1058,3 +1058,44 @@ control on top of it its own drag sense and ignore the drag there (the
 real drag (`a_drag_starting_on_mute_does_not_move_the_track`). The same
 rule makes the name button carry its own drag sense: that way its
 long-press sees the drag and never starts a rename.
+
+## 20. Text, glyphs, scroll ids and drags: lessons from the 2026-10-09 visual pass
+
+**Measure with `fonts::context()`.** A headless `egui::Context::default()`
+measures egui's own face at its own sizes, and a glyph's advance snaps to
+a whole physical pixel, so the same text is a few points wider at 1.5
+than at 1.0. `fonts::context()` has the app's fonts and text sizes at the
+window's scale (`set_probe_pixels_per_point`, set every frame), so panel
+probes, width tests and `wrapper_window_size` inputs see what the window
+will draw. The wrapper sizes (W14) and the Luthier panel budget were each
+wrong until their probes ran in it.
+
+**The breathing-room rule.** The face is tight, so every tab, pill and
+button adds `fonts::text_breathing_room` (two measured spaces) either
+side of its label *on top of* its own padding; egui buttons get it
+through `sync_button_padding`, which sets `spacing.button_padding`. Tabs
+may squeeze to one space at narrow widths, no further. Never type a
+pixel padding for a label: use the measured value.
+
+**Glyphs come from `ui/icons.rs` only.** One named `&str` constant per
+glyph; `every_icon_renders_with_the_apps_fonts` checks each against
+`fonts::font_definitions()` (a missing glyph draws as a box, as undo/redo
+and the folds once did), and `no_glyph_literal_outside_icons_rs` fails if
+another file in `src/ui` spells one. To add one: pick a character the
+fonts have (run the test), add the constant with a one-line doc of where
+it is used, use it at the site. A symbol that is not a text glyph is
+painted, like `paint_metronome`.
+
+**A `ScrollArea`'s persisted id is not its salt.** `id_salt(x)` wraps `x`
+in `egui::Id::new` before `ui.make_persistent_id`, so code that reads or
+writes the area's state by id (the effects row's middle-drag pan) must do
+`ui.make_persistent_id(egui::Id::new(salt))`; using the raw salt finds
+nothing and the offset snaps back every frame. Test it by driving the
+gesture over several frames and asserting the offset.
+
+**A drag cannot start in a secondary OS viewport.** X11's implicit grab
+keeps the pointer events with the window that got the press, and egui's
+drag threshold needs motion across frames, so a draggable placed in a
+second viewport (the Web inspector) never starts. Put draggables in the
+main window (the Web tab's per-plugin chips sit under the row for this
+reason).
