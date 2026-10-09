@@ -638,7 +638,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.note-ports: one input
 
 /// The note port's id (its index is 0).
-pub const NOTE_PORT_ID: u32 = 0;
+pub const NOTE_PORT_ID: u32 = 7;
 
 unsafe extern "C" fn note_ports_count(_: *const ClapPlugin, is_input: bool) -> u32 {
     clap_abi::ffi_guard(0, || is_input as u32)

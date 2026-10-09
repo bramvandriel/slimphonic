@@ -415,3 +415,39 @@ fn an_effect_gets_the_same_transport_fields_as_an_instrument() {
     assert_eq!(r.flags & all, all);
     assert_eq!(beats(r.loop_range[1]), 24.0);
 }
+
+#[test]
+fn notes_carry_the_note_port_s_index_not_its_id() {
+    let info = probe_info();
+    let core = unsafe {
+        load_and_activate(&info.path, &info.plugin_id, &info.name, 48_000, 512).expect("loads")
+    };
+    unsafe {
+        let p = core.plugin_ptr;
+        let ports =
+            query_ext::<ClapPluginNotePorts>(&*p, p, CLAP_EXT_NOTE_PORTS).expect("clap.note-ports");
+        let mut port: ClapNotePortInfo = std::mem::zeroed();
+        assert!(((*ports).get)(p, 0, true, &mut port));
+        assert_eq!(
+            port.id, 7,
+            "the probe's first port has an id that is not its index"
+        );
+    }
+    drop(core);
+
+    let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512).expect("loads");
+    instrument.note_on_at(60, 100, 4);
+    instrument.note_off_at(60, 40);
+    let mut buffer = vec![0.0f32; 128 * 2];
+    instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
+    let state = instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|i| i.main_thread_mut())
+        .expect("main-thread half")
+        .save_state()
+        .expect("clap.state");
+    let events = host_events(&decode_probe_log(&state).1);
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|e| e.port_index == 0), "{events:?}");
+}

@@ -14,9 +14,9 @@ pub struct ClapInstrument {
     /// (`TrackHandle::set_instrument`); a test that never takes it keeps
     /// it here.
     main_thread: Option<Box<ClapMainThread>>,
-    /// Note port id and dialect from `clap.note-ports`; `(0, CLAP)`
-    /// without the extension.
-    note_port_id: u32,
+    /// The first note input port's dialect from `clap.note-ports`; CLAP
+    /// without the extension. Notes go to that port, by its *index* (0),
+    /// never its id.
     note_dialect: u32,
     /// See `ClapEffect`.
     last_process_status: AtomicI32,
@@ -64,6 +64,10 @@ enum QueuedKind {
     Note { key: u8, velocity: u8, on: bool },
     Midi([u8; 3]),
 }
+
+/// Notes go to the first note input port: `port_index` is a port's position
+/// in the `clap.note-ports` enumeration, not its id.
+const NOTE_PORT_INDEX: i16 = 0;
 
 impl ClapInstrument {
     #[cfg(test)]
@@ -248,7 +252,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                                 event_type: CLAP_EVENT_MIDI,
                                 flags: 0,
                             },
-                            port_index: self.note_port_id as u16,
+                            port_index: NOTE_PORT_INDEX as u16,
                             data: [status, key, velocity],
                         });
                     } else {
@@ -265,7 +269,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                                 flags: 0,
                             },
                             note_id: -1,
-                            port_index: self.note_port_id as i16,
+                            port_index: NOTE_PORT_INDEX,
                             channel: 0,
                             key: key as i16,
                             velocity: velocity as f64 / 127.0,
@@ -502,9 +506,8 @@ pub fn instantiate_instrument(
         let param_cells: Vec<crate::effects::ParamCell> =
             controls.iter().map(|c| c.cell()).collect();
 
-        // `clap.note-ports`: which port id and dialect to send notes on.
-        let (note_port_id, note_dialect) = {
-            let mut port_id = 0u32;
+        // `clap.note-ports`: which dialect to send notes in.
+        let note_dialect = {
             let mut dialect = CLAP_NOTE_DIALECT_CLAP;
             if let Some(ext) =
                 query_ext::<ClapPluginNotePorts>(plugin, plugin_ptr, CLAP_EXT_NOTE_PORTS)
@@ -512,7 +515,6 @@ pub fn instantiate_instrument(
                 let count = ((*ext).count)(plugin_ptr, true);
                 let mut info: ClapNotePortInfo = std::mem::zeroed();
                 if count > 0 && ((*ext).get)(plugin_ptr, 0, true, &mut info) {
-                    port_id = info.id;
                     // Prefer CLAP dialect when accepted; `preferred_dialect`
                     // is only a preference.
                     dialect = if info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0 {
@@ -522,7 +524,7 @@ pub fn instantiate_instrument(
                     };
                 }
             }
-            (port_id, dialect)
+            dialect
         };
         let readouts = core.host_data.readouts.clone();
         let mut ports = core.take_ports();
@@ -540,7 +542,6 @@ pub fn instantiate_instrument(
         let instrument = ClapInstrument {
             main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
             core,
-            note_port_id,
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             ports,

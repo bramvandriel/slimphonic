@@ -9,7 +9,7 @@ audio_ports out 2
   id=2 name="Main" flags=1 channels=2 type="stereo" in_place=4294967295
   id=3 name="Aux" flags=0 channels=2 type="stereo" in_place=4294967295
 note_ports in 1
-  id=0 dialects=3 preferred=1 name="Notes"
+  id=7 dialects=3 preferred=1 name="Notes"
 note_ports out 0
 tail 24000
 params 8
