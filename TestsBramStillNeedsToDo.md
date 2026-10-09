@@ -928,3 +928,15 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   inspector shows the placeholder (its picture URL is dead upstream).
 - [ ] Known upstream quirk: DPF-Plugins' 3BandEQ, 3BandSplitter and
   PingPongPan share MVerb's plugin id, so only one of the four shows.
+
+## Web catalogue: quarantine (2026-10-09)
+
+- [ ] Simulate a crash: with a web-installed plugin (e.g. Dragonfly), create
+  a marker by hand — copy any file to
+  ~/.config/slimphonic/quarantine/<anything>.json holding
+  {"path": "<the .clap's full path>", "written_at": 0} — and restart. The
+  status line names it ("crashed while loading last time and was not
+  loaded"), the plugin is absent from the Effects tab, its Web row says
+  "⚠ crashed last time".
+- [ ] Right-click that row → "Try again": the marker goes, the plugin is
+  back in the Browser without a restart.
