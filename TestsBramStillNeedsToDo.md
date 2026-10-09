@@ -912,3 +912,19 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   trip GitHub's limit (the button is gated 24 h).
 - [ ] Offline (or with the network blocked): the placeholder stays, the
   failure reason is the hover text, nothing hangs.
+
+## Web catalogue C12: the full catalogue, 32 entries (2026-10-09)
+
+- [ ] Web tab: 13 picks by default; "Show all" reveals 32 under Instruments
+  / Effects / Both, with "1.1 GB" after Cardinal and "alpha" after
+  Shortcircuit XT.
+- [ ] Double-click Cardinal: the "Download 1.1 GB?" dialog appears; Cancel
+  aborts. (If you let it run: ~1.1 GB download, then three plugins in a
+  `Cardinal.clap/` bundle dir, all three in the Browser.)
+- [ ] Install one from each shape: a deb (ChowKick, via `ar`), LSP (via 7z;
+  198 plugins in one file plus a companion .so beside it), a VST3-only
+  one (Geonkick → ~/.vst3). Each appears in the Browser without restart.
+- [ ] Vitalium is a link row with a distro hint in its inspector; Vital's
+  inspector shows the placeholder (its picture URL is dead upstream).
+- [ ] Known upstream quirk: DPF-Plugins' 3BandEQ, 3BandSplitter and
+  PingPongPan share MVerb's plugin id, so only one of the four shows.
