@@ -118,3 +118,32 @@ fn live_host_ext_vital_is_told_its_track() {
         assert_eq!(main.track_info_for_test().unwrap().name, name);
     }
 }
+
+/// The generic panel's inputs for a real plugin: Surge XT declares
+/// `module` paths (so its panel gets headers), and its stepped params
+/// answer `value_to_text`. Hidden ones are counted; the panel skips them
+/// (`generic_control_list_tests`).
+#[test]
+#[ignore]
+fn live_host_ext_surge_xt_params_carry_modules_flags_and_text() {
+    let Some(info) = installed_surge("Surge XT.clap") else {
+        return;
+    };
+    let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("loads");
+    let modules: std::collections::BTreeSet<&str> =
+        controls.iter().map(|c| &*c.meta.module).collect();
+    let hidden = controls.iter().filter(|c| c.meta.flags.hidden()).count();
+    let stepped = controls.iter().position(|c| c.meta.flags.stepped());
+    eprintln!(
+        "Surge XT: {} params, {} modules, {hidden} hidden, first stepped {stepped:?}",
+        controls.len(),
+        modules.len()
+    );
+    assert!(modules.len() > 1, "module headers are present");
+    let main = main_half(&mut instrument);
+    if let Some(i) = stepped {
+        let text = main.param_text(i, controls[i].value.get());
+        eprintln!("{}: {text:?}", controls[i].name);
+        assert!(text.is_some(), "a stepped param answers value_to_text");
+    }
+}

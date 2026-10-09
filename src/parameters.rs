@@ -173,6 +173,12 @@ fn push_plugin_params(
     controls: &[effects::EffectControl],
 ) {
     for (index, ctl) in controls.iter().enumerate() {
+        // Keeps `index` (the parameter's identity) while leaving out what
+        // automation can't or shouldn't drive.
+        let flags = ctl.meta.flags;
+        if flags.hidden() || flags.read_only() || !flags.automatable() {
+            continue;
+        }
         params.push(Parameter {
             id: ParameterId::PluginParam(owner, index),
             display_name: format!("{element} — {plugin} — {}", ctl.name),
@@ -382,4 +388,40 @@ pub(crate) fn resolve_control_touch(
         }
     }
     (None, fallback_name.to_string())
+}
+
+#[cfg(test)]
+mod target_filter_tests {
+    use super::*;
+    use crate::clap_host::{instantiate, plugins_in_file};
+
+    #[test]
+    fn hidden_read_only_and_non_automatable_params_are_not_targets() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_test_probe/test_probe.clap");
+        let info = plugins_in_file(&path).into_iter().next().unwrap();
+        let (_effect, mut controls) = instantiate(&info, 48_000, 512).expect("loads");
+        // A control with none of the flags at all.
+        controls[5].meta.flags = effects::ControlFlags::from_clap(0);
+        let mut params = Vec::new();
+        push_plugin_params(
+            &mut params,
+            ParameterOwner::Instrument(1),
+            "t",
+            "p",
+            &controls,
+        );
+        let indices: Vec<usize> = params
+            .iter()
+            .map(|p| {
+                let ParameterId::PluginParam(_, index) = p.id;
+                index
+            })
+            .collect();
+        assert_eq!(
+            indices,
+            [0, 3, 4, 6, 7],
+            "Hidden (1), Read Only (2) and the flagless Steps (5) are out; the rest keep their index"
+        );
+    }
 }
