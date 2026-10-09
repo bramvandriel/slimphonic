@@ -1139,3 +1139,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   coloured line.
 - [ ] Select a track routed to a collapsed track: no cable to it; a cable
   pull cannot start from a collapsed row.
+
+## Visual tweaks W6: drag from the Web tab (2026-10-10)
+
+- [ ] Drag an installed Web row (Dexed) onto an Instrument track, the
+  Filters & Effects pane (an effect) and empty space: it loads each time;
+  double-click and right-click on the row still work, a drag never fires
+  the double-click.
+- [ ] Select Surge XT: chips "Surge XT" / "Surge XT Effects" appear under
+  the row (not in the inspector: a drag from another OS window can't reach
+  the main window); drag each.
