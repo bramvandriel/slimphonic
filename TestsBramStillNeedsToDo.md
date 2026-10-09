@@ -1094,3 +1094,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] With 8+ effects on a track, middle-drag the Filters & Effects row: it
   follows the pointer and stays put after release (it used to spring back
   to one frame's worth of movement). Same on the Master chain.
+
+## Wrapper default sizes (W14, 2026-10-10)
+
+- [ ] Surge XT opens fitting the screen (capped at 90 % of the monitor,
+  Surge asked to resize to it), no clipping.
+- [ ] Vital: window and GUI exact, nothing cut at the right edge (its own
+  resize used to lose the 16 px margins).
+- [ ] Slim Portable Gain: both sliders fully visible with their labels (the
+  plugin now reports its size times the scale; its .clap was rebuilt).
+- [ ] Luthier opens without scrollbars; Triadic unchanged.
