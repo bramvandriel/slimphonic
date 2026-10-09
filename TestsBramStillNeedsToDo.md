@@ -1120,3 +1120,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Top bar: the click toggle shows the line-art metronome (16 px, 1 px
   strokes, beat marks readable); the pendulum turns accent when the click
   is on and matches the text colour when off. Hover text unchanged.
+
+## Visual tweaks W3: Group audition (2026-10-10)
+
+- [ ] Group two different instruments, put a clip on the Group, open its
+  piano roll: the dropdown shows "Group (2 instruments)"; Ctrl+Space
+  previews on both. Click a note / hold a key-column key: both sound and
+  both release together.
+- [ ] Pick one Instrument in the dropdown: only that one sounds. A Group
+  with more than 16 instruments previews the first 16 and says so.
