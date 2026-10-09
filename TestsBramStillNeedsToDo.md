@@ -900,3 +900,15 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Note: the smoke run after this unit showed 1-7 xruns that tracked the
   machine's load average (0 at idle); the unit touches no audio code. If
   you hear dropouts on an idle machine, say so.
+
+## Web catalogue C11: pictures and the GitHub Refresh (2026-10-09)
+
+- [ ] Open an inspector (Details…) on Dexed or Surge XT: the placeholder
+  shows briefly, then the plugin's picture, fitted in the 96 pt square.
+  A second open is instant (cached under ~/.cache/slimphonic/web/images).
+- [ ] Click Refresh next to "as of <date>": stars and latest release
+  update, the date becomes today, and the button greys out with
+  "refreshed … ago" on hover. Clicking twenty times in a row must not
+  trip GitHub's limit (the button is gated 24 h).
+- [ ] Offline (or with the network blocked): the placeholder stays, the
+  failure reason is the hover text, nothing hangs.
