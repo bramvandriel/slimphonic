@@ -318,17 +318,17 @@ enum AnyPluginInfo {
 
 /// Every plugin of the three formats, as the Browser lists them: the one
 /// scan chain (start-up and `SlimphonicApp::rescan_plugins` both use it).
-fn scan_all_plugins() -> Vec<AnyPluginInfo> {
+fn scan_all_plugins(skip: &[PathBuf]) -> Vec<AnyPluginInfo> {
     ladspa::scan_plugins()
         .into_iter()
         .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
         .chain(
-            clap_host::scan_plugins()
+            clap_host::scan_plugins_skipping(skip)
                 .into_iter()
                 .map(|p| AnyPluginInfo::Clap(Arc::new(p))),
         )
         .chain(
-            vst3_host::scan_plugins()
+            vst3_host::scan_plugins_skipping(skip)
                 .into_iter()
                 .map(|p| AnyPluginInfo::Vst3(Arc::new(p))),
         )
@@ -1368,9 +1368,9 @@ impl SlimphonicApp {
         } else {
             settings::load_track_layout(&mut settings_warnings)
         };
-        let available_plugins = scan_all_plugins();
         let mut web_warnings = load_safety::LoadWarnings::default();
         let mut web_catalog = app_web_catalog::WebCatalog::new(&mut web_warnings);
+        let available_plugins = web_catalog.scan_plugins();
         web_catalog.set_scanned(&available_plugins);
         let start_up_message = [
             settings_warnings.into_status_message("Settings file"),

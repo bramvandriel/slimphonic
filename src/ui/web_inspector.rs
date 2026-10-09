@@ -27,6 +27,7 @@ pub(super) enum InspectorButton {
     Cancel,
     Uninstall,
     Dismiss,
+    Forget,
     OpenLink,
     Homepage,
     Source,
@@ -41,6 +42,7 @@ impl InspectorButton {
             InspectorButton::Cancel => "Cancel",
             InspectorButton::Uninstall => "Uninstall",
             InspectorButton::Dismiss => "Dismiss",
+            InspectorButton::Forget => "Try again",
             InspectorButton::OpenLink => "Open download page",
             InspectorButton::Homepage => "Homepage",
             InspectorButton::Source => "Source",
@@ -56,6 +58,7 @@ impl InspectorButton {
             InspectorButton::Cancel => RowAction::Cancel,
             InspectorButton::Uninstall => RowAction::Uninstall,
             InspectorButton::Dismiss => RowAction::Dismiss,
+            InspectorButton::Forget => RowAction::Forget,
             InspectorButton::OpenLink => RowAction::OpenLink,
             InspectorButton::Homepage => RowAction::OpenHomepage,
             InspectorButton::Source | InspectorButton::Close => return None,
@@ -74,6 +77,7 @@ pub(super) fn inspector_buttons(status: &EntryStatus) -> Vec<InspectorButton> {
             RowAction::Cancel => InspectorButton::Cancel,
             RowAction::Uninstall => InspectorButton::Uninstall,
             RowAction::Dismiss => InspectorButton::Dismiss,
+            RowAction::Forget => InspectorButton::Forget,
             RowAction::OpenLink => InspectorButton::OpenLink,
             RowAction::OpenHomepage => InspectorButton::Homepage,
         })
@@ -527,7 +531,7 @@ mod tests {
         check(&EntryStatus::Installed(&r), &[Uninstall, Homepage]);
         check(&upd, &[Update, Uninstall, Homepage]);
         check(&EntryStatus::RestartToLoad(&r), &[Uninstall, Homepage]);
-        check(&EntryStatus::Quarantined, &[Uninstall, Homepage]);
+        check(&EntryStatus::Quarantined, &[Forget, Uninstall, Homepage]);
         check(&EntryStatus::LinkOnly("u"), &[OpenLink, Homepage]);
         check(&EntryStatus::InstalledBySystem("/x".into()), &[Homepage]);
         check(&EntryStatus::NeedsTool(Tool::SevenZ), &[Homepage]);

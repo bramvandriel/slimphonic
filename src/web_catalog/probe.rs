@@ -232,7 +232,6 @@ pub(crate) struct Quarantine {
 }
 
 /// Removes its marker when the load returned (or unwound).
-#[allow(dead_code)] // the in-process load wrapper (plan 2.3: marker written before, cleared after)
 pub(crate) struct Guard {
     marker: PathBuf,
 }
@@ -253,7 +252,6 @@ impl Quarantine {
         crate::settings::settings_dir().map(|d| Quarantine::new(d.join("quarantine")))
     }
 
-    #[allow(dead_code)] // `arm`/`clear`'s, below
     fn marker_for(&self, path: &Path) -> PathBuf {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         path.hash(&mut hasher);
@@ -277,7 +275,6 @@ impl Quarantine {
 
     /// Writes the marker (and syncs it: a crash must find it). Fails if it cannot, in which
     /// case the caller should not load in-process.
-    #[allow(dead_code)] // the in-process load wrapper (plan 2.3)
     pub(crate) fn arm(&self, path: &Path) -> Result<Guard, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let marker = self.marker_for(path);
@@ -310,7 +307,6 @@ impl Quarantine {
     }
 
     /// Forgets a left-behind marker (the user has been told, or removed the file).
-    #[allow(dead_code)] // the in-process load wrapper (plan 2.3)
     pub(crate) fn clear(&self, path: &Path) {
         let _ = std::fs::remove_file(self.marker_for(path));
     }

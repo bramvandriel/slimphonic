@@ -79,7 +79,7 @@ impl SlimphonicApp {
     pub(crate) fn rescan_plugins(&mut self) {
         clap_host::invalidate_scan_cache();
         vst3_host::invalidate_scan_cache();
-        self.available_plugins = crate::scan_all_plugins();
+        self.available_plugins = self.web_catalog.scan_plugins();
     }
 
     /// The library path of every plugin a track or an effect chain (Master's too) has loaded,

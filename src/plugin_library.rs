@@ -60,3 +60,14 @@ pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
     use crate::lock::LockIgnorePoison;
     KEPT_OPEN.lock_ignore_poison().iter().any(|p| p == path)
 }
+
+/// Whether `path` is one of `skip` or lies inside one (a `.vst3` bundle's binary), compared
+/// canonicalised where the file exists. The scans use it to leave out a quarantined library.
+pub(crate) fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) -> bool {
+    if skip.is_empty() {
+        return false;
+    }
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let path = canon(path);
+    skip.iter().any(|s| path.starts_with(canon(s)))
+}

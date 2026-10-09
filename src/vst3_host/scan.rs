@@ -38,8 +38,17 @@ static SCAN_CACHE: std::sync::Mutex<Option<Vec<Vst3PluginInfo>>> = std::sync::Mu
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
     SCAN_CACHE
         .lock_ignore_poison()
-        .get_or_insert_with(|| scan_dirs(&scan_roots()))
+        .get_or_insert_with(|| scan_dirs(&scan_roots(), &[]))
         .clone()
+}
+
+/// `scan_plugins` leaving out the `skip` libraries; never cached (see the CLAP twin).
+pub fn scan_plugins_skipping(skip: &[PathBuf]) -> Vec<Vst3PluginInfo> {
+    if skip.is_empty() {
+        scan_plugins()
+    } else {
+        scan_dirs(&scan_roots(), skip)
+    }
 }
 
 /// Forgets the cached scan; the next `scan_plugins` walks the disk again.
@@ -49,7 +58,7 @@ pub fn invalidate_scan_cache() {
 
 /// Walks exactly `roots` (no cache, no environment). An unloadable
 /// bundle is skipped with one logged line.
-pub fn scan_dirs(roots: &[PathBuf]) -> Vec<Vst3PluginInfo> {
+pub fn scan_dirs(roots: &[PathBuf], skip: &[PathBuf]) -> Vec<Vst3PluginInfo> {
     let mut found = Vec::new();
     for root in roots {
         let Ok(entries) = std::fs::read_dir(root) else {
@@ -67,6 +76,9 @@ pub fn scan_dirs(roots: &[PathBuf]) -> Vec<Vst3PluginInfo> {
             for so_entry in so_entries.flatten() {
                 let so_path = so_entry.path();
                 if so_path.extension().and_then(|e| e.to_str()) != Some("so") {
+                    continue;
+                }
+                if crate::plugin_library::is_skipped(&so_path, skip) {
                     continue;
                 }
                 match plugins_in_file(&so_path) {
@@ -181,7 +193,7 @@ mod scan_dirs_tests {
         std::fs::write(&bad, b"not a library").unwrap();
         assert!(!plugins_in_file(&bad).err().expect("must fail").is_empty());
         assert!(!is_loaded(&bad));
-        assert!(scan_dirs(std::slice::from_ref(&dir)).is_empty());
+        assert!(scan_dirs(std::slice::from_ref(&dir), &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

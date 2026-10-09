@@ -216,9 +216,52 @@ impl WebCatalog {
             })
             .collect();
         Some(format!(
-            "A plugin stopped the app while it was loading last time: {}",
+            "{} crashed while loading last time and was not loaded; right-click it in the Web \
+             tab to try again",
             names.join(", ")
         ))
+    }
+
+    /// Every plugin of the three formats, the one scan chain (start-up and every rescan).
+    /// The web-installed files are armed in the quarantine while they load, so a crash inside
+    /// one is found at the next start; a file already quarantined is left out. Only these
+    /// files: a crash in a plugin the user brought themselves is not ours to quarantine.
+    pub(crate) fn scan_plugins(&self) -> Vec<AnyPluginInfo> {
+        let quarantine = Quarantine::in_settings();
+        let _guards: Vec<_> = quarantine
+            .iter()
+            .flat_map(|q| {
+                self.records
+                    .iter()
+                    .flat_map(|r| &r.files)
+                    .filter(|(_, file)| !self.quarantined.contains(file))
+                    .filter_map(|(_, file)| match q.arm(file) {
+                        Ok(guard) => Some(guard),
+                        // Never block the app on a marker: load without the safety net.
+                        Err(why) => {
+                            eprintln!("Web catalogue: no quarantine marker: {why}");
+                            None
+                        }
+                    })
+            })
+            .collect();
+        crate::scan_all_plugins(&self.quarantined)
+    }
+
+    /// "Try again": forgets the quarantine of the files an entry installed. The caller
+    /// rescans, which arms them again.
+    pub(crate) fn forget_quarantine(&mut self, catalog_id: &str) {
+        let Some(record) = self.records.iter().find(|r| r.catalog_id == catalog_id) else {
+            return;
+        };
+        let files: Vec<PathBuf> = record.files.iter().map(|(_, f)| f.clone()).collect();
+        if let Some(q) = Quarantine::in_settings() {
+            for file in &files {
+                q.clear(file);
+            }
+        }
+        self.quarantined
+            .retain(|q| !files.iter().any(|file| q.starts_with(file)));
     }
 
     /// Remembers where each plugin of the latest scan lives.
@@ -715,6 +758,14 @@ impl SlimphonicApp {
         if message.is_some() {
             self.status_message = message;
         }
+    }
+
+    /// "Try again" on a quarantined entry: forgets the marker and rescans, which arms the
+    /// files again, so a second crash quarantines them again.
+    pub(crate) fn web_try_again(&mut self, catalog_id: &str) {
+        self.web_catalog.forget_quarantine(catalog_id);
+        self.rescan_plugins();
+        self.web_catalog.set_scanned(&self.available_plugins);
     }
 
     /// Removes an installed entry's files, unless a track or effect uses one.

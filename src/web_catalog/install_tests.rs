@@ -205,7 +205,7 @@ fn installs_a_clap_and_its_companion_and_the_scan_finds_it() {
         ]
     );
     assert_eq!(names_in(&rig.target), ["Fake.clap", "libcompanion.so"]);
-    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target));
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
     assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
 
     let steps = steps.into_inner().unwrap();
@@ -346,7 +346,7 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
         ["Fake.clap"],
         "the old tree and temp are gone"
     );
-    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target));
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
     assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
 }
 
@@ -869,6 +869,6 @@ fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
     .unwrap();
     eprintln!("{record:?}");
     assert_eq!(record.files.len(), 4);
-    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")]);
+    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
     assert!(found.len() >= 4, "{} plugins", found.len());
 }

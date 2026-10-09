@@ -32,6 +32,8 @@ pub(crate) enum RowAction {
     Cancel,
     Uninstall,
     Dismiss,
+    /// A quarantined entry: load it again (a second crash quarantines it again).
+    Forget,
     /// The entry's install page (a link-only entry's one button).
     OpenLink,
     OpenHomepage,
@@ -45,6 +47,7 @@ impl RowAction {
             RowAction::Cancel => "Cancel",
             RowAction::Uninstall => "Uninstall",
             RowAction::Dismiss => "Dismiss",
+            RowAction::Forget => "Try again",
             RowAction::OpenLink => "Open download page",
             RowAction::OpenHomepage => "Open homepage",
         }
@@ -78,7 +81,13 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
         EntryStatus::LinkOnly(_) => plain("link"),
         EntryStatus::NeedsTool(tool) => (format!("needs {tool}"), None),
         EntryStatus::RestartToLoad(_) => plain("restart to load"),
-        EntryStatus::Quarantined => plain("⚠ crashed last time"),
+        EntryStatus::Quarantined => (
+            "⚠ crashed last time".to_string(),
+            Some(
+                "Crashed while loading last time and was not loaded; right-click it to try again"
+                    .to_string(),
+            ),
+        ),
         EntryStatus::Busy(job) => match job {
             JobState::Queued => plain("queued"),
             JobState::Downloading { bytes, total } if *total > 0 => (
@@ -103,9 +112,8 @@ pub(crate) fn row_actions(status: &EntryStatus) -> Vec<RowAction> {
     use RowAction::*;
     let mut actions = match status {
         EntryStatus::NotInstalled => vec![Install],
-        EntryStatus::Installed(_) | EntryStatus::RestartToLoad(_) | EntryStatus::Quarantined => {
-            vec![Uninstall]
-        }
+        EntryStatus::Installed(_) | EntryStatus::RestartToLoad(_) => vec![Uninstall],
+        EntryStatus::Quarantined => vec![Forget, Uninstall],
         EntryStatus::UpdateAvailable { .. } => vec![Update, Uninstall],
         EntryStatus::LinkOnly(_) => vec![OpenLink],
         EntryStatus::InstalledBySystem(_) | EntryStatus::NeedsTool(_) => vec![],
@@ -449,6 +457,7 @@ pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, acti
         RowAction::Cancel => app.web_catalog.cancel(id),
         RowAction::Uninstall => app.web_uninstall(id),
         RowAction::Dismiss => app.web_catalog.dismiss(id),
+        RowAction::Forget => app.web_try_again(id),
         RowAction::OpenLink | RowAction::OpenHomepage => {
             if let Some(url) = url_of(app, action == RowAction::OpenHomepage) {
                 if let Err(message) = open_url(ctx, &url) {
@@ -519,7 +528,13 @@ mod tests {
             (EntryStatus::LinkOnly("https://x"), "link", None),
             (EntryStatus::NeedsTool(Tool::SevenZ), "needs 7z", None),
             (EntryStatus::RestartToLoad(&r), "restart to load", None),
-            (EntryStatus::Quarantined, "⚠ crashed last time", None),
+            (
+                EntryStatus::Quarantined,
+                "⚠ crashed last time",
+                Some(
+                    "Crashed while loading last time and was not loaded; right-click it to try again",
+                ),
+            ),
         ];
         for (status, label, hover) in cases {
             assert_eq!(
@@ -596,7 +611,7 @@ mod tests {
         );
         assert_eq!(
             row_actions(&EntryStatus::Quarantined),
-            [Uninstall, OpenHomepage]
+            [Forget, Uninstall, OpenHomepage]
         );
         assert_eq!(
             row_actions(&EntryStatus::LinkOnly("u")),

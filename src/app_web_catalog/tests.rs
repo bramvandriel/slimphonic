@@ -94,9 +94,11 @@ fn an_install_ends_installed_with_the_record_saved() {
             EntryStatus::Installed(r) if *r == rec
         ));
         // The app's scan reads fixed roots, so look at the plugin folder itself.
-        let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target));
+        let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
         assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
         assert_eq!(app.status_message.as_deref(), Some("Installed Fake."));
+        // The rescan armed the new file and its guard went away with the scan.
+        assert!(Quarantine::in_settings().unwrap().pending().is_empty());
     });
 }
 
@@ -328,6 +330,50 @@ fn a_quarantine_marker_shows_at_start_up() {
     });
 }
 
+/// Whether the scan lists a plugin out of exactly this file (another copy of the same plugin
+/// elsewhere on the machine does not count).
+fn lists_plugin_from(app: &SlimphonicApp, file: &Path) -> bool {
+    let file = std::fs::canonicalize(file).unwrap();
+    app.available_plugins.iter().any(|p| {
+        matches!(p, AnyPluginInfo::Clap(i) if std::fs::canonicalize(&i.path).ok().as_ref() == Some(&file))
+    })
+}
+
+#[test]
+fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
+    settings::with_temp_config_home(|| {
+        // A bundled plugin the scan finds in its fixed roots stands in for the web-installed one.
+        let delay =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+        let delay_str = delay.to_str().unwrap();
+        let quarantine = Quarantine::in_settings().unwrap();
+        // The marker of a load that never returned: the guard's drop never ran.
+        std::mem::forget(quarantine.arm(&delay).unwrap());
+        settings::save_web_installed(&[record("dexed", "1", delay_str)]).unwrap();
+
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert!(
+            !lists_plugin_from(&app, &delay),
+            "the quarantined file was loaded"
+        );
+        assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        let message = app.status_message.as_deref().unwrap();
+        assert!(
+            message.contains("delay.clap") && message.contains("not loaded"),
+            "{message}"
+        );
+        // A rescan keeps it out too.
+        app.rescan_plugins();
+        assert!(!lists_plugin_from(&app, &delay));
+
+        app.web_try_again("dexed");
+        assert!(lists_plugin_from(&app, &delay), "Try again did not load it");
+        assert_ne!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        // The rescan's guard is gone again: nothing is left pending.
+        assert!(quarantine.pending().is_empty());
+    });
+}
+
 /// How the catalogue's `formats.clap.plugin_ids` / `formats.vst3.class_ids` get filled: run
 /// `cargo test print_scanned_plugin_ids -- --ignored --nocapture` on a machine that has the
 /// plugin installed in both formats and copy its two rows into `catalog/linux.json`, in the
@@ -335,7 +381,7 @@ fn a_quarantine_marker_shows_at_start_up() {
 #[test]
 #[ignore = "prints what this machine's scan finds"]
 fn print_scanned_plugin_ids() {
-    for plugin in crate::scan_all_plugins() {
+    for plugin in crate::scan_all_plugins(&[]) {
         match &plugin {
             AnyPluginInfo::Clap(i) => println!("CLAP {:<28} {}", i.plugin_id, i.name),
             AnyPluginInfo::Vst3(i) => {

@@ -250,8 +250,18 @@ static SCAN_CACHE: std::sync::Mutex<Option<Vec<ClapPluginInfo>>> = std::sync::Mu
 pub fn scan_plugins() -> Vec<ClapPluginInfo> {
     SCAN_CACHE
         .lock_ignore_poison()
-        .get_or_insert_with(|| scan_dirs(&scan_roots()))
+        .get_or_insert_with(|| scan_dirs(&scan_roots(), &[]))
         .clone()
+}
+
+/// `scan_plugins` leaving out the `skip` libraries (a quarantined file must not be loaded
+/// again). A scan with a skip list is never cached: it would hide them from later callers.
+pub fn scan_plugins_skipping(skip: &[PathBuf]) -> Vec<ClapPluginInfo> {
+    if skip.is_empty() {
+        scan_plugins()
+    } else {
+        scan_dirs(&scan_roots(), skip)
+    }
 }
 
 /// Forgets the cached scan; the next `scan_plugins` walks the disk again.
@@ -297,10 +307,13 @@ fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
 /// spec-unique plugin id, first root wins (a bundled directory and
 /// `~/.clap`, symlinked by `tools/install_clap_plugins.sh`, can list the
 /// same plugin; a system copy hides a user copy).
-pub fn scan_dirs(roots: &[PathBuf]) -> Vec<ClapPluginInfo> {
+pub fn scan_dirs(roots: &[PathBuf], skip: &[PathBuf]) -> Vec<ClapPluginInfo> {
     let mut found = Vec::new();
     for dir in roots {
         for path in clap_files_in(dir) {
+            if crate::plugin_library::is_skipped(&path, skip) {
+                continue;
+            }
             match plugins_in_file(&path) {
                 Ok(plugins) => found.extend(plugins),
                 Err(reason) => eprintln!("CLAP scan: skipping {}: {reason}", path.display()),
@@ -585,14 +598,31 @@ mod scan_dirs_tests {
             &bundled_clap("slimphonic_gate", "gate.clap"),
             &root.join("a.clap"),
         );
-        let first = scan_dirs(std::slice::from_ref(&root));
+        let first = scan_dirs(std::slice::from_ref(&root), &[]);
         assert_eq!(first.len(), 1, "{:?}", ids(&first));
         copy_to(
             &bundled_clap("slimphonic_delay", "delay.clap"),
             &root.join("b.clap"),
         );
-        let second = scan_dirs(std::slice::from_ref(&root));
+        let second = scan_dirs(std::slice::from_ref(&root), &[]);
         assert_eq!(second.len(), 2, "{:?}", ids(&second));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_dirs_skips_exactly_the_listed_path_and_lists_its_neighbours() {
+        let root = temp_root("skip");
+        copy_to(
+            &bundled_clap("slimphonic_gate", "gate.clap"),
+            &root.join("a.clap"),
+        );
+        copy_to(
+            &bundled_clap("slimphonic_delay", "delay.clap"),
+            &root.join("b.clap"),
+        );
+        let found = scan_dirs(std::slice::from_ref(&root), &[root.join("a.clap")]);
+        assert_eq!(found.len(), 1, "{:?}", ids(&found));
+        assert_eq!(found[0].path, root.join("b.clap"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -602,7 +632,7 @@ mod scan_dirs_tests {
         let gate = bundled_clap("slimphonic_gate", "gate.clap");
         copy_to(&gate, &first_root.join("gate.clap"));
         copy_to(&gate, &second_root.join("gate.clap"));
-        let found = scan_dirs(&[first_root.clone(), second_root.clone()]);
+        let found = scan_dirs(&[first_root.clone(), second_root.clone()], &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, first_root.join("gate.clap"));
         let _ = std::fs::remove_dir_all(&first_root);
@@ -614,7 +644,7 @@ mod scan_dirs_tests {
         let root = temp_root("garbage");
         let bad = root.join("bad.clap");
         std::fs::write(&bad, b"this is not an ELF file").unwrap();
-        assert!(scan_dirs(std::slice::from_ref(&root)).is_empty());
+        assert!(scan_dirs(std::slice::from_ref(&root), &[]).is_empty());
         let reason = plugins_in_file(&bad).err().expect("must fail");
         assert!(!reason.is_empty());
         assert!(plugins_in_file(&root.join("missing.txt")).is_err());
@@ -643,7 +673,7 @@ mod scan_dirs_tests {
             &bundled_clap("slimphonic_reverb", "reverb.clap"),
             &root.join("X.clap"),
         );
-        let found = scan_dirs(std::slice::from_ref(&root));
+        let found = scan_dirs(std::slice::from_ref(&root), &[]);
         assert_eq!(found.len(), 3, "{:?}", ids(&found));
         let in_bundle = found.iter().filter(|p| p.path.starts_with(&bundle)).count();
         assert_eq!(in_bundle, 2);
