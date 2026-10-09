@@ -160,9 +160,20 @@ fn child_args() -> Vec<&'static str> {
     }
 }
 
+/// The binary to re-execute. `/proc/self/exe` stays runnable after a rebuild has replaced
+/// the file on disk (`current_exe()` then names "<path> (deleted)", and the spawn fails
+/// with ENOENT: seen live while the app ran from a checkout being rebuilt).
+fn own_executable() -> std::io::Result<PathBuf> {
+    let proc_exe = Path::new("/proc/self/exe");
+    if proc_exe.exists() {
+        return Ok(proc_exe.to_path_buf());
+    }
+    std::env::current_exe()
+}
+
 /// Checks `path` in a child process.
 pub(crate) fn probe(path: &Path) -> ProbeResult {
-    let exe = match std::env::current_exe() {
+    let exe = match own_executable() {
         Ok(exe) => exe,
         Err(e) => return ProbeResult::Unusable(format!("cannot find own executable: {e}")),
     };
@@ -309,5 +320,15 @@ impl Quarantine {
     /// Forgets a left-behind marker (the user has been told, or removed the file).
     pub(crate) fn clear(&self, path: &Path) {
         let _ = std::fs::remove_file(self.marker_for(path));
+    }
+}
+
+#[cfg(test)]
+mod own_executable_tests {
+    #[test]
+    fn on_linux_the_probe_re_executes_through_proc_self_exe() {
+        let exe = super::own_executable().unwrap();
+        assert_eq!(exe, std::path::Path::new("/proc/self/exe"));
+        assert!(std::fs::metadata(&exe).is_ok());
     }
 }
