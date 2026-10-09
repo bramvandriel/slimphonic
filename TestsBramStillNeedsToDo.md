@@ -1048,3 +1048,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] The top of the Browser's tabs is level with the separator line under
   "Tracks"; "Browser" and "Tracks" headings sit at the same height.
 - [ ] The Filter box has the same visible space above it as below it (8 px).
+
+## Visual tweaks W2: Group lane gestures (2026-10-09)
+
+- [ ] Double-click an empty spot on a Group lane that holds an instrument:
+  a clip appears and the piano roll opens; double-click the clip reopens it.
+- [ ] Ctrl+drag a Group clip, trim its edges, Del removes it, drag it onto
+  an Instrument lane and back.
+- [ ] The Group's name button: no instrument picker; right-click shows the
+  Group menu. A Group with no instrument has none of the lane gestures.
