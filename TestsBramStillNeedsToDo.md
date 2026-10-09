@@ -847,3 +847,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   drag hint. VST3 rows look as before.
 - [ ] Right-click a CLAP row: "Manual…" / "Website…" / "Support…" appear only
   when the plugin provides a URL (Surge XT does) and open in your browser.
+
+## CLAP completeness U6: HiDPI scale, the plugin's global menu (2026-10-09)
+
+- [ ] Right-click the empty part of a plugin editor's top bar (next to the
+  Native/Generic tabs) with Surge XT or Vital: the plugin's own global menu
+  (patch/zoom entries for Surge); a plugin without one shows "No plugin menu
+  entries."; right-clicking the tabs or the preset field does nothing new.
+- [ ] If you have a HiDPI setup (or run once with WINIT_X11_SCALE_FACTOR=2):
+  Vital's native editor opens sharp and the wrapper window fits it exactly.
